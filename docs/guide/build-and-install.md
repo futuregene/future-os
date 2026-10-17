@@ -55,9 +55,10 @@ brew install protobuf                                             # optional —
 Build:
 
 ```bash
-make install        # GUI + unified `future` CLI + skills (agent/tui/channel/goal are embedded) → /opt/homebrew/bin
+make install        # GUI + headless server + unified `future` CLI + skills (agent/tui/channel/goal are embedded) → /opt/homebrew/bin
 make install-cli    # unified `future` CLI only
 make install-desktop    # desktop app + matching CLI
+make install-headless   # GUI-free `futureos-headless` + matching CLI
 make install-skills # built-in skills + the /future-goal skill
 make package-desktop    # desktop bundle → .app + .dmg in target/release/bundle/
 scripts/build/build-desktop-macos.sh  # local DMG; auto-signs when a Developer ID certificate is available
@@ -118,9 +119,10 @@ Build and install:
 ```bash
 scripts/build/build-desktop-linux.sh --out-dir ./dist   # → ./dist/FutureOS_<version>_amd64.deb + FutureOS-portable-linux.tar.gz
 scripts/dev/start-desktop-linux.sh                    # local Linux Desktop + agent development session
-make install        # or install straight from source: GUI + unified `future` CLI + skills → /usr/local/bin (sudo)
+make install        # or install straight from source: GUI + headless server + unified `future` CLI + skills → /usr/local/bin (sudo)
 make install-cli    # unified `future` CLI only
 make install-desktop    # desktop app + matching CLI
+make install-headless   # GUI-free `futureos-headless` + matching CLI
 make install-skills # built-in skills + the /future-goal skill
 make package-desktop    # desktop bundle → .deb in target/release/bundle/
 ```

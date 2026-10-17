@@ -169,7 +169,10 @@ To build both binaries from the repository root without npm/Tauri packaging:
 
 ```bash
 make build-desktop-headless
+make install-headless   # build and copy both binaries into the install prefix
 ```
+
+`make install` installs `futureos-headless` alongside the GUI and CLI as well.
 
 Or build explicitly:
 

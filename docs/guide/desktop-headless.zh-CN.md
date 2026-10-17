@@ -134,7 +134,10 @@ glibc 版本要求，可以在老的企业/HPC 系统（CentOS 7 / Rocky 8 年�
 
 ```bash
 make build-desktop-headless
+make install-headless   # 构建并把两个程序复制到安装前缀
 ```
+
+`make install` 也会连同 GUI 和 CLI 一起安装 `futureos-headless`。
 
 也可以显式构建：
 
