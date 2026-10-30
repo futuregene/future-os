@@ -761,6 +761,123 @@ impl ToolOutput {
     }
 }
 
+/// The command a `shell` call ran, as the model wrote it.
+///
+/// Only a shell call has one; every other tool's target is a path its row
+/// already prints. A call whose arguments have not arrived yet, do not parse, or
+/// carry no command gives `None` — the `$ …` on its row is then the whole truth
+/// and the body is the output alone.
+fn shell_command(tool_name: &str, tool_args: Option<&str>) -> Option<String> {
+    if tool_name != "shell" {
+        return None;
+    }
+    let args: serde_json::Value = serde_json::from_str(tool_args?).ok()?;
+    let command = args.get("command")?.as_str()?.trim_end();
+    if command.trim().is_empty() {
+        return None;
+    }
+    Some(command.to_string())
+}
+
+/// Whether a call's row could not hold its whole command: a second line of its
+/// own, or a first line wider than the room the row has left once the `$` and a
+/// `+N -M` badge have taken theirs.
+///
+/// The two columns of slack are the `✗` a failed row ends with, and they err the
+/// way a decision like this should: a command that only just fits is printed
+/// whole above its output rather than assumed to be readable on a row that had
+/// no columns to spare.
+fn command_outgrows_row(command: &str, room: usize) -> bool {
+    command.contains('\n') || visible_width_of(command) > room.saturating_sub(2)
+}
+
+/// An opened shell call's first block: the command, whole.
+///
+/// The row above it carries one clipped line, which is enough to recognise a
+/// call and never enough to re-run or check one — a long `Select-String`, a
+/// three-step `;` chain, a heredoc: what the reader opened is exactly the part
+/// the row had to drop. Here it is back in full: wrapped at the block's width
+/// instead of truncated, every line of a multi-line command printed, and the
+/// output below it.
+///
+/// The `$` occupies the same two columns the output's own indent does, so the
+/// call and its result share one margin; the wrapped remainder, and the command's
+/// own later lines, continue under the command's first character. The block
+/// keeps the call's ink (`tool_title`, the colour the prompt itself carries)
+/// while the output stays in the softer `tool_output`: that is what separates
+/// "what ran" from "what it said", with no rule or label between them.
+///
+/// Both blocks are capped by [`EXPANDED_TOOL_OUTPUT_ROWS`] for the same reason
+/// — one opened row must not make the renderer walk megabytes on every frame.
+fn shell_command_rows(command: &str, width: usize, rail: &str, theme: &Theme) -> Vec<RenderedLine> {
+    // Two columns for the prompt, which is where the output's indent is too.
+    let inner = width.saturating_sub(2).max(1);
+    let wrapped = wrap_text_with_ansi(command, inner);
+    let ink = theme.tool_title as u8;
+    let shown = wrapped.len().min(EXPANDED_TOOL_OUTPUT_ROWS);
+    let mut rows: Vec<RenderedLine> = wrapped
+        .iter()
+        .take(shown)
+        .enumerate()
+        .map(|(index, line)| {
+            // The prompt on the first row; its columns kept on the rest, so a
+            // wrapped line reads as a continuation rather than a new command.
+            let lead = if index == 0 {
+                fg(ink, &bold("$"))
+            } else {
+                " ".to_string()
+            };
+            RenderedLine {
+                text: format!("{rail}{lead} {}", fg(ink, line)),
+                dim: false,
+            }
+        })
+        .collect();
+    let hidden = wrapped.len().saturating_sub(shown);
+    if hidden > 0 {
+        let plural = if hidden == 1 { "" } else { "s" };
+        let more = truncate_to_width(
+            &format!("  … {hidden} more line{plural} · truncated"),
+            width,
+            &TruncateOptions::default(),
+        );
+        rows.push(RenderedLine {
+            text: format!("{rail}{}", fg(theme.dim as u8, &more)),
+            dim: true,
+        });
+    }
+    rows
+}
+
+/// `key=value · key=value` for a call the renderer has no shape for.
+///
+/// The row's job is to say *which* call this is, and the wire form spends most
+/// of its width on braces, quotes and escaped newlines instead. A value keeps
+/// its first line's words and is clipped: the row is a label, and the call's
+/// arguments are still the model's own (and in `/export`).
+fn argument_summary(args: &serde_json::Value) -> String {
+    let Some(object) = args.as_object() else {
+        return args.to_string();
+    };
+    let mut parts: Vec<String> = Vec::with_capacity(object.len());
+    for (key, value) in object {
+        let text = match value {
+            serde_json::Value::String(text) => {
+                text.split_whitespace().collect::<Vec<_>>().join(" ")
+            }
+            serde_json::Value::Null => "null".to_string(),
+            serde_json::Value::Bool(flag) => flag.to_string(),
+            serde_json::Value::Number(number) => number.to_string(),
+            nested => nested.to_string(),
+        };
+        parts.push(format!(
+            "{key}={}",
+            truncate_to_width(&text, 60, &TruncateOptions::default())
+        ));
+    }
+    parts.join(" · ")
+}
+
 /// True when a tool body really is a diff, rather than plain text that
 /// [`diff::parse_unified_diff`] would happily classify as context/meta lines
 /// (it does not reject arbitrary text). An `apply_patch` envelope, a hunk
@@ -3652,6 +3769,24 @@ impl ChatArea {
         }
 
         let (detail_width, detail_rail) = self.detail_place();
+        // The command, and only then what it returned — unless the row above
+        // already carries the whole of it. A row shows one clipped line, so a
+        // command it cut, or one with a second line of its own, is exactly what
+        // opening the call is for; a command that fit needs no second telling.
+        // Nothing else goes in this block: a shell call's arguments *are* the
+        // command, and the JSON they arrived in is the model's wire format, not
+        // something a reader can use.
+        if let Some(command) = shell_command(tool_name, tool_args) {
+            let room = self.width.saturating_sub(3).saturating_sub(reserve).max(10);
+            if command_outgrows_row(&command, room) {
+                self.rendered_lines.extend(shell_command_rows(
+                    &command,
+                    detail_width,
+                    &detail_rail,
+                    &self.theme,
+                ));
+            }
+        }
         let (rows, hidden) = if args_diff.is_empty() {
             body.rows(detail_width, &self.theme)
         } else {
@@ -3796,7 +3931,7 @@ impl ChatArea {
                     )
                 }
                 _ => {
-                    let arg_summary = args.to_string();
+                    let arg_summary = argument_summary(&args);
                     let truncated = truncate_to_width(
                         &arg_summary,
                         max_for(tool_name.len()),
@@ -7308,7 +7443,10 @@ mod tests {
 
         open_all_rows(&mut chat);
         let expanded = render_trimmed(&mut chat);
+        // `ls` fits on the row, so opening the call adds the body alone — no
+        // second telling of a command the row already carries.
         assert_eq!(expanded.len(), 3, "row + 2 output lines: {expanded:?}");
+        assert_eq!(strip(&expanded[0]).trim(), "$ ls");
         assert!(strip(&expanded[1]).contains("alpha"));
         assert!(strip(&expanded[2]).contains("beta"));
     }
@@ -7324,6 +7462,138 @@ mod tests {
             visible_width_of(&lines[1]) <= W,
             "never wider than the terminal"
         );
+    }
+
+    #[test]
+    fn an_opened_shell_call_prints_the_whole_command_before_the_output() {
+        let mut chat = new_chat();
+        // A command the row cannot hold: longer than the terminal, and with a
+        // second line of its own (a `&& \` continuation).
+        let command = "pwsh -NoProfile -Command \"Get-ChildItem -Recurse -File | \
+                       Select-String -Pattern 'alpha|beta|gamma|delta' | \
+                       Select-Object -First 20\" && \\\n  echo done";
+        let args = serde_json::json!({ "command": command }).to_string();
+        let lines = expanded_tool_lines(&mut chat, "shell", &args, "alpha hit\n");
+        let plain: Vec<String> = lines.iter().map(|line| strip(line)).collect();
+
+        // The row, then the command, then the output — the call before its
+        // result.
+        assert_eq!(plain[1].trim_start().chars().next(), Some('$'), "{plain:?}");
+        let output_at = plain
+            .iter()
+            .position(|line| line.contains("alpha hit"))
+            .expect("the output is printed");
+        let command_end = plain[..output_at]
+            .iter()
+            .rposition(|line| line.contains("done"))
+            .expect("the command's last line is printed");
+        assert!(command_end < output_at, "{plain:?}");
+
+        // Whole: nothing the row had to drop is missing here, and every line
+        // stayed inside the terminal.
+        let joined = plain.join(" ");
+        for word in [
+            "Get-ChildItem",
+            "Select-String",
+            "alpha|beta|gamma|delta",
+            "First 20",
+            "echo done",
+        ] {
+            assert!(joined.contains(word), "{word:?} lost: {plain:?}");
+        }
+        assert!(
+            lines.iter().all(|line| visible_width_of(line) <= W),
+            "{plain:?}"
+        );
+        // Every row after the prompt hangs at the prompt's own margin.
+        for line in &plain[2..] {
+            assert!(
+                line.starts_with("  "),
+                "same margin as the output: {line:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_opened_shell_call_wraps_a_cjk_command_within_the_terminal() {
+        let mut chat = new_chat();
+        // A command of the shape this transcript is full of: a `;` chain whose
+        // pattern is Chinese, i.e. double-width cells that a byte-wise wrap
+        // would cut through.
+        let command = "cd D:\\android-agent; Select-String -Path tv-open\\README.md \
+                       -Pattern 'adb|唤醒|wake|重连|5555|调试' | Select-Object -First 20";
+        let args = serde_json::json!({ "command": command }).to_string();
+        let lines = expanded_tool_lines(&mut chat, "shell", &args, "[exit: 1]\n");
+        let plain: Vec<String> = lines.iter().map(|line| strip(line)).collect();
+        assert!(
+            lines.iter().all(|line| visible_width_of(line) <= W),
+            "{plain:?}"
+        );
+        // Wrapped by cells, not bytes: the whole command is here, and no row
+        // broke a Chinese character in half.
+        let joined = plain.join(" ");
+        let compact = joined.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(compact.contains("Select-Object -First 20"), "{plain:?}");
+        assert!(
+            compact.contains("'adb|唤醒|wake|重连|5555|调试'"),
+            "{plain:?}"
+        );
+        assert!(!joined.contains('\u{FFFD}'), "half a glyph: {plain:?}");
+    }
+
+    #[test]
+    fn an_opened_call_shows_its_command_not_the_json_it_arrived_in() {
+        let mut chat = new_chat();
+        let command = "Get-ChildItem -Recurse -File -Filter '*.rs' | Where-Object Length -gt 0 | \
+                       Sort-Object Length -Descending | Select-Object -First 30 Name,Length";
+        let args = serde_json::json!({ "command": command, "cwd": "/work" }).to_string();
+        let lines = expanded_tool_lines(&mut chat, "shell", &args, "total 0\n");
+        let plain: Vec<String> = lines.iter().map(|line| strip(line)).collect();
+        let normalize = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+        // The block is the command itself, under the prompt its row stands for,
+        // wrapped across as many rows as it needs.
+        let output_at = plain
+            .iter()
+            .position(|line| line.contains("total 0"))
+            .expect("the output is printed");
+        assert_eq!(
+            normalize(&plain[1..output_at].join(" ")),
+            format!("$ {}", normalize(command)),
+            "{plain:?}"
+        );
+        let all = plain.join("\n");
+        for json in ["\"command\"", "cwd=", "\\\""] {
+            assert!(!all.contains(json), "{json:?} shown: {plain:?}");
+        }
+    }
+
+    #[test]
+    fn a_shell_call_with_no_command_prints_no_command_block() {
+        // Nothing to print: the row's own `$ …` is all there is, and inventing
+        // a block for it would be a blank line between a call and its output.
+        let mut chat = new_chat();
+        let lines = expanded_tool_lines(&mut chat, "shell", r#"{"cwd":"/tmp"}"#, "out\n");
+        let plain: Vec<String> = lines.iter().map(|line| strip(line)).collect();
+        assert_eq!(plain.len(), 2, "{plain:?}");
+        assert!(plain[1].contains("out"), "{plain:?}");
+    }
+
+    #[test]
+    fn an_unknown_tool_row_summarises_its_arguments_instead_of_dumping_json() {
+        let mut chat = new_chat();
+        chat.render(W);
+        chat.add_tool_start(
+            "c1",
+            "search_paper",
+            Some(r#"{"query":"rust tui","limit":5}"#.into()),
+        );
+        let lines = render_trimmed(&mut chat);
+        let row = strip(&lines[0]);
+        assert!(row.contains("search_paper"), "{row:?}");
+        assert!(row.contains("query=rust tui"), "{row:?}");
+        assert!(row.contains("limit=5"), "{row:?}");
+        assert!(!row.contains('{') && !row.contains('}'), "{row:?}");
+        assert!(!row.contains('"'), "{row:?}");
     }
 
     #[test]
