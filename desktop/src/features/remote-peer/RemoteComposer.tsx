@@ -52,6 +52,7 @@ import {
   sessionReferenceQuery,
 } from "./remoteSessionReference";
 import { RemoteSlashMenu } from "./RemoteSlashMenu";
+import { probeMark, probeStart } from "./sendTiming";
 import { useRemoteFusionAvailability } from "./useRemoteFusionAvailability";
 
 /** How many files one paste may stage. The rest are reported, not silently dropped. */
@@ -705,6 +706,7 @@ export function RemoteComposer({
     uploadsForSend: RemoteUpload[],
     busyPolicy?: string,
   ): Promise<boolean> {
+    probeMark("send-now");
     setBusy(true);
     setError(null);
     try {
@@ -725,6 +727,7 @@ export function RemoteComposer({
         freshThinkingLevel,
         ...(busyPolicy ? { busyPolicy } : {}),
       });
+      probeMark("ack", `session=${ack.sessionId ? "yes" : "no"}`);
       // Cleared only after the host accepted it: a prompt that failed on the
       // wire must not cost the user the paragraph they wrote or the file they
       // staged.
@@ -742,11 +745,13 @@ export function RemoteComposer({
       onSent();
       // Accepted into the queue rather than run: the panel is the host's, so it
       // is asked for its rows instead of being handed this one.
+      probeMark("sent-handled");
       if (busyPolicy)
         queue.refresh();
       return true;
     }
     catch (err) {
+      probeMark("send-failed", err instanceof Error ? err.message : String(err));
       if (isRecoverableSendError(err)) {
         const outbox = getRemoteOutbox(desktopId, sessionId);
         setPendingPrompt(outbox.prompt);
@@ -1028,6 +1033,8 @@ export function RemoteComposer({
     // paths meet.
     if (!hasDraft || busy || evaluating || locked)
       return;
+    // TEMPORARY probe: zero is the press, everything below is measured from it.
+    probeStart();
     if (streaming) {
       setQueueChoiceOpen(true);
       return;
