@@ -8,6 +8,7 @@ import { requestRemotePeer } from "./remotePeerClient";
 import { fetchRunReplay, replayTailCovers, replayUnsupported } from "./remoteRunReplay";
 import { RemoteRunStreams } from "./remoteRunStreams";
 import { forgetRemoteToolTargets } from "./remoteToolTarget";
+import { probeMark } from "./sendTiming";
 
 /**
  * One entry in a remote session's history.
@@ -463,6 +464,9 @@ export function useRemoteTimeline(
         const seen = new Set(current.map(item => item.id));
         return [...parsed.filter(item => !seen.has(item.id)), ...current];
       });
+      // TEMPORARY probe: the same sent row can arrive on a page instead of a
+      // push (the post-ack refresh), which is a different wait entirely.
+      probeMark("history-page", `${side} entries=${parsed.length}`);
       // History is where persisted ids come from; a page replaces the window
       // (a `history` read resets to the newest page), so its ids reset with it
       // and an `older` page only adds.
@@ -732,9 +736,15 @@ export function useRemoteTimeline(
       const entry = entryFromEvent(payload, type);
       if (!entry)
         return;
+      // TEMPORARY probe: the sent row's arrival. `push-row` is when the host's
+      // own echo landed; `row-painted` is the next frame, i.e. what the reader
+      // actually sees.
+      probeMark("push-row", type);
       setEntries(current => (current.some(existing => existing.id === entry.id)
         ? current
         : [...current, entry]));
+      if (globalThis.requestAnimationFrame)
+        globalThis.requestAnimationFrame(() => probeMark("row-painted"));
     };
     const contentLane = createContentEventLane<{
       type: string;

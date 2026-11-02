@@ -37,6 +37,7 @@ import {
 } from "./remoteSessionReference";
 import { RemoteSlashMenu } from "./RemoteSlashMenu";
 import { remoteSendQueue, remoteSendQueueKey, useRemoteSendQueue } from "./sendQueue";
+import { probeMark, probeStart } from "./sendTiming";
 import { useRemoteFusionAvailability } from "./useRemoteFusionAvailability";
 
 /** How many files one paste may stage. The rest are reported, not silently dropped. */
@@ -585,6 +586,7 @@ export function RemoteComposer({
    * (`/name …`); the state update that follows is only so the field shows it.
    */
   async function sendNow(message: string, uploadsForSend: RemoteUpload[]) {
+    probeMark("send-now");
     setBusy(true);
     setError(null);
     try {
@@ -601,6 +603,7 @@ export function RemoteComposer({
         freshModelId,
         freshThinkingLevel,
       });
+      probeMark("ack", `session=${ack.sessionId ? "yes" : "no"}`);
       // Cleared only after the host accepted it: a prompt that failed on the
       // wire must not cost the user the paragraph they wrote or the file they
       // staged.
@@ -612,8 +615,10 @@ export function RemoteComposer({
       if (!sessionId)
         onCreated?.(ack.sessionId);
       onSent();
+      probeMark("sent-handled");
     }
     catch (err) {
+      probeMark("send-failed", err instanceof Error ? err.message : String(err));
       if (isRecoverableSendError(err)) {
         const outbox = getRemoteOutbox(desktopId, sessionId);
         setPendingPrompt(outbox.prompt);
@@ -644,6 +649,8 @@ export function RemoteComposer({
     // here, where both paths meet.
     if ((!message && uploads.length === 0) || busy || evaluating || held)
       return;
+    // TEMPORARY probe: zero is the press, everything below is measured from it.
+    probeStart();
     if (streaming) {
       setQueueChoiceOpen(true);
       return;

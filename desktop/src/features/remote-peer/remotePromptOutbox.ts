@@ -1,5 +1,6 @@
 import type { RemoteUpload } from "./remotePeerClient";
 import { continueRemoteRun, getRemotePromptReceipt, promptRemoteConversation } from "./remotePeerClient";
+import { probeLegacyReceipt, probeMark } from "./sendTiming";
 
 /**
  * Durable remote prompt/continuation outbox.
@@ -157,11 +158,14 @@ async function deliverPrompt(
   // link dropped, and running it twice would duplicate the message. A first
   // delivery's command id is minted a moment earlier and cannot have a receipt.
   if (checkReceipt) {
+    probeMark("receipt-ask-start");
     const receipt = await getRemotePromptReceipt(desktopId, pending.commandId);
+    probeMark("receipt-ask-done", receipt ? "hit" : "miss");
     if (receipt) {
       return receipt;
     }
   }
+  probeMark("prompt-request-start");
   const result = await promptRemoteConversation(
     desktopId,
     pending.sessionId,
@@ -171,6 +175,7 @@ async function deliverPrompt(
     { modelId: pending.freshModelId, thinkingLevel: pending.freshThinkingLevel },
     pending.commandId,
   );
+  probeMark("prompt-request-done");
   return result;
 }
 
@@ -226,9 +231,10 @@ export async function sendRemotePrompt(
   };
   const outbox = getState(desktopId, sessionId);
   setState(desktopId, sessionId, { ...outbox, prompt: pending });
+  probeMark("outbox-persisted");
 
   try {
-    const result = await deliverPrompt(desktopId, sessionId, pending, false);
+    const result = await deliverPrompt(desktopId, sessionId, pending, probeLegacyReceipt());
     const updated = getState(desktopId, sessionId);
     if (updated.prompt?.commandId === commandId) {
       setState(desktopId, sessionId, { ...updated, prompt: null });
