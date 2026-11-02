@@ -19,6 +19,9 @@ pub use proc::NoWindow;
 pub mod run_error;
 
 pub mod runtime;
+// TEMPORARY: the remote-send timing probe (FUTURE_SEND_PROBE=1). Delete with the
+// measurement it exists for.
+mod send_probe;
 
 pub mod events;
 

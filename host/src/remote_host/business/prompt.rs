@@ -347,6 +347,8 @@ pub(crate) async fn prepare_remote_prompt(
         upload_references,
         command_id,
     } = options;
+    // TEMPORARY: the remote layer's own share of a send's wall clock.
+    let mut seg = crate::send_probe::Segmenter::new();
     let thread = match crate::store::find_thread_by_agent_session(session_id)? {
         Some(thread) => thread,
         None if !session_id.trim().is_empty() => {
@@ -416,7 +418,9 @@ pub(crate) async fn prepare_remote_prompt(
             "{SESSION_BUSY_CODE}: this session is still running; wait for it to finish or abort it first."
         )));
     }
+    seg.step("remote_thread_and_guard");
     let attachments = crate::remote_host::files::claim_uploads(&upload_references, &thread.id)?;
+    seg.step("remote_uploads");
     let prepared = crate::agent_bridge::prepare_prompt_persisted_with_trigger(
         &thread,
         message,
@@ -434,6 +438,7 @@ pub(crate) async fn prepare_remote_prompt(
             return Err(error);
         }
     };
+    seg.close("remote_persist");
     // Notify frontend: new thread/run appeared (trigger list refresh).
     crate::emit_remote_activity(&thread.id);
     Ok(prepared)

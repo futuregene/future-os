@@ -235,6 +235,8 @@ pub(super) async fn agent_prompt_inner(
     // to another conversation.
     let thread = crate::store::get_thread(&thread_id)?
         .ok_or_else(|| "Thread could not be loaded.".to_string())?;
+    // TEMPORARY: one segment per await on the way to the Agent's acknowledgement.
+    let mut seg = crate::send_probe::Segmenter::new();
     let stored_session_id = thread
         .agent_session_id
         .as_deref()
@@ -258,7 +260,9 @@ pub(super) async fn agent_prompt_inner(
         )
         .into());
     }
+    seg.step("thread");
     let mut command_client = connect_agent().await?;
+    seg.step("connect_agent");
     if crate::store::has_legacy_history(&thread_id)? {
         let history = super::queries::get_session_entries_before_with_client(
             &command_client,
@@ -275,6 +279,7 @@ pub(super) async fn agent_prompt_inner(
             return Err("The Agent session has no conversation history, but a GUI recovery archive exists. Restore the matching Agent data before continuing this conversation.".into());
         }
     }
+    seg.step("legacy_check");
 
     // Create (or reuse) the agent session.
     let existing_cwd = workspace_path_for_thread(&thread_id)?;
@@ -288,6 +293,7 @@ pub(super) async fn agent_prompt_inner(
     .await?;
     let session_id = ensured.session_id;
     let session_was_created = ensured.created;
+    seg.step("ensure_session");
 
     // Identity is assigned exactly once. A bound conversation is never
     // rebound by the prompt path; losing an Agent session is surfaced as an
@@ -298,8 +304,11 @@ pub(super) async fn agent_prompt_inner(
         crate::store::bind_thread_session_id(&thread_id, &session_id)?;
     }
     super::verify_thread_source_with_client(&mut command_client, &thread_id, &session_id).await?;
+    seg.step("presence");
     set_agent_permission_level(&mut command_client, &session_id, "workspace").await?;
+    seg.step("permission");
     set_agent_sandbox_policy(&mut command_client, &session_id, &thread_id).await?;
+    seg.step("sandbox");
 
     // Apply the prompt's model / thinking level ONLY when this call created a
     // fresh session (its generated id differs from the stored one). For an
@@ -330,12 +339,14 @@ pub(super) async fn agent_prompt_inner(
                 .ok_or_rpc_error("Future Agent rejected the thinking level selection.")?;
         }
     }
+    seg.step("model_and_level");
 
     // §6.1: before snapshot, after session/model setup but right before the
     // prompt actually reaches the Agent.
     if let Some(run_id) = run_id.as_deref() {
         review::capture_before(&thread_id, run_id);
     }
+    seg.step("review_before");
 
     // Save the message for auto-naming after the prompt completes.
     let user_message = message.clone();
@@ -355,6 +366,7 @@ pub(super) async fn agent_prompt_inner(
         .acquire(&run_id)
         .map_err(crate::Error::from)?;
     observer::ensure_observer_for_thread(&session_id, &thread_id).map_err(crate::Error::from)?;
+    seg.step("observer");
 
     let prompt_response = command_client
         .execute_command(prompt_command(
@@ -368,6 +380,7 @@ pub(super) async fn agent_prompt_inner(
         .map_err(|error| format!("Unable to send prompt to Future Agent: {error}"))?
         .into_inner()
         .ok_or_rpc_error("Future Agent rejected the prompt.")?;
+    seg.step("agent_prompt");
 
     let prompt_ack: serde_json::Value = future_rpc::decode::response_data(&prompt_response);
     let canonical_run_id = prompt_ack
@@ -384,6 +397,7 @@ pub(super) async fn agent_prompt_inner(
     if let Some(accepted) = accepted.take() {
         let _ = accepted.send(());
     }
+    seg.close("ack_path");
 
     match replica_lease
         .collect(Some(&run_id), &canonical_run_id, &session_id, &thread_id)

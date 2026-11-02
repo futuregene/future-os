@@ -26,6 +26,11 @@ impl BusinessHost for DesktopHost {
             let kind = command.cmd_type.clone();
             let session = command.session_id.clone();
             let started = std::time::Instant::now();
+            // TEMPORARY: one probe row per send (FUTURE_SEND_PROBE=1).
+            let probe = matches!(kind.as_str(), "prompt" | "continue_run");
+            if probe {
+                crate::send_probe::begin();
+            }
             let outcome = std::sync::Mutex::new(command_diagnostics::CommandOutcome::default());
             let sink = command_diagnostics::ObservedSink::new(reply, &outcome);
             if command.cmd_type == "get_read_chunk" {
@@ -39,6 +44,9 @@ impl BusinessHost for DesktopHost {
             let paged = read_pages::PagedReply::new(&command, &sink);
             business::execute(command, &paged).await;
             command_diagnostics::report(&kind, &session, started.elapsed(), &outcome);
+            if probe {
+                crate::send_probe::finish(&kind, &session, started.elapsed());
+            }
         })
     }
 }

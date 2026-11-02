@@ -21,6 +21,7 @@ import {
 import { commitAcknowledgedUserMessage, emptyTimeline } from "@future-os/remote-client/timeline";
 import type { SyncEngine, ReconcileReason } from "@future-os/remote-client/syncEngine";
 import { modelProviderFromReference } from "./types";
+import { probeMark } from "./sendTiming";
 import type {
   ConnectionPhase,
   MobileAttachment,
@@ -286,6 +287,7 @@ export function usePromptOutbox({
       setSending(true);
       try {
         let pending = await loadPendingPrompt(credentials.pairId);
+        probeMark("outbox-read");
         assertCurrentPairing();
         if (pending && !pendingMatchesCredentials(pending, credentials)) {
           await clearPendingPrompt(pending.commandId, credentials.pairId);
@@ -318,6 +320,7 @@ export function usePromptOutbox({
           await savePendingPrompt(pending, credentials.pairId);
         }
         try {
+          probeMark("prompt-request-start");
           const response = await deliverPendingPrompt(
             client,
             pending,
@@ -326,6 +329,7 @@ export function usePromptOutbox({
             assertCurrentPairing,
             onUploadProgress,
           );
+          probeMark("prompt-request-done");
           await clearAcknowledgedPrompt(pending.commandId, credentials.pairId);
           await clearSessionDraftIfMatches(pending.draftKey, pending);
           assertCurrentPairing();
@@ -347,6 +351,7 @@ export function usePromptOutbox({
                 : {}),
             }),
           );
+          probeMark("row-committed");
           if (nextSessionId && nextSessionId !== targetSessionId) {
             const stillViewingSentDraft = conversationEpochRef.current === conversationEpoch;
             if (stillViewingSentDraft) {

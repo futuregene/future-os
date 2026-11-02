@@ -8,6 +8,7 @@ import type { MobileAttachment, SessionReferenceMap, TimelineItem } from "../../
 import { expandSessionReferences } from "./sessionCompletion";
 import { useCommittedRef } from "../../lib/useCommittedRef";
 import { useConversationOperation } from "./useConversationOperation";
+import { probeMark, probeNoteLinkIssue, probeStart } from "../../remote/sendTiming";
 import { showToast } from "./utils";
 
 type Remote = ReturnType<typeof useRemote>;
@@ -85,20 +86,26 @@ export function useSendMessage(options: SendMessageOptions): SendMessageApi {
     const value = expandSessionReferences(draftValue, sessionRefs);
     if (!value && !attachments.length) return;
     const isCurrent = captureOperation();
+    // TEMPORARY probe: the gate is checked here because this is the only place
+    // that both presses and knows the link's state.
+    probeStart({ phase: remote.phase, error: remote.error, desktopOnline: remote.desktopOnline });
     const sameText = () => [message.trim(), draftValue].includes(inputRef.current.message.trim());
     setTransferProgress(attachments.length ? 0 : null);
     try {
       await remote.sendMessage(value, attachments, (done, total) => {
         if (isCurrent()) setTransferProgress(total > 0 ? done / total : null);
       });
+      probeMark("ack");
       if (!isCurrent()) return;
       if (sameText()) setMessage("");
+      probeMark("draft-cleared");
       const submitted = new Set(attachments.map(item => item.localUri));
       setAttachments(inputRef.current.attachments.filter(item => !submitted.has(item.localUri)));
     } catch (error) {
       if (!isCurrent()) return;
       if (sameText()) setMessage(draftValue);
       const failure = sendFailureText(error, remote.presence?.holder?.name?.trim());
+      probeNoteLinkIssue(failure.key);
       showToast(t(failure.key, failure.params));
     } finally {
       if (isCurrent()) setTransferProgress(null);

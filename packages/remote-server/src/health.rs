@@ -63,6 +63,7 @@ impl NatsHealth {
             }
             Event::ClientError(ClientError::MaxReconnects) => {
                 self.reconnect_required.store(true, Ordering::Release);
+                note_link_issue();
                 if let Some(line) = self
                     .event_episode
                     .record("network", "NATS reconnect budget exhausted")
@@ -122,6 +123,7 @@ impl NatsHealth {
     /// deliver the same error indefinitely, so one state transition is enough
     /// per generation, but the generation itself is disposable by design.
     pub fn mark_authorization_rejected(&self) {
+        note_link_issue();
         if self.credential_was_refreshed.load(Ordering::Acquire)
             && self.credential_expires_at.load(Ordering::Acquire) > unix_timestamp()
         {
@@ -157,6 +159,26 @@ pub fn unix_millis() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as u64
+}
+
+/// When any generation of this pairing's relay link last looked unhealthy (an
+/// authentication rejection, or an exhausted reconnect budget). Unix
+/// milliseconds; 0 means never.
+///
+/// Process-global on purpose: a measurement of how long a *send* takes has to be
+/// able to ask "was the link failing a moment ago", and the generation that
+/// failed may already have been replaced by the time it asks.
+static LAST_LINK_ISSUE_MS: AtomicU64 = AtomicU64::new(0);
+
+/// Record that the link just failed in a way a reader would notice.
+pub fn note_link_issue() {
+    LAST_LINK_ISSUE_MS.store(unix_millis(), Ordering::Release);
+}
+
+/// How long ago the link last failed, or `None` if it never has.
+pub fn link_issue_age() -> Option<std::time::Duration> {
+    let at = LAST_LINK_ISSUE_MS.load(Ordering::Acquire);
+    (at > 0).then(|| std::time::Duration::from_millis(unix_millis().saturating_sub(at)))
 }
 
 pub fn reconnect_delay(attempt: usize, random: f64) -> std::time::Duration {
