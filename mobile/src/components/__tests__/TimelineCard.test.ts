@@ -644,6 +644,36 @@ test("legacy history without timing metadata shows completed instead of a blank 
   expect(hasText("chat.responseCompleted")).toBe(true);
 });
 
+// The reported layout (2026-11-13 and again 2026-11-14): one line reading
+// "已完成" — the fork control beside the footer's fallback label — sat between a
+// prompt and the reply below it, and read as "this answer already finished" in
+// the middle of the transcript. The row carried nothing else: no prose, no step
+// rows, no verdict. Such a card is not drawn at all, whatever built it.
+test("a settled reply with nothing to draw paints no card, not a lone footer", () => {
+  render(reply({ text: "" }), { onFork: () => { } });
+  expect(tree.toJSON()).toBeNull();
+  // The same holds when the only slice it carries is blank prose: whitespace
+  // paints nothing, so the card would still be the footer alone.
+  act(() => {
+    tree.update(createElement(TimelineCard, {
+      item: reply({ text: "   ", segments: [{ id: "s1", kind: "text", text: "   " }] }),
+      onFork: () => { },
+    }));
+  });
+  expect(tree.toJSON()).toBeNull();
+});
+
+test("an empty reply keeps its card while it is live or once it has a verdict", () => {
+  // Emptiness while the run is in flight is the generating indicator, not a defect.
+  render(reply({ text: "", streaming: true }));
+  expect(hasText("chat.generating")).toBe(true);
+  // A verdict is content even without words.
+  act(() => {
+    tree.update(createElement(TimelineCard, { item: reply({ text: "", failed: true, error: "boom" }), onFork: () => { } }));
+  });
+  expect(tree.toJSON()).not.toBeNull();
+});
+
 // The whole report, end to end: a run whose terminal never arrived, then the
 // next prompt's run on the same session. The phone used to draw two generating
 // dots here — one of them still counting hours after the run that owned it had

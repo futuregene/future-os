@@ -120,6 +120,31 @@ function TimelineCardView({
       const copyPayload = folded
         ? folded.answer.flatMap(block => (block.kind === "segment" && block.segment.kind === "text" ? [block.segment.text] : [])).join("\n\n")
         : copyableText;
+      // A reply with nothing to draw must not be drawn at all. The card would be
+      // its footer and nothing else — the fork control beside the footer's own
+      // fallback label ("已完成") — and standing between a prompt and the reply
+      // below it, that line reads as "the answer already finished" in the middle
+      // of the transcript. Measured on a phone (2026-11-13, 2026-11-14). The
+      // projection already drops the blank replies it builds (`isBlankReply`);
+      // this is the same rule where the row is drawn, so no item source — live
+      // lane, durable history, a merge of the two — can paint a lone verdict.
+      //
+      // Anything that says something keeps its card: prose, a step row, a
+      // compaction divider, a timing/token footer, or a verdict (failed, stopped,
+      // truncated), which is content even without words. A slice paints only if
+      // it is more than blank prose — whitespace renders nothing.
+      const drawsVisibleBlock = visibleBlocks.some(block =>
+        block.kind !== "segment" || block.segment.kind !== "text" || block.segment.text.trim().length > 0);
+      const drawsNothing =
+        !item.streaming
+        && !dividerOnly
+        && !terminationNotice
+        && !(hiddenWork && hiddenWork.length > 0)
+        && !drawsVisibleBlock
+        && item.text.trim().length === 0
+        && item.durationMs == null
+        && (item.outputTokens ?? 0) === 0;
+      if (drawsNothing) return null;
       return (
         <View style={styles.assistantMessage}>
           {item.segments && item.segments.length > 0 ? (
