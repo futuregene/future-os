@@ -44,17 +44,32 @@ pub(super) fn expand<'a>(
 pub(super) fn contains_report(source: &str, excerpt: &str) -> bool {
     fn matches(value: &Value, excerpt: &str) -> bool {
         match value {
-            Value::String(text) => contains(text, excerpt),
+            Value::String(text) => contains_excerpt(text, excerpt),
             Value::Array(items) => items.iter().any(|item| matches(item, excerpt)),
             Value::Object(fields) => fields.values().any(|value| matches(value, excerpt)),
             _ => false,
         }
     }
-    contains(source, excerpt)
+    contains_excerpt(source, excerpt)
         || future_fusion::parse_json::<Value>(source).is_ok_and(|value| matches(&value, excerpt))
 }
 
+/// One contiguous excerpt: the words a quote claims to copy appear verbatim,
+/// with only typography differing.
 pub(super) fn contains(source: &str, excerpt: &str) -> bool {
+    contains_with(source, excerpt, false)
+}
+
+/// A copied excerpt may leave a middle span out and mark the omission with an
+/// ellipsis (`核对性劳动——检查引用是否真实……数字是否自洽`). Every retained
+/// fragment must still copy the source verbatim and keep the quoted order, so
+/// invented or reordered wording still fails; only text the model actually
+/// skipped goes unchecked.
+pub(super) fn contains_excerpt(source: &str, excerpt: &str) -> bool {
+    contains_with(source, excerpt, true)
+}
+
+fn contains_with(source: &str, excerpt: &str, elided: bool) -> bool {
     /// Rendering markers a participant's answer carries and a quote drops while
     /// copying its wording: emphasis and code spans (`**一定**`, `*一定*`,
     /// `__一定__`, `` `一定` ``). Quoting the words behind such markers is the
@@ -137,8 +152,89 @@ pub(super) fn contains(source: &str, excerpt: &str) -> bool {
         }
         result.trim().to_owned()
     }
-    let excerpt = normalize(excerpt);
-    !excerpt.is_empty() && normalize(source).contains(&excerpt)
+    let source = normalize(source);
+    // One fragment is an ordinary contiguous excerpt; several are the wording
+    // a quote kept around an elided middle span.
+    let mut retained = 0;
+    let mut cursor = 0;
+    for fragment in elided_fragments(excerpt, elided) {
+        let fragment = normalize(fragment);
+        if fragment.is_empty() {
+            continue;
+        }
+        let Some(found) = source[cursor..].find(&fragment) else {
+            return false;
+        };
+        cursor += found + fragment.len();
+        retained += 1;
+    }
+    retained > 0
+}
+
+/// Every ellipsis form a model writes for an omitted span: `……`, `…` and `...`.
+fn elided_fragments(excerpt: &str, elided: bool) -> Vec<&str> {
+    if !elided {
+        return vec![excerpt];
+    }
+    excerpt
+        .split('…')
+        .flat_map(|part| part.split("..."))
+        .collect()
+}
+
+/// The contiguous raw wording a failed excerpt should have copied: the span
+/// from the longest raw prefix of its first fragment to the last retained
+/// fragment, with a little context either side. `None` when nothing
+/// recognisable occurs at all.
+pub(super) fn excerpt_window(source: &str, excerpt: &str, limit: usize) -> Option<String> {
+    /// Longest prefix of `needle`, down to four characters, that occurs in
+    /// `chars` at or after `from`, as its start and end.
+    fn locate(chars: &[char], needle: &[char], from: usize) -> Option<(usize, usize)> {
+        let mut length = needle.len().min(80);
+        while length >= 4 {
+            let last = chars.len().checked_sub(length)?;
+            let probe = &needle[..length];
+            if let Some(start) = (from..=last).find(|&start| &chars[start..start + length] == probe)
+            {
+                return Some((start, start + length));
+            }
+            length /= 2;
+        }
+        None
+    }
+    let fragments: Vec<Vec<char>> = elided_fragments(excerpt, true)
+        .into_iter()
+        .map(str::trim)
+        .filter(|fragment| !fragment.is_empty())
+        .map(|fragment| fragment.chars().collect())
+        .collect();
+    let chars: Vec<char> = source.chars().collect();
+    let (start, first_end) = locate(&chars, fragments.first()?, 0)?;
+    let end = match fragments.last() {
+        Some(last) if fragments.len() > 1 => {
+            locate(&chars, last, start).map_or(first_end, |(_, end)| end)
+        }
+        _ => first_end,
+    };
+    let pad = (limit / 4).max(8);
+    let from = start.saturating_sub(pad);
+    let to = end.saturating_add(pad).min(chars.len());
+    let window = chars[from..to]
+        .iter()
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let window = if window.chars().count() > limit {
+        format!("{}…", window.chars().take(limit - 1).collect::<String>())
+    } else {
+        window
+    };
+    Some(format!(
+        "{}{window}{}",
+        if from > 0 { "…" } else { "" },
+        if to < chars.len() { "…" } else { "" }
+    ))
 }
 
 #[cfg(test)]
@@ -227,5 +323,43 @@ mod tests {
         assert!(contains("`max_tokens` 默认 4096", "max_tokens 默认 4096"));
         assert!(!contains("max_tokens", "maxtokens"));
         assert!(!contains("约 3~5 年", "约 35 年"));
+    }
+
+    /// The live failure this guards: a moderator kept three clauses and elided
+    /// the parenthetical detail between them with `……`. Every retained
+    /// fragment was verbatim and in order, and the exact-excerpt check rejected
+    /// the whole quote, failing the stage.
+    #[test]
+    fn an_elided_excerpt_matches_the_wording_it_keeps() {
+        let source = "审稿中大量工作是核对性劳动——检查引用是否真实（`future-paper` 已具备检索能力，但未封装成“自动核对 DOI”的流程）、数字是否自洽（表内加总、统计量与 p 值一致性）、图表与正文是否矛盾。";
+        let excerpt =
+            "审稿中大量工作是核对性劳动——检查引用是否真实……数字是否自洽……图表与正文是否矛盾";
+        assert!(!contains(source, excerpt));
+        assert!(contains_excerpt(source, excerpt));
+        assert!(contains_excerpt(
+            source,
+            "核对性劳动——检查引用是否真实…数字是否自洽"
+        ));
+        assert!(contains_excerpt(
+            source,
+            "核对性劳动——检查引用是否真实...数字是否自洽"
+        ));
+        let window = excerpt_window(source, excerpt, 200).unwrap();
+        assert!(window.contains("（`future-paper` 已具备检索能力"));
+        assert!(window.contains("图表与正文是否矛盾"));
+    }
+
+    /// Elision drops text; it never licenses different words or a new order.
+    #[test]
+    fn an_elided_excerpt_keeps_the_quoted_order_and_words() {
+        let source = "Keep data. Choose SQLite.";
+        assert!(contains_excerpt(source, "Keep data.……Choose SQLite."));
+        assert!(!contains_excerpt(source, "Choose SQLite.……Keep data."));
+        assert!(!contains_excerpt(source, "Keep data.……PostgreSQL."));
+        assert!(!contains_excerpt(source, "……"));
+        assert!(excerpt_window(source, "Keep data.……PostgreSQL.", 200)
+            .unwrap()
+            .contains("Choose SQLite"));
+        assert!(excerpt_window(source, "Totally invented.", 200).is_none());
     }
 }
