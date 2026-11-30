@@ -712,6 +712,9 @@ pub(crate) fn child_sessions() -> std::collections::HashSet<String> {
 /// A model turn that cannot generate at least this much is not worth sending.
 const MIN_GENERATION_TOKENS: usize = 256;
 
+/// Request-only marker pointing to the Fusion segment cut by the output limit.
+pub(crate) const REASONING_CONTINUATION_ENTRY: &str = "fusion_reasoning_continuation_entry";
+
 /// Guard every actual model turn, including tools and generated history.
 pub(crate) struct ContextProvider {
     pub provider: Arc<dyn crate::types::LLMProvider>,
@@ -768,14 +771,9 @@ impl crate::types::LLMProvider for ContextProvider {
         &self,
         mut request: crate::llm::schema::ModelRequest,
     ) -> Result<tokio_stream::wrappers::ReceiverStream<crate::llm::schema::ModelStreamEvent>> {
-        // The journal keeps every turn's reasoning, and a thinking-format API
-        // only demands it back on a turn that called a tool. A report stage has
-        // no such round trip, so replaying its own earlier thinking buys
-        // nothing while being charged against the window twice: once when it
-        // was produced, again on every request that carries it. 2026-11-25 a
-        // moderator spent 130 KB of its output budget thinking, and the
-        // continuation and repair requests replayed that thinking until the
-        // window had no room left to generate an answer at all.
+        let continuation = take_continuation_reasoning(&mut request);
+        // Keep native reasoning only for tool round trips. The one segment a
+        // reasoning-only continuation needs is added back as bounded text.
         without_replayed_reasoning(&mut request);
         let text_bytes = request_context_bytes(&request)?;
         // Tool results and repair history can use more space than the initial
@@ -794,7 +792,7 @@ impl crate::types::LLMProvider for ContextProvider {
             }
             visible -= 1;
         };
-        let bytes = text_bytes
+        let mut bytes = text_bytes
             .saturating_add(guidance.len())
             .saturating_add(image_tokens);
         request.system_prompt.push_str(&guidance);
@@ -812,8 +810,8 @@ impl crate::types::LLMProvider for ContextProvider {
         } else {
             0
         };
-        let output = (self.settings.max_output_tokens.max(0) as usize)
-            .min(remaining.saturating_sub(repair_reserve));
+        let available = remaining.saturating_sub(repair_reserve);
+        let mut output = (self.settings.max_output_tokens.max(0) as usize).min(available);
         if output < MIN_GENERATION_TOKENS {
             // Everything the window can hold is already history. Finish the
             // reply instead of failing the step: the visible text produced so
@@ -837,6 +835,27 @@ impl crate::types::LLMProvider for ContextProvider {
             drop(tx);
             return Ok(tokio_stream::wrappers::ReceiverStream::new(rx));
         }
+        if let Some((index, reasoning)) = continuation {
+            // Keep the original images and repair reserve. Use spare context
+            // first and keep at least half of the baseline generation budget.
+            let room = available.saturating_sub((output / 2).max(MIN_GENERATION_TOKENS));
+            const INTRO: &str = "[Working notes from your unfinished attempt. Use them as unverified context and give only the requested public answer. Do not quote the notes.]\n";
+            // Match request_context_bytes' accounting for a text block.
+            let room = room.saturating_sub(INTRO.len() + 32);
+            let start = reasoning.ceil_char_boundary(reasoning.len().saturating_sub(room));
+            if let Some(notes) = reasoning
+                .get(start..)
+                .filter(|text| !text.trim().is_empty())
+            {
+                let content = format!("{INTRO}{notes}");
+                let cost = content.len() + 32;
+                request.messages[index]
+                    .content
+                    .push(crate::types::ContentBlock::text(content));
+                bytes += cost;
+                output = output.min(available - cost);
+            }
+        }
         future_fusion::guard_context(bytes, self.settings.context_window, output)?;
         if visible > 0 {
             let user = request
@@ -856,6 +875,33 @@ impl crate::types::LLMProvider for ContextProvider {
             .stream_model_with_fusion_output_limit(request, output.min(i32::MAX as usize) as i32)
             .await
     }
+}
+
+/// Read only the cut segment flagged by the run loop. The marker and the text
+/// made from it live in the outbound request, never in the original messages.
+fn take_continuation_reasoning(
+    request: &mut crate::llm::schema::ModelRequest,
+) -> Option<(usize, String)> {
+    let continuation = request
+        .messages
+        .last_mut()
+        .filter(|msg| msg.role == "user")?;
+    let entry = continuation
+        .metadata
+        .as_mut()?
+        .remove(REASONING_CONTINUATION_ENTRY)?;
+    let id = entry.as_str()?;
+    let (index, message) = request
+        .messages
+        .iter()
+        .enumerate()
+        .rfind(|(_, msg)| msg.role == "assistant" && msg.journal_entry_id() == Some(id))?;
+    // Tool-bound thinking already travels in the provider's native format.
+    if message.has_tool_calls() || !message.text().trim().is_empty() {
+        return None;
+    }
+    let reasoning = message.reasoning_text();
+    (!reasoning.trim().is_empty()).then_some((index, reasoning))
 }
 
 /// Drop a turn's reasoning from the wire while leaving the journal untouched.
