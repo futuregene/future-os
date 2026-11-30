@@ -331,6 +331,7 @@ impl Loop {
         // Whether the cut that scheduled the continuation had already written
         // visible text. Decides which instruction the continuation carries.
         let mut output_limit_continuation_had_visible_output = false;
+        let mut output_limit_continuation_reasoning_entry = None;
         let mut output_limit_continuations = 0;
         let mut fusion_report_prefix = None;
         let fusion_inner = matches!(
@@ -687,12 +688,9 @@ impl Loop {
                 work_messages.push(retry);
             }
             if output_limit_continuation_pending {
-                // A cut mid-reply leaves a prefix the model can keep extending;
-                // a cut where the whole budget went to reasoning leaves nothing
-                // visible to extend (and that reasoning is filtered out before
-                // the request), so telling the model to "continue where it
-                // stopped" would point at content it cannot see. Ask for the
-                // answer itself and keep the configured generation settings.
+                // A cut mid-reply leaves a prefix the model can extend. If
+                // there was only reasoning, ask for the answer itself. Fusion
+                // can supply the previous segment as working notes.
                 let instruction = if output_limit_continuation_had_visible_output {
                     "[Your previous response was cut off by the model's output limit. Continue exactly where it stopped: keep writing the same answer or the same tool call from the point it broke off. Do not restart the answer, do not repeat text already delivered, and do not redo tool calls that already ran.]"
                 } else {
@@ -703,6 +701,12 @@ impl Loop {
                     content: vec![ContentBlock::text(instruction)],
                     ..Default::default()
                 };
+                if let Some(entry_id) = &output_limit_continuation_reasoning_entry {
+                    continuation.metadata = Some(serde_json::Map::from_iter([(
+                        crate::fusion::REASONING_CONTINUATION_ENTRY.into(),
+                        serde_json::json!(entry_id),
+                    )]));
+                }
                 continuation.ensure_journal_entry_id();
                 work_messages.push(continuation);
             }
@@ -1903,6 +1907,9 @@ impl Loop {
                             shell_result: None,
                         });
                     }
+                    output_limit_continuation_reasoning_entry = fusion_continuation_entry
+                        .clone()
+                        .filter(|_| !produced_visible_output && reasoning_bytes > 0);
                     if fusion_continuation_entry.is_some() {
                         fusion_report_prefix = fusion_continuation_entry;
                     }
@@ -1968,6 +1975,7 @@ impl Loop {
             fusion_report_prefix = None;
             output_limit_continuation_pending = false;
             output_limit_continuation_had_visible_output = false;
+            output_limit_continuation_reasoning_entry = None;
 
             if fusion_stage == Some(crate::fusion::ParentStage::Routing)
                 && (tool_calls.len() != 1 || tool_calls[0].function.name != "fusion")
@@ -4885,6 +4893,93 @@ mod tests {
                 assert_eq!(suffix[AgentMessage::FUSION_REPORT_PREFIX_KEY], prefix);
             }
         }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn fusion_reasoning_only_continuation_carries_the_latest_notes_on_the_wire() {
+        let cut = |text| {
+            Script::Events(vec![
+                ModelStreamEvent::ReasoningDelta {
+                    id: "r".into(),
+                    text,
+                },
+                ModelStreamEvent::Finish {
+                    reason: FinishReason::Length,
+                    usage: None,
+                },
+            ])
+        };
+        let provider = ScriptedProvider::new(vec![
+            cut("First notes".into()),
+            cut(format!(
+                "Beginning of long notes\n{}\nLatest deduction",
+                "界".repeat(8_000)
+            )),
+            Script::Events(vec![ev_text("Final public answer"), ev_stop()]),
+        ]);
+        let guarded = crate::fusion::ContextProvider {
+            provider: provider.clone(),
+            user_images: crate::fusion::UserImageContext::default(),
+            settings: future_fusion::StepSettings {
+                thinking_level: "high".into(),
+                context_window: 16_384,
+                max_output_tokens: 4_096,
+                max_public_bytes: 4_096,
+                report_revision: 0,
+                user_image_limit: 0,
+                timeout_ms: 300_000,
+                idle_timeout_ms: None,
+                retry_reason: None,
+            },
+        };
+        let mut loop_ = Loop::new(Arc::new(guarded), "mock");
+        loop_.config.max_retries = 0;
+        loop_.fusion_context = Some(crate::fusion::ContextScope::Inner(Arc::new(
+            future_fusion::Snapshot {
+                workspace: String::new(),
+                root: String::new(),
+                files: vec![],
+                directories: vec![],
+                excluded: vec![],
+                user_images: vec![],
+                unavailable_user_images: 0,
+                capture_started_at: 0,
+                capture_finished_at: 0,
+            },
+        )));
+        let (answer, messages) = loop_
+            .run_streaming_with_messages(
+                user_messages("Original task"),
+                &StreamContext::default(),
+                noop_on_text,
+                |_| {},
+                None,
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(answer, "Final public answer");
+        assert_eq!(messages.len(), 4);
+        assert_eq!(messages[1].reasoning_text(), "First notes");
+        assert!(messages[1].text().is_empty());
+        assert!(messages[2].text().is_empty());
+        let requests = provider.requests.lock();
+        assert_eq!(requests.len(), 3);
+        assert!(requests[1]
+            .iter()
+            .any(|msg| msg.role == "assistant" && msg.text().ends_with("First notes")));
+        let latest_notes: Vec<_> = requests[2]
+            .iter()
+            .filter(|msg| msg.role == "assistant" && !msg.text().is_empty())
+            .map(AgentMessage::text)
+            .collect();
+        assert_eq!(latest_notes.len(), 1);
+        assert!(latest_notes[0].ends_with("Latest deduction"));
+        assert!(!latest_notes[0].contains("Beginning of long notes"));
+        assert!(!latest_notes[0].contains("First notes"));
+        assert!(requests[2]
+            .iter()
+            .all(|msg| msg.reasoning_text().is_empty()));
     }
 
     #[tokio::test(flavor = "current_thread")]
