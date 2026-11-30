@@ -164,10 +164,45 @@ function applyRunToMessage(message: AgentMessage, run: StoredRun): AgentMessage 
     terminationNotice,
     terminationTitle,
     runError: run.errorMessage ?? message.runError,
-    status: failed ? "failed" : (message.status ?? "complete"),
+    // Every caller reaches this with a settled run, so the reply cannot still be
+    // live: a bubble the view kept drawing past its run's end must lose
+    // `streaming`, or its footer keeps a ticking timer and a generating dot with
+    // no run behind them. A failure the journal already reported survives.
+    status: failed || message.status === "failed" ? "failed" : "complete",
     durationMs: message.durationMs ?? runDurationMs(run),
     createdAt: replyTime ?? message.createdAt,
   };
+}
+
+/**
+ * Settle the live reply(s) of a run the backend has already finished.
+ *
+ * A live bubble can outlive its run. The view draws one while it is attached to
+ * the run, and only a reload that carries the persisted reply takes it down —
+ * reconciliation deliberately keeps a streaming row the page does not contain.
+ * A conversation opened in its run's last seconds lands in exactly that gap: the
+ * first paint builds the bubble, the settle reload comes back before the
+ * persisted reply is readable, and the bubble stays. By then the run row is
+ * terminal, so `activeRunId` is null and every settle path — the terminal push,
+ * the shell's one-second answer, the polls — returns early: nothing owns the
+ * bubble any more, and its timer counts for as long as the thread stays open
+ * (measured 2026-11-30: 19m 9s on a run that ended at 14m 11s).
+ *
+ * The row is the truth, so stamp what it says. The caller still reloads the
+ * history: this stops the clock when that reload cannot bring the reply.
+ */
+export function settleStreamingReplies(messages: AgentMessage[], run: StoredRun): AgentMessage[] {
+  let settled = false;
+  const next = messages.map((message) => {
+    if (message.role !== "assistant" || message.status !== "streaming" || message.runId !== run.id)
+      return message;
+    settled = true;
+    // `runStartedAt` anchors a live timer; a settled reply measures itself by
+    // `durationMs`, and keeping the anchor would let a later re-entry into the
+    // live lane count from a start it no longer has.
+    return { ...applyRunToMessage(message, run), runStartedAt: null };
+  });
+  return settled ? next : messages;
 }
 
 /** The run's persisted start, including the creation time for legacy rows. */

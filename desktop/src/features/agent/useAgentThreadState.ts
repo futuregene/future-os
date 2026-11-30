@@ -1,4 +1,4 @@
-import type { MessageAttachment } from "@future-os/thread-projection";
+import type { AgentMessage, MessageAttachment } from "@future-os/thread-projection";
 import type {
   StoredRun,
   StoredThread,
@@ -9,6 +9,7 @@ import { abortRun, getRun } from "../../integrations/storage/threadStore";
 import { useCommittedRef } from "../../lib/useCommittedRef";
 import { usePolling } from "../../lib/usePolling";
 import { restoreComposerDraft } from "./composerDraft";
+import { settleStreamingReplies } from "./history/runHistoryProjection";
 import {
   clearPromptSendInFlight,
   isPromptSendInFlight,
@@ -59,6 +60,20 @@ function activeRunIdOf(recentRun: StoredRun | null): string | null {
     && recentRun.status !== "queued"
     ? recentRun.id
     : null;
+}
+
+/**
+ * The run whose live bubble this view is still drawing, if the bubble names one.
+ *
+ * A bubble can outlive its run (`settleStreamingReplies`), and by then no other
+ * signal here knows the run: `recentRun` is terminal, and `sendingRef` was
+ * released with the pipeline. The bubble itself is the last place the run id
+ * survives.
+ */
+function streamingReplyRunId(messages: readonly AgentMessage[]): string | null {
+  return messages.find(message =>
+    message.role === "assistant" && message.status === "streaming" && message.runId,
+  )?.runId ?? null;
 }
 
 export function useAgentThreadState({
@@ -194,35 +209,51 @@ export function useAgentThreadState({
     // run, so that run is the one to read — never a bubble an earlier run left.
     const localSend = sendingRef.current ? localSendRef.current : null;
     const runId = sendingRef.current ? localSend?.runId ?? null : activeRunId;
-    if (!runId)
+    // With nothing in flight this view can still be drawing a run: a bubble that
+    // outlived its run has no owner left, because every other settle path is
+    // keyed on `activeRunId` and the terminal row already took that away. Read
+    // the run the bubble names instead of returning on it.
+    const orphanedRunId = runId || sendingRef.current
+      ? null
+      : streamingReplyRunId(messagesRef.current);
+    const watchedRunId = runId ?? orphanedRunId;
+    if (!watchedRunId)
       return;
-    const latest = await getRun(runId).catch(() => null);
+    const latest = await getRun(watchedRunId).catch(() => null);
     // Re-check after the await: the send may have settled, been abandoned, or
-    // been replaced while the read was in flight.
+    // been replaced while the read was in flight, and an orphaned bubble may
+    // have been replaced by its persisted reply.
     if (
       !latest
-      || latest.id !== runId
+      || latest.id !== watchedRunId
       || latest.threadId !== threadId
       || writerRef.current !== setMessages
       || !matchesSettledRun(latest.status)
       || (sendingRef.current
         ? localSendRef.current !== localSend
         : activeRunId !== runId)
+      || (orphanedRunId !== null
+        && streamingReplyRunId(messagesRef.current) !== orphanedRunId)
     ) {
       return;
     }
     if (localSend)
       abandonSend();
     setRecentRun(latest);
+    if (orphanedRunId !== null)
+      setMessages(current => settleStreamingReplies(current, latest));
     // A re-attached run has its own settle effect: clearing `activeRunId`
-    // reloads the persisted reply (`useRunReattach`). An abandoned send has no
-    // such effect, so its reload is issued here.
-    if (localSend)
+    // reloads the persisted reply (`useRunReattach`). Neither an abandoned send
+    // nor a bubble that outlived its run has one, so their reload is issued
+    // here — it is what brings the reply the row measured (its token count comes
+    // from the provider, not from the live lane's tally).
+    if (localSend || orphanedRunId !== null)
       void reloadThreadHistory(threadId, true);
   }, [
     abandonSend,
     activeRunId,
     localSendRef,
+    messagesRef,
     reloadThreadHistory,
     sendingRef,
     setMessages,

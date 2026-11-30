@@ -4,7 +4,7 @@ import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { renderHook } from "../../test/renderHook";
 import { loadComposerDraft, saveComposerDraft } from "./composerDraft";
-import { clearThreadMessageSnapshots } from "./threadMessageCache";
+import { clearThreadMessageSnapshots, setThreadMessageSnapshot } from "./threadMessageCache";
 import { useAgentThreadState } from "./useAgentThreadState";
 
 const storage = vi.hoisted(() => ({
@@ -542,6 +542,71 @@ describe("the shell's one-second streaming answer", () => {
 
     expect(view.current.recentRun?.status).toBe("completed");
     expect(storage.getSessionEntriesPage.mock.calls.length).toBeGreaterThan(loads);
+    view.unmount();
+  });
+
+  /** A warm snapshot holding the live bubble of a run this view never attached to. */
+  function seedLiveBubble(runId: string) {
+    setThreadMessageSnapshot("lifecycle-thread", "session-a", [
+      {
+        id: "u1",
+        role: "user",
+        authorKey: "author.you",
+        content: "question",
+        status: "complete",
+        createdAt: new Date(time).toISOString(),
+      },
+      {
+        id: `stream_${runId}`,
+        role: "assistant",
+        authorKey: "author.researchCopilot",
+        content: "answer",
+        status: "streaming",
+        runId,
+        runStartedAt: time,
+        createdAt: new Date(time).toISOString(),
+      },
+    ]);
+  }
+
+  it("stops the clock on a live bubble that outlived its run", async () => {
+    // Reported 2026-11-30: a conversation was opened one second before its run
+    // ended, so the first paint built a live bubble; the settle reload came back
+    // before the persisted reply was readable, and reconciliation keeps a
+    // streaming row the page does not carry. The run row was terminal by then, so
+    // `activeRunId` was null and every settle path returned early: the reply still
+    // read "19m 9s" with a generating dot minutes after its run had ended.
+    const ended: StoredRun = { ...running, id: "orphan-run", status: "completed", endedAt: time + 851_457 };
+    latest = null;
+    streaming = false;
+    seedLiveBubble(ended.id);
+    storage.getRun.mockImplementation(async () => ended);
+
+    const view = await mount();
+    await act(async () => {});
+
+    const reply = view.current.messages.find(message => message.runId === ended.id);
+    expect(reply?.status).toBe("complete");
+    expect(reply?.durationMs).toBe(851_457);
+    expect(reply?.runStartedAt).toBeNull();
+    expect(storage.getRun).toHaveBeenCalledWith(ended.id);
+    view.unmount();
+  });
+
+  it("leaves a bubble alone while its run row still says it runs", async () => {
+    // The read decides, never the absence of a run in this view: freezing a live
+    // reply as complete would drop its stop button while the Agent kept working.
+    latest = null;
+    streaming = false;
+    seedLiveBubble(running.id);
+    storage.getRun.mockImplementation(async () => running);
+
+    const view = await mount();
+    await act(async () => {});
+
+    const reply = view.current.messages.find(message => message.runId === running.id);
+    expect(reply?.status).toBe("streaming");
+    expect(reply?.durationMs).toBeUndefined();
     view.unmount();
   });
 
