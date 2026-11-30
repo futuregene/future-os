@@ -2249,9 +2249,8 @@ describe("app shell workspace handlers", () => {
       await Promise.resolve();
       await Promise.resolve();
     });
-    // The site's public page, not the console's `#plan` view: that one needs a
-    // console session the desktop's login does not carry into the browser.
-    expect(mocks.hooks.openExternalUrl).toHaveBeenCalledWith("https://future.example/plans");
+    // The console's "我的订阅" view, where the plan's live quota window lives.
+    expect(mocks.hooks.openExternalUrl).toHaveBeenCalledWith("https://future.example/platform/#plan");
     view.unmount();
   });
 
