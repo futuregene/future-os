@@ -1514,21 +1514,27 @@ const handlers: Record<string, (args: any) => unknown> = {
     createdAt: "2026-03-02T08:00:00Z",
   }),
   get_future_balance: () => ({ credits: 842.5 }),
-  get_future_token_plan: () => ({
-    active: true,
-    planCode: "plus",
-    name: "Plus",
-    status: "active",
-    startsAt: "2026-11-01T00:00:00Z",
-    endsAt: "2026-12-25T15:59:00Z",
-    windowStart: "2026-11-26T00:00:00Z",
-    windowEnd: "2026-11-26T04:00:00Z",
-    windowResetsAt: "2026-11-26T04:00:00Z",
-    grantedCredits: 5,
-    usedCredits: 1.5,
-    remainingCredits: 3.5,
-    eligibleModels: ["deepseek-v3"],
-  }),
+  // `?plan=none` answers the record of an account that never subscribed: the
+  // account page draws its guide and the account menu draws no plan row. Any
+  // other query (or none) is the live Plus subscription below.
+  get_future_token_plan: () => (typeof window !== "undefined"
+    && new URLSearchParams(window.location.search).get("plan") === "none"
+    ? { active: false, grantedCredits: 5, usedCredits: 0, remainingCredits: 0, eligibleModels: [] }
+    : {
+        active: true,
+        planCode: "plus",
+        name: "Plus",
+        status: "active",
+        startsAt: "2026-11-01T00:00:00Z",
+        endsAt: "2026-12-25T15:59:00Z",
+        windowStart: "2026-11-26T00:00:00Z",
+        windowEnd: "2026-11-26T04:00:00Z",
+        windowResetsAt: "2026-11-26T04:00:00Z",
+        grantedCredits: 5,
+        usedCredits: 1.5,
+        remainingCredits: 3.5,
+        eligibleModels: ["deepseek-v3"],
+      }),
   start_future_login: () => ({ loginUrl: "https://future-os.cn/login", expiresAt: Date.now() + 300_000 }),
   poll_future_login: () => ({ status: "pending" }),
   logout_future_provider: () => null,

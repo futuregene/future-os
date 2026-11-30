@@ -1,37 +1,39 @@
+import type { FutureTokenPlan } from "../../../integrations/agent/providers";
 import { useEffect, useState } from "react";
 import { getFutureTokenPlan, peekFutureTokenPlan } from "../../../integrations/agent/providers";
 import { onFutureEvent } from "../../../lib/futureEvents";
 
 /**
- * Whether the signed-in account has a live token-plan subscription.
+ * The signed-in account's plan, or `null` when nothing is known — signed out,
+ * the community edition, or the platform could not be asked.
  *
- * `null` means unknown — signed out, the community edition, or the platform
- * could not be asked — and callers must not gate on it: a failed read must not
- * look like a missing subscription and lock models the account can actually
- * call.
+ * The whole snapshot is returned, not just `active`: the account menu names the
+ * plan, and a caller that only gates on it reads `.active`. `null` means
+ * unknown, so callers must not gate on it — a failed read must not look like a
+ * missing subscription and lock models the account can actually call.
  *
  * One read per app session. It reuses the cached snapshot the account page
  * shows instead of fetching again, and drops that cache when the credential
  * changes or a run ends — the plan's window usage moves with every model call,
  * and a subscription can lapse between sessions.
  */
-export function useFutureSubscription(enabled: boolean): boolean | null {
-  const [active, setActive] = useState<boolean | null>(() => peekFutureTokenPlan()?.active ?? null);
+export function useFutureSubscription(enabled: boolean): FutureTokenPlan | null {
+  const [plan, setPlan] = useState<FutureTokenPlan | null>(() => peekFutureTokenPlan());
 
   useEffect(() => {
     if (!enabled) {
-      setActive(null);
+      setPlan(null);
       return;
     }
     let cancelled = false;
     getFutureTokenPlan().then(
-      (plan) => {
+      (next) => {
         if (!cancelled)
-          setActive(plan.active);
+          setPlan(next);
       },
       () => {
         if (!cancelled)
-          setActive(null);
+          setPlan(null);
       },
     );
     return () => {
@@ -42,7 +44,7 @@ export function useFutureSubscription(enabled: boolean): boolean | null {
   // A credential change means the subscription belongs to an account that may
   // no longer be the one signed in; until the next read, nothing is known.
   useEffect(
-    () => onFutureEvent("future-auth-changed", () => setActive(null)),
+    () => onFutureEvent("future-auth-changed", () => setPlan(null)),
     [],
   );
 
@@ -55,13 +57,13 @@ export function useFutureSubscription(enabled: boolean): boolean | null {
       // now used up, and a subscription bought while the app was open must stop
       // greying the picker without a restart.
       getFutureTokenPlan(true).then(
-        (plan) => {
+        (next) => {
           if (!cancelled)
-            setActive(plan.active);
+            setPlan(next);
         },
         () => {
           if (!cancelled)
-            setActive(null);
+            setPlan(null);
         },
       );
     });
@@ -71,5 +73,5 @@ export function useFutureSubscription(enabled: boolean): boolean | null {
     };
   }, [enabled]);
 
-  return active;
+  return plan;
 }
