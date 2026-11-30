@@ -626,12 +626,12 @@ function ReadyAppShell({
     getFutureEnvironment().then(env => openExternalUrl(`${env.platformUrl}/platform/#recharge`)).catch(() => {});
   };
 
-  // Where the plan row goes: the site's public subscription page, the same
-  // destination the account page's own button takes. The console's `#plan` view
-  // needs the console's web session, which a desktop login does not carry into
-  // the external browser, so it would open the marketing home instead.
+  // The plan row is management, not purchase: it opens the console's
+  // "我的订阅" view (`#plan`), the page that shows the live quota window, its
+  // usage and the renewal date. Buying or renewing stays on the site's public
+  // `/plans` page, which the account page's "去订阅" takes.
   const handleOpenSubscription = () => {
-    getFutureEnvironment().then(env => openExternalUrl(`${env.platformUrl}/plans`)).catch(() => {});
+    getFutureEnvironment().then(env => openExternalUrl(`${env.platformUrl}/platform/#plan`)).catch(() => {});
   };
 
   const handleOpenUpdate = () => {
