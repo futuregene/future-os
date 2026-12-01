@@ -1140,10 +1140,9 @@ Requires authentication: future auth login, or set the FUTURE_API_KEY environmen
 /// `future mcp` group help.
 pub const MCP_GROUP_HELP: &str = r#"future mcp — configure MCP servers and call their tools
 
-Servers are configured in ~/.future/mcp.json and are reached one of two ways:
-a local process speaking MCP over stdio, or a Streamable HTTP endpoint. The
-FutureOS agent has no MCP client, so this CLI is how an MCP server is reached
-from an agent session.
+Servers use a local process over stdio or a Streamable HTTP endpoint.
+Terminal commands manage ~/.future/mcp.json. OS-sandboxed FutureOS shells
+manage their own shared registry and can also call user-configured servers.
 
 Usage:
   future mcp list [--json|--format text|json|toon]

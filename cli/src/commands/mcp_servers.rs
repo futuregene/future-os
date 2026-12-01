@@ -1,7 +1,7 @@
 //! `future mcp` — configure Model Context Protocol servers and call their tools.
 //!
 //! FutureOS has no MCP client inside the agent, so this group is the one place
-//! an MCP server can be reached: it owns the server list (`~/.future/mcp.json`)
+//! an MCP server can be reached: it owns the global and sandbox server lists
 //! and the four steps of using one — list servers, page their tools, read one
 //! tool's schema, then call it.
 //!
@@ -18,10 +18,12 @@ use crate::commands::mcp_client::{
 };
 use crate::flags::{parse_flags, Flags};
 use crate::output::Output;
+use future_agent::sandbox::{paths::canonicalize_existing, sandbox_mcp_dir, SANDBOX_MCP_DIR_ENV};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tokio::io::AsyncBufReadExt;
 
@@ -48,8 +50,30 @@ const MAX_SUGGESTIONS: usize = 5;
 /// It sits at the FutureOS home root (beside `agent/`), not inside it: these
 /// servers belong to the CLI, and moving `FUTURE_HOME` must move them with it
 /// so an isolated instance cannot reach the real one's servers.
-pub fn config_path() -> PathBuf {
+fn user_config_path() -> PathBuf {
     future_agent::utils::future_home().join("mcp.json")
+}
+
+/// The writable registry for the calling shell. Only recognize the sandbox's
+/// directory for this FutureOS instance, so an explicit FUTURE_HOME redirect
+/// cannot inherit another instance's registry.
+pub fn config_path() -> PathBuf {
+    let path = user_config_path();
+    let sandbox_dir = sandbox_mcp_dir(path.parent().expect("MCP configuration has a parent"));
+    let Some(marker) = std::env::var_os(SANDBOX_MCP_DIR_ENV) else {
+        return path;
+    };
+    match canonicalize_existing(&sandbox_dir) {
+        Ok(directory) if directory.as_os_str() == marker.as_os_str() => directory.join("mcp.json"),
+        _ => path,
+    }
+}
+
+fn writable_config_path() -> Result<PathBuf, String> {
+    if std::env::var_os(SANDBOX_MCP_DIR_ENV).is_some_and(|marker| marker.is_empty()) {
+        return Err("the FutureOS sandbox MCP directory is unavailable".into());
+    }
+    Ok(config_path())
 }
 
 /// The configured MCP servers.
@@ -64,7 +88,18 @@ pub struct McpConfig {
 /// not an error — that is the state before the first `future mcp add`.
 pub fn load_config() -> Result<McpConfig, String> {
     let path = config_path();
-    let text = match std::fs::read_to_string(&path) {
+    let mut config = load_config_from(&path)?;
+    let user_path = user_config_path();
+    if path != user_path {
+        // A model-managed entry must never shadow a server explicitly set up
+        // by the user, including its enabled/disabled state.
+        config.servers.extend(load_config_from(&user_path)?.servers);
+    }
+    Ok(config)
+}
+
+fn load_config_from(path: &Path) -> Result<McpConfig, String> {
+    let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return Ok(McpConfig::default())
@@ -77,24 +112,54 @@ pub fn load_config() -> Result<McpConfig, String> {
     serde_json::from_str(&text).map_err(|error| format!("{} is not valid: {error}", path.display()))
 }
 
-/// Write the configuration, replacing the file atomically so a crash cannot
-/// leave a half-written server list behind.
-pub fn save_config(config: &McpConfig) -> Result<(), String> {
-    let path = config_path();
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|error| format!("could not create {}: {error}", parent.display()))?;
-    }
+/// Prepare the destination and serialize the read-modify-write across sessions.
+/// The lock stays in place since waiters may already have it open.
+fn lock_config(path: &Path) -> Result<std::fs::File, String> {
+    let parent = path.parent().expect("MCP configuration has a parent");
+    std::fs::create_dir_all(parent)
+        .map_err(|error| format!("could not create {}: {error}", parent.display()))?;
+    let lock_path = path.with_extension("json.lock");
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(&lock_path)
+        .map_err(|error| format!("could not open {}: {error}", lock_path.display()))?;
+    fs2::FileExt::try_lock_exclusive(&lock).map_err(|error| {
+        format!(
+            "could not acquire MCP configuration lock {}: {error}",
+            lock_path.display()
+        )
+    })?;
+    Ok(lock)
+}
+
+/// Atomically replace the registry with a fresh temporary file in the same
+/// directory. A fixed temporary name could already be a symlink.
+fn save_config_to(path: &Path, config: &McpConfig) -> Result<(), String> {
     let mut body = serde_json::to_string_pretty(config)
         .map_err(|error| format!("could not encode the MCP configuration: {error}"))?;
     body.push('\n');
-    let temp = path.with_extension("json.tmp");
-    std::fs::write(&temp, body)
-        .map_err(|error| format!("could not write {}: {error}", temp.display()))?;
-    std::fs::rename(&temp, &path).map_err(|error| {
-        let _ = std::fs::remove_file(&temp);
-        format!("could not replace {}: {error}", path.display())
-    })
+    let parent = path.parent().expect("MCP configuration has a parent");
+    let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(|error| {
+        format!(
+            "could not create an MCP configuration file in {}: {error}",
+            parent.display()
+        )
+    })?;
+    temp.write_all(body.as_bytes())
+        .map_err(|error| format!("could not write {}: {error}", temp.path().display()))?;
+    temp.persist(path)
+        .map_err(|error| format!("could not replace {}: {}", path.display(), error.error))?;
+    Ok(())
+}
+
+#[cfg(test)]
+fn save_config(config: &McpConfig) -> Result<(), String> {
+    let path = config_path();
+    let _lock = lock_config(&path)?;
+    save_config_to(&path, config)
 }
 
 /// The named server, or an error that says what the alternatives are.
@@ -1125,7 +1190,16 @@ fn mcp_add(args: &[String], out: &Output) -> Result<(), String> {
         headers.insert(key.to_string(), value.trim().to_string());
     }
 
-    let mut config = load_config()?;
+    let path = writable_config_path()?;
+    let _lock = lock_config(&path)?;
+    let mut config = load_config_from(&path)?;
+    let user_path = user_config_path();
+    if path != user_path && load_config_from(&user_path)?.servers.contains_key(&name) {
+        return Err(format!(
+            "MCP server '{name}' already exists in {}. Manage user-configured servers from outside the FutureOS sandbox.",
+            user_path.display()
+        ));
+    }
     if config.servers.contains_key(&name) {
         return Err(format!(
             "MCP server '{name}' already exists in {} — remove it first with `future mcp remove {name}`",
@@ -1152,7 +1226,7 @@ fn mcp_add(args: &[String], out: &Output) -> Result<(), String> {
             enabled: true,
         },
     );
-    save_config(&config)?;
+    save_config_to(&path, &config)?;
 
     let spec = &config.servers[&name];
     out.log(&format!(
@@ -1170,14 +1244,23 @@ const REMOVE_USAGE: &str = "Usage: future mcp remove <name>";
 fn mcp_remove(args: &[String], out: &Output) -> Result<(), String> {
     let flags = parse_flags(args, &[], &[], &[])?;
     let name = flags.exactly_one_positional("a server name", REMOVE_USAGE)?;
-    let mut config = load_config()?;
+    let path = writable_config_path()?;
+    let _lock = lock_config(&path)?;
+    let mut config = load_config_from(&path)?;
     if config.servers.remove(&name).is_none() {
+        let user_path = user_config_path();
+        if path != user_path && load_config_from(&user_path)?.servers.contains_key(&name) {
+            return Err(format!(
+                "MCP server '{name}' is configured in {}. Manage user-configured servers from outside the FutureOS sandbox.",
+                user_path.display()
+            ));
+        }
         return Err(format!(
             "no MCP server named '{name}' in {}",
             config_path().display()
         ));
     }
-    save_config(&config)?;
+    save_config_to(&path, &config)?;
     out.log(&format!(
         "Removed MCP server '{name}' from {}",
         config_path().display()
@@ -1491,6 +1574,48 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn sandbox_registry_keeps_user_servers_read_only_and_outside_reads_separate() {
+        let _lock = crate::test_env::lock_env().await;
+        let user_config = r#"{ "servers": { "user-server": { "command": "user-runtime" } } }"#;
+        let (home, _home_env) = home_with_config(Some(user_config));
+        let sandbox_dir = sandbox_mcp_dir(home.path());
+        std::fs::create_dir(&sandbox_dir).unwrap();
+        let sandbox_dir = canonicalize_existing(&sandbox_dir).unwrap();
+        let (out, _sink) = Output::memory();
+        {
+            let _env = crate::test_env::EnvGuard::set(&[(
+                SANDBOX_MCP_DIR_ENV,
+                sandbox_dir.as_os_str().to_owned(),
+            )]);
+            let active = sandbox_dir.join("mcp.json");
+            assert_eq!(config_path(), active);
+            mcp_add(
+                &args(&["sandbox-server", "--command", "sandbox-runtime"]),
+                &out,
+            )
+            .unwrap();
+            assert!(load_config_from(&active)
+                .unwrap()
+                .servers
+                .contains_key("sandbox-server"));
+            assert_eq!(load_config().unwrap().servers.len(), 2);
+            assert!(mcp_add(&args(&["user-server", "--command", "replacement"]), &out).is_err());
+            assert!(mcp_remove(&args(&["user-server"]), &out).is_err());
+            {
+                // An isolated override must not see the original sandbox registry.
+                let (_other, _other_env) = home_with_config(None);
+                assert!(load_config().unwrap().servers.is_empty());
+            }
+        }
+        assert_eq!(load_config().unwrap().servers.len(), 1);
+        assert_eq!(
+            std::fs::read_to_string(home.path().join("mcp.json")).unwrap(),
+            user_config
+        );
+        assert!(sandbox_dir.join("mcp.json").is_file());
+    }
+
     /// A missing file, a blank file and a file that cannot be read are three
     /// different states, and only the last one is an error: a blank file is
     /// what `save_config` leaves behind, not a broken configuration.
@@ -1552,10 +1677,8 @@ mod tests {
                 serde_json::from_str(&std::fs::read_to_string(home.join("mcp.json")).unwrap())
                     .unwrap();
             assert_eq!(written.servers["rea"].command.as_deref(), Some("rea"));
-            assert!(
-                !home.join("mcp.json.tmp").exists(),
-                "the temp file is renamed away, not left behind"
-            );
+            assert!(home.join("mcp.json.lock").is_file());
+            assert_eq!(std::fs::read_dir(&home).unwrap().count(), 2);
         }
 
         // A directory that cannot be created (a regular file is in the way) is
@@ -1583,10 +1706,8 @@ mod tests {
             )]);
             let error = save_config(&config).unwrap_err();
             assert!(error.contains("could not replace"), "{error}");
-            assert!(
-                !home.path().join("mcp.json.tmp").exists(),
-                "the temp file must not survive a failed replace"
-            );
+            assert!(home.path().join("mcp.json.lock").is_file());
+            assert_eq!(std::fs::read_dir(home.path()).unwrap().count(), 2);
         }
     }
 

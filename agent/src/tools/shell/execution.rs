@@ -209,10 +209,19 @@ pub(crate) async fn spawn_windows_restricted_shell(
     cwd: &Path,
     approved_capability: Option<&crate::sandbox::windows_request::ApprovedWriteCapability>,
 ) -> Result<String> {
-    let mut env_overrides = vec![(
-        std::ffi::OsString::from("PWD"),
-        cwd.as_os_str().to_os_string(),
-    )];
+    let mut env_overrides = vec![
+        (
+            std::ffi::OsString::from("PWD"),
+            cwd.as_os_str().to_os_string(),
+        ),
+        (
+            std::ffi::OsString::from(crate::sandbox::SANDBOX_MCP_DIR_ENV),
+            sandbox
+                .sandbox_mcp_dir()
+                .map(|path| path.as_os_str().to_os_string())
+                .unwrap_or_default(),
+        ),
+    ];
     if let Some(path) = path_with_own_dir(std::env::current_exe()) {
         env_overrides.push((std::ffi::OsString::from("PATH"), path.into()));
     }

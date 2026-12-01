@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 
 /// Backend selected for a prepared shell invocation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,7 +25,7 @@ pub struct SandboxBoundary {
 pub struct PreparedShell {
     pub program: String,
     pub args: Vec<String>,
-    pub env_delta: BTreeMap<String, Option<String>>,
+    pub env_delta: BTreeMap<String, Option<OsString>>,
     pub boundary: SandboxBoundary,
     /// Linux-only helper JSON. `into_command` copies it to an anonymous file
     /// and exposes that file as fixed FD 3 in the helper child; other backends
@@ -38,7 +39,7 @@ impl PreparedShell {
         Self {
             program: program.to_string(),
             args,
-            env_delta: BTreeMap::new(),
+            env_delta: BTreeMap::from([(super::SANDBOX_MCP_DIR_ENV.into(), None)]),
             boundary: SandboxBoundary {
                 backend: ShellBackend::Plain,
                 policy_digest: None,
@@ -223,7 +224,10 @@ mod tests {
         let (program, args) = crate::sandbox::shell_invocation(command);
         assert_eq!(prepared.program, program);
         assert_eq!(prepared.args, args);
-        assert!(prepared.env_delta.is_empty());
+        assert_eq!(
+            prepared.env_delta,
+            BTreeMap::from([(super::super::SANDBOX_MCP_DIR_ENV.into(), None)])
+        );
     }
 
     #[test]

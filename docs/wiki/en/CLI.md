@@ -235,11 +235,16 @@ future mcp serve rea                     # hold one session, take requests on st
 future mcp remove rea
 ```
 
-Servers live in `~/.future/mcp.json` (beside `agent/`, so `FUTURE_HOME` moves them
-with the instance) and are reached one of two ways: a local process speaking MCP
-over stdio (`"command"`), or a Streamable HTTP endpoint (`"url"`). The agent
-has no MCP client of its own, so this group is how an agent session reaches one:
-the skill or the user calls `future mcp` through the ordinary `shell` tool.
+An MCP server is a local process speaking stdio (`"command"`) or a Streamable
+HTTP endpoint (`"url"`). Agent sessions call `future mcp` through the `shell`
+tool.
+
+In a FutureOS shell with OS sandbox protection, `mcp add` and `mcp remove`
+write to `<FUTURE_HOME>/sandbox-mcp/mcp.json`. This registry is shared across
+workspaces for that FutureOS home. The shell can also use servers from the user
+registry at `<FUTURE_HOME>/mcp.json`, which takes precedence for matching names.
+In an ordinary terminal or a shell without OS sandbox protection, `future mcp`
+uses only the user registry. The default `FUTURE_HOME` is `~/.future`.
 
 An HTTP entry is one URL the client POSTs JSON-RPC messages to; the answer is
 either a JSON body or a server-sent-event stream, and the client reads until its
