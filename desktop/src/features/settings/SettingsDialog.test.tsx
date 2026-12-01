@@ -394,11 +394,11 @@ describe("settingsDialog dev-only environment tab", () => {
       "Providers",
       "Models",
       "Skills",
+      "Fusion",
       "Account",
       "Check for updates",
       "About",
       "Reset",
-      "Fusion",
     ]);
   });
 
