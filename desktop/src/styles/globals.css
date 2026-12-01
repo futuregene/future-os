@@ -1698,6 +1698,11 @@ body {
   background-clip: padding-box;
 }
 
+.settings-nav-scroll::-webkit-scrollbar-thumb,
+.settings-nav-scroll::-webkit-scrollbar-thumb:hover {
+  border-right: 0;
+}
+
 .floating-scrollbar {
   scrollbar-width: none;
 }

@@ -52,6 +52,7 @@ const NAV_GROUPS = [
       { icon: Boxes, labelKey: "dialog.tabs.providers", value: "providers" as const },
       { icon: Sparkles, labelKey: "dialog.tabs.models", value: "models" as const },
       { icon: Puzzle, labelKey: "dialog.tabs.skills", value: "skills" as const },
+      { icon: UserRoundGroup, labelKey: "dialog.tabs.fusion", value: "fusion" as const },
     ],
     labelKey: "dialog.nav.models",
   },
@@ -66,7 +67,6 @@ const NAV_GROUPS = [
   {
     items: [
       { icon: RotateCcw, labelKey: "dialog.tabs.reset", value: "reset" as const },
-      { icon: UserRoundGroup, labelKey: "dialog.tabs.fusion", value: "fusion" as const },
       { icon: FlaskConical, labelKey: "dialog.tabs.environment", value: "environment" as const, devOnly: true },
     ],
     labelKey: "dialog.nav.debug",
@@ -179,12 +179,17 @@ export function SettingsDialog({
         className="relative z-10 flex h-[min(45rem,calc(100vh-4rem))] w-full max-w-3xl overflow-hidden rounded-xl border border-line-soft bg-surface shadow-dialog"
         role="dialog"
       >
-        <nav className="flex w-52 shrink-0 flex-col border-r border-line-soft bg-surface-subtle p-3">
+        <nav
+          className={cn(
+            "settings-nav-scroll flex w-52 shrink-0 flex-col overflow-y-auto scroll-pt-13 border-r border-line-soft bg-surface-subtle px-3",
+            isTestBuild && "scroll-pb-9",
+          )}
+        >
           {/* Fourteen pages no longer fit one glance, so the column carries its own
               way to reach one by name. The field replaces the groups while it has
               text: a filtered rail that still printed all five group headings read
               as a list with holes in it. */}
-          <div className="pb-2">
+          <div className="sticky top-0 z-10 shrink-0 bg-surface-subtle pt-3 pb-2">
             <TextInput
               aria-label={t("dialog.search")}
               className="h-8 px-2 text-xs"
@@ -208,7 +213,7 @@ export function SettingsDialog({
           </div>
           {query
             ? (
-                <div className="flex-1 space-y-1 overflow-y-auto" data-settings-results>
+                <div className="grow space-y-1 pb-3" data-settings-results>
                   {results.length === 0
                     ? <p className="px-2 py-1 text-xs text-ink-muted">{t("dialog.searchNoResults")}</p>
                     : results.map(entry => (
@@ -225,7 +230,7 @@ export function SettingsDialog({
                 </div>
               )
             : (
-                <div className="flex-1 space-y-3 overflow-y-auto">
+                <div className="grow space-y-3 pb-3">
                   {NAV_GROUPS.map(group => (
                     <div key={group.labelKey} className="space-y-1">
                       <div className="px-2 pb-1 text-xs font-medium uppercase tracking-wide text-ink-muted">{t(group.labelKey)}</div>
@@ -277,9 +282,11 @@ export function SettingsDialog({
               Sized to its text (`w-fit`): one word in a block element painted
               the whole 184px nav column and read as a band, not a label — the
               same warning chip the About page shows as a `Badge`. */}
-          {build.data && !build.data.isRelease
+          {isTestBuild
             ? (
-                <div className="mt-3 w-fit max-w-full rounded bg-warning-soft px-2 py-1 text-xs text-warning">{t("dialog.testBuild")}</div>
+                <div className="sticky bottom-0 z-10 shrink-0 bg-surface-subtle pb-3">
+                  <div className="w-fit max-w-full rounded bg-warning-soft px-2 py-1 text-xs text-warning">{t("dialog.testBuild")}</div>
+                </div>
               )
             : null}
         </nav>

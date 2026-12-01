@@ -1043,16 +1043,17 @@ mod http_tests {
 
     fn fixture_creds() -> PairingCreds {
         let key_pair = nkeys::KeyPair::new_user();
+        let jwt_expires_at = now_secs() + 3600;
         PairingCreds {
             handshake_version: 1,
             secure: None,
             pair_id: "pair_test".to_string(),
             desktop_id: "desktop_test".to_string(),
             nkey_seed: key_pair.seed().unwrap().to_string(),
-            user_jwt: jwt(now_secs() + 3600),
+            user_jwt: jwt(jwt_expires_at),
             nats_url: "nats://127.0.0.1:1".to_string(),
             nats_ws_url: "ws://127.0.0.1:1".to_string(),
-            jwt_expires_at: now_secs() + 3600,
+            jwt_expires_at,
             control_url: None,
         }
     }
@@ -1999,9 +2000,9 @@ mod http_tests {
     }
 
     /// What `POST /v1/rooms` and the rotation endpoint answer with.
-    fn relay_grant() -> Value {
+    fn relay_grant(expires_at: i64) -> Value {
         json!({
-            "userJwt": jwt(now_secs() + 3600),
+            "userJwt": jwt(expires_at),
             "natsUrl": "tls://relay.test:4222",
             "natsWsUrl": "wss://relay.test",
         })
@@ -2022,7 +2023,7 @@ mod http_tests {
     async fn a_self_hosted_invitation_is_minted_against_the_relay_room() {
         let _home = HomeGuard::new("pairing-relay-mint");
         let relay = MockPlatform::start().await;
-        relay.push("/v1/rooms", 200, relay_grant());
+        relay.push("/v1/rooms", 200, relay_grant(now_secs() + 3600));
         let _env = RelayEnv::point_at(relay.url());
         let earliest_expiry = now_secs() + 300;
 
@@ -2105,16 +2106,17 @@ mod http_tests {
     async fn a_relay_credential_rotates_at_the_relay_that_issued_it() {
         let _home = HomeGuard::new("pairing-relay-refresh");
         let relay = MockPlatform::start().await;
-        relay.push("/client/v1/remote/auth/token", 200, relay_grant());
         let creds = fixture_relay_creds(relay.url());
-        let before = creds.jwt_expires_at;
+        let expires_at = creds.jwt_expires_at + 60;
+        relay.push("/client/v1/remote/auth/token", 200, relay_grant(expires_at));
 
         let rotated = refresh_bridge_jwt(creds).await.expect("the relay rotates");
 
         assert_eq!(rotated.nats_url, "tls://relay.test:4222");
         assert_eq!(rotated.nats_ws_url, "wss://relay.test");
         assert_eq!(rotated.control_url.as_deref(), Some(relay.url()));
-        assert!(rotated.jwt_expires_at >= before);
+        assert_eq!(rotated.user_jwt, jwt(expires_at));
+        assert_eq!(rotated.jwt_expires_at, expires_at);
         let requests = relay.requests();
         assert_eq!(
             requests.len(),
@@ -2138,7 +2140,7 @@ mod http_tests {
             404,
             json!({ "error": "room_unknown", "message": "No such room." }),
         );
-        relay.push("/v1/rooms", 200, relay_grant());
+        relay.push("/v1/rooms", 200, relay_grant(now_secs() + 3600));
         let creds = fixture_relay_creds(relay.url());
 
         let rotated = refresh_bridge_jwt(creds).await.expect("the room is remade");

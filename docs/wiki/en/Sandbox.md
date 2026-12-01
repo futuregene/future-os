@@ -77,6 +77,14 @@ Rules are stored in `~/.future/approval_rule.json` and the workspace's
 `.future/approval_rule.json`. Built-in protections precede user rules. Ordinary
 reads are not all intercepted; allowing a rule does not make its contents trusted.
 
+All execution modes share `<FUTURE_HOME>/mcp/mcp.json`. In an OS sandbox,
+`future mcp add` and `future mcp remove` request a registry update from the
+FutureOS agent automatically, without a user approval rule. This keeps the
+registry file protected from direct shell writes. FutureOS provisions writable
+storage at `<FUTURE_HOME>/mcp/sandbox/` for MCP runtimes and caches. Explicit
+path rules can restrict that storage. See [[CLI]] for how server registration
+affects launch permissions.
+
 Sandbox failures return to the model without automatic approval or replay. The model checks completed effects and prepares remaining work. macOS/Linux can declare precise read/write paths before execution; approval keeps the command sandboxed for one execution. Windows grants writes only and retains its ACL limitations. file means an existing file; subtree means an existing directory and descendants. Creating a file may require parent-directory access. Cards show the command, purpose, complete paths and access/scope with allow once/reject. Explicit macOS/Linux de-sandbox requests still authorize the whole command; approval does not establish safe replay.
 
 ## What this does not guarantee
