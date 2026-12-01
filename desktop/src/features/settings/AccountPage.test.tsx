@@ -441,7 +441,7 @@ describe("accountPage subscription", () => {
     expect(button(container, "Subscription details")).toBeTruthy();
   });
 
-  it("opens the site's subscription page while subscribed", async () => {
+  it("opens the console's 我的订阅 view while subscribed", async () => {
     mocks.getFutureTokenPlan.mockResolvedValue(ACTIVE_PLAN);
     const container = await renderPage({ balance: 12 });
 
@@ -449,7 +449,9 @@ describe("accountPage subscription", () => {
       button(container, "Subscription details")!.click();
     });
 
-    expect(mocks.openExternalUrl).toHaveBeenCalledExactlyOnceWith("https://platform.example.com/plans");
+    // Managing a live plan is the console view that shows its quota window;
+    // buying is the public plans page, which the no-subscription row opens.
+    expect(mocks.openExternalUrl).toHaveBeenCalledExactlyOnceWith("https://platform.example.com/platform/#plan");
   });
 
   it("sends a visitor without a subscription to the site's subscription page", async () => {

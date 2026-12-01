@@ -362,7 +362,8 @@ function ReadyAppShell({
   // is unknown (signed out, community edition, platform unreachable), and
   // unknown must not lock anything. The composer greys out catalogue models the
   // platform reserves for subscribers (only `future-free` today).
-  const subscriptionActive = useFutureSubscription(futureSessionStatus === "authenticated" && !communityEdition);
+  const futureSubscription = useFutureSubscription(futureSessionStatus === "authenticated" && !communityEdition);
+  const subscriptionActive = futureSubscription?.active ?? null;
   // Remote desktops (client role). Enabled for the whole session: the merged
   // conversation list is the chat section's own list, so a peer appearing must
   // update it without the user having visited the Remote Desktops screen first.
@@ -623,6 +624,14 @@ function ReadyAppShell({
 
   const handleRecharge = () => {
     getFutureEnvironment().then(env => openExternalUrl(`${env.platformUrl}/platform/#recharge`)).catch(() => {});
+  };
+
+  // The plan row is management, not purchase: it opens the console's
+  // "我的订阅" view (`#plan`), the page that shows the live quota window, its
+  // usage and the renewal date. Buying or renewing stays on the site's public
+  // `/plans` page, which the account page's "去订阅" takes.
+  const handleOpenSubscription = () => {
+    getFutureEnvironment().then(env => openExternalUrl(`${env.platformUrl}/platform/#plan`)).catch(() => {});
   };
 
   const handleOpenUpdate = () => {
@@ -2008,7 +2017,11 @@ function ReadyAppShell({
     futureSessionStatus,
     userEmail: futureEmail,
     communityEdition,
+    // Only a live plan is a subscription here; a lapsed one belongs to the
+    // renewal flow on the account page, not to this menu.
+    futureSubscription: futureSubscription?.active ? futureSubscription : null,
     onRecharge: handleRecharge,
+    onOpenSubscription: handleOpenSubscription,
     onOpenUpdate: handleOpenUpdate,
     skillIntroDismissed: appSettings.skillIntroDismissed,
     onDismissSkillIntro: () => void changeSettings({ skillIntroDismissed: true }),

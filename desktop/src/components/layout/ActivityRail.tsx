@@ -2,6 +2,7 @@ import type { LucideIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import type { DeviceFilter, MergedConversation, RemoteWorkspaceRow, RemoteWorkspaceTarget } from "../../features/remote-peer/mergeConversations";
 import type { RemotePeer } from "../../features/remote-peer/remotePeerClient";
+import type { FutureTokenPlan } from "../../integrations/agent/providers";
 import type { StoredThread, StoredWorkspace } from "../../integrations/storage/threadStore";
 import type { FutureSessionStatus } from "./hooks/useFutureAccount";
 import type { RemoteIndicator } from "./hooks/useRemoteStatus";
@@ -258,8 +259,12 @@ interface ActivityRailProps {
   futureSessionStatus?: FutureSessionStatus;
   /** Community edition deliberately keeps account identity and billing out of the footer. */
   communityEdition?: boolean;
+  /** The account's live plan, if it has one; a lapsed plan is not shown in the footer. */
+  futureSubscription?: FutureTokenPlan | null;
   /** Opens the recharge page in the system browser. */
   onRecharge?: () => void;
+  /** Opens the site's subscription page in the system browser. */
+  onOpenSubscription?: () => void;
   /** Opens the Settings dialog on the "Check for updates" tab. */
   onOpenUpdate?: () => void;
   /** The user acknowledged the Skills intro bubble; dot + bubble hide once set. */
@@ -338,6 +343,8 @@ export function ActivityRail({
   userEmail,
   communityEdition,
   onRecharge,
+  onOpenSubscription,
+  futureSubscription,
   onOpenUpdate,
   skillIntroDismissed,
   onDismissSkillIntro,
@@ -2799,7 +2806,9 @@ export function ActivityRail({
         hasUpdate={hasUpdate}
         onChange={onChange}
         onOpenUpdate={onOpenUpdate}
+        onOpenSubscription={onOpenSubscription}
         onRecharge={onRecharge}
+        subscription={futureSubscription}
         userEmail={userEmail}
       />
       {!floating ? <div className="pointer-events-none absolute inset-y-0 right-0 z-30 w-6 shadow-sidebar-divider" /> : null}

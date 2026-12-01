@@ -13,8 +13,8 @@ vi.mock("../../../integrations/agent/providers", () => ({
   peekFutureTokenPlan: () => peekFutureTokenPlan(),
 }));
 
-function plan(active: boolean): FutureTokenPlan {
-  return { active, grantedCredits: 0, usedCredits: 0, remainingCredits: 0, eligibleModels: [] };
+function plan(active: boolean, name = "Plus"): FutureTokenPlan {
+  return { active, name, grantedCredits: 0, usedCredits: 0, remainingCredits: 0, eligibleModels: [] };
 }
 
 function emit(name: "agent_end" | "future-auth-changed") {
@@ -28,11 +28,12 @@ describe("useFutureSubscription", () => {
     peekFutureTokenPlan.mockReturnValue(null);
   });
 
-  it("reports the plan the account has", async () => {
+  it("reports the plan the account has, snapshot and all", async () => {
     getFutureTokenPlan.mockResolvedValue(plan(true));
     const hook = renderHook(() => useFutureSubscription(true));
     await flushAsync();
-    expect(hook.current).toBe(true);
+    // The whole record, not just the flag: the account menu names the plan.
+    expect(hook.current).toMatchObject({ active: true, name: "Plus" });
     hook.unmount();
   });
 
@@ -40,7 +41,7 @@ describe("useFutureSubscription", () => {
     getFutureTokenPlan.mockResolvedValue(plan(false));
     const hook = renderHook(() => useFutureSubscription(true));
     await flushAsync();
-    expect(hook.current).toBe(false);
+    expect(hook.current).toMatchObject({ active: false });
     hook.unmount();
   });
 
@@ -66,14 +67,14 @@ describe("useFutureSubscription", () => {
     getFutureTokenPlan.mockResolvedValue(plan(true));
     const hook = renderHook(() => useFutureSubscription(true));
     await flushAsync();
-    expect(hook.current).toBe(true);
+    expect(hook.current).toMatchObject({ active: true });
 
     getFutureTokenPlan.mockResolvedValue(plan(false));
     await act(async () => {
       emit("agent_end");
       await Promise.resolve();
     });
-    expect(hook.current).toBe(false);
+    expect(hook.current).toMatchObject({ active: false });
     // Forced: the cache belongs to the run that just ended.
     expect(getFutureTokenPlan).toHaveBeenLastCalledWith(true);
     hook.unmount();
@@ -83,7 +84,7 @@ describe("useFutureSubscription", () => {
     getFutureTokenPlan.mockResolvedValue(plan(true));
     const hook = renderHook(() => useFutureSubscription(true));
     await flushAsync();
-    expect(hook.current).toBe(true);
+    expect(hook.current).toMatchObject({ active: true });
 
     act(() => emit("future-auth-changed"));
     expect(hook.current).toBeNull();
