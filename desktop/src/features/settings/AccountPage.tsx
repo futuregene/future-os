@@ -91,16 +91,27 @@ export function AccountPage({
     await openExternalUrl(`${platformUrl}/platform/#recharge`);
   }
 
-  // Both subscription actions land on the site's public subscription page.
-  // The console's `#plan` view needs a web login of its own — a desktop session
-  // does not carry over to the external browser — so deep-linking there opened
-  // the marketing home instead. `/plans` renders for everyone and shows the
-  // current tier (and its renewal) to a signed-in visitor.
-  async function handleOpenSubscriptionPage() {
+  // Two different destinations, because they answer two different questions.
+  // Buying or renewing is the site's public plans page, which renders for
+  // everyone. Managing a plan that already exists is the console's
+  // `#plan` view ("我的订阅"), which shows the live quota window and its usage
+  // — and, like any console view, needs the console's own web login.
+  async function handleOpenPlans() {
     if (!platformUrl)
       return;
     try {
       await openExternalUrl(`${platformUrl}/plans`);
+    }
+    catch (error) {
+      setActionError(errorMessage(error));
+    }
+  }
+
+  async function handleOpenMySubscription() {
+    if (!platformUrl)
+      return;
+    try {
+      await openExternalUrl(`${platformUrl}/platform/#plan`);
     }
     catch (error) {
       setActionError(errorMessage(error));
@@ -157,7 +168,7 @@ export function AccountPage({
         >
           <Button
             disabled={!platformUrl}
-            onClick={() => void handleOpenSubscriptionPage()}
+            onClick={() => void handleOpenMySubscription()}
             size="sm"
             variant="secondary"
           >
@@ -215,7 +226,7 @@ export function AccountPage({
       <SettingsRow description={t("account.planNone")} title={t("account.plan")}>
         <Button
           disabled={!platformUrl}
-          onClick={() => void handleOpenSubscriptionPage()}
+          onClick={() => void handleOpenPlans()}
           size="sm"
           variant="primary"
         >

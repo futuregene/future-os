@@ -1,5 +1,5 @@
 //! Stage two organizes existing statements; it does not contribute an analysis.
-use super::quotes::{contains, contains_report, expand, select_text};
+use super::quotes::{contains_excerpt, contains_report, excerpt_window, expand, select_text};
 use anyhow::{ensure, Context, Result};
 use future_fusion::parse_json;
 use serde::Deserialize;
@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) const INSTRUCTIONS: &str = r#"You are the moderator organizing the supplied analyses and deciding what is worth checking. Return ONLY JSON with these four arrays:
 {"consensus":[{"point":"existing shared view","sources":[{"participant":"P1","quote":"exact excerpt"}]}],"issues":[{"topic":"existing disagreement","stances":[{"participant":"P1","status":"stated","position":"faithful summary","quote":"exact excerpt"},{"participant":"P2","status":"not_mentioned","position":"","quote":""}]}],"excluded":[{"participant":"P1","quote":"exact excerpt of existing statement","reason":"why it is outside an existing boundary or unsuitable for continued discussion","basis":"exact excerpt of an existing task boundary from Decision input"}],"review_focus":["question whose resolution could change the conclusion or next action"]}
-For a participant citation, prefer a short exact quote from the visible response. When the response is a JSON object, quote_path may instead select a relevant string in that response, such as /answer or /support. Use quote_path /response only if the entire visible response is relevant and fits the report capacity.
+For a participant citation, prefer a short exact quote from the visible response. When the response is a JSON object, quote_path may instead select a relevant string in that response, such as /answer or /support. Use quote_path /response only if the entire visible response is relevant and fits the report capacity. A quote copies ONE contiguous span of that participant's wording: never reorder words and never stitch separate sentences together. If you leave a middle span out, mark the omission with an ellipsis (……) rather than joining the retained words silently. Escape every double quote inside a string value as \" so the object parses.
 1. Consensus is ONLY the intersection explicitly stated by EVERY supplied participant. Cite an exact excerpt from each participant. Agreement does not establish truth. Do not upgrade shared assumptions to verified facts.
 2. Issues contain ONLY materially different existing claims, with at least two explicitly stated positions. Include every supplied participant once; mark an unmentioned position as not_mentioned with empty position and quote. Silence is not opposition. Preserve qualifications; do not invent a conflict from complementary details or omissions.
 3. Excluded contains ONLY existing statements that exceed explicit task constraints/scope or are otherwise unsuitable under an existing boundary in Decision input. Quote both the statement and that boundary. Do not exclude a minority view, an unfamiliar approach or a statement merely because you think it is wrong. With no applicable existing boundary, do not invent one.
@@ -145,7 +145,7 @@ pub(super) fn can_synthesize_directly(mapping: &Value) -> bool {
 }
 
 pub(super) fn expand_citations(text: &str, prompt: &str) -> Result<String> {
-    let mut report: Value = parse_json(text)?;
+    let mut report = parse_mapping(text)?;
     ensure!(report.is_object(), "Mapping must be a JSON object");
     let (_, analyses) = prompt
         .rsplit_once("\nIndependent analyses:\n")
@@ -196,6 +196,16 @@ pub(super) fn expand_citations(text: &str, prompt: &str) -> Result<String> {
     Ok(report.to_string())
 }
 
+/// An unescaped inner double quote is the usual reason a map fails to parse,
+/// and the model cannot infer that from a bare position report.
+fn parse_mapping(text: &str) -> Result<Value> {
+    parse_json::<Value>(text).map_err(|error| {
+        anyhow::anyhow!(
+            "{error}; the map must be one JSON object and every double quote inside a string value must be escaped as \\\""
+        )
+    })
+}
+
 pub(super) fn validate_sources(text: &str, prompt: &str) -> Result<()> {
     let mapping: Mapping = parse_json(text)?;
     let (prefix, analyses) = prompt
@@ -228,16 +238,23 @@ pub(super) fn validate_sources(text: &str, prompt: &str) -> Result<()> {
     .chain(task["constraints"].as_array().into_iter().flatten())
     .filter_map(Value::as_str)
     .collect();
-    let quote = |participant: &str, excerpt: &str| -> Result<()> {
-        ensure!(
-            !excerpt.trim().is_empty()
-                && answers
-                    .get(participant)
-                    .is_some_and(|answer| contains_report(answer, excerpt)),
-            "Moderator quote does not match the participant's answer"
-        );
-        Ok(())
+    // Name the field, the supplied wording and the contiguous source wording:
+    // a repair round cannot fix a quote it is only told is wrong.
+    let quote = |field: String, participant: &str, excerpt: &str| -> Option<String> {
+        let answer = answers.get(participant).copied().unwrap_or_default();
+        if contains_report(answer, excerpt) {
+            return None;
+        }
+        Some(match excerpt_window(answer, excerpt, 240) {
+            Some(window) => format!(
+                "{field}: {participant} does not write this as one contiguous excerpt. Supplied: {excerpt:?}. The wording there reads \"{window}\". Copy one contiguous span verbatim; mark an omitted middle span with an ellipsis instead of joining the retained words."
+            ),
+            None => format!(
+                "{field}: {participant}'s visible answer does not contain this wording. Supplied: {excerpt:?}. Copy one contiguous span verbatim from {participant}; do not paraphrase or invent."
+            ),
+        })
     };
+    let mut errors = vec![];
     let all_participants = |ids: Vec<&str>| -> Result<()> {
         let ids: BTreeSet<_> = ids.into_iter().collect();
         ensure!(
@@ -246,7 +263,7 @@ pub(super) fn validate_sources(text: &str, prompt: &str) -> Result<()> {
         );
         Ok(())
     };
-    for agreement in mapping.consensus {
+    for (index, agreement) in mapping.consensus.into_iter().enumerate() {
         all_participants(
             agreement
                 .sources
@@ -254,11 +271,15 @@ pub(super) fn validate_sources(text: &str, prompt: &str) -> Result<()> {
                 .map(|s| s.participant.as_str())
                 .collect(),
         )?;
-        for source in agreement.sources {
-            quote(&source.participant, &source.quote)?;
+        for (source_index, source) in agreement.sources.into_iter().enumerate() {
+            errors.extend(quote(
+                format!("consensus[{index}].sources[{source_index}]"),
+                &source.participant,
+                &source.quote,
+            ));
         }
     }
-    for issue in mapping.issues {
+    for (index, issue) in mapping.issues.into_iter().enumerate() {
         all_participants(
             issue
                 .stances
@@ -266,21 +287,33 @@ pub(super) fn validate_sources(text: &str, prompt: &str) -> Result<()> {
                 .map(|s| s.participant.as_str())
                 .collect(),
         )?;
-        for stance in issue.stances {
+        for (stance_index, stance) in issue.stances.into_iter().enumerate() {
             if stance.status == Status::Stated {
-                quote(&stance.participant, &stance.quote)?;
+                errors.extend(quote(
+                    format!("issues[{index}].stances[{stance_index}].quote"),
+                    &stance.participant,
+                    &stance.quote,
+                ));
             }
         }
     }
-    for excluded in mapping.excluded {
-        quote(&excluded.participant, &excluded.quote)?;
-        ensure!(
-            boundaries
-                .iter()
-                .any(|boundary| contains(boundary, &excluded.basis)),
-            "Exclusion invented a task boundary"
-        );
+    for (index, excluded) in mapping.excluded.into_iter().enumerate() {
+        errors.extend(quote(
+            format!("excluded[{index}].quote"),
+            &excluded.participant,
+            &excluded.quote,
+        ));
+        if !boundaries
+            .iter()
+            .any(|boundary| contains_excerpt(boundary, &excluded.basis))
+        {
+            errors.push(format!(
+                "excluded[{index}].basis does not quote an existing task boundary from Decision input. Supplied: {:?}.",
+                excluded.basis
+            ));
+        }
     }
+    ensure!(errors.is_empty(), "{}", errors.join("\n"));
     Ok(())
 }
 
@@ -404,5 +437,39 @@ mod tests {
         let mut changed = mapping;
         changed["excluded"][0]["basis"] = json!("Must use SQLite");
         assert!(validate_sources(&changed.to_string(), &prompt).is_err());
+    }
+
+    /// The live failure this guards: the moderator elided parenthetical detail
+    /// inside a quote, the stage failed, and its one repair round was told only
+    /// that some quote did not match.
+    #[test]
+    fn an_elided_quote_passes_and_a_broken_one_names_field_participant_and_wording() {
+        let (mut mapping, prompt) = fixture();
+        mapping["issues"][0]["stances"][0]["quote"] = json!("Keep data.……Choose SQLite.");
+        validate_sources(&mapping.to_string(), &prompt).unwrap();
+
+        mapping["issues"][0]["stances"][0]["quote"] = json!("Keep data.……PostgreSQL.");
+        let error = validate_sources(&mapping.to_string(), &prompt)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("issues[0].stances[0].quote"), "{error}");
+        assert!(error.contains("P1"), "{error}");
+        assert!(error.contains("PostgreSQL"), "{error}");
+        assert!(error.contains("Choose SQLite"), "{error}");
+        assert!(error.contains("one contiguous span"), "{error}");
+    }
+
+    #[test]
+    fn independent_quote_failures_are_reported_together() {
+        let (mut mapping, prompt) = fixture();
+        mapping["consensus"][0]["sources"][0]["quote"] = json!("Invented one");
+        mapping["excluded"][0]["quote"] = json!("Invented two");
+        mapping["excluded"][0]["basis"] = json!("Invented boundary");
+        let error = validate_sources(&mapping.to_string(), &prompt)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("consensus[0].sources[0]"), "{error}");
+        assert!(error.contains("excluded[0].quote"), "{error}");
+        assert!(error.contains("excluded[0].basis"), "{error}");
     }
 }

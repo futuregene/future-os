@@ -457,12 +457,12 @@ vi.mock("../../integrations/agent/agentClient", async (importOriginal) => {
 });
 vi.mock("../../integrations/agent/providers", () => ({
   getFutureEnvironment: async () => ({ platformUrl: "https://future.example" }),
-  // The shell reads the account's plan for the composer's model gate. This
-  // suite is about layout, and `null` (unknown) locks nothing, so the gate is
-  // inert here — the gate itself is covered by `useFutureSubscription.test.ts`
-  // and `Composer.panels.test.tsx`.
-  getFutureTokenPlan: async () => ({ active: false, grantedCredits: 0, usedCredits: 0, remainingCredits: 0, eligibleModels: [] }),
-  peekFutureTokenPlan: () => null,
+  // The shell reads the account's plan for the composer's model gate and the
+  // account menu. `mocks.store.futureTokenPlan` hands over a live plan; the
+  // default is the inactive record, which gates nothing.
+  getFutureTokenPlan: async () => (mocks.store.futureTokenPlan as unknown)
+    ?? { active: false, grantedCredits: 0, usedCredits: 0, remainingCredits: 0, eligibleModels: [] },
+  peekFutureTokenPlan: () => (mocks.store.futureTokenPlan as never) ?? null,
 }));
 vi.mock("../../integrations/skills/skillsClient", () => ({
   refreshSkills: () => mocks.hooks.refreshSkills?.(),
@@ -2228,6 +2228,43 @@ describe("app shell workspace handlers", () => {
 
     act(() => rail().onOpenUpdate());
     expect(children.settingsDialog).toMatchObject({ initialTab: "update", open: true });
+    view.unmount();
+  });
+
+  it("hands a live plan to the account menu and opens the subscription page", async () => {
+    mocks.store.futureTokenPlan = {
+      active: true,
+      planCode: "plus",
+      name: "Plus",
+      grantedCredits: 8,
+      usedCredits: 2.58,
+      remainingCredits: 5.42,
+      eligibleModels: [],
+    };
+    const view = mount(<AppShell />);
+    expect(rail().futureSubscription).toMatchObject({ active: true, name: "Plus" });
+
+    await act(async () => {
+      rail().onOpenSubscription();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    // The console's "我的订阅" view, where the plan's live quota window lives.
+    expect(mocks.hooks.openExternalUrl).toHaveBeenCalledWith("https://future.example/platform/#plan");
+    view.unmount();
+  });
+
+  it("leaves the account menu without a plan row for a lapsed subscription", async () => {
+    mocks.store.futureTokenPlan = {
+      active: false,
+      name: "Plus",
+      grantedCredits: 8,
+      usedCredits: 8,
+      remainingCredits: 0,
+      eligibleModels: [],
+    };
+    const view = mount(<AppShell />);
+    expect(rail().futureSubscription).toBeNull();
     view.unmount();
   });
 

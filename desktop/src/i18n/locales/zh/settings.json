@@ -287,7 +287,7 @@
     "windowQuota": "当前窗口额度",
     "windowUsage": "已用 {{used}} / {{granted}} credits",
     "windowRemaining": "剩余 {{remaining}} credits",
-    "windowReset": "{{time}} 刷新",
+    "windowReset": "{{time}} 重置",
     "windowNone": "当前没有窗口额度记录。",
     "windowExpired": "订阅已过期，续费后按当前窗口重新发放额度。",
     "windowScheduled": "订阅开始后发放当前窗口额度。",
