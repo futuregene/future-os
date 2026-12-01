@@ -95,6 +95,8 @@ interface ToolActivity {
   detail?: string;
   argsText?: string;
   order: number;
+  /** Sequence of the first execution start. Input streaming only opens a row. */
+  executionOrder?: number;
   /**
    * The call's own identity and its run, carried so a row whose target the feed
    * omitted can fetch it when opened (`get_tool_call_args`). The live lane drops
@@ -454,17 +456,17 @@ function createProjector(options?: { preferEndTokens?: boolean }, initial?: Proj
         activeToolCallId = tool.id;
         const started = toolActivities.get(tool.id);
         // The same call's start can arrive twice — a replayed window, a realigned
-        // event log — and its row keeps the slot it was given the first time. A
-        // call that already reported therefore keeps that report: spreading a
-        // fresh start over it would put a settled call back to "running" in the
-        // middle of work that came after it, which the row can never leave again.
+        // event log — and its row keeps the slot it was given the first time.
+        // Keep settled rows stable until a result arrives for the same call.
         if (started && started.status !== "running") {
           activeToolCallId = null;
           return;
         }
+        const inputOnly = isRecord(payload) && payload.phase === "input";
         toolActivities.set(tool.id, {
           ...started,
           ...tool,
+          executionOrder: started?.executionOrder ?? (inputOnly ? undefined : tool.order),
           status: "running",
         });
         if (!slottedToolIds.has(tool.id)) {
@@ -527,9 +529,9 @@ function createProjector(options?: { preferEndTokens?: boolean }, initial?: Proj
           return;
         if (activeToolCallId === toolId)
           activeToolCallId = null;
-        // A result for a call that already reported is a replay: keep the
-        // report it has rather than flipping a failed call to completed.
-        if (existing.status === "running")
+        // An explicit result supersedes an inferred interruption. Preserve
+        // an existing result if this is a replay.
+        if (!hasToolResult(existing))
           toolActivities.set(toolId, {
             ...existing,
             shellResult: shellResult(isRecord(payload) ? payload.shell_result : undefined),
@@ -539,7 +541,7 @@ function createProjector(options?: { preferEndTokens?: boolean }, initial?: Proj
         // result resolved by "latest running of this kind" says nothing about
         // which one it belonged to, so it settles nothing but its own row.
         if (explicitId)
-          settleEarlierRunning(toolActivities, existing.order);
+          settleEarlierRunning(toolActivities, existing.executionOrder ?? existing.order);
         sawVisibleWork = true;
         return;
       }
@@ -553,7 +555,7 @@ function createProjector(options?: { preferEndTokens?: boolean }, initial?: Proj
         shellResult: shellResult(isRecord(payload) ? payload.shell_result : undefined),
         // A call that already reported keeps that report: this is a replay of
         // its end, and a failed call must not be turned into a completed one.
-        status: existing && existing.status !== "running"
+        status: existing && hasToolResult(existing)
           ? existing.status
           : hasToolError(payload, existing?.detail ?? tool.detail) ? "failed" : "completed",
         order: existing?.order ?? tool.order,
@@ -570,7 +572,7 @@ function createProjector(options?: { preferEndTokens?: boolean }, initial?: Proj
       // the work that came after it (see `settleEarlierRunning`). A result only
       // found by "latest running of this kind" names no call and proves nothing.
       if (explicitId)
-        settleEarlierRunning(toolActivities, existing?.order ?? tool.order);
+        settleEarlierRunning(toolActivities, existing?.executionOrder ?? existing?.order ?? tool.order);
       // A result without a preceding start still deserves a slot.
       if (!slottedToolIds.has(toolId)) {
         slots.push({ type: "tool", id: toolId });
@@ -804,7 +806,7 @@ function latestRunningToolId(
   const latestRunning = [...toolActivities.values()]
     .filter(item => item.kind === kind && item.status === "running")
     .sort((a, b) => b.order - a.order);
-  return latestRunning[0]?.id;
+  return latestRunning.find(item => item.executionOrder !== undefined)?.id ?? latestRunning[0]?.id;
 }
 
 /**
@@ -821,9 +823,14 @@ function latestRunningToolId(
  */
 function settleEarlierRunning(toolActivities: Map<string, ToolActivity>, order: number) {
   for (const [id, activity] of toolActivities) {
-    if (activity.status === "running" && activity.order < order)
+    // A batch can announce every call's inputs before executing the first.
+    if (activity.status === "running" && activity.executionOrder !== undefined && activity.executionOrder < order)
       toolActivities.set(id, { ...activity, status: "interrupted" });
   }
+}
+
+function hasToolResult(activity: ToolActivity) {
+  return activity.status === "completed" || activity.status === "failed";
 }
 
 function collapseToolActivities(tools: ToolActivity[]): AgentActivityItem[] {
