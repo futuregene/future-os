@@ -69,9 +69,11 @@ Linux 沙箱选项在检测中或不可用时仍显示但禁用。设置页提�
 规则保存在 `~/.future/approval_rule.json` 和 workspace 的 `.future/approval_rule.json`。
 内置保护优先于用户规则。并非所有普通读取都会被拦截；允许一条规则不代表其中内容可信。
 
-FutureOS 为沙箱内的 MCP 注册准备 `<FUTURE_HOME>/mcp/sandbox/`。MCP 的默认写入权限仅限于
-这棵子目录，在各工作区生效，无需添加用户审批规则。显式路径规则仍可限制该目录。
-各运行模式使用的注册表见 [[命令行工具|CLI]]。
+各运行模式共用 `<FUTURE_HOME>/mcp/mcp.json`。在操作系统沙箱内，`future mcp add`
+和 `future mcp remove` 会自动向 FutureOS Agent 提交更新，无需添加用户审批规则。
+注册表仍受保护，沙箱内的 shell 无法直接写入。FutureOS 在
+`<FUTURE_HOME>/mcp/sandbox/` 下为 MCP 运行时和缓存准备可写存储，显式路径规则可以
+限制该目录。服务器的启动权限见 [[命令行工具|CLI]]。
 
 沙盒失败直接返回模型，不自动弹审批或重跑。模型先检查已完成操作，再提交剩余操作。
 macOS/Linux 可在执行前声明具体文件读写权限，批准后命令仍在沙盒内执行一次；Windows

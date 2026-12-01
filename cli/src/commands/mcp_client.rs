@@ -20,9 +20,11 @@
 //! command only has to name a server, not its transport.
 
 use crate::commands::mcp_http::HttpSession;
-use serde::{Deserialize, Serialize};
+pub use future_agent::sandbox::{ServerSpec, Transport};
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeMap, VecDeque};
+#[cfg(test)]
+use std::collections::BTreeMap;
+use std::collections::VecDeque;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -75,110 +77,6 @@ const STDERR_TAIL_LINES: usize = 40;
 /// bound is a backstop for a server that closed stdout while keeping stderr
 /// open (or left it open behind a child of its own).
 const STDERR_DRAIN_GRACE: Duration = Duration::from_secs(2);
-
-/// How a configured server is reached.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Transport {
-    /// A local process, spawned with piped stdio.
-    Stdio,
-    /// A Streamable HTTP endpoint.
-    Http,
-}
-
-/// One configured MCP server in a FutureOS MCP registry.
-///
-/// The two transports are distinguished by which of `command` / `url` is set:
-/// exactly one of them, never both (see [`ServerSpec::transport`]). Everything a
-/// stdio process needs (`args`, `env`, `cwd`) and everything an HTTP endpoint
-/// needs (`headers`) is optional, so the file stays a plain map of servers.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ServerSpec {
-    /// The executable to spawn. Resolved through `PATH`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub command: Option<String>,
-    /// Arguments passed verbatim.
-    #[serde(default)]
-    pub args: Vec<String>,
-    /// Extra environment variables. The parent environment is inherited.
-    #[serde(default)]
-    pub env: Map<String, Value>,
-    /// Working directory for the server process.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cwd: Option<String>,
-    /// The HTTP endpoint (Streamable HTTP transport: one URL, POST + SSE).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub url: Option<String>,
-    /// Extra request headers for a `url` server — credentials, mostly.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub headers: BTreeMap<String, String>,
-    /// Disabled servers stay in the file but are refused by name.
-    #[serde(default = "default_true")]
-    pub enabled: bool,
-}
-
-fn default_true() -> bool {
-    true
-}
-
-impl ServerSpec {
-    /// Which transport this entry describes.
-    ///
-    /// Both keys and neither are configuration mistakes, and both are reported
-    /// here rather than deeper down, where the message would be about whatever
-    /// failed first (a spawn of an absent command, a connect to an absent URL).
-    pub fn transport(&self) -> Result<Transport, String> {
-        match (self.command.as_ref(), self.url.as_ref()) {
-            (Some(_), None) => {
-                // The settings of the other transport are refused rather than
-                // ignored: an entry that looks configured and quietly is not is
-                // worse than one that says what is wrong with it.
-                if !self.headers.is_empty() {
-                    return Err(
-                        "sets \"headers\", which belongs to an HTTP endpoint — remove them, or \
-                         use \"url\" instead of \"command\""
-                            .to_string(),
-                    );
-                }
-                Ok(Transport::Stdio)
-            }
-            (None, Some(_)) => {
-                if !self.args.is_empty() || !self.env.is_empty() || self.cwd.is_some() {
-                    return Err(
-                        "sets \"args\", \"env\" or \"cwd\", which describe a local process — \
-                         remove them, or use \"command\" instead of \"url\""
-                            .to_string(),
-                    );
-                }
-                Ok(Transport::Http)
-            }
-            (Some(_), Some(_)) => Err(
-                "set either \"command\" (a local process over stdio) or \"url\" (an HTTP \
-                 endpoint), not both"
-                    .to_string(),
-            ),
-            (None, None) => Err(
-                "needs a \"command\" (a local process over stdio) or a \"url\" (an HTTP \
-                 endpoint)"
-                    .to_string(),
-            ),
-        }
-    }
-
-    /// The endpoint, for a list row or an error message: the command line of a
-    /// stdio server (`rea --mcp`), or the URL of an HTTP one.
-    pub fn endpoint(&self) -> String {
-        if let Some(url) = self.url.as_ref() {
-            return url.clone();
-        }
-        std::iter::once(self.command.as_deref().unwrap_or(""))
-            .chain(self.args.iter().map(String::as_str))
-            .collect::<Vec<_>>()
-            .join(" ")
-            .trim()
-            .to_string()
-    }
-}
 
 // ── The JSON-RPC session ───────────────────────────────────────────────────
 
@@ -495,6 +393,7 @@ impl ServerProcess {
         if let Some(cwd) = spec.cwd.as_ref() {
             command.current_dir(cwd);
         }
+        command.env_remove(future_agent::sandbox::SANDBOX_MCP_BROKER_ENV);
 
         let mut child = command.spawn().map_err(|error| {
             format!(

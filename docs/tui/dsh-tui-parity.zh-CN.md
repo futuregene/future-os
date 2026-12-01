@@ -379,7 +379,7 @@ alt screen、鼠标模式与帧时钟 `[F:tui/src/workbench/run.rs:92]`；旧内
 | TPS（token/秒） | 没有 | 客户端按短窗口内的 usage 增量推导，且只在运行中给出 `[F:tui/src/workbench/live.rs:457]` |
 | 会话列表每行的成本 | 没有（`SessionSummary` 无 usage） | 行里给模型 + 时长 + 查询数；成本只给当前会话 |
 | 子代理列表 | 没有，且 agent 根本没有子代理 | 不做（§8） |
-| MCP 服务 | 没有（`future mcp` CLI 拥有 `~/.future/mcp.json`） | 不做 |
+| MCP 服务 | 没有（`future mcp` CLI 使用 `<FUTURE_HOME>/mcp/mcp.json`） | 不做 |
 
 ### 7.4 确实需要改 proto 的部分（记录在案，不请求）
 

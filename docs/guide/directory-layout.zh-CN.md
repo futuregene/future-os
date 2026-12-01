@@ -46,8 +46,8 @@ FutureOS 的多数持久用户状态存放在 `~/.future/` 下（Windows 为
 ├── workspaces/
 │   └── chat/                  # 每线程聊天工作区（agent 会话 / 线程 id）
 ├── mcp/
-│   ├── mcp.json               # 用户 MCP 注册表
-│   └── sandbox/               # 共享的沙箱 MCP 注册表（mcp.json）与可写存储
+│   ├── mcp.json               # 所有工作区和运行模式共用的 MCP 注册表
+│   └── sandbox/               # MCP 运行时和缓存的可写存储
 ├── remote_pairings.json       # 桌面远程桥凭证簿：每个配对设备一个槽位
 ├── remote_pairing.json        # 旧的单设备桥身份（按单槽位凭证簿读取，保留不删）
 ├── remote_peers.json          # 客户端角色凭据簿：本机连着的每台远程桌面一条

@@ -239,17 +239,24 @@ An MCP server is a local process speaking stdio (`"command"`) or a Streamable
 HTTP endpoint (`"url"`). Agent sessions call `future mcp` through the `shell`
 tool.
 
-FutureOS stores MCP configuration under `<FUTURE_HOME>/mcp/`. Ordinary
-terminals and shells without OS sandbox protection use `<FUTURE_HOME>/mcp/mcp.json`.
-In an OS-sandboxed FutureOS shell, `mcp add` and `mcp remove` write to
-`<FUTURE_HOME>/mcp/sandbox/mcp.json`, a registry shared across workspaces for
-that FutureOS home. Sandboxed shells can also use the user registry, which takes
-precedence for matching server names. The default `FUTURE_HOME` is `~/.future`.
+An ordinary terminal and an OS-sandboxed FutureOS shell share
+`<FUTURE_HOME>/mcp/mcp.json`. `future mcp list --json` reports the same
+`configPath` and registered names for all workspaces using that FutureOS home.
+The default `FUTURE_HOME` is `~/.future`.
 
-FutureOS automatically moves a legacy `<FUTURE_HOME>/mcp.json` to
-`<FUTURE_HOME>/mcp/mcp.json` if the destination does not exist. Configured
-commands, working directories, and other paths carry over as written. If the
-files conflict, FutureOS keeps both and reports the conflict for you to resolve.
+In an OS-sandboxed FutureOS shell, `mcp add` and `mcp remove` use built-in
+registration, with no approval prompt or saved user rule. The sandbox can
+remove entries registered from a sandbox. An ordinary terminal can remove
+any entry and launch entries registered outside the sandbox. Entries
+registered from a sandbox show `sandboxManaged: true` in the JSON listing and
+launch only inside an active FutureOS OS sandbox for the same FutureOS home.
+`mcp add` requires an unused server name.
+
+FutureOS automatically migrates the legacy `<FUTURE_HOME>/mcp.json` and
+sandbox registries under `sandbox-mcp/` or `mcp/sandbox/`. Configured
+commands, working directories, and other paths carry over as written. When a
+sandbox entry and a different user entry share a name, the sandbox entry gets
+a new name and the user entry keeps its original name.
 
 An HTTP entry is one URL the client POSTs JSON-RPC messages to; the answer is
 either a JSON body or a server-sent-event stream, and the client reads until its

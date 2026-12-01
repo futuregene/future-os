@@ -93,7 +93,9 @@ impl PreparedShell {
         // Shell tools never read the host's terminal. Desktop may have detached
         // it with FreeConsole, leaving a standard input handle unsafe to inherit.
         command.stdin(std::process::Stdio::null());
-        command.args(self.args);
+        command
+            .args(self.args)
+            .env_remove(super::SANDBOX_MCP_BROKER_ENV);
         for (key, value) in self.env_delta {
             match value {
                 Some(value) => {
@@ -245,5 +247,8 @@ mod tests {
         assert!(env
             .iter()
             .any(|(key, value)| *key == "FUTURE_TEST_REMOVE" && value.is_none()));
+        assert!(env.iter().any(|(key, value)| {
+            *key == super::super::SANDBOX_MCP_BROKER_ENV && value.is_none()
+        }));
     }
 }

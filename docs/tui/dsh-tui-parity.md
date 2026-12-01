@@ -435,7 +435,7 @@ workbench reads what the inline UI already read.
 | TPS (tokens/second) | absent | derived client-side from usage deltas over a short window, and only while a run is live `[F:tui/src/workbench/live.rs:457]` |
 | session cost per *row* in the session list | absent (`SessionSummary` has no usage) | rows show model + age + query count; cost only for the active session |
 | subagent list | absent, and the agent has no subagents | not built (§8) |
-| MCP servers | absent (the `future mcp` CLI owns `~/.future/mcp.json`) | not built |
+| MCP servers | absent (the `future mcp` CLI uses `<FUTURE_HOME>/mcp/mcp.json`) | not built |
 
 ### 7.4 What *would* need a proto change (recorded, not requested)
 

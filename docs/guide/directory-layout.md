@@ -48,8 +48,8 @@ Windows layout is identical with `%USERPROFILE%\.future\` as the root.
 ├── workspaces/
 │   └── chat/                  # per-thread chat workspaces (agent session / thread id)
 ├── mcp/
-│   ├── mcp.json               # user MCP registry
-│   └── sandbox/               # shared sandbox MCP registry (mcp.json) and its writable storage
+│   ├── mcp.json               # shared MCP registry for all workspaces and execution modes
+│   └── sandbox/               # writable storage for MCP runtimes and caches
 ├── remote_pairings.json       # remote bridge credential book: one slot per paired device
 ├── remote_pairing.json        # legacy single-device bridge identity (read as a one-slot book, then left in place)
 ├── remote_pending_revokes.json # desktop revoke compensation (pair IDs + platform, no tokens)

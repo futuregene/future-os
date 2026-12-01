@@ -16,7 +16,7 @@
 //! 3. workspace rule file — `${WS}/.future/approval_rule.json`
 //! 4. user rule file — `<future home>/approval_rule.json` (`~/.future/…` by
 //!    default, `FUTURE_HOME` when the instance is redirected)
-//! 5. system default — writes to the dedicated sandbox MCP registry directory
+//! 5. system default — writes to the MCP runtime directory
 //! - fallback: read → allow; write → in workspace/temp ? allow : ask
 
 use parking_lot::Mutex;
@@ -693,24 +693,86 @@ impl RuleSet {
     }
 
     pub(crate) fn prepare_sandbox_mcp(&mut self, home: &Path) {
-        use super::mcp_storage::{
-            migrate_legacy_sandbox_mcp, migrate_legacy_user_mcp, provision_sandbox_mcp_dir,
-        };
+        use super::mcp_storage::{initialize_sandbox_mcp, provision_sandbox_mcp_dir};
 
-        match provision_sandbox_mcp_dir(home) {
-            Ok(path) => {
-                if let Err(error) = migrate_legacy_user_mcp(home) {
-                    tracing::warn!(home = %home.display(), %error, "could not migrate the user MCP registry");
-                }
-                if let Err(error) = migrate_legacy_sandbox_mcp(home) {
-                    tracing::warn!(home = %home.display(), %error, "could not migrate the sandbox MCP registry");
-                }
-                self.sandbox_mcp_dir = Some(path);
-            }
-            Err(error) => {
-                tracing::warn!(home = %home.display(), %error, "sandbox MCP directory is unavailable")
+        let registry_overlaps_writable_root = self.protect_mcp_registry(home);
+        if let Some(default_home) = crate::utils::home_dir_opt().map(|path| path.join(".future")) {
+            if paths::canonicalize_lenient(&default_home) != paths::canonicalize_lenient(home) {
+                self.protect_mcp_registry(&default_home);
             }
         }
+        if let Err(error) = initialize_sandbox_mcp(home) {
+            tracing::warn!(home = %home.display(), %error, "could not prepare the shared MCP registry");
+            return;
+        }
+        if registry_overlaps_writable_root {
+            return;
+        }
+        match provision_sandbox_mcp_dir(home) {
+            Ok(path) => self.sandbox_mcp_dir = Some(path),
+            Err(error) => {
+                tracing::warn!(home = %home.display(), %error, "sandbox MCP runtime directory is unavailable")
+            }
+        }
+    }
+
+    fn protect_mcp_registry(&mut self, home: &Path) -> bool {
+        use super::mcp_storage::{user_mcp_config_path, SANDBOX_MIGRATION_MARKER};
+
+        let registry = user_mcp_config_path(home);
+        let parent = registry.parent().expect("MCP registry directory");
+        let canonical = paths::canonicalize_lenient(parent);
+        let writable_ancestor = canonical
+            .ancestors()
+            .filter(|path| self.evaluate(path, Op::Write) == Decision::Allow)
+            .last();
+        let mut protected = vec![
+            (home.join("mcp.json"), Access::Write),
+            (registry.clone(), Access::Write),
+            (registry.with_extension("json.lock"), Access::Both),
+            (parent.join(SANDBOX_MIGRATION_MARKER), Access::Write),
+        ];
+        if let Some(ancestor) = writable_ancestor {
+            protected.push((canonical.clone(), Access::Write));
+            // A process with write access on an ancestor could move an
+            // entire subtree without modifying the protected file itself.
+            // Linux directory mounts and Windows ACLs carve out a subtree.
+            // On macOS, deny writes to each ancestor directory itself so
+            // unrelated siblings remain writable.
+            #[cfg(target_os = "macos")]
+            self.overrides.extend(
+                canonical
+                    .ancestors()
+                    .skip(1)
+                    .take_while(|path| *path != ancestor)
+                    .map(|path| PathRule {
+                        matcher: Matcher::Literal(path.to_path_buf()),
+                        access: Access::Write,
+                        decision: Decision::Deny,
+                    }),
+            );
+            #[cfg(not(target_os = "macos"))]
+            if let Some(first) = canonical
+                .strip_prefix(ancestor)
+                .ok()
+                .and_then(|relative| relative.components().next())
+            {
+                let branch = ancestor.join(first);
+                if branch != canonical {
+                    protected.push((branch, Access::Write));
+                }
+            }
+        }
+        self.overrides
+            .extend(protected.into_iter().map(|(lexical, access)| PathRule {
+                matcher: Matcher::Subtree {
+                    canonical: paths::canonicalize_lenient(&lexical),
+                    lexical,
+                },
+                access,
+                decision: Decision::Deny,
+            }));
+        writable_ancestor.is_some()
     }
 
     pub(crate) fn sandbox_mcp_dir(&self) -> Option<&Path> {
@@ -1436,16 +1498,16 @@ mod tests {
     }
 
     #[test]
-    fn system_mcp_default_allows_registry_without_widening_home_or_overriding_rules() {
+    fn system_mcp_default_allows_runtime_without_widening_home_or_overriding_rules() {
         let fixture = tempfile::tempdir().unwrap();
         let workspace = fixture.path().join("workspace");
         std::fs::create_dir_all(workspace.join(".future")).unwrap();
         let home = fixture.path().join("active-future-home");
         std::fs::create_dir(&home).unwrap();
-        let registry = super::super::sandbox_mcp_dir(&home);
+        let runtime = super::super::sandbox_mcp_dir(&home);
         let user_rule_file = home.join("approval_rule.json");
-        let user_denied = registry.join("user-denied.json");
-        let workspace_denied = registry.join("workspace-denied.json");
+        let user_denied = runtime.join("user-denied.json");
+        let workspace_denied = runtime.join("workspace-denied.json");
         for (rule_file, protected) in [
             (user_rule_file.clone(), user_denied.clone()),
             (
@@ -1470,20 +1532,29 @@ mod tests {
         );
         // The real temp fallback would otherwise allow writes throughout the fixture.
         rules.temp_roots.clear();
-        assert!(!registry.exists());
+        assert!(!runtime.exists());
         rules.prepare_sandbox_mcp(&home);
-        let registry = paths::canonicalize_existing(&registry).unwrap();
-        assert_eq!(rules.sandbox_mcp_dir(), Some(registry.as_path()));
-        assert!(registry.is_dir());
+        let runtime = paths::canonicalize_existing(&runtime).unwrap();
+        assert_eq!(rules.sandbox_mcp_dir(), Some(runtime.as_path()));
+        assert!(runtime.is_dir());
         assert_eq!(
-            rules.evaluate(&registry.join("mcp.json.tmp"), Op::Write),
+            rules.evaluate(&runtime.join("npm-cache"), Op::Write),
             Decision::Allow
         );
         let user_registry = super::super::user_mcp_config_path(&home);
         for path in [
             home.join("mcp.json"),
             user_registry.clone(),
+            user_registry.with_extension("json.lock"),
+        ] {
+            assert_eq!(
+                rules.evaluate(&paths::canonicalize_lenient(&path), Op::Write),
+                Decision::Deny
+            );
+        }
+        for path in [
             user_registry.with_extension("json.tmp"),
+            home.join("unrelated"),
         ] {
             assert_eq!(
                 rules.evaluate(&paths::canonicalize_lenient(&path), Op::Write),
@@ -1504,10 +1575,41 @@ mod tests {
         assert_eq!(
             snapshot.layers.last().unwrap().rules[0].matcher,
             RuleMatcherSnapshot::Subtree {
-                lexical: registry.clone(),
-                canonical: registry,
+                lexical: runtime.clone(),
+                canonical: runtime,
             }
         );
+    }
+
+    #[test]
+    fn system_mcp_registry_cannot_be_replaced_from_a_writable_ancestor() {
+        let workspace = tempfile::tempdir().unwrap();
+        let state_dir = workspace.path().join("state");
+        let home = state_dir.join("nested-future-home");
+        std::fs::create_dir_all(&home).unwrap();
+        let mut rules =
+            RuleSet::resolve_impl(workspace.path(), None, None, SessionRules::default());
+        let shared = super::super::user_mcp_config_path(&home);
+        // Exercise the explicit workspace grant independently of the test
+        // harness's OS temp root.
+        rules.temp_roots.clear();
+        let parent = paths::canonicalize_lenient(shared.parent().unwrap());
+        let state_dir = paths::canonicalize_lenient(&state_dir);
+        assert_eq!(rules.evaluate(&parent, Op::Write), Decision::Allow);
+        assert_eq!(rules.evaluate(&state_dir, Op::Write), Decision::Allow);
+        rules.prepare_sandbox_mcp(&home);
+
+        assert_eq!(rules.evaluate(&parent, Op::Write), Decision::Deny);
+        assert_eq!(rules.evaluate(&state_dir, Op::Write), Decision::Deny);
+        assert_eq!(
+            rules.evaluate(&rules.workspace.join("figure.drawio"), Op::Write),
+            Decision::Allow
+        );
+        assert_eq!(
+            rules.evaluate(&paths::canonicalize_lenient(&shared), Op::Write),
+            Decision::Deny
+        );
+        assert_eq!(rules.sandbox_mcp_dir(), None);
     }
 
     #[cfg(unix)]
