@@ -239,12 +239,17 @@ An MCP server is a local process speaking stdio (`"command"`) or a Streamable
 HTTP endpoint (`"url"`). Agent sessions call `future mcp` through the `shell`
 tool.
 
-In a FutureOS shell with OS sandbox protection, `mcp add` and `mcp remove`
-write to `<FUTURE_HOME>/sandbox-mcp/mcp.json`. This registry is shared across
-workspaces for that FutureOS home. The shell can also use servers from the user
-registry at `<FUTURE_HOME>/mcp.json`, which takes precedence for matching names.
-In an ordinary terminal or a shell without OS sandbox protection, `future mcp`
-uses only the user registry. The default `FUTURE_HOME` is `~/.future`.
+FutureOS stores MCP configuration under `<FUTURE_HOME>/mcp/`. Ordinary
+terminals and shells without OS sandbox protection use `<FUTURE_HOME>/mcp/mcp.json`.
+In an OS-sandboxed FutureOS shell, `mcp add` and `mcp remove` write to
+`<FUTURE_HOME>/mcp/sandbox/mcp.json`, a registry shared across workspaces for
+that FutureOS home. Sandboxed shells can also use the user registry, which takes
+precedence for matching server names. The default `FUTURE_HOME` is `~/.future`.
+
+FutureOS automatically moves a legacy `<FUTURE_HOME>/mcp.json` to
+`<FUTURE_HOME>/mcp/mcp.json` if the destination does not exist. Configured
+commands, working directories, and other paths carry over as written. If the
+files conflict, FutureOS keeps both and reports the conflict for you to resolve.
 
 An HTTP entry is one URL the client POSTs JSON-RPC messages to; the answer is
 either a JSON body or a server-sent-event stream, and the client reads until its

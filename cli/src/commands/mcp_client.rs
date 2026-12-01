@@ -85,7 +85,7 @@ pub enum Transport {
     Http,
 }
 
-/// One configured MCP server, as `~/.future/mcp.json` describes it.
+/// One configured MCP server in a FutureOS MCP registry.
 ///
 /// The two transports are distinguished by which of `command` / `url` is set:
 /// exactly one of them, never both (see [`ServerSpec::transport`]). Everything a

@@ -19,6 +19,7 @@ pub(crate) mod diagnostics;
 #[cfg(not(windows))]
 pub(crate) mod file_request;
 pub mod linux;
+mod mcp_storage;
 pub mod paths;
 pub mod rules;
 mod seatbelt;
@@ -33,15 +34,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use backend::PreparedShell;
+pub use mcp_storage::{
+    lock_mcp_config, migrate_legacy_user_mcp, sandbox_mcp_dir, user_mcp_config_path,
+};
 use rules::{Decision, Op, RuleSet};
 
 /// Set by the Agent for an OS-sandboxed shell that has a dedicated MCP registry.
 pub const SANDBOX_MCP_DIR_ENV: &str = "FUTURE_SANDBOX_MCP_DIR";
-
-/// App-managed storage for MCP registrations made from sandboxed shells.
-pub fn sandbox_mcp_dir(home: &Path) -> PathBuf {
-    home.join("sandbox-mcp")
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SandboxBackendReceipt {

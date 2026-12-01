@@ -224,10 +224,15 @@ future mcp remove rea
 MCP 服务器可以是通过 stdio 通信的本地进程（`"command"`），也可以是 Streamable HTTP
 端点（`"url"`）。Agent 会话通过 `shell` 工具调用 `future mcp`。
 
-在受操作系统沙箱保护的 FutureOS shell 中，`mcp add` 和 `mcp remove` 写入
-`<FUTURE_HOME>/sandbox-mcp/mcp.json`。同一个 FutureOS 数据目录下的工作区共享这份注册表。
-沙箱内也可以使用 `<FUTURE_HOME>/mcp.json` 里的用户注册项，遇到同名条目时以用户注册项为准。
-普通终端或未启用操作系统沙箱的 shell 只使用用户注册表。`FUTURE_HOME` 默认是 `~/.future`。
+FutureOS 把 MCP 配置集中存放在 `<FUTURE_HOME>/mcp/`。普通终端与未启用操作系统沙箱的
+shell 使用 `<FUTURE_HOME>/mcp/mcp.json`。在受操作系统沙箱保护的 FutureOS shell 中，
+`mcp add` 和 `mcp remove` 写入 `<FUTURE_HOME>/mcp/sandbox/mcp.json`，同一个 FutureOS
+数据目录下的工作区共享这份注册表。沙箱内也可以使用用户注册表。遇到同名服务器时，以用户
+注册项为准。`FUTURE_HOME` 默认是 `~/.future`。
+
+当目标文件不存在时，FutureOS 会自动将旧的 `<FUTURE_HOME>/mcp.json` 移到
+`<FUTURE_HOME>/mcp/mcp.json`，其中的启动命令、工作目录和其他路径按原配置沿用。
+如果新旧文件冲突，FutureOS 会保留两份文件并提示处理。
 
 HTTP 条目就是一个 URL:客户端把 JSON-RPC 消息 POST 过去,回包可能是 JSON 也可能是 SSE 流;
 客户端一直读到「自己那条回答」出现为止,而不是等流关闭。`initialize` 回的 session id 会

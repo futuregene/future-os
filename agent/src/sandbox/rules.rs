@@ -20,7 +20,6 @@
 //! - fallback: read → allow; write → in workspace/temp ? allow : ask
 
 use parking_lot::Mutex;
-use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -694,8 +693,20 @@ impl RuleSet {
     }
 
     pub(crate) fn prepare_sandbox_mcp(&mut self, home: &Path) {
+        use super::mcp_storage::{
+            migrate_legacy_sandbox_mcp, migrate_legacy_user_mcp, provision_sandbox_mcp_dir,
+        };
+
         match provision_sandbox_mcp_dir(home) {
-            Ok(path) => self.sandbox_mcp_dir = Some(path),
+            Ok(path) => {
+                if let Err(error) = migrate_legacy_user_mcp(home) {
+                    tracing::warn!(home = %home.display(), %error, "could not migrate the user MCP registry");
+                }
+                if let Err(error) = migrate_legacy_sandbox_mcp(home) {
+                    tracing::warn!(home = %home.display(), %error, "could not migrate the sandbox MCP registry");
+                }
+                self.sandbox_mcp_dir = Some(path);
+            }
             Err(error) => {
                 tracing::warn!(home = %home.display(), %error, "sandbox MCP directory is unavailable")
             }
@@ -866,45 +877,6 @@ impl RuleSet {
             resolution_errors: self.resolution_errors.clone(),
         }
     }
-}
-
-fn provision_sandbox_mcp_dir(home: &Path) -> io::Result<PathBuf> {
-    let home = paths::canonicalize_existing(home)?;
-    let path = super::sandbox_mcp_dir(&home);
-    let mut builder = std::fs::DirBuilder::new();
-    #[cfg(not(unix))]
-    let _ = &mut builder;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    match builder.create(&path) {
-        Ok(()) => {}
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-        Err(error) => return Err(error),
-    }
-    let metadata = std::fs::symlink_metadata(&path)?;
-    #[cfg(windows)]
-    let is_link = {
-        use std::os::windows::fs::MetadataExt;
-        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
-        metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
-    };
-    #[cfg(not(windows))]
-    let is_link = metadata.file_type().is_symlink();
-    let canonical = paths::canonicalize_existing(&path)?;
-    if !metadata.is_dir()
-        || is_link
-        || !paths::path_within(&canonical, &path)
-        || !paths::path_within(&path, &canonical)
-    {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "sandbox MCP storage must be a real directory under the active FutureOS home",
-        ));
-    }
-    Ok(canonical)
 }
 
 impl PathRule {
@@ -1507,7 +1479,12 @@ mod tests {
             rules.evaluate(&registry.join("mcp.json.tmp"), Op::Write),
             Decision::Allow
         );
-        for path in [home.join("mcp.json"), home.join("mcp.json.tmp")] {
+        let user_registry = super::super::user_mcp_config_path(&home);
+        for path in [
+            home.join("mcp.json"),
+            user_registry.clone(),
+            user_registry.with_extension("json.tmp"),
+        ] {
             assert_eq!(
                 rules.evaluate(&paths::canonicalize_lenient(&path), Op::Write),
                 Decision::Ask
@@ -1541,11 +1518,15 @@ mod tests {
         let target = fixture.path().join("outside");
         std::fs::create_dir(&home).unwrap();
         std::fs::create_dir(&target).unwrap();
-        std::os::unix::fs::symlink(&target, super::super::sandbox_mcp_dir(&home)).unwrap();
+        let registry = super::super::sandbox_mcp_dir(&home);
+        std::fs::create_dir(registry.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&target, &registry).unwrap();
 
         assert_eq!(
-            provision_sandbox_mcp_dir(&home).unwrap_err().kind(),
-            io::ErrorKind::InvalidInput
+            super::super::mcp_storage::provision_sandbox_mcp_dir(&home)
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::InvalidInput
         );
     }
 

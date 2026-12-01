@@ -45,6 +45,9 @@ FutureOS 的多数持久用户状态存放在 `~/.future/` 下（Windows 为
 │   └── run_events/            # 每个 run 的事件日志（JSONL）
 ├── workspaces/
 │   └── chat/                  # 每线程聊天工作区（agent 会话 / 线程 id）
+├── mcp/
+│   ├── mcp.json               # 用户 MCP 注册表
+│   └── sandbox/               # 共享的沙箱 MCP 注册表（mcp.json）与可写存储
 ├── remote_pairings.json       # 桌面远程桥凭证簿：每个配对设备一个槽位
 ├── remote_pairing.json        # 旧的单设备桥身份（按单槽位凭证簿读取，保留不删）
 ├── remote_peers.json          # 客户端角色凭据簿：本机连着的每台远程桌面一条
@@ -132,7 +135,7 @@ FutureOS 自己拥有的一切都会随之移动：`<home>/agent`（settings、m
 `agent.db`、sessions、`agent-instance.lock`、skills、images、logs）、
 `<home>/run/agent.sock`、`<home>/app/`（桌面应用的数据库、图片、评审仓、预览与日志）、
 `<home>/tasks/tasks.db`、`<home>/workspaces/chat/`、`<home>/channels/`、`<home>/tui/`、
-`<home>/bin/`、`<home>/mcp.json`、`<home>/approval_rule.json`、远程配对凭据簿与
+`<home>/bin/`、`<home>/mcp/`、`<home>/approval_rule.json`、远程配对凭据簿与
 `<home>/windows-capabilities.json`。因此两个实例不会共享锁、数据库或端点，相互也无需停掉。
 
 **不**随之移动的是操作系统的 home：针对 `~/.ssh` 的沙箱守卫、iMessage 渠道读取的
