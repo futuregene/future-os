@@ -1,6 +1,7 @@
 import type { KeyboardEvent, ReactNode } from "react";
+import type { FutureTokenPlan } from "../../integrations/agent/providers";
 import type { ActivitySection } from "./ActivityRail";
-import { Download, Settings, Wallet } from "lucide-react";
+import { Crown, Download, Settings, Wallet } from "lucide-react";
 import { useCallback, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { cn } from "../../lib/cn";
@@ -16,8 +17,10 @@ export function ActivityRailAccountFooter({
   expanded,
   hasUpdate,
   onChange,
+  onOpenSubscription,
   onOpenUpdate,
   onRecharge,
+  subscription,
   userEmail,
 }: {
   active: ActivitySection;
@@ -26,8 +29,11 @@ export function ActivityRailAccountFooter({
   expanded: boolean;
   hasUpdate?: boolean;
   onChange: (section: ActivitySection) => void;
+  onOpenSubscription?: () => void;
   onOpenUpdate?: () => void;
   onRecharge?: () => void;
+  /** The account's *active* plan, if it has one; a lapsed plan is not shown here. */
+  subscription?: FutureTokenPlan | null;
   userEmail?: string | null;
 }) {
   const { t } = useTranslation("layout");
@@ -42,8 +48,10 @@ export function ActivityRailAccountFooter({
                     email={userEmail}
                     hasUpdate={hasUpdate}
                     onOpenSettings={() => onChange("settings")}
+                    onOpenSubscription={onOpenSubscription}
                     onOpenUpdate={onOpenUpdate}
                     onRecharge={onRecharge}
+                    subscription={subscription}
                   />
                 )
               : (
@@ -85,15 +93,19 @@ function AccountMenuButton({
   email,
   hasUpdate,
   onOpenSettings,
+  onOpenSubscription,
   onOpenUpdate,
   onRecharge,
+  subscription,
 }: {
   balance: number | null;
   email: string;
   hasUpdate?: boolean;
   onOpenSettings: () => void;
+  onOpenSubscription?: () => void;
   onOpenUpdate?: () => void;
   onRecharge?: () => void;
+  subscription?: FutureTokenPlan | null;
 }) {
   const { t } = useTranslation("layout");
   const [open, setOpen] = useState(false);
@@ -192,6 +204,21 @@ function AccountMenuButton({
                   close();
                 }}
               />
+              {/* Only an active plan is a subscription. A lapsed one stays out of
+                  this menu: renewing it belongs to the account page's own row. */}
+              {subscription?.active
+                ? (
+                    <MenuRow
+                      action={<ActionBadge>{t("userMenu.manage")}</ActionBadge>}
+                      icon={<Crown className="size-4 shrink-0 text-ink-soft" />}
+                      label={t("userMenu.plan", { name: subscription.name ?? subscription.planCode ?? "" })}
+                      onClick={() => {
+                        onOpenSubscription?.();
+                        close();
+                      }}
+                    />
+                  )
+                : null}
             </MenuPanel>
           )
         : null}

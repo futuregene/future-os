@@ -243,6 +243,8 @@
   },
   "userMenu": {
     "balance": "Balance: {{credits}}",
+    "manage": "Manage",
+    "plan": "Plan: {{name}}",
     "recharge": "Recharge",
     "upgrade": "Upgrade"
   },

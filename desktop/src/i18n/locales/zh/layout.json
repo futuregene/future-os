@@ -243,6 +243,8 @@
   },
   "userMenu": {
     "balance": "账户余额：{{credits}}",
+    "manage": "管理",
+    "plan": "套餐：{{name}}",
     "recharge": "充值",
     "upgrade": "升级"
   },
