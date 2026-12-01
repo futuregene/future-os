@@ -47,6 +47,9 @@ Windows layout is identical with `%USERPROFILE%\.future\` as the root.
 │   └── run_events/            # per-run event logs (JSONL)
 ├── workspaces/
 │   └── chat/                  # per-thread chat workspaces (agent session / thread id)
+├── mcp/
+│   ├── mcp.json               # shared MCP registry for all workspaces and execution modes
+│   └── sandbox/               # writable storage for MCP runtimes and caches
 ├── remote_pairings.json       # remote bridge credential book: one slot per paired device
 ├── remote_pairing.json        # legacy single-device bridge identity (read as a one-slot book, then left in place)
 ├── remote_pending_revokes.json # desktop revoke compensation (pair IDs + platform, no tokens)
@@ -158,7 +161,7 @@ models, `auth.json`, `agent.db`, sessions, `agent-instance.lock`, skills,
 images, logs), `<home>/run/agent.sock`, `<home>/app/` (the desktop app's
 database, images, review repos, previews and logs), `<home>/tasks/tasks.db`,
 `<home>/workspaces/chat/`, `<home>/channels/`, `<home>/tui/`, `<home>/bin/`,
-`<home>/mcp.json`, `<home>/approval_rule.json`, the remote pairing books and
+`<home>/mcp/`, `<home>/approval_rule.json`, the remote pairing books and
 `<home>/windows-capabilities.json`. Two instances therefore never share a lock,
 a database or an endpoint, and neither has to be stopped for the other.
 

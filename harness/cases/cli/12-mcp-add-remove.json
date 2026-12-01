@@ -5,14 +5,15 @@
   "area": "cli-mcp",
   "priority": "P1",
   "tags": ["cli", "mcp"],
-  "description": "在隔离 home 添加一个 stdio MCP 服务器，列表能看到，remove 后列表恢复空；写入只落到隔离 home 的 mcp.json。",
-  "preconditions": "隔离 home 内没有 mcp.json。",
+  "description": "在普通终端的隔离 home 添加一个 stdio MCP 服务器。列表显示该服务器，remove 后列表恢复空。配置写入隔离 home 的 mcp/mcp.json。",
+  "preconditions": "隔离 home 内没有旧版 mcp.json，也没有 mcp/mcp.json。",
   "expectations": ["add 成功并写入配置", "list 包含 demo", "remove 后为空"],
   "steps": [
     { "run": ["mcp", "add", "demo", "--command", "/bin/echo", "--arg", "hi"], "expectExit": 0 },
     { "expectStdout": "Added MCP server 'demo'" },
     { "run": ["mcp", "list", "--json"], "expectExit": 0 },
     { "expectJson": { "path": "servers", "contains": "demo" } },
+    { "expectStdout": { "regex": "\"configPath\"\\s*:\\s*\"[^\"\\r\\n]*[\\\\/]+cli-mcp-add-remove[\\\\/]+home[\\\\/]+mcp[\\\\/]+mcp\\.json\"" } },
     { "run": ["mcp", "remove", "demo"], "expectExit": 0 },
     { "run": ["mcp", "list", "--json"], "expectExit": 0 },
     { "expectJson": { "path": "servers", "equals": [] } }
