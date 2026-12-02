@@ -1004,6 +1004,18 @@ async fn run_inner(
     run: &mut TaskRun,
     notify: &Notifier,
 ) -> (Store, Result<RunAnswer, String>) {
+    // 0. The Agent has to be there before this run does anything.
+    //    A scheduled run fires at a slot nobody chose, and a slot claimed at a
+    //    moment the Agent is briefly not accepting connections (a storage
+    //    stall, a restart) used to be recorded as a failed run that never did
+    //    a byte of work. The retry is bounded and covers the transport class
+    //    only, and it stands here — before the conversation, the task binding
+    //    and the ledger row are written — so a second attempt can never run a
+    //    prompt or a side effect twice.
+    if let Err(error) = crate::agent_client::connect_agent_retrying_transport().await {
+        return (store, Err(error));
+    }
+
     // 1. Session: new conversation, or the task's bound one (lazy create).
     //    Every store access below happens between awaits, never across one:
     //    the store owns a `rusqlite::Connection`, which is `Send` but not
@@ -3476,6 +3488,121 @@ mod tests {
             "nothing is sent to the Agent for an unrecordable prompt"
         );
     }
+
+    // ─── retrying a start the Agent was not ready for ────────────────────
+
+    /// Point the shared Agent channel at an unparseable endpoint (a real
+    /// connect failure, not a scripted one) for a moment, then restore the
+    /// mock's address — the shape of "the Agent was briefly not accepting
+    /// connections". Every caller holds the mock guard, which is what keeps the
+    /// endpoint env var stable around this window.
+    fn break_endpoint_for(milliseconds: u64) -> std::thread::JoinHandle<()> {
+        let prev =
+            std::env::var("FUTURE_AGENT_GRPC_ADDR").expect("mock guard sets the agent endpoint");
+        std::env::set_var("FUTURE_AGENT_GRPC_ADDR", "http://[::1");
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(milliseconds));
+            std::env::set_var("FUTURE_AGENT_GRPC_ADDR", prev);
+        })
+    }
+
+    /// A scheduled run fires at a slot nobody chose. Claimed while the Agent
+    /// was not accepting connections, the run used to be recorded as failed
+    /// after ~1.6 s without doing any work; the bounded start retry has to wait
+    /// it out and then run normally — one conversation, one prompt, one answer.
+    #[tokio::test]
+    async fn a_run_claimed_while_the_agent_was_unreachable_retries_and_completes() {
+        let _home = crate::agent_bridge::test_support::TestHome::new("tasks-start-retry");
+        let mock = crate::agent_bridge::test_support::mock_agent();
+        let dir = TempDir::new().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+
+        let t = task("start-retry");
+        store.insert_task(&t).unwrap();
+        let run = claim(&store, &t, ClaimReason::Explicit).unwrap();
+        script_agent_setup(&mock, "sess_start_retry");
+        mock.push_stream(crate::agent_bridge::test_support::StreamScript::Events(
+            vec![crate::agent_bridge::test_support::stream_event(
+                "@attach",
+                0,
+                "agent_end",
+                r#"{"reason":"complete"}"#,
+            )],
+            None,
+        ));
+
+        // The first connect attempt fails; the endpoint is back well inside
+        // the retry ladder's second attempt (250 ms).
+        let restore = break_endpoint_for(120);
+
+        execute(&notifier(), store, t.clone(), run.clone())
+            .await
+            .expect("execute");
+        restore.join().expect("restore the mock endpoint");
+
+        let store = Store::open(dir.path()).unwrap();
+        let finished = store.get_run(&run.id).unwrap().expect("the run row");
+        assert_eq!(finished.status, RunStatus::Completed, "{finished:?}");
+        assert!(finished.error_message.is_none(), "{finished:?}");
+        assert_eq!(finished.session_id.as_deref(), Some("sess_start_retry"));
+        // The retry happened *before* the conversation existed: one thread, one
+        // prompt. A retry that opened a second conversation would show up here.
+        assert_eq!(
+            mock.requests_of("new_session").len(),
+            1,
+            "the retry must not open a second conversation"
+        );
+        assert_eq!(
+            mock.requests_of("prompt").len(),
+            1,
+            "the retry must not send the prompt twice"
+        );
+    }
+
+    /// The other side of the predicate: an Agent that accepts the connection
+    /// but refuses the readiness handshake is not the transport class, so the
+    /// run reports its failure once instead of burning the ~5.5 s ladder. The
+    /// argument is the Agent's own request log — the same single-attempt shape
+    /// a plain `connect_agent` produces.
+    #[tokio::test]
+    async fn a_run_start_does_not_retry_a_failure_that_is_not_the_transport_class() {
+        let _home = crate::agent_bridge::test_support::TestHome::new("tasks-start-no-retry");
+        let mock = crate::agent_bridge::test_support::mock_agent();
+        let dir = TempDir::new().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+
+        let t = task("start-no-retry");
+        store.insert_task(&t).unwrap();
+        let mut run = claim(&store, &t, ClaimReason::Explicit).unwrap();
+        script_agent_setup(&mock, "sess_start_no_retry");
+
+        // Reachable socket, refusing Agent: every command answers `unavailable`,
+        // which the connection layer reports as `Unverified`, not `ConnectError`.
+        mock.set_down(true);
+        let before = mock.requests_of("get_agent_readiness").len();
+        let started = std::time::Instant::now();
+        let (_store, outcome) = run_inner(store, &t, &mut run, &notifier()).await;
+        let elapsed = started.elapsed();
+        let attempts = mock.requests_of("get_agent_readiness").len() - before;
+        outcome.expect_err("an Agent that refuses readiness still fails the run");
+
+        // One `connect_agent` under the same conditions is the baseline shape;
+        // the run's start must not produce more attempts than that.
+        let baseline_before = mock.requests_of("get_agent_readiness").len();
+        let _ = crate::agent_client::connect_agent().await;
+        let baseline = mock.requests_of("get_agent_readiness").len() - baseline_before;
+        mock.set_down(false);
+
+        assert_eq!(
+            attempts, baseline,
+            "a non-transport failure must be attempted exactly as often as one plain connect"
+        );
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "the retry ladder (5.5 s) must not be spent on a non-transport failure: {elapsed:?}"
+        );
+    }
+
     // ─── settling an empty or cut-off run ────────────────────────────────
 
     /// Drive one run against the mock and return the settled ledger row.
