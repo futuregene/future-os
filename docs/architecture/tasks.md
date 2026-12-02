@@ -46,6 +46,9 @@ CREATE TABLE tasks (
   session_policy   TEXT NOT NULL DEFAULT 'new',  -- new | existing
   session_retention TEXT NOT NULL DEFAULT 'keep', -- keep | delete (section 6.1; new sessions only)
   conversation_mode TEXT NOT NULL DEFAULT 'workspace',  -- workspace | chat (new forms default to chat)
+  action           TEXT NOT NULL DEFAULT 'prompt',     -- prompt | command; see §2.1
+  command          TEXT,                      -- the line a command task runs; NULL for a prompt task
+  command_timeout_secs INTEGER,               -- command deadline; NULL = one hour
   thread_id        TEXT,                      -- host conversation binding for existing policy (created lazily)
   trigger_kind     TEXT NOT NULL,             -- manual | schedule
   trigger_json     TEXT NOT NULL,
@@ -120,6 +123,17 @@ A nullable `threads.task_id` badge is deferred until needed. It would require a 
 
 **Time zone.** `tasks.timezone` names the IANA zone (`Asia/Shanghai`, `Europe/Berlin`, `UTC`) the wall-clock times above are read in, so a schedule keeps its meaning when the host's own zone changes or the task is managed from another machine. Every writer stores a concrete name: the CLI flag `--timezone`, the desktop form and the phone editor all send one, and a client that sends nothing is resolved at write time to the host's own zone — **Asia/Shanghai when that cannot be read**, because an unreadable zone must not silently mean UTC. A row with no stored zone (written before the setting existed) resolves the same way each time the schedule is recomputed. The chosen zone is printed by `future task show`, included in the run envelope (`run settings: … | timezone=…`) and used to render `due=` and the CLI's date columns; the task detail panel shows it next to the working directory. An unknown name is refused with an error rather than replaced. The identifier is what gets stored, not necessarily what is read: the desktop picker names each zone in the UI's language with its offset at the next run (`中国时间 · UTC+8`, `Central European Time · UTC+2`), leads with this machine's zone and the common ones, and answers a search by name, identifier, city or offset. That is display only — the saved value stays the IANA name, so switching the interface language never rewrites a schedule.
 
+### 3.1 Actions: prompt or command
+
+A task runs one action (`tasks.action`):
+
+- **`prompt`** (default) — the original behaviour: open a conversation, submit `prompt` to the agent, record the answer. Model, thinking level, session policy and conversation mode all apply to it.
+- **`command`** — run `command` on the platform shell: `sh -c "<line>"` on Unix, `cmd /C "<line>"` on Windows, in `tasks.cwd` (the host's own directory when that is empty). There is no model call and no conversation; the run row records the exit code, stdout and stderr, and `command_timeout_secs` bounds the process (default one hour). An exit other than 0 is `status=failed`; a run the deadline killed is `failed` with `finish_reason=timeout`; a line that could not start is `failed` with `finish_reason=error`.
+
+The line is handed to the shell whole rather than split into argv here: a scheduled command is a shell line the user wrote (`./run.sh --flag`, `cd x && make`, a pipeline), and re-splitting it in the host would give it a quoting rule no shell documents. The process inherits the host's environment plus `FUTURE_TASK_ID`, and its stdin is closed (`/dev/null`); the pipes are drained while it runs, so a command that prints more than a pipe buffer holds cannot deadlock, and a killed command still reports what it printed.
+
+Runs of a command task never overlap with their own next slot, exactly like prompt runs: a command still running when its next slot arrives holds the slot back until it settles. The UI hides the settings that describe an agent turn (model, thinking, session policy, conversation mode) for a command task and asks for the command line and its deadline instead.
+
 ## 5. Execution: tick → claim → run
 
 ```text
@@ -131,6 +145,9 @@ tick (sleeps until the next slot, capped at 30 s; Run now also wakes it immediat
            3. advance next_due_at / clear pending_request_at
            4. spawn execution
       └─ execute:
+           action=command? run the line (shell, cwd, deadline, captured output)
+              → save status, exit code + output, finish_reason; no session
+           action=prompt (the path below)
            1. new session / existing tasks.thread_id (create lazily)
            2. existing session: wait for idle and retain its context
            3. build future_tasks_run_envelope_v1
@@ -297,7 +314,7 @@ The run ledger follows the task's actions. Desktop's Settings disclosure precede
 
 ## 12. Out of scope
 
-Removed: task dependencies (edges, joins, chained runs, the `--depends-on`/`--join-any` flags and both dependency editors) — a scheduled task is started by its own schedule or on demand. The host IPC commands `list_task_deps`, `set_task_dep` and `remove_task_dep` still answer for clients of older builds (an empty list; an explicit refusal), and go away once no shipped client asks for them (`host/src/tasks/service.rs`). Out of scope: cron expressions, orchestration between tasks, OS background services, shell/goal/skill action kinds, system notifications and per-task tool allowlists. Full permissions remain the only policy.
+Removed: task dependencies (edges, joins, chained runs, the `--depends-on`/`--join-any` flags and both dependency editors) — a scheduled task is started by its own schedule or on demand. The host IPC commands `list_task_deps`, `set_task_dep` and `remove_task_dep` still answer for clients of older builds (an empty list; an explicit refusal), and go away once no shipped client asks for them (`host/src/tasks/service.rs`). Out of scope: cron expressions, orchestration between tasks, OS background services, goal/skill action kinds (prompt and command are the actions; see §3.1), system notifications and per-task tool allowlists. Full permissions remain the only policy.
 
 ## 13. Core invariants
 
