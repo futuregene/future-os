@@ -327,8 +327,21 @@ test("edits every trigger shape and sends only its own fields", async () => {
   expect(await save()).toMatchObject({ triggerKind: "schedule", trigger: { mode: "once", date: "2026-12-24", time: "18:00" } });
 
   await act(async () => chip("tasks.triggerMode.interval").props.onPress());
-  await act(async () => input("tasks.form.everyMinutes").props.onChangeText("45"));
+  await act(async () => input("tasks.form.every").props.onChangeText("45"));
   expect(await save()).toMatchObject({ triggerKind: "schedule", trigger: { mode: "interval", every_minutes: 45 } });
+
+  // A cadence under a minute keeps its seconds: the scheduler honours one
+  // second as the floor, so 5 s must not be rounded up to a minute.
+  await act(async () => chip("tasks.triggerMode.interval").props.onPress());
+  await act(async () => input("tasks.form.every").props.onChangeText("5"));
+  await act(async () => chip("tasks.form.unit.s").props.onPress());
+  expect(await save()).toMatchObject({ triggerKind: "schedule", trigger: { mode: "interval", every_seconds: 5 } });
+
+  // Hours are stored in minutes, the unit every older client reads.
+  await act(async () => chip("tasks.triggerMode.interval").props.onPress());
+  await act(async () => input("tasks.form.every").props.onChangeText("3"));
+  await act(async () => chip("tasks.form.unit.h").props.onPress());
+  expect(await save()).toMatchObject({ triggerKind: "schedule", trigger: { mode: "interval", every_minutes: 180 } });
 
   await act(async () => chip("tasks.triggerMode.daily").props.onPress());
   expect(await save()).toMatchObject({ triggerKind: "schedule", trigger: { mode: "daily", time: "18:00" } });
@@ -998,7 +1011,7 @@ test("falls back on a blanked trigger field instead of sending nonsense", async 
   // The save landed, so the form closed; open it again for the next shape.
   await act(async () => settingsToggle().props.onPress());
   await act(async () => chip("tasks.triggerMode.interval").props.onPress());
-  await act(async () => input("tasks.form.everyMinutes").props.onChangeText(""));
+  await act(async () => input("tasks.form.every").props.onChangeText(""));
   await act(async () => button("tasks.form.save").props.onPress());
   expect(mockRemote.updateTask).toHaveBeenLastCalledWith("tsk_1", expect.objectContaining({ trigger: { mode: "interval", every_minutes: 1 } }));
 
@@ -1070,7 +1083,8 @@ const storedDraft = (overrides: Record<string, unknown> = {}) => ({
     mode: "daily",
     date: "",
     time: "07:30",
-    everyMinutes: "60",
+    everyValue: "60",
+    everyUnit: "m",
     days: "mon",
     day: "1",
     month: "12",

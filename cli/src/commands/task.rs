@@ -395,10 +395,17 @@ fn format_trigger(task: &Task) -> String {
                     j.get("date").and_then(|v| v.as_str()).unwrap_or("?"),
                     j.get("time").and_then(|v| v.as_str()).unwrap_or("?")
                 ),
-                Some("interval") => format!(
-                    "every {}m",
-                    j.get("every_minutes").and_then(|v| v.as_i64()).unwrap_or(0)
-                ),
+                Some("interval") => {
+                    // The unit the row actually stores: seconds from a build
+                    // that writes them, minutes from any older row.
+                    match j.get("every_seconds").and_then(|v| v.as_i64()) {
+                        Some(secs) if secs > 0 => format!("every {secs}s"),
+                        _ => format!(
+                            "every {}m",
+                            j.get("every_minutes").and_then(|v| v.as_i64()).unwrap_or(0)
+                        ),
+                    }
+                }
                 Some("daily") => format!(
                     "daily {}",
                     j.get("time").and_then(|v| v.as_str()).unwrap_or("?")
@@ -463,6 +470,32 @@ fn parse_duration_minutes(s: &str) -> Option<i64> {
         "m" => Some(n),
         "h" => Some(n * 60),
         "d" => Some(n * 24 * 60),
+        _ => None,
+    }
+}
+
+/// Parse `--every` into the interval trigger it stores.
+///
+/// Seconds are kept as seconds: that is the unit for a cadence under a minute,
+/// and the scheduler honours it down to one second. Everything else is stored
+/// in whole minutes, the unit every row written by an earlier build already
+/// uses. The anchor is stamped here, so `--every 30s` counts from the moment
+/// the command ran rather than from whenever the tick next woke.
+fn parse_interval(s: &str) -> Option<serde_json::Value> {
+    let s = s.trim();
+    let (num, unit) = s.split_at(s.find(|c: char| !c.is_ascii_digit())?);
+    let n: i64 = num.parse().ok()?;
+    if n <= 0 {
+        return None;
+    }
+    let anchor = now_ms();
+    match unit {
+        "s" => Some(serde_json::json!({"mode":"interval","every_seconds":n,"anchor":anchor})),
+        "m" => Some(serde_json::json!({"mode":"interval","every_minutes":n,"anchor":anchor})),
+        "h" => Some(serde_json::json!({"mode":"interval","every_minutes":n * 60,"anchor":anchor})),
+        "d" => {
+            Some(serde_json::json!({"mode":"interval","every_minutes":n * 24 * 60,"anchor":anchor}))
+        }
         _ => None,
     }
 }
@@ -864,11 +897,8 @@ fn add(args: &[String], out: &Output) -> Result<()> {
                     .get(i)
                     .cloned()
                     .ok_or_else(|| "--every requires a value".to_string())?;
-                let mins = parse_duration_minutes(&v)
-                    .ok_or_else(|| "--every expects e.g. 30m, 2h, 1d".to_string())?;
-                let anchor = now_ms();
-                trigger_json =
-                    serde_json::json!({"mode":"interval","every_minutes":mins,"anchor":anchor});
+                trigger_json = parse_interval(&v)
+                    .ok_or_else(|| "--every expects e.g. 5s, 30m, 2h, 1d".to_string())?;
                 trigger_kind = future_tasks::TriggerKind::Schedule;
             }
             "--daily" => {
@@ -1170,10 +1200,9 @@ fn edit(args: &[String], out: &Output) -> Result<()> {
                 i += 1;
             }
             "--every" => {
-                let mins = parse_duration_minutes(&value(i)?)
-                    .ok_or_else(|| "--every expects e.g. 30m, 2h, 1d".to_string())?;
                 trigger_json = Some(
-                    serde_json::json!({"mode":"interval","every_minutes":mins,"anchor":now_ms()}),
+                    parse_interval(&value(i)?)
+                        .ok_or_else(|| "--every expects e.g. 5s, 30m, 2h, 1d".to_string())?,
                 );
                 trigger_kind = Some(future_tasks::TriggerKind::Schedule);
                 i += 1;
@@ -2799,6 +2828,7 @@ mod tests {
                 "every_minutes",
                 "120",
             ),
+            (vec!["t", "--every", "5s"], "interval", "every_seconds", "5"),
             (
                 vec!["t", "--daily", "--time", "06:15"],
                 "daily",
@@ -2923,6 +2953,12 @@ mod tests {
         scheduled.trigger_kind = future_tasks::TriggerKind::Schedule;
         scheduled.trigger_json = serde_json::json!({"mode": "daily", "time": "09:00"});
         assert_eq!(format_trigger(&scheduled), "daily 09:00");
+
+        // An interval prints the unit the row stores.
+        scheduled.trigger_json = serde_json::json!({"mode": "interval", "every_minutes": 120});
+        assert_eq!(format_trigger(&scheduled), "every 120m");
+        scheduled.trigger_json = serde_json::json!({"mode": "interval", "every_seconds": 5});
+        assert_eq!(format_trigger(&scheduled), "every 5s");
     }
 
     // ─── store location ───────────────────────────────────────────────────
@@ -3797,6 +3833,31 @@ mod tests {
         assert_eq!(parse_duration_minutes("30"), None);
         assert_eq!(parse_duration_minutes("m"), None);
         assert_eq!(parse_duration_minutes("30x"), None);
+    }
+
+    /// `--every` keeps a sub-minute cadence in seconds and stores everything
+    /// longer in whole minutes, the unit older rows already carry.
+    #[test]
+    fn every_parses_seconds_and_longer_units_into_their_stored_fields() {
+        let seconds = parse_interval("5s").expect("seconds parse");
+        assert_eq!(seconds["every_seconds"], serde_json::json!(5));
+        assert_eq!(seconds["every_minutes"], serde_json::Value::Null);
+        assert!(seconds["anchor"].as_i64().unwrap() > 0, "{seconds}");
+
+        for (value, minutes) in [("30m", 30), ("2h", 120), ("1d", 1440)] {
+            let parsed = parse_interval(value).expect(value);
+            assert_eq!(
+                parsed["every_minutes"],
+                serde_json::json!(minutes),
+                "{value}"
+            );
+            assert_eq!(parsed["every_seconds"], serde_json::Value::Null, "{value}");
+        }
+
+        // No unit, no number, or a zero cadence is a refusal, not a guess.
+        for value in ["30", "s", "30x", "0s", "0m"] {
+            assert!(parse_interval(value).is_none(), "{value}");
+        }
     }
 
     /// `prompt log` and `prompt apply` are the version history: applying an

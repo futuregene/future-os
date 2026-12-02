@@ -52,6 +52,14 @@ const SQL_DUE_TASKS: &str = "
            OR (trigger_kind = 'schedule' AND next_due_at IS NOT NULL AND next_due_at <= ?1))
     ORDER BY next_due_at, created_at";
 
+/// The earliest slot still ahead among live scheduled tasks. The tick loop
+/// sleeps until it when it is sooner than the loop's own cadence, so a
+/// second-level interval fires on its interval instead of on the cadence.
+const SQL_NEXT_SCHEDULED_DUE: &str = "
+    SELECT MIN(next_due_at) FROM tasks
+    WHERE deleted_at IS NULL AND enabled = 1
+      AND trigger_kind = 'schedule' AND next_due_at IS NOT NULL";
+
 /// The `task_runs` column list (see `TASK_COLUMNS`).
 /// The run's small columns: `result_text` (the saved answer) is deliberately
 /// *not* here — listing 20 runs must not drag 20 answers across the wire. Read
@@ -589,6 +597,20 @@ impl Store {
         let rows = stmt.query_map(params![now_ms], task_from_row)?;
         rows.collect::<rusqlite::Result<Vec<_>>>()
             .map_err(Into::into)
+    }
+
+    /// The earliest schedule slot still ahead among live enabled tasks, or
+    /// `None` when nothing is scheduled.
+    ///
+    /// Read after a tick, once every due task has been claimed and had its
+    /// `next_due_at` advanced, so the answer is the next real slot the loop
+    /// has to wait for. A pending explicit request is deliberately not part of
+    /// this: storing one wakes the loop (`future_tasks` host `wake`), so the
+    /// wait never needs to know about it.
+    pub fn next_scheduled_due_ms(&self) -> Result<Option<i64>> {
+        let mut stmt = self.conn.prepare(SQL_NEXT_SCHEDULED_DUE)?;
+        let due: Option<i64> = stmt.query_row([], |row| row.get(0))?;
+        Ok(due)
     }
 
     // ─── runs ─────────────────────────────────────────────────────────────
@@ -1767,6 +1789,46 @@ mod tests {
         let due = s.list_due_tasks(1_000).unwrap();
         let names: Vec<&str> = due.iter().map(|t| t.name.as_str()).collect();
         assert!(names.contains(&"manual-future"), "{names:?}");
+    }
+
+    /// The next-slot query sees only live enabled schedules — never a manual
+    /// task, a removed one, or a disabled one — and reports the earliest. It is
+    /// what the tick loop sleeps toward, so a second-level interval fires on its
+    /// own grid instead of the loop's 30-second cadence.
+    #[test]
+    fn next_scheduled_due_is_the_earliest_live_slot() {
+        let (_dir, s) = store();
+        assert_eq!(s.next_scheduled_due_ms().unwrap(), None);
+
+        let mut disabled = task("disabled");
+        disabled.enabled = false;
+        disabled.next_due_at = Some(100);
+        s.insert_task(&disabled).unwrap();
+
+        let mut removed = task("removed");
+        removed.deleted_at = Some(1);
+        removed.next_due_at = Some(200);
+        s.insert_task(&removed).unwrap();
+
+        let mut manual = task("manual");
+        manual.trigger_kind = TriggerKind::Manual;
+        manual.next_due_at = Some(300);
+        s.insert_task(&manual).unwrap();
+
+        let mut late = task("late");
+        late.next_due_at = Some(9_000);
+        s.insert_task(&late).unwrap();
+
+        let mut soon = task("soon");
+        soon.next_due_at = Some(1_500);
+        s.insert_task(&soon).unwrap();
+
+        assert_eq!(s.next_scheduled_due_ms().unwrap(), Some(1_500));
+
+        // Taking the earliest off the schedule hands over the next one.
+        soon.next_due_at = None;
+        s.update_task(&soon).unwrap();
+        assert_eq!(s.next_scheduled_due_ms().unwrap(), Some(9_000));
     }
 
     /// The schedule a run writes back across a spring-forward gap keeps the task
