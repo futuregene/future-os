@@ -54,6 +54,9 @@ CREATE TABLE tasks (
   session_policy   TEXT NOT NULL DEFAULT 'new',  -- new | existing
   session_retention TEXT NOT NULL DEFAULT 'keep', -- keep | delete（见 §6.1；只对 new 生效）
   conversation_mode TEXT NOT NULL DEFAULT 'workspace',  -- workspace | chat（新任务的表单默认 chat）
+  action           TEXT NOT NULL DEFAULT 'prompt',     -- prompt | command；见 §3.1
+  command          TEXT,                      -- command 任务执行的命令行；prompt 任务为 NULL
+  command_timeout_secs INTEGER,               -- command 的截止秒数；NULL = 1 小时
   timezone         TEXT,                      -- 触发时间按此 IANA 时区读；NULL=本机时区，读不到则 Asia/Shanghai
   thread_id        TEXT,                      -- session_policy=existing 时的宿主会话绑定（懒建）
   trigger_kind     TEXT NOT NULL,             -- manual | schedule
@@ -130,6 +133,17 @@ CREATE TABLE task_prompt_revisions (
 
 **时区**。`tasks.timezone` 存 IANA 时区名（`Asia/Shanghai`、`Europe/Berlin`、`UTC`），上面所有墙钟时间都按它读——机器自身时区变了、或者任务由另一台设备管理，计划仍保持原意。所有写入方都落具体名字：CLI 的 `--timezone`、桌面表单、手机编辑器都会传；客户端没传时在写入时解析为本机时区，**读不到时区时用 Asia/Shanghai**（读不到不能悄悄当成 UTC，否则中文用户的早间任务会跑到下午）。没有存过时区的旧行（该设置出现之前写的）每次重算计划时按同一规则解析。选中的时区会出现在 `future task show`、运行信封（`run settings: … | timezone=…`）、`due=` 与 CLI 的日期列里；任务详情页与工作目录并列显示。无法识别的名字会直接报错，不会被替换。存下来的是 IANA 名，读到的却不必是：桌面端的选择器按界面语言给出时区名和下次运行时的偏移（`中国时间 · UTC+8`、`中欧时间 · UTC+2`），本机时区与常用区排在最前，搜索同时匹配名称、IANA 名、城市和偏移。这只是显示——保存值仍是 IANA 名，所以换界面语言不会改写计划。
 
+### 3.1 动作：prompt 或 command
+
+一个任务只跑一种动作（`tasks.action`）：
+
+- **`prompt`**（默认）——原有行为：开会话、把 `prompt` 交给 agent、记下回答。模型、思考等级、会话策略、会话类型都只对它有意义。
+- **`command`**——在平台 shell 里执行 `command`：Unix 是 `sh -c "<line>"`，Windows 是 `cmd /C "<line>"`，工作目录是 `tasks.cwd`（为空时用 host 自己的目录）。不调模型、不开会话；run 行记录退出码、stdout、stderr，`command_timeout_secs` 给进程设期限（默认 1 小时）。退出码非 0 → `status=failed`；到期限被杀 → `failed` + `finish_reason=timeout`；起不来 → `failed` + `finish_reason=error`。
+
+命令行是整行交给 shell 的，host 不自己拆 argv：定时命令本来就是用户写的 shell 行（`./run.sh --flag`、`cd x && make`、管道），在 host 里重新分词等于给它一套没有文档的引号规则。进程继承 host 环境并额外拿到 `FUTURE_TASK_ID`，stdin 关闭（`/dev/null`）；管道边跑边读，所以输出超过管道缓冲也不会死锁，被杀掉的进程也仍能报告它打印过的内容。
+
+command 任务与 prompt 任务一样不会与自己的下一个槽位重叠：到点时上一条命令还没结束，槽位就等它收尾。两端表单对 command 任务隐藏描述 agent 回合的设置（模型、思考、会话策略、会话类型），改问命令行和期限。
+
 ## 5. 执行链路（tick → claim → 执行）
 
 ```
@@ -141,6 +155,9 @@ tick（睡到下一个到期点，最长 30s；`Run now` 写入 pending_request_
            3. 推进 next_due_at / 清 pending_request_at
            4. spawn 执行
       └─ execute：
+           action=command? 直接跑命令行（shell、cwd、期限、抓输出）
+              → 写 status/退出码/输出/finish_reason；不建会话
+           action=prompt（下面这条路）
            1. session_policy 分支：new→新建会话 / existing→打开 tasks.thread_id（懒建）
            2. existing 模式：等会话空闲，保留现有上下文
            3. 合成信封（`future_tasks_run_envelope_v1`：身份/run/trigger/settings 块 → `Instruction:` → 完成契约）
@@ -325,7 +342,7 @@ HOME=/tmp/try FUTURE_AGENT_GRPC_ADDR=127.0.0.1:5099 \
 
 ## 12. 明确不做
 
-**已移除**：任务之间的依赖（边、join、链式运行、`--depends-on`/`--join-any` 两个 flag，以及两端编辑器里的依赖块）——定时任务只由自己的计划或手动触发。host 的 `list_task_deps`、`set_task_dep`、`remove_task_dep` 三条 IPC 命令仍为旧版本客户端作答（空列表；明确拒绝），等没有已发布客户端再问时再删（`host/src/tasks/service.rs`）。**不在范围内**：cron 表达式；任务之间的编排；OS 常驻服务；shell/goal/skill 类动作；系统通知；每任务工具白名单（全权限是唯一策略）。
+**已移除**：任务之间的依赖（边、join、链式运行、`--depends-on`/`--join-any` 两个 flag，以及两端编辑器里的依赖块）——定时任务只由自己的计划或手动触发。host 的 `list_task_deps`、`set_task_dep`、`remove_task_dep` 三条 IPC 命令仍为旧版本客户端作答（空列表；明确拒绝），等没有已发布客户端再问时再删（`host/src/tasks/service.rs`）。**不在范围内**：cron 表达式；任务之间的编排；OS 常驻服务；goal/skill 类动作（动作只有 prompt 和 command 两种，见 §3.1）；系统通知；每任务工具白名单（全权限是唯一策略）。
 
 ---
 

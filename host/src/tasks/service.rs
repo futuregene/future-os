@@ -4,7 +4,8 @@
 //! task tick loop. The Desktop adapter only translates Tauri IPC.
 
 use future_tasks::{
-    ConversationMode, RunOrigin, SessionPolicy, SessionRetention, Store, Task, TriggerKind,
+    ConversationMode, RunOrigin, SessionPolicy, SessionRetention, Store, Task, TaskAction,
+    TriggerKind,
 };
 use serde::{Deserialize, Serialize};
 
@@ -39,6 +40,12 @@ pub struct TaskView {
     pub enabled: bool,
     pub prompt: String,
     pub prompt_version: i64,
+    /// `prompt` (submit the prompt to the agent) or `command` (run a line).
+    pub action: String,
+    /// The line a `command` task runs; `None` for a prompt task.
+    pub command: Option<String>,
+    /// A command's deadline in seconds; `None` = the kernel's default.
+    pub command_timeout_secs: Option<u64>,
     pub cwd: String,
     pub model_id: Option<String>,
     pub thinking_level: Option<String>,
@@ -125,6 +132,9 @@ fn task_view(store: &Store, task: Task) -> TaskView {
         enabled: task.enabled,
         prompt: task.prompt,
         prompt_version: task.prompt_version,
+        action: task_action_kind(&task.action).to_string(),
+        command: task.action.command().map(str::to_string),
+        command_timeout_secs: task_action_timeout(&task.action),
         cwd: task.cwd,
         model_id: task.model_id,
         thinking_level: task.thinking_level,
@@ -145,7 +155,15 @@ fn task_view(store: &Store, task: Task) -> TaskView {
 #[serde(rename_all = "camelCase")]
 pub struct TaskInput {
     pub name: String,
+    #[serde(default)]
     pub prompt: String,
+    /// `prompt` (default) or `command`; absent keeps whatever the task has.
+    #[serde(default)]
+    pub action: Option<String>,
+    #[serde(default)]
+    pub command: Option<String>,
+    #[serde(default)]
+    pub command_timeout_secs: Option<u64>,
     pub cwd: String,
     #[serde(default)]
     pub model_id: Option<String>,
@@ -173,6 +191,50 @@ fn parse_conversation_mode(raw: Option<&str>) -> ConversationMode {
     match raw {
         Some("chat") => ConversationMode::Chat,
         _ => ConversationMode::Workspace,
+    }
+}
+
+fn task_action_kind(action: &TaskAction) -> &'static str {
+    match action {
+        TaskAction::Prompt => "prompt",
+        TaskAction::Command { .. } => "command",
+    }
+}
+
+fn task_action_timeout(action: &TaskAction) -> Option<u64> {
+    match action {
+        TaskAction::Command { timeout_secs, .. } => *timeout_secs,
+        TaskAction::Prompt => None,
+    }
+}
+
+/// The action a write asks for. An absent `action` keeps `base` — the task's
+/// current action on an update, `prompt` on a create — so a client of an older
+/// build that never heard of commands cannot turn one back into a prompt task.
+fn parse_action(
+    raw: Option<&str>,
+    command: Option<String>,
+    timeout_secs: Option<u64>,
+    base: TaskAction,
+) -> TaskAction {
+    match raw {
+        Some("command") => TaskAction::Command {
+            command: command.unwrap_or_default().trim().to_string(),
+            timeout_secs: timeout_secs.filter(|secs| *secs > 0),
+        },
+        Some("prompt") => TaskAction::Prompt,
+        _ => base,
+    }
+}
+
+/// A `command` task with no line would run the shell's empty command — a run
+/// that looks like a no-op success. Refuse it instead of storing it.
+fn validate_action(action: &TaskAction) -> Result<(), crate::Error> {
+    match action {
+        TaskAction::Command { command, .. } if command.trim().is_empty() => Err(
+            crate::Error::Message("a command task needs a command line".to_string()),
+        ),
+        _ => Ok(()),
     }
 }
 
@@ -232,12 +294,20 @@ pub fn create_task(input: TaskInput) -> Result<TaskView, crate::Error> {
     let now = now_ms();
     let trigger_kind = parse_trigger_kind(input.trigger_kind.as_deref());
     let trigger = input.trigger.unwrap_or(serde_json::json!({}));
+    let action = parse_action(
+        input.action.as_deref(),
+        input.command,
+        input.command_timeout_secs,
+        TaskAction::Prompt,
+    );
+    validate_action(&action)?;
     let mut task = Task {
         id: future_tasks::new_task_id(),
         name: input.name,
         enabled: input.enabled.unwrap_or(true),
         prompt: input.prompt,
         prompt_version: 1,
+        action,
         cwd: input.cwd,
         model_id: input.model_id,
         thinking_level: input.thinking_level,
@@ -276,10 +346,20 @@ pub fn update_task(id: String, input: TaskInput) -> Result<TaskView, crate::Erro
         .ok_or_else(|| crate::Error::Message("task not found".to_string()))?;
     let trigger_kind = parse_trigger_kind(input.trigger_kind.as_deref());
     let trigger = input.trigger.unwrap_or_else(|| task.trigger_json.clone());
+    let action = parse_action(
+        input.action.as_deref(),
+        input.command,
+        input.command_timeout_secs,
+        task.action.clone(),
+    );
+    validate_action(&action)?;
     // The version bookkeeping runs *before* `task.prompt` is overwritten: the
     // helper compares the incoming prompt against the task's current one, so
     // assigning first would look like an unchanged prompt and record nothing.
-    let prompt_revisions = if input.prompt != task.prompt {
+    // A command task has no prompt, so switching to one records no version —
+    // the history belongs to the prompt it replaced and staying intact is how
+    // switching back finds it.
+    let prompt_revisions = if action == TaskAction::Prompt && input.prompt != task.prompt {
         let history = store
             .list_revisions(&task.id)
             .map_err(|e| crate::Error::Message(e.to_string()))?;
@@ -298,6 +378,7 @@ pub fn update_task(id: String, input: TaskInput) -> Result<TaskView, crate::Erro
     };
     task.name = input.name;
     task.prompt = input.prompt;
+    task.action = action;
     task.cwd = input.cwd;
     task.model_id = input.model_id;
     task.thinking_level = input.thinking_level;
@@ -509,6 +590,9 @@ mod tests {
         TaskInput {
             name: name.into(),
             prompt: "do the thing".into(),
+            action: None,
+            command: None,
+            command_timeout_secs: None,
             cwd: "/tmp/repo".into(),
             model_id: Some("future/gpt-5".into()),
             thinking_level: Some("high".into()),
