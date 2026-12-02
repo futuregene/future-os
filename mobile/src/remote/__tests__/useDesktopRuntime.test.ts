@@ -76,6 +76,8 @@ const mockCatalog = {
 let catalogTaskFinished: ((session: RemoteSession) => void) | undefined;
 
 let mockTimelineHandleEvent: jest.Mock = jest.fn();
+/** The lane's liveness verdict, shared across renders like the real callback. */
+const mockApplySessionStreaming = jest.fn();
 let timelineOptions: {
   onSessionState?: (sessionId: string, state: { model?: string; thinkingLevel?: string }) => void;
   /**
@@ -160,7 +162,7 @@ jest.mock("../useTimelineController", () => {
         compactingRef: { current: {} },
         reconcileSession: jest.fn(),
         handleEvent: mockTimelineHandleEvent,
-        applySessionStreaming: jest.fn(),
+        applySessionStreaming: mockApplySessionStreaming,
         awaitCompactionOutcome: jest.fn(),
         resetTimeline: jest.fn(),
         ensureDraftTimeline: jest.fn(),
@@ -448,4 +450,29 @@ test("a timeline retry reaches this machine's own recovery", async () => {
     await expect(timelineOptions.recoverConnection!("request-failure")).resolves.toBeUndefined();
   });
   expect(mockConnection.recover).toHaveBeenCalledWith("request-failure");
+});
+
+// The catalogue is the only liveness reading that recurs: push packets report a
+// flip once, and a phone that missed it would keep a lane showing "generating"
+// until the conversation was opened again. Every catalogue commit therefore
+// restates the verdict for the open conversation, repeated or not.
+test("a catalogue commit restates the open conversation's liveness", () => {
+  mockCatalog.sessions = [{ sessionId: "s1", streaming: false } as RemoteSession];
+  mount();
+  act(() => conversationOptions.setSelectedSessionId!("s1"));
+  expect(mockApplySessionStreaming).toHaveBeenLastCalledWith("s1", false);
+
+  mockApplySessionStreaming.mockClear();
+  // A re-read on the slow self-heal clock commits the same idle row: the value
+  // did not change, and it still has to reach the lane.
+  mockCatalog.sessions = [{ sessionId: "s1", streaming: false } as RemoteSession];
+  rerender();
+  expect(mockApplySessionStreaming).toHaveBeenLastCalledWith("s1", false);
+});
+
+test("a catalogue commit says nothing for a conversation that is not open", () => {
+  mockCatalog.sessions = [{ sessionId: "s1", streaming: true } as RemoteSession];
+  mount();
+  rerender();
+  expect(mockApplySessionStreaming).not.toHaveBeenCalled();
 });

@@ -437,6 +437,69 @@ describe("useTimelineController", () => {
     });
   });
 
+  describe("applySessionStreaming", () => {
+    /** One whole exchange: a prompt and the reply it drew. */
+    function settledTail(): HistoryEntry[] {
+      return [userEntry("u1", "the ask"), assistantEntry("a1", "reply", "run-1")];
+    }
+
+    /** A settled lane whose assistant row a stray live bucket left streaming. */
+    async function laneWithStaleRow(): Promise<void> {
+      request.mockImplementation(async (command: { type: string; }) => ({
+        success: true,
+        data: command.type === "get_state"
+          ? { model: "p/m", thinkingLevel: "default" }
+          : { entries: settledTail(), hasMore: false, nextOffset: 0 },
+      }));
+      render();
+      await establish();
+      const engine = result.current.syncEngineRef.current!;
+      // What a live bucket merged back in after the terminal leaves behind: the
+      // lane itself reads settled, one assistant row still says it is streaming.
+      engine.mutate("s1", (timeline) => ({
+        ...timeline,
+        items: timeline.items.map((item) =>
+          item.kind === "message" && item.role === "assistant"
+            ? { ...item, streaming: true }
+            : item),
+      }));
+      await flush();
+      expect(engine.timelineFor("s1")?.streaming).toBe(false);
+      expect(engine.laneShowsRunInFlight("s1")).toBe(true);
+    }
+
+    function rowStillStreaming(): boolean {
+      return (result.current.syncEngineRef.current!.timelineFor("s1")?.items ?? []).some(
+        (item) => item.kind === "message" && item.streaming === true,
+      );
+    }
+
+    test("an idle verdict that repeats the previous one still settles a row the terminal never cleared", async () => {
+      await laneWithStaleRow();
+      // The catalogue already said idle before this snapshot (the lane's own
+      // flag settled with it), so the value-change gate used to drop it — and
+      // with no further flip ever coming, the row stayed "正在生成…" for good.
+      act(() => result.current.applySessionStreaming("s1", false));
+      await flush();
+      expect(rowStillStreaming()).toBe(false);
+    });
+
+    test("an idle verdict on a lane that agrees reads nothing", async () => {
+      request.mockImplementation(async (command: { type: string; }) => ({
+        success: true,
+        data: command.type === "get_state"
+          ? { model: "p/m", thinkingLevel: "default" }
+          : { entries: settledTail(), hasMore: false, nextOffset: 0 },
+      }));
+      render();
+      await establish();
+      const reads = request.mock.calls.length;
+      act(() => result.current.applySessionStreaming("s1", false));
+      await flush();
+      expect(request.mock.calls.length).toBe(reads);
+    });
+  });
+
   describe("handleEvent", () => {
     test("background token bursts do not fetch history while status notifications stay live", async () => {
       options.selectedSessionId = "front";
@@ -2341,13 +2404,41 @@ describe("useTimelineController", () => {
       expect(reconcile).not.toHaveBeenCalled();
     });
 
-    test("reconciles on a snapshot flip to not-streaming", () => {
+    test("reconciles on a snapshot flip to not-streaming", async () => {
+      request.mockImplementation(async (command: { type: string; }) => ({
+        success: true,
+        data: command.type === "get_state"
+          ? { model: "p/m", thinkingLevel: "default" }
+          : {
+            entries: [userEntry("u1", "the ask"), assistantEntry("a1", "reply", "run-1")],
+            hasMore: false,
+            nextOffset: 0,
+          },
+      }));
+      options.selectedSessionId = "s1";
       render();
+      await establish();
       const engine = result.current.syncEngineRef.current!;
+      // A lane genuinely mid-run (the live frame opened a run on it): the
+      // catalogue's flip to idle is the one reading that asks it to look again,
+      // because its terminal may be the frame this device never received.
+      // A lane genuinely mid-run: the reply row is live and the lane names it.
+      act(() => engine.mutate("s1", (timeline) => ({
+        ...timeline,
+        streaming: true,
+        currentRunId: "run-2",
+        items: timeline.items.map((item) =>
+          item.kind === "message" && item.role === "assistant"
+            ? { ...item, streaming: true }
+            : item),
+      })));
+      await flush();
+      expect(engine.timelineFor("s1")?.streaming).toBe(true);
       const reconcile = jest.spyOn(engine, "reconcile");
-      result.current.streamingRef.current["s1"] = true;
-      result.current.applySessionStreaming("s1", false);
-      expect(reconcile).toHaveBeenCalledWith("s1", "snapshot-flip", undefined);
+      act(() => result.current.applySessionStreaming("s1", false));
+      // Its terminal may be the frame this device never received, so the idle
+      // verdict is the reading that asks the lane to look again.
+      expect(reconcile).toHaveBeenCalledWith("s1", "snapshot-flip", "run-2");
     });
 
     test("is a no-op without an engine", () => {
