@@ -95,7 +95,13 @@ function toggleDay(days: string, weekday: string): string {
  */
 interface Draft {
   name: string;
+  /** `prompt` (run the prompt with the agent) or `command` (run a line). */
+  action: string;
   prompt: string;
+  /** The line a command task runs; empty for a prompt task. */
+  command: string;
+  /** A command's deadline in seconds as text; empty = the host's default. */
+  commandTimeout: string;
   cwd: string;
   modelId: string;
   thinkingLevel: string;
@@ -203,7 +209,10 @@ function triggerPayload(draft: DraftTrigger): { triggerKind: string; trigger: Re
 function draftFrom(detail: RemoteTaskDetail): Draft {
   return {
     name: detail.name,
+    action: detail.action ?? "prompt",
     prompt: detail.prompt,
+    command: detail.command ?? "",
+    commandTimeout: detail.commandTimeoutSecs ? String(detail.commandTimeoutSecs) : "",
     cwd: detail.cwd,
     modelId: detail.modelId ?? "",
     thinkingLevel: detail.thinkingLevel ?? "",
@@ -231,7 +240,10 @@ function draftFrom(detail: RemoteTaskDetail): Draft {
 function newDraft(): Draft {
   return {
     name: "",
+    action: "prompt",
     prompt: "",
+    command: "",
+    commandTimeout: "",
     cwd: "",
     modelId: "",
     thinkingLevel: "",
@@ -267,7 +279,10 @@ function restoredDraft(raw: unknown, base: Draft): Draft | null {
     : {};
   return {
     name: text(value.name, base.name),
+    action: oneOf(value.action, ["prompt", "command"] as const, base.action),
     prompt: text(value.prompt, base.prompt),
+    command: text(value.command, base.command),
+    commandTimeout: text(value.commandTimeout, base.commandTimeout),
     cwd: text(value.cwd, base.cwd),
     modelId: text(value.modelId, base.modelId),
     thinkingLevel: text(value.thinkingLevel, base.thinkingLevel),
@@ -302,7 +317,15 @@ function restoredDraft(raw: unknown, base: Draft): Draft | null {
 function draftPayload(draft: Draft): Record<string, unknown> {
   return {
     name: draft.name.trim(),
+    action: draft.action,
     prompt: draft.prompt,
+    // A command task stores the line and its deadline; a prompt task stores
+    // neither (the host columns are NULL, not an empty string).
+    command: draft.action === "command" ? draft.command.trim() : null,
+    commandTimeoutSecs:
+      draft.action === "command" && Number(draft.commandTimeout) > 0
+        ? Math.round(Number(draft.commandTimeout))
+        : null,
     cwd: draft.cwd.trim(),
     // `null` means "clear it" on the desktop side, which is how the pickers'
     // "default" choice is expressed. An omitted key would mean "leave it".
@@ -322,15 +345,16 @@ function draftPayload(draft: Draft): Record<string, unknown> {
 }
 
 /** Why the form cannot be submitted yet, or null when it can. */
-function draftProblem(draft: Draft): "name" | "prompt" | "cwd" | "model" | "trigger" | "date" | "time" | null {
+function draftProblem(draft: Draft): "name" | "prompt" | "command" | "cwd" | "model" | "trigger" | "date" | "time" | null {
   if (!draft.name.trim())
     return "name";
-  if (!draft.prompt.trim())
-    return "prompt";
+  if (draft.action === "command" ? !draft.command.trim() : !draft.prompt.trim())
+    return draft.action === "command" ? "command" : "prompt";
   // A workspace conversation *is* its directory; a chat one carries its own.
-  if (draft.conversationMode === "workspace" && !draft.cwd.trim())
+  // A command has no conversation at all: its directory is where the line runs.
+  if ((draft.conversationMode === "workspace" || draft.action === "command") && !draft.cwd.trim())
     return "cwd";
-  if (!draft.modelId)
+  if (draft.action !== "command" && !draft.modelId)
     return "model";
   // A trigger is required, like the model: nothing else starts a scheduled task,
   // and a manual one has no next due time at all.
@@ -839,6 +863,7 @@ function TaskForm({
     ? draft.modelId
     : null;
   const workspaceConversation = draft.conversationMode === "workspace";
+  const commandAction = draft.action === "command";
   // The levels the task's model offers, in the host's own order. A current host
   // declares them (always starting with "default"); an older one falls back to
   // the legacy six. The catalogue (not just the enabled list) is what answers
@@ -1010,34 +1035,83 @@ function TaskForm({
                 />
               </SettingsField>
 
-              <SettingsField label={t("tasks.form.prompt")}>
-                <TextInput
-                  accessibilityLabel={t("tasks.form.prompt")}
-                  multiline
-                  style={settingsStyles.input}
-                  value={draft.prompt}
-                  onChangeText={prompt => patch({ prompt })}
-                />
-              </SettingsField>
-
-              {/* The conversation type decides whether a directory is needed at all,
-                  so it is asked before the directory row (and the row only exists for
-                  a workspace conversation — a chat one brings its own). */}
-              <SettingsField label={t("tasks.form.conversation")} hint={t("tasks.form.conversationHint")}>
+              <SettingsField label={t("tasks.form.action")} hint={t("tasks.form.actionHint")}>
                 <View style={settingsStyles.actions}>
-                  {(["chat", "workspace"] as const).map(mode => (
+                  {(["prompt", "command"] as const).map(action => (
                     <Choice
                       disabled={busy}
-                      key={mode}
-                      label={t(`tasks.form.conversation${mode === "chat" ? "Chat" : "Workspace"}`)}
-                      onPress={() => patch({ conversationMode: mode })}
-                      selected={draft.conversationMode === mode}
+                      key={action}
+                      label={t(action === "command" ? "tasks.form.actionCommand" : "tasks.form.actionPrompt")}
+                      onPress={() => patch({ action })}
+                      selected={draft.action === action}
                     />
                   ))}
                 </View>
               </SettingsField>
 
-              {workspaceConversation
+              {/* A command task has no agent turn: the prompt, conversation,
+                  model and session fields below describe one, so they are only
+                  shown for a prompt task. */}
+              {commandAction
+                ? (
+                    <>
+                      <SettingsField label={t("tasks.form.command")} hint={t("tasks.form.commandHint")}>
+                        <TextInput
+                          accessibilityLabel={t("tasks.form.command")}
+                          autoCapitalize="none"
+                          autoCorrect={false}
+                          multiline
+                          style={settingsStyles.input}
+                          value={draft.command}
+                          onChangeText={command => patch({ command })}
+                        />
+                      </SettingsField>
+                      <SettingsField label={t("tasks.form.commandTimeout")}>
+                        <TextInput
+                          accessibilityLabel={t("tasks.form.commandTimeout")}
+                          keyboardType="number-pad"
+                          placeholder={t("tasks.form.commandTimeoutPlaceholder")}
+                          style={settingsStyles.input}
+                          value={draft.commandTimeout}
+                          onChangeText={commandTimeout => patch({ commandTimeout })}
+                        />
+                      </SettingsField>
+                    </>
+                  )
+                : (
+                    <SettingsField label={t("tasks.form.prompt")}>
+                      <TextInput
+                        accessibilityLabel={t("tasks.form.prompt")}
+                        multiline
+                        style={settingsStyles.input}
+                        value={draft.prompt}
+                        onChangeText={prompt => patch({ prompt })}
+                      />
+                    </SettingsField>
+                  )}
+
+              {/* The conversation type decides whether a directory is needed at all,
+                  so it is asked before the directory row (and the row only exists for
+                  a workspace conversation — a chat one brings its own). */}
+              {commandAction
+                ? null
+                : (
+                    <SettingsField label={t("tasks.form.conversation")} hint={t("tasks.form.conversationHint")}>
+                      <View style={settingsStyles.actions}>
+                        {(["chat", "workspace"] as const).map(mode => (
+                          <Choice
+                            disabled={busy}
+                            key={mode}
+                            label={t(`tasks.form.conversation${mode === "chat" ? "Chat" : "Workspace"}`)}
+                            onPress={() => patch({ conversationMode: mode })}
+                            selected={draft.conversationMode === mode}
+                          />
+                        ))}
+                      </View>
+                    </SettingsField>
+                  )}
+
+              {workspaceConversation || commandAction
                 ? (
                     <SettingsField label={t("tasks.form.cwd")} hint={t("tasks.form.cwdHint")}>
                       <View style={settingsStyles.actions}>
@@ -1062,7 +1136,11 @@ function TaskForm({
                   )
                 : null}
 
-              <SettingsField label={t("tasks.form.model")} hint={models.failed ? t("tasks.form.modelsFailed") : undefined}>
+              {commandAction
+                ? null
+                : (
+                    <>
+                      <SettingsField label={t("tasks.form.model")} hint={models.failed ? t("tasks.form.modelsFailed") : undefined}>
                 <View style={settingsStyles.actions}>
                   {pinnedModel
                     ? (
@@ -1146,6 +1224,8 @@ function TaskForm({
               </SettingsField>
             )
           : null}
+                    </>
+                  )}
 
               <SettingsField label={t("tasks.form.enablement")}>
                 <View style={settingsStyles.actions}>

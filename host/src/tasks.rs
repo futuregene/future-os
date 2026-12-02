@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use future_tasks::{
     compose_run_prompt, finish_reason, kernel, new_run_id, ConversationMode, RunKind, RunOrigin,
-    RunStatus, SessionPolicy, Store, Task, TaskRun, TriggerKind,
+    RunStatus, SessionPolicy, Store, Task, TaskAction, TaskRun, TriggerKind,
 };
 
 /// The failure a run with no answer is recorded with. A stable `[CODE]` prefix,
@@ -457,7 +457,12 @@ fn claim(store: &Store, task: &Task, reason: ClaimReason) -> Result<TaskRun, Str
         thread_id: None,
         session_id: None,
         run_id: None,
-        prompt_version: Some(task.prompt_version),
+        // A command run has no prompt, so it names no prompt version: the
+        // ledger must not claim a revision that had no part in it.
+        prompt_version: match task.action {
+            TaskAction::Prompt => Some(task.prompt_version),
+            TaskAction::Command { .. } => None,
+        },
         result_summary: None,
         feedback: None,
         feedback_note: None,
@@ -531,6 +536,25 @@ impl Drop for AbortTaskOnDrop {
     }
 }
 
+/// What a run produced: an agent answer, or a command's terminal state.
+enum Executed {
+    Answer(RunAnswer),
+    Command(CommandOutcome),
+}
+
+/// How a command action ended, with whatever it printed.
+struct CommandOutcome {
+    /// The process's exit code; `None` when it was killed or never started.
+    exit_code: Option<i32>,
+    /// The deadline fired and the process was killed.
+    timed_out: bool,
+    duration_ms: i64,
+    stdout: String,
+    stderr: String,
+    /// The process could not be started at all (no shell, bad cwd, permission).
+    error: Option<String>,
+}
+
 async fn execute(
     notify: &Notifier,
     store: Store,
@@ -543,13 +567,22 @@ async fn execute(
     };
     // `Store` owns a `rusqlite::Connection` (Send but not Sync), so it is
     // moved through the async call and handed back rather than borrowed.
-    let (store, outcome) = run_inner(store, &task, &mut run, notify).await;
+    //
+    // A command action never touches the agent, the conversation store or a
+    // model: it runs the line and reports what the process did.
+    let (store, executed) = match task.action {
+        TaskAction::Command { .. } => (store, Ok(Executed::Command(run_command(&task).await))),
+        TaskAction::Prompt => {
+            let (store, result) = run_inner(store, &task, &mut run, notify).await;
+            (store, result.map(Executed::Answer))
+        }
+    };
     // Settling is the one place that knows both how the run ended and whether
     // anything came of it, so it is also the place that must say so: an empty
     // answer and a cancelled run are not `completed`, and the reason is written
     // onto the row where the next reader (and `future task runs`) can see it.
-    let (status, error, finish_reason, finish_note, output) = match outcome {
-        Ok(answer) => {
+    let (status, error, finish_reason, finish_note, output) = match executed {
+        Ok(Executed::Answer(answer)) => {
             let finish = kernel::finish_reason_for_answer(&answer.text);
             if finish == finish_reason::EMPTY_ANSWER {
                 (
@@ -564,6 +597,81 @@ async fn execute(
                     Some(kernel::truncate(&answer.text, kernel::RESULT_SUMMARY_CHARS));
                 (RunStatus::Completed, None, finish, None, Some(answer.text))
             }
+        }
+        Ok(Executed::Command(outcome)) => {
+            let line = task.action.command().unwrap_or_default();
+            let timeout = task.action.timeout_secs();
+            let (text, finish) = match &outcome.error {
+                Some(err) => (
+                    format!("$ {line}\ncould not start: {err}"),
+                    finish_reason::ERROR,
+                ),
+                None => (
+                    kernel::command_output(
+                        line,
+                        outcome.exit_code,
+                        outcome.timed_out,
+                        timeout,
+                        outcome.duration_ms,
+                        &outcome.stdout,
+                        &outcome.stderr,
+                    ),
+                    if outcome.timed_out {
+                        finish_reason::TIMEOUT
+                    } else {
+                        kernel::command_finish_reason(outcome.exit_code)
+                    },
+                ),
+            };
+            let ok = finish == finish_reason::COMMAND_SUCCEEDED;
+            let error = if ok {
+                None
+            } else if let Some(err) = &outcome.error {
+                Some(format!("[COMMAND_SPAWN] {err}"))
+            } else if outcome.timed_out {
+                Some(format!(
+                    "[COMMAND_TIMEOUT] the command was killed after {timeout}s"
+                ))
+            } else {
+                Some(match outcome.exit_code {
+                    Some(code) => format!("exit code {code}"),
+                    None => "the command was killed by a signal".to_string(),
+                })
+            };
+            // A command's report *is* its output, so a failed run keeps it too:
+            // the output is what explains the failure. The summary is the
+            // capped form the panel and `future task runs` read; the whole text
+            // is saved below and printed by `future task output`.
+            run.result_summary = Some(kernel::truncate(&text, kernel::RESULT_SUMMARY_CHARS));
+            let note = if ok {
+                None
+            } else {
+                Some(kernel::truncate(
+                    &format!(
+                        "{} · stdout {} bytes · stderr {} bytes",
+                        kernel::command_status_line(
+                            outcome.exit_code,
+                            outcome.timed_out,
+                            timeout,
+                            outcome.duration_ms
+                        ),
+                        outcome.stdout.len(),
+                        outcome.stderr.len()
+                    ),
+                    kernel::FINISH_NOTE_CHARS,
+                ))
+            };
+            (
+                if ok {
+                    RunStatus::Completed
+                } else {
+                    RunStatus::Failed
+                },
+                error,
+                finish,
+                note,
+                Some(text),
+            )
         }
         Err(error) => {
             // A run that produced nothing usable still has to leave a trace: a
@@ -708,6 +816,184 @@ async fn delete_run_conversation(thread_id: &str) -> Result<(), String> {
         .await
         .map(|_| ())
         .map_err(|error| error.to_string())
+}
+
+/// Run a command action: the platform shell, the task's directory, a bounded
+/// deadline, and the captured output.
+///
+/// The line is handed to the platform's shell (`sh -c` / `cmd /C`) rather than
+/// split into argv here: a scheduled command is a shell line the user wrote
+/// (`./run.sh --flag`, `cd x && make`, a pipeline), and re-splitting it in this
+/// process would give it a quoting rule no shell documents.
+///
+/// The pipes are drained while the process runs, not after it exits — a command
+/// that prints more than a pipe buffer holds would otherwise deadlock against
+/// its own output. On a timeout the command *and everything it started* is
+/// killed (see [`kill_command_tree`]) and whatever it had printed is still
+/// returned: a build that hung after printing its errors is exactly the case
+/// where the last lines matter.
+async fn run_command(task: &Task) -> CommandOutcome {
+    let line = task.action.command().unwrap_or_default();
+    let timeout_secs = task.action.timeout_secs();
+    let started = now_ms();
+    let mut cmd = shell_command(line);
+    // An empty directory is not an error: a command has no conversation
+    // workspace of its own, so it runs where the host runs. A task that touches
+    // files names its directory, and the form asks for one.
+    if !task.cwd.trim().is_empty() {
+        cmd.current_dir(task.cwd.trim());
+    }
+    // Identity for a script that wants to tie its own log to this run.
+    cmd.env("FUTURE_TASK_ID", &task.id);
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    // A process group of its own, so the deadline can end everything the shell
+    // started with one signal instead of killing the shell and leaving the
+    // command it forked running (`kill_command_tree`).
+    #[cfg(unix)]
+    cmd.process_group(0);
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(error) => {
+            return CommandOutcome {
+                exit_code: None,
+                timed_out: false,
+                duration_ms: now_ms() - started,
+                stdout: String::new(),
+                stderr: String::new(),
+                error: Some(error.to_string()),
+            };
+        }
+    };
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let stdout_reader = tokio::spawn(drain(stdout));
+    let stderr_reader = tokio::spawn(drain(stderr));
+    let waited = tokio::time::timeout(Duration::from_secs(timeout_secs), child.wait()).await;
+    let timed_out = waited.is_err();
+    if timed_out {
+        // Kill the tree, then `wait`: the second call reaps the shell, so the
+        // pipes close and the readers finish. Without it a killed process
+        // would be a zombie until this host exits.
+        kill_command_tree(&mut child).await;
+        let _ = child.wait().await;
+    }
+    let exit_code = match &waited {
+        Ok(Ok(status)) => status.code(),
+        Ok(Err(_)) | Err(_) => None,
+    };
+    let duration_ms = now_ms() - started;
+    // A process that escaped the kill (a command that detached its own session)
+    // could keep the pipes open past it, so each reader keeps its own bound —
+    // but they are independent, so the two graces run side by side instead of
+    // charging the run two of them one after the other.
+    let (stdout, stderr) = tokio::join!(drain_bounded(stdout_reader), drain_bounded(stderr_reader));
+    CommandOutcome {
+        exit_code,
+        timed_out,
+        duration_ms,
+        stdout,
+        stderr,
+        error: None,
+    }
+}
+
+/// The platform's way of running one command line.
+#[cfg(windows)]
+fn shell_command(line: &str) -> tokio::process::Command {
+    let mut cmd = tokio::process::Command::new("cmd");
+    cmd.arg("/C").arg(line);
+    cmd
+}
+
+#[cfg(not(windows))]
+fn shell_command(line: &str) -> tokio::process::Command {
+    let mut cmd = tokio::process::Command::new("sh");
+    cmd.arg("-c").arg(line);
+    cmd
+}
+
+/// End the command, not only the shell that runs it.
+///
+/// The line runs under `sh -c` / `cmd /C`, and neither shell replaces itself
+/// with what it was given: `dash` forks the command and `cmd` spawns it, so
+/// both inherit the pipes and the shell stays the parent. `Child::kill` signals
+/// that one pid, which left the real command running to its own end — still
+/// holding the pipes, which is what made a run whose deadline had long fired
+/// wait the command out (measured: `sleep 5` under a 1 s deadline settled at
+/// 5.0 s on Linux and Windows, 1.6 s on macOS, whose `sh` is bash and *does*
+/// replace itself). A run that says "killed after 1 s" while the work goes on
+/// is also simply wrong about what it did.
+///
+/// Unix: `run_command` spawns the child as its own process group's leader, so
+/// one signal to the group reaches the shell and everything it forked.
+/// Windows: a process group is not a signal target, so the tree is walked by
+/// parent links with `taskkill /T /F` — the same call the PTY teardown uses,
+/// and the closest portable equivalent (a Job Object would be strictly
+/// better). Anything that left its own session is beyond the kill; the pipe
+/// readers keep their own bound for exactly that case.
+async fn kill_command_tree(child: &mut tokio::process::Child) {
+    #[cfg(unix)]
+    {
+        if let Some(pid) = child.id() {
+            // SAFETY: a negative pid targets the process group `pid` leads; the
+            // group has no other member than this command tree.
+            unsafe {
+                libc::killpg(pid as libc::pid_t, libc::SIGKILL);
+            }
+        }
+        // The command can also have ended between the deadline and here, in
+        // which case the group is gone and `kill` just reaps the shell.
+        let _ = child.kill().await;
+    }
+
+    #[cfg(windows)]
+    {
+        use crate::NoWindow;
+        if let Some(pid) = child.id() {
+            let pid = pid.to_string();
+            let mut tree = tokio::process::Command::new("taskkill");
+            tree.args(["/PID", pid.as_str(), "/T", "/F"])
+                .no_window()
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+            let _ = tree.status().await;
+        }
+        let _ = child.kill().await;
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = child.kill().await;
+    }
+}
+
+/// Read a child's pipe to the end. A read error ends the read with what was
+/// captured so far: the run still has to settle.
+async fn drain(mut reader: Option<impl tokio::io::AsyncRead + Unpin + Send + 'static>) -> Vec<u8> {
+    use tokio::io::AsyncReadExt;
+    let Some(reader) = reader.as_mut() else {
+        return Vec::new();
+    };
+    let mut buffer = Vec::new();
+    let _ = reader.read_to_end(&mut buffer).await;
+    buffer
+}
+
+/// How long a pipe reader may take to finish after the process is gone.
+const DRAIN_GRACE: Duration = Duration::from_secs(2);
+
+async fn drain_bounded(handle: tokio::task::JoinHandle<Vec<u8>>) -> String {
+    let bytes = match tokio::time::timeout(DRAIN_GRACE, handle).await {
+        Ok(Ok(bytes)) => bytes,
+        // A reader that did not finish (a grandchild holding the pipe) or a
+        // panic: the output is lost, not the run.
+        Ok(Err(_)) | Err(_) => Vec::new(),
+    };
+    String::from_utf8_lossy(&bytes).into_owned()
 }
 
 /// The inner run: resolve the session and submit the prompt. Returns the final assistant
@@ -1001,6 +1287,23 @@ mod tests {
     use future_tasks::{Task, TriggerKind};
     use tempfile::TempDir;
 
+    // The command lines these tests feed a real shell. Written per platform
+    // because the executor hands the line to `sh -c` or `cmd /C` as-is.
+    #[cfg(windows)]
+    const ECHO_HELLO: &str = "echo hello";
+    #[cfg(not(windows))]
+    const ECHO_HELLO: &str = "echo hello";
+
+    #[cfg(windows)]
+    const PRINT_AND_FAIL: &str = "echo hello & echo warn 1>&2 & exit 7";
+    #[cfg(not(windows))]
+    const PRINT_AND_FAIL: &str = "printf 'hello\\n'; printf 'warn\\n' >&2; exit 7";
+
+    #[cfg(windows)]
+    const SLEEP_FIVE: &str = "ping -n 6 127.0.0.1 >nul";
+    #[cfg(not(windows))]
+    const SLEEP_FIVE: &str = "sleep 5";
+
     /// A store rooted at a throwaway directory (the real `future_home()` is
     /// never touched by these tests).
     fn store() -> (TempDir, Store) {
@@ -1201,6 +1504,237 @@ mod tests {
             announcements.last(),
             Some(&(Some(thread_id), false)),
             "the settlement is announced last: {announcements:?}"
+        );
+    }
+
+    // ─── command actions ──────────────────────────────────────────────────
+
+    /// A command's success path: the line runs in the task's directory, and
+    /// the run records what the process printed. No conversation, no session,
+    /// no agent — nothing here would reach one.
+    #[tokio::test]
+    async fn a_command_run_records_its_exit_code_and_output_without_a_conversation() {
+        let _home = crate::agent_bridge::test_support::TestHome::new("tasks-command-ok");
+        let dir = TempDir::new().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+
+        let mut t = task("cmd");
+        t.action = TaskAction::Command {
+            command: ECHO_HELLO.to_string(),
+            timeout_secs: None,
+        };
+        t.cwd = dir.path().display().to_string();
+        store.insert_task(&t).unwrap();
+        let run = claim(&store, &t, ClaimReason::Explicit).unwrap();
+        // A command run has no prompt, so it names no prompt version.
+        assert!(run.prompt_version.is_none(), "{run:?}");
+
+        let notified: Notifier = std::sync::Arc::new(|_: Option<&str>| {});
+        execute(&notified, store, t.clone(), run.clone())
+            .await
+            .expect("execute");
+
+        let store = Store::open(dir.path()).unwrap();
+        let finished = store.get_run(&run.id).unwrap().unwrap();
+        assert_eq!(finished.status, RunStatus::Completed, "{finished:?}");
+        assert_eq!(
+            finished.finish_reason.as_deref(),
+            Some(finish_reason::COMMAND_SUCCEEDED)
+        );
+        assert!(
+            finished.thread_id.is_none(),
+            "no conversation: {finished:?}"
+        );
+        assert!(finished.session_id.is_none(), "{finished:?}");
+        assert!(finished.error_message.is_none(), "{finished:?}");
+        let summary = finished.result_summary.as_deref().unwrap();
+        assert!(summary.starts_with("$ "), "{summary}");
+        assert!(summary.contains("exit 0"), "{summary}");
+        assert!(summary.contains("hello"), "{summary}");
+        // The same text is the saved output, so `future task output` still
+        // answers after the row is the only thing left.
+        let saved = store.run_output(&run.id).unwrap().unwrap();
+        assert!(saved.contains("hello"), "{saved}");
+    }
+
+    /// A non-zero exit is a failed run, and the output that explains it is kept:
+    /// a failure that said only "exit 7" would throw away the one thing the
+    /// user needs to act on.
+    #[tokio::test]
+    async fn a_command_that_exits_non_zero_fails_with_its_output() {
+        let _home = crate::agent_bridge::test_support::TestHome::new("tasks-command-fail");
+        let dir = TempDir::new().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+
+        let mut t = task("cmd-fail");
+        t.action = TaskAction::Command {
+            command: PRINT_AND_FAIL.to_string(),
+            timeout_secs: None,
+        };
+        t.cwd = dir.path().display().to_string();
+        store.insert_task(&t).unwrap();
+        let run = claim(&store, &t, ClaimReason::Explicit).unwrap();
+
+        let notified: Notifier = std::sync::Arc::new(|_: Option<&str>| {});
+        execute(&notified, store, t.clone(), run.clone())
+            .await
+            .expect("execute");
+
+        let store = Store::open(dir.path()).unwrap();
+        let finished = store.get_run(&run.id).unwrap().unwrap();
+        assert_eq!(finished.status, RunStatus::Failed, "{finished:?}");
+        assert_eq!(
+            finished.finish_reason.as_deref(),
+            Some(finish_reason::COMMAND_FAILED)
+        );
+        assert_eq!(finished.error_message.as_deref(), Some("exit code 7"));
+        let summary = finished.result_summary.as_deref().unwrap();
+        assert!(summary.contains("exit 7"), "{summary}");
+        assert!(summary.contains("hello"), "{summary}");
+        assert!(summary.contains("warn"), "stderr is kept too: {summary}");
+        // The failure note says where the output went, for a list that only
+        // shows the note.
+        assert!(finished.finish_note.unwrap().contains("stderr"));
+    }
+
+    /// A command still running at its deadline is killed, and the run says so
+    /// rather than waiting for it: an unattended task must not hang for ever.
+    ///
+    /// The bound is well under the command's own 5 s: a settle that merely
+    /// waits the command out (the grandchild-held-pipes shape this test caught
+    /// in CI: 5.01 s on Linux, 5.37 s on Windows) has to fail here, not land
+    /// just inside a 5 s ceiling.
+    #[tokio::test]
+    async fn a_command_past_its_deadline_is_killed_and_reported_as_a_timeout() {
+        let _home = crate::agent_bridge::test_support::TestHome::new("tasks-command-timeout");
+        let dir = TempDir::new().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+
+        let mut t = task("cmd-slow");
+        t.action = TaskAction::Command {
+            command: SLEEP_FIVE.to_string(),
+            timeout_secs: Some(1),
+        };
+        t.cwd = dir.path().display().to_string();
+        store.insert_task(&t).unwrap();
+        let run = claim(&store, &t, ClaimReason::Explicit).unwrap();
+
+        let started = std::time::Instant::now();
+        let notified: Notifier = std::sync::Arc::new(|_: Option<&str>| {});
+        execute(&notified, store, t.clone(), run.clone())
+            .await
+            .expect("execute");
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "the run waited for the command: {:?}",
+            started.elapsed()
+        );
+
+        let store = Store::open(dir.path()).unwrap();
+        let finished = store.get_run(&run.id).unwrap().unwrap();
+        assert_eq!(finished.status, RunStatus::Failed, "{finished:?}");
+        assert_eq!(
+            finished.finish_reason.as_deref(),
+            Some(finish_reason::TIMEOUT)
+        );
+        assert!(
+            finished
+                .error_message
+                .as_deref()
+                .unwrap_or_default()
+                .contains("killed after 1s"),
+            "{finished:?}"
+        );
+    }
+
+    /// The deadline ends the whole command, not only the shell that runs it.
+    ///
+    /// `sh -c` forks the line rather than replacing itself (dash, and `cmd` on
+    /// Windows, always do), so a kill aimed at the shell alone leaves the real
+    /// command running: still doing the work the run already reported as
+    /// killed, and still holding both pipes, which is what made the settle wait
+    /// the command out. The background pid here is a stand-in for any command
+    /// that is not the shell itself — a `make`, a `pytest`, a `sleep`.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_killed_command_takes_its_children_with_it() {
+        let _home = crate::agent_bridge::test_support::TestHome::new("tasks-command-tree");
+        let dir = TempDir::new().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+
+        let pid_file = dir.path().join("child.pid");
+        let mut t = task("cmd-tree");
+        t.action = TaskAction::Command {
+            // `$!` is the child the shell forked; `wait` keeps the shell (and
+            // with it the run) alive for it.
+            command: format!("sleep 30 & echo $! > '{}'; wait", pid_file.display()),
+            timeout_secs: Some(1),
+        };
+        t.cwd = dir.path().display().to_string();
+        store.insert_task(&t).unwrap();
+        let run = claim(&store, &t, ClaimReason::Explicit).unwrap();
+
+        let started = std::time::Instant::now();
+        let notified: Notifier = std::sync::Arc::new(|_: Option<&str>| {});
+        execute(&notified, store, t.clone(), run.clone())
+            .await
+            .expect("execute");
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "the run waited for the command: {:?}",
+            started.elapsed()
+        );
+        let recorded = std::fs::read_to_string(&pid_file)
+            .expect("the shell exited before it recorded the child it forked");
+        let pid: i32 = recorded.trim().parse().expect("pid");
+        // Reaping a process whose parent is gone is the one asynchronous part:
+        // SIGKILL itself is delivered by the time the shell's wait returned.
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while crate::terminal::pty::pid_running(pid) && std::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(
+            !crate::terminal::pty::pid_running(pid),
+            "the command's own child survived the kill (pid {pid})"
+        );
+    }
+
+    /// A line that cannot start at all (a missing directory here) is a failed
+    /// run with its own reason, not a panic and not a silent success.
+    #[tokio::test]
+    async fn a_command_that_cannot_start_fails_with_the_reason() {
+        let _home = crate::agent_bridge::test_support::TestHome::new("tasks-command-spawn");
+        let dir = TempDir::new().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+
+        let mut t = task("cmd-nowhere");
+        t.action = TaskAction::Command {
+            command: ECHO_HELLO.to_string(),
+            timeout_secs: None,
+        };
+        t.cwd = dir.path().join("does-not-exist").display().to_string();
+        store.insert_task(&t).unwrap();
+        let run = claim(&store, &t, ClaimReason::Explicit).unwrap();
+
+        let notified: Notifier = std::sync::Arc::new(|_: Option<&str>| {});
+        execute(&notified, store, t.clone(), run.clone())
+            .await
+            .expect("execute");
+
+        let store = Store::open(dir.path()).unwrap();
+        let finished = store.get_run(&run.id).unwrap().unwrap();
+        assert_eq!(finished.status, RunStatus::Failed, "{finished:?}");
+        assert_eq!(
+            finished.finish_reason.as_deref(),
+            Some(finish_reason::ERROR)
+        );
+        assert!(
+            finished
+                .error_message
+                .as_deref()
+                .unwrap_or_default()
+                .starts_with("[COMMAND_SPAWN]"),
+            "{finished:?}"
         );
     }
 

@@ -48,6 +48,12 @@ export interface RemoteTaskRow {
 export interface RemoteTaskDetail extends RemoteTaskRow {
   prompt: string;
   promptVersion: number;
+  /** `prompt` (run the prompt) or `command` (run a line); absent on an older host. */
+  action?: string;
+  /** The line a command task runs. */
+  command?: string | null;
+  /** A command's deadline in seconds; null = the host's default. */
+  commandTimeoutSecs?: number | null;
   cwd: string;
   modelId?: string | null;
   thinkingLevel?: string | null;

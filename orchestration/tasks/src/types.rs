@@ -82,6 +82,61 @@ pub enum ConversationMode {
     Workspace,
 }
 
+/// What a run does when it starts.
+///
+/// `Prompt` is the original action: the run opens a conversation and submits
+/// the task's prompt to the agent. `Command` runs a program line on the host
+/// directly — no model call, no conversation — and records the exit code and
+/// the captured output on the run row.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum TaskAction {
+    /// Submit `Task::prompt` to the agent.
+    #[default]
+    Prompt,
+    /// Run a line on the platform shell (`sh -c` / `cmd /C`).
+    Command {
+        /// The line, exactly as it will be handed to the shell.
+        command: String,
+        /// Seconds before the process is killed. `None` = the default
+        /// ([`DEFAULT_COMMAND_TIMEOUT_SECS`]); never zero.
+        #[serde(default, rename = "timeoutSecs")]
+        timeout_secs: Option<u64>,
+    },
+}
+
+/// How long a command action may run when the task does not say.
+///
+/// A command with no deadline could hold its task's next slot for ever (runs
+/// never overlap), so there is always a bound. An hour is long enough for a
+/// build or a backup and short enough that a hung script does not silence the
+/// schedule until someone notices.
+pub const DEFAULT_COMMAND_TIMEOUT_SECS: u64 = 3600;
+
+impl TaskAction {
+    pub fn is_command(&self) -> bool {
+        matches!(self, TaskAction::Command { .. })
+    }
+
+    /// The line a command action runs, if this is one.
+    pub fn command(&self) -> Option<&str> {
+        match self {
+            TaskAction::Command { command, .. } => Some(command),
+            TaskAction::Prompt => None,
+        }
+    }
+
+    /// The effective deadline for a command action, in seconds.
+    pub fn timeout_secs(&self) -> u64 {
+        match self {
+            TaskAction::Command { timeout_secs, .. } => timeout_secs
+                .filter(|secs| *secs > 0)
+                .unwrap_or(DEFAULT_COMMAND_TIMEOUT_SECS),
+            TaskAction::Prompt => DEFAULT_COMMAND_TIMEOUT_SECS,
+        }
+    }
+}
+
 /// Run kind (who asked for it).
 ///
 /// `Chain` is **legacy read-only**: no build produces it any more (task
@@ -139,6 +194,10 @@ pub mod finish_reason {
     pub const TIMEOUT: &str = "timeout";
     /// The provider/model call failed (4xx/5xx, invalid response, filter).
     pub const PROVIDER_ERROR: &str = "provider_error";
+    /// A command action ran to completion and exited 0 (`status=completed`).
+    pub const COMMAND_SUCCEEDED: &str = "command_succeeded";
+    /// A command action ran and exited non-zero (`status=failed`).
+    pub const COMMAND_FAILED: &str = "command_failed";
     /// Anything else that failed before an answer existed.
     pub const ERROR: &str = "error";
 }
@@ -151,6 +210,13 @@ pub struct Task {
     pub enabled: bool,
     pub prompt: String,
     pub prompt_version: i64,
+    /// What a run does when it starts (see [`TaskAction`]).
+    ///
+    /// A `command` task keeps `prompt` empty: there is no agent turn, so there
+    /// is no prompt for it to carry. The field stays required so the column
+    /// shape (and every older reader) is unchanged.
+    #[serde(default)]
+    pub action: TaskAction,
     pub cwd: String,
     pub model_id: Option<String>,
     pub thinking_level: Option<String>,

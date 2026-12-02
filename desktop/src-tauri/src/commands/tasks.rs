@@ -73,6 +73,11 @@ mod tests {
         TaskInput {
             name: name.into(),
             prompt: prompt.into(),
+            // Absent action fields mean "no opinion": a create defaults to a
+            // prompt task, an update keeps whatever the task already had.
+            action: None,
+            command: None,
+            command_timeout_secs: None,
             cwd: std::env::temp_dir().display().to_string(),
             model_id: Some("future/gpt-5".into()),
             thinking_level: Some("high".into()),
