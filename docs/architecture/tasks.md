@@ -105,6 +105,7 @@ A nullable `threads.task_id` badge is deferred until needed. It would require a 
 
 { "kind": "schedule", "mode": "once",     "date": "2026-12-24", "time": "09:00" }
 { "kind": "schedule", "mode": "interval", "every_minutes": 120, "anchor": 1760000000000 }
+{ "kind": "schedule", "mode": "interval", "every_seconds": 5 }            // shortest cadence: one second
 { "kind": "schedule", "mode": "daily",    "time": "09:00" }
 { "kind": "schedule", "mode": "weekly",   "days": ["mon","wed","fri"], "time": "10:00" }
 { "kind": "schedule", "mode": "monthly",  "day": 31, "time": "09:00" }   // months without day 31 use their final day
@@ -112,7 +113,7 @@ A nullable `threads.task_id` badge is deferred until needed. It would require a 
 
 `next_due(trigger, after)` is a pure function with unit tests:
 
-- **Interval:** `anchor + k·every`, selecting the first future grid point. Scheduling follows the anchor rather than drifting or replaying missed intervals.
+- **Interval:** `anchor + k·every`, selecting the first future grid point. Scheduling follows the anchor rather than drifting or replaying missed intervals. The step is stored in `every_seconds` when it is shorter than a minute and in `every_minutes` otherwise; one second is the floor, and a trigger that names no positive interval schedules nothing rather than inventing a cadence.
 - **Daily/weekly/monthly:** calendar scheduling on the task's own clock (see "Time zone" below); a missed calendar slot is caught up once.
 - **Short months:** a requested day beyond the month's length uses its final day. UI and CLI expose this rule.
 - **Once:** completion sets `enabled=0`.
@@ -122,7 +123,7 @@ A nullable `threads.task_id` badge is deferred until needed. It would require a 
 ## 5. Execution: tick → claim → run
 
 ```text
-tick (30-second wall-clock interval; Run now also wakes it immediately)
+tick (sleeps until the next slot, capped at 30 s; Run now also wakes it immediately)
  └─ select enabled tasks with a pending request or an expired schedule
       └─ claim:
            1. read due time

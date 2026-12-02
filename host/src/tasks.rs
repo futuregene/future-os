@@ -31,9 +31,16 @@ struct RunAnswer {
     last_tool: Option<String>,
 }
 
-/// Tick cadence. The store is re-read every tick, so CLI/remote edits land
-/// without any cache invalidation.
+/// Tick cadence, and the longest the loop sleeps when nothing is scheduled
+/// sooner. A task due sooner than this wakes it earlier, so a second-level
+/// interval fires on its own grid instead of on the cadence.
 const TICK_INTERVAL: Duration = Duration::from_secs(30);
+
+/// How long the loop sleeps when a task is already due but a run of it is
+/// still in flight: the backstop retry rate, not a poll loop. The run settling
+/// wakes the loop itself (`wake` in `execute`), so this only covers a wake that
+/// never arrives.
+const BLOCKED_RETRY: Duration = Duration::from_secs(1);
 
 /// FutureOS home root (shared with the CLI and the remote bridge, so every
 /// writer resolves the same `tasks.db`).
@@ -172,23 +179,55 @@ async fn run_loop(notify: Notifier) {
             tracing::warn!(event = "run_loop", error = %error,"FutureOS tasks: interrupted-run reconciliation failed: {error}");
         }
     }
-    let mut interval = tokio::time::interval(TICK_INTERVAL);
-    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    // The first pass runs now; after each one the loop sleeps until the next
+    // scheduled slot or its cadence, whichever comes first. Fixed-cadence
+    // sleeping would quantise every schedule to 30 seconds, which is exactly
+    // what a second-level interval cannot afford.
+    let mut wait = Duration::ZERO;
     loop {
         if STOPPING.load(std::sync::atomic::Ordering::Acquire) {
             break;
         }
-        // Wait for the cadence *or* for someone to ask for a run right now.
-        // `Interval::tick` is cancel-safe, so losing this race does not skip a
-        // scheduled tick.
-        tokio::select! {
-            _ = interval.tick() => {}
-            _ = wake_signal().notified() => {}
+        // Wait for the computed delay *or* for someone to ask for a run right
+        // now. `sleep` is cancel-safe, so losing this race skips nothing: the
+        // next iteration recomputes the wait from the store.
+        if !wait.is_zero() {
+            tokio::select! {
+                _ = tokio::time::sleep(wait) => {}
+                _ = wake_signal().notified() => {}
+            }
+            if STOPPING.load(std::sync::atomic::Ordering::Acquire) {
+                break;
+            }
         }
-        if let Err(error) = tick(&notify).await {
-            tracing::warn!(event = "run_loop", error = %error,"FutureOS tasks tick failed: {error}");
-        }
+        wait = match tick(&notify).await {
+            Ok(next_due) => next_wait(next_due, now_ms()),
+            Err(error) => {
+                tracing::warn!(event = "run_loop", error = %error,"FutureOS tasks tick failed: {error}");
+                TICK_INTERVAL
+            }
+        };
     }
+}
+
+/// How long to sleep before the next tick, given the earliest slot still ahead
+/// (as the tick just left it) and the current time.
+///
+/// Capped at [`TICK_INTERVAL`] even when nothing is due for hours: another
+/// process (the CLI, the phone's bridge) can create or enable a task without
+/// waking this loop, so it re-reads the store at least every cadence.
+fn next_wait(next_due: Option<i64>, now: i64) -> Duration {
+    let Some(due) = next_due else {
+        return TICK_INTERVAL;
+    };
+    let delay = due.saturating_sub(now);
+    if delay <= 0 {
+        // Still due after a tick means its run is in flight and the overlap
+        // guard held it back. Retry at the backstop rate rather than spin;
+        // the run's own settle wakes the loop first in the normal case.
+        return BLOCKED_RETRY;
+    }
+    Duration::from_millis(delay as u64).min(TICK_INTERVAL)
 }
 
 /// Why a task is being claimed this tick.
@@ -338,7 +377,10 @@ fn reap_orphaned_runs(store: &Store, now: i64) -> Result<Vec<String>, String> {
 
 /// One tick: claim due tasks and execute them. Sequential within one host; each
 /// task spawns its own run so a slow task does not block the next tick.
-async fn tick(notify: &Notifier) -> Result<(), String> {
+///
+/// Returns the earliest scheduled slot still ahead once this pass is done,
+/// which is what the loop sleeps toward (see [`next_wait`]).
+async fn tick(notify: &Notifier) -> Result<Option<i64>, String> {
     let store = Store::open(&future_home()).map_err(|e| e.to_string())?;
     // Before asking whether a task is in flight: settle the rows nobody is
     // carrying any more, so a dead run cannot hold its task back (and so a
@@ -381,7 +423,9 @@ async fn tick(notify: &Notifier) -> Result<(), String> {
             }
         });
     }
-    Ok(())
+    // Read *after* claiming: the slots just consumed have already been advanced,
+    // so this is the next real one and not the tick that just ran.
+    store.next_scheduled_due_ms().map_err(|e| e.to_string())
 }
 
 /// Claim one due task: insert the run row (running), advance `next_due_at` and
@@ -645,6 +689,10 @@ async fn execute(
 
     // Notify the host (webview refresh; headless downgrades to a no-op).
     notify(run.thread_id.as_deref());
+    // The loop may be sleeping on a slot this run was holding back (a task
+    // whose next slot was already due while its previous run ran). Wake it so
+    // the overdue slot starts now rather than at the backstop rate.
+    wake();
 
     Ok(())
 }
@@ -1009,6 +1057,27 @@ mod tests {
     }
 
     // ─── the executor (mock agent) ────────────────────────────────────────
+
+    /// The loop sleeps until the next slot when that is sooner than its own
+    /// cadence — the whole point of second-level intervals — and never sleeps
+    /// past the cadence, because another process can add a task without waking
+    /// this loop.
+    #[test]
+    fn the_loop_sleeps_toward_a_sooner_slot_and_never_past_the_cadence() {
+        let now = 1_700_000_000_000_i64;
+        // 5 seconds away, and a 1-second interval both land before the cadence.
+        assert_eq!(next_wait(Some(now + 5_000), now), Duration::from_secs(5));
+        assert_eq!(next_wait(Some(now + 1_000), now), Duration::from_secs(1));
+        // Hours away: still only the cadence, so a store write from the CLI or
+        // the phone is picked up in bounded time.
+        assert_eq!(next_wait(Some(now + 3 * 60 * 60_000), now), TICK_INTERVAL);
+        // Nothing scheduled at all.
+        assert_eq!(next_wait(None, now), TICK_INTERVAL);
+        // Already due after a tick: its run is in flight — the backstop rate,
+        // not a spin and not the full cadence.
+        assert_eq!(next_wait(Some(now), now), BLOCKED_RETRY);
+        assert_eq!(next_wait(Some(now - 5_000), now), BLOCKED_RETRY);
+    }
 
     /// A whole run: the task opens a conversation, drives one prompt turn, and
     /// records the agent's answer on the run row.
@@ -2519,6 +2588,43 @@ mod tests {
         stop_admission();
         std::env::remove_var("FUTURE_HOME");
         reset_for_test();
+    }
+
+    /// A second-level schedule reaches the loop as a short sleep, not the
+    /// 30-second cadence: the tick's parting word is the earliest slot it left
+    /// behind, and `next_wait` turns that into a couple of seconds.
+    #[tokio::test]
+    async fn a_second_level_schedule_wakes_the_loop_on_its_own_grid() {
+        let _home = crate::agent_bridge::test_support::TestHome::new("tasks-loop-seconds");
+        let dir = TempDir::new().unwrap();
+        std::env::set_var("FUTURE_HOME", dir.path());
+        crate::store::initialize_app_store().expect("app store");
+        reset_for_test();
+        let store = Store::open(dir.path()).unwrap();
+
+        let now = now_ms();
+        let mut quick = task("quick");
+        quick.trigger_kind = TriggerKind::Schedule;
+        quick.trigger_json = serde_json::json!({"mode":"interval","every_seconds":2});
+        // Not due this tick: the run that would fire is what the next slot is
+        // measured after, and this test is about the sleep in between.
+        quick.next_due_at = Some(now + 2_000);
+        store.insert_task(&quick).unwrap();
+
+        let notify: Notifier = std::sync::Arc::new(|_| {});
+        let next = tick(&notify).await.expect("tick").expect("a slot is ahead");
+        assert!(
+            (now + 1_000..=now + 3_000).contains(&next),
+            "the slot the loop was told to wait for: {next} vs now {now}"
+        );
+        let wait = next_wait(Some(next), now);
+        assert!(
+            wait <= Duration::from_secs(2) && wait > Duration::from_millis(500),
+            "a 2 s schedule sleeps about 2 s, not the {TICK_INTERVAL:?} cadence: {wait:?}"
+        );
+
+        reset_for_test();
+        std::env::remove_var("FUTURE_HOME");
     }
 
     /// The loop's own exit and error arms: closed admission ends it before it

@@ -830,11 +830,35 @@ describe("tasksView", () => {
 
     expect(
       await submit("interval", async (container) => {
-        await setValue(field(container, "Minutes between runs") as HTMLInputElement, "45");
+        await setValue(field(container, "Interval") as HTMLInputElement, "45");
       }),
     ).toMatchObject({
       triggerKind: "schedule",
       trigger: { mode: "interval", every_minutes: 45 },
+    });
+
+    // A cadence under a minute keeps its seconds: the scheduler honours one
+    // second as the floor, and rounding 5 seconds up to a minute would move the
+    // schedule the user wrote.
+    expect(
+      await submit("interval", async (container) => {
+        await setValue(field(container, "Interval") as HTMLInputElement, "5");
+        await setValue(field(container, "Unit") as HTMLSelectElement, "s");
+      }),
+    ).toMatchObject({
+      triggerKind: "schedule",
+      trigger: { mode: "interval", every_seconds: 5 },
+    });
+
+    // Hours and days are stored in minutes, the unit every older client reads.
+    expect(
+      await submit("interval", async (container) => {
+        await setValue(field(container, "Interval") as HTMLInputElement, "3");
+        await setValue(field(container, "Unit") as HTMLSelectElement, "h");
+      }),
+    ).toMatchObject({
+      triggerKind: "schedule",
+      trigger: { mode: "interval", every_minutes: 180 },
     });
 
     expect(await submit("daily")).toMatchObject({
@@ -1263,11 +1287,33 @@ describe("tasksView", () => {
       task({ id: "t1", name: "hourly", trigger: { mode: "interval", every_minutes: 60 } }),
       task({ id: "t2", name: "daily", trigger: { mode: "interval", every_minutes: 1440 } }),
       task({ id: "t3", name: "odd", trigger: { mode: "interval", every_minutes: 90 } }),
+      task({ id: "t4", name: "brief", trigger: { mode: "interval", every_seconds: 5 } }),
     ]);
     const text = rows(container).map(row => row.textContent ?? "").join("\n");
     expect(text).toContain("Every 1 h");
     expect(text).toContain("Every 1 d");
     expect(text).toContain("Every 90 min");
+    // A sub-minute cadence reads in the unit it is stored in, not as 0 min.
+    expect(text).toContain("Every 5 s");
+  });
+
+  it("edits a second-level interval without rounding it away", async () => {
+    const { container } = await renderView([
+      task({ trigger: { mode: "interval", every_seconds: 5 } }),
+    ]);
+    await click(rows(container)[0]);
+    await click(buttonByText(container, "Edit"));
+    // The editor opens on the stored value and unit.
+    expect((field(container, "Interval") as HTMLInputElement).value).toBe("5");
+    expect((field(container, "Unit") as HTMLSelectElement).value).toBe("s");
+    await setValue(field(container, "Interval") as HTMLInputElement, "30");
+    mocks.invokeCommand.mockClear();
+    backend([task()]);
+    await click(buttonByText(container, "Save"));
+    const call = mocks.invokeCommand.mock.calls.find(([command]) => command === "update_task");
+    expect(call?.[1]).toMatchObject({
+      input: { trigger: { mode: "interval", every_seconds: 30 } },
+    });
   });
 
   it("says so when a run recorded no summary", async () => {
