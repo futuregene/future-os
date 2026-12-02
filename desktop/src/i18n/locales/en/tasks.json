@@ -28,12 +28,13 @@
     "once": "Once",
     "everyHours": "Every {{hours}} h",
     "everyDays": "Every {{days}} d",
-    "yearly": "Yearly on {{month}}/{{day}} at {{time}}"
+    "yearly": "Yearly on {{month}}/{{day}} at {{time}}",
+    "everySeconds": "Every {{seconds}} s"
   },
   "triggerMode": {
     "manual": "Manual (legacy)",
     "once": "Once on a date",
-    "interval": "Every N minutes",
+    "interval": "Repeating interval",
     "daily": "Every day",
     "weekly": "Every week",
     "monthly": "Every month",
@@ -91,7 +92,6 @@
     "dateRequired": "Pick the date to run on.",
     "time": "Time",
     "timeRequired": "Pick the time to run at.",
-    "everyMinutes": "Minutes between runs",
     "day": "Day of month",
     "shortMonthHint": "Months without this day run on the last day of the month.",
     "enabled": "Enabled",
@@ -109,7 +109,15 @@
     "cwdPlaceholder": "Pick a folder, or type a path",
     "browse": "Browse",
     "month": "Month",
-    "dayOfMonth": "Day"
+    "dayOfMonth": "Day",
+    "every": "Interval",
+    "everyUnit": "Unit",
+    "unit": {
+      "s": "seconds",
+      "m": "minutes",
+      "h": "hours",
+      "d": "days"
+    }
   },
   "runNoSummary": "No summary recorded.",
   "runSessionDeleted": "This run's conversation was deleted as configured; the output is saved on the run (still readable with future task output).",

@@ -134,7 +134,16 @@ pub enum ScheduleMode {
         time: String,
     },
     Interval {
+        /// Whole minutes between runs. The stored unit for every cadence long
+        /// enough to be a whole number of minutes — including rows written
+        /// before second-level intervals existed, which carry only this field.
+        #[serde(default)]
         every_minutes: i64,
+        /// Whole seconds between runs: what a cadence shorter than a minute is
+        /// stored with. When both are present this one wins, so a hand-edited
+        /// trigger cannot be scheduled at a coarser rate than it asks for.
+        #[serde(default)]
+        every_seconds: Option<i64>,
         /// Where the cadence counts from. Absent (or 0) means "from now": the
         /// form that writes this schedule does not stamp a start, and a required
         /// field made every interval task unparseable — it was created, listed
@@ -167,6 +176,28 @@ pub fn parse_schedule(trigger_json: &serde_json::Value) -> Option<ScheduleMode> 
     serde_json::from_value(trigger_json.clone()).ok()
 }
 
+/// The smallest interval the scheduler honours: one second.
+///
+/// Sub-second cadences are refused rather than rounded up silently: a run
+/// opens a conversation and spends a model call, so "every 200 ms" is not a
+/// schedule, it is a loop, and the honest answer is that this trigger does not
+/// schedule anything.
+pub const MIN_INTERVAL_MS: i64 = 1_000;
+
+/// The step between two runs of an interval schedule, in milliseconds.
+///
+/// `None` when the trigger names no positive interval — the caller then reports
+/// no next slot instead of inventing a cadence nobody asked for. Seconds win
+/// over minutes when both are stored, and the result is never below
+/// [`MIN_INTERVAL_MS`].
+pub fn interval_step_ms(every_minutes: i64, every_seconds: Option<i64>) -> Option<i64> {
+    let ms = match every_seconds {
+        Some(seconds) if seconds > 0 => seconds.saturating_mul(1_000),
+        _ => every_minutes.max(0).saturating_mul(60_000),
+    };
+    (ms >= MIN_INTERVAL_MS).then_some(ms)
+}
+
 /// Compute the next due epoch-ms strictly after `after_ms` for a schedule.
 /// Returns `None` for `manual`, `once` already past, or an unparseable trigger.
 ///
@@ -188,7 +219,7 @@ pub fn next_due(task: &Task, after_ms: i64) -> Option<i64> {
 }
 
 fn next_due_for_mode(mode: &ScheduleMode, after_ms: i64, tz: Tz) -> Option<i64> {
-    use chrono::{DateTime, Duration, TimeZone};
+    use chrono::{DateTime, TimeZone};
     let after = DateTime::from_timestamp_millis(after_ms)?.with_timezone(&tz);
     match mode {
         ScheduleMode::Once { date, time } => {
@@ -198,11 +229,10 @@ fn next_due_for_mode(mode: &ScheduleMode, after_ms: i64, tz: Tz) -> Option<i64> 
         }
         ScheduleMode::Interval {
             every_minutes,
+            every_seconds,
             anchor,
         } => {
-            let step = Duration::minutes(*every_minutes)
-                .num_milliseconds()
-                .max(60_000);
+            let step = interval_step_ms(*every_minutes, *every_seconds)?;
             // `anchor <= after_ms` covers both "the anchor passed" and "there is
             // no anchor": with 0 the next slot is one step from now, which is
             // what "every N minutes" means when the cadence was just created.
@@ -1348,6 +1378,7 @@ mod tests {
             mode,
             ScheduleMode::Interval {
                 every_minutes: 30,
+                every_seconds: None,
                 anchor: 0
             }
         );
@@ -1372,6 +1403,67 @@ mod tests {
             next_due(&task, now + 31 * 60_000).unwrap(),
             now + 60 * 60_000
         );
+    }
+
+    /// A cadence shorter than a minute is stored in seconds and keeps its grid:
+    /// the first slot is one step away, a slot reached exactly moves on by a
+    /// step, and a late tick lands on the next grid point instead of replaying
+    /// the slots it missed.
+    #[test]
+    fn a_second_level_interval_stays_on_its_grid() {
+        let anchor = 1_700_000_000_000_i64;
+        let mut t = task(
+            serde_json::json!({"mode":"interval","every_seconds":5,"anchor":anchor}),
+            TriggerKind::Schedule,
+        );
+        assert_eq!(next_due(&t, anchor), Some(anchor + 5_000));
+        assert_eq!(next_due(&t, anchor + 1_500), Some(anchor + 5_000));
+        assert_eq!(next_due(&t, anchor + 5_000), Some(anchor + 10_000));
+        // 7.3 s late: the next grid point, not a burst of the two missed ones.
+        assert_eq!(next_due(&t, anchor + 12_300), Some(anchor + 15_000));
+
+        // Without an anchor the first slot is one step from now — the same rule
+        // the minute form uses.
+        t.trigger_json = serde_json::json!({"mode":"interval","every_seconds":5});
+        let now = 1_700_000_123_000_i64;
+        assert_eq!(next_due(&t, now), Some(now + 5_000));
+    }
+
+    /// A trigger that names no positive interval schedules nothing rather than
+    /// inventing a cadence, and the one-second floor is the smallest honoured.
+    #[test]
+    fn an_interval_below_one_second_is_not_a_schedule() {
+        let after = 1_700_000_000_000_i64;
+        for trigger in [
+            serde_json::json!({"mode":"interval"}),
+            serde_json::json!({"mode":"interval","every_minutes":0}),
+            serde_json::json!({"mode":"interval","every_seconds":0}),
+            serde_json::json!({"mode":"interval","every_seconds":-5}),
+        ] {
+            let t = task(trigger.clone(), TriggerKind::Schedule);
+            assert_eq!(next_due(&t, after), None, "{trigger}");
+        }
+
+        // One second is the floor, stored either way.
+        let one_second = task(
+            serde_json::json!({"mode":"interval","every_seconds":1,"anchor":after}),
+            TriggerKind::Schedule,
+        );
+        assert_eq!(next_due(&one_second, after), Some(after + 1_000));
+        assert_eq!(
+            interval_step_ms(0, Some(1)),
+            Some(MIN_INTERVAL_MS),
+            "the floor is a named constant, not a magic number at each call site"
+        );
+    }
+
+    /// When a trigger carries both units, the finer one wins, so a hand-edited
+    /// row cannot be scheduled more slowly than the seconds it names.
+    #[test]
+    fn seconds_win_over_minutes_when_both_are_stored() {
+        assert_eq!(interval_step_ms(5, Some(2)), Some(2_000));
+        assert_eq!(interval_step_ms(5, None), Some(300_000));
+        assert_eq!(interval_step_ms(5, Some(0)), Some(300_000));
     }
 
     #[test]

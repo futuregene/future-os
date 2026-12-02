@@ -28,12 +28,13 @@
     "once": "一次性",
     "everyHours": "每 {{hours}} 小时",
     "everyDays": "每 {{days}} 天",
-    "yearly": "每年 {{month}} 月 {{day}} 日 {{time}}"
+    "yearly": "每年 {{month}} 月 {{day}} 日 {{time}}",
+    "everySeconds": "每 {{seconds}} 秒"
   },
   "triggerMode": {
     "manual": "手动（已停用的旧选项）",
     "once": "指定日期运行一次",
-    "interval": "每隔 N 分钟",
+    "interval": "固定间隔重复",
     "daily": "每天",
     "weekly": "每周",
     "monthly": "每月",
@@ -91,7 +92,6 @@
     "dateRequired": "请选择运行日期。",
     "time": "时间",
     "timeRequired": "请选择运行时间。",
-    "everyMinutes": "间隔分钟",
     "day": "每月几号",
     "shortMonthHint": "没有该日期的月份自动顺延到当月最后一天。",
     "enabled": "启用",
@@ -109,7 +109,15 @@
     "cwdPlaceholder": "选择文件夹，或直接输入路径",
     "browse": "浏览",
     "month": "月份",
-    "dayOfMonth": "几号"
+    "dayOfMonth": "几号",
+    "every": "间隔",
+    "everyUnit": "单位",
+    "unit": {
+      "s": "秒",
+      "m": "分钟",
+      "h": "小时",
+      "d": "天"
+    }
   },
   "runNoSummary": "本次没有记录摘要。",
   "runSessionDeleted": "这次运行的会话已按设置删除；输出保存在运行记录里（仍可用 future task output 查看）。",

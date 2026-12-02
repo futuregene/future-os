@@ -23,11 +23,22 @@ interface DraftTrigger {
   mode: "" | "manual" | "once" | "interval" | "daily" | "weekly" | "monthly" | "yearly";
   date: string;
   time: string;
-  everyMinutes: string;
+  /** The number half of an interval, in `everyUnit`. */
+  everyValue: string;
+  /** The unit an interval is stored in; seconds is the shortest offered. */
+  everyUnit: IntervalUnit;
   days: string;
   day: string;
   month: string;
 }
+
+/**
+ * Units the interval form offers, shortest first. Seconds and minutes are
+ * stored as such; hours and days become minutes on save, the unit every older
+ * client already reads.
+ */
+type IntervalUnit = "s" | "m" | "h" | "d";
+const INTERVAL_UNITS: readonly IntervalUnit[] = ["s", "m", "h", "d"] as const;
 
 /** The weekdays a weekly trigger can run on, in the order both clients store. */
 const WEEKDAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"] as const;
@@ -49,7 +60,8 @@ const defaultTrigger: DraftTrigger = {
   mode: "",
   date: "",
   time: "09:00",
-  everyMinutes: "60",
+  everyValue: "60",
+  everyUnit: "m",
   days: "mon",
   day: "1",
   month: "12",
@@ -103,15 +115,57 @@ function triggerFrom(detail: RemoteTaskDetail): DraftTrigger {
     return { ...defaultTrigger, mode: "manual" };
   const trigger = detail.trigger ?? {};
   const mode = String(trigger.mode ?? "daily") as DraftTrigger["mode"];
+  const interval = intervalDraft(trigger);
   return {
     mode,
     date: String(trigger.date ?? ""),
     time: String(trigger.time ?? "09:00"),
-    everyMinutes: String(trigger.every_minutes ?? 60),
+    everyValue: String(interval.value),
+    everyUnit: interval.unit,
     days: Array.isArray(trigger.days) ? (trigger.days as string[]).join(",") : "mon",
     day: String(trigger.day ?? 1),
     month: String(trigger.month ?? 12),
   };
+}
+
+/**
+ * A stored interval as the form shows it: seconds when the row stores them,
+ * otherwise the largest unit that divides the stored minutes evenly, so 720
+ * comes back as "12 hours" and not "720 minutes".
+ */
+function intervalDraft(trigger: Record<string, unknown>): { value: number; unit: IntervalUnit } {
+  const seconds = Number(trigger.every_seconds ?? 0);
+  if (Number.isFinite(seconds) && seconds > 0)
+    return { value: seconds, unit: "s" };
+  // A trigger that is not an interval yet (the form was just switched to one)
+  // starts at the old default cadence: an hour was only promoted because 60
+  // minutes is a real stored value, and inventing it here would save 1 h for a
+  // number the user never typed.
+  if (trigger.every_minutes === undefined || trigger.every_minutes === null)
+    return { value: 60, unit: "m" };
+  const minutes = Number(trigger.every_minutes);
+  if (Number.isFinite(minutes) && minutes > 0 && minutes % (24 * 60) === 0)
+    return { value: minutes / (24 * 60), unit: "d" };
+  if (Number.isFinite(minutes) && minutes > 0 && minutes % 60 === 0)
+    return { value: minutes / 60, unit: "h" };
+  return { value: Number.isFinite(minutes) && minutes > 0 ? minutes : 60, unit: "m" };
+}
+
+/** An interval as the trigger it is stored as, in the unit's stored field. */
+function intervalTrigger(value: number, unit: IntervalUnit): Record<string, unknown> {
+  // The kernel reads whole units: a keypad slip like 2.5 would make the whole
+  // trigger unparseable and the task silently unschedulable, so round here.
+  const n = Math.max(1, Math.round(Number.isFinite(value) ? value : 1));
+  switch (unit) {
+    case "s":
+      return { mode: "interval", every_seconds: n };
+    case "h":
+      return { mode: "interval", every_minutes: n * 60 };
+    case "d":
+      return { mode: "interval", every_minutes: n * 24 * 60 };
+    default:
+      return { mode: "interval", every_minutes: n };
+  }
 }
 
 function triggerPayload(draft: DraftTrigger): { triggerKind: string; trigger: Record<string, unknown> } {
@@ -124,7 +178,7 @@ function triggerPayload(draft: DraftTrigger): { triggerKind: string; trigger: Re
     case "once":
       return { triggerKind: "schedule", trigger: { mode: "once", date: draft.date.trim(), time } };
     case "interval":
-      return { triggerKind: "schedule", trigger: { mode: "interval", every_minutes: Number(draft.everyMinutes) || 1 } };
+      return { triggerKind: "schedule", trigger: intervalTrigger(Number(draft.everyValue) || 1, draft.everyUnit) };
     case "weekly": {
       return { triggerKind: "schedule", trigger: { mode: "weekly", days: selectedDays(draft.days), time } };
     }
@@ -235,7 +289,8 @@ function restoredDraft(raw: unknown, base: Draft): Draft | null {
       ),
       date: text(rawTrigger.date, base.trigger.date),
       time: text(rawTrigger.time, base.trigger.time),
-      everyMinutes: text(rawTrigger.everyMinutes, base.trigger.everyMinutes),
+      everyValue: text(rawTrigger.everyValue, text(rawTrigger.everyMinutes, base.trigger.everyValue)),
+      everyUnit: oneOf(rawTrigger.everyUnit, INTERVAL_UNITS, base.trigger.everyUnit),
       days: text(rawTrigger.days, base.trigger.days),
       day: text(rawTrigger.day, base.trigger.day),
       month: text(rawTrigger.month, base.trigger.month),
@@ -290,11 +345,18 @@ function draftProblem(draft: Draft): "name" | "prompt" | "cwd" | "model" | "trig
   return null;
 }
 
-/** "Every N minutes", promoting exact hours and days (mirrors the desktop). */
+/**
+ * An interval in the briefest accurate wording: seconds below a minute, then
+ * exact hours and days promoted to their own unit, and plain minutes otherwise.
+ */
 function intervalLabel(
   t: (key: string, options?: Record<string, unknown>) => string,
-  minutes: number,
+  trigger: Record<string, unknown>,
 ): string {
+  const seconds = Number(trigger.every_seconds ?? 0);
+  if (Number.isFinite(seconds) && seconds > 0)
+    return t("tasks.trigger.everySeconds", { seconds });
+  const minutes = Number(trigger.every_minutes ?? 0);
   if (minutes > 0 && minutes % (24 * 60) === 0)
     return t("tasks.trigger.everyDays", { days: minutes / (24 * 60) });
   if (minutes > 0 && minutes % 60 === 0)
@@ -351,7 +413,7 @@ function summarize(
       return formatWhen(`${date}T${time || "00:00"}:00`, locale);
     }
     case "interval":
-      return intervalLabel(t, Number(trigger.every_minutes ?? 0));
+      return intervalLabel(t, trigger);
     case "weekly": {
       const days = (Array.isArray(trigger.days) ? trigger.days : []) as string[];
       return `${days.map(day => t(`tasks.weekday.${day}`)).join(", ")} ${time}`;
@@ -1152,9 +1214,27 @@ function TaskForm({
                 : null}
               {trigger.mode === "interval"
                 ? (
-                    <SettingsField label={t("tasks.form.everyMinutes")}>
-                      <TextInput accessibilityLabel={t("tasks.form.everyMinutes")} keyboardType="number-pad" style={settingsStyles.input} value={trigger.everyMinutes} onChangeText={everyMinutes => patchTrigger({ everyMinutes })} />
-                    </SettingsField>
+                    <>
+                      <SettingsField label={t("tasks.form.every")}>
+                        {/* Seconds are a real choice: the scheduler honours a
+                            cadence down to one second, so the unit sits beside
+                            the number instead of being assumed. */}
+                        <TextInput accessibilityLabel={t("tasks.form.every")} keyboardType="number-pad" style={settingsStyles.input} value={trigger.everyValue} onChangeText={everyValue => patchTrigger({ everyValue })} />
+                      </SettingsField>
+                      <SettingsField label={t("tasks.form.everyUnit")}>
+                        <View style={settingsStyles.actions}>
+                          {INTERVAL_UNITS.map(unit => (
+                            <Choice
+                              disabled={busy}
+                              key={unit}
+                              label={t(`tasks.form.unit.${unit}`)}
+                              onPress={() => patchTrigger({ everyUnit: unit })}
+                              selected={trigger.everyUnit === unit}
+                            />
+                          ))}
+                        </View>
+                      </SettingsField>
+                    </>
                   )
                 : null}
               {trigger.mode === "weekly"
