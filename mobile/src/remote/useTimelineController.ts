@@ -768,23 +768,50 @@ export function useTimelineController({
     };
   }, [clientRef, selectedRef]);
 
+  /**
+   * Apply the catalogue's liveness verdict to the open conversation.
+   *
+   * The catalogue is a hint, never a second timeline writer: it can ask for a
+   * reconcile, never hand over items. That used to read as "only news when the
+   * value changes", which made one missed verdict permanent — a phone that was
+   * backgrounded when a run ended, or whose reopen failed while the agent
+   * restarted, holds a lane the catalogue disagrees with forever, because the
+   * session's row then stays idle and no further flip ever arrives to ask it
+   * again. Two things fix that without giving the catalogue a pen:
+   *
+   * - the lane's *rows* are inspected, not just its flag: a live bucket merged
+   *   back in after the terminal leaves an assistant row streaming while the
+   *   lane itself already reads settled, and that row is the "正在生成…" a reader
+   *   sees under a reply that already has its duration;
+   * - an idle verdict is verified on every catalogue commit (`useDesktopRuntime`
+   *   re-states it), not only when the value moves, so the slow self-heal read
+   *   is a chance to heal rather than a no-op.
+   *
+   * The running direction stays news-only, and only ever asks for a read: a
+   * delayed running snapshot must not resurrect the stop button after the
+   * terminal already landed.
+   */
   const applySessionStreaming = useCallback(
     (sessionId: string, streaming: boolean) => {
       const engine = syncEngineRef.current;
       if (!engine) return;
-      const before = streamingRef.current[sessionId] ?? false;
-      if (before === streaming) return;
-      // Catalog snapshots are hints, not a second timeline writer. A delayed
-      // running snapshot must not resurrect the stop button after agent_end.
-      const run = !streaming
-        ? engine.timelineFor(sessionId)?.currentRunId
-        : undefined;
-      // When the terminal already arrived over a complete prefix the run is
-      // whole, and re-reading it would show a sync notice for content that is
-      // already rendered. The heal stays for the case it exists for: the
-      // terminal never made it, so the timeline still reports streaming.
-      if (run && engine.runCompleteLocally(sessionId, run)) return;
-      engine.reconcile(sessionId, "snapshot-flip", run ?? undefined);
+      if (streaming) {
+        if ((streamingRef.current[sessionId] ?? false) === true) return;
+        engine.reconcile(sessionId, "snapshot-flip");
+        return;
+      }
+      // Idle: nothing to heal when the lane agrees, whatever this snapshot
+      // repeated. Only a lane — or a row — still saying "in flight" needs it.
+      if (!engine.laneShowsRunInFlight(sessionId)) return;
+      const run = engine.timelineFor(sessionId)?.currentRunId ?? "";
+      // The terminal is already on this device (or the lane names no run at all,
+      // which the same read settles): settle the rows in place rather than pay
+      // for a read that would draw the same reply again.
+      if (!run || engine.runCompleteLocally(sessionId, run)) {
+        engine.settleLocally(sessionId);
+        return;
+      }
+      engine.reconcile(sessionId, "snapshot-flip", run);
     },
     [],
   );

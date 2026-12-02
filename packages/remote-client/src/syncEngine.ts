@@ -394,6 +394,47 @@ export class SyncEngine {
     return isPrefixComplete(lane.cursor, runId);
   }
 
+  /**
+   * Whether this lane still reads as a run in flight — the lane's own flag, or
+   * any row it is still holding open as streaming.
+   *
+   * The two can disagree, and the disagreement is what a reader sees: a live
+   * bucket merged back into a settled timeline keeps `streaming: true` on an
+   * assistant row while the lane itself says nothing is running, so the
+   * transcript draws "generating" under a reply that already has its duration.
+   * Liveness verdicts from outside the lane (the session catalogue, which says
+   * whether the desktop is running anything) ask this rather than the flag, so
+   * a row that no terminal ever cleared is still visible to them.
+   */
+  laneShowsRunInFlight(sessionId: string): boolean {
+    const timeline = this.lanes.get(sessionId)?.timeline;
+    if (!timeline) return false;
+    if (timeline.streaming === true) return true;
+    return timeline.items.some(item => item.kind === "message" && item.streaming === true);
+  }
+
+  /**
+   * Settle a lane whose run this device already holds whole (its terminal is in
+   * the committed prefix) but whose rows still read as streaming.
+   *
+   * Purely local: no read, no sync notice, nothing to download — the reply and
+   * its duration are already on screen, and only the stale "generating" marker
+   * has to go. Queued like any other lane mutation, so it never lands while the
+   * conversation is off screen.
+   */
+  settleLocally(sessionId: string): void {
+    const lane = this.lanes.get(sessionId);
+    if (!lane?.timeline) return;
+    if (!this.laneShowsRunInFlight(sessionId)) return;
+    // Only a run this device already holds whole can be settled without reading
+    // it: with no run named there is nothing in flight to wait for, and with one
+    // named its terminal must be in the committed prefix. Anything else is the
+    // reconcile's job, so this can never invent an end for a live run.
+    const run = lane.timeline.currentRunId ?? "";
+    if (run && !this.runCompleteLocally(sessionId, run)) return;
+    this.mutate(sessionId, settledTimeline);
+  }
+
   /** Evict inactive cached conversations as a unit (timeline, cursor, queued
    * work and retry). Called on navigation, not every streaming frame. The
    * selected session and optimistic draft are never truncated to meet a cache
