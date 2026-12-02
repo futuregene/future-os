@@ -1,5 +1,6 @@
 //! GUI adapter over the shared in-process Agent host. External Agents retain
 //! their ownership; successful full cleanup is required before relaunch.
+use future_rpc::supervision::{LocalAgentState, ReadinessLoss};
 use serde::Serialize;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
@@ -32,6 +33,90 @@ pub fn recovery_attempt_limit() -> u32 {
 /// bounds the wait and then falls back to the stop the watchdog always made — the
 /// same verdict, two minutes later, never silence.
 const BUSY_STOP_DEFERRAL: Duration = Duration::from_secs(120);
+
+/// The probe's verdict as a stable log category.
+///
+/// `LocalAgentState` is a shared type (`future_rpc::supervision`) and its
+/// `Debug` output is not a log contract, so the mapping from "what the probe
+/// said" to "what the watchdog calls it" is written here: a log line has to stay
+/// greppable by category (`busy`, `unresponsive`, `blocked`) after that enum
+/// grows a variant or renames a field.
+///
+/// Measured 2026-12-02: four same-pid restarts in one day, and the log could not
+/// say which of a stalled handshake, a full accept queue and a held instance lock
+/// it had been — the probe's own text never reached a line.
+fn probe_state_kind(observed: &LocalAgentState) -> &'static str {
+    match observed {
+        LocalAgentState::Attached => "attached",
+        LocalAgentState::Startable => "startable",
+        LocalAgentState::Busy(_) => "busy",
+        LocalAgentState::Unresponsive(_) => "unresponsive",
+        LocalAgentState::Blocked(_) => "blocked",
+    }
+}
+
+/// The probe's own words, when it had any.
+///
+/// The three failing variants carry the message that produced them ("handshake
+/// timeout", "instance lock held by pid N", "connection refused"), and that text
+/// is what tells the causes apart after the fact. `Attached` and `Startable` were
+/// not failures and have nothing to add.
+fn probe_state_detail(observed: &LocalAgentState) -> &str {
+    match observed {
+        LocalAgentState::Busy(detail)
+        | LocalAgentState::Unresponsive(detail)
+        | LocalAgentState::Blocked(detail) => detail,
+        LocalAgentState::Attached | LocalAgentState::Startable => "-",
+    }
+}
+
+/// The readiness window the watchdog drives, plus the read-out its log needs.
+///
+/// `ReadinessLoss` keeps its start instant and failure count private to
+/// `future_rpc`, and widening that shared contract for a log field is not this
+/// loop's call. The read-out is therefore kept beside the window, on the same
+/// calls and the same instants: `reset` clears both, and `confirmed` asks the
+/// window and mirrors its counting, so the log can only describe the spell the
+/// decision acted on rather than a second, drifting opinion.
+#[derive(Default)]
+struct LossWindow {
+    loss: ReadinessLoss,
+    /// How many failed probes this spell has counted.
+    failures: u32,
+    /// The spell's first failed probe, the origin of `lost_for_ms`.
+    since: Option<Instant>,
+    /// This spell's first confirmation has already been logged.
+    announced: bool,
+}
+
+impl LossWindow {
+    fn reset(&mut self) {
+        self.loss.reset();
+        self.failures = 0;
+        self.since = None;
+        self.announced = false;
+    }
+
+    /// The window's verdict for this probe, and whether this call is the spell's
+    /// first confirmation — the moment the watchdog stops being quiet.
+    fn confirmed(&mut self, now: Instant) -> (bool, bool) {
+        self.since.get_or_insert(now);
+        self.failures = self.failures.saturating_add(1);
+        let confirmed = self.loss.confirmed(now);
+        let first = confirmed && !self.announced;
+        if first {
+            self.announced = true;
+        }
+        (confirmed, first)
+    }
+
+    /// How long this spell has lasted, in the unit the log records.
+    fn lost_for_ms(&self, now: Instant) -> u64 {
+        self.since.map_or(0, |since| {
+            u64::try_from(now.saturating_duration_since(since).as_millis()).unwrap_or(u64::MAX)
+        })
+    }
+}
 
 /// Whether this probe failure is a *loaded* Agent rather than an absent one.
 ///
@@ -121,9 +206,7 @@ fn spawn_agent_watchdog<R: tauri::Runtime>(app: tauri::AppHandle<R>) {
     }
     #[cfg(not(test))]
     crate::runtime::spawn_native(move || {
-        use future_rpc::supervision::{
-            probe_local_agent, Attached, LocalAgentState, ReadinessLoss, RestartBudget,
-        };
+        use future_rpc::supervision::{probe_local_agent, Attached, RestartBudget};
         let _app = app;
         let runtime = match tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -136,7 +219,7 @@ fn spawn_agent_watchdog<R: tauri::Runtime>(app: tauri::AppHandle<R>) {
             }
         };
         let mut budget = RestartBudget::new();
-        let mut loss = ReadinessLoss::default();
+        let mut loss = LossWindow::default();
         let mut reachable_since = None;
         let mut busy_since: Option<Instant> = None;
         let mut last_notice: Option<Instant> = None;
@@ -193,8 +276,29 @@ fn spawn_agent_watchdog<R: tauri::Runtime>(app: tauri::AppHandle<R>) {
                 }
                 continue;
             }
-            if !loss.confirmed(now)
-                || !(matches!(observed, LocalAgentState::Startable) || host.owns_agent())
+            // What the probe said, in the two parts every line below carries: a
+            // stable category and the probe's own words. Read here, once, so the
+            // log sites cannot disagree about the state they describe — and so
+            // the error text that used to be dropped is what the line shows.
+            let state = probe_state_kind(&observed);
+            let detail = probe_state_detail(&observed);
+            let (confirmed, first_confirmation) = loss.confirmed(now);
+            if first_confirmation {
+                // Until this moment the spell was silent: an unconfirmed loss
+                // logged nothing, so a post-mortem saw a restart with no
+                // preceding failure. This is the line that says what the
+                // watchdog was looking at when it stopped being patient.
+                tracing::info!(
+                    event = "spawn_agent_watchdog",
+                    state,
+                    detail,
+                    failures = loss.failures,
+                    lost_for_ms = loss.lost_for_ms(now),
+                    "Agent readiness loss confirmed: the recent probes are failing; \
+                     the watchdog acts on this state from here",
+                );
+            }
+            if !confirmed || !(matches!(observed, LocalAgentState::Startable) || host.owns_agent())
             {
                 // A spent budget ends the loop instead of waiting out another
                 // cooldown: the escalation used to have a ceiling but no
@@ -218,6 +322,10 @@ fn spawn_agent_watchdog<R: tauri::Runtime>(app: tauri::AppHandle<R>) {
                     tracing::warn!(
                         event = "spawn_agent_watchdog",
                         activity = ?work,
+                        state,
+                        detail,
+                        failures = loss.failures,
+                        lost_for_ms = loss.lost_for_ms(now),
                         "Agent is not answering but reports work in flight; waiting instead of stopping it",
                     );
                     last_notice = Some(now);
@@ -231,11 +339,20 @@ fn spawn_agent_watchdog<R: tauri::Runtime>(app: tauri::AppHandle<R>) {
                 }
                 continue;
             }
+            // The read-out is read before the reset: the line has to say how the
+            // Agent was answering at the moment the restart was decided, not the
+            // zero a fresh window reports.
+            let failures = loss.failures;
+            let lost_for_ms = loss.lost_for_ms(now);
             loss.reset();
             tracing::info!(
                 event = "spawn_agent_watchdog",
                 attempt = budget.failures(),
                 limit = budget.limit(),
+                state,
+                detail,
+                failures,
+                lost_for_ms,
                 "Agent recovery: the Agent is gone; starting a replacement (attempt {}/{})",
                 budget.failures(),
                 budget.limit()
@@ -748,6 +865,87 @@ mod tests {
             &mut since,
             start + Duration::from_secs(120)
         ));
+    }
+
+    /// The log has to name the probe it waited on. `state` is a stable category
+    /// (the shared enum's `Debug` is not), and `detail` is the probe's own words:
+    /// after the fact, "handshake timeout" is the only thing that separates a
+    /// wedged handshake from a full accept queue or a foreign instance lock.
+    ///
+    /// Both parts come from the two functions the three watchdog log sites read,
+    /// so a mapping that dropped either half fails here instead of silently
+    /// leaving a category with no cause.
+    #[test]
+    fn the_watchdog_log_names_the_probe_it_waited_on() {
+        let busy = LocalAgentState::Busy("handshake timeout".into());
+        assert_eq!(probe_state_kind(&busy), "busy");
+        assert_eq!(
+            probe_state_kind(&LocalAgentState::Unresponsive("connection refused".into())),
+            "unresponsive"
+        );
+        assert_eq!(
+            probe_state_kind(&LocalAgentState::Blocked("protocol mismatch".into())),
+            "blocked"
+        );
+        assert_eq!(probe_state_kind(&LocalAgentState::Attached), "attached");
+        assert_eq!(probe_state_kind(&LocalAgentState::Startable), "startable");
+        // The shape the log records, from the same two helpers the log sites
+        // call: `state=… detail=…`.
+        let fields = format!(
+            "state={} detail={}",
+            probe_state_kind(&busy),
+            probe_state_detail(&busy)
+        );
+        assert!(fields.contains("state=busy"), "{fields}");
+        assert!(
+            fields.contains("detail=handshake timeout"),
+            "the probe's own error text must survive into the log, not just its category: {fields}"
+        );
+        assert_eq!(
+            probe_state_detail(&LocalAgentState::Attached),
+            "-",
+            "an attached Agent was not a failure and has no error text to report"
+        );
+    }
+
+    /// The read-out has to describe the same spell the window decided on: a line
+    /// saying `failures = 0` while the watchdog acts on a confirmed loss is worse
+    /// than no line at all, because it reads as evidence of a healthy Agent.
+    #[test]
+    fn the_loss_readout_belongs_to_the_window_it_mirrors() {
+        let start = Instant::now();
+        let mut loss = LossWindow::default();
+        let (confirmed, first) = loss.confirmed(start);
+        assert!(!confirmed, "one failed probe is not a loss");
+        assert!(!first);
+        assert_eq!(loss.failures, 1);
+        let (confirmed, _) = loss.confirmed(start + Duration::from_secs(15));
+        assert!(!confirmed, "two failures is still not enough");
+        assert_eq!(loss.failures, 2);
+        let (confirmed, first) = loss.confirmed(start + Duration::from_secs(16));
+        assert!(confirmed, "three failures over 15s is the confirmed loss");
+        assert!(first, "the spell is announced exactly once");
+        assert_eq!(loss.failures, 3);
+        assert_eq!(
+            loss.lost_for_ms(start + Duration::from_secs(20)),
+            20_000,
+            "the spell is measured from its first failed probe"
+        );
+        let (confirmed, first) = loss.confirmed(start + Duration::from_secs(21));
+        assert!(confirmed);
+        assert!(!first, "a second confirmation is not news to log again");
+        loss.reset();
+        assert_eq!(loss.failures, 0);
+        assert_eq!(loss.lost_for_ms(start + Duration::from_secs(30)), 0);
+        let (confirmed, first) = loss.confirmed(start + Duration::from_secs(31));
+        assert!(!confirmed);
+        assert!(!first);
+        assert_eq!(loss.failures, 1, "a new spell counts from one again");
+        assert_eq!(
+            loss.lost_for_ms(start + Duration::from_secs(32)),
+            1_000,
+            "and is measured from its own first failure, not the old one"
+        );
     }
 
     #[test]
