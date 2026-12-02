@@ -115,6 +115,7 @@ CREATE TABLE task_prompt_revisions (
 
 { "kind": "schedule", "mode": "once",     "date": "2026-12-24", "time": "09:00" }
 { "kind": "schedule", "mode": "interval", "every_minutes": 120, "anchor": 1760000000000 }
+{ "kind": "schedule", "mode": "interval", "every_seconds": 5 }            // 最小粒度：1 秒
 { "kind": "schedule", "mode": "daily",    "time": "09:00" }
 { "kind": "schedule", "mode": "weekly",   "days": ["mon","wed","fri"], "time": "10:00" }
 { "kind": "schedule", "mode": "monthly",  "day": 31, "time": "09:00" }   // 无 31 日的月份 → 当月最后一天
@@ -122,7 +123,7 @@ CREATE TABLE task_prompt_revisions (
 
 规则（纯函数 `next_due(trigger, after) -> Option<i64>`，带单测）：
 
-- **interval**：锚定网格——到期点 = `anchor + k·every`，取最小未来网格点；不漂移靠网格，不靠补跑。
+- **interval**：锚定网格——到期点 = `anchor + k·every`，取最小未来网格点；不漂移靠网格，不靠补跑。不足一分钟的间隔存 `every_seconds`，其余存 `every_minutes`；**1 秒是最小粒度**，没有正间隔的触发器视为没有计划，而不是替它编一个频率。
 - **daily/weekly/monthly**：日历网格，墙钟按**任务自己的时区**读（见下「时区」），错过的日历点补跑一次。
 - **短月**：monthly `day > 当月天数` 时顺延到当月最后一天；UI/CLI 常驻可见此规则。
 - **once**：跑完 `enabled=0`。
@@ -132,7 +133,7 @@ CREATE TABLE task_prompt_revisions (
 ## 5. 执行链路（tick → claim → 执行）
 
 ```
-tick（30s，墙上时钟；`Run now` 写入 pending_request_at 后会把循环立刻唤醒一次）
+tick（睡到下一个到期点，最长 30s；`Run now` 写入 pending_request_at 后会把循环立刻唤醒一次）
  └─ 捞出 enabled=1 且 (pending_request_at IS NOT NULL OR (schedule 且 next_due_at<=now))
       └─ claim 四步（朴素，非"事务性"）：
            1. 读 due
