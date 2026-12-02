@@ -828,9 +828,10 @@ async fn delete_run_conversation(thread_id: &str) -> Result<(), String> {
 ///
 /// The pipes are drained while the process runs, not after it exits — a command
 /// that prints more than a pipe buffer holds would otherwise deadlock against
-/// its own output. On a timeout the children are killed and whatever they had
-/// printed is still returned: a build that hung after printing its errors is
-/// exactly the case where the last lines matter.
+/// its own output. On a timeout the command *and everything it started* is
+/// killed (see [`kill_command_tree`]) and whatever it had printed is still
+/// returned: a build that hung after printing its errors is exactly the case
+/// where the last lines matter.
 async fn run_command(task: &Task) -> CommandOutcome {
     let line = task.action.command().unwrap_or_default();
     let timeout_secs = task.action.timeout_secs();
@@ -848,6 +849,11 @@ async fn run_command(task: &Task) -> CommandOutcome {
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
+    // A process group of its own, so the deadline can end everything the shell
+    // started with one signal instead of killing the shell and leaving the
+    // command it forked running (`kill_command_tree`).
+    #[cfg(unix)]
+    cmd.process_group(0);
     let mut child = match cmd.spawn() {
         Ok(child) => child,
         Err(error) => {
@@ -868,10 +874,10 @@ async fn run_command(task: &Task) -> CommandOutcome {
     let waited = tokio::time::timeout(Duration::from_secs(timeout_secs), child.wait()).await;
     let timed_out = waited.is_err();
     if timed_out {
-        // `kill` then `wait`: the second call reaps the child, so the pipes
-        // close and the readers finish. Without it a killed process would be a
-        // zombie until this host exits.
-        let _ = child.kill().await;
+        // Kill the tree, then `wait`: the second call reaps the shell, so the
+        // pipes close and the readers finish. Without it a killed process
+        // would be a zombie until this host exits.
+        kill_command_tree(&mut child).await;
         let _ = child.wait().await;
     }
     let exit_code = match &waited {
@@ -879,10 +885,11 @@ async fn run_command(task: &Task) -> CommandOutcome {
         Ok(Err(_)) | Err(_) => None,
     };
     let duration_ms = now_ms() - started;
-    // A grandchild that inherited the pipes could keep them open past the kill;
-    // the readers are given their own bound so the run always settles.
-    let stdout = drain_bounded(stdout_reader).await;
-    let stderr = drain_bounded(stderr_reader).await;
+    // A process that escaped the kill (a command that detached its own session)
+    // could keep the pipes open past it, so each reader keeps its own bound —
+    // but they are independent, so the two graces run side by side instead of
+    // charging the run two of them one after the other.
+    let (stdout, stderr) = tokio::join!(drain_bounded(stdout_reader), drain_bounded(stderr_reader));
     CommandOutcome {
         exit_code,
         timed_out,
@@ -906,6 +913,62 @@ fn shell_command(line: &str) -> tokio::process::Command {
     let mut cmd = tokio::process::Command::new("sh");
     cmd.arg("-c").arg(line);
     cmd
+}
+
+/// End the command, not only the shell that runs it.
+///
+/// The line runs under `sh -c` / `cmd /C`, and neither shell replaces itself
+/// with what it was given: `dash` forks the command and `cmd` spawns it, so
+/// both inherit the pipes and the shell stays the parent. `Child::kill` signals
+/// that one pid, which left the real command running to its own end — still
+/// holding the pipes, which is what made a run whose deadline had long fired
+/// wait the command out (measured: `sleep 5` under a 1 s deadline settled at
+/// 5.0 s on Linux and Windows, 1.6 s on macOS, whose `sh` is bash and *does*
+/// replace itself). A run that says "killed after 1 s" while the work goes on
+/// is also simply wrong about what it did.
+///
+/// Unix: `run_command` spawns the child as its own process group's leader, so
+/// one signal to the group reaches the shell and everything it forked.
+/// Windows: a process group is not a signal target, so the tree is walked by
+/// parent links with `taskkill /T /F` — the same call the PTY teardown uses,
+/// and the closest portable equivalent (a Job Object would be strictly
+/// better). Anything that left its own session is beyond the kill; the pipe
+/// readers keep their own bound for exactly that case.
+async fn kill_command_tree(child: &mut tokio::process::Child) {
+    #[cfg(unix)]
+    {
+        if let Some(pid) = child.id() {
+            // SAFETY: a negative pid targets the process group `pid` leads; the
+            // group has no other member than this command tree.
+            unsafe {
+                libc::killpg(pid as libc::pid_t, libc::SIGKILL);
+            }
+        }
+        // The command can also have ended between the deadline and here, in
+        // which case the group is gone and `kill` just reaps the shell.
+        let _ = child.kill().await;
+    }
+
+    #[cfg(windows)]
+    {
+        use crate::NoWindow;
+        if let Some(pid) = child.id() {
+            let pid = pid.to_string();
+            let mut tree = tokio::process::Command::new("taskkill");
+            tree.args(["/PID", pid.as_str(), "/T", "/F"])
+                .no_window()
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+            let _ = tree.status().await;
+        }
+        let _ = child.kill().await;
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = child.kill().await;
+    }
 }
 
 /// Read a child's pipe to the end. A read error ends the read with what was
@@ -1536,6 +1599,11 @@ mod tests {
 
     /// A command still running at its deadline is killed, and the run says so
     /// rather than waiting for it: an unattended task must not hang for ever.
+    ///
+    /// The bound is well under the command's own 5 s: a settle that merely
+    /// waits the command out (the grandchild-held-pipes shape this test caught
+    /// in CI: 5.01 s on Linux, 5.37 s on Windows) has to fail here, not land
+    /// just inside a 5 s ceiling.
     #[tokio::test]
     async fn a_command_past_its_deadline_is_killed_and_reported_as_a_timeout() {
         let _home = crate::agent_bridge::test_support::TestHome::new("tasks-command-timeout");
@@ -1557,7 +1625,7 @@ mod tests {
             .await
             .expect("execute");
         assert!(
-            started.elapsed() < Duration::from_secs(5),
+            started.elapsed() < Duration::from_secs(3),
             "the run waited for the command: {:?}",
             started.elapsed()
         );
@@ -1576,6 +1644,58 @@ mod tests {
                 .unwrap_or_default()
                 .contains("killed after 1s"),
             "{finished:?}"
+        );
+    }
+
+    /// The deadline ends the whole command, not only the shell that runs it.
+    ///
+    /// `sh -c` forks the line rather than replacing itself (dash, and `cmd` on
+    /// Windows, always do), so a kill aimed at the shell alone leaves the real
+    /// command running: still doing the work the run already reported as
+    /// killed, and still holding both pipes, which is what made the settle wait
+    /// the command out. The background pid here is a stand-in for any command
+    /// that is not the shell itself — a `make`, a `pytest`, a `sleep`.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_killed_command_takes_its_children_with_it() {
+        let _home = crate::agent_bridge::test_support::TestHome::new("tasks-command-tree");
+        let dir = TempDir::new().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+
+        let pid_file = dir.path().join("child.pid");
+        let mut t = task("cmd-tree");
+        t.action = TaskAction::Command {
+            // `$!` is the child the shell forked; `wait` keeps the shell (and
+            // with it the run) alive for it.
+            command: format!("sleep 30 & echo $! > '{}'; wait", pid_file.display()),
+            timeout_secs: Some(1),
+        };
+        t.cwd = dir.path().display().to_string();
+        store.insert_task(&t).unwrap();
+        let run = claim(&store, &t, ClaimReason::Explicit).unwrap();
+
+        let started = std::time::Instant::now();
+        let notified: Notifier = std::sync::Arc::new(|_: Option<&str>| {});
+        execute(&notified, store, t.clone(), run.clone())
+            .await
+            .expect("execute");
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "the run waited for the command: {:?}",
+            started.elapsed()
+        );
+        let recorded = std::fs::read_to_string(&pid_file)
+            .expect("the shell exited before it recorded the child it forked");
+        let pid: i32 = recorded.trim().parse().expect("pid");
+        // Reaping a process whose parent is gone is the one asynchronous part:
+        // SIGKILL itself is delivered by the time the shell's wait returned.
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while crate::terminal::pty::pid_running(pid) && std::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(
+            !crate::terminal::pty::pid_running(pid),
+            "the command's own child survived the kill (pid {pid})"
         );
     }
 

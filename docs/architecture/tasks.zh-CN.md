@@ -140,7 +140,7 @@ CREATE TABLE task_prompt_revisions (
 - **`prompt`**（默认）——原有行为：开会话、把 `prompt` 交给 agent、记下回答。模型、思考等级、会话策略、会话类型都只对它有意义。
 - **`command`**——在平台 shell 里执行 `command`：Unix 是 `sh -c "<line>"`，Windows 是 `cmd /C "<line>"`，工作目录是 `tasks.cwd`（为空时用 host 自己的目录）。不调模型、不开会话；run 行记录退出码、stdout、stderr，`command_timeout_secs` 给进程设期限（默认 1 小时）。退出码非 0 → `status=failed`；到期限被杀 → `failed` + `finish_reason=timeout`；起不来 → `failed` + `finish_reason=error`。
 
-命令行是整行交给 shell 的，host 不自己拆 argv：定时命令本来就是用户写的 shell 行（`./run.sh --flag`、`cd x && make`、管道），在 host 里重新分词等于给它一套没有文档的引号规则。进程继承 host 环境并额外拿到 `FUTURE_TASK_ID`，stdin 关闭（`/dev/null`）；管道边跑边读，所以输出超过管道缓冲也不会死锁，被杀掉的进程也仍能报告它打印过的内容。
+命令行是整行交给 shell 的，host 不自己拆 argv：定时命令本来就是用户写的 shell 行（`./run.sh --flag`、`cd x && make`、管道），在 host 里重新分词等于给它一套没有文档的引号规则。进程继承 host 环境并额外拿到 `FUTURE_TASK_ID`，stdin 关闭（`/dev/null`）；管道边跑边读，所以输出超过管道缓冲也不会死锁，被杀掉的进程也仍能报告它打印过的内容。截止时间结束的是命令**以及它启动的进程**，不只是 shell：`sh -c` 与 `cmd /C` 都是 fork 而不是替换自身，所以 host 在 Unix 上把 shell 放进自己的进程组、超时后对整组发信号（Windows 用 `taskkill /T /F` 走父链）。只杀 shell 会让真正的命令越过截止时间继续跑，并继续占着两条管道。
 
 command 任务与 prompt 任务一样不会与自己的下一个槽位重叠：到点时上一条命令还没结束，槽位就等它收尾。两端表单对 command 任务隐藏描述 agent 回合的设置（模型、思考、会话策略、会话类型），改问命令行和期限。
 
