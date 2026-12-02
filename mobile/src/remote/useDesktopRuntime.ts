@@ -240,6 +240,27 @@ export function useDesktopRuntime({
     handleEvent(event, sessionId);
   }, [handleEvent, observeRunEvent, refreshSettings]);
 
+  /**
+   * Restate the open conversation's liveness on every catalogue commit.
+   *
+   * Push packets report a flip the moment it happens, but they never repeat it:
+   * the catalogue is the only reading that recurs — a structure change, or the
+   * slow self-heal read — and a phone that missed one flip (backgrounded when
+   * the run ended, or its reopen failing while the agent restarted) would keep a
+   * lane the catalogue disagrees with until the conversation was opened again.
+   * Repeating the verdict is cheap because `applySessionStreaming` decides
+   * whether the lane still needs to hear it: a settled lane that agrees with the
+   * catalogue returns without a read.
+   */
+  useEffect(() => {
+    if (selectedSessionId === "") return;
+    const row = sessions.find((item) => item.sessionId === selectedSessionId);
+    // A conversation the catalogue has not learned about yet (one just created)
+    // says nothing about liveness: only a row that exists can say "idle".
+    if (!row) return;
+    applySessionStreaming(selectedSessionId, row.streaming === true);
+  }, [applySessionStreaming, selectedSessionId, sessions]);
+
   const closeConversation = useCallback(() => {
     conversationEpochRef.current += 1;
     setSelectedSessionId("");
