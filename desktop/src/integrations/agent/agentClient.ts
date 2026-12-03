@@ -75,6 +75,12 @@ export interface AgentModelOption {
   /** Future-platform recommendation flag (drives the onboarding model picker). */
   recommended?: boolean;
   /**
+   * The platform's declared default model: an explicit `default: true` in its
+   * catalogue, else its first recommended entry. Lets a new account start on a
+   * model the client never names itself.
+   */
+  recommendedDefault?: boolean;
+  /**
    * The Future platform lists this model for everyone but only token-plan
    * subscribers may call it. Absent means "not gated" — every provider other
    * than Future leaves it unset.
@@ -297,6 +303,71 @@ export function localizedModelDescription(
 
 /** Built-in Future provider id (display name "Future"). */
 const FUTURE_PROVIDER_ID = "future";
+
+/** The two lists that decide which models the picker offers. */
+export interface ModelVisibility {
+  /** Model keys the user turned off (`provider/id`). Wins over everything. */
+  hiddenModels: string[];
+  /** Platform model keys the user turned on beyond the recommended set. */
+  enabledModels: string[];
+}
+
+/**
+ * A platform (Future) catalogue model, as opposed to one the user configured.
+ * Custom models are never subject to the "recommended by default" rule: a model
+ * the user paid to configure must not disappear because the platform chose not
+ * to recommend it.
+ */
+function isPlatformModel(model: Pick<AgentModelOption, "provider">): boolean {
+  return model.provider === FUTURE_PROVIDER_ID;
+}
+
+/**
+ * Whether a model belongs in the picker.
+ *
+ * - an explicit "off" always wins;
+ * - user-configured models are on unless turned off;
+ * - platform models are on when the platform recommends them, or when the user
+ *   enabled them from model settings.
+ *
+ * Platform and user-configured entries are never merged, even when they point
+ * at the same underlying model: each keeps its own credentials and quota, so
+ * both stay selectable and are told apart by their group in the picker.
+ */
+export function isModelVisible(
+  model: Pick<AgentModelOption, "id" | "provider" | "recommended">,
+  visibility: ModelVisibility,
+): boolean {
+  const key = modelKey(model);
+  if (visibility.hiddenModels.includes(key))
+    return false;
+  if (!isPlatformModel(model))
+    return true;
+  return Boolean(model.recommended) || visibility.enabledModels.includes(key);
+}
+
+/** The models the picker may offer, in catalogue order. */
+export function visibleModelOptions(
+  models: AgentModelOption[],
+  visibility: ModelVisibility,
+): AgentModelOption[] {
+  return models.filter(model => isModelVisible(model, visibility));
+}
+
+/**
+ * The model a new account starts on, as declared by the platform: an explicit
+ * `recommendedDefault`, else the first recommended entry, else the first
+ * Future model. Returns `undefined` when the catalogue is empty.
+ */
+export function platformDefaultModelOption(
+  models: AgentModelOption[],
+): AgentModelOption | undefined {
+  return models.find(model => model.recommendedDefault)
+    ?? models.find(model => model.recommended && isPlatformModel(model))
+    ?? models.find(model => model.recommended)
+    ?? models.find(model => model.provider === FUTURE_PROVIDER_ID)
+    ?? models[0];
+}
 /** localStorage key holding the last user-picked model, as `provider/id`. */
 const LAST_USED_MODEL_STORAGE_KEY = "futureos:last-used-model";
 /** localStorage key holding the last user-picked thinking level. */
@@ -325,8 +396,11 @@ export function readLastUsedModel(): string | null {
 
 /**
  * Pick the model to select when there is no valid in-session choice yet.
- * Priority: the last user-picked model → Future's deepseek-v4-pro → the
+ * Priority: the last user-picked model → the platform's declared default → the
  * first Future model → the first model in the catalog.
+ *
+ * No model id is baked in here: which model a new account starts on is decided
+ * by the platform catalogue (`recommendedDefault` / first recommended entry).
  *
  * When the catalog is empty (models haven't loaded yet), returns the
  * last-used model or the empty fallback — harmless because reconciliation
@@ -341,14 +415,11 @@ export function resolveInitialModelId(models: AgentModelOption[]): string {
   // Catalog not loaded yet — return last-used as best-effort seed (if any).
   if (models.length === 0)
     return lastUsed || defaultAgentModelId;
-  // Full catalog available — apply provider-aware priority.
-  const futureModels = models.filter(model => model.provider === FUTURE_PROVIDER_ID);
-  const dsv4 = futureModels.find(model => model.id === "deepseek-v4-pro");
-  if (dsv4)
-    return modelKey(dsv4);
-  if (futureModels.length > 0)
-    return modelKey(futureModels[0]!);
-  return models[0] ? modelKey(models[0]) : defaultAgentModelId;
+  // Full catalog available — follow the platform's default, then the catalog.
+  const platformDefault = platformDefaultModelOption(models);
+  if (platformDefault)
+    return modelKey(platformDefault);
+  return defaultAgentModelId;
 }
 
 /** Persist the last thinking level the user picked in the composer. */

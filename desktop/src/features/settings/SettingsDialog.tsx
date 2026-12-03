@@ -369,9 +369,10 @@ export function SettingsDialog({
             {tab === "models"
               ? (
                   <ModelsPage
+                    enabledModels={appSettings.enabledModels}
                     hiddenModels={appSettings.hiddenModels}
                     modelOptions={modelOptions}
-                    onChangeHidden={hiddenModels => onChangeSettings({ hiddenModels })}
+                    onChangeVisibility={({ hiddenModels, enabledModels }) => onChangeSettings({ hiddenModels, enabledModels })}
                   />
                 )
               : null}

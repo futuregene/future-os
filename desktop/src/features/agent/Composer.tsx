@@ -7,7 +7,7 @@ import type { ApprovalChipTier } from "./composer/ComposerControls";
 import type { ContextToolOption, MentionEditorHandle, SkillMentionOption } from "./MentionEditor";
 import type { SessionMentionOption } from "./sessionMention";
 import { fusionTask } from "@future-os/thread-projection";
-import { Paperclip, TriangleAlert, X } from "lucide-react";
+import { Info, Paperclip, TriangleAlert, X } from "lucide-react";
 import { memo, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { modelKey, modelOption } from "../../integrations/agent/agentClient";
@@ -139,6 +139,15 @@ interface ComposerProps {
   /** Why the picker list is empty, to tailor its empty-state copy. */
   modelsEmptyReason?: "no_models" | "all_disabled";
   onModelChange?: (modelId: string) => void;
+  /** Open Settings → Models from the picker footer. */
+  onOpenModels?: () => void;
+  /**
+   * One-time model-picker message rendered above the editor: the new-account
+   * hint (a default model is already chosen) or the upgrade notice (other
+   * platform models are hidden, not withdrawn). `null`/absent: nothing to say.
+   */
+  modelPickerHint?: { message: string } | null;
+  onDismissModelPickerHint?: () => void;
   thinkingLevel?: string;
   onThinkingLevelChange?: (thinkingLevel: string) => void;
   approvalTier?: ApprovalChipTier;
@@ -263,6 +272,9 @@ function ComposerImpl({
   modelOptions,
   modelsEmptyReason,
   onModelChange,
+  onOpenModels,
+  modelPickerHint,
+  onDismissModelPickerHint,
   thinkingLevel,
   onThinkingLevelChange,
   approvalTier,
@@ -985,6 +997,39 @@ function ComposerImpl({
       )}
       onSubmit={handleSubmit}
     >
+      {/* One-time model-picker message: the new-account hint that a default
+          model is already chosen, or the upgrade notice explaining that
+          non-recommended platform models are hidden, not withdrawn. Non-blocking
+          and dismissible; the shell decides which one (if either) to show. */}
+      {modelPickerHint
+        ? (
+            <div
+              className="mb-2 flex items-start gap-2 rounded-md border border-line bg-surface-subtle px-2.5 py-1.5 text-xs text-ink-soft"
+              data-testid="model-picker-hint"
+            >
+              <Info className="mt-0.5 size-3.5 shrink-0 text-accent" />
+              <span className="min-w-0 flex-1 leading-relaxed">{modelPickerHint.message}</span>
+              {onOpenModels
+                ? (
+                    <button
+                      className="shrink-0 rounded px-1 font-medium text-accent transition-colors hover:bg-accent-soft"
+                      onClick={onOpenModels}
+                      type="button"
+                    >
+                      {t("composer.openModelSettings")}
+                    </button>
+                  )
+                : null}
+              <button
+                className="shrink-0 rounded px-1 text-ink-muted transition-colors hover:bg-surface hover:text-ink"
+                onClick={onDismissModelPickerHint}
+                type="button"
+              >
+                {t("composer.modelHintDismiss")}
+              </button>
+            </div>
+          )
+        : null}
       {skillRecommendation?.card
         ? (
             <SkillRecommendCard
@@ -1094,6 +1139,7 @@ function ComposerImpl({
               modelOptions={modelOptions}
               modelsEmptyReason={modelsEmptyReason}
               onModelChange={onModelChange}
+              onOpenModels={onOpenModels}
               thinkingLevel={thinkingLevel}
               onThinkingLevelChange={onThinkingLevelChange}
               approvalTier={approvalTier}

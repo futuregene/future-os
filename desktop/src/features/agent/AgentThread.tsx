@@ -115,6 +115,9 @@ export interface AgentThreadProps {
   onRetryAgentConnection: () => void;
   onOpenAccount: () => void;
   onOpenModels: () => void;
+  /** One-time model-picker message (see `Composer.modelPickerHint`). */
+  modelPickerHint?: { message: string } | null;
+  onDismissModelPickerHint?: () => void;
   onOpenProviders: () => void;
   onForked: (threadId: string) => void;
   onThreadActivity: () => void;
@@ -223,6 +226,8 @@ export function AgentThread({
   onRetryAgentConnection,
   onOpenAccount,
   onOpenModels,
+  modelPickerHint,
+  onDismissModelPickerHint,
   onOpenProviders,
   onForked,
   onThreadActivity,
@@ -881,6 +886,9 @@ export function AgentThread({
               : "no_models"
           }
           onModelChange={onModelChange}
+          onOpenModels={onOpenModels}
+          modelPickerHint={modelPickerHint}
+          onDismissModelPickerHint={onDismissModelPickerHint}
           thinkingLevel={thinkingLevel}
           onThinkingLevelChange={onThinkingLevelChange}
           approvalTier={approvalTier}

@@ -1,7 +1,7 @@
 import type { Dispatch, SetStateAction } from "react";
-import type { AgentModelOption } from "../../../integrations/agent/agentClient";
+import type { AgentModelOption, ModelVisibility } from "../../../integrations/agent/agentClient";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { loadAgentModelOptions, modelKey, modelOption, resolveInitialModelId } from "../../../integrations/agent/agentClient";
+import { visibleModelOptions as filterVisibleModels, loadAgentModelOptions, modelOption, resolveInitialModelId } from "../../../integrations/agent/agentClient";
 import { listAgentProviders } from "../../../integrations/agent/providers";
 import { errorMessage } from "../../../lib/errors";
 import { onFutureEvent } from "../../../lib/futureEvents";
@@ -55,12 +55,24 @@ function classifyAgentConnectionError(message: string): AgentConnectionState["ki
 }
 
 /**
+/**
+ * Visibility input: the two settings lists, or a bare array as shorthand for
+ * "hidden models only, nothing enabled beyond the recommended set".
+ */
+export type AgentModelVisibilityInput = ModelVisibility | string[];
+
+function normalizeVisibility(input: AgentModelVisibilityInput): ModelVisibility {
+  return Array.isArray(input) ? { hiddenModels: input, enabledModels: [] } : input;
+}
+
+/**
  * Owns the agent connection: loads the model catalog on a 10s poll, tracks
  * connected/disconnected status (classifying the failure for targeted UI
  * hints), and holds the selected model id. `visibleModelOptions` applies the
- * caller's hidden-model set.
+ * caller's visibility settings (hidden + explicitly enabled models).
  */
-export function useAgentConnection(hiddenModels: string[]): UseAgentConnectionResult {
+export function useAgentConnection(input: AgentModelVisibilityInput): UseAgentConnectionResult {
+  const visibility = normalizeVisibility(input);
   const [agentConnection, setAgentConnection] = useState<AgentConnectionState>({ status: "checking" });
   const [modelOptions, setModelOptions] = useState<AgentModelOption[]>([]);
   // Use the same resolver as "New Chat" so the initial view and the button
@@ -174,15 +186,19 @@ export function useAgentConnection(hiddenModels: string[]): UseAgentConnectionRe
   );
 
   const visibleModelOptions = useMemo(
-    () => modelOptions.filter(model => !hiddenModels.includes(modelKey(model))),
-    [hiddenModels, modelOptions],
+    () => filterVisibleModels(modelOptions, {
+      hiddenModels: visibility.hiddenModels,
+      enabledModels: visibility.enabledModels,
+    }),
+    [visibility.hiddenModels, visibility.enabledModels, modelOptions],
   );
 
   // Reconcile the draft/global selection against the *visible* set (catalog minus
-  // the user's hidden models). Runs whenever that set changes, so a selection
-  // that was deleted from the catalog or disabled in Settings falls back to the
-  // default pick in real time, and an empty set clears it so pickers show their
-  // empty state. Per-thread selections persist separately and aren't touched here.
+  // the models the user turned off, plus the ones they enabled). Runs whenever
+  // that set changes, so a selection that was deleted from the catalog or
+  // disabled in Settings falls back to the default pick in real time, and an
+  // empty set clears it so pickers show their empty state. Per-thread selections
+  // persist separately and aren't touched here.
   useEffect(() => {
     setSelectedModelId(current =>
       current && modelOption(current, visibleModelOptions)

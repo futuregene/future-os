@@ -1,6 +1,6 @@
 import type { AgentModelOption } from "../../../integrations/agent/agentClient";
 import type { ApprovalTier } from "../../../integrations/storage/appSettings";
-import { ArrowUp, ChevronDown, Loader2, Paperclip, ShieldCheck, ShieldKeyhole, ShieldOff, ShieldQuestion, Square } from "lucide-react";
+import { ArrowUp, ChevronDown, Loader2, Paperclip, Settings2, ShieldCheck, ShieldKeyhole, ShieldOff, ShieldQuestion, Square } from "lucide-react";
 import { useState } from "react";
 import { Trans, useTranslation } from "react-i18next";
 import { SelectMenu, SelectMenuItem } from "../../../components/ui/SelectMenu";
@@ -72,6 +72,8 @@ interface Props {
   modelOptions: AgentModelOption[];
   modelsEmptyReason?: "no_models" | "all_disabled";
   onModelChange?: (modelId: string) => void;
+  /** Open Settings → Models, where a platform model can be turned on. */
+  onOpenModels?: () => void;
   thinkingLevel?: string;
   onThinkingLevelChange?: (level: string) => void;
   approvalTier?: ApprovalChipTier;
@@ -116,7 +118,7 @@ interface Props {
   };
 }
 
-export function ComposerControls({ disabled, preparing, modelId, modelOptions, modelsEmptyReason, onModelChange, thinkingLevel, onThinkingLevelChange, approvalTier, futureSessionStatus, subscriptionActive = null, onChangeApprovalTier, sending, onAbort, handleAttachFiles, inputEmpty, attachmentCount, sendPending, recommendPending, compactionPending, sendHolding = false, queue }: Props) {
+export function ComposerControls({ disabled, preparing, modelId, modelOptions, modelsEmptyReason, onModelChange, onOpenModels, thinkingLevel, onThinkingLevelChange, approvalTier, futureSessionStatus, subscriptionActive = null, onChangeApprovalTier, sending, onAbort, handleAttachFiles, inputEmpty, attachmentCount, sendPending, recommendPending, compactionPending, sendHolding = false, queue }: Props) {
   const { t, i18n } = useTranslation("agent");
   const sandboxAvailability = useSandboxAvailability();
   const writeOnlySandbox = isWriteOnlySandbox(sandboxAvailability);
@@ -337,13 +339,38 @@ export function ComposerControls({ disabled, preparing, modelId, modelOptions, m
                 >
                   <span className="min-w-0 flex-1 space-y-0.5">
                     <span className="block truncate font-medium leading-tight text-ink">{model.label}</span>
+                    {/* Second line: the platform's own blurb (which is what
+                        tells a reader which model suits what), falling back to
+                        the provider name when the catalogue has none. */}
                     <span className="block truncate text-xs leading-tight text-ink-muted">
-                      {providerNames[model.provider] ?? model.provider}
+                      {localizedModelDescription(model, i18n.language)
+                        ?? providerNames[model.provider]
+                        ?? model.provider}
                     </span>
                   </span>
                 </SelectMenuItem>
               );
             })}
+            {onOpenModels
+              ? (
+                  <div className="mt-1 border-t border-line pt-1">
+                    <SelectMenuItem
+                      className="py-1"
+                      selected={false}
+                      onSelect={() => {
+                        setModelMenuOpen(false);
+                        onOpenModels();
+                      }}
+                      title={t("composer.openModelSettings")}
+                    >
+                      <span className="flex items-center gap-2 text-xs text-ink-muted">
+                        <Settings2 className="size-3.5 shrink-0" />
+                        {t("composer.openModelSettings")}
+                      </span>
+                    </SelectMenuItem>
+                  </div>
+                )
+              : null}
           </SelectMenu>
           <SelectMenu
             className="hidden md:block"

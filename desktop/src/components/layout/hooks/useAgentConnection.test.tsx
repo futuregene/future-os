@@ -22,11 +22,16 @@ vi.mock("../../../integrations/agent/providers", async (importOriginal) => {
   return { ...actual, listAgentProviders: mocks.listProviders };
 });
 
-function model(id: string, provider = "future"): AgentModelOption {
-  return { id, label: id, provider };
+function model(id: string, provider = "future", extra: Partial<AgentModelOption> = {}): AgentModelOption {
+  return { id, label: id, provider, ...extra };
 }
 
-const CATALOG = [model("deepseek-v4-pro"), model("claude", "anthropic")];
+// `deepseek-v4-pro` is the platform's recommended default; `claude` is a model
+// the user configured themselves (so it is visible without being recommended).
+const CATALOG = [
+  model("deepseek-v4-pro", "future", { recommended: true }),
+  model("claude", "anthropic"),
+];
 
 function providers(builtinKeys: boolean, customCount = 0): ProvidersView {
   return {
@@ -179,6 +184,48 @@ describe("useAgentConnection", () => {
     hook.unmount();
     hidden.unmount();
     allHidden.unmount();
+  });
+
+  it("offers recommended platform models plus anything enabled, and never hides a user model", async () => {
+    const catalog = [
+      model("kimi-k3.1-pro", "future", { recommended: true }),
+      model("qwen4-max", "future"),
+      model("house-model", "acme"),
+    ];
+    mocks.loadModels.mockResolvedValue(catalog);
+
+    // Default: only the recommended platform model; the user's own model shows
+    // regardless of the platform's recommendation policy.
+    const base = renderHook(() => useAgentConnection({ hiddenModels: [], enabledModels: [] }));
+    await flushAsync();
+    expect(base.current.visibleModelOptions.map(entry => entry.id)).toEqual([
+      "kimi-k3.1-pro",
+      "house-model",
+    ]);
+
+    // Enabling a non-recommended platform model puts it back in the picker.
+    const enabled = renderHook(() => useAgentConnection({
+      hiddenModels: [],
+      enabledModels: ["future/qwen4-max"],
+    }));
+    await flushAsync();
+    expect(enabled.current.visibleModelOptions.map(entry => entry.id)).toEqual([
+      "kimi-k3.1-pro",
+      "qwen4-max",
+      "house-model",
+    ]);
+
+    // An explicit off still wins — including for a recommended model.
+    const hidden = renderHook(() => useAgentConnection({
+      hiddenModels: ["future/kimi-k3.1-pro", "future/qwen4-max"],
+      enabledModels: ["future/qwen4-max"],
+    }));
+    await flushAsync();
+    expect(hidden.current.visibleModelOptions.map(entry => entry.id)).toEqual(["house-model"]);
+
+    base.unmount();
+    enabled.unmount();
+    hidden.unmount();
   });
 
   it("keeps the previous model array identity when the poll returns an equal catalog", async () => {

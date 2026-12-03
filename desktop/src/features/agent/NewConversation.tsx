@@ -53,6 +53,11 @@ interface NewConversationProps {
   modelOptions: AgentModelOption[];
   modelsEmptyReason?: "no_models" | "all_disabled";
   onModelChange: (modelId: string) => void;
+  /** Open Settings → Models from the composer's picker footer. */
+  onOpenModels?: () => void;
+  /** One-time model-picker message (see `Composer.modelPickerHint`). */
+  modelPickerHint?: { message: string } | null;
+  onDismissModelPickerHint?: () => void;
   thinkingLevel: string;
   onThinkingLevelChange: (thinkingLevel: string) => void;
   approvalTier: ApprovalTier;
@@ -97,6 +102,9 @@ export function NewConversation({
   modelsEmptyReason,
   onAddWorkspace,
   onModelChange,
+  onOpenModels,
+  modelPickerHint,
+  onDismissModelPickerHint,
   thinkingLevel,
   onThinkingLevelChange,
   approvalTier,
@@ -316,6 +324,9 @@ export function NewConversation({
               modelOptions={modelOptions}
               modelsEmptyReason={modelsEmptyReason}
               onModelChange={onModelChange}
+              onOpenModels={onOpenModels}
+              modelPickerHint={modelPickerHint}
+              onDismissModelPickerHint={onDismissModelPickerHint}
               thinkingLevel={thinkingLevel}
               onThinkingLevelChange={onThinkingLevelChange}
               approvalTier={approvalTier}
