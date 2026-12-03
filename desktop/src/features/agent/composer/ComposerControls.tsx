@@ -278,11 +278,14 @@ export function ComposerControls({ disabled, preparing, modelId, modelOptions, m
             : null}
         </div>
         <div className="ms-auto flex min-w-0 items-center gap-2">
+          {/* Widened for the platform's blurb (and for two lines of an English
+              one): a truncated "适合复杂推理…" tells nobody which model to
+              pick, which is the whole reason the blurb is here. */}
           <SelectMenu
             className="hidden md:block"
             open={modelMenuOpen}
             onDismiss={() => setModelMenuOpen(false)}
-            panelClassName="max-h-[40vh] w-56 overflow-y-auto"
+            panelClassName="max-h-[40vh] w-72 overflow-y-auto"
             trigger={(
               <button
                 className="inline-flex h-7 max-w-48 min-w-0 items-center gap-1.5 rounded-md px-2 text-xs font-medium text-ink-soft transition-colors hover:bg-surface-subtle hover:text-ink"
@@ -342,7 +345,7 @@ export function ComposerControls({ disabled, preparing, modelId, modelOptions, m
                     {/* Second line: the platform's own blurb (which is what
                         tells a reader which model suits what), falling back to
                         the provider name when the catalogue has none. */}
-                    <span className="block truncate text-xs leading-tight text-ink-muted">
+                    <span className="block line-clamp-2 text-xs leading-tight text-ink-muted">
                       {localizedModelDescription(model, i18n.language)
                         ?? providerNames[model.provider]
                         ?? model.provider}
