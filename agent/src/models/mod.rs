@@ -484,7 +484,7 @@ pub fn get_default_model() -> Option<String> {
     get_default_model_with(&Registry::new())
 }
 
-/// Like `get_default_model` but reuses an existing registry to avoid
+/// Like `get_default_model_with` but reuses an existing registry to avoid
 /// re-deserialising the model catalog on every GUI poll.
 pub fn get_default_model_with(registry: &Registry) -> Option<String> {
     let auth = &registry.auth_store;
@@ -494,53 +494,69 @@ pub fn get_default_model_with(registry: &Registry) -> Option<String> {
         .filter(|model| model.output.iter().any(|kind| kind == "text"))
         .collect();
 
-    // A user-chosen global default (set by the onboarding model-picker) wins over
-    // every heuristic below. Read fresh from disk so a `set_default_model` change
-    // is picked up on the next resolution without restarting the agent. The stored
-    // value may be a full `provider/id` or a bare id; accept either, but only when
-    // the model still exists in the catalog and is credential-reachable — a stale
-    // or now-unconfigured choice must not poison new sessions.
-    if let Ok(settings) = crate::config::load_settings(&std::path::PathBuf::from(settings_path())) {
-        let chosen = settings.default_model.trim();
-        if !chosen.is_empty() {
-            let matches = |m: &Model| {
-                let credentialed = !m.api_key.is_empty() || auth.get(&m.provider).is_some();
-                credentialed && (format!("{}/{}", m.provider, m.id) == chosen || m.id == chosen)
-            };
-            if let Some(m) = all.iter().find(|m| matches(m) && !m.hide) {
-                return Some(format!("{}/{}", m.provider, m.id));
-            }
-        }
-    }
-
     // The platform names its default model: an explicit `default: true` in the
-    // catalogue, else its first recommended entry. That declaration wins over
-    // any local heuristic, so the picker and session creation agree and neither
-    // side has to bake in a model id. Consulted only while the Future provider
-    // is usable, and the pick must still be credential-reachable and visible.
-    if auth.get("future").is_some()
+    // catalogue, else its first recommended entry. Consulted only while the
+    // Future provider is usable.
+    let platform_default = if auth.get("future").is_some()
         || all
             .iter()
             .any(|m| m.provider == "future" && !m.api_key.is_empty())
     {
-        if let Some(default_id) = crate::models::future::platform_default_model_id() {
-            if let Some(m) = all.iter().find(|m| {
-                m.provider == "future"
-                    && m.id == default_id
-                    && !m.hide
-                    && (!m.api_key.is_empty() || auth.get(&m.provider).is_some())
-            }) {
-                return Some(format!("{}/{}", m.provider, m.id));
-            }
+        crate::models::future::platform_default_model_id()
+    } else {
+        None
+    };
+
+    // The locally saved default (`settings.json` `defaultModel`, written by the
+    // onboarding flow or `set_default_model`). Read fresh from disk so a change
+    // is picked up on the next resolution without restarting the agent.
+    let saved_default = crate::config::load_settings(&std::path::PathBuf::from(settings_path()))
+        .map(|settings| settings.default_model)
+        .unwrap_or_default();
+
+    resolve_default_model(&all, auth, platform_default.as_deref(), &saved_default)
+}
+
+/// The default-model precedence, in order:
+///
+/// 1. the platform's declaration (`default: true`, else its first recommended
+///    entry) — an account-level decision that must not be outvoted by a value
+///    an earlier build wrote to disk;
+/// 2. the locally saved default, which keeps a BYOK-only setup (no platform
+///    catalogue at all) starting where the user left it;
+/// 3. the first credentialed text model.
+///
+/// Every candidate must be credential-reachable and not `hide`n: a stale or
+/// now-unconfigured choice must not poison new sessions.
+fn resolve_default_model(
+    all: &[Model],
+    auth: &crate::AuthStore,
+    platform_default: Option<&str>,
+    saved_default: &str,
+) -> Option<String> {
+    let credentialed = |m: &Model| !m.api_key.is_empty() || auth.get(&m.provider).is_some();
+
+    if let Some(default_id) = platform_default.filter(|id| !id.is_empty()) {
+        if let Some(m) = all
+            .iter()
+            .find(|m| m.provider == "future" && m.id == default_id && !m.hide && credentialed(m))
+        {
+            return Some(format!("future/{}", m.id));
         }
     }
 
-    // Otherwise fall back to the first model with credentials.
-    registry
-        .all_models()
-        .into_iter()
-        .filter(|model| model.output.iter().any(|kind| kind == "text"))
-        .find(|m| !m.hide && (!m.api_key.is_empty() || auth.get(&m.provider).is_some()))
+    let chosen = saved_default.trim();
+    if !chosen.is_empty() {
+        let matches = |m: &Model| {
+            credentialed(m) && (format!("{}/{}", m.provider, m.id) == chosen || m.id == chosen)
+        };
+        if let Some(m) = all.iter().find(|m| matches(m) && !m.hide) {
+            return Some(format!("{}/{}", m.provider, m.id));
+        }
+    }
+
+    all.iter()
+        .find(|m| !m.hide && credentialed(m))
         .map(|m| format!("{}/{}", m.provider, m.id))
 }
 
@@ -2829,6 +2845,52 @@ mod tests {
         let reg = super::Registry::new();
         let chosen = super::get_default_model_with(&reg).expect("a default resolves");
         assert_eq!(chosen, "deepseek/deepseek-chat");
+    }
+
+    #[test]
+    fn platform_default_outranks_a_locally_saved_default() {
+        // The dev-friendly failure this guards: an earlier build saved
+        // `defaultModel: future/deepseek-flash`, the platform then named
+        // `kimi-k3.1-pro`, and the picker kept announcing the stale local value.
+        let auth = crate::AuthStore::from_json(r#"{"future":{"type":"api_key","key":"f"}}"#)
+            .expect("fixture auth parses");
+        let flash = make_model("deepseek-flash", "future");
+        let kimi = make_model("kimi-k3.1-pro", "future");
+        let all = vec![flash, kimi];
+
+        assert_eq!(
+            super::resolve_default_model(
+                &all,
+                &auth,
+                Some("kimi-k3.1-pro"),
+                "future/deepseek-flash",
+            )
+            .as_deref(),
+            Some("future/kimi-k3.1-pro")
+        );
+
+        // No platform declaration (a BYOK-only catalogue): the saved choice is
+        // still honoured, which is what keeps a local default meaningful.
+        assert_eq!(
+            super::resolve_default_model(&all, &auth, None, "future/deepseek-flash").as_deref(),
+            Some("future/deepseek-flash")
+        );
+
+        // A platform default that is hidden or uncredentialed falls through
+        // instead of being returned anyway.
+        let mut withdrawn = make_model("kimi-k3.1-pro", "future");
+        withdrawn.hide = true;
+        let uncredentialed = crate::AuthStore::from_json(r#"{}"#).expect("fixture auth parses");
+        assert_eq!(
+            super::resolve_default_model(
+                &[withdrawn, make_model("deepseek-flash", "future")],
+                &uncredentialed,
+                Some("kimi-k3.1-pro"),
+                "future/deepseek-flash",
+            ),
+            None,
+            "neither candidate is callable"
+        );
     }
 
     #[test]

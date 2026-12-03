@@ -574,23 +574,26 @@ function ReadyAppShell({
     () => defaultModelOption(modelOptions),
     [modelOptions],
   );
+  // A profile that already holds conversations (or a last-used pick) is an
+  // upgrade, not a first run. It hears "the other models were hidden, not
+  // withdrawn" — announcing a default model to a reader who has been using one
+  // for weeks is the wrong story, and their composer keeps their own pick.
+  const hasModelHistory = useMemo(
+    () => threads.length > 0 || readLastUsedModel() != null,
+    [threads.length],
+  );
+
   const modelPickerHint = useMemo<{ message: string } | null>(() => {
     if (!appSettingsReady)
       return null;
-    if (!appSettings.modelPickerGuideSeen && loggedIn && defaultModel) {
+    if (!appSettings.modelPickerGuideSeen && loggedIn && defaultModel && !hasModelHistory) {
       return { message: tAgent("composer.modelGuide", { model: defaultModel.label }) };
     }
-    if (!appSettings.modelPickerNoticeSeen && appSettings.modelPickerGuideSeen) {
-      const hiddenByPolicy = modelOptions.some(model =>
-        model.provider === "future"
-        && !model.recommended
-        && !appSettings.enabledModels.includes(modelKey(model))
-        && !appSettings.hiddenModels.includes(modelKey(model)));
-      if (hiddenByPolicy)
-        return { message: tAgent("composer.modelNotice") };
+    if (!appSettings.modelPickerNoticeSeen && (appSettings.modelPickerGuideSeen || hasModelHistory)) {
+      return { message: tAgent("composer.modelNotice") };
     }
     return null;
-  }, [appSettings, appSettingsReady, loggedIn, modelOptions, defaultModel, tAgent]);
+  }, [appSettings, appSettingsReady, loggedIn, defaultModel, hasModelHistory, tAgent]);
 
   // Dismissing the guide also settles the notice: a brand-new account has no
   // "models disappeared" story to hear.
