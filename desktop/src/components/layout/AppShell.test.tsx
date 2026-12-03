@@ -2372,6 +2372,27 @@ describe("app shell event bridges", () => {
     other.unmount();
   });
 
+  it("keeps a last-used model the platform stopped recommending", () => {
+    // The picker offers the platform's recommended set. A model this user was
+    // actually on must survive that set changing underneath them — it is kept by
+    // being opted in once, so the picker reads "recommended + last used".
+    mocks.store.lastUsedModel = "future/legacy";
+    mocks.store.modelOptions = [{ id: "legacy", label: "Legacy", provider: "future", recommended: false }];
+    const view = mount(<AppShell />);
+    expect(mocks.changeSettings).toHaveBeenCalledWith({ enabledModels: ["future/legacy"] });
+    view.unmount();
+  });
+
+  it("leaves a hidden last-used model hidden", () => {
+    // An explicit off is the user's own decision; the migration must not undo it.
+    mocks.store.lastUsedModel = "future/legacy";
+    mocks.store.modelOptions = [{ id: "legacy", label: "Legacy", provider: "future", recommended: false }];
+    mocks.store.appSettings = { ...(mocks.store.appSettings as Record<string, unknown>), hiddenModels: ["future/legacy"] };
+    const view = mount(<AppShell />);
+    expect(mocks.changeSettings).not.toHaveBeenCalledWith({ enabledModels: ["future/legacy"] });
+    view.unmount();
+  });
+
   it("adopts the model the onboarding gate picked", () => {
     mocks.store.lastUsedModel = "future/m1";
     const view = mount(<AppShell />);

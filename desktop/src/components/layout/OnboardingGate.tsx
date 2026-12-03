@@ -174,22 +174,17 @@ export function OnboardingGate({ communityEdition = false, onEnableBYOK, onInitC
     setInitDone(true);
   }, []);
 
-  // Persist a chosen default model (global settings.json) + seed the composer's
-  // last-used pick + nudge the live catalog to refresh, then close the gate.
-  // Any failure is swallowed: onboarding must never get stuck on a write error.
-  const applyDefaultAndFinish = useCallback(async (model: AgentModelOption | null) => {
+  // Seed this device's last-used pick and nudge the live catalog to refresh,
+  // then close the gate. The account-wide default is deliberately NOT written:
+  // `settings.json` keeps following the platform (its `default: true`, else its
+  // first recommended entry) until the user pins a default explicitly, so a
+  // platform-side change reaches every install that never chose for itself.
+  const applyDefaultAndFinish = useCallback((model: AgentModelOption | null) => {
     try {
-      if (model) {
-        try {
-          await invokeCommand("set_default_model", { modelId: modelKey(model) });
-        }
-        catch {
-          // Degrade: keep going so the user still enters the app.
-        }
+      if (model)
         rememberLastUsedModel(modelKey(model));
-      }
-      // Refresh the live catalog so its `isDefault` reflects the new default and
-      // the composer reconciliation picks the chosen model on first render.
+      // Refresh the live catalog so its `isDefault` reflects the account's
+      // current default and the composer reconciliation settles on this model.
       emitFutureEvent("future-models-synced", undefined);
     }
     finally {
@@ -210,17 +205,18 @@ export function OnboardingGate({ communityEdition = false, onEnableBYOK, onInitC
   }, [phase, initPending, initializing, runInit]);
 
   // Once init is done (and the live catalog agrees when we confirmed models),
-  // apply the account's default model and close the gate. There is no model
-  // chooser any more: the agent already resolved the default (a saved choice,
-  // else the platform's `default: true`, else its first recommended entry), and
-  // the picker itself is where a user can change it later.
+  // seed the device's last-used model from the catalogue default and close the
+  // gate. There is no model chooser and no saved default any more: the agent
+  // resolves the default live (a saved choice, else the platform's `default:
+  // true`, else its first recommended entry), and the picker is where a user
+  // changes the model for this device.
   useEffect(() => {
     if (!(initDone && (modelsConfirmed ? modelsReady : true)))
       return;
     if (finalizeHandledRef.current)
       return;
     finalizeHandledRef.current = true;
-    void applyDefaultAndFinish(defaultModelOption(loadedModels) ?? null);
+    applyDefaultAndFinish(defaultModelOption(loadedModels) ?? null);
   }, [initDone, modelsConfirmed, modelsReady, loadedModels, applyDefaultAndFinish]);
 
   // Auto-start the login flow when the gate is opened from Settings (reconnect).
