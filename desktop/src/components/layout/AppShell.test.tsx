@@ -4181,6 +4181,35 @@ describe("app shell keyboard commands", () => {
     view.unmount();
   });
 
+  it("announces the default model only to a profile with no history", () => {
+    // A fresh install: nothing in the store, no pick remembered.
+    mocks.store.threadStore = {
+      ...(mocks.store.threadStore as Record<string, unknown>),
+      activeThread: null,
+      activeThreadId: null,
+      threads: [],
+    };
+    window.localStorage.removeItem("futureos:last-used-model");
+    const view = mount(<AppShell />);
+    // Whichever surface the shell lands on (a new-chat page or an empty thread),
+    // it carries the same one-time message.
+    const hint = ((children.newConversation ?? children.agentThread) as { modelPickerHint?: { message: string } } | null)
+      ?.modelPickerHint;
+    expect(hint?.message).toContain("is selected by default");
+    view.unmount();
+  });
+
+  it("tells an existing profile that the other models were hidden, not withdrawn", () => {
+    // The harness profile already holds a conversation, which is what makes it
+    // an upgrade: it must not be told "X is selected by default" as if the
+    // account were new, and its own pick stays untouched.
+    const view = mount(<AppShell />);
+    const hint = (children.agentThread as { modelPickerHint?: { message: string } }).modelPickerHint;
+    expect(hint?.message).toContain("The model picker is shorter now");
+    expect(hint?.message).not.toContain("is selected by default");
+    view.unmount();
+  });
+
   it("does nothing behind the onboarding gate", () => {
     mocks.store.hasProviders = {
       ...(mocks.store.hasProviders as Record<string, unknown>),
