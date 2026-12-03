@@ -19,10 +19,10 @@ fn owned_work_separates_absence_a_load_and_an_unknown() {
     use future_agent::service::AgentActivity;
     // Nothing owned: an attached external Agent, or none at all. A stop is not
     // this host's to make.
-    assert_eq!(classify_owned_work(Ok(None)), OwnedWork::NotOwned);
+    assert_eq!(classify_owned_work(&Ok(None)), OwnedWork::NotOwned);
     // Owned and quiet: this is the silence a supervisor may act on.
     assert_eq!(
-        classify_owned_work(Ok(Some(AgentActivity::default()))),
+        classify_owned_work(&Ok(Some(AgentActivity::default()))),
         OwnedWork::Idle
     );
     // Owned and working: the Agent a deadline-killed stop cannot drain, so a
@@ -31,10 +31,10 @@ fn owned_work_separates_absence_a_load_and_an_unknown() {
         running: 1,
         ..Default::default()
     };
-    assert_eq!(classify_owned_work(Ok(Some(running))), OwnedWork::Busy);
+    assert_eq!(classify_owned_work(&Ok(Some(running))), OwnedWork::Busy);
     // An unreadable snapshot is not an idle Agent.
     assert_eq!(
-        classify_owned_work(Err("activity unavailable".into())),
+        classify_owned_work(&Err("activity unavailable".into())),
         OwnedWork::Unknown
     );
 }
