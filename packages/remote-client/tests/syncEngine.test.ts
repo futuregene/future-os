@@ -1215,6 +1215,55 @@ describe("SyncEngine", () => {
     expect(assistantItems[0]).toMatchObject({ runId: run, streaming: false });
   });
 
+  test("a row left streaming after its run settled is visible to liveness checks and settles locally", async () => {
+    const run = nextRunId();
+    const h = new Harness(run);
+    h.projection = [agentStart(run, 0), textChunk(run, 1, "reply"), agentEnd(run, 2)];
+    h.engine.reconcile("s1", "resend", run);
+    await h.settle();
+    expect(h.timelineOf("s1").streaming).toBe(false);
+
+    // A live bucket merged back in after the terminal: the lane itself reads
+    // settled, one assistant row still claims it is streaming — the row a reader
+    // sees as "正在生成…" under a reply that already carries its duration.
+    h.engine.mutate("s1", (timeline) => ({
+      ...timeline,
+      items: timeline.items.map((item) =>
+        item.kind === "message" && item.role === "assistant"
+          ? { ...item, streaming: true }
+          : item),
+    }));
+    await h.settle();
+    expect(h.timelineOf("s1").streaming).toBe(false);
+    // The flag alone would say nothing is running; the lane check must see it.
+    expect(h.engine.laneShowsRunInFlight("s1")).toBe(true);
+
+    const reads = h.stateCalls + h.replayCalls.length;
+    h.engine.settleLocally("s1");
+    await h.settle();
+
+    expect(h.engine.laneShowsRunInFlight("s1")).toBe(false);
+    expect(h.textOf("s1")).toBe("reply");
+    // The terminal was already here: settling is local, not a re-read of the run.
+    expect(h.stateCalls + h.replayCalls.length).toBe(reads);
+  });
+
+  test("settling locally leaves a run that is genuinely in flight alone", async () => {
+    const run = nextRunId();
+    const h = new Harness(run);
+    h.journal.add(agentStart(run));
+    h.journal.add(textChunk(run, 1, "still writing"));
+    h.engine.reconcile("s1", "open");
+    await h.settle();
+    expect(h.engine.laneShowsRunInFlight("s1")).toBe(true);
+
+    // Nothing terminal was read, so there is nothing to settle *to*: a local
+    // settle must not invent an end for a run the journal is still writing.
+    h.engine.settleLocally("s1");
+    await h.settle();
+    expect(h.engine.laneShowsRunInFlight("s1")).toBe(true);
+  });
+
   test("open reconcile on an idle session loads durable history (no active run)", async () => {
     const h = new Harness(); // no active run, no live events
     h.history = {

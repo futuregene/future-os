@@ -28,3 +28,20 @@ impl NoWindow for std::process::Command {
         self
     }
 }
+
+/// The same suppression for the asynchronous spawner (`tokio::process`), whose
+/// `Command` is not the std type: a scheduled command's tree is torn down with
+/// `taskkill`, and that helper must not flash a console either.
+impl NoWindow for tokio::process::Command {
+    #[cfg(windows)]
+    fn no_window(&mut self) -> &mut Self {
+        /// `CREATE_NO_WINDOW` — the child runs without allocating a console.
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        self.creation_flags(CREATE_NO_WINDOW)
+    }
+
+    #[cfg(not(windows))]
+    fn no_window(&mut self) -> &mut Self {
+        self
+    }
+}

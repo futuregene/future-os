@@ -26,6 +26,7 @@ type Result<T> = std::result::Result<T, String>;
 const KNOWN_FLAGS: &[&str] = &[
     "--all",
     "--at",
+    "--command",
     "--conversation",
     "--cwd",
     "--daily",
@@ -67,6 +68,7 @@ const KNOWN_FLAGS: &[&str] = &[
 /// *need* one, so `--json` never swallows the argument after it.
 const VALUE_FLAGS: &[&str] = &[
     "--at",
+    "--command",
     "--conversation",
     "--cwd",
     "--day",
@@ -500,6 +502,40 @@ fn parse_interval(s: &str) -> Option<serde_json::Value> {
     }
 }
 
+/// `--timeout` for a command action: seconds, or a duration with a unit.
+///
+/// A bare number is seconds — the deadline is a process bound, not a schedule,
+/// and "300" reading as five minutes would be a surprising unit for the one
+/// flag that means "kill it after this long".
+fn parse_timeout_secs(raw: &str) -> Result<u64> {
+    let raw = raw.trim();
+    let (digits, unit) = match raw.find(|c: char| !c.is_ascii_digit()) {
+        Some(index) => raw.split_at(index),
+        None => (raw, "s"),
+    };
+    let n: u64 = digits
+        .parse()
+        .map_err(|_| "--timeout expects seconds or a duration like 30s, 5m, 1h".to_string())?;
+    if n == 0 {
+        return Err("--timeout must be at least 1 second".to_string());
+    }
+    match unit {
+        "" | "s" => Ok(n),
+        "m" => Ok(n * 60),
+        "h" => Ok(n * 60 * 60),
+        "d" => Ok(n * 24 * 60 * 60),
+        _ => Err("--timeout expects seconds or a duration like 30s, 5m, 1h".to_string()),
+    }
+}
+
+/// `--timeout` bounds a command; a prompt run's bound is the agent's own.
+fn check_no_command_timeout(raw: &Option<String>) -> Result<()> {
+    if raw.is_some() {
+        return Err("--timeout only applies to --command".to_string());
+    }
+    Ok(())
+}
+
 /// The resolved identity for a `<id|name>` argument, so the commands can print
 /// something a caller can use in the next invocation.
 fn task_json(t: &Task) -> serde_json::Value {
@@ -508,6 +544,12 @@ fn task_json(t: &Task) -> serde_json::Value {
         "name": t.name,
         "enabled": t.enabled,
         "trigger": format_trigger(t),
+        "action": if t.action.is_command() { "command" } else { "prompt" },
+        "command": t.action.command(),
+        "commandTimeoutSecs": match &t.action {
+            future_tasks::TaskAction::Command { timeout_secs, .. } => *timeout_secs,
+            future_tasks::TaskAction::Prompt => None,
+        },
         // Always 0: dependencies were removed, and the field stays so a reader
         // (the skill, a script) does not have to handle its absence.
         "depCount": 0,
@@ -694,6 +736,12 @@ fn show(args: &[String], out: &Output) -> Result<()> {
             "enabled": t.enabled,
             "prompt": t.prompt,
             "promptVersion": t.prompt_version,
+            "action": if t.action.is_command() { "command" } else { "prompt" },
+            "command": t.action.command(),
+            "commandTimeoutSecs": match &t.action {
+                future_tasks::TaskAction::Command { timeout_secs, .. } => *timeout_secs,
+                future_tasks::TaskAction::Prompt => None,
+            },
             "cwd": t.cwd,
             "modelId": t.model_id,
             "thinkingLevel": t.thinking_level,
@@ -730,13 +778,31 @@ fn show(args: &[String], out: &Output) -> Result<()> {
     }
     out.log(&format!("  cwd:      {}", t.cwd));
     out.log(&format!(
-        "  model:    {}",
-        t.model_id.as_deref().unwrap_or("(default)")
+        "  action:   {}",
+        if t.action.is_command() {
+            "command"
+        } else {
+            "prompt"
+        }
     ));
-    out.log(&format!(
-        "  thinking: {}",
-        t.thinking_level.as_deref().unwrap_or("(default)")
-    ));
+    if let future_tasks::TaskAction::Command { command, .. } = &t.action {
+        out.log(&format!("  command:  {command}"));
+        out.log(&format!("  timeout:  {}s", t.action.timeout_secs()));
+    }
+    if t.action.is_command() {
+        // Model, thinking and the conversation settings describe an agent
+        // turn. A command task has none, and printing their defaults would
+        // read as settings that matter.
+    } else {
+        out.log(&format!(
+            "  model:    {}",
+            t.model_id.as_deref().unwrap_or("(default)")
+        ));
+        out.log(&format!(
+            "  thinking: {}",
+            t.thinking_level.as_deref().unwrap_or("(default)")
+        ));
+    }
     out.log(&format!(
         "  timezone: {}{}",
         future_tasks::task_timezone(&t).name(),
@@ -746,21 +812,23 @@ fn show(args: &[String], out: &Output) -> Result<()> {
             ""
         }
     ));
-    out.log(&format!(
-        "  session:  {}",
-        match (t.session_policy, t.session_retention) {
-            // The two settings answer one question ("which conversation, and for
-            // how long"), so they read as one line. `delete` with `existing` is
-            // not offered anywhere and behaves as keep — say what happens.
-            (future_tasks::SessionPolicy::New, future_tasks::SessionRetention::Delete) =>
-                "new per run, deleted after it".to_string(),
-            (policy, _) => format!("{:?}", policy).to_lowercase(),
-        }
-    ));
-    out.log(&format!(
-        "  opens:    {}",
-        format!("{:?}", t.conversation_mode).to_lowercase()
-    ));
+    if !t.action.is_command() {
+        out.log(&format!(
+            "  session:  {}",
+            match (t.session_policy, t.session_retention) {
+                // The two settings answer one question ("which conversation, and for
+                // how long"), so they read as one line. `delete` with `existing` is
+                // not offered anywhere and behaves as keep — say what happens.
+                (future_tasks::SessionPolicy::New, future_tasks::SessionRetention::Delete) =>
+                    "new per run, deleted after it".to_string(),
+                (policy, _) => format!("{:?}", policy).to_lowercase(),
+            }
+        ));
+        out.log(&format!(
+            "  opens:    {}",
+            format!("{:?}", t.conversation_mode).to_lowercase()
+        ));
+    }
     if let Some(r) = latest {
         out.log(&format!(
             "  last run: {} [{:?}] {}",
@@ -771,7 +839,8 @@ fn show(args: &[String], out: &Output) -> Result<()> {
     }
     if show_prompt {
         out.log("");
-        out.log(&t.prompt);
+        // The task's body: the prompt it hands the agent, or the line it runs.
+        out.log(t.action.command().unwrap_or(&t.prompt));
     }
     Ok(())
 }
@@ -780,6 +849,8 @@ fn add(args: &[String], out: &Output) -> Result<()> {
     let mut name: Option<String> = None;
     let mut prompt: Option<String> = None;
     let mut prompt_file: Option<String> = None;
+    let mut command: Option<String> = None;
+    let mut command_timeout: Option<String> = None;
     let mut cwd: Option<String> = None;
     let mut model: Option<String> = None;
     let mut thinking: Option<String> = None;
@@ -818,6 +889,22 @@ fn add(args: &[String], out: &Output) -> Result<()> {
                     args.get(i)
                         .cloned()
                         .ok_or_else(|| "--prompt-file requires a value".to_string())?,
+                );
+            }
+            "--command" => {
+                i += 1;
+                command = Some(
+                    args.get(i)
+                        .cloned()
+                        .ok_or_else(|| "--command requires a value".to_string())?,
+                );
+            }
+            "--timeout" => {
+                i += 1;
+                command_timeout = Some(
+                    args.get(i)
+                        .cloned()
+                        .ok_or_else(|| "--timeout requires a value".to_string())?,
                 );
             }
             "--cwd" => {
@@ -948,12 +1035,45 @@ fn add(args: &[String], out: &Output) -> Result<()> {
     }
 
     let name = name.ok_or_else(|| "--name is required".to_string())?;
-    let prompt = match (prompt, prompt_file) {
-        (Some(p), _) => p,
-        (None, Some(f)) => {
-            std::fs::read_to_string(&f).map_err(|e| format!("read prompt file {f}: {e}"))?
+    // One action per task: a line to run, or a prompt to hand the agent.
+    // Naming both is a mistake, not a precedence rule.
+    let (action, prompt) = match (command, prompt, prompt_file) {
+        (Some(_), Some(_), _) | (Some(_), _, Some(_)) => {
+            return Err(
+                "--command cannot be combined with --prompt/--prompt-file: a task runs one or the other"
+                    .to_string(),
+            );
         }
-        (None, None) => return Err("--prompt or --prompt-file is required".to_string()),
+        (Some(line), _, _) => {
+            if line.trim().is_empty() {
+                return Err("--command needs a non-empty line".to_string());
+            }
+            let timeout_secs = match command_timeout.as_deref() {
+                Some(raw) => Some(parse_timeout_secs(raw)?),
+                None => None,
+            };
+            (
+                future_tasks::TaskAction::Command {
+                    command: line,
+                    timeout_secs,
+                },
+                String::new(),
+            )
+        }
+        (None, Some(p), _) => {
+            check_no_command_timeout(&command_timeout)?;
+            (future_tasks::TaskAction::Prompt, p)
+        }
+        (None, None, Some(f)) => {
+            check_no_command_timeout(&command_timeout)?;
+            (
+                future_tasks::TaskAction::Prompt,
+                std::fs::read_to_string(&f).map_err(|e| format!("read prompt file {f}: {e}"))?,
+            )
+        }
+        (None, None, None) => {
+            return Err("--prompt, --prompt-file or --command is required".to_string());
+        }
     };
     let cwd = cwd.ok_or_else(|| "--cwd is required".to_string())?;
 
@@ -1000,6 +1120,7 @@ fn add(args: &[String], out: &Output) -> Result<()> {
             enabled: true,
             prompt: prompt.clone(),
             prompt_version: 1,
+            action: action.clone(),
             cwd: cwd.clone(),
             model_id: model.clone(),
             thinking_level: thinking.clone(),
@@ -1027,6 +1148,7 @@ fn add(args: &[String], out: &Output) -> Result<()> {
         enabled: !disabled,
         prompt,
         prompt_version: 1,
+        action,
         cwd,
         model_id: model,
         thinking_level: thinking,
@@ -1099,6 +1221,8 @@ fn edit(args: &[String], out: &Output) -> Result<()> {
     let mut prompt_file: Option<String> = None;
     let mut i = 0;
     let mut changed_prompt: Option<String> = None;
+    let mut changed_command: Option<String> = None;
+    let mut command_timeout: Option<String> = None;
     let mut trigger_json: Option<serde_json::Value> = None;
     let mut trigger_kind: Option<future_tasks::TriggerKind> = None;
     let mut enable: Option<bool> = None;
@@ -1129,6 +1253,14 @@ fn edit(args: &[String], out: &Output) -> Result<()> {
             }
             "--prompt-file" => {
                 prompt_file = Some(value(i)?);
+                i += 1;
+            }
+            "--command" => {
+                changed_command = Some(value(i)?);
+                i += 1;
+            }
+            "--timeout" => {
+                command_timeout = Some(value(i)?);
                 i += 1;
             }
             "--cwd" => {
@@ -1256,7 +1388,46 @@ fn edit(args: &[String], out: &Output) -> Result<()> {
             std::fs::read_to_string(&file).map_err(|e| format!("read prompt file {file}: {e}"))?,
         );
     }
+    if changed_prompt.is_some() && changed_command.is_some() {
+        return Err(
+            "--command cannot be combined with --prompt/--prompt-file: a task runs one or the other"
+                .to_string(),
+        );
+    }
+    // A deadline bounds a command process. Naming one while switching the task
+    // back to a prompt would accept a setting and then silently drop it.
+    if changed_prompt.is_some() && command_timeout.is_some() {
+        return Err("--timeout only applies to --command, not to --prompt".to_string());
+    }
+    if let Some(line) = changed_command {
+        if line.trim().is_empty() {
+            return Err("--command needs a non-empty line".to_string());
+        }
+        let timeout_secs = match command_timeout.as_deref() {
+            Some(raw) => Some(parse_timeout_secs(raw)?),
+            None => None,
+        };
+        // Switching to a command keeps the old prompt text: nothing reads it
+        // while the task runs the line, and switching back with --prompt is
+        // lossless (the version history is untouched either way).
+        task.action = future_tasks::TaskAction::Command {
+            command: line,
+            timeout_secs,
+        };
+    } else if let Some(raw) = command_timeout {
+        match &mut task.action {
+            future_tasks::TaskAction::Command { timeout_secs, .. } => {
+                *timeout_secs = Some(parse_timeout_secs(&raw)?);
+            }
+            future_tasks::TaskAction::Prompt => {
+                return Err("--timeout only applies to a command task; add --command".to_string());
+            }
+        }
+    }
     if let Some(p) = changed_prompt {
+        // A prompt edit is what makes this a prompt task again (it may have
+        // been a command one).
+        task.action = future_tasks::TaskAction::Prompt;
         let history = store.list_revisions(&task.id).map_err(|e| e.to_string())?;
         // No reason prose: the field is shown verbatim in both UIs, so a
         // backend-invented English sentence would leak into a Chinese panel.
@@ -1789,6 +1960,192 @@ mod tests {
         assert!(add(&args(&["--prompt", "p", "--cwd", "/tmp"]), &out).is_err());
         assert!(add(&args(&["--name", "n", "--cwd", "/tmp"]), &out).is_err());
         assert!(add(&args(&["--name", "n", "--prompt", "p"]), &out).is_err());
+    }
+
+    /// A command task stores the line and its deadline. `show` prints those and
+    /// leaves model, thinking and the conversation settings out: they describe
+    /// an agent turn, and this task has none.
+    #[tokio::test]
+    async fn add_stores_a_command_action_and_show_reports_it() {
+        let _guard = crate::test_env::lock_env().await;
+        let home = Home::new();
+        let (out, _captured) = Output::memory();
+        add(
+            &args(&[
+                "--name",
+                "nightly",
+                "--command",
+                "./scripts/nightly.sh",
+                "--timeout",
+                "5m",
+                "--cwd",
+                "/tmp",
+                "--daily",
+            ]),
+            &out,
+        )
+        .unwrap();
+
+        let store = Store::open(&home.dir.path().join(".future")).unwrap();
+        let t = store.list_tasks(false).unwrap().remove(0);
+        match &t.action {
+            future_tasks::TaskAction::Command {
+                command,
+                timeout_secs,
+            } => {
+                assert_eq!(command, "./scripts/nightly.sh");
+                assert_eq!(*timeout_secs, Some(300));
+            }
+            other => panic!("expected a command action: {other:?}"),
+        }
+        assert!(t.prompt.is_empty(), "a command task carries no prompt");
+
+        let (out, captured) = Output::memory();
+        show(&args(&["nightly"]), &out).unwrap();
+        let shown = text(captured.out);
+        assert!(shown.contains("action:   command"), "{shown}");
+        assert!(shown.contains("./scripts/nightly.sh"), "{shown}");
+        assert!(shown.contains("timeout:  300s"), "{shown}");
+        assert!(
+            !shown.contains("model:") && !shown.contains("session:"),
+            "agent settings do not apply: {shown}"
+        );
+
+        // `show --json` names the action for a script that must branch on it.
+        let (out, captured) = Output::memory();
+        show(&args(&["nightly", "--json"]), &out).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&text(captured.out)).unwrap();
+        assert_eq!(value["action"], serde_json::json!("command"));
+        assert_eq!(value["command"], serde_json::json!("./scripts/nightly.sh"));
+        assert_eq!(value["commandTimeoutSecs"], serde_json::json!(300));
+    }
+
+    /// One action per task, and a deadline belongs to a command: both are
+    /// refusals rather than a precedence rule that silently drops one.
+    #[tokio::test]
+    async fn add_refuses_two_actions_and_a_timeout_without_a_command() {
+        let _guard = crate::test_env::lock_env().await;
+        let _home = Home::new();
+        let (out, _captured) = Output::memory();
+
+        let error = add(
+            &args(&[
+                "--name",
+                "both",
+                "--command",
+                "true",
+                "--prompt",
+                "p",
+                "--cwd",
+                "/tmp",
+            ]),
+            &out,
+        )
+        .expect_err("two actions are refused");
+        assert!(error.contains("cannot be combined"), "{error}");
+
+        let error = add(
+            &args(&[
+                "--name",
+                "timeout-only",
+                "--prompt",
+                "p",
+                "--timeout",
+                "5m",
+                "--cwd",
+                "/tmp",
+            ]),
+            &out,
+        )
+        .expect_err("a prompt run has no command deadline");
+        assert!(error.contains("only applies to --command"), "{error}");
+
+        let error = add(
+            &args(&["--name", "empty", "--command", "   ", "--cwd", "/tmp"]),
+            &out,
+        )
+        .expect_err("an empty line is refused");
+        assert!(error.contains("non-empty"), "{error}");
+    }
+
+    /// `edit` turns a prompt task into a command one and back. The old prompt
+    /// text survives the switch, so going back needs no retyping, and a new
+    /// prompt still opens a new version.
+    #[tokio::test]
+    async fn edit_switches_between_a_command_and_a_prompt() {
+        let _guard = crate::test_env::lock_env().await;
+        let home = Home::new();
+        let (out, _captured) = Output::memory();
+        add(
+            &args(&[
+                "--name",
+                "job",
+                "--prompt",
+                "the original prompt",
+                "--cwd",
+                "/tmp",
+                "--daily",
+            ]),
+            &out,
+        )
+        .unwrap();
+
+        let (out, _captured) = Output::memory();
+        edit(
+            &args(&["job", "--command", "./run.sh", "--timeout", "30s"]),
+            &out,
+        )
+        .expect("switch to a command");
+        let store = Store::open(&home.dir.path().join(".future")).unwrap();
+        let t = find_task(&store, "job").unwrap();
+        match &t.action {
+            future_tasks::TaskAction::Command {
+                command,
+                timeout_secs,
+            } => {
+                assert_eq!(command, "./run.sh");
+                assert_eq!(*timeout_secs, Some(30));
+            }
+            other => panic!("expected a command action: {other:?}"),
+        }
+        assert_eq!(t.prompt, "the original prompt", "the prompt is kept");
+
+        // `--timeout` alone retargets an existing command's deadline.
+        let (out, _captured) = Output::memory();
+        edit(&args(&["job", "--timeout", "90"]), &out).expect("retarget the deadline");
+        let t = find_task(&store, "job").unwrap();
+        assert_eq!(
+            t.action,
+            future_tasks::TaskAction::Command {
+                command: "./run.sh".to_string(),
+                timeout_secs: Some(90),
+            }
+        );
+
+        // A deadline cannot ride along with a switch back to a prompt: it
+        // would be accepted and then discarded.
+        let (out, _captured) = Output::memory();
+        let error = edit(&args(&["job", "--prompt", "x", "--timeout", "30s"]), &out)
+            .expect_err("a prompt edit carries no deadline");
+        assert!(error.contains("only applies to --command"), "{error}");
+
+        let (out, _captured) = Output::memory();
+        edit(&args(&["job", "--prompt", "a new prompt"]), &out).expect("switch back");
+        let t = find_task(&store, "job").unwrap();
+        assert_eq!(t.action, future_tasks::TaskAction::Prompt);
+        assert_eq!(t.prompt, "a new prompt");
+        assert_eq!(t.prompt_version, 2, "a prompt change is a new version");
+    }
+
+    #[test]
+    fn command_timeout_parsing_takes_seconds_and_units() {
+        assert_eq!(parse_timeout_secs("45").unwrap(), 45);
+        assert_eq!(parse_timeout_secs("5m").unwrap(), 300);
+        assert_eq!(parse_timeout_secs("2h").unwrap(), 7200);
+        assert_eq!(parse_timeout_secs("1d").unwrap(), 86400);
+        for bad in ["0", "0s", "", "m", "5x"] {
+            assert!(parse_timeout_secs(bad).is_err(), "{bad:?}");
+        }
     }
 
     /// #1517: a second task with a taken name is refused with one sentence that
@@ -2909,6 +3266,7 @@ mod tests {
             enabled: true,
             prompt: "p".into(),
             prompt_version: 1,
+            action: future_tasks::TaskAction::Prompt,
             cwd: "/tmp".into(),
             model_id: None,
             thinking_level: None,

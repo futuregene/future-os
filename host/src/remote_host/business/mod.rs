@@ -708,6 +708,7 @@ mod tests {
             enabled: true,
             prompt: "summarise the week".into(),
             prompt_version: 3,
+            action: future_tasks::TaskAction::Prompt,
             cwd: "/tmp/repo".into(),
             model_id: Some("future/gpt-5".into()),
             thinking_level: Some("high".into()),

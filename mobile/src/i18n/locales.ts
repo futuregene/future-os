@@ -1338,6 +1338,14 @@ export const resources = {
         sessionRetentionDelete: "Delete",
         sessionRetentionHint: "Delete the run's conversation once it settles, success or failure. The run's status, summary and full output stay on the run.",
           prompt: "Prompt",
+          action: "Action",
+          actionPrompt: "Run a prompt with the agent",
+          actionCommand: "Run a command",
+          actionHint: "A prompt opens a conversation and asks the agent. A command runs a line on the desktop directly — no model call, and the exit code and output are recorded on the run.",
+          command: "Command",
+          commandHint: "Runs through the platform shell (sh -c, or cmd /C on Windows) in the working directory. A non-zero exit marks the run failed.",
+          commandTimeout: "Deadline (seconds)",
+          commandTimeoutPlaceholder: "3600 (default 1 hour)",
 
 
 
@@ -1384,6 +1392,7 @@ export const resources = {
           problem: {
             name: "Give the scheduled task a name.",
             prompt: "A scheduled task needs a prompt to run.",
+            command: "Enter the command to run.",
             cwd: "A workspace conversation needs a working directory.",
             model: "Choose a model.",
             thinking: "Choose a thinking level.",
@@ -2574,6 +2583,14 @@ export const resources = {
         sessionRetentionDelete: "删除",
         sessionRetentionHint: "每次运行结束后删除它的会话（成功或失败都一样）。运行的状态、摘要与完整输出仍保留在运行记录里。",
           prompt: "提示词",
+          action: "动作",
+          actionPrompt: "让 agent 执行提示词",
+          actionCommand: "执行命令",
+          actionHint: "提示词会开启会话交给 agent；命令直接在这台电脑上执行——不调用模型，退出码和输出都会记在这次运行上。",
+          command: "命令",
+          commandHint: "整行交给平台 shell（Unix 是 sh -c，Windows 是 cmd /C）在工作目录里执行。退出码非 0 记为失败。",
+          commandTimeout: "期限（秒）",
+          commandTimeoutPlaceholder: "3600（默认 1 小时）",
 
 
 
@@ -2620,6 +2637,7 @@ export const resources = {
           problem: {
             name: "给这个定时任务起个名字。",
             prompt: "定时任务需要有提示词才能运行。",
+            command: "请填写要执行的命令。",
             cwd: "工作区会话需要设置工作目录。",
             model: "先选择模型。",
             thinking: "先选择思考等级。",

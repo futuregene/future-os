@@ -27,6 +27,12 @@ export interface TaskView {
   enabled: boolean;
   prompt: string;
   promptVersion: number;
+  /** `prompt` (run the prompt with the agent) or `command` (run a line). */
+  action: string;
+  /** The line a `command` task runs; null for a prompt task. */
+  command: string | null;
+  /** A command's deadline in seconds; null = the one-hour default. */
+  commandTimeoutSecs: number | null;
   cwd: string;
   modelId: string | null;
   thinkingLevel: string | null;
@@ -56,6 +62,10 @@ export interface TaskView {
 export interface TaskInput {
   name: string;
   prompt: string;
+  /** `prompt` (default) or `command`. */
+  action?: string;
+  command?: string | null;
+  commandTimeoutSecs?: number | null;
   cwd: string;
   modelId?: string | null;
   thinkingLevel?: string | null;
