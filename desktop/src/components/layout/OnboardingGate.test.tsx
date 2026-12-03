@@ -233,13 +233,15 @@ describe("onboarding gate initialization", () => {
     view.unmount();
   });
 
-  it("closes the gate without a model write when nothing is recommended", async () => {
+  it("falls back to the first catalog model when the platform recommends none", async () => {
     mocks.loadModels.mockResolvedValue([model("plain")]);
     const p = baseProps({ initPending: true, modelsReady: true });
     const view = mount(<OnboardingGate {...p} />);
     await runInitToCompletion();
 
-    expect(mocks.invoke).not.toHaveBeenCalled();
+    // No recommendation and no explicit default: the first entry is the only
+    // sensible pick, and the user is never left without a model.
+    expect(mocks.invoke).toHaveBeenCalledWith("set_default_model", { modelId: "future/plain" });
     expect(p.onInitComplete).toHaveBeenCalledTimes(1);
     view.unmount();
   });
@@ -298,7 +300,7 @@ describe("onboarding gate initialization", () => {
     view.unmount();
   });
 
-  it("shows the model picker for two or more recommended models and applies the pick", async () => {
+  it("applies the platform's first recommended model without showing a chooser", async () => {
     mocks.loadModels.mockResolvedValue([
       model("first", { recommended: true }),
       model("second", { recommended: true }),
@@ -308,128 +310,32 @@ describe("onboarding gate initialization", () => {
     const view = mount(<OnboardingGate {...p} />);
     await runInitToCompletion();
 
-    expect(view.container.textContent).toContain("Choose your AI model");
-    const cards = [...view.container.querySelectorAll<HTMLButtonElement>("button")]
-      .filter(button => button.textContent === "Model first" || button.textContent === "Model second");
-    // Only the recommended ones are offered (the third is not a candidate).
-    expect(cards.length).toBe(2);
-
-    act(() => cards[1]!.click());
-    await act(async () => {
-      await buttonByText(view.container, "Get started")!.click();
-      await Promise.resolve();
-    });
-    expect(mocks.invoke).toHaveBeenCalledWith("set_default_model", { modelId: "future/second" });
-    expect(p.onInitComplete).toHaveBeenCalledTimes(1);
-    view.unmount();
-  });
-
-  it("shows each model's localized description in the picker", async () => {
-    // A description is optional and locale-dependent: `localizedModelDescription`
-    // prefers `description` in Chinese and `descriptionEn` in English, and falls
-    // back to the other when the preferred one is blank. Models without any
-    // description render the card without the caption.
-    mocks.loadModels.mockResolvedValue([
-      model("first", { description: "中文简介", descriptionEn: "English blurb", recommended: true }),
-      model("second", { description: "   ", descriptionEn: "Fallback blurb", recommended: true }),
-      model("third", { recommended: true }),
-    ]);
-    const p = baseProps({ initPending: true, modelsReady: true });
-    const view = mount(<OnboardingGate {...p} />);
-    await runInitToCompletion();
-
-    expect(view.container.textContent).toContain("Choose your AI model");
-    // A model with a description shows it…
-    expect(view.container.textContent).toContain("English blurb");
-    // …a blank preferred description falls back to the other locale's text…
-    expect(view.container.textContent).toContain("Fallback blurb");
-    // …and a model with no description at all renders without a caption.
-    const third = [...view.container.querySelectorAll<HTMLButtonElement>("button")]
-      .find(button => button.textContent === "Model third")!;
-    expect(third.querySelector(".line-clamp-2")).toBeNull();
-    view.unmount();
-  });
-
-  it("pre-selects the first recommended model, and confirms it when the user does not choose", async () => {
-    // Guards the invariant that keeps two arms of `handleStart`'s
-    // `find(…) ?? recommendedModels[0] ?? null` dead: the finalize effect seeds
-    // `selectedModelId` from `recommendedModels[0]`, so `find` always succeeds.
-    //
-    // The invariant is user-visible twice over, which is why it is worth locking:
-    // a bogus/absent seed leaves the picker with **no card highlighted**, and the
-    // confirmed model silently falls through to `recommendedModels[0]`. Mutation-
-    // checked (§2b fault 22): seeding a key that is not in the list leaves 24/24
-    // tests green *before* this test existed, while making the uncovered arm
-    // reachable — i.e. the invariant was real but unguarded.
-    mocks.loadModels.mockResolvedValue([
-      model("first", { recommended: true }),
-      model("second", { recommended: true }),
-    ]);
-    const p = baseProps({ initPending: true, modelsReady: true });
-    const view = mount(<OnboardingGate {...p} />);
-    await runInitToCompletion();
-
-    // Exactly one card is highlighted, and it is the first recommended model.
-    const highlighted = [...view.container.querySelectorAll<HTMLButtonElement>("button")]
-      .filter(button => button.className.includes("bg-accent-soft") && button.textContent?.startsWith("Model "));
-    expect(highlighted.map(button => button.textContent)).toEqual(["Model first"]);
-
-    // Confirming without touching the picker therefore applies that same model.
-    await act(async () => {
-      await buttonByText(view.container, "Get started")!.click();
-      await Promise.resolve();
-    });
+    // There is no model-selection page any more: the platform names the default,
+    // the gate applies it and gets out of the way.
+    expect(view.container.textContent).not.toContain("Choose your AI model");
     expect(mocks.invoke).toHaveBeenCalledWith("set_default_model", { modelId: "future/first" });
     expect(p.onInitComplete).toHaveBeenCalledTimes(1);
     view.unmount();
   });
 
-  it("applies only once even if Get started is activated again in flight", async () => {
+  it("follows an explicit platform default over the catalogue order", async () => {
+    // `recommendedDefault` is the platform's own `default: true`; it wins over
+    // whichever recommended model happens to be listed first.
     mocks.loadModels.mockResolvedValue([
       model("first", { recommended: true }),
-      model("second", { recommended: true }),
+      model("pro", { recommended: true, recommendedDefault: true }),
     ]);
-    let release!: () => void;
-    mocks.invoke.mockReturnValue(new Promise<void>((resolve) => {
-      release = resolve;
-    }));
     const p = baseProps({ initPending: true, modelsReady: true });
     const view = mount(<OnboardingGate {...p} />);
     await runInitToCompletion();
 
-    const start = buttonByText(view.container, "Get started")!;
-    await act(async () => {
-      start.click();
-      await Promise.resolve();
-    });
-    expect(start.disabled).toBe(true);
-
-    // A second activation must not apply twice. React suppresses the click on a
-    // `disabled` *prop* (removing the DOM attribute does not re-arm it: the
-    // handler is not called at all, verified with a probe against this
-    // react-dom), so what this pins is that the in-flight state keeps the
-    // control prop-disabled until the apply settles — the `if (starting)`
-    // guard inside `handleStart` is unreachable (see module-desktop.md §5, D2).
-    await act(async () => {
-      start.removeAttribute("disabled");
-      start.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-      await Promise.resolve();
-    });
-    expect(mocks.invoke).toHaveBeenCalledTimes(1);
-
-    await act(async () => {
-      release();
-      await Promise.resolve();
-    });
+    expect(mocks.invoke).toHaveBeenCalledWith("set_default_model", { modelId: "future/pro" });
     expect(p.onInitComplete).toHaveBeenCalledTimes(1);
     view.unmount();
   });
 
   it("waits for the live catalog before finalizing the gate", async () => {
-    mocks.loadModels.mockResolvedValue([
-      model("first", { recommended: true }),
-      model("second", { recommended: true }),
-    ]);
+    mocks.loadModels.mockResolvedValue([model("first", { recommended: true })]);
     const p = baseProps({ initPending: true, modelsReady: false });
     const view = mount(<OnboardingGate {...p} />);
     await runInitToCompletion();
@@ -440,27 +346,12 @@ describe("onboarding gate initialization", () => {
     expect(view.container.textContent).toContain("Ready");
     expect(p.onInitComplete).not.toHaveBeenCalled();
 
-    // Once the live catalog agrees, the picker for the >= 2 recommended models
-    // appears and the gate still waits for the user's choice.
     view.rerender(<OnboardingGate {...p} modelsReady />);
     await act(async () => {
       await Promise.resolve();
     });
-    expect(view.container.textContent).toContain("Choose your AI model");
-    expect(p.onInitComplete).not.toHaveBeenCalled();
-
-    // A later "not caught up" blip re-runs the finalize effect, which must not
-    // pick a model a second time once the choice has already been presented.
-    view.rerender(<OnboardingGate {...p} modelsReady={false} />);
-    await act(async () => {
-      await Promise.resolve();
-    });
-    view.rerender(<OnboardingGate {...p} modelsReady />);
-    await act(async () => {
-      await Promise.resolve();
-    });
-    expect(view.container.textContent).toContain("Choose your AI model");
-    expect(p.onInitComplete).not.toHaveBeenCalled();
+    expect(mocks.invoke).toHaveBeenCalledWith("set_default_model", { modelId: "future/first" });
+    expect(p.onInitComplete).toHaveBeenCalledTimes(1);
     view.unmount();
   });
 

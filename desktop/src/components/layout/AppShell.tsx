@@ -58,7 +58,7 @@ import { TerminalToggleButton } from "../../features/terminal/TerminalToggleButt
 import { useTerminalPanel } from "../../features/terminal/useTerminalPanel";
 import { exitNativeFullscreen } from "../../features/vibe/fullscreen";
 import { VibeStage } from "../../features/vibe/VibeStage";
-import { applyThreadApprovalTier, callableModelOptions, defaultAgentModelId, modelKey, modelOption, readLastUsedModel, resolveInitialModelId } from "../../integrations/agent/agentClient";
+import { applyThreadApprovalTier, callableModelOptions, defaultAgentModelId, modelKey, modelOption, platformDefaultModelOption, readLastUsedModel, resolveInitialModelId } from "../../integrations/agent/agentClient";
 import { installAgentEventListener, revalidateAgentState } from "../../integrations/agent/agentStateCache";
 import { getFutureEnvironment } from "../../integrations/agent/providers";
 import { refreshSkills } from "../../integrations/skills/skillsClient";
@@ -547,7 +547,69 @@ function ReadyAppShell({
     selectedModelId,
     setSelectedModelId,
     refreshAgentModels,
-  } = useAgentConnection(appSettings.hiddenModels);
+  } = useAgentConnection({
+    hiddenModels: appSettings.hiddenModels,
+    enabledModels: appSettings.enabledModels,
+  });
+
+  const loggedIn = futureSessionStatus === "authenticated";
+
+  // ── Model-picker upgrades ────────────────────────────────────────────────
+  // The picker now shows only platform-recommended models plus the ones the
+  // user turned on. Two one-time messages explain that without blocking: a new
+  // account is told which default it got (never to an anonymous user), and an
+  // upgraded account is told the other platform models are hidden, not gone.
+  const platformDefault = useMemo(
+    () => platformDefaultModelOption(modelOptions),
+    [modelOptions],
+  );
+  const modelPickerHint = useMemo<{ message: string } | null>(() => {
+    if (!appSettingsReady)
+      return null;
+    if (!appSettings.modelPickerGuideSeen && loggedIn && platformDefault) {
+      return { message: tAgent("composer.modelGuide", { model: platformDefault.label }) };
+    }
+    if (!appSettings.modelPickerNoticeSeen && appSettings.modelPickerGuideSeen) {
+      const hiddenByPolicy = modelOptions.some(model =>
+        model.provider === "future"
+        && !model.recommended
+        && !appSettings.enabledModels.includes(modelKey(model))
+        && !appSettings.hiddenModels.includes(modelKey(model)));
+      if (hiddenByPolicy)
+        return { message: tAgent("composer.modelNotice") };
+    }
+    return null;
+  }, [appSettings, appSettingsReady, loggedIn, modelOptions, platformDefault, tAgent]);
+
+  // Dismissing the guide also settles the notice: a brand-new account has no
+  // "models disappeared" story to hear.
+  const dismissModelPickerHint = useCallback(() => {
+    void changeSettings(
+      appSettings.modelPickerGuideSeen
+        ? { modelPickerNoticeSeen: true }
+        : { modelPickerGuideSeen: true, modelPickerNoticeSeen: true },
+    );
+  }, [appSettings.modelPickerGuideSeen, changeSettings]);
+
+  // Upgrade migration: the model this user was actually using must not vanish
+  // because it is no longer recommended. Record it as enabled once, when the
+  // catalogue is known. An explicit choice in either list is left alone.
+  const modelMigrationDoneRef = useRef(false);
+  useEffect(() => {
+    if (!appSettingsReady || modelMigrationDoneRef.current || modelOptions.length === 0)
+      return;
+    modelMigrationDoneRef.current = true;
+    const lastUsed = readLastUsedModel();
+    if (!lastUsed)
+      return;
+    const model = modelOption(lastUsed, modelOptions);
+    if (!model || model.provider !== "future" || model.recommended)
+      return;
+    const key = modelKey(model);
+    if (appSettings.enabledModels.includes(key) || appSettings.hiddenModels.includes(key))
+      return;
+    void changeSettings({ enabledModels: [...appSettings.enabledModels, key] });
+  }, [appSettings, appSettingsReady, changeSettings, modelOptions]);
 
   // A draft pick the account cannot call — a subscription that lapsed since it
   // was chosen — must not survive: the picker greys that row out, and starting
@@ -2240,6 +2302,9 @@ function ReadyAppShell({
                               modelsEmptyReason={modelsEmptyReason}
                               onAddWorkspace={handleAddWorkspace}
                               onModelChange={changeDraftModel}
+                              onOpenModels={handleOpenModels}
+                              modelPickerHint={modelPickerHint}
+                              onDismissModelPickerHint={dismissModelPickerHint}
                               thinkingLevel={selectedThinkingLevel}
                               onThinkingLevelChange={changeDraftThinkingLevel}
                               approvalTier={appSettings.approvalTier}
@@ -2458,6 +2523,8 @@ function ReadyAppShell({
                                         onRetryAgentConnection={() => void refreshAgentModels()}
                                         onOpenAccount={handleOpenAccount}
                                         onOpenModels={handleOpenModels}
+                                        modelPickerHint={modelPickerHint}
+                                        onDismissModelPickerHint={dismissModelPickerHint}
                                         onOpenProviders={handleOpenProviders}
                                         onToggleLeftPanel={handleToggleLeftPanel}
                                         skillRecommend={appSettings.skillRecommend}

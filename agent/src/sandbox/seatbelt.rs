@@ -158,6 +158,7 @@ mod tests {
     use crate::sandbox::{ResolvedSandbox, SandboxPolicy};
 
     fn enabled_sandbox() -> ResolvedSandbox {
+        let _home = crate::test_support::TestHome::new();
         let stamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()

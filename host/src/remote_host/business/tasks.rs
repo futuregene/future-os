@@ -86,6 +86,15 @@ fn task_detail_view(store: &future_tasks::Store, task: future_tasks::Task) -> Va
     // of an older build ignores the field; a current one shows it and sends it
     // back, so the zone survives a round trip through the editor.
     let timezone = future_tasks::task_timezone(&task).name().to_string();
+    let action = match task.action {
+        future_tasks::TaskAction::Prompt => "prompt",
+        future_tasks::TaskAction::Command { .. } => "command",
+    };
+    let command = task.action.command().map(str::to_string);
+    let command_timeout_secs = match &task.action {
+        future_tasks::TaskAction::Command { timeout_secs, .. } => *timeout_secs,
+        future_tasks::TaskAction::Prompt => None,
+    };
     json!({
         "timezone": timezone,
         "id": task.id,
@@ -93,6 +102,9 @@ fn task_detail_view(store: &future_tasks::Store, task: future_tasks::Task) -> Va
         "enabled": task.enabled,
         "prompt": task.prompt,
         "promptVersion": task.prompt_version,
+        "action": action,
+        "command": command,
+        "commandTimeoutSecs": command_timeout_secs,
         "cwd": task.cwd,
         "modelId": task.model_id,
         "thinkingLevel": task.thinking_level,
@@ -230,6 +242,54 @@ fn timezone_from_payload(
     }
 }
 
+/// The action a phone's write asks for.
+///
+/// `action` absent keeps what the stored task has (an older phone has never
+/// heard of commands and must not turn one back into a prompt task); present
+/// says exactly what to become, with `command` read the same way — absent
+/// keeps the stored line, present sets it (null/empty clears it, which the
+/// validation below then refuses).
+fn task_action_from_payload(
+    payload: &Value,
+    base: Option<&future_tasks::Task>,
+) -> Result<future_tasks::TaskAction, crate::Error> {
+    let kind = match payload.get("action").and_then(Value::as_str) {
+        Some("command") => "command",
+        Some("prompt") => "prompt",
+        _ => match base.map(|t| &t.action) {
+            Some(future_tasks::TaskAction::Command { .. }) => "command",
+            _ => "prompt",
+        },
+    };
+    if kind == "prompt" {
+        return Ok(future_tasks::TaskAction::Prompt);
+    }
+    let command = match payload.get("command") {
+        Some(Value::String(line)) => line.trim().to_string(),
+        Some(_) => String::new(),
+        None => base
+            .and_then(|t| t.action.command().map(str::to_string))
+            .unwrap_or_default(),
+    };
+    if command.is_empty() {
+        return Err(crate::Error::Message(
+            "a command task needs a command line".into(),
+        ));
+    }
+    let timeout_secs = payload
+        .get("commandTimeoutSecs")
+        .and_then(Value::as_u64)
+        .or_else(|| match base.map(|t| &t.action) {
+            Some(future_tasks::TaskAction::Command { timeout_secs, .. }) => *timeout_secs,
+            _ => None,
+        })
+        .filter(|secs| *secs > 0);
+    Ok(future_tasks::TaskAction::Command {
+        command,
+        timeout_secs,
+    })
+}
+
 fn task_from_payload(
     payload: &Value,
     existing: Option<future_tasks::Task>,
@@ -247,7 +307,14 @@ fn task_from_payload(
         .and_then(Value::as_str)
         .map(str::to_string)
         .or_else(|| base.as_ref().map(|t| t.prompt.clone()))
-        .ok_or_else(|| crate::Error::Message("prompt is required".into()))?;
+        .unwrap_or_default();
+    let action = task_action_from_payload(payload, base.as_ref())?;
+    // The stored column is required, but an empty prompt on a prompt task is a
+    // run that would ask the agent nothing; the desktop and phone forms refuse
+    // it, and so does this write.
+    if action == future_tasks::TaskAction::Prompt && prompt.trim().is_empty() {
+        return Err(crate::Error::Message("prompt is required".into()));
+    }
     let cwd = payload
         .get("cwd")
         .and_then(Value::as_str)
@@ -269,7 +336,8 @@ fn task_from_payload(
 
     let timezone = timezone_from_payload(payload, base.as_ref())?;
 
-    let prompt_changed = base.as_ref().is_none_or(|t| t.prompt != prompt);
+    let prompt_changed = action == future_tasks::TaskAction::Prompt
+        && base.as_ref().is_none_or(|t| t.prompt != prompt);
     let mut task = future_tasks::Task {
         id: base
             .as_ref()
@@ -283,6 +351,7 @@ fn task_from_payload(
             .unwrap_or(true),
         prompt,
         prompt_version: base.as_ref().map(|t| t.prompt_version).unwrap_or(1),
+        action,
         cwd,
         model_id: optional_str_field(
             payload,
@@ -647,6 +716,7 @@ mod tests {
             enabled: true,
             prompt: "summarise the week".into(),
             prompt_version: 3,
+            action: future_tasks::TaskAction::Prompt,
             cwd: "/tmp/repo".into(),
             model_id: Some("future/gpt-5".into()),
             thinking_level: Some("high".into()),

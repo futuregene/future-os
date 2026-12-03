@@ -78,7 +78,7 @@ pub fn resolve_timezone(raw: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::{SessionPolicy, SessionRetention, TriggerKind};
+    use crate::types::{SessionPolicy, SessionRetention, TaskAction, TriggerKind};
 
     fn task(timezone: Option<&str>) -> Task {
         Task {
@@ -87,6 +87,7 @@ mod tests {
             enabled: true,
             prompt: "p".into(),
             prompt_version: 1,
+            action: TaskAction::Prompt,
             cwd: "/tmp".into(),
             model_id: None,
             thinking_level: None,

@@ -221,10 +221,23 @@ future mcp serve rea                     # 长驻一个会话,从 stdin 逐行�
 future mcp remove rea
 ```
 
-服务器配置在 `~/.future/mcp.json`(与 `agent/` 同级,所以 `FUTURE_HOME` 会把它一起搬走),
-有两种触达方式:本地进程在 stdio 上说 MCP(`"command"`),或 Streamable HTTP 端点(`"url"`)。
-agent 自身没有 MCP 客户端,所以这一组就是 agent 会话触达 MCP 服务器的途径:技能或用户
-通过普通的 `shell` 工具调用 `future mcp`。
+MCP 服务器可以是通过 stdio 通信的本地进程（`"command"`），也可以是 Streamable HTTP
+端点（`"url"`）。Agent 会话通过 `shell` 工具调用 `future mcp`。
+
+普通终端和受操作系统沙箱保护的 FutureOS shell 共用 `<FUTURE_HOME>/mcp/mcp.json`。
+同一个 FutureOS 数据目录下，所有工作区运行 `future mcp list --json` 都会看到相同的
+`configPath` 和已注册的服务器名称。`FUTURE_HOME` 默认是 `~/.future`。
+
+在受操作系统沙箱保护的 FutureOS shell 中，`mcp add` 和 `mcp remove` 通过内置注册
+功能提交，无需审批或保存用户规则。沙箱可以删除从沙箱内注册的条目。普通终端可以删除
+任何条目，也可以照常启动在沙箱外注册的服务器。在沙箱内注册的服务器在 JSON 列表中
+标有 `sandboxManaged: true`，只能在同一个 FutureOS 数据目录下的活动操作系统沙箱中
+启动。`mcp add` 要求使用未注册的名称。
+
+FutureOS 会自动将旧的 `<FUTURE_HOME>/mcp.json` 和
+`sandbox-mcp/` 或 `mcp/sandbox/` 下的旧沙箱注册表迁入同一份注册表，沿用原配置中的
+启动命令、工作目录和其他路径。如果不同的沙箱条目和用户条目同名，沙箱条目会获得
+新名称，用户条目保留原名。
 
 HTTP 条目就是一个 URL:客户端把 JSON-RPC 消息 POST 过去,回包可能是 JSON 也可能是 SSE 流;
 客户端一直读到「自己那条回答」出现为止,而不是等流关闭。`initialize` 回的 session id 会

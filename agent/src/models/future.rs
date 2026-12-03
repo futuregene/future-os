@@ -252,7 +252,7 @@ fn spawn_future_models_refresh_unlocked(
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             #[cfg(test)]
             inject_test_panic();
-            if let Some(models) = fetch_future_models(&api_key, &base_url) {
+            if let Some(catalog) = fetch_future_models(&api_key, &base_url) {
                 // A reset while this fetch was in flight means the state it
                 // would publish belongs to a previous owner of the caches.
                 if FUTURE_MODELS_GENERATION.load(Ordering::Acquire) != generation {
@@ -264,7 +264,8 @@ fn spawn_future_models_refresh_unlocked(
                     .unwrap_or(0);
                 let cache = FutureModelsCache {
                     fetched_at: now,
-                    models,
+                    default_model: catalog.default_model,
+                    models: catalog.models,
                 };
                 // Publish under the cache lock so a test's read window never
                 // sees a catalog published by somebody else's refresh.
@@ -326,7 +327,17 @@ fn future_models_cache_path_in(future_home: Option<std::path::PathBuf>) -> Strin
 #[derive(Debug, Serialize, Deserialize)]
 struct FutureModelsCache {
     fetched_at: u64,
+    /// The platform's declared default model id, carried with the catalogue so
+    /// a disk-cache read still knows which model a new account starts on.
+    #[serde(default)]
+    default_model: Option<String>,
     models: Vec<Model>,
+}
+
+/// One fetched platform catalogue: the models plus the server's default pick.
+struct FutureCatalog {
+    models: Vec<Model>,
+    default_model: Option<String>,
 }
 
 /// Resolve the Future **platform root** (no `/api`) from `auth.json`,
@@ -425,6 +436,17 @@ struct FutureModelEntry {
     description: Option<String>,
     description_en: Option<String>,
     recommended: Option<bool>,
+    /// Platform-declared default model: the one a new account starts on.
+    /// Absent from today's payload, so the catalogue falls back to the first
+    /// recommended entry (see [`FutureCatalog::default_model`]). Once the
+    /// platform adds the key, the default follows it with no client release.
+    #[serde(default, alias = "default", alias = "isDefault")]
+    is_default: bool,
+    /// Platform-declared global hide: withdrawn or retired. Highest visibility
+    /// precedence — the model is neither offered in the picker nor re-enablable
+    /// from model settings.
+    #[serde(default)]
+    hide: bool,
     /// Listed for everyone, callable only by token-plan subscribers. The server
     /// omits the key for every other model, so absent means "not gated".
     #[serde(default, alias = "requiresSubscription")]
@@ -459,7 +481,7 @@ struct FuturePriceRule {
 
 /// Fetch models from Future server.
 /// Runs in a dedicated thread to isolate reqwest::blocking's internal runtime.
-fn fetch_future_models(api_key: &str, base_url: &str) -> Option<Vec<Model>> {
+fn fetch_future_models(api_key: &str, base_url: &str) -> Option<FutureCatalog> {
     let api_key = api_key.to_string();
     let base_url = base_url.to_string();
 
@@ -490,12 +512,25 @@ fn fetch_future_models(api_key: &str, base_url: &str) -> Option<Vec<Model>> {
 
         let models_url = format!("{}/v1", base_url.trim_end_matches('/'));
 
+        // The platform names its default model explicitly when it can
+        // (`default: true`); otherwise the first recommended entry wins, so
+        // ordering the recommended list is an equally valid way to set it.
+        // Both readings are server data — no model id is baked into the client.
+        let default_model = entries
+            .iter()
+            .find(|entry| entry.is_default)
+            .or_else(|| entries.iter().find(|entry| entry.recommended == Some(true)))
+            .map(|entry| entry.id.clone());
+
         let models: Vec<Model> = entries
             .into_iter()
             .map(|entry| convert_future_model(entry, &models_url))
             .collect();
 
-        Some(models)
+        Some(FutureCatalog {
+            models,
+            default_model,
+        })
     })
     .join()
     .ok()?
@@ -740,7 +775,7 @@ fn convert_future_model(entry: FutureModelEntry, base_url: &str) -> Model {
         compat,
         thinking_levels,
         headers: HashMap::new(),
-        hide: false,
+        hide: entry.hide,
         description: entry.description,
         description_en: entry.description_en,
         recommended: entry.recommended.unwrap_or(false),
@@ -940,6 +975,19 @@ pub(super) fn get_future_models_with_cache(api_key: &str, base_url: &str) -> Vec
     Vec::new()
 }
 
+/// The platform's declared default model id, read from the in-memory catalogue
+/// cache (falling back to the on-disk one). `None` until a catalogue has been
+/// fetched; callers then use their own resolution order.
+pub(crate) fn platform_default_model_id() -> Option<String> {
+    {
+        let guard = FUTURE_MODELS_MEMORY_CACHE.read();
+        if let Some(cache) = guard.as_ref() {
+            return cache.default_model.clone();
+        }
+    }
+    load_future_models_cache().and_then(|cache| cache.default_model)
+}
+
 /// Synchronously fetch the Future provider's models from the platform and
 /// write them to both the on-disk and in-memory caches. Returns `true` when the
 /// caches were populated, `false` when there is no Future key or the platform
@@ -961,7 +1009,7 @@ pub(super) fn sync_future_models_cache() -> bool {
     let base_url = resolve_future_base_url();
 
     let generation = FUTURE_MODELS_GENERATION.load(Ordering::Acquire);
-    let Some(models) = fetch_future_models(&future_key, &base_url) else {
+    let Some(catalog) = fetch_future_models(&future_key, &base_url) else {
         return false;
     };
     if FUTURE_MODELS_GENERATION.load(Ordering::Acquire) != generation {
@@ -972,7 +1020,8 @@ pub(super) fn sync_future_models_cache() -> bool {
 
     let cache = FutureModelsCache {
         fetched_at: now_secs(),
-        models,
+        default_model: catalog.default_model,
+        models: catalog.models,
     };
     #[cfg(test)]
     let _access = lock_cache_access();
@@ -1321,6 +1370,8 @@ mod tests {
             description: None,
             description_en: None,
             recommended: None,
+            hide: false,
+            is_default: false,
             requires_subscription: false,
         };
         let model = convert_future_model(entry, "https://api.example.com/v1");
@@ -1345,6 +1396,8 @@ mod tests {
             description: None,
             description_en: None,
             recommended: None,
+            hide: false,
+            is_default: false,
             requires_subscription: false,
         };
         let model = convert_future_model(entry, "https://api.example.com/v1");
@@ -1372,6 +1425,8 @@ mod tests {
             description: None,
             description_en: None,
             recommended: None,
+            hide: false,
+            is_default: false,
             requires_subscription: false,
         };
         let model = convert_future_model(entry, "https://api.example.com/v1");
@@ -1408,6 +1463,8 @@ mod tests {
             description: None,
             description_en: None,
             recommended: None,
+            hide: false,
+            is_default: false,
             requires_subscription: false,
         };
         let model = convert_future_model(entry, "https://api.example.com/v1");
@@ -1616,12 +1673,16 @@ mod tests {
         let _guard = future_test_lock();
         let entry = r#"{"id":"future-model-1","name":"Future One","context_length":128000}"#;
         let base = mock_json_server(200, format!(r#"{{"data":[{entry}]}}"#));
-        let models = fetch_future_models("k", &base).expect("data form parses");
+        let models = fetch_future_models("k", &base)
+            .expect("data form parses")
+            .models;
         assert_eq!(models.len(), 1);
         assert_eq!(models[0].id, "future-model-1");
 
         let base = mock_json_server(200, format!("[{entry}]"));
-        let models = fetch_future_models("k", &base).expect("array form parses");
+        let models = fetch_future_models("k", &base)
+            .expect("array form parses")
+            .models;
         assert_eq!(models.len(), 1);
 
         // HTTP error → None.
@@ -1652,6 +1713,47 @@ mod tests {
         assert!(!convert_future_model(open, "https://example.invalid").requires_subscription);
     }
 
+    /// The default model and the global-hide flag are server data: an explicit
+    /// `default: true` wins, the first recommended entry is the fallback, and a
+    /// `hide: true` model reaches the catalogue marked as withdrawn.
+    #[test]
+    fn fetch_future_models_reads_the_platform_default_and_hide_flags() {
+        let _guard = future_test_lock();
+        let entries = r#"[{"id":"a-flash","recommended":true},{"id":"b-pro","recommended":true}]"#;
+        let base = mock_json_server(200, format!("[{entries}]"));
+        let catalog = fetch_future_models("k", &base).expect("array form parses");
+        assert_eq!(catalog.default_model.as_deref(), Some("a-flash"));
+        assert!(!catalog.models[0].hide);
+
+        let entries = r#"[
+            {"id":"a-flash","recommended":true},
+            {"id":"b-pro","default":true},
+            {"id":"retired","hide":true}
+        ]"#;
+        let base = mock_json_server(200, format!("[{entries}]"));
+        let catalog = fetch_future_models("k", &base).expect("array form parses");
+        assert_eq!(catalog.default_model.as_deref(), Some("b-pro"));
+        assert!(catalog.models.iter().any(|m| m.id == "retired" && m.hide));
+    }
+
+    /// The catalogue's declared default is what the RPC layer reports as
+    /// `recommendedDefault`, and it is read from the same in-memory cache the
+    /// registry is built from.
+    #[test]
+    fn platform_default_model_id_reads_the_memory_cache() {
+        let _access = lock_cache_access();
+        *FUTURE_MODELS_MEMORY_CACHE.write() = Some(FutureModelsCache {
+            fetched_at: 1,
+            default_model: Some("kimi-k3.1-pro".into()),
+            models: vec![],
+        });
+        assert_eq!(
+            platform_default_model_id().as_deref(),
+            Some("kimi-k3.1-pro")
+        );
+        *FUTURE_MODELS_MEMORY_CACHE.write() = None;
+    }
+
     #[test]
     fn fetch_future_models_parses_thinking_levels_in_both_shapes() {
         let _guard = future_test_lock();
@@ -1659,12 +1761,16 @@ mod tests {
         let expected = vec!["low".to_string(), "high".to_string(), "max".to_string()];
         // {data:[...]} wrapped form…
         let base = mock_json_server(200, format!(r#"{{"data":[{entry}]}}"#));
-        let models = fetch_future_models("k", &base).expect("data form parses");
+        let models = fetch_future_models("k", &base)
+            .expect("data form parses")
+            .models;
         assert_eq!(models.len(), 1);
         assert_eq!(models[0].thinking_levels, expected);
         // …and the bare array form.
         let base = mock_json_server(200, format!("[{entry}]"));
-        let models = fetch_future_models("k", &base).expect("array form parses");
+        let models = fetch_future_models("k", &base)
+            .expect("array form parses")
+            .models;
         assert_eq!(models.len(), 1);
         assert_eq!(models[0].thinking_levels, expected);
     }
@@ -1717,7 +1823,9 @@ mod tests {
         let second = fetch_future_models("rotated-key", &format!("{base}/api"));
         server.join().unwrap();
         for models in [first, second] {
-            let models = models.expect("refresh succeeds on the shared connection");
+            let models = models
+                .expect("refresh succeeds on the shared connection")
+                .models;
             assert_eq!(models.len(), 1);
             assert_eq!(models[0].id, "reused-model");
         }
@@ -1868,6 +1976,7 @@ mod tests {
                 while !stop.load(Ordering::Relaxed) {
                     save_future_models_cache_inner(&FutureModelsCache {
                         fetched_at: i,
+                        default_model: None,
                         models: models.clone(),
                     });
                     first_write_done.store(true, Ordering::Relaxed);
@@ -1918,6 +2027,7 @@ mod tests {
         );
         *FUTURE_MODELS_MEMORY_CACHE.write() = Some(FutureModelsCache {
             fetched_at: 1,
+            default_model: None,
             models: vec![mem_model],
         });
         let models = get_future_models_with_cache("k", "http://127.0.0.1:1");
@@ -1932,6 +2042,7 @@ mod tests {
         );
         save_future_models_cache_inner(&FutureModelsCache {
             fetched_at: 1,
+            default_model: None,
             models: vec![disk_model],
         });
         let models = get_future_models_with_cache("k", "http://127.0.0.1:1");
@@ -1958,6 +2069,7 @@ mod tests {
         std::fs::create_dir_all(home.path().join(".future/agent")).unwrap();
         save_future_models_cache_inner(&FutureModelsCache {
             fetched_at: 1,
+            default_model: None,
             models: vec![convert_future_model(
                 serde_json::from_str(r#"{"id":"race-model"}"#).unwrap(),
                 "http://x/v1",
@@ -2249,6 +2361,7 @@ mod tests {
         std::fs::write(&agent_dir, "not a dir").unwrap();
         save_future_models_cache_inner(&FutureModelsCache {
             fetched_at: 1,
+            default_model: None,
             models: vec![],
         });
     }
@@ -2304,6 +2417,7 @@ mod tests {
             .remove(super::super::ALWAYS_THINKING_COMPAT_KEY);
         save_future_models_cache_inner(&FutureModelsCache {
             fetched_at: 1,
+            default_model: None,
             models: vec![stale],
         });
 

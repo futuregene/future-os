@@ -235,11 +235,28 @@ future mcp serve rea                     # hold one session, take requests on st
 future mcp remove rea
 ```
 
-Servers live in `~/.future/mcp.json` (beside `agent/`, so `FUTURE_HOME` moves them
-with the instance) and are reached one of two ways: a local process speaking MCP
-over stdio (`"command"`), or a Streamable HTTP endpoint (`"url"`). The agent
-has no MCP client of its own, so this group is how an agent session reaches one:
-the skill or the user calls `future mcp` through the ordinary `shell` tool.
+An MCP server is a local process speaking stdio (`"command"`) or a Streamable
+HTTP endpoint (`"url"`). Agent sessions call `future mcp` through the `shell`
+tool.
+
+An ordinary terminal and an OS-sandboxed FutureOS shell share
+`<FUTURE_HOME>/mcp/mcp.json`. `future mcp list --json` reports the same
+`configPath` and registered names for all workspaces using that FutureOS home.
+The default `FUTURE_HOME` is `~/.future`.
+
+In an OS-sandboxed FutureOS shell, `mcp add` and `mcp remove` use built-in
+registration, with no approval prompt or saved user rule. The sandbox can
+remove entries registered from a sandbox. An ordinary terminal can remove
+any entry and launch entries registered outside the sandbox. Entries
+registered from a sandbox show `sandboxManaged: true` in the JSON listing and
+launch only inside an active FutureOS OS sandbox for the same FutureOS home.
+`mcp add` requires an unused server name.
+
+FutureOS automatically migrates the legacy `<FUTURE_HOME>/mcp.json` and
+sandbox registries under `sandbox-mcp/` or `mcp/sandbox/`. Configured
+commands, working directories, and other paths carry over as written. When a
+sandbox entry and a different user entry share a name, the sandbox entry gets
+a new name and the user entry keeps its original name.
 
 An HTTP entry is one URL the client POSTs JSON-RPC messages to; the answer is
 either a JSON body or a server-sent-event stream, and the client reads until its

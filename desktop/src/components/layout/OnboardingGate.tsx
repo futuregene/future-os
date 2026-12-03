@@ -1,16 +1,16 @@
 import type { LanguagePreference } from "../../i18n";
 import type { AgentModelOption } from "../../integrations/agent/agentClient";
 import { Loader2 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useFutureLoginFlow } from "../../features/settings/useFutureLoginFlow";
 import { getLanguagePreference, LANGUAGE_LABELS, LANGUAGE_PREFERENCES, setLanguage } from "../../i18n";
-import { loadAgentModelOptions, localizedModelDescription, modelKey, rememberLastUsedModel, syncFutureModels } from "../../integrations/agent/agentClient";
+import { loadAgentModelOptions, modelKey, platformDefaultModelOption, rememberLastUsedModel, syncFutureModels } from "../../integrations/agent/agentClient";
 import { getFutureEnvironment } from "../../integrations/agent/providers";
 import { bootstrapBuiltinSkills } from "../../integrations/skills/skillsClient";
 import { invokeCommand } from "../../integrations/tauri/invoke";
 import { useBuildInfo } from "../../integrations/tauri/useBuildInfo";
-import { cn } from "../../lib/cn";
+
 import { emitFutureEvent } from "../../lib/futureEvents";
 import { useAsyncResource } from "../../lib/useAsyncResource";
 import { Button } from "../ui/Button";
@@ -70,7 +70,7 @@ export interface OnboardingGateProps {
  * Dev/test builds additionally show an environment switcher next to it.
  */
 export function OnboardingGate({ communityEdition = false, onEnableBYOK, onInitComplete, onCancelLogin, hasAnyProvider, modelsReady, initPending, autoLogin }: OnboardingGateProps) {
-  const { t, i18n } = useTranslation("layout");
+  const { t } = useTranslation("layout");
   const { phase, message, begin, cancel } = useFutureLoginFlow(() => {});
   const busy = phase === "starting" || phase === "waiting" || phase === "authorized";
   const failed = phase === "denied" || phase === "expired" || phase === "error";
@@ -88,31 +88,17 @@ export function OnboardingGate({ communityEdition = false, onEnableBYOK, onInitC
   // for the app's live catalog (`modelsReady`) to catch up before closing the
   // gate, so the composer never flashes the "no models configured" banner.
   const [modelsConfirmed, setModelsConfirmed] = useState(false);
-  // The catalog snapshot captured during init's confirmation loop. Drives the
-  // post-init "choose default model" step without a second fetch.
+  // The catalog snapshot captured during init's confirmation loop, used to
+  // apply the platform's default model before the gate closes.
   const [loadedModels, setLoadedModels] = useState<AgentModelOption[]>([]);
-  // True while the post-init model picker is shown (>=2 recommended models).
-  const [selecting, setSelecting] = useState(false);
-  // The card the user has highlighted in the picker (defaults to the first).
-  const [selectedModelId, setSelectedModelId] = useState<string | null>(null);
-  const [starting, setStarting] = useState(false);
   const startRef = useRef(0);
   // Reset in `runInit` so the finalize gate is re-entrant across init cycles.
   const finalizeHandledRef = useRef(false);
-
-  // Recommended models, in catalog order, capped at 3 — the picker's candidates.
-  const recommendedModels = useMemo(
-    () => loadedModels.filter(model => model.recommended).slice(0, 3),
-    [loadedModels],
-  );
 
   const runInit = useCallback(async () => {
     setInitializing(true);
     // Reset any post-init state from a prior cycle so the finalize effect is
     // re-entrant across mount-less re-inits (edge case).
-    setSelecting(false);
-    setSelectedModelId(null);
-    setStarting(false);
     finalizeHandledRef.current = false;
     startRef.current = Date.now();
     const markStep = (index: number) => setInitStep(index);
@@ -211,15 +197,6 @@ export function OnboardingGate({ communityEdition = false, onEnableBYOK, onInitC
     }
   }, [onInitComplete]);
 
-  // User confirmed a pick on the model picker.
-  async function handleStart() {
-    if (starting)
-      return;
-    const model = recommendedModels.find(m => modelKey(m) === selectedModelId) ?? recommendedModels[0] ?? null;
-    setStarting(true);
-    await applyDefaultAndFinish(model);
-  }
-
   // Login succeeded: the state machine moved to the dedicated "authorized"
   // phase.  Also fires when `initPending` is raised — a backup signal from the
   // parent hook when it detects a fresh FutureOS key (covers any edge case where
@@ -233,22 +210,18 @@ export function OnboardingGate({ communityEdition = false, onEnableBYOK, onInitC
   }, [phase, initPending, initializing, runInit]);
 
   // Once init is done (and the live catalog agrees when we confirmed models),
-  // either show the model picker (>=2 recommended) or auto-apply a single
-  // recommended default and close. With 0/1 recommended there is no choice to
-  // make, so the gate closes exactly as before (1 → its model becomes default).
+  // apply the platform's default model and close the gate. There is no model
+  // chooser any more: the platform names its default (`default: true`), else its
+  // first recommended entry, and the picker itself is where a user can change
+  // it later.
   useEffect(() => {
     if (!(initDone && (modelsConfirmed ? modelsReady : true)))
       return;
     if (finalizeHandledRef.current)
       return;
     finalizeHandledRef.current = true;
-    if (recommendedModels.length >= 2) {
-      setSelectedModelId(modelKey(recommendedModels[0]!));
-      setSelecting(true);
-      return;
-    }
-    void applyDefaultAndFinish(recommendedModels[0] ?? null);
-  }, [initDone, modelsConfirmed, modelsReady, recommendedModels, applyDefaultAndFinish]);
+    void applyDefaultAndFinish(platformDefaultModelOption(loadedModels) ?? null);
+  }, [initDone, modelsConfirmed, modelsReady, loadedModels, applyDefaultAndFinish]);
 
   // Auto-start the login flow when the gate is opened from Settings (reconnect).
   const autoLoginFiredRef = useRef(false);
@@ -335,10 +308,10 @@ export function OnboardingGate({ communityEdition = false, onEnableBYOK, onInitC
 
       <div className="space-y-3">
         <h1 className="text-3xl font-semibold tracking-normal text-ink">
-          {selecting ? t("gate.chooseModelTitle") : t("gate.title")}
+          {t("gate.title")}
         </h1>
         <p className="mx-auto max-w-md text-sm text-ink-muted">
-          {selecting ? t("gate.chooseModelHint") : communityEdition ? autoLogin ? t("settings:futureLogin.waiting") : t("gate.communitySubtitle") : t("gate.subtitle")}
+          {communityEdition ? autoLogin ? t("settings:futureLogin.waiting") : t("gate.communitySubtitle") : t("gate.subtitle")}
         </p>
       </div>
 
@@ -346,110 +319,71 @@ export function OnboardingGate({ communityEdition = false, onEnableBYOK, onInitC
         ? <p className="max-w-md text-sm text-danger">{message ?? t("settings:futureLogin.failed")}</p>
         : null}
 
-      {selecting
+      {initializing
         ? (
-            <div className="flex flex-col items-center gap-6">
-              <div className="flex flex-wrap items-stretch justify-center gap-4">
-                {recommendedModels.map((model) => {
-                  const key = modelKey(model);
-                  const active = selectedModelId === key;
-                  const description = localizedModelDescription(model, i18n.language);
-                  return (
-                    <button
-                      className={cn(
-                        "flex h-32 w-56 flex-col items-start justify-between rounded-lg border p-4 text-left transition-colors",
-                        active
-                          ? "border-accent bg-accent-soft"
-                          : "border-line bg-surface hover:border-ink-muted",
-                      )}
-                      key={key}
-                      onClick={() => setSelectedModelId(key)}
-                      type="button"
-                    >
-                      <span className="text-lg font-semibold text-ink">{model.label}</span>
-                      {description
-                        ? <span className="line-clamp-2 text-xs text-ink-muted">{description}</span>
-                        : null}
-                    </button>
-                  );
-                })}
+            <div className="flex h-[150px] w-64 flex-col items-center justify-center gap-3">
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-surface-subtle">
+                <div
+                  className="h-full rounded-full bg-accent transition-all duration-500 ease-out"
+                  style={{ width: `${progressPct}%` }}
+                />
               </div>
-              <Button
-                className="min-w-40"
-                disabled={starting || selectedModelId == null}
-                leftIcon={starting ? <Loader2 className="size-4 animate-spin" /> : undefined}
-                onClick={() => void handleStart()}
-                variant="primary"
-              >
-                {t("gate.start")}
-              </Button>
+              <p className="text-xs text-ink-muted">
+                {initDone
+                  ? t("gate.initDone")
+                  : `${t("gate.xofy", { current: initStep + 1, total: INIT_STEPS.length })} ${t(`gate.${INIT_STEPS[initStep]}`)}`}
+              </p>
             </div>
           )
-        : initializing
+        : communityEdition && !autoLogin
           ? (
-              <div className="flex h-[150px] w-64 flex-col items-center justify-center gap-3">
-                <div className="h-1.5 w-full overflow-hidden rounded-full bg-surface-subtle">
-                  <div
-                    className="h-full rounded-full bg-accent transition-all duration-500 ease-out"
-                    style={{ width: `${progressPct}%` }}
-                  />
-                </div>
-                <p className="text-xs text-ink-muted">
-                  {initDone
-                    ? t("gate.initDone")
-                    : `${t("gate.xofy", { current: initStep + 1, total: INIT_STEPS.length })} ${t(`gate.${INIT_STEPS[initStep]}`)}`}
-                </p>
+              <div className="flex h-[150px] flex-col items-center justify-center gap-3">
+                <Button className="min-w-40" onClick={handleBYOK} variant="primary">
+                  {t("gate.byok")}
+                </Button>
               </div>
             )
-          : communityEdition && !autoLogin
-            ? (
-                <div className="flex h-[150px] flex-col items-center justify-center gap-3">
-                  <Button className="min-w-40" onClick={handleBYOK} variant="primary">
-                    {t("gate.byok")}
-                  </Button>
-                </div>
-              )
-            : (
-                <div className="flex h-[150px] flex-col items-center justify-center gap-3">
-                  <Button
-                    className="min-w-40"
-                    disabled={busy}
-                    leftIcon={busy ? <Loader2 className="size-4 animate-spin" /> : undefined}
-                    onClick={() => void begin()}
-                    variant="primary"
-                  >
-                    {busy ? t("gate.loggingIn") : failed ? t("gate.retry") : t("gate.login")}
-                  </Button>
-                  {!communityEdition
-                    ? (
-                        <>
-                          {/* Reserve the offer's space during login to avoid layout jitter. */}
-                          <p className={busy ? "invisible text-xs text-ink-muted" : "text-xs text-ink-muted"}>{t("gate.freeTrialHint")}</p>
-                          <div className={busy ? "invisible my-3 h-px w-48 bg-line" : "my-3 h-px w-48 bg-line"} />
-                        </>
-                      )
-                    : null}
-                  {busy
-                    ? (
-                        <Button
-                          onClick={handleCancel}
-                          size="sm"
-                          variant="secondary"
-                        >
-                          {t("gate.cancel")}
-                        </Button>
-                      )
-                    : (
-                        <Button
-                          onClick={handleBYOK}
-                          size="sm"
-                          variant="secondary"
-                        >
-                          {t("gate.byok")}
-                        </Button>
-                      )}
-                </div>
-              )}
+          : (
+              <div className="flex h-[150px] flex-col items-center justify-center gap-3">
+                <Button
+                  className="min-w-40"
+                  disabled={busy}
+                  leftIcon={busy ? <Loader2 className="size-4 animate-spin" /> : undefined}
+                  onClick={() => void begin()}
+                  variant="primary"
+                >
+                  {busy ? t("gate.loggingIn") : failed ? t("gate.retry") : t("gate.login")}
+                </Button>
+                {!communityEdition
+                  ? (
+                      <>
+                        {/* Reserve the offer's space during login to avoid layout jitter. */}
+                        <p className={busy ? "invisible text-xs text-ink-muted" : "text-xs text-ink-muted"}>{t("gate.freeTrialHint")}</p>
+                        <div className={busy ? "invisible my-3 h-px w-48 bg-line" : "my-3 h-px w-48 bg-line"} />
+                      </>
+                    )
+                  : null}
+                {busy
+                  ? (
+                      <Button
+                        onClick={handleCancel}
+                        size="sm"
+                        variant="secondary"
+                      >
+                        {t("gate.cancel")}
+                      </Button>
+                    )
+                  : (
+                      <Button
+                        onClick={handleBYOK}
+                        size="sm"
+                        variant="secondary"
+                      >
+                        {t("gate.byok")}
+                      </Button>
+                    )}
+              </div>
+            )}
     </div>
   );
 }

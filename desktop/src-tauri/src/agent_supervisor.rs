@@ -1,5 +1,8 @@
 //! GUI adapter over the shared in-process Agent host. External Agents retain
 //! their ownership; successful full cleanup is required before relaunch.
+use future_agent::service::AgentActivity;
+use future_host::agent_host::OwnedWork;
+use future_rpc::supervision::{LocalAgentState, ReadinessLoss};
 use serde::Serialize;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
@@ -24,16 +27,169 @@ pub fn recovery_attempt_limit() -> u32 {
     future_rpc::supervision::RestartBudget::new().limit()
 }
 
-/// How long an owned Agent that reports work in flight may stay unreachable
-/// before the watchdog stops it anyway.
+/// How long an owned Agent that reports work in flight may go without any
+/// observed progress before the watchdog stops it anyway.
 ///
-/// A loaded Agent answers a probe late; a wedged one never answers, and its runs
-/// keep the service reporting work forever. Waiting has to end somewhere, so this
-/// bounds the wait and then falls back to the stop the watchdog always made — the
-/// same verdict, two minutes later, never silence.
-const BUSY_STOP_DEFERRAL: Duration = Duration::from_secs(120);
+/// **Progress** is one specific thing and it is not the probe: the in-process
+/// control handle answered with a work snapshot (`AgentHost::owned_work_reading`,
+/// which reads `AgentHandle::activity_snapshot`, never the socket). A failed
+/// probe says the RPC side is not being scheduled; a snapshot that still comes
+/// back says the Agent's own state is readable and the work it reports is still
+/// there. That is the answer a loaded Agent gives and a wedged one does not, so
+/// it is the evidence a stop is allowed to wait on.
+///
+/// Why the probe alone cannot decide — measured 2026-12-03: the probe timed out
+/// with 4 and then 5 runs in flight while the process was demonstrably alive (330
+/// `history paging` lines in 3.5 minutes), because the storage channel was
+/// saturated — `event_journal` writes queued up to 9054 ms, `reclaim` 9087 ms,
+/// `wal_checkpoint_passive` 5744 ms — and the Agent's five runtime workers carry
+/// RPC, every run's model stream and persistence alike. The old wall was a fixed
+/// 120 s: at that mark it stopped the Agent and killed every run
+/// (`interrupted_by_restart` / `system_shutdown`), which on 2026-12-02 left a
+/// day's nasdaq collection with 2 symbols instead of the usual 206–420.
+///
+/// What this signal misses, said plainly: an Agent whose control plane also stops
+/// answering — locks stuck, executor gone, shutdown latched — looks exactly like a
+/// healthy-but-momentarily-unreadable one, and `activity_snapshot`'s `try_read`
+/// contention produces a single unreadable look. Both therefore spend waiting
+/// time instead of earning a stop, which is why the limit is this large and why
+/// the wait is logged while it lasts. The error this can make is leaving a wedged
+/// Agent alone until the limit instead of for two minutes; the error the old wall
+/// made was killing live work, and that is the one that costs data.
+///
+/// The number: the longest legitimate run measured on this machine completed in
+/// 21054 s ≈ 5.85 h (a normal collection day runs 8280–21054 s, i.e. 2.3–5.85 h,
+/// once per day). 12 h is more than twice the longest, and more than one
+/// collection plus a queued successor, so no legitimate spell is cut, while a
+/// genuinely wedged Agent is still restarted the same day it wedged.
+const BUSY_NO_PROGRESS_LIMIT: Duration = Duration::from_secs(12 * 60 * 60);
 
-/// Whether this probe failure is a *loaded* Agent rather than an absent one.
+/// How often the watchdog looks; the loop below sleeps this between probes.
+const WATCHDOG_LOOK_INTERVAL: Duration = Duration::from_secs(3);
+
+/// A gap between two looks larger than this means the watchdog itself was not
+/// running — the machine slept, the process was paused — so the instants it
+/// would compare are not evidence of anything and the spell starts over.
+/// Without this, waking from a long sleep with a probe that fails once would read
+/// as "no progress for longer than the limit" and stop an Agent that never
+/// stalled.
+const MAX_LOOK_GAP: Duration = Duration::from_secs(60);
+
+/// The probe's verdict as a stable log category.
+///
+/// `LocalAgentState` is a shared type (`future_rpc::supervision`) and its
+/// `Debug` output is not a log contract, so the mapping from "what the probe
+/// said" to "what the watchdog calls it" is written here: a log line has to stay
+/// greppable by category (`busy`, `unresponsive`, `blocked`) after that enum
+/// grows a variant or renames a field.
+///
+/// Measured 2026-12-02: four same-pid restarts in one day, and the log could not
+/// say which of a stalled handshake, a full accept queue and a held instance lock
+/// it had been — the probe's own text never reached a line.
+fn probe_state_kind(observed: &LocalAgentState) -> &'static str {
+    match observed {
+        LocalAgentState::Attached => "attached",
+        LocalAgentState::Startable => "startable",
+        LocalAgentState::Busy(_) => "busy",
+        LocalAgentState::Unresponsive(_) => "unresponsive",
+        LocalAgentState::Blocked(_) => "blocked",
+    }
+}
+
+/// The probe's own words, when it had any.
+///
+/// The three failing variants carry the message that produced them ("handshake
+/// timeout", "instance lock held by pid N", "connection refused"), and that text
+/// is what tells the causes apart after the fact. `Attached` and `Startable` were
+/// not failures and have nothing to add.
+fn probe_state_detail(observed: &LocalAgentState) -> &str {
+    match observed {
+        LocalAgentState::Busy(detail)
+        | LocalAgentState::Unresponsive(detail)
+        | LocalAgentState::Blocked(detail) => detail,
+        LocalAgentState::Attached | LocalAgentState::Startable => "-",
+    }
+}
+
+/// The readiness window the watchdog drives, plus the read-out its log needs.
+///
+/// `ReadinessLoss` keeps its start instant and failure count private to
+/// `future_rpc`, and widening that shared contract for a log field is not this
+/// loop's call. The read-out is therefore kept beside the window, on the same
+/// calls and the same instants: `reset` clears both, and `confirmed` asks the
+/// window and mirrors its counting, so the log can only describe the spell the
+/// decision acted on rather than a second, drifting opinion.
+#[derive(Default)]
+struct LossWindow {
+    loss: ReadinessLoss,
+    /// How many failed probes this spell has counted.
+    failures: u32,
+    /// The spell's first failed probe, the origin of `lost_for_ms`.
+    since: Option<Instant>,
+    /// This spell's first confirmation has already been logged.
+    announced: bool,
+}
+
+impl LossWindow {
+    fn reset(&mut self) {
+        self.loss.reset();
+        self.failures = 0;
+        self.since = None;
+        self.announced = false;
+    }
+
+    /// The window's verdict for this probe, and whether this call is the spell's
+    /// first confirmation — the moment the watchdog stops being quiet.
+    fn confirmed(&mut self, now: Instant) -> (bool, bool) {
+        self.since.get_or_insert(now);
+        self.failures = self.failures.saturating_add(1);
+        let confirmed = self.loss.confirmed(now);
+        let first = confirmed && !self.announced;
+        if first {
+            self.announced = true;
+        }
+        (confirmed, first)
+    }
+
+    /// How long this spell has lasted, in the unit the log records.
+    fn lost_for_ms(&self, now: Instant) -> u64 {
+        self.since.map_or(0, |since| {
+            u64::try_from(now.saturating_duration_since(since).as_millis()).unwrap_or(u64::MAX)
+        })
+    }
+}
+
+/// What one look at a busy Agent says the watchdog may do next.
+#[derive(Debug, PartialEq, Eq)]
+enum BusyDecision {
+    /// No work in flight (or nothing owned): the stop proceeds on its own
+    /// evidence.
+    NotBusy,
+    /// Work in flight and progress inside [`BUSY_NO_PROGRESS_LIMIT`]: wait.
+    Wait,
+    /// Work in flight and no progress for the whole limit: the stop is due.
+    Stalled,
+}
+
+/// One busy spell: when it began, and the last moment it showed progress.
+struct BusySpell {
+    /// First look of this spell — the start of the wait the log reports.
+    since: Instant,
+    /// The last moment the control handle answered; the limit is measured from
+    /// here, so waiting never turns into a wall counted from the start.
+    progressed_at: Instant,
+    /// The work the control handle last reported, for the log line.
+    work: Option<AgentActivity>,
+    /// Consecutive looks the control handle could not answer.
+    unanswered: u32,
+    /// The stall has already been logged. Every later look in the same stall is
+    /// still a stall — the clock must not restart because a recovery cooldown
+    /// deferred the stop by a minute — but the line is written once.
+    stall_reported: bool,
+}
+
+/// Whether this probe failure is a *loaded* Agent rather than an absent one, and
+/// whether it is still making progress.
 ///
 /// Stopping is the one thing a supervisor must not do on a guess, because a stop
 /// that cannot drain its runs is terminal for the process: measured 2026-11-19,
@@ -43,27 +199,105 @@ const BUSY_STOP_DEFERRAL: Duration = Duration::from_secs(120);
 /// latched the window into "restart FutureOS" — six times in one afternoon. An
 /// Agent that says it is working is not one to kill.
 ///
-/// `since` is the first moment of the current busy spell: a readable Agent, an
-/// idle one, or the end of the deferral clears it. Kept free of the loop so the
-/// policy is testable without threads or a real service.
-fn busy_defers_stop(
-    work: future_host::agent_host::OwnedWork,
-    since: &mut Option<Instant>,
-    now: Instant,
-) -> bool {
-    use future_host::agent_host::OwnedWork;
-    match work {
-        OwnedWork::NotOwned | OwnedWork::Idle => {
-            *since = None;
-            false
+/// So the wait is bounded by *progress*, not by how long the spell has lasted:
+/// every look whose control handle answers moves [`BusySpell::progressed_at`],
+/// and only a look that finds nothing moved for the whole
+/// [`BUSY_NO_PROGRESS_LIMIT`] lets the stop through. Kept free of the loop so the
+/// policy is testable with instants instead of threads and a real service, and so
+/// the log line and the verdict read the same numbers.
+#[derive(Default)]
+struct BusyWatch {
+    spell: Option<BusySpell>,
+    /// The previous look, for recognizing that the watchdog itself paused.
+    last_look: Option<Instant>,
+}
+
+impl BusyWatch {
+    /// Record one look and say what may happen next.
+    ///
+    /// `work` and `activity` come from one `owned_work_reading`, so `Busy` carries
+    /// the snapshot that made it busy and `Unknown` carries none.
+    fn observe(
+        &mut self,
+        work: OwnedWork,
+        activity: Option<&AgentActivity>,
+        now: Instant,
+    ) -> BusyDecision {
+        // A gap this large means this watchdog was not looking, not that the
+        // Agent stopped working: the machine slept or the process was paused.
+        // Neither instants nor the spell survive it — restart the measurement
+        // rather than stop an Agent on time it spent suspended.
+        if self
+            .last_look
+            .is_some_and(|at| now.saturating_duration_since(at) > MAX_LOOK_GAP)
+        {
+            self.spell = None;
         }
-        // Unknown is not idle: an unanswerable snapshot must not be the evidence
-        // that kills a service which may be busy.
-        OwnedWork::Busy | OwnedWork::Unknown => {
-            let first = *since.get_or_insert(now);
-            now.saturating_duration_since(first) < BUSY_STOP_DEFERRAL
+        self.last_look = Some(now);
+        match work {
+            OwnedWork::NotOwned | OwnedWork::Idle => {
+                self.spell = None;
+                BusyDecision::NotBusy
+            }
+            // Unknown is not idle: an unanswerable snapshot must not be the
+            // evidence that kills a service which may be busy.
+            OwnedWork::Busy | OwnedWork::Unknown => {
+                let spell = self.spell.get_or_insert(BusySpell {
+                    since: now,
+                    progressed_at: now,
+                    work: None,
+                    unanswered: 0,
+                    stall_reported: false,
+                });
+                match activity {
+                    // The control handle answered: the Agent's own state was
+                    // read, so this look is progress — the one signal a loaded
+                    // Agent produces while its RPC side is starved.
+                    Some(activity) => {
+                        spell.progressed_at = now;
+                        spell.unanswered = 0;
+                        spell.stall_reported = false;
+                        spell.work = Some(activity.clone());
+                    }
+                    None => spell.unanswered = spell.unanswered.saturating_add(1),
+                }
+                if now.saturating_duration_since(spell.progressed_at) >= BUSY_NO_PROGRESS_LIMIT {
+                    BusyDecision::Stalled
+                } else {
+                    BusyDecision::Wait
+                }
+            }
         }
     }
+
+    /// End the spell — the probe answered, or a stop was decided — and return it
+    /// for the line that says the wait is over.
+    fn clear(&mut self) -> Option<BusySpell> {
+        self.spell.take()
+    }
+
+    /// The spell in progress, for the wait's log line.
+    fn spell(&self) -> Option<&BusySpell> {
+        self.spell.as_ref()
+    }
+
+    /// Mark the current spell's stall as logged, returning it the first time.
+    ///
+    /// Separate from the verdict because the two live on different clocks: the
+    /// stall keeps standing (and keeps the stop one budget-check away) while the
+    /// line about it belongs in the log exactly once.
+    fn report_stall(&mut self) -> Option<&BusySpell> {
+        let spell = self.spell.as_mut()?;
+        if std::mem::replace(&mut spell.stall_reported, true) {
+            return None;
+        }
+        Some(spell)
+    }
+}
+
+/// A duration on `Instant` as the millisecond count the log records.
+fn elapsed_ms(at: Instant, now: Instant) -> u64 {
+    u64::try_from(now.saturating_duration_since(at).as_millis()).unwrap_or(u64::MAX)
 }
 
 /// The reason automatic recovery stopped, when it has.
@@ -121,9 +355,7 @@ fn spawn_agent_watchdog<R: tauri::Runtime>(app: tauri::AppHandle<R>) {
     }
     #[cfg(not(test))]
     crate::runtime::spawn_native(move || {
-        use future_rpc::supervision::{
-            probe_local_agent, Attached, LocalAgentState, ReadinessLoss, RestartBudget,
-        };
+        use future_rpc::supervision::{probe_local_agent, Attached, RestartBudget};
         let _app = app;
         let runtime = match tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -136,12 +368,12 @@ fn spawn_agent_watchdog<R: tauri::Runtime>(app: tauri::AppHandle<R>) {
             }
         };
         let mut budget = RestartBudget::new();
-        let mut loss = ReadinessLoss::default();
+        let mut loss = LossWindow::default();
         let mut reachable_since = None;
-        let mut busy_since: Option<Instant> = None;
+        let mut busy = BusyWatch::default();
         let mut last_notice: Option<Instant> = None;
         loop {
-            std::thread::sleep(Duration::from_secs(3));
+            std::thread::sleep(WATCHDOG_LOOK_INTERVAL);
             if crate::desktop_shutdown::is_stopping() {
                 return;
             }
@@ -154,7 +386,19 @@ fn spawn_agent_watchdog<R: tauri::Runtime>(app: tauri::AppHandle<R>) {
             let now = Instant::now();
             if observed == LocalAgentState::Attached {
                 loss.reset();
-                busy_since = None;
+                // The end of a busy spell is as visible as its start: a wait
+                // that ended without a restart used to leave the log with only
+                // warnings and no verdict.
+                if let Some(spell) = busy.clear() {
+                    tracing::info!(
+                        event = "spawn_agent_watchdog",
+                        waited_ms = elapsed_ms(spell.since, now),
+                        progressed_ms = elapsed_ms(spell.progressed_at, now),
+                        unanswered_looks = spell.unanswered,
+                        work = ?spell.work,
+                        "Agent answered its probe again; the busy wait ended without a restart",
+                    );
+                }
                 let since = *reachable_since.get_or_insert(now);
                 if Attached::of(since, now) == Attached::Stable {
                     budget.reset();
@@ -166,7 +410,7 @@ fn spawn_agent_watchdog<R: tauri::Runtime>(app: tauri::AppHandle<R>) {
             reachable_since = None;
             if let LocalAgentState::Blocked(reason) = &observed {
                 loss.reset();
-                busy_since = None;
+                busy.clear();
                 if last_notice.is_none_or(|at| now.duration_since(at) >= Duration::from_secs(30)) {
                     tracing::warn!(event = "spawn_agent_watchdog", %reason, "Agent recovery blocked: {reason}");
                     last_notice = Some(now);
@@ -193,8 +437,29 @@ fn spawn_agent_watchdog<R: tauri::Runtime>(app: tauri::AppHandle<R>) {
                 }
                 continue;
             }
-            if !loss.confirmed(now)
-                || !(matches!(observed, LocalAgentState::Startable) || host.owns_agent())
+            // What the probe said, in the two parts every line below carries: a
+            // stable category and the probe's own words. Read here, once, so the
+            // log sites cannot disagree about the state they describe — and so
+            // the error text that used to be dropped is what the line shows.
+            let state = probe_state_kind(&observed);
+            let detail = probe_state_detail(&observed);
+            let (confirmed, first_confirmation) = loss.confirmed(now);
+            if first_confirmation {
+                // Until this moment the spell was silent: an unconfirmed loss
+                // logged nothing, so a post-mortem saw a restart with no
+                // preceding failure. This is the line that says what the
+                // watchdog was looking at when it stopped being patient.
+                tracing::info!(
+                    event = "spawn_agent_watchdog",
+                    state,
+                    detail,
+                    failures = loss.failures,
+                    lost_for_ms = loss.lost_for_ms(now),
+                    "Agent readiness loss confirmed: the recent probes are failing; \
+                     the watchdog acts on this state from here",
+                );
+            }
+            if !confirmed || !(matches!(observed, LocalAgentState::Startable) || host.owns_agent())
             {
                 // A spent budget ends the loop instead of waiting out another
                 // cooldown: the escalation used to have a ceiling but no
@@ -210,19 +475,68 @@ fn spawn_agent_watchdog<R: tauri::Runtime>(app: tauri::AppHandle<R>) {
             // restart attempt is counted: stopping is the one thing a supervisor
             // must not do on a guess, because a stop that cannot drain the runs it
             // did not interrupt is terminal for the process — it latches "restart
-            // FutureOS" and refuses every later attempt. `busy_defers_stop` also
-            // bounds the wait, so a truly wedged Agent still reaches the stop.
-            let work = host.owned_work();
-            if busy_defers_stop(work, &mut busy_since, now) {
-                if last_notice.is_none_or(|at| now.duration_since(at) >= Duration::from_secs(30)) {
-                    tracing::warn!(
-                        event = "spawn_agent_watchdog",
-                        activity = ?work,
-                        "Agent is not answering but reports work in flight; waiting instead of stopping it",
-                    );
-                    last_notice = Some(now);
+            // FutureOS" and refuses every later attempt.
+            //
+            // The wait is bounded by progress, not by a fixed wall (see
+            // `BUSY_NO_PROGRESS_LIMIT`): a loaded Agent keeps answering its control
+            // handle and is never stopped however long its run legitimately takes,
+            // and a wedged one that stops answering is reached once the limit has
+            // passed with nothing moved.
+            let (work, activity) = host.owned_work_reading();
+            match busy.observe(work, activity.as_ref(), now) {
+                BusyDecision::NotBusy => {}
+                BusyDecision::Wait => {
+                    if last_notice
+                        .is_none_or(|at| now.duration_since(at) >= Duration::from_secs(30))
+                    {
+                        if let Some(spell) = busy.spell() {
+                            tracing::warn!(
+                                event = "spawn_agent_watchdog",
+                                state,
+                                detail,
+                                waited_ms = elapsed_ms(spell.since, now),
+                                progressed_ms = elapsed_ms(spell.progressed_at, now),
+                                unanswered_looks = spell.unanswered,
+                                work = ?spell.work,
+                                limit_ms = u64::try_from(BUSY_NO_PROGRESS_LIMIT.as_millis())
+                                    .unwrap_or(u64::MAX),
+                                failures = loss.failures,
+                                lost_for_ms = loss.lost_for_ms(now),
+                                "Agent is not answering its probe but reports work in flight; \
+                                 waiting instead of stopping it (waited {}s, last progress {}s ago, \
+                                 stopping only after {}s without progress)",
+                                elapsed_ms(spell.since, now) / 1000,
+                                elapsed_ms(spell.progressed_at, now) / 1000,
+                                BUSY_NO_PROGRESS_LIMIT.as_secs(),
+                            );
+                        }
+                        last_notice = Some(now);
+                    }
+                    continue;
                 }
-                continue;
+                BusyDecision::Stalled => {
+                    // The one state where waiting is over: nothing the Agent could
+                    // still show has moved for the whole limit. Say so with the
+                    // numbers the wait was measured on, then fall through to the
+                    // stop the watchdog always made. The spell stays open: if a
+                    // recovery cooldown defers that stop, the next look is still a
+                    // stall instead of a fresh twelve hours of waiting.
+                    if let Some(spell) = busy.report_stall() {
+                        tracing::warn!(
+                            event = "spawn_agent_watchdog",
+                            state,
+                            detail,
+                            waited_ms = elapsed_ms(spell.since, now),
+                            unanswered_looks = spell.unanswered,
+                            work = ?spell.work,
+                            limit_ms = u64::try_from(BUSY_NO_PROGRESS_LIMIT.as_millis())
+                                .unwrap_or(u64::MAX),
+                            "Agent reports work in flight but has shown no progress for {}s; \
+                             stopping it to recover",
+                            BUSY_NO_PROGRESS_LIMIT.as_secs(),
+                        );
+                    }
+                }
             }
             if !budget.allow(now) {
                 if budget.exhausted() {
@@ -231,11 +545,20 @@ fn spawn_agent_watchdog<R: tauri::Runtime>(app: tauri::AppHandle<R>) {
                 }
                 continue;
             }
+            // The read-out is read before the reset: the line has to say how the
+            // Agent was answering at the moment the restart was decided, not the
+            // zero a fresh window reports.
+            let failures = loss.failures;
+            let lost_for_ms = loss.lost_for_ms(now);
             loss.reset();
             tracing::info!(
                 event = "spawn_agent_watchdog",
                 attempt = budget.failures(),
                 limit = budget.limit(),
+                state,
+                detail,
+                failures,
+                lost_for_ms,
                 "Agent recovery: the Agent is gone; starting a replacement (attempt {}/{})",
                 budget.failures(),
                 budget.limit()
@@ -679,75 +1002,287 @@ pub(crate) fn exit_authorized() -> bool {
 mod tests {
     use super::*;
 
-    /// The incident this policy exists for: the probe timed out while the Agent
-    /// was serving three runs, and the stop that followed could not drain them,
-    /// so the window latched into "restart FutureOS". A loaded Agent must be
-    /// waited for, and only an idle (or unowned) one may be stopped.
+    /// The incident this policy exists for, at run scale: the probe times out
+    /// while the control handle keeps answering, and the Agent is serving a
+    /// collection that legitimately runs for hours. Nothing about how long the
+    /// spell lasts may stop it — only the absence of progress may.
+    ///
+    /// Six hours is far past the old fixed 120 s wall, which is what makes this
+    /// the regression test for the fix: a wall restored to `BusyWatch::observe`
+    /// turns the first look past 120 s red, with this message.
     #[test]
-    fn a_loaded_agent_is_waited_for_instead_of_stopped() {
-        use future_host::agent_host::OwnedWork;
+    fn a_busy_agent_that_keeps_progressing_is_never_stopped() {
+        let running = AgentActivity {
+            running: 1,
+            ..Default::default()
+        };
         let start = Instant::now();
-        let mut since = None;
-        assert!(
-            busy_defers_stop(OwnedWork::Busy, &mut since, start),
-            "runs in flight: waiting is the recovery"
-        );
-        assert_eq!(since, Some(start), "the spell starts with the first look");
-        assert!(busy_defers_stop(
-            OwnedWork::Busy,
-            &mut since,
-            start + Duration::from_secs(60)
-        ));
-        // Unknown is not idle: an unreadable snapshot is not evidence for a kill.
-        let mut unknown = None;
-        assert!(busy_defers_stop(OwnedWork::Unknown, &mut unknown, start));
-        // Nothing owned, or an idle service, is the fault the watchdog stops for.
-        assert!(!busy_defers_stop(OwnedWork::Idle, &mut since, start));
-        assert_eq!(since, None, "an idle answer ends the spell");
-        let mut fresh = Some(start);
-        assert!(!busy_defers_stop(OwnedWork::NotOwned, &mut fresh, start));
-        assert_eq!(fresh, None);
+        let mut watch = BusyWatch::default();
+        let mut now = start;
+        let end = start + Duration::from_secs(6 * 60 * 60);
+        while now < end {
+            assert_eq!(
+                watch.observe(OwnedWork::Busy, Some(&running), now),
+                BusyDecision::Wait,
+                "a look that reads the control handle is progress: the run must not be \
+                 stopped, waited {:?}",
+                now.duration_since(start)
+            );
+            now += WATCHDOG_LOOK_INTERVAL;
+        }
+        // The wait is visible and measured: six hours in, the spell still knows
+        // when it began and that its last look was three seconds ago.
+        let spell = watch.spell().expect("the spell is still open");
+        assert_eq!(spell.since, start);
+        assert_eq!(spell.work, Some(running));
+        assert_eq!(elapsed_ms(spell.progressed_at, now), 3_000);
+        // The spell the end-of-wait line reports is the one it ended, and it is
+        // gone afterwards: a wait that is over cannot be reported twice.
+        assert_eq!(watch.clear().map(|spell| spell.since), Some(start));
+        assert!(watch.clear().is_none());
     }
 
-    /// The deferral is bounded: a run that is wedged forever keeps the service
-    /// reporting work, so the watchdog must eventually reach the stop it always
-    /// made rather than wait in silence for the life of the process.
+    /// A wedged Agent keeps its work reported but stops answering even its own
+    /// control handle. Nothing moved for the whole limit, so the stop the
+    /// watchdog always made is still reached — that is the recovery this bounds.
     #[test]
-    fn a_deferral_ends_and_the_stop_is_still_reached() {
-        use future_host::agent_host::OwnedWork;
+    fn a_busy_agent_with_no_progress_is_stopped_at_the_limit() {
         let start = Instant::now();
-        let mut since = None;
-        assert!(busy_defers_stop(OwnedWork::Busy, &mut since, start));
-        assert!(busy_defers_stop(
-            OwnedWork::Busy,
-            &mut since,
-            start + BUSY_STOP_DEFERRAL - Duration::from_secs(1)
-        ));
-        assert!(
-            !busy_defers_stop(OwnedWork::Busy, &mut since, start + BUSY_STOP_DEFERRAL),
-            "the wait ends here: the stop is the fallback, not silence"
+        let mut watch = BusyWatch::default();
+        // `Unknown` is the unanswerable control handle: never progress, and never
+        // evidence of an idle Agent either.
+        assert_eq!(
+            watch.observe(OwnedWork::Unknown, None, start),
+            BusyDecision::Wait
+        );
+        let step = Duration::from_secs(30);
+        let mut now = start;
+        while now + step < start + BUSY_NO_PROGRESS_LIMIT {
+            now += step;
+            assert_eq!(
+                watch.observe(OwnedWork::Unknown, None, now),
+                BusyDecision::Wait,
+                "still inside the limit at {:?}",
+                now.duration_since(start)
+            );
+        }
+        assert_eq!(
+            watch.observe(
+                OwnedWork::Unknown,
+                None,
+                start + BUSY_NO_PROGRESS_LIMIT - Duration::from_secs(1)
+            ),
+            BusyDecision::Wait,
+            "one second inside the limit is still waiting"
+        );
+        assert_eq!(
+            watch.observe(OwnedWork::Unknown, None, start + BUSY_NO_PROGRESS_LIMIT),
+            BusyDecision::Stalled,
+            "the limit is reached: the stop is the fallback, not silence"
+        );
+        // The stall stands until something moves: a deferred stop (the recovery
+        // budget's cooldown) must not restart the clock, and the line about it
+        // belongs in the log once.
+        assert!(watch.report_stall().is_some());
+        assert!(watch.report_stall().is_none(), "one stall line per spell");
+        assert_eq!(
+            watch.observe(
+                OwnedWork::Unknown,
+                None,
+                start + BUSY_NO_PROGRESS_LIMIT + WATCHDOG_LOOK_INTERVAL
+            ),
+            BusyDecision::Stalled
         );
     }
 
-    /// A spell is measured from its own first failure: an Agent that answers and
-    /// is then lost again gets the whole deferral, not the remainder of the old
-    /// one. Otherwise a busy spell from an hour ago would licence a stop now.
+    /// The limit is measured from the last progress, not from the start of the
+    /// spell: a run that answers for five hours and then wedges gets the whole
+    /// limit after its last answer, not the remainder of a twelve-hour clock.
     #[test]
-    fn answering_again_starts_a_fresh_deferral() {
-        use future_host::agent_host::OwnedWork;
+    fn progress_restarts_the_no_progress_clock() {
+        let busy = AgentActivity {
+            running: 2,
+            queued: 1,
+            ..Default::default()
+        };
         let start = Instant::now();
-        let mut since = None;
-        assert!(busy_defers_stop(OwnedWork::Busy, &mut since, start));
-        assert!(!busy_defers_stop(
-            OwnedWork::Idle,
-            &mut since,
-            start + Duration::from_secs(119)
-        ));
-        assert!(busy_defers_stop(
-            OwnedWork::Busy,
-            &mut since,
-            start + Duration::from_secs(120)
-        ));
+        let mut watch = BusyWatch::default();
+        let step = Duration::from_secs(30);
+        let mut now = start;
+        let mut last_progress = start;
+        while now < start + Duration::from_secs(5 * 60 * 60) {
+            now += step;
+            assert_eq!(
+                watch.observe(OwnedWork::Busy, Some(&busy), now),
+                BusyDecision::Wait
+            );
+            last_progress = now;
+        }
+        while now + step < last_progress + BUSY_NO_PROGRESS_LIMIT {
+            now += step;
+            assert_eq!(
+                watch.observe(OwnedWork::Unknown, None, now),
+                BusyDecision::Wait,
+                "waited is measured from the last progress at {:?}, not the spell's start",
+                now.duration_since(last_progress)
+            );
+        }
+        assert_eq!(
+            watch.observe(
+                OwnedWork::Unknown,
+                None,
+                last_progress + BUSY_NO_PROGRESS_LIMIT
+            ),
+            BusyDecision::Stalled
+        );
+    }
+
+    /// An idle (or unowned) Agent is the fault the watchdog stops for, and it
+    /// ends whatever spell was open: the next busy spell starts its own clock,
+    /// so a spell from an hour ago cannot licence a stop now.
+    #[test]
+    fn an_idle_agent_is_stopped_at_once() {
+        let running = AgentActivity {
+            running: 1,
+            ..Default::default()
+        };
+        let start = Instant::now();
+        let mut watch = BusyWatch::default();
+        assert_eq!(
+            watch.observe(OwnedWork::Busy, Some(&running), start),
+            BusyDecision::Wait
+        );
+        assert_eq!(
+            watch.observe(
+                OwnedWork::Idle,
+                Some(&AgentActivity::default()),
+                start + Duration::from_secs(89)
+            ),
+            BusyDecision::NotBusy
+        );
+        assert!(watch.spell().is_none(), "an idle answer ends the spell");
+        assert_eq!(
+            watch.observe(OwnedWork::NotOwned, None, start + Duration::from_secs(92)),
+            BusyDecision::NotBusy
+        );
+        // A new busy spell is measured from its own first look.
+        assert_eq!(
+            watch.observe(
+                OwnedWork::Busy,
+                Some(&running),
+                start + Duration::from_secs(95)
+            ),
+            BusyDecision::Wait
+        );
+        assert_eq!(
+            watch.spell().map(|spell| spell.since),
+            Some(start + Duration::from_secs(95))
+        );
+    }
+
+    /// A watchdog that was not looking cannot testify that nothing progressed:
+    /// the machine slept, so the Agent slept with it. The spell restarts after
+    /// the pause instead of stopping an Agent on suspended time.
+    #[test]
+    fn a_pause_of_the_watchdog_is_not_a_stall() {
+        let start = Instant::now();
+        let mut watch = BusyWatch::default();
+        assert_eq!(
+            watch.observe(OwnedWork::Unknown, None, start),
+            BusyDecision::Wait
+        );
+        let wake = start + Duration::from_secs(86_400);
+        assert_eq!(
+            watch.observe(OwnedWork::Unknown, None, wake),
+            BusyDecision::Wait,
+            "a day-long gap is the watchdog paused, not twelve hours of no progress"
+        );
+        assert_eq!(
+            watch.spell().map(|spell| spell.since),
+            Some(wake),
+            "the measurement restarts with the look after the pause"
+        );
+    }
+
+    /// The log has to name the probe it waited on. `state` is a stable category
+    /// (the shared enum's `Debug` is not), and `detail` is the probe's own words:
+    /// after the fact, "handshake timeout" is the only thing that separates a
+    /// wedged handshake from a full accept queue or a foreign instance lock.
+    ///
+    /// Both parts come from the two functions the three watchdog log sites read,
+    /// so a mapping that dropped either half fails here instead of silently
+    /// leaving a category with no cause.
+    #[test]
+    fn the_watchdog_log_names_the_probe_it_waited_on() {
+        let busy = LocalAgentState::Busy("handshake timeout".into());
+        assert_eq!(probe_state_kind(&busy), "busy");
+        assert_eq!(
+            probe_state_kind(&LocalAgentState::Unresponsive("connection refused".into())),
+            "unresponsive"
+        );
+        assert_eq!(
+            probe_state_kind(&LocalAgentState::Blocked("protocol mismatch".into())),
+            "blocked"
+        );
+        assert_eq!(probe_state_kind(&LocalAgentState::Attached), "attached");
+        assert_eq!(probe_state_kind(&LocalAgentState::Startable), "startable");
+        // The shape the log records, from the same two helpers the log sites
+        // call: `state=… detail=…`.
+        let fields = format!(
+            "state={} detail={}",
+            probe_state_kind(&busy),
+            probe_state_detail(&busy)
+        );
+        assert!(fields.contains("state=busy"), "{fields}");
+        assert!(
+            fields.contains("detail=handshake timeout"),
+            "the probe's own error text must survive into the log, not just its category: {fields}"
+        );
+        assert_eq!(
+            probe_state_detail(&LocalAgentState::Attached),
+            "-",
+            "an attached Agent was not a failure and has no error text to report"
+        );
+    }
+
+    /// The read-out has to describe the same spell the window decided on: a line
+    /// saying `failures = 0` while the watchdog acts on a confirmed loss is worse
+    /// than no line at all, because it reads as evidence of a healthy Agent.
+    #[test]
+    fn the_loss_readout_belongs_to_the_window_it_mirrors() {
+        let start = Instant::now();
+        let mut loss = LossWindow::default();
+        let (confirmed, first) = loss.confirmed(start);
+        assert!(!confirmed, "one failed probe is not a loss");
+        assert!(!first);
+        assert_eq!(loss.failures, 1);
+        let (confirmed, _) = loss.confirmed(start + Duration::from_secs(15));
+        assert!(!confirmed, "two failures is still not enough");
+        assert_eq!(loss.failures, 2);
+        let (confirmed, first) = loss.confirmed(start + Duration::from_secs(16));
+        assert!(confirmed, "three failures over 15s is the confirmed loss");
+        assert!(first, "the spell is announced exactly once");
+        assert_eq!(loss.failures, 3);
+        assert_eq!(
+            loss.lost_for_ms(start + Duration::from_secs(20)),
+            20_000,
+            "the spell is measured from its first failed probe"
+        );
+        let (confirmed, first) = loss.confirmed(start + Duration::from_secs(21));
+        assert!(confirmed);
+        assert!(!first, "a second confirmation is not news to log again");
+        loss.reset();
+        assert_eq!(loss.failures, 0);
+        assert_eq!(loss.lost_for_ms(start + Duration::from_secs(30)), 0);
+        let (confirmed, first) = loss.confirmed(start + Duration::from_secs(31));
+        assert!(!confirmed);
+        assert!(!first);
+        assert_eq!(loss.failures, 1, "a new spell counts from one again");
+        assert_eq!(
+            loss.lost_for_ms(start + Duration::from_secs(32)),
+            1_000,
+            "and is measured from its own first failure, not the old one"
+        );
     }
 
     #[test]

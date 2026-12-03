@@ -19,6 +19,8 @@ pub(crate) mod diagnostics;
 #[cfg(not(windows))]
 pub(crate) mod file_request;
 pub mod linux;
+mod mcp_broker;
+mod mcp_storage;
 pub mod paths;
 pub mod rules;
 mod seatbelt;
@@ -33,7 +35,18 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use backend::PreparedShell;
+pub(crate) use mcp_broker::McpBroker;
+pub use mcp_broker::{
+    mutate_mcp_via_broker, sandbox_mcp_broker_for_home, verify_mcp_broker, SANDBOX_MCP_BROKER_ENV,
+};
+pub use mcp_storage::{
+    apply_mcp_mutation, load_mcp_config, prepare_mcp_config, sandbox_mcp_dir, user_mcp_config_path,
+    valid_mcp_server_name, McpConfig, McpMutation, ServerSpec, Transport,
+};
 use rules::{Decision, Op, RuleSet};
+
+/// Set by the Agent for an OS-sandboxed shell that has a dedicated MCP registry.
+pub const SANDBOX_MCP_DIR_ENV: &str = "FUTURE_SANDBOX_MCP_DIR";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SandboxBackendReceipt {
@@ -124,15 +137,7 @@ pub struct ResolvedSandbox {
 impl ResolvedSandbox {
     /// Resolve rules for `workspace`. The tier comes from the session policy.
     pub fn resolve(policy: &SandboxPolicy, workspace: &str) -> Self {
-        let rules = RuleSet::resolve(Path::new(workspace));
-        let backend_receipt = platform_backend_receipt();
-        let tier = effective_tier(policy.tier, &backend_receipt);
-        Self {
-            tier,
-            backend_receipt,
-            workspace: rules.workspace.clone(),
-            rules,
-        }
+        Self::resolve_with_session(policy, workspace, rules::SessionRules::default())
     }
 
     /// Resolve sharing a session-rules handle so same-run "allow in this
@@ -142,9 +147,14 @@ impl ResolvedSandbox {
         workspace: &str,
         session: rules::SessionRules,
     ) -> Self {
-        let rules = RuleSet::resolve_with_session(Path::new(workspace), session);
+        let mut rules = RuleSet::resolve_with_session(Path::new(workspace), session);
         let backend_receipt = platform_backend_receipt();
         let tier = effective_tier(policy.tier, &backend_receipt);
+        if tier == SandboxTier::Sandbox {
+            if let Some(home) = crate::utils::future_home_opt() {
+                rules.prepare_sandbox_mcp(&home);
+            }
+        }
         Self {
             tier,
             backend_receipt,
@@ -268,6 +278,25 @@ impl ResolvedSandbox {
         &self.rules
     }
 
+    #[cfg(windows)]
+    pub(crate) fn sandbox_mcp_dir(&self) -> Option<&Path> {
+        self.rules.sandbox_mcp_dir()
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fn with_sandbox_mcp_env(&self, mut invocation: PreparedShell) -> PreparedShell {
+        invocation.env_delta.insert(
+            SANDBOX_MCP_DIR_ENV.into(),
+            Some(
+                self.rules
+                    .sandbox_mcp_dir()
+                    .map(|path| path.as_os_str().to_owned())
+                    .unwrap_or_default(),
+            ),
+        );
+        invocation
+    }
+
     #[cfg(target_os = "linux")]
     pub(crate) fn linux_read_protection(&self) -> bool {
         matches!(&self.backend_receipt, SandboxBackendReceipt::LinuxBubblewrap { probe }
@@ -301,7 +330,7 @@ impl ResolvedSandbox {
                 if let Some(error) = self.rules.snapshot().resolution_errors.first() {
                     anyhow::bail!("approval rule layer could not be loaded: {error}");
                 }
-                return Ok(seatbelt::prepare(self, command));
+                return Ok(self.with_sandbox_mcp_env(seatbelt::prepare(self, command)));
             }
             #[cfg(target_os = "linux")]
             if let SandboxBackendReceipt::LinuxBubblewrap { probe } = &self.backend_receipt {
@@ -310,7 +339,9 @@ impl ResolvedSandbox {
                     self.linux_read_protection(),
                     cancelled,
                 )?;
-                return Ok(linux::runner::prepare(probe, plan, command, cwd)?);
+                return Ok(
+                    self.with_sandbox_mcp_env(linux::runner::prepare(probe, plan, command, cwd)?)
+                );
             }
         }
         Ok(PreparedShell::plain(command))
@@ -1648,6 +1679,7 @@ mod tests {
 
     #[test]
     fn tier_maps_shell_handling() {
+        let _home = crate::test_support::TestHome::new();
         let ws = temp_workspace("tiers");
         let mut manual = enabled(&ws);
         manual.backend_receipt = SandboxBackendReceipt::MacosSeatbelt {
@@ -1953,6 +1985,7 @@ mod tests {
 
     #[test]
     fn build_shell_command_escalated_always_uses_shell() {
+        let _home = crate::test_support::TestHome::new();
         let ws = temp_workspace("esc-cmd");
         let mut s = ResolvedSandbox::resolve(
             &SandboxPolicy {
@@ -2107,6 +2140,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn seatbelt_profile_is_generated_for_sandbox_tier() {
+        let _home = crate::test_support::TestHome::new();
         let ws = temp_workspace("seatbelt-profile");
         let s = ResolvedSandbox::resolve(
             &SandboxPolicy {
@@ -2403,6 +2437,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn the_shell_tool_cannot_see_a_linux_boundary_on_a_non_linux_build() {
+        let _home = crate::test_support::TestHome::new();
         let ws = temp_workspace("linux-boundary-cfg");
         let mut sandbox = ResolvedSandbox::resolve(
             &SandboxPolicy {

@@ -34,6 +34,12 @@ interface RemoteTaskRow {
 interface RemoteTaskDetail extends RemoteTaskRow {
   prompt?: string;
   promptVersion?: number;
+  /** `prompt` or `command`; absent on a host that predates command tasks. */
+  action?: string;
+  /** The line a command task runs. */
+  command?: string | null;
+  /** A command's deadline in seconds; null = the host's default. */
+  commandTimeoutSecs?: number | null;
   cwd?: string;
   modelId?: string | null;
   thinkingLevel?: string | null;
@@ -75,6 +81,9 @@ function taskView(detail: RemoteTaskDetail): TaskView {
     enabled: detail.enabled,
     prompt: detail.prompt ?? "",
     promptVersion: detail.promptVersion ?? 0,
+    action: detail.action ?? "prompt",
+    command: detail.command ?? null,
+    commandTimeoutSecs: detail.commandTimeoutSecs ?? null,
     cwd: detail.cwd ?? "",
     modelId: detail.modelId ?? null,
     thinkingLevel: detail.thinkingLevel ?? null,
@@ -101,6 +110,9 @@ function taskPayload(input: TaskInput): Record<string, unknown> {
   return {
     name: input.name,
     prompt: input.prompt,
+    action: input.action ?? "prompt",
+    command: input.command ?? null,
+    commandTimeoutSecs: input.commandTimeoutSecs ?? null,
     cwd: input.cwd,
     modelId: input.modelId ?? null,
     thinkingLevel: input.thinkingLevel ?? null,

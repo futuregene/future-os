@@ -41,8 +41,8 @@ type TriggerMode = "" | "manual" | "once" | "interval" | "daily" | "weekly" | "m
 
 /**
  * Whether a schedule's times are wall-clock times. Only these read a time zone:
- * "every N minutes" counts from the last run, and a manual task has no schedule
- * at all, so the form asks which clock the times belong to after one of these
+ * "every N seconds/minutes" counts from its anchor, and a manual task has no
+ * schedule at all, so the form asks which clock the times belong to after one of these
  * modes is chosen — never before the trigger that uses it.
  */
 function triggerReadsClock(mode: TriggerMode): boolean {
@@ -53,11 +53,22 @@ interface DraftTrigger {
   mode: TriggerMode;
   date: string;
   time: string;
-  everyMinutes: number;
+  /** The number half of an interval, in `everyUnit`. */
+  everyValue: number;
+  /** The unit an interval is stored in; seconds is the shortest offered. */
+  everyUnit: IntervalUnit;
   days: string[];
   day: number;
   month: number;
 }
+
+/**
+ * Units the interval form offers, shortest first. Seconds and minutes are
+ * stored as such; hours and days are converted to minutes on save, so a row
+ * written by this form reads the same to every client that predates it.
+ */
+type IntervalUnit = "s" | "m" | "h" | "d";
+const INTERVAL_UNITS: IntervalUnit[] = ["s", "m", "h", "d"];
 
 /**
  * Zones offered by the time-zone picker live in `./timezoneChoice`: every zone
@@ -68,7 +79,8 @@ const emptyTrigger: DraftTrigger = {
   mode: "",
   date: "",
   time: "",
-  everyMinutes: 60,
+  everyValue: 60,
+  everyUnit: "m",
   days: ["mon"],
   day: 1,
   month: 12,
@@ -86,7 +98,13 @@ const emptyTrigger: DraftTrigger = {
  */
 const emptyDraft = {
   name: "",
+  /** `prompt` (run the prompt with the agent) or `command` (run a line). */
+  action: "prompt",
   prompt: "",
+  /** The line a command task runs; empty for a prompt task. */
+  command: "",
+  /** A command's deadline in seconds; empty = the one-hour default. */
+  commandTimeout: "",
   cwd: "",
   modelId: "",
   thinkingLevel: "",
@@ -113,15 +131,57 @@ function triggerFromTask(task: TaskView): DraftTrigger {
     return { ...emptyTrigger, mode: "manual" };
   const trigger = task.trigger as Record<string, unknown>;
   const mode = String(trigger.mode ?? "daily") as TriggerMode;
+  const interval = intervalDraft(trigger);
   return {
     mode,
     date: String(trigger.date ?? ""),
     time: String(trigger.time ?? ""),
-    everyMinutes: Number(trigger.every_minutes ?? 60),
+    everyValue: interval.value,
+    everyUnit: interval.unit,
     days: Array.isArray(trigger.days) ? (trigger.days as string[]) : ["mon"],
     day: Number(trigger.day ?? 1),
     month: Number(trigger.month ?? 12),
   };
+}
+
+/**
+ * A stored interval as the form shows it: seconds when the row stores them,
+ * otherwise the largest unit that divides the stored minutes evenly, so 720
+ * comes back as "12 hours" and not "720 minutes".
+ */
+function intervalDraft(trigger: Record<string, unknown>): { value: number; unit: IntervalUnit } {
+  const seconds = Number(trigger.every_seconds ?? 0);
+  if (Number.isFinite(seconds) && seconds > 0)
+    return { value: seconds, unit: "s" };
+  // A trigger that is not an interval yet (the form was just switched to one)
+  // starts at the old default cadence: an hour was only promoted because 60
+  // minutes is a real stored value, and inventing it here would save 1 h for a
+  // number the user never typed.
+  if (trigger.every_minutes === undefined || trigger.every_minutes === null)
+    return { value: 60, unit: "m" };
+  const minutes = Number(trigger.every_minutes);
+  if (Number.isFinite(minutes) && minutes > 0 && minutes % (24 * 60) === 0)
+    return { value: minutes / (24 * 60), unit: "d" };
+  if (Number.isFinite(minutes) && minutes > 0 && minutes % 60 === 0)
+    return { value: minutes / 60, unit: "h" };
+  return { value: Number.isFinite(minutes) && minutes > 0 ? minutes : 60, unit: "m" };
+}
+
+/** An interval as the trigger it is stored as, in the unit's stored field. */
+function intervalTrigger(value: number, unit: IntervalUnit): Record<string, unknown> {
+  // The kernel reads whole units: a keypad slip like 2.5 would make the whole
+  // trigger unparseable and the task silently unschedulable, so round here.
+  const n = Math.max(1, Math.round(Number.isFinite(value) ? value : 1));
+  switch (unit) {
+    case "s":
+      return { mode: "interval", every_seconds: n };
+    case "h":
+      return { mode: "interval", every_minutes: n * 60 };
+    case "d":
+      return { mode: "interval", every_minutes: n * 24 * 60 };
+    default:
+      return { mode: "interval", every_minutes: n };
+  }
 }
 
 function triggerPayload(draft: DraftTrigger): { kind: string; trigger: Record<string, unknown> } | null {
@@ -137,7 +197,7 @@ function triggerPayload(draft: DraftTrigger): { kind: string; trigger: Record<st
       // (`missingTriggerField`), never sent as an empty string.
       return { kind: "schedule", trigger: { mode: "once", date: draft.date, time: draft.time } };
     case "interval":
-      return { kind: "schedule", trigger: { mode: "interval", every_minutes: draft.everyMinutes } };
+      return { kind: "schedule", trigger: intervalTrigger(draft.everyValue, draft.everyUnit) };
     case "weekly":
       return { kind: "schedule", trigger: { mode: "weekly", days: draft.days, time: draft.time } };
     case "monthly":
@@ -167,13 +227,17 @@ function missingTriggerField(draft: DraftTrigger): "date" | "time" | null {
 }
 
 /**
- * "Every N minutes", promoting exact hours and days to their own wording — a
- * 720-minute cadence reads as "every 12 hours", not as a wall of minutes.
+ * An interval in the briefest accurate wording: seconds below a minute, then
+ * exact hours and days promoted to their own unit, and plain minutes otherwise.
  */
 function intervalLabel(
   t: (key: string, options?: Record<string, unknown>) => string,
-  minutes: number,
+  trigger: Record<string, unknown>,
 ): string {
+  const seconds = Number(trigger.every_seconds ?? 0);
+  if (Number.isFinite(seconds) && seconds > 0)
+    return t("trigger.everySeconds", { seconds });
+  const minutes = Number(trigger.every_minutes ?? 0);
   if (minutes > 0 && minutes % (24 * 60) === 0)
     return t("trigger.everyDays", { days: minutes / (24 * 60) });
   if (minutes > 0 && minutes % 60 === 0)
@@ -201,7 +265,7 @@ function summarizeTrigger(
       return formatDateTime(`${date}T${time || "00:00"}:00`, locale);
     }
     case "interval":
-      return intervalLabel(t, Number(trigger.every_minutes ?? 0));
+      return intervalLabel(t, trigger);
     case "weekly": {
       // The stored codes are `mon`/`fri`; a list that shows them raw is
       // untranslated in a Chinese UI. Localize each selected day.
@@ -284,7 +348,10 @@ export function TasksView({
     setSaveError(null);
     setDraft({
       name: task.name,
+      action: task.action ?? "prompt",
       prompt: task.prompt,
+      command: task.command ?? "",
+      commandTimeout: task.commandTimeoutSecs ? String(task.commandTimeoutSecs) : "",
       cwd: task.cwd,
       modelId: task.modelId ?? "",
       thinkingLevel: task.thinkingLevel
@@ -300,9 +367,16 @@ export function TasksView({
   }, [modelOptions]);
 
   const save = useCallback(async () => {
+    const isCommand = draft.action === "command";
+    const timeoutSeconds = Number(draft.commandTimeout);
     const input: TaskInput = {
       name: draft.name.trim(),
+      action: draft.action,
       prompt: draft.prompt,
+      // A command task stores the line and its deadline; a prompt task stores
+      // neither (the columns are NULL, not an empty string).
+      command: isCommand ? draft.command.trim() : null,
+      commandTimeoutSecs: isCommand && timeoutSeconds > 0 ? Math.round(timeoutSeconds) : null,
       cwd: draft.cwd.trim(),
       modelId: draft.modelId || null,
       thinkingLevel: draft.thinkingLevel || null,
@@ -323,16 +397,21 @@ export function TasksView({
     // button gone it is the one decision that must exist before a save, but
     // it sits at the bottom of the form.
     let problem: string | null = null;
-    if (!input.name || !input.prompt) {
+    if (!input.name) {
       problem = t("form.required");
     }
-    else if (draft.conversationMode === "workspace" && !input.cwd) {
+    else if (isCommand ? !input.command : !input.prompt) {
+      problem = t(isCommand ? "form.commandRequired" : "form.promptRequired");
+    }
+    // A command has no conversation to carry a workspace, so its directory is
+    // always asked for — that is where the line runs.
+    else if ((draft.conversationMode === "workspace" || isCommand) && !input.cwd) {
       problem = t("form.cwdRequired");
     }
-    else if (!input.modelId) {
+    else if (!isCommand && !input.modelId) {
       problem = t("form.modelRequired");
     }
-    else if (!input.thinkingLevel) {
+    else if (!isCommand && !input.thinkingLevel) {
       problem = t("form.thinkingRequired");
     }
     else {
@@ -527,6 +606,7 @@ function TaskForm({
   const locale = i18n.language;
   const trigger = draft.trigger;
   const workspaceConversation = draft.conversationMode === "workspace";
+  const commandAction = draft.action === "command";
   const setTrigger = (patch: Partial<DraftTrigger>) => onChange({ trigger: { ...trigger, ...patch } });
   // A task may already point at a model the user has since disabled. It stays
   // selectable (dropping it would silently rewrite the task on the next save),
@@ -577,30 +657,78 @@ function TaskForm({
         <TextInput aria-label={t("form.name")} value={draft.name} onChange={e => onChange({ name: e.target.value })} />
       </label>
 
-      <label className="block space-y-1.5">
-        <span className="text-xs text-ink-soft">{t("form.prompt")}</span>
-        <textarea
-          aria-label={t("form.prompt")}
-          className="min-h-32 w-full rounded-md border border-line-soft bg-surface px-3 py-2 text-sm text-ink outline-none focus:border-focus focus:ring-2 focus:ring-focus"
-          spellCheck={false}
-          value={draft.prompt}
-          onChange={e => onChange({ prompt: e.target.value })}
-        />
-      </label>
+      {/* One action per task, asked first: it decides what the rest of the
+          form means. A command task has no agent turn, so the model, thinking
+          and conversation settings below are not shown for it. */}
+      <div className="block space-y-1.5">
+        <span className="text-xs text-ink-soft">{t("form.action")}</span>
+        <Select aria-label={t("form.action")} value={draft.action} onChange={e => onChange({ action: e.target.value })}>
+          <option value="prompt">{t("form.actionPrompt")}</option>
+          <option value="command">{t("form.actionCommand")}</option>
+        </Select>
+        <p className="text-xs text-ink-muted">{t("form.actionHint")}</p>
+      </div>
+
+      {commandAction
+        ? (
+            <>
+              <label className="block space-y-1.5">
+                <span className="text-xs text-ink-soft">{t("form.command")}</span>
+                <textarea
+                  aria-label={t("form.command")}
+                  className="min-h-20 w-full rounded-md border border-line-soft bg-surface px-3 py-2 font-mono text-sm text-ink outline-none focus:border-focus focus:ring-2 focus:ring-focus"
+                  placeholder={t("form.commandPlaceholder")}
+                  spellCheck={false}
+                  value={draft.command}
+                  onChange={e => onChange({ command: e.target.value })}
+                />
+                <p className="text-xs text-ink-muted">{t("form.commandHint")}</p>
+              </label>
+              <label className="block space-y-1.5">
+                <span className="text-xs text-ink-soft">{t("form.commandTimeout")}</span>
+                <TextInput
+                  aria-label={t("form.commandTimeout")}
+                  min={1}
+                  placeholder={t("form.commandTimeoutPlaceholder")}
+                  type="number"
+                  value={draft.commandTimeout}
+                  onChange={e => onChange({ commandTimeout: e.target.value })}
+                />
+              </label>
+            </>
+          )
+        : (
+            <label className="block space-y-1.5">
+              <span className="text-xs text-ink-soft">{t("form.prompt")}</span>
+              <textarea
+                aria-label={t("form.prompt")}
+                className="min-h-32 w-full rounded-md border border-line-soft bg-surface px-3 py-2 text-sm text-ink outline-none focus:border-focus focus:ring-2 focus:ring-focus"
+                spellCheck={false}
+                value={draft.prompt}
+                onChange={e => onChange({ prompt: e.target.value })}
+              />
+            </label>
+          )}
 
       {/* The directory belongs to the conversation's type, so it is asked for
           where that choice is made: a workspace conversation *is* its folder,
-          while a chat conversation runs in the workspace it carries with it. */}
-      <div className="block space-y-1.5">
-        <span className="text-xs text-ink-soft">{t("form.conversationMode")}</span>
-        <Select value={draft.conversationMode} onChange={e => onChange({ conversationMode: e.target.value })}>
-          <option value="chat">{t("form.conversationChat")}</option>
-          <option value="workspace">{t("form.conversationWorkspace")}</option>
-        </Select>
-        <p className="text-xs text-ink-muted">{t("form.conversationModeHint")}</p>
-      </div>
+          while a chat conversation runs in the workspace it carries with it.
+          A command task has no conversation at all — its directory is simply
+          where the line runs. */}
+      {commandAction
+        ? null
+        : (
+            <div className="block space-y-1.5">
+              <span className="text-xs text-ink-soft">{t("form.conversationMode")}</span>
+              <Select value={draft.conversationMode} onChange={e => onChange({ conversationMode: e.target.value })}>
+                <option value="chat">{t("form.conversationChat")}</option>
+                <option value="workspace">{t("form.conversationWorkspace")}</option>
+              </Select>
+              <p className="text-xs text-ink-muted">{t("form.conversationModeHint")}</p>
+            </div>
+          )}
 
-      {workspaceConversation
+      {workspaceConversation || commandAction
         ? (
             <div className="block space-y-1.5">
               <span className="text-xs text-ink-soft">{t("form.cwd")}</span>
@@ -629,79 +757,88 @@ function TaskForm({
           )
         : null}
 
-      <div className="grid grid-cols-2 gap-3">
-        <label className="block space-y-1.5">
-          <span className="text-xs text-ink-soft">{t("form.model")}</span>
-          <Select value={draft.modelId} onChange={e => chooseModel(e.target.value)}>
-            {/* No "default" entry: the model is the user's decision, and an
+      {/* Everything below describes an agent turn: which model, how hard it
+          thinks, and which conversation the run opens. A command task has none
+          of those, so they are not offered. */}
+      {commandAction
+        ? null
+        : (
+            <>
+              <div className="grid grid-cols-2 gap-3">
+                <label className="block space-y-1.5">
+                  <span className="text-xs text-ink-soft">{t("form.model")}</span>
+                  <Select value={draft.modelId} onChange={e => chooseModel(e.target.value)}>
+                    {/* No "default" entry: the model is the user's decision, and an
                 empty value only ever means "not chosen yet". */}
-            <option value="" disabled>{t("form.modelPlaceholder")}</option>
-            {pinned ? <option value={pinned}>{pinned}</option> : null}
-            {models.map(model => (
-              <option key={`${model.provider}/${model.id}`} value={`${model.provider}/${model.id}`}>
-                {/* The vendor goes on every row: two providers often expose the
+                    <option value="" disabled>{t("form.modelPlaceholder")}</option>
+                    {pinned ? <option value={pinned}>{pinned}</option> : null}
+                    {models.map(model => (
+                      <option key={`${model.provider}/${model.id}`} value={`${model.provider}/${model.id}`}>
+                        {/* The vendor goes on every row: two providers often expose the
                     same model name, and a picker that only says the name cannot
                     tell them apart. Same shape as the composer's menu. */}
-                {`${model.label || model.id} · ${providerNames[model.provider] ?? model.provider}`}
-              </option>
-            ))}
-          </Select>
-          {models.length === 0
-            ? <p className="text-xs text-ink-muted">{t("form.modelsEmpty")}</p>
-            : null}
-        </label>
-        <label className="block space-y-1.5">
-          <span className="text-xs text-ink-soft">{t("form.thinking")}</span>
-          <Select
-            value={draft.thinkingLevel}
-            disabled={!supportsThinking}
-            title={supportsThinking ? undefined : t("agent:composer.thinkingUnsupported")}
-            onChange={e => onChange({ thinkingLevel: e.target.value })}
-          >
-            <option value="" disabled>{t("form.thinkingPlaceholder")}</option>
-            {/* The model's own list: a level outside it is clamped by the agent,
+                        {`${model.label || model.id} · ${providerNames[model.provider] ?? model.provider}`}
+                      </option>
+                    ))}
+                  </Select>
+                  {models.length === 0
+                    ? <p className="text-xs text-ink-muted">{t("form.modelsEmpty")}</p>
+                    : null}
+                </label>
+                <label className="block space-y-1.5">
+                  <span className="text-xs text-ink-soft">{t("form.thinking")}</span>
+                  <Select
+                    value={draft.thinkingLevel}
+                    disabled={!supportsThinking}
+                    title={supportsThinking ? undefined : t("agent:composer.thinkingUnsupported")}
+                    onChange={e => onChange({ thinkingLevel: e.target.value })}
+                  >
+                    <option value="" disabled>{t("form.thinkingPlaceholder")}</option>
+                    {/* The model's own list: a level outside it is clamped by the agent,
                 so offering the full six would let the user pin an effort the run
                 does not use. Not the model's `ThinkingLevelMap` (sparse, and an
                 unmapped level is still accepted) — see `modelThinkingLevels`. */}
-            {thinkingLevels.map(level => (
-              <option key={level} value={level}>{thinkingLevelName(level)}</option>
-            ))}
-          </Select>
-          {!supportsThinking
-            ? <p className="text-xs text-ink-muted">{t("agent:composer.thinkingUnsupported")}</p>
-            : null}
-        </label>
-      </div>
+                    {thinkingLevels.map(level => (
+                      <option key={level} value={level}>{thinkingLevelName(level)}</option>
+                    ))}
+                  </Select>
+                  {!supportsThinking
+                    ? <p className="text-xs text-ink-muted">{t("agent:composer.thinkingUnsupported")}</p>
+                    : null}
+                </label>
+              </div>
 
-      <div className="grid grid-cols-2 gap-4">
-        <label className="block space-y-1.5">
-          <span className="text-xs text-ink-soft">{t("form.session")}</span>
-          <Select value={draft.sessionPolicy} onChange={e => onChange({ sessionPolicy: e.target.value })}>
-            <option value="new">{t("form.sessionNew")}</option>
-            <option value="existing">{t("form.sessionExisting")}</option>
-          </Select>
-        </label>
-        {/* Only a conversation that is opened per run can be thrown away after
+              <div className="grid grid-cols-2 gap-4">
+                <label className="block space-y-1.5">
+                  <span className="text-xs text-ink-soft">{t("form.session")}</span>
+                  <Select value={draft.sessionPolicy} onChange={e => onChange({ sessionPolicy: e.target.value })}>
+                    <option value="new">{t("form.sessionNew")}</option>
+                    <option value="existing">{t("form.sessionExisting")}</option>
+                  </Select>
+                </label>
+                {/* Only a conversation that is opened per run can be thrown away after
             it: deleting a reused one would delete what the next run continues,
             so the choice is not offered there. */}
-        {draft.sessionPolicy === "new"
-          ? (
-              <label className="block space-y-1.5">
-                <span className="text-xs text-ink-soft">{t("form.sessionRetention")}</span>
-                <Select value={draft.sessionRetention} onChange={e => onChange({ sessionRetention: e.target.value })}>
-                  <option value="keep">{t("form.sessionRetentionKeep")}</option>
-                  <option value="delete">{t("form.sessionRetentionDelete")}</option>
-                </Select>
-              </label>
-            )
-          : null}
-      </div>
-      {draft.sessionPolicy === "existing"
-        ? <p className="text-xs text-ink-muted">{t("form.sessionExistingHint")}</p>
-        : null}
-      {draft.sessionPolicy === "new" && draft.sessionRetention === "delete"
-        ? <p className="text-xs text-ink-muted">{t("form.sessionRetentionHint")}</p>
-        : null}
+                {draft.sessionPolicy === "new"
+                  ? (
+                      <label className="block space-y-1.5">
+                        <span className="text-xs text-ink-soft">{t("form.sessionRetention")}</span>
+                        <Select value={draft.sessionRetention} onChange={e => onChange({ sessionRetention: e.target.value })}>
+                          <option value="keep">{t("form.sessionRetentionKeep")}</option>
+                          <option value="delete">{t("form.sessionRetentionDelete")}</option>
+                        </Select>
+                      </label>
+                    )
+                  : null}
+              </div>
+              {draft.sessionPolicy === "existing"
+                ? <p className="text-xs text-ink-muted">{t("form.sessionExistingHint")}</p>
+                : null}
+              {draft.sessionPolicy === "new" && draft.sessionRetention === "delete"
+                ? <p className="text-xs text-ink-muted">{t("form.sessionRetentionHint")}</p>
+                : null}
+            </>
+          )}
 
       <fieldset className="space-y-3 rounded-md border border-line-soft p-3">
         <legend className="px-1 text-xs text-ink-soft">{t("form.trigger")}</legend>
@@ -747,15 +884,32 @@ function TaskForm({
 
         {trigger.mode === "interval"
           ? (
-              <label className="block space-y-1.5">
-                <span className="text-xs text-ink-soft">{t("form.everyMinutes")}</span>
-                <TextInput
-                  type="number"
-                  min={1}
-                  value={trigger.everyMinutes}
-                  onChange={e => setTrigger({ everyMinutes: Number(e.target.value) || 1 })}
-                />
-              </label>
+              <div className="grid grid-cols-2 gap-3">
+                <label className="block space-y-1.5">
+                  <span className="text-xs text-ink-soft">{t("form.every")}</span>
+                  {/* Seconds are a real choice, not a rounded-away fraction: the
+                      scheduler honours a cadence down to one second, so the
+                      unit sits beside the number instead of being implied by
+                      the label. */}
+                  <TextInput
+                    type="number"
+                    min={1}
+                    value={trigger.everyValue}
+                    onChange={e => setTrigger({ everyValue: Number(e.target.value) || 1 })}
+                  />
+                </label>
+                <label className="block space-y-1.5">
+                  <span className="text-xs text-ink-soft">{t("form.everyUnit")}</span>
+                  <Select
+                    value={trigger.everyUnit}
+                    onChange={e => setTrigger({ everyUnit: e.target.value as IntervalUnit })}
+                  >
+                    {INTERVAL_UNITS.map(unit => (
+                      <option key={unit} value={unit}>{t(`form.unit.${unit}`)}</option>
+                    ))}
+                  </Select>
+                </label>
+              </div>
             )
           : null}
 
@@ -907,6 +1061,58 @@ function TaskDetail({
 }) {
   const { t, i18n } = useTranslation("tasks");
   const locale = i18n.language;
+  // The trigger times are read on this clock: a detail page that omits it
+  // cannot explain why 09:00 printed differently than the user's own morning.
+  // The offset is taken at the next run rather than "now": the times that
+  // follow are the ones this instant applies to, and a zone that observes
+  // daylight saving is a different offset on the two sides of its own change.
+  const timezoneRow: [string, string] = [
+    t("colTimezone"),
+    task.nextDueAt
+      ? timezoneLabel(
+          task.timezone,
+          locale,
+          new Date(task.nextDueAt),
+          t("form.timezoneSystem"),
+        )
+      : timezoneName(task.timezone, locale) || t("form.timezoneSystem"),
+  ];
+  // A command task has no agent turn, so the rows that describe one (model,
+  // thinking, conversation, session) would be defaults nothing reads. It gets
+  // the line, its deadline and the directory it runs in instead.
+  const settingsRows: Array<[string, string]> = task.action === "command"
+    ? [
+        [t("colAction"), t("actionCommand")],
+        [t("colCommand"), task.command ?? ""],
+        [
+          t("form.commandTimeout"),
+          t("form.commandTimeoutValue", { seconds: task.commandTimeoutSecs ?? 3600 }),
+        ],
+        [t("colCwd"), task.cwd.trim() || t("cwdHostProcess")],
+        timezoneRow,
+      ]
+    : [
+        // What the run will actually be: the model and thinking level are
+        // per-task, so a detail page that omits them cannot answer "what
+        // does this run on?".
+        [t("colModel"), task.modelId ?? t("modelDefault")],
+        // An unset level is the implicit `default` the agent applies
+        // (send no thinking parameter); `thinkingLevelName` names that
+        // value, so the row never reads as "missing".
+        [t("colThinking"), thinkingLevelName(task.thinkingLevel)],
+        // A chat task may name no directory at all: it runs in its own
+        // conversation's workspace, and an empty row would read as "missing".
+        [t("colCwd"), task.cwd.trim() || (task.conversationMode === "chat" ? t("cwdChatWorkspace") : "—")],
+        timezoneRow,
+        [t("colConversation"), t(task.conversationMode === "chat" ? "form.conversationChat" : "form.conversationWorkspace")],
+        [t("form.session"), t(task.sessionPolicy === "existing" ? "form.sessionExisting" : "form.sessionNew")],
+        [
+          t("form.sessionRetention"),
+          t(task.sessionPolicy === "new" && task.sessionRetention === "delete"
+            ? "form.sessionRetentionDelete"
+            : "form.sessionRetentionKeep"),
+        ],
+      ];
   // Closed by default: the page opens on what the task did, not on how it is
   // configured (see the section's comment).
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -981,42 +1187,7 @@ function TaskDetail({
                       repeating it here would read as a second, nested
                       "Settings". */}
                   <dl className="grid grid-cols-[minmax(0,8rem)_minmax(0,1fr)] gap-x-4 gap-y-2.5 rounded-md border border-line-soft bg-surface-subtle px-3.5 py-3.5 text-xs">
-                    {[
-                      // What the run will actually be: the model and thinking level are
-                      // per-task, so a detail page that omits them cannot answer "what
-                      // does this run on?".
-                      [t("colModel"), task.modelId ?? t("modelDefault")],
-                      // An unset level is the implicit `default` the agent applies
-                      // (send no thinking parameter); `thinkingLevelName` names that
-                      // value, so the row never reads as "missing".
-                      [t("colThinking"), thinkingLevelName(task.thinkingLevel)],
-                      // A chat task may name no directory at all: it runs in its own
-                      // conversation's workspace, and an empty row would read as "missing".
-                      [t("colCwd"), task.cwd.trim() || (task.conversationMode === "chat" ? t("cwdChatWorkspace") : "—")],
-                      // The trigger times are read on this clock: a detail page
-                      // that omits it cannot explain why 09:00 printed
-                      // differently than the user's own morning. The offset is
-                      // taken at the next run rather than "now": the times that
-                      // follow are the ones this instant applies to, and a zone
-                      // that observes daylight saving is a different offset on
-                      // the two sides of its own change.
-                      [t("colTimezone"), task.nextDueAt
-                        ? timezoneLabel(
-                            task.timezone,
-                            locale,
-                            new Date(task.nextDueAt),
-                            t("form.timezoneSystem"),
-                          )
-                        : timezoneName(task.timezone, locale) || t("form.timezoneSystem")],
-                      [t("colConversation"), t(task.conversationMode === "chat" ? "form.conversationChat" : "form.conversationWorkspace")],
-                      [t("form.session"), t(task.sessionPolicy === "existing" ? "form.sessionExisting" : "form.sessionNew")],
-                      [
-                        t("form.sessionRetention"),
-                        t(task.sessionPolicy === "new" && task.sessionRetention === "delete"
-                          ? "form.sessionRetentionDelete"
-                          : "form.sessionRetentionKeep"),
-                      ],
-                    ].map(([label, value]) => (
+                    {settingsRows.map(([label, value]) => (
                       <Fragment key={label}>
                         <dt className="text-ink-soft">{label}</dt>
                         <dd className="min-w-0 wrap-break-word text-ink">{value}</dd>
@@ -1026,13 +1197,20 @@ function TaskDetail({
                 </section>
 
                 <section className="space-y-2">
-                  <h3 className="pl-3.5 text-xs font-medium text-ink-soft">{t("prompt")}</h3>
+                  <h3 className="pl-3.5 text-xs font-medium text-ink-soft">
+                    {task.action === "command" ? t("command") : t("prompt")}
+                  </h3>
                   <pre className="max-h-48 overflow-auto whitespace-pre-wrap rounded-md border border-line-soft bg-surface-subtle px-3.5 py-3.5 text-xs leading-relaxed text-ink">
-                    {task.prompt}
+                    {task.action === "command" ? task.command ?? "" : task.prompt}
                   </pre>
-                  <p className="pl-3.5 text-xs text-ink-muted">
-                    {t("promptVersion", { version: task.promptVersion })}
-                  </p>
+                  {/* Only a prompt has versions; a command is edited in place. */}
+                  {task.action === "command"
+                    ? null
+                    : (
+                        <p className="pl-3.5 text-xs text-ink-muted">
+                          {t("promptVersion", { version: task.promptVersion })}
+                        </p>
+                      )}
                 </section>
 
               </div>

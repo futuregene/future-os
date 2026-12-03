@@ -2,19 +2,35 @@ import type { AgentModelOption } from "../../integrations/agent/agentClient";
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { TextInput } from "../../components/ui/TextInput";
-import { localizedModelDescription, modelKey } from "../../integrations/agent/agentClient";
+import { isModelVisible, localizedModelDescription, modelKey } from "../../integrations/agent/agentClient";
 import { requestModelCatalogRefresh } from "../../integrations/agent/modelCatalogRefresh";
 import { useProviderNames } from "../../integrations/agent/useProviderNames";
 import { SettingsList, SettingsRow, SettingsSection, Switch } from "./SettingsPrimitives";
 
+/** The two lists that decide which models the picker offers. */
+export interface ModelVisibilityPatch {
+  hiddenModels: string[];
+  enabledModels: string[];
+}
+
+/**
+ * Model settings — the one place that decides what the composer's picker offers.
+ *
+ * The picker is deliberately short: platform models are shown when the platform
+ * recommends them, everything else waits here until the user turns it on. Models
+ * the user configured themselves are on by default; the platform's recommendation
+ * policy never hides something the user paid to connect.
+ */
 export function ModelsPage({
+  enabledModels,
   hiddenModels,
   modelOptions,
-  onChangeHidden,
+  onChangeVisibility,
 }: {
+  enabledModels: string[];
   hiddenModels: string[];
   modelOptions: AgentModelOption[];
-  onChangeHidden: (next: string[]) => void;
+  onChangeVisibility: (next: ModelVisibilityPatch) => void;
 }) {
   const { t, i18n } = useTranslation("settings");
   const [query, setQuery] = useState("");
@@ -29,7 +45,12 @@ export function ModelsPage({
     requestModelCatalogRefresh();
   }, []);
 
+  const visibility = useMemo(
+    () => ({ hiddenModels, enabledModels }),
+    [hiddenModels, enabledModels],
+  );
   const hidden = useMemo(() => new Set(hiddenModels), [hiddenModels]);
+  const isVisible = (model: AgentModelOption) => isModelVisible(model, visibility);
 
   // Built-in catalog providers (deepseek, openai, …) have no name → fall back to id.
   const providerLabel = (providerId: string) => providerNames[providerId] ?? providerId;
@@ -63,30 +84,37 @@ export function ModelsPage({
     return id ? `${id} · ${modality}` : modality;
   }
 
-  function setVisibility(model: AgentModelOption, visible: boolean) {
-    const key = modelKey(model);
-    if (visible) {
-      onChangeHidden(hiddenModels.filter(item => item !== key));
+  /**
+   * Turn one model on or off.
+   *
+   * Off is always recorded in `hiddenModels` (an explicit off beats a
+   * recommendation). On removes it from `hiddenModels` and — for a platform model
+   * the platform does not recommend — records it in `enabledModels`, which is
+   * what makes it appear in the picker. A user-configured model needs no
+   * `enabledModels` entry: it is visible unless turned off.
+   */
+  function changeModels(models: AgentModelOption[], visible: boolean) {
+    const keys = models.map(modelKey);
+    const keySet = new Set(keys);
+    if (!visible) {
+      const nextHidden = [...hiddenModels, ...keys.filter(key => !hidden.has(key))];
+      onChangeVisibility({
+        hiddenModels: nextHidden,
+        enabledModels: enabledModels.filter(key => !keySet.has(key)),
+      });
+      return;
     }
-    else if (!hidden.has(key)) {
-      onChangeHidden([...hiddenModels, key]);
-    }
-  }
-
-  function setProviderVisibility(models: AgentModelOption[], visible: boolean) {
-    const keys = new Set(models.map(modelKey));
-    if (visible) {
-      onChangeHidden(hiddenModels.filter(item => !keys.has(item)));
-    }
-    else {
-      const toAdd = models.map(modelKey).filter(key => !hidden.has(key));
-      if (toAdd.length > 0)
-        onChangeHidden([...hiddenModels, ...toAdd]);
-    }
+    const stillHidden = hiddenModels.filter(key => !keySet.has(key));
+    const toEnable = models
+      .filter(model => model.provider === "future" && !model.recommended)
+      .map(modelKey);
+    const nextEnabled = [...new Set([...enabledModels, ...toEnable])];
+    onChangeVisibility({ hiddenModels: stillHidden, enabledModels: nextEnabled });
   }
 
   return (
     <div className="space-y-8">
+      <p className="text-sm text-ink-muted">{t("models.pickerHint")}</p>
       <TextInput
         onChange={event => setQuery(event.target.value)}
         placeholder={t("models.searchPlaceholder")}
@@ -98,11 +126,11 @@ export function ModelsPage({
         : null}
 
       {groups.map(([provider, models]) => {
-        const visibleCount = models.filter(model => !hidden.has(modelKey(model))).length;
-        const allVisible = visibleCount === models.length;
-        // A partly hidden group is neither on nor off. Rendering it as "off"
-        // hides the fact that some of its models are usable, which is what the
-        // Terra rerun caught on 2026-11-18 (omlx: Qwen3.8 on, Qwen3.6 off).
+        const visibleCount = models.filter(isVisible).length;
+        // While nothing in a group is on, the switch reads as off; a partly
+        // enabled group is neither on nor off. Rendering that as "off" hides the
+        // fact that some of its models are usable, which is what the Terra rerun
+        // caught on 2026-11-18 (omlx: Qwen3.8 on, Qwen3.6 off).
         const mixed = visibleCount > 0 && visibleCount < models.length;
         return (
           <SettingsSection
@@ -111,10 +139,10 @@ export function ModelsPage({
             action={(
               <div className="pr-4" data-testid="provider-visibility-switch">
                 <Switch
-                  checked={allVisible}
+                  checked={visibleCount === models.length}
                   label={providerLabel(provider)}
                   mixed={mixed}
-                  onChange={visible => setProviderVisibility(models, visible)}
+                  onChange={visible => changeModels(models, visible)}
                 />
               </div>
             )}
@@ -143,9 +171,9 @@ export function ModelsPage({
                     )}
                   >
                     <Switch
-                      checked={!hidden.has(modelKey(model))}
+                      checked={isVisible(model)}
                       label={model.label}
-                      onChange={visible => setVisibility(model, visible)}
+                      onChange={visible => changeModels([model], visible)}
                     />
                   </SettingsRow>
                 );

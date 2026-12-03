@@ -1,5 +1,5 @@
 //! Task/store and real-RPC seeds shared by core and GUI entry tests.
-use future_tasks::{new_task_id, SessionPolicy, Task, TriggerKind};
+use future_tasks::{new_task_id, SessionPolicy, Task, TaskAction, TriggerKind};
 
 /// A workspace directory this task alone owns, empty and inside the process's
 /// own scratch directory.
@@ -32,6 +32,7 @@ pub fn task(name: &str) -> Task {
         enabled: true,
         prompt: "do the thing".into(),
         prompt_version: 1,
+        action: TaskAction::Prompt,
         cwd: task_cwd(),
         model_id: None,
         thinking_level: None,
