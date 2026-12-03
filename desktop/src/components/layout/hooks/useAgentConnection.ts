@@ -189,8 +189,9 @@ export function useAgentConnection(input: AgentModelVisibilityInput): UseAgentCo
     () => filterVisibleModels(modelOptions, {
       hiddenModels: visibility.hiddenModels,
       enabledModels: visibility.enabledModels,
+      entitledModels: visibility.entitledModels,
     }),
-    [visibility.hiddenModels, visibility.enabledModels, modelOptions],
+    [visibility.hiddenModels, visibility.enabledModels, visibility.entitledModels, modelOptions],
   );
 
   // Reconcile the draft/global selection against the *visible* set (catalog minus

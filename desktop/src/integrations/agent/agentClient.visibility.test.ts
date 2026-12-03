@@ -38,6 +38,19 @@ describe("model visibility", () => {
     expect(isModelVisible(FUTURE_HIDDEN, { hiddenModels: [], enabledModels: ["future/qwen4-max"] })).toBe(true);
   });
 
+  it("shows a model the account's plan pays for, recommended or not", () => {
+    // A Pro plan lists `future-free` in `eligible_models`; it is not a
+    // recommended model, and hiding it would hide something already bought.
+    const plan = { hiddenModels: [], enabledModels: [], entitledModels: ["future-free"] };
+    expect(isModelVisible(model("future-free", "future"), plan)).toBe(true);
+    // Bare and qualified ids both count: the platform sends the bare one.
+    expect(isModelVisible(model("future-free", "future"), { ...plan, entitledModels: ["future/future-free"] })).toBe(true);
+    // Nothing entitled (expired plan, or an unknown one) → back to the default rule.
+    expect(isModelVisible(model("future-free", "future"), NONE)).toBe(false);
+    // An explicit off still wins over the plan.
+    expect(isModelVisible(model("future-free", "future"), { ...plan, hiddenModels: ["future/future-free"] })).toBe(false);
+  });
+
   it("lets an explicit off win over a recommendation and an opt-in", () => {
     expect(isModelVisible(FUTURE_PRO, { hiddenModels: ["future/kimi-k3.1-pro"], enabledModels: [] })).toBe(false);
     expect(isModelVisible(FUTURE_HIDDEN, {

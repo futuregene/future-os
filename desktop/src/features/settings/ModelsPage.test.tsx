@@ -75,6 +75,7 @@ afterEach(() => {
 interface PageProps {
   enabledModels?: string[];
   hiddenModels?: string[];
+  entitledModels?: string[];
   modelOptions?: AgentModelOption[];
   onChangeVisibility?: (next: { hiddenModels: string[]; enabledModels: string[] }) => void;
 }
@@ -90,6 +91,7 @@ async function renderPage(props: PageProps = {}) {
       <ModelsPage
         enabledModels={props.enabledModels ?? []}
         hiddenModels={props.hiddenModels ?? []}
+        entitledModels={props.entitledModels}
         modelOptions={props.modelOptions ?? MODELS}
         onChangeVisibility={props.onChangeVisibility ?? (() => {})}
       />,
@@ -115,6 +117,18 @@ function type(container: HTMLElement, value: string) {
 }
 
 describe("modelsPage layout", () => {
+  it("switches on a model the account's plan pays for", async () => {
+    // Not a recommended model (the fixture's GPT-5 is not), so without the plan
+    // its switch reads off — the state that made a bought model look missing.
+    const before = await renderPage();
+    const off = switches(before).find(node => node.getAttribute("aria-label") === "GPT-5");
+    expect(off?.getAttribute("aria-checked")).toBe("false");
+
+    const after = await renderPage({ entitledModels: ["gpt-5"] });
+    const on = switches(after).find(node => node.getAttribute("aria-label") === "GPT-5");
+    expect(on?.getAttribute("aria-checked")).toBe("true");
+  });
+
   it("asks for a background catalogue refresh when the page opens", async () => {
     await renderPage();
 
