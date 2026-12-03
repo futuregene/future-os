@@ -133,11 +133,15 @@ fn plan(
         return Ok(PlannedPreparation::Unchanged(prompt));
     }
 
-    let estimated = prompt
+    let local_total = prompt
         .total_message_tokens()
         .saturating_add(prompt.usage.fixed_input_tokens)
         .max(prompt.usage.estimated_input_tokens);
-    let tokens_before = estimated.max(prompt.usage.input_tokens.unwrap_or(0));
+    let tokens_before = local_total.max(prompt.usage.input_tokens.unwrap_or(0));
+    // The economic trigger compares the calibrated size; `tokens_before` above
+    // stays on the local scale because the checkpoint it becomes is compared
+    // with a locally estimated `tokens_after` (the no-progress guard).
+    let trigger_estimate = prompt.usage.admission_estimate(local_total);
     let window = manager.context_window.max(1) as u64;
     let hard_limit = manager.input_limit(&prompt);
     if prompt.usage.fixed_input_tokens >= hard_limit {
@@ -159,7 +163,7 @@ fn plan(
         trigger,
         CompactionTrigger::Automatic | CompactionTrigger::ModelContextDownshift
     );
-    if threshold_gated && tokens_before < threshold {
+    if threshold_gated && trigger_estimate < threshold {
         return Ok(PlannedPreparation::Unchanged(prompt));
     }
     let costs = prompt.message_token_costs().into_owned();
@@ -1783,6 +1787,69 @@ mod tests {
             )
             .unwrap();
         assert!(matches!(prepared, ContextPreparation::Unchanged { .. }));
+    }
+
+    /// The trigger's basis in a real shape: a 262K window, a conversation the
+    /// heuristic sizes at ~220K, and a provider that reported 120K for a request
+    /// it estimated at 175K. Compaction must wait: the provider says the live
+    /// prompt is still ~165K of a 209 715-token trigger, not 220K.
+    ///
+    /// This is the regression test for the calibrated trigger — with the plain
+    /// local total the same input compacts immediately (the whole point of the
+    /// anchor), so the assertion fails if `admission_estimate` stops being used.
+    #[tokio::test]
+    async fn the_trigger_is_anchored_on_the_provider_count_not_the_local_total() {
+        let window = 262_144;
+        let (reserve_tokens, keep_recent_tokens) = super::super::context_token_budgets(window);
+        let manager = ContextManager {
+            enabled: true,
+            reserve_tokens,
+            keep_recent_tokens,
+            context_window: window,
+            model: "deepseek-flash".into(),
+        };
+        // ASCII is ~4 characters per estimated token.
+        let original = vec![projected("user", &"x".repeat(880_000), "u1").message];
+        let mut prompt = super::super::project_prompt_context(&original, None, None, window as u64);
+        super::super::set_request_budget(&mut prompt, "s", &[], 32_768);
+        let local_total = prompt.usage.estimated_input_tokens;
+        let trigger = manager.effective_trigger(&prompt);
+        assert!(
+            local_total > trigger,
+            "the heuristic total must cross the trigger for this test to mean anything: {local_total} vs {trigger}"
+        );
+        assert!(
+            local_total < manager.input_limit(&prompt),
+            "and stay inside the hard bound, so only the trigger is in play"
+        );
+        // The provider's own count for that request, paired with the estimate
+        // made for the same one.
+        prompt.usage.prompt_anchor = Some(super::super::PromptAnchor {
+            provider_tokens: 120_000,
+            local_estimate: local_total - 45_000,
+        });
+        assert_eq!(prompt.usage.admission_estimate(local_total), 165_000);
+        assert!(prompt.usage.admission_estimate(local_total) < trigger);
+
+        let prepared = manager
+            .prepare_evidence(
+                prompt.clone(),
+                &raw_of(&prompt),
+                CompactionTrigger::Automatic,
+                CompactionPhase::PreTurn,
+                None,
+                &AtomicBool::new(false),
+                None,
+            )
+            .unwrap();
+        assert!(
+            matches!(prepared, ContextPreparation::Unchanged { .. }),
+            "a prompt the provider reports below the trigger must not be compacted"
+        );
+        // Same input without the anchor: the fallback is the conservative
+        // heuristic total, which does cross the trigger.
+        prompt.usage.prompt_anchor = None;
+        assert!(prompt.usage.admission_estimate(local_total) > trigger);
     }
 
     #[tokio::test]
