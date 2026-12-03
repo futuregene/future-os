@@ -310,6 +310,13 @@ export interface ModelVisibility {
   hiddenModels: string[];
   /** Platform model keys the user turned on beyond the recommended set. */
   enabledModels: string[];
+  /**
+   * Models the account's active plan pays for, as the platform lists them in
+   * `eligible_models` (bare ids, though a qualified `future/id` is accepted).
+   * They are shown even when the platform does not recommend them: a model the
+   * reader bought must not be missing from the list they choose from.
+   */
+  entitledModels?: string[];
 }
 
 /**
@@ -343,7 +350,23 @@ export function isModelVisible(
     return false;
   if (!isPlatformModel(model))
     return true;
-  return Boolean(model.recommended) || visibility.enabledModels.includes(key);
+  return Boolean(model.recommended)
+    || visibility.enabledModels.includes(key)
+    || isEntitledModel(model, visibility.entitledModels);
+}
+
+/**
+ * Whether the account's plan includes this platform model. The platform sends
+ * bare ids (`future-free`); a qualified `future/future-free` is accepted too, so
+ * a change on either side of that contract does not silently hide a paid model.
+ */
+export function isEntitledModel(
+  model: Pick<AgentModelOption, "id" | "provider">,
+  entitledModels: string[] | undefined,
+): boolean {
+  if (!entitledModels || entitledModels.length === 0)
+    return false;
+  return entitledModels.includes(model.id) || entitledModels.includes(modelKey(model));
 }
 
 /**

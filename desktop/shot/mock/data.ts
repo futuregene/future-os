@@ -1411,12 +1411,16 @@ export const models = [
   { id: "deepseek-v4-pro", label: "DeepSeek V4 Pro", provider: "future", reasoning: true, thinkingLevel: "medium", contextWindow: 128_000, supportsImages: true, description: "推理与长上下文兼顾，适合文献综述与数据分析", descriptionEn: "Balanced reasoning and long context" },
   { id: "deepseek-v4", label: "DeepSeek V4", provider: "future", reasoning: true, thinkingLevel: "medium", contextWindow: 128_000, supportsImages: true, description: "日常问答与改写的快模型", descriptionEn: "Fast model for everyday work" },
   { id: "future-flash", label: "Future Flash", provider: "future", reasoning: false, thinkingLevel: "off", contextWindow: 64_000, description: "低延迟，适合小改动", descriptionEn: "Low latency for small edits" },
+  // The plan's model: not recommended by the platform, gated on a subscription,
+  // and listed in the mock plan's `eligibleModels`. A capture that opens the
+  // picker without it is exactly the bug the plan-visibility rule fixes.
+  { id: "future-free", label: "Future Free", provider: "future", reasoning: true, thinkingLevel: "medium", contextWindow: 128_000, supportsImages: false, requiresSubscription: true, description: "套餐内的通用模型，适合日常科研问答", descriptionEn: "The plan's everyday model" },
   { id: "future-vision", label: "Future Vision", provider: "future", reasoning: true, thinkingLevel: "medium", contextWindow: 200_000, supportsImages: true, description: "看图、读图表与扫描件", descriptionEn: "Reads figures and scans" },
 ];
 
 export const providersView = {
   builtin: [
-    { id: "future", name: "FutureOS", baseUrl: "https://api.future-os.cn", hasApiKey: true, modelCount: 6, requiresBaseUrl: false },
+    { id: "future", name: "FutureOS", baseUrl: "https://api.future-os.cn", hasApiKey: true, modelCount: 7, requiresBaseUrl: false },
     { id: "openai", name: "OpenAI", baseUrl: "https://api.openai.com/v1", hasApiKey: false, modelCount: 6, requiresBaseUrl: false },
     { id: "anthropic", name: "Anthropic", baseUrl: "https://api.anthropic.com", hasApiKey: false, modelCount: 4, requiresBaseUrl: false },
   ],

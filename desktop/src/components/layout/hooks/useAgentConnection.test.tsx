@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import type { AgentModelOption } from "../../../integrations/agent/agentClient";
+import type { AgentModelOption, ModelVisibility } from "../../../integrations/agent/agentClient";
 import type { ProvidersView } from "../../../integrations/agent/providers";
 import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -138,6 +138,24 @@ describe("useAgentConnection", () => {
     expect(hook.current.modelOptions).toHaveLength(2);
     expect(hook.current.visibleModelOptions).toEqual([]);
     expect(hook.current.agentConnection.readiness).toBe("all_disabled");
+    hook.unmount();
+  });
+
+  it("keeps a plan's model in the visible set without a recommendation or opt-in", async () => {
+    mocks.loadModels.mockResolvedValue([
+      model("deepseek-v4-pro", "future", { recommended: true }),
+      model("future-free", "future", { requiresSubscription: true }),
+    ]);
+    const visibility: { current: ModelVisibility } = { current: { hiddenModels: [], enabledModels: [], entitledModels: ["future-free"] } };
+    const hook = renderHook(() => useAgentConnection(visibility.current));
+    await flushAsync();
+
+    expect(hook.current.visibleModelOptions.map(entry => entry.id)).toEqual(["deepseek-v4-pro", "future-free"]);
+
+    // The plan lapses: the model is no longer entitled and drops back out.
+    visibility.current = { hiddenModels: [], enabledModels: [] };
+    hook.rerender();
+    expect(hook.current.visibleModelOptions.map(entry => entry.id)).toEqual(["deepseek-v4-pro"]);
     hook.unmount();
   });
 

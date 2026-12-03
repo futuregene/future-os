@@ -556,6 +556,11 @@ function ReadyAppShell({
   } = useAgentConnection({
     hiddenModels: appSettings.hiddenModels,
     enabledModels: appSettings.enabledModels,
+    // A plan's models are the ones the reader paid for: they stay in the picker
+    // even when the platform does not recommend them. `active` is the gate — an
+    // expired plan's list must not keep offering models it no longer covers,
+    // and `null` (plan unknown) adds nothing rather than hiding anything.
+    entitledModels: subscriptionActive ? futureSubscription?.eligibleModels : undefined,
   });
 
   const loggedIn = futureSessionStatus === "authenticated";
@@ -2815,6 +2820,7 @@ function ReadyAppShell({
             hasUpdate={hasUpdate}
             initialTab={settingsTab}
             modelOptions={modelOptions}
+            entitledModels={subscriptionActive ? futureSubscription?.eligibleModels : undefined}
             onChangeSettings={changeSettings}
             onClose={() => setSettingsOpen(false)}
             onProvidersChanged={() => void refreshAgentModels()}

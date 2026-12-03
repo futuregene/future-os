@@ -24,11 +24,14 @@ export interface ModelVisibilityPatch {
 export function ModelsPage({
   enabledModels,
   hiddenModels,
+  entitledModels,
   modelOptions,
   onChangeVisibility,
 }: {
   enabledModels: string[];
   hiddenModels: string[];
+  /** Models the active plan pays for (bare ids) — on here, like recommended ones. */
+  entitledModels?: string[];
   modelOptions: AgentModelOption[];
   onChangeVisibility: (next: ModelVisibilityPatch) => void;
 }) {
@@ -46,8 +49,8 @@ export function ModelsPage({
   }, []);
 
   const visibility = useMemo(
-    () => ({ hiddenModels, enabledModels }),
-    [hiddenModels, enabledModels],
+    () => ({ hiddenModels, enabledModels, entitledModels }),
+    [hiddenModels, enabledModels, entitledModels],
   );
   const hidden = useMemo(() => new Set(hiddenModels), [hiddenModels]);
   const isVisible = (model: AgentModelOption) => isModelVisible(model, visibility);
