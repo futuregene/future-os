@@ -115,6 +115,7 @@ import { useUpdateChecker } from "./hooks/useUpdateChecker";
 import { useWindowWidth } from "./hooks/useWindowWidth";
 import { useWorkspaceDialogs } from "./hooks/useWorkspaceDialogs";
 import { MachineBadge } from "./MachineBadge";
+import { ModelSetupDialog } from "./ModelSetupDialog";
 import { OnboardingGate } from "./OnboardingGate";
 import { WorkspaceBadge } from "./WorkspaceBadge";
 import { WorkspaceDialogs } from "./WorkspaceDialogs";
@@ -339,6 +340,11 @@ function ReadyAppShell({
   /** The host whose create-workspace form is open, if any. */
   const [remoteWorkspaceHost, setRemoteWorkspaceHost] = useState<RemotePeer | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  /**
+   * The "no model to send with" dialog (see `ModelSetupDialog`). Opened by the
+   * new-conversation composer when its send has nothing to carry.
+   */
+  const [modelSetupOpen, setModelSetupOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [cheatSheetOpen, setCheatSheetOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("appearance");
@@ -749,6 +755,20 @@ function ReadyAppShell({
     refreshStore,
   });
   /**
+   * What the composer should say when its model list is empty.
+   *
+   * `useModelSelection` only sees the list, so it can say "nothing loaded" but
+   * not *why*. The connection probe knows: a settled, empty catalogue with no
+   * credentials at all is `needs_login`, which is the one case where the answer
+   * is the account rather than model settings. And while the probe has not
+   * answered, the catalogue is genuinely still loading (`modelsLoading`), so the
+   * composer keeps waiting instead of asking for something.
+   */
+  const composerModelsEmptyReason: "no_models" | "all_disabled" | "needs_login" | undefined
+    = modelsEmptyReason === "no_models" && agentConnection.readiness === "needs_login"
+      ? "needs_login"
+      : modelsEmptyReason;
+  /**
    * What the composer's approval badge renders for the open conversation.
    *
    * The app-wide `approvalTier` is only the default a *new* conversation starts
@@ -1088,6 +1108,19 @@ function ReadyAppShell({
   const handleOpenProviders = useCallback(() => {
     setSettingsTab("providers");
     setSettingsOpen(true);
+  }, []);
+
+  /**
+   * Start the FutureOS sign-in flow from anywhere in the shell.
+   *
+   * The account flow lives in the onboarding gate, and `show-onboarding` reopens
+   * that gate in its reconnect mode — which auto-starts the device login instead
+   * of showing the first-launch buttons. Reusing it keeps one entry point for
+   * signing in (`AccountPage` and the remote views already do the same).
+   */
+  const handleSignIn = useCallback(() => {
+    setModelSetupOpen(false);
+    emitFutureEvent("show-onboarding", undefined);
   }, []);
 
   function handleSelectThread(thread: StoredThread) {
@@ -2299,7 +2332,9 @@ function ReadyAppShell({
                               leftPanelExpanded={showLeftPanel}
                               modelId={selectedModelId}
                               modelOptions={visibleModelOptions}
-                              modelsEmptyReason={modelsEmptyReason}
+                              modelsEmptyReason={composerModelsEmptyReason}
+                              modelsLoading={agentConnection.status === "checking"}
+                              onNeedsModel={() => setModelSetupOpen(true)}
                               onAddWorkspace={handleAddWorkspace}
                               onModelChange={changeDraftModel}
                               onOpenModels={handleOpenModels}
@@ -2636,6 +2671,27 @@ function ReadyAppShell({
           onConfirmDeleteThread={() => void confirmDelete()}
           onConfirmRenameThread={() => void confirmRename()}
           onGenerateTitle={() => void generateTitle()}
+        />
+        <ModelSetupDialog
+          communityEdition={communityEdition}
+          connection={agentConnection}
+          loggedIn={loggedIn}
+          onClose={() => setModelSetupOpen(false)}
+          onOpenModels={() => {
+            setModelSetupOpen(false);
+            handleOpenModels();
+          }}
+          onOpenProviders={() => {
+            setModelSetupOpen(false);
+            handleOpenProviders();
+          }}
+          onRetry={() => {
+            setModelSetupOpen(false);
+            void refreshAgentModels();
+          }}
+          onSignIn={handleSignIn}
+          open={modelSetupOpen}
+          reason={composerModelsEmptyReason}
         />
         <WorkspaceDialogs
           deleteDialog={workspaceDeleteDialog}

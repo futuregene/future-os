@@ -66,6 +66,44 @@ it("holds submission while the send path prepares, keeping the typed draft", asy
   }
 });
 
+it("asks for a model instead of sending when there is none, keeping the draft", async () => {
+  // The state that used to be permanent on a fresh install: no account and no
+  // provider, so the catalogue is empty for good. A disabled button with
+  // "Loading models…" beside it told the reader to wait for something that was
+  // never coming; the click now hands over to the caller, and the sentence that
+  // was already typed stays exactly where it is.
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const onSend = vi.fn(async () => {});
+  const onSendBlocked = vi.fn();
+  try {
+    await act(async () => root.render(
+      <Composer onSend={onSend} onSendBlocked={onSendBlocked} modelOptions={[]} sendBlocked />,
+    ));
+    const editor = host.querySelector<HTMLElement>("[role=textbox]")!;
+    expect(host.querySelector("[role=status]")?.textContent).toBe("Sign in or configure a model");
+    const submit = host.querySelector<HTMLButtonElement>("button[type=submit]")!;
+    expect(submit.title).toBe("No model yet: sign in to FutureOS, or configure your own");
+
+    act(() => {
+      editor.textContent = "my first message";
+      editor.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    // Live on purpose: a click is the one way to reach the way out.
+    expect(submit.disabled).toBe(false);
+    await act(async () => host.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
+
+    expect(onSendBlocked).toHaveBeenCalledTimes(1);
+    expect(onSend).not.toHaveBeenCalled();
+    expect(editor.textContent).toBe("my first message");
+  }
+  finally {
+    act(() => root.unmount());
+    host.remove();
+  }
+});
+
 it.each(["accepted", "rejected", "edited"] as const)("handles %s delivery without losing a draft", async (outcome) => {
   const host = document.createElement("div");
   document.body.append(host);
