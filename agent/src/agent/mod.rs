@@ -140,6 +140,18 @@ pub struct Loop {
     pub cumulative_cost_split: Arc<parking_lot::Mutex<crate::models::CostSplit>>,
     /// Last API call's prompt_tokens (actual context size, not cumulative across turns)
     pub last_prompt_tokens: Arc<std::sync::atomic::AtomicI64>,
+    /// Local estimate of the request in flight, captured before the provider is
+    /// called so the `prompt_tokens` it reports can be paired with the estimate
+    /// of that same request (`compaction::PromptAnchor`).
+    pub(crate) current_request_estimate: Arc<std::sync::atomic::AtomicI64>,
+    /// Provider count for the last completed request together with the local
+    /// estimate of the same request; the compaction trigger is anchored on it.
+    /// Shared with the session because the `Loop` is rebuilt per run: without
+    /// that, every new user message would be judged by the inflated heuristic
+    /// total, which is exactly the early-compaction case this exists to fix.
+    /// `None` (fresh session, or just after a checkpoint) falls back to the
+    /// local estimate.
+    pub prompt_anchor: Arc<parking_lot::Mutex<Option<crate::compaction::PromptAnchor>>>,
     /// Set when the provider stream ended without a genuine terminal event.
     /// Read by the run commit path so both the journal and `agent_end` preserve
     /// `incomplete` instead of presenting a truncated prefix as completed.
@@ -196,6 +208,8 @@ impl Loop {
                 crate::models::CostSplit::default(),
             )),
             last_prompt_tokens: Arc::new(std::sync::atomic::AtomicI64::new(0)),
+            current_request_estimate: Arc::new(std::sync::atomic::AtomicI64::new(0)),
+            prompt_anchor: Arc::new(parking_lot::Mutex::new(None)),
             stream_incomplete: Arc::new(AtomicBool::new(false)),
             stream_truncation: Arc::new(parking_lot::Mutex::new(None)),
             model_registry: None,

@@ -443,6 +443,10 @@ impl Loop {
                 reported_input,
                 context_window,
             );
+            // Carry the provider/local pair from the last completed request into
+            // this projection so the threshold compares a calibrated size rather
+            // than the heuristic's inflated one.
+            projected.usage.prompt_anchor = *self.prompt_anchor.lock();
             // The turn's system prompt is the session's own, unchanged. It used to grow a
             // post-checkpoint recall guidance, which the budget had to reserve in advance so
             // committing a checkpoint could not push the next request past admission; with
@@ -483,8 +487,8 @@ impl Loop {
             // matches the turn that was just sent and the provider serves it from cache.
             let compaction_system_prompt = ctx.system_prompt.as_str();
             // The summary request is billed to the session, but it is not the user's
-            // turn: `last_prompt_tokens` drives the compaction threshold and must keep
-            // describing the conversation the agent actually sent.
+            // turn: `last_prompt_tokens` and the prompt anchor must keep describing
+            // the conversation the agent actually sent.
             let compaction_summary_usage: std::sync::Arc<
                 parking_lot::Mutex<Option<crate::types::Usage>>,
             > = std::sync::Arc::new(parking_lot::Mutex::new(None));
@@ -572,6 +576,7 @@ impl Loop {
                     }
                     self.last_prompt_tokens
                         .store(0, std::sync::atomic::Ordering::Relaxed);
+                    *self.prompt_anchor.lock() = None;
                     active_checkpoint = Some((*checkpoint).clone());
                     *self.active_checkpoint.lock() = Some((*checkpoint).clone());
                     if compaction_ticket
@@ -608,15 +613,23 @@ impl Loop {
                 }
             };
             if let Some(manager) = &context_manager {
-                if prompt
+                let local_total = prompt
                     .usage
                     .estimated_input_tokens
-                    .max(prompt.usage.input_tokens.unwrap_or(0))
-                    > manager.input_limit(&prompt)
-                {
+                    .max(prompt.usage.input_tokens.unwrap_or(0));
+                if !manager.admits(&prompt.usage, local_total) {
                     return Err(anyhow!("context input exceeds model capacity after reserving system/tools and output; reduce input or compact history"));
                 }
             }
+            // The request about to be sent, for the provider's usage to pair with
+            // when its `prompt_tokens` arrives. Set here (after compaction and
+            // before the request is built) so every path that reaches the
+            // provider — including a provider-limit retry — records its own
+            // estimate rather than the one from a previous attempt.
+            self.current_request_estimate.store(
+                i64::try_from(prompt.usage.estimated_input_tokens).unwrap_or(i64::MAX),
+                std::sync::atomic::Ordering::Relaxed,
+            );
             let mut work_messages: Vec<AgentMessage> = prompt
                 .messages
                 .into_iter()
@@ -931,6 +944,7 @@ impl Loop {
                                     }
                                     self.last_prompt_tokens
                                         .store(0, std::sync::atomic::Ordering::Relaxed);
+                                    *self.prompt_anchor.lock() = None;
                                     active_checkpoint = Some((*checkpoint).clone());
                                     provider_limit_checkpoint_id =
                                         Some(checkpoint.checkpoint_id.clone());
@@ -2226,6 +2240,20 @@ impl Loop {
         // coarse frame's prompt is an estimate) describes what this call sent.
         self.last_prompt_tokens
             .store(u.prompt_tokens + u.completion_tokens, Ordering::Relaxed);
+        // Pair the provider's own prompt count with the estimate captured for
+        // this request, so the next compaction decision is anchored on what the
+        // provider actually charged plus the growth since. Progressive chunks
+        // are harmless here: the estimate is fixed for the request, and the
+        // last block (the provider's real one) is the one that survives.
+        let estimate = self
+            .current_request_estimate
+            .load(std::sync::atomic::Ordering::Relaxed);
+        if u.prompt_tokens > 0 && estimate > 0 {
+            *self.prompt_anchor.lock() = Some(crate::compaction::PromptAnchor {
+                provider_tokens: u.prompt_tokens as u64,
+                local_estimate: estimate as u64,
+            });
+        }
         match total_usage {
             Some(total) => total.merge_later_chunk(u),
             None => *total_usage = Some(u.clone()),

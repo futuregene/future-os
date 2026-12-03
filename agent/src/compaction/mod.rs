@@ -142,6 +142,67 @@ pub struct ContextUsage {
     pub fixed_input_tokens: u64,
     #[serde(default)]
     pub output_reserve_tokens: u64,
+    /// Anchor for the compaction trigger: the provider's count and the local
+    /// estimate of the same request; see [`Self::admission_estimate`]. Absent
+    /// until a request completes, and cleared when a checkpoint invalidates it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_anchor: Option<PromptAnchor>,
+}
+
+/// A provider-reported request size paired with the local estimate of that same
+/// request.
+///
+/// The local estimator is a character-class heuristic, not the model's
+/// tokenizer: it over-reports CJK text (1.5 tokens per character) and ASCII
+/// (4 characters per token, where code tokenizes nearer 3). Measured against
+/// real `prompt_tokens` on a 262K-token session it ran 1.30-1.44x high, so the
+/// 80% trigger fired at ~60% of the window.
+///
+/// Keeping both numbers for one request lets the trigger anchor on what the
+/// provider actually charged and add only the growth the heuristic sees since,
+/// which cancels the anchor's bias. Fitting a ratio instead would bake one
+/// session's mix of prose, code and tool output into every session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PromptAnchor {
+    /// `prompt_tokens` the provider reported for this request.
+    pub provider_tokens: u64,
+    /// [`ContextUsage::estimated_input_tokens`] of the same request.
+    pub local_estimate: u64,
+}
+
+impl ContextUsage {
+    /// The token count the compaction trigger should compare against the window.
+    ///
+    /// With an anchor, that is the provider's own count for the last request
+    /// plus the heuristic's view of the growth since; without one, the full
+    /// heuristic total. A prompt that shrank below the anchor's own estimate
+    /// also falls back to the heuristic total: the two numbers then describe
+    /// different prompts (a checkpoint landed, a retry dropped a recovery
+    /// message), so the anchor cannot be trusted for this request.
+    ///
+    /// The provider gauge ([`Self::input_tokens`]) stays a floor in the fallback.
+    /// It carries no paired local estimate, so no growth can be added to it, but
+    /// ignoring a provider count when one exists would judge the request on a
+    /// number the provider already contradicted — and understating a prompt is
+    /// the direction that fails at the provider instead of compacting early.
+    ///
+    /// This is the *economic* trigger only. The hard admission bound keeps
+    /// using the local total, so calibration can never let an oversized request
+    /// reach the provider.
+    pub fn admission_estimate(&self, local_total: u64) -> u64 {
+        match self.prompt_anchor {
+            Some(anchor)
+                if anchor.provider_tokens > 0
+                    && anchor.local_estimate > 0
+                    && local_total >= anchor.local_estimate =>
+            {
+                anchor
+                    .provider_tokens
+                    .saturating_add(local_total.saturating_sub(anchor.local_estimate))
+            }
+            _ => local_total.max(self.input_tokens.unwrap_or(0)),
+        }
+    }
 }
 
 /// Outcome of the auxiliary model summary, separate from checkpoint commit success.
@@ -570,6 +631,38 @@ mod tests {
             default_phase(CompactionTrigger::ModelContextDownshift),
             CompactionPhase::PreTurn
         );
+    }
+
+    /// The compaction trigger's basis: the provider's own count for the last
+    /// request plus the heuristic's growth, not the heuristic's total. The
+    /// 1.30-1.44x over-report measured on a real 262K session is what made an
+    /// 80% trigger fire at ~60% of the window.
+    #[test]
+    fn the_admission_estimate_anchors_on_the_provider_and_adds_only_growth() {
+        let usage = ContextUsage {
+            prompt_anchor: Some(PromptAnchor {
+                provider_tokens: 121_000,
+                local_estimate: 175_000,
+            }),
+            ..Default::default()
+        };
+        assert_eq!(usage.admission_estimate(180_000), 126_000);
+        assert_eq!(usage.admission_estimate(250_000), 196_000);
+        // Without an anchor the conservative heuristic total is used, which
+        // compacts early rather than late.
+        assert_eq!(ContextUsage::default().admission_estimate(250_000), 250_000);
+        // A provider gauge without a paired local estimate (a session written by
+        // a build that had no anchor) is a floor, never a smaller basis.
+        let gauge = ContextUsage {
+            input_tokens: Some(70_000),
+            ..Default::default()
+        };
+        assert_eq!(gauge.admission_estimate(1_000), 70_000);
+        assert_eq!(gauge.admission_estimate(250_000), 250_000);
+        // A total below the anchor's own estimate means the pair no longer
+        // describes one prompt (a checkpoint landed, a retry dropped a message),
+        // so the anchor must not be applied.
+        assert_eq!(usage.admission_estimate(170_000), 170_000);
     }
 
     #[test]

@@ -76,6 +76,18 @@ impl ContextManager {
             (self.context_window.max(1) as u64).saturating_sub(self.reserve_tokens.max(0) as u64);
         configured.min(self.input_limit(prompt))
     }
+
+    /// Hard admission for one request: its *local* total must fit the window.
+    ///
+    /// Deliberately not the calibrated estimate. Calibration corrects a
+    /// systematic over-report on text the heuristic knows how to classify; a
+    /// prompt whose mix tokenizes worse than the heuristic assumes could pass it
+    /// and still be rejected by the provider. So the calibrated value only moves
+    /// the economic trigger ([`Self::effective_trigger`]), while the request path
+    /// keeps bounding the local total.
+    pub(crate) fn admits(&self, usage: &super::ContextUsage, local_total: u64) -> bool {
+        local_total <= self.input_limit_for_usage(usage)
+    }
 }
 
 #[cfg(test)]
@@ -90,6 +102,60 @@ mod tests {
         assert_eq!(trigger_tokens(128_000), 102_400);
         assert_eq!(trigger_tokens(32_000), 25_600);
     }
+    /// Calibration moves only the economic trigger. A prompt the heuristic
+    /// places above the window must stay rejected even when the anchor would
+    /// place it below: the anchor corrects a bias on text the heuristic knows,
+    /// and it must never license a request the provider would refuse.
+    #[test]
+    fn calibration_never_admits_a_prompt_above_the_hard_bound() {
+        let window = 262_144;
+        let (reserve_tokens, keep_recent_tokens) = super::super::context_token_budgets(window);
+        let manager = ContextManager {
+            enabled: true,
+            reserve_tokens,
+            keep_recent_tokens,
+            context_window: window,
+            model: "deepseek-flash".into(),
+        };
+        let usage = super::super::ContextUsage {
+            output_reserve_tokens: 32_768,
+            prompt_anchor: Some(super::super::PromptAnchor {
+                provider_tokens: 120_000,
+                local_estimate: 170_000,
+            }),
+            ..Default::default()
+        };
+        assert_eq!(manager.input_limit_for_usage(&usage), 227_328);
+        assert!(!manager.admits(&usage, 240_000));
+        // …while the calibrated figure would have looked comfortable.
+        assert!(usage.admission_estimate(240_000) < manager.input_limit_for_usage(&usage));
+    }
+
+    /// The trigger can never sit above the bound that actually admits a
+    /// request, or compaction would be skipped on prompts the request path
+    /// still rejects.
+    #[test]
+    fn the_economic_trigger_never_exceeds_the_admission_bound() {
+        for window in [8_192, 128_000, 262_144, 1_000_000] {
+            let (reserve_tokens, keep_recent_tokens) = super::super::context_token_budgets(window);
+            let manager = ContextManager {
+                enabled: true,
+                reserve_tokens,
+                keep_recent_tokens,
+                context_window: window,
+                model: "m".into(),
+            };
+            let mut prompt = super::super::project_prompt_context(&[], None, None, window as u64);
+            set_request_budget(&mut prompt, "s", &[], window / 8);
+            assert!(
+                manager.effective_trigger(&prompt) <= manager.input_limit(&prompt),
+                "window {window}: trigger {} exceeds admission {}",
+                manager.effective_trigger(&prompt),
+                manager.input_limit(&prompt)
+            );
+        }
+    }
+
     #[test]
     fn overhead_and_output_reserve_are_counted() {
         let mut prompt = super::super::project_prompt_context(&[], None, None, 128_000);
