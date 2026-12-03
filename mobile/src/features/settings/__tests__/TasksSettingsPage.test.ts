@@ -327,8 +327,21 @@ test("edits every trigger shape and sends only its own fields", async () => {
   expect(await save()).toMatchObject({ triggerKind: "schedule", trigger: { mode: "once", date: "2026-12-24", time: "18:00" } });
 
   await act(async () => chip("tasks.triggerMode.interval").props.onPress());
-  await act(async () => input("tasks.form.everyMinutes").props.onChangeText("45"));
+  await act(async () => input("tasks.form.every").props.onChangeText("45"));
   expect(await save()).toMatchObject({ triggerKind: "schedule", trigger: { mode: "interval", every_minutes: 45 } });
+
+  // A cadence under a minute keeps its seconds: the scheduler honours one
+  // second as the floor, so 5 s must not be rounded up to a minute.
+  await act(async () => chip("tasks.triggerMode.interval").props.onPress());
+  await act(async () => input("tasks.form.every").props.onChangeText("5"));
+  await act(async () => chip("tasks.form.unit.s").props.onPress());
+  expect(await save()).toMatchObject({ triggerKind: "schedule", trigger: { mode: "interval", every_seconds: 5 } });
+
+  // Hours are stored in minutes, the unit every older client reads.
+  await act(async () => chip("tasks.triggerMode.interval").props.onPress());
+  await act(async () => input("tasks.form.every").props.onChangeText("3"));
+  await act(async () => chip("tasks.form.unit.h").props.onPress());
+  expect(await save()).toMatchObject({ triggerKind: "schedule", trigger: { mode: "interval", every_minutes: 180 } });
 
   await act(async () => chip("tasks.triggerMode.daily").props.onPress());
   expect(await save()).toMatchObject({ triggerKind: "schedule", trigger: { mode: "daily", time: "18:00" } });
@@ -700,6 +713,66 @@ test("creates a chat task that needs no directory and returns to the list", asyn
   expect(sections()).toContain("tasks.title");
 });
 
+test("creates a command task with a line, a deadline and a directory instead of a prompt", async () => {
+  await act(async () => button("tasks.new").props.onPress());
+  await act(async () => input("tasks.form.name").props.onChangeText("nightly"));
+  await act(async () => chip("tasks.form.actionCommand").props.onPress());
+
+  // A command has no agent turn: the prompt, conversation type, model and
+  // thinking chips are gone, and the line, its deadline and the directory it
+  // runs in are asked for instead.
+  expect(tree.root.findAllByType(TextInput).some(node => node.props.accessibilityLabel === "tasks.form.prompt")).toBe(false);
+  expect(input("tasks.form.command")).toBeTruthy();
+  expect(input("tasks.form.commandTimeout")).toBeTruthy();
+  expect(input("tasks.form.cwdPath")).toBeTruthy();
+  expect(texts()).toContain("tasks.form.problem.command");
+
+  // A line without a directory is still refused, and the directory is named:
+  // it is where the line runs.
+  await act(async () => input("tasks.form.command").props.onChangeText("./scripts/nightly.sh --quiet"));
+  expect(texts()).toContain("tasks.form.problem.cwd");
+
+  await act(async () => chip("future-os").props.onPress());
+  await act(async () => input("tasks.form.commandTimeout").props.onChangeText("90"));
+  await act(async () => chip("tasks.triggerMode.daily").props.onPress());
+  await act(async () => button("tasks.form.save").props.onPress());
+
+  expect(mockRemote.createTask).toHaveBeenCalledWith(expect.objectContaining({
+    name: "nightly",
+    action: "command",
+    command: "./scripts/nightly.sh --quiet",
+    commandTimeoutSecs: 90,
+    cwd: "/Users/me/future-os",
+    triggerKind: "schedule",
+    trigger: { mode: "daily", time: "09:00" },
+  }));
+});
+
+test("edits a command task in place, keeping its deadline", async () => {
+  detail = taskDetail({
+    action: "command",
+    command: "./scripts/nightly.sh",
+    commandTimeoutSecs: 90,
+    modelId: null,
+    thinkingLevel: null,
+  } as Partial<RemoteTaskDetail>);
+  await remount();
+  await openTask();
+
+  // The editor opens on the command action with its stored line and deadline.
+  expect(chip("tasks.form.actionCommand").props.accessibilityState.selected).toBe(true);
+  expect(input("tasks.form.command").props.value).toBe("./scripts/nightly.sh");
+  expect(input("tasks.form.commandTimeout").props.value).toBe("90");
+
+  await act(async () => input("tasks.form.command").props.onChangeText("./scripts/nightly.sh --fast"));
+  await act(async () => button("tasks.form.save").props.onPress());
+  expect(mockRemote.updateTask).toHaveBeenCalledWith("tsk_1", expect.objectContaining({
+    action: "command",
+    command: "./scripts/nightly.sh --fast",
+    commandTimeoutSecs: 90,
+  }));
+});
+
 test("cancels a new task without writing anything", async () => {
   await act(async () => button("tasks.new").props.onPress());
   await act(async () => input("tasks.form.name").props.onChangeText("half-typed"));
@@ -998,7 +1071,7 @@ test("falls back on a blanked trigger field instead of sending nonsense", async 
   // The save landed, so the form closed; open it again for the next shape.
   await act(async () => settingsToggle().props.onPress());
   await act(async () => chip("tasks.triggerMode.interval").props.onPress());
-  await act(async () => input("tasks.form.everyMinutes").props.onChangeText(""));
+  await act(async () => input("tasks.form.every").props.onChangeText(""));
   await act(async () => button("tasks.form.save").props.onPress());
   expect(mockRemote.updateTask).toHaveBeenLastCalledWith("tsk_1", expect.objectContaining({ trigger: { mode: "interval", every_minutes: 1 } }));
 
@@ -1070,7 +1143,8 @@ const storedDraft = (overrides: Record<string, unknown> = {}) => ({
     mode: "daily",
     date: "",
     time: "07:30",
-    everyMinutes: "60",
+    everyValue: "60",
+    everyUnit: "m",
     days: "mon",
     day: "1",
     month: "12",

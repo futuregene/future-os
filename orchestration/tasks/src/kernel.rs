@@ -86,6 +86,85 @@ pub fn finish_note(answer_chars: usize, last_tool: Option<&str>) -> String {
     )
 }
 
+// ─── command actions ──────────────────────────────────────────────────────
+
+/// The ledger's `finish_reason` for a command action that ran to a terminal
+/// state. A spawn failure and a timeout have their own tokens (`error`,
+/// `timeout`); this is only for a process that actually exited.
+pub fn command_finish_reason(exit_code: Option<i32>) -> &'static str {
+    use crate::types::finish_reason as fr;
+    match exit_code {
+        Some(0) => fr::COMMAND_SUCCEEDED,
+        _ => fr::COMMAND_FAILED,
+    }
+}
+
+/// One line saying what the process did: exit code, or how it was stopped,
+/// and how long it took.
+pub fn command_status_line(
+    exit_code: Option<i32>,
+    timed_out: bool,
+    timeout_secs: u64,
+    duration_ms: i64,
+) -> String {
+    let outcome = if timed_out {
+        format!("killed after {timeout_secs}s")
+    } else {
+        match exit_code {
+            Some(code) => format!("exit {code}"),
+            // No code and no timeout: the process died on a signal.
+            None => "killed by signal".to_string(),
+        }
+    };
+    format!("{outcome} · {}", format_elapsed(duration_ms))
+}
+
+/// Milliseconds as something a person reads: sub-second, then seconds, then
+/// minutes. Used for a command's duration in its result summary.
+pub fn format_elapsed(duration_ms: i64) -> String {
+    let ms = duration_ms.max(0);
+    if ms < 1_000 {
+        return format!("{ms}ms");
+    }
+    let seconds = ms as f64 / 1000.0;
+    if seconds < 60.0 {
+        return format!("{seconds:.1}s");
+    }
+    let whole = ms / 1000;
+    format!("{}m{:02}s", whole / 60, whole % 60)
+}
+
+/// The text a command run records: the line, its outcome, and the captured
+/// output.
+///
+/// This is both what the run's summary is cut from and what `future task
+/// output` prints in full, so the head of it has to answer "what ran and how
+/// did it end" on its own — a list that only showed stdout could not tell a
+/// command that printed nothing and succeeded from one that never started.
+pub fn command_output(
+    command: &str,
+    exit_code: Option<i32>,
+    timed_out: bool,
+    timeout_secs: u64,
+    duration_ms: i64,
+    stdout: &str,
+    stderr: &str,
+) -> String {
+    let mut text = format!(
+        "$ {command}\n{}",
+        command_status_line(exit_code, timed_out, timeout_secs, duration_ms)
+    );
+    if !stdout.trim().is_empty() {
+        text.push('\n');
+        text.push_str(stdout.trim_end());
+    }
+    if !stderr.trim().is_empty() {
+        text.push_str("\n\n--- stderr ---\n");
+        text.push_str(stderr.trim_end());
+    }
+    text
+}
+
 /// Truncate to `max` bytes, keeping the head (context) and tail (conclusion)
 /// with a single `…` marker. Byte-budget safe for any UTF-8 content.
 ///
@@ -134,7 +213,16 @@ pub enum ScheduleMode {
         time: String,
     },
     Interval {
+        /// Whole minutes between runs. The stored unit for every cadence long
+        /// enough to be a whole number of minutes — including rows written
+        /// before second-level intervals existed, which carry only this field.
+        #[serde(default)]
         every_minutes: i64,
+        /// Whole seconds between runs: what a cadence shorter than a minute is
+        /// stored with. When both are present this one wins, so a hand-edited
+        /// trigger cannot be scheduled at a coarser rate than it asks for.
+        #[serde(default)]
+        every_seconds: Option<i64>,
         /// Where the cadence counts from. Absent (or 0) means "from now": the
         /// form that writes this schedule does not stamp a start, and a required
         /// field made every interval task unparseable — it was created, listed
@@ -167,6 +255,28 @@ pub fn parse_schedule(trigger_json: &serde_json::Value) -> Option<ScheduleMode> 
     serde_json::from_value(trigger_json.clone()).ok()
 }
 
+/// The smallest interval the scheduler honours: one second.
+///
+/// Sub-second cadences are refused rather than rounded up silently: a run
+/// opens a conversation and spends a model call, so "every 200 ms" is not a
+/// schedule, it is a loop, and the honest answer is that this trigger does not
+/// schedule anything.
+pub const MIN_INTERVAL_MS: i64 = 1_000;
+
+/// The step between two runs of an interval schedule, in milliseconds.
+///
+/// `None` when the trigger names no positive interval — the caller then reports
+/// no next slot instead of inventing a cadence nobody asked for. Seconds win
+/// over minutes when both are stored, and the result is never below
+/// [`MIN_INTERVAL_MS`].
+pub fn interval_step_ms(every_minutes: i64, every_seconds: Option<i64>) -> Option<i64> {
+    let ms = match every_seconds {
+        Some(seconds) if seconds > 0 => seconds.saturating_mul(1_000),
+        _ => every_minutes.max(0).saturating_mul(60_000),
+    };
+    (ms >= MIN_INTERVAL_MS).then_some(ms)
+}
+
 /// Compute the next due epoch-ms strictly after `after_ms` for a schedule.
 /// Returns `None` for `manual`, `once` already past, or an unparseable trigger.
 ///
@@ -188,7 +298,7 @@ pub fn next_due(task: &Task, after_ms: i64) -> Option<i64> {
 }
 
 fn next_due_for_mode(mode: &ScheduleMode, after_ms: i64, tz: Tz) -> Option<i64> {
-    use chrono::{DateTime, Duration, TimeZone};
+    use chrono::{DateTime, TimeZone};
     let after = DateTime::from_timestamp_millis(after_ms)?.with_timezone(&tz);
     match mode {
         ScheduleMode::Once { date, time } => {
@@ -198,11 +308,10 @@ fn next_due_for_mode(mode: &ScheduleMode, after_ms: i64, tz: Tz) -> Option<i64> 
         }
         ScheduleMode::Interval {
             every_minutes,
+            every_seconds,
             anchor,
         } => {
-            let step = Duration::minutes(*every_minutes)
-                .num_milliseconds()
-                .max(60_000);
+            let step = interval_step_ms(*every_minutes, *every_seconds)?;
             // `anchor <= after_ms` covers both "the anchor passed" and "there is
             // no anchor": with 0 the next slot is one step from now, which is
             // what "every N minutes" means when the cadence was just created.
@@ -651,7 +760,7 @@ pub fn compose_run_prompt(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::{SessionPolicy, SessionRetention, Task, TriggerKind};
+    use crate::types::{SessionPolicy, SessionRetention, Task, TaskAction, TriggerKind};
     use chrono::{Local, NaiveDate, TimeZone, Timelike};
 
     fn task(trigger: serde_json::Value, kind: TriggerKind) -> Task {
@@ -661,6 +770,7 @@ mod tests {
             enabled: true,
             prompt: "p".into(),
             prompt_version: 1,
+            action: TaskAction::Prompt,
             cwd: "/tmp".into(),
             model_id: None,
             thinking_level: None,
@@ -1348,6 +1458,7 @@ mod tests {
             mode,
             ScheduleMode::Interval {
                 every_minutes: 30,
+                every_seconds: None,
                 anchor: 0
             }
         );
@@ -1372,6 +1483,67 @@ mod tests {
             next_due(&task, now + 31 * 60_000).unwrap(),
             now + 60 * 60_000
         );
+    }
+
+    /// A cadence shorter than a minute is stored in seconds and keeps its grid:
+    /// the first slot is one step away, a slot reached exactly moves on by a
+    /// step, and a late tick lands on the next grid point instead of replaying
+    /// the slots it missed.
+    #[test]
+    fn a_second_level_interval_stays_on_its_grid() {
+        let anchor = 1_700_000_000_000_i64;
+        let mut t = task(
+            serde_json::json!({"mode":"interval","every_seconds":5,"anchor":anchor}),
+            TriggerKind::Schedule,
+        );
+        assert_eq!(next_due(&t, anchor), Some(anchor + 5_000));
+        assert_eq!(next_due(&t, anchor + 1_500), Some(anchor + 5_000));
+        assert_eq!(next_due(&t, anchor + 5_000), Some(anchor + 10_000));
+        // 7.3 s late: the next grid point, not a burst of the two missed ones.
+        assert_eq!(next_due(&t, anchor + 12_300), Some(anchor + 15_000));
+
+        // Without an anchor the first slot is one step from now — the same rule
+        // the minute form uses.
+        t.trigger_json = serde_json::json!({"mode":"interval","every_seconds":5});
+        let now = 1_700_000_123_000_i64;
+        assert_eq!(next_due(&t, now), Some(now + 5_000));
+    }
+
+    /// A trigger that names no positive interval schedules nothing rather than
+    /// inventing a cadence, and the one-second floor is the smallest honoured.
+    #[test]
+    fn an_interval_below_one_second_is_not_a_schedule() {
+        let after = 1_700_000_000_000_i64;
+        for trigger in [
+            serde_json::json!({"mode":"interval"}),
+            serde_json::json!({"mode":"interval","every_minutes":0}),
+            serde_json::json!({"mode":"interval","every_seconds":0}),
+            serde_json::json!({"mode":"interval","every_seconds":-5}),
+        ] {
+            let t = task(trigger.clone(), TriggerKind::Schedule);
+            assert_eq!(next_due(&t, after), None, "{trigger}");
+        }
+
+        // One second is the floor, stored either way.
+        let one_second = task(
+            serde_json::json!({"mode":"interval","every_seconds":1,"anchor":after}),
+            TriggerKind::Schedule,
+        );
+        assert_eq!(next_due(&one_second, after), Some(after + 1_000));
+        assert_eq!(
+            interval_step_ms(0, Some(1)),
+            Some(MIN_INTERVAL_MS),
+            "the floor is a named constant, not a magic number at each call site"
+        );
+    }
+
+    /// When a trigger carries both units, the finer one wins, so a hand-edited
+    /// row cannot be scheduled more slowly than the seconds it names.
+    #[test]
+    fn seconds_win_over_minutes_when_both_are_stored() {
+        assert_eq!(interval_step_ms(5, Some(2)), Some(2_000));
+        assert_eq!(interval_step_ms(5, None), Some(300_000));
+        assert_eq!(interval_step_ms(5, Some(0)), Some(300_000));
     }
 
     #[test]
@@ -1632,5 +1804,49 @@ mod finish_reason_tests {
             finish_note(0, Some("  ")),
             "answer: 0 chars · last tool call: none"
         );
+    }
+
+    // ─── command actions ──────────────────────────────────────────────────
+
+    /// A command's exit code is the only thing that decides success; a process
+    /// killed by a signal never reads as one.
+    #[test]
+    fn a_command_s_outcome_is_named_by_its_exit_code() {
+        use crate::types::finish_reason as fr;
+        assert_eq!(command_finish_reason(Some(0)), fr::COMMAND_SUCCEEDED);
+        assert_eq!(command_finish_reason(Some(1)), fr::COMMAND_FAILED);
+        assert_eq!(command_finish_reason(Some(-1)), fr::COMMAND_FAILED);
+        assert_eq!(command_finish_reason(None), fr::COMMAND_FAILED);
+    }
+
+    #[test]
+    fn durations_read_in_the_unit_that_fits() {
+        assert_eq!(format_elapsed(0), "0ms");
+        assert_eq!(format_elapsed(999), "999ms");
+        assert_eq!(format_elapsed(1_000), "1.0s");
+        assert_eq!(format_elapsed(3_400), "3.4s");
+        assert_eq!(format_elapsed(60_000), "1m00s");
+        assert_eq!(format_elapsed(125_000), "2m05s");
+        // A clock that went backwards cannot print a negative duration.
+        assert_eq!(format_elapsed(-5), "0ms");
+    }
+
+    /// The recorded text leads with what ran and how it ended, because that is
+    /// what a list or a reader sees first — stdout alone could not tell a
+    /// command that printed nothing and succeeded from one that never started.
+    #[test]
+    fn command_output_leads_with_the_line_and_the_outcome() {
+        let text = command_output("echo hi", Some(0), false, 60, 12, "hi\n", "");
+        assert_eq!(text, "$ echo hi\nexit 0 · 12ms\nhi");
+
+        let failed = command_output("false", Some(1), false, 60, 5, "", "boom\n");
+        assert_eq!(failed, "$ false\nexit 1 · 5ms\n\n--- stderr ---\nboom");
+
+        let killed = command_output("sleep 9", None, true, 1, 1_200, "partial", "");
+        assert_eq!(killed, "$ sleep 9\nkilled after 1s · 1.2s\npartial");
+
+        // A silent success is still a report, not an empty string.
+        let silent = command_output("true", Some(0), false, 60, 3, "", "");
+        assert_eq!(silent, "$ true\nexit 0 · 3ms");
     }
 }

@@ -517,6 +517,53 @@ describe("tool activity", () => {
     expect(shape(projection)).toEqual(["activity(shell,failed)"]);
   });
 
+  it.each([false, true])("keeps queued inputs pending until their results arrive (failed=%s)", (failed) => {
+    const projector = createRunProjector();
+    const first = { tool_id: "t1", tool_name: "read" };
+    const second = { tool_id: "t2", tool_name: "shell" };
+    const pending = projector.ingest([
+      event("tool_start", { ...first, phase: "input" }),
+      event("tool_start", { ...second, phase: "input" }),
+      event("tool_start", { ...first, phase: "execution" }),
+      event("tool_end", { tool_id: first.tool_id }),
+    ]);
+    expect(shape(pending)).toEqual(["activity(read,completed)", "activity(shell,running)"]);
+
+    const completed = projector.ingest([
+      event("tool_start", { ...second, phase: "execution" }),
+      event("tool_end", { ...second, is_error: failed }),
+      event("agent_end", {}),
+    ]);
+    expect(shape(completed)).toEqual([
+      "activity(read,completed)",
+      `activity(shell,${failed ? "failed" : "completed"})`,
+    ]);
+  });
+
+  it.each([false, true])("uses a late result to correct an inferred interruption (named=%s)", (named) => {
+    const projector = createRunProjector();
+    const before = projector.ingest([
+      event("tool_start", { tool_id: "t1", tool_name: "shell", phase: "execution" }),
+      event("tool_start", { tool_id: "t2", tool_name: "read", phase: "execution" }),
+      event("tool_end", { tool_id: "t2" }),
+    ]);
+    expect(shape(before)).toEqual(["activity(shell,interrupted)", "activity(read,completed)"]);
+
+    const after = projector.ingest([
+      event("tool_end", { tool_id: "t1", ...(named ? { tool_name: "shell" } : {}), is_error: true }),
+    ]);
+    expect(shape(after)).toEqual(["activity(shell,failed)", "activity(read,completed)"]);
+  });
+
+  it("prefers a started call to a newer input when a result omits its id", () => {
+    const projection = buildAssistantRunProjection([
+      event("tool_start", { phase: "execution", tool_id: "t1", tool_name: "shell" }),
+      event("tool_start", { phase: "input", tool_id: "t2", tool_name: "shell" }),
+      event("tool_end", { tool_name: "shell" }),
+    ]);
+    expect(shape(projection)).toEqual(["activity(shell,completed)", "activity(shell,running)"]);
+  });
+
   it("settles a call whose end never arrived when a later call reports by id", () => {
     // Calls run strictly in order, so t2 reporting proves t1 had stopped. Its
     // own end was lost; leaving it "running" would show live progress in the

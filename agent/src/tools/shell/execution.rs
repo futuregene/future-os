@@ -1,5 +1,23 @@
 use super::super::*;
 use super::*;
+use crate::sandbox::{McpBroker, SANDBOX_MCP_BROKER_ENV};
+
+async fn start_mcp_broker() -> Option<McpBroker> {
+    let home = crate::utils::future_home_opt()?;
+    match McpBroker::start(home).await {
+        Ok(broker) => Some(broker),
+        Err(error) => {
+            tracing::warn!("could not start the sandbox MCP broker: {error}");
+            None
+        }
+    }
+}
+
+fn mcp_broker_value(broker: Option<&McpBroker>) -> &std::ffi::OsStr {
+    broker
+        .map(McpBroker::env_value)
+        .unwrap_or_else(|| std::ffi::OsStr::new(""))
+}
 
 /// Pre-execution escalation: the model explicitly asked for unsandboxed
 /// execution. Returns the decision-driven outcome to propagate, or None when
@@ -209,10 +227,24 @@ pub(crate) async fn spawn_windows_restricted_shell(
     cwd: &Path,
     approved_capability: Option<&crate::sandbox::windows_request::ApprovedWriteCapability>,
 ) -> Result<String> {
-    let mut env_overrides = vec![(
-        std::ffi::OsString::from("PWD"),
-        cwd.as_os_str().to_os_string(),
-    )];
+    let mcp_broker = start_mcp_broker().await;
+    let mut env_overrides = vec![
+        (
+            std::ffi::OsString::from("PWD"),
+            cwd.as_os_str().to_os_string(),
+        ),
+        (
+            std::ffi::OsString::from(crate::sandbox::SANDBOX_MCP_DIR_ENV),
+            sandbox
+                .sandbox_mcp_dir()
+                .map(|path| path.as_os_str().to_os_string())
+                .unwrap_or_default(),
+        ),
+        (
+            std::ffi::OsString::from(SANDBOX_MCP_BROKER_ENV),
+            mcp_broker_value(mcp_broker.as_ref()).to_os_string(),
+        ),
+    ];
     if let Some(path) = path_with_own_dir(std::env::current_exe()) {
         env_overrides.push((std::ffi::OsString::from("PATH"), path.into()));
     }
@@ -265,6 +297,7 @@ pub(crate) async fn spawn_windows_restricted_shell(
         },
         _ = wait_for_interrupt(interrupt_flag) => Completion::Interrupted,
     };
+    drop(mcp_broker);
     if matches!(&completion, Completion::Timeout | Completion::Interrupted) {
         child.terminate();
         let _ = child.wait().await;
@@ -486,6 +519,7 @@ async fn spawn_shell_impl(
         ));
     }
     let report_digest = prepared.boundary.policy_digest.clone();
+    let wrapped = prepared.boundary.backend != crate::sandbox::backend::ShellBackend::Plain;
     let expects_report =
         prepared.boundary.backend == crate::sandbox::backend::ShellBackend::LinuxBubblewrap;
     if expects_report {
@@ -497,6 +531,17 @@ async fn spawn_shell_impl(
     #[cfg(windows)]
     let _ = (&report_digest, &mut report_reader);
     child.current_dir(&cwd).env("PWD", &cwd);
+    let mcp_broker = if wrapped {
+        start_mcp_broker().await
+    } else {
+        None
+    };
+    if wrapped {
+        child.env(
+            SANDBOX_MCP_BROKER_ENV,
+            mcp_broker_value(mcp_broker.as_ref()),
+        );
+    }
     // Prepend the agent binary's directory to PATH so bundled tools in the
     // same directory are discoverable by shell commands. (map + discard: a
     // lone if-let closing brace here collected a phantom zero-count region.)
@@ -652,6 +697,7 @@ async fn spawn_shell_impl(
 
     #[cfg(not(windows))]
     {
+        drop(mcp_broker);
         // `outcome?` keeps the (injection-proof) read/wait error edge on the
         // same line as the success pattern — no unreachable match arm.
         let status = match read_result {

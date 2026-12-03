@@ -1673,6 +1673,12 @@ export interface MockTask {
   enabled: boolean;
   prompt: string;
   promptVersion: number;
+  /** `prompt` (the agent runs the prompt) or `command` (a line runs directly). */
+  action?: string;
+  /** The line a command task runs; absent on a prompt task. */
+  command?: string | null;
+  /** A command's deadline in seconds; absent means the host's one-hour default. */
+  commandTimeoutSecs?: number | null;
   cwd: string;
   modelId: string | null;
   thinkingLevel: string | null;
@@ -1832,6 +1838,45 @@ export const tasks: MockTask[] = [
       errorMessage: null,
     },
   },
+  // A command task: it runs a line and records the exit code, with no model
+  // call and no conversation — the detail page shows the line instead of the
+  // model, thinking level and session rows.
+  {
+    id: "tsk_quote_archive",
+    name: "收盘行情归档",
+    enabled: true,
+    prompt: "",
+    promptVersion: 1,
+    action: "command",
+    command: "./scripts/archive_quotes.sh --since yesterday",
+    commandTimeoutSecs: 900,
+    cwd: "~/future-os",
+    modelId: null,
+    thinkingLevel: null,
+    sessionPolicy: "new",
+    sessionRetention: "keep",
+    conversationMode: "workspace",
+    triggerKind: "schedule",
+    trigger: { mode: "daily", time: "16:30" },
+    depJoin: "all",
+    nextDueAt: now + 3 * hour,
+    queued: false,
+    depCount: 0,
+    latestRun: {
+      id: "trn_quote_1",
+      kind: "main",
+      origin: "schedule",
+      status: "completed",
+      dueAt: now - 21 * hour,
+      threadId: null,
+      sessionId: null,
+      startedAt: now - 21 * hour,
+      finishedAt: now - 21 * hour + 90_000,
+      promptVersion: null,
+      resultSummary: "$ ./scripts/archive_quotes.sh --since yesterday\nexit 0 · 2.1s\n写入 data/quotes/2026-12-01.parquet（842 行）",
+      errorMessage: null,
+    },
+  },
 ];
 
 /** Runs of one task, newest first (the panel's `list_task_runs`). */
@@ -1874,6 +1919,7 @@ export const taskRuns: Record<string, MockTaskRun[]> = {
   ],
   tsk_notify: [tasks[3]!.latestRun!],
   tsk_month_end: [],
+  tsk_quote_archive: [tasks[4]!.latestRun!],
 };
 
 /** Dependency edges, keyed by downstream task (the panel's `list_task_deps`). */

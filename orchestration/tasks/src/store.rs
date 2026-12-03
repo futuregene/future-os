@@ -11,7 +11,7 @@ use anyhow::{Context, Result};
 use rusqlite::{params, Connection};
 use std::path::{Path, PathBuf};
 
-pub const STORE_SCHEMA_VERSION: i64 = 5;
+pub const STORE_SCHEMA_VERSION: i64 = 6;
 pub const STORE_FILE: &str = "tasks.db";
 pub const STORE_DIR: &str = "tasks";
 
@@ -25,15 +25,17 @@ const TASK_COLUMNS: &str = "
     -- Appended rather than slotted next to `thinking_level`: `task_from_row`
     -- reads these positionally, so growing the list at the end keeps every
     -- older index where it was.
-    timezone";
+    timezone, action, command, command_timeout_secs";
 
 const SQL_INSERT_TASK: &str = "
     INSERT INTO tasks (
         id, name, enabled, prompt, prompt_version, cwd, model_id, thinking_level,
         session_policy, conversation_mode, thread_id, trigger_kind, trigger_json,
         next_due_at, pending_request_at, pending_origin, pending_actor,
-        session_retention, created_at, updated_at, deleted_at, timezone
-    ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22)";
+        session_retention, created_at, updated_at, deleted_at, timezone,
+        action, command, command_timeout_secs
+    ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,
+              ?23,?24,?25)";
 
 const SQL_UPDATE_TASK: &str = "
     UPDATE tasks SET
@@ -41,7 +43,8 @@ const SQL_UPDATE_TASK: &str = "
         thinking_level=?8, session_policy=?9, conversation_mode=?10, thread_id=?11,
         trigger_kind=?12, trigger_json=?13, next_due_at=?14,
         pending_request_at=?15, pending_origin=?16, pending_actor=?17,
-        session_retention=?18, updated_at=?19, deleted_at=?20, timezone=?21
+        session_retention=?18, updated_at=?19, deleted_at=?20, timezone=?21,
+        action=?22, command=?23, command_timeout_secs=?24
     WHERE id=?1";
 
 /// `(enabled = 1)` plus "due now or explicitly requested" — the tick's query.
@@ -51,6 +54,14 @@ const SQL_DUE_TASKS: &str = "
       AND (pending_request_at IS NOT NULL
            OR (trigger_kind = 'schedule' AND next_due_at IS NOT NULL AND next_due_at <= ?1))
     ORDER BY next_due_at, created_at";
+
+/// The earliest slot still ahead among live scheduled tasks. The tick loop
+/// sleeps until it when it is sooner than the loop's own cadence, so a
+/// second-level interval fires on its interval instead of on the cadence.
+const SQL_NEXT_SCHEDULED_DUE: &str = "
+    SELECT MIN(next_due_at) FROM tasks
+    WHERE deleted_at IS NULL AND enabled = 1
+      AND trigger_kind = 'schedule' AND next_due_at IS NOT NULL";
 
 /// The `task_runs` column list (see `TASK_COLUMNS`).
 /// The run's small columns: `result_text` (the saved answer) is deliberately
@@ -211,6 +222,24 @@ const MIGRATIONS: &[Migration] = &[
         "owner",
         "ALTER TABLE task_runs ADD COLUMN owner TEXT",
     ),
+    // What a run does: submit the prompt to the agent (the original action,
+    // and the only one until now), or run a command line on the host. Rows
+    // written before this existed are prompt tasks — that is what they were.
+    Add(
+        "tasks",
+        "action",
+        "ALTER TABLE tasks ADD COLUMN action TEXT NOT NULL DEFAULT 'prompt'",
+    ),
+    Add(
+        "tasks",
+        "command",
+        "ALTER TABLE tasks ADD COLUMN command TEXT",
+    ),
+    Add(
+        "tasks",
+        "command_timeout_secs",
+        "ALTER TABLE tasks ADD COLUMN command_timeout_secs INTEGER",
+    ),
 ];
 
 /// The full schema. Single source of truth for a fresh database (see the
@@ -246,6 +275,12 @@ CREATE TABLE IF NOT EXISTS tasks (
   -- IANA zone the schedule's wall-clock times are in; NULL = the host's zone,
   -- else Beijing (a row from before the setting existed, or a hand-written one).
   timezone         TEXT,
+  -- What a run does: 'prompt' (submit `prompt` to the agent) or 'command'
+  -- (run `command` on the platform shell). `command_timeout_secs` bounds a
+  -- command; NULL = the kernel's default.
+  action           TEXT NOT NULL DEFAULT 'prompt',
+  command          TEXT,
+  command_timeout_secs INTEGER,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL,
   deleted_at INTEGER
@@ -493,6 +528,9 @@ impl Store {
             task.updated_at,
             task.deleted_at,
             task.timezone,
+            action_str(&task.action),
+            task.action.command(),
+            action_timeout(&task.action),
         ];
         if let Err(err) = self.conn.execute(SQL_INSERT_TASK, values) {
             return Err(self.explain_write_error(err, &task.name));
@@ -523,6 +561,9 @@ impl Store {
             task.updated_at,
             task.deleted_at,
             task.timezone,
+            action_str(&task.action),
+            task.action.command(),
+            action_timeout(&task.action),
         ];
         if let Err(err) = self.conn.execute(SQL_UPDATE_TASK, values) {
             return Err(self.explain_write_error(err, &task.name));
@@ -589,6 +630,20 @@ impl Store {
         let rows = stmt.query_map(params![now_ms], task_from_row)?;
         rows.collect::<rusqlite::Result<Vec<_>>>()
             .map_err(Into::into)
+    }
+
+    /// The earliest schedule slot still ahead among live enabled tasks, or
+    /// `None` when nothing is scheduled.
+    ///
+    /// Read after a tick, once every due task has been claimed and had its
+    /// `next_due_at` advanced, so the answer is the next real slot the loop
+    /// has to wait for. A pending explicit request is deliberately not part of
+    /// this: storing one wakes the loop (`future_tasks` host `wake`), so the
+    /// wait never needs to know about it.
+    pub fn next_scheduled_due_ms(&self) -> Result<Option<i64>> {
+        let mut stmt = self.conn.prepare(SQL_NEXT_SCHEDULED_DUE)?;
+        let due: Option<i64> = stmt.query_row([], |row| row.get(0))?;
+        Ok(due)
     }
 
     // ─── runs ─────────────────────────────────────────────────────────────
@@ -872,6 +927,7 @@ fn task_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Task> {
         updated_at: row.get(19)?,
         deleted_at: row.get(20)?,
         timezone: row.get(21)?,
+        action: parse_action(&row.get::<_, String>(22)?, row.get(23)?, row.get(24)?),
     })
 }
 
@@ -913,6 +969,38 @@ fn parse_trigger_kind(s: &str) -> Option<TriggerKind> {
         "manual" => Some(TriggerKind::Manual),
         "schedule" => Some(TriggerKind::Schedule),
         _ => None,
+    }
+}
+
+fn action_str(action: &TaskAction) -> &'static str {
+    match action {
+        TaskAction::Prompt => "prompt",
+        TaskAction::Command { .. } => "command",
+    }
+}
+
+/// A stored row as the action it describes. An unknown kind — a row written by
+/// a build that knows an action this one does not — reads as `prompt`: the
+/// prompt column still holds whatever that task stored, so it keeps running the
+/// way this build can run it rather than becoming unschedulable.
+fn parse_action(kind: &str, command: Option<String>, timeout_secs: Option<i64>) -> TaskAction {
+    match kind {
+        "command" => TaskAction::Command {
+            command: command.unwrap_or_default(),
+            timeout_secs: timeout_secs
+                .and_then(|secs| u64::try_from(secs).ok())
+                .filter(|secs| *secs > 0),
+        },
+        _ => TaskAction::Prompt,
+    }
+}
+
+/// The stored timeout: only a command carries one, and an absent value means
+/// "the kernel's default" rather than a number this writer invented.
+fn action_timeout(action: &TaskAction) -> Option<i64> {
+    match action {
+        TaskAction::Command { timeout_secs, .. } => timeout_secs.map(|secs| secs as i64),
+        TaskAction::Prompt => None,
     }
 }
 
@@ -1036,6 +1124,7 @@ mod tests {
             enabled: true,
             prompt: "p".into(),
             prompt_version: 1,
+            action: TaskAction::Prompt,
             cwd: "/tmp".into(),
             model_id: None,
             thinking_level: None,
@@ -1536,6 +1625,28 @@ mod tests {
         let t = reopened.find_task_by_name("old").unwrap().unwrap();
         assert_eq!(t.conversation_mode, ConversationMode::Workspace);
 
+        // A database from before command actions gains all three columns, and
+        // its rows read as the prompt tasks they were.
+        drop(reopened);
+        {
+            let s = Store::open(dir.path()).unwrap();
+            s.conn
+                .execute_batch(
+                    "ALTER TABLE tasks DROP COLUMN action; \
+                     ALTER TABLE tasks DROP COLUMN command; \
+                     ALTER TABLE tasks DROP COLUMN command_timeout_secs",
+                )
+                .unwrap();
+        }
+        let reopened = Store::open(dir.path()).unwrap();
+        assert!(reopened.has_column("tasks", "action").unwrap());
+        assert!(reopened.has_column("tasks", "command").unwrap());
+        assert!(reopened
+            .has_column("tasks", "command_timeout_secs")
+            .unwrap());
+        let t = reopened.find_task_by_name("old").unwrap().unwrap();
+        assert_eq!(t.action, TaskAction::Prompt);
+
         // Re-running the list is idempotent: the column is there, so the step
         // does nothing and the open still succeeds.
         drop(reopened);
@@ -1649,6 +1760,72 @@ mod tests {
     }
 
     // ─── tasks ────────────────────────────────────────────────────────────
+
+    /// Both actions round-trip; a row written before the columns existed (or
+    /// blanked out) is a prompt task, which is what every task was.
+    #[test]
+    fn an_action_round_trips_and_defaults_to_prompt() {
+        let (_dir, s) = store();
+
+        let mut t = task("cmd");
+        t.action = TaskAction::Command {
+            command: "./run.sh --fast".into(),
+            timeout_secs: Some(90),
+        };
+        s.insert_task(&t).unwrap();
+        let read = s.find_task_by_name("cmd").unwrap().unwrap();
+        assert_eq!(
+            read.action,
+            TaskAction::Command {
+                command: "./run.sh --fast".into(),
+                timeout_secs: Some(90),
+            }
+        );
+
+        // No stored timeout means the kernel's default, not a number the reader
+        // invented.
+        let mut t = task("cmd-default");
+        t.action = TaskAction::Command {
+            command: "echo hi".into(),
+            timeout_secs: None,
+        };
+        s.insert_task(&t).unwrap();
+        let read = s.find_task_by_name("cmd-default").unwrap().unwrap();
+        assert_eq!(
+            read.action,
+            TaskAction::Command {
+                command: "echo hi".into(),
+                timeout_secs: None,
+            }
+        );
+        assert_eq!(read.action.timeout_secs(), DEFAULT_COMMAND_TIMEOUT_SECS);
+
+        // A prompt task stores no line, even if the kernel keeps the column.
+        let prompt = task("plain");
+        s.insert_task(&prompt).unwrap();
+        let read = s.find_task_by_name("plain").unwrap().unwrap();
+        assert_eq!(read.action, TaskAction::Prompt);
+        assert_eq!(read.action.command(), None);
+
+        // A row an older build wrote has no action at all: the migration gives
+        // it 'prompt'.
+        s.conn
+            .execute(
+                "UPDATE tasks SET action = 'nonsense', command = 'x' WHERE id = ?1",
+                params![prompt.id],
+            )
+            .unwrap();
+        let read = s.find_task_by_name("plain").unwrap().unwrap();
+        assert_eq!(read.action, TaskAction::Prompt);
+
+        // A Task serialized by a build without the field deserializes onto the
+        // action every task had before the setting existed.
+        let json = serde_json::to_value(&prompt).unwrap();
+        let mut json = json;
+        json.as_object_mut().unwrap().remove("action");
+        let restored: Task = serde_json::from_value(json).unwrap();
+        assert_eq!(restored.action, TaskAction::Prompt);
+    }
 
     #[test]
     fn every_optional_task_field_round_trips() {
@@ -1767,6 +1944,46 @@ mod tests {
         let due = s.list_due_tasks(1_000).unwrap();
         let names: Vec<&str> = due.iter().map(|t| t.name.as_str()).collect();
         assert!(names.contains(&"manual-future"), "{names:?}");
+    }
+
+    /// The next-slot query sees only live enabled schedules — never a manual
+    /// task, a removed one, or a disabled one — and reports the earliest. It is
+    /// what the tick loop sleeps toward, so a second-level interval fires on its
+    /// own grid instead of the loop's 30-second cadence.
+    #[test]
+    fn next_scheduled_due_is_the_earliest_live_slot() {
+        let (_dir, s) = store();
+        assert_eq!(s.next_scheduled_due_ms().unwrap(), None);
+
+        let mut disabled = task("disabled");
+        disabled.enabled = false;
+        disabled.next_due_at = Some(100);
+        s.insert_task(&disabled).unwrap();
+
+        let mut removed = task("removed");
+        removed.deleted_at = Some(1);
+        removed.next_due_at = Some(200);
+        s.insert_task(&removed).unwrap();
+
+        let mut manual = task("manual");
+        manual.trigger_kind = TriggerKind::Manual;
+        manual.next_due_at = Some(300);
+        s.insert_task(&manual).unwrap();
+
+        let mut late = task("late");
+        late.next_due_at = Some(9_000);
+        s.insert_task(&late).unwrap();
+
+        let mut soon = task("soon");
+        soon.next_due_at = Some(1_500);
+        s.insert_task(&soon).unwrap();
+
+        assert_eq!(s.next_scheduled_due_ms().unwrap(), Some(1_500));
+
+        // Taking the earliest off the schedule hands over the next one.
+        soon.next_due_at = None;
+        s.update_task(&soon).unwrap();
+        assert_eq!(s.next_scheduled_due_ms().unwrap(), Some(9_000));
     }
 
     /// The schedule a run writes back across a spring-forward gap keeps the task

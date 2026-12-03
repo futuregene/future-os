@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use future_tasks::{
     compose_run_prompt, finish_reason, kernel, new_run_id, ConversationMode, RunKind, RunOrigin,
-    RunStatus, SessionPolicy, Store, Task, TaskRun, TriggerKind,
+    RunStatus, SessionPolicy, Store, Task, TaskAction, TaskRun, TriggerKind,
 };
 
 /// The failure a run with no answer is recorded with. A stable `[CODE]` prefix,
@@ -31,9 +31,16 @@ struct RunAnswer {
     last_tool: Option<String>,
 }
 
-/// Tick cadence. The store is re-read every tick, so CLI/remote edits land
-/// without any cache invalidation.
+/// Tick cadence, and the longest the loop sleeps when nothing is scheduled
+/// sooner. A task due sooner than this wakes it earlier, so a second-level
+/// interval fires on its own grid instead of on the cadence.
 const TICK_INTERVAL: Duration = Duration::from_secs(30);
+
+/// How long the loop sleeps when a task is already due but a run of it is
+/// still in flight: the backstop retry rate, not a poll loop. The run settling
+/// wakes the loop itself (`wake` in `execute`), so this only covers a wake that
+/// never arrives.
+const BLOCKED_RETRY: Duration = Duration::from_secs(1);
 
 /// FutureOS home root (shared with the CLI and the remote bridge, so every
 /// writer resolves the same `tasks.db`).
@@ -172,23 +179,55 @@ async fn run_loop(notify: Notifier) {
             tracing::warn!(event = "run_loop", error = %error,"FutureOS tasks: interrupted-run reconciliation failed: {error}");
         }
     }
-    let mut interval = tokio::time::interval(TICK_INTERVAL);
-    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    // The first pass runs now; after each one the loop sleeps until the next
+    // scheduled slot or its cadence, whichever comes first. Fixed-cadence
+    // sleeping would quantise every schedule to 30 seconds, which is exactly
+    // what a second-level interval cannot afford.
+    let mut wait = Duration::ZERO;
     loop {
         if STOPPING.load(std::sync::atomic::Ordering::Acquire) {
             break;
         }
-        // Wait for the cadence *or* for someone to ask for a run right now.
-        // `Interval::tick` is cancel-safe, so losing this race does not skip a
-        // scheduled tick.
-        tokio::select! {
-            _ = interval.tick() => {}
-            _ = wake_signal().notified() => {}
+        // Wait for the computed delay *or* for someone to ask for a run right
+        // now. `sleep` is cancel-safe, so losing this race skips nothing: the
+        // next iteration recomputes the wait from the store.
+        if !wait.is_zero() {
+            tokio::select! {
+                _ = tokio::time::sleep(wait) => {}
+                _ = wake_signal().notified() => {}
+            }
+            if STOPPING.load(std::sync::atomic::Ordering::Acquire) {
+                break;
+            }
         }
-        if let Err(error) = tick(&notify).await {
-            tracing::warn!(event = "run_loop", error = %error,"FutureOS tasks tick failed: {error}");
-        }
+        wait = match tick(&notify).await {
+            Ok(next_due) => next_wait(next_due, now_ms()),
+            Err(error) => {
+                tracing::warn!(event = "run_loop", error = %error,"FutureOS tasks tick failed: {error}");
+                TICK_INTERVAL
+            }
+        };
     }
+}
+
+/// How long to sleep before the next tick, given the earliest slot still ahead
+/// (as the tick just left it) and the current time.
+///
+/// Capped at [`TICK_INTERVAL`] even when nothing is due for hours: another
+/// process (the CLI, the phone's bridge) can create or enable a task without
+/// waking this loop, so it re-reads the store at least every cadence.
+fn next_wait(next_due: Option<i64>, now: i64) -> Duration {
+    let Some(due) = next_due else {
+        return TICK_INTERVAL;
+    };
+    let delay = due.saturating_sub(now);
+    if delay <= 0 {
+        // Still due after a tick means its run is in flight and the overlap
+        // guard held it back. Retry at the backstop rate rather than spin;
+        // the run's own settle wakes the loop first in the normal case.
+        return BLOCKED_RETRY;
+    }
+    Duration::from_millis(delay as u64).min(TICK_INTERVAL)
 }
 
 /// Why a task is being claimed this tick.
@@ -338,7 +377,10 @@ fn reap_orphaned_runs(store: &Store, now: i64) -> Result<Vec<String>, String> {
 
 /// One tick: claim due tasks and execute them. Sequential within one host; each
 /// task spawns its own run so a slow task does not block the next tick.
-async fn tick(notify: &Notifier) -> Result<(), String> {
+///
+/// Returns the earliest scheduled slot still ahead once this pass is done,
+/// which is what the loop sleeps toward (see [`next_wait`]).
+async fn tick(notify: &Notifier) -> Result<Option<i64>, String> {
     let store = Store::open(&future_home()).map_err(|e| e.to_string())?;
     // Before asking whether a task is in flight: settle the rows nobody is
     // carrying any more, so a dead run cannot hold its task back (and so a
@@ -381,7 +423,9 @@ async fn tick(notify: &Notifier) -> Result<(), String> {
             }
         });
     }
-    Ok(())
+    // Read *after* claiming: the slots just consumed have already been advanced,
+    // so this is the next real one and not the tick that just ran.
+    store.next_scheduled_due_ms().map_err(|e| e.to_string())
 }
 
 /// Claim one due task: insert the run row (running), advance `next_due_at` and
@@ -413,7 +457,12 @@ fn claim(store: &Store, task: &Task, reason: ClaimReason) -> Result<TaskRun, Str
         thread_id: None,
         session_id: None,
         run_id: None,
-        prompt_version: Some(task.prompt_version),
+        // A command run has no prompt, so it names no prompt version: the
+        // ledger must not claim a revision that had no part in it.
+        prompt_version: match task.action {
+            TaskAction::Prompt => Some(task.prompt_version),
+            TaskAction::Command { .. } => None,
+        },
         result_summary: None,
         feedback: None,
         feedback_note: None,
@@ -487,6 +536,25 @@ impl Drop for AbortTaskOnDrop {
     }
 }
 
+/// What a run produced: an agent answer, or a command's terminal state.
+enum Executed {
+    Answer(RunAnswer),
+    Command(CommandOutcome),
+}
+
+/// How a command action ended, with whatever it printed.
+struct CommandOutcome {
+    /// The process's exit code; `None` when it was killed or never started.
+    exit_code: Option<i32>,
+    /// The deadline fired and the process was killed.
+    timed_out: bool,
+    duration_ms: i64,
+    stdout: String,
+    stderr: String,
+    /// The process could not be started at all (no shell, bad cwd, permission).
+    error: Option<String>,
+}
+
 async fn execute(
     notify: &Notifier,
     store: Store,
@@ -499,13 +567,22 @@ async fn execute(
     };
     // `Store` owns a `rusqlite::Connection` (Send but not Sync), so it is
     // moved through the async call and handed back rather than borrowed.
-    let (store, outcome) = run_inner(store, &task, &mut run, notify).await;
+    //
+    // A command action never touches the agent, the conversation store or a
+    // model: it runs the line and reports what the process did.
+    let (store, executed) = match task.action {
+        TaskAction::Command { .. } => (store, Ok(Executed::Command(run_command(&task).await))),
+        TaskAction::Prompt => {
+            let (store, result) = run_inner(store, &task, &mut run, notify).await;
+            (store, result.map(Executed::Answer))
+        }
+    };
     // Settling is the one place that knows both how the run ended and whether
     // anything came of it, so it is also the place that must say so: an empty
     // answer and a cancelled run are not `completed`, and the reason is written
     // onto the row where the next reader (and `future task runs`) can see it.
-    let (status, error, finish_reason, finish_note, output) = match outcome {
-        Ok(answer) => {
+    let (status, error, finish_reason, finish_note, output) = match executed {
+        Ok(Executed::Answer(answer)) => {
             let finish = kernel::finish_reason_for_answer(&answer.text);
             if finish == finish_reason::EMPTY_ANSWER {
                 (
@@ -520,6 +597,81 @@ async fn execute(
                     Some(kernel::truncate(&answer.text, kernel::RESULT_SUMMARY_CHARS));
                 (RunStatus::Completed, None, finish, None, Some(answer.text))
             }
+        }
+        Ok(Executed::Command(outcome)) => {
+            let line = task.action.command().unwrap_or_default();
+            let timeout = task.action.timeout_secs();
+            let (text, finish) = match &outcome.error {
+                Some(err) => (
+                    format!("$ {line}\ncould not start: {err}"),
+                    finish_reason::ERROR,
+                ),
+                None => (
+                    kernel::command_output(
+                        line,
+                        outcome.exit_code,
+                        outcome.timed_out,
+                        timeout,
+                        outcome.duration_ms,
+                        &outcome.stdout,
+                        &outcome.stderr,
+                    ),
+                    if outcome.timed_out {
+                        finish_reason::TIMEOUT
+                    } else {
+                        kernel::command_finish_reason(outcome.exit_code)
+                    },
+                ),
+            };
+            let ok = finish == finish_reason::COMMAND_SUCCEEDED;
+            let error = if ok {
+                None
+            } else if let Some(err) = &outcome.error {
+                Some(format!("[COMMAND_SPAWN] {err}"))
+            } else if outcome.timed_out {
+                Some(format!(
+                    "[COMMAND_TIMEOUT] the command was killed after {timeout}s"
+                ))
+            } else {
+                Some(match outcome.exit_code {
+                    Some(code) => format!("exit code {code}"),
+                    None => "the command was killed by a signal".to_string(),
+                })
+            };
+            // A command's report *is* its output, so a failed run keeps it too:
+            // the output is what explains the failure. The summary is the
+            // capped form the panel and `future task runs` read; the whole text
+            // is saved below and printed by `future task output`.
+            run.result_summary = Some(kernel::truncate(&text, kernel::RESULT_SUMMARY_CHARS));
+            let note = if ok {
+                None
+            } else {
+                Some(kernel::truncate(
+                    &format!(
+                        "{} · stdout {} bytes · stderr {} bytes",
+                        kernel::command_status_line(
+                            outcome.exit_code,
+                            outcome.timed_out,
+                            timeout,
+                            outcome.duration_ms
+                        ),
+                        outcome.stdout.len(),
+                        outcome.stderr.len()
+                    ),
+                    kernel::FINISH_NOTE_CHARS,
+                ))
+            };
+            (
+                if ok {
+                    RunStatus::Completed
+                } else {
+                    RunStatus::Failed
+                },
+                error,
+                finish,
+                note,
+                Some(text),
+            )
         }
         Err(error) => {
             // A run that produced nothing usable still has to leave a trace: a
@@ -645,6 +797,10 @@ async fn execute(
 
     // Notify the host (webview refresh; headless downgrades to a no-op).
     notify(run.thread_id.as_deref());
+    // The loop may be sleeping on a slot this run was holding back (a task
+    // whose next slot was already due while its previous run ran). Wake it so
+    // the overdue slot starts now rather than at the backstop rate.
+    wake();
 
     Ok(())
 }
@@ -662,6 +818,184 @@ async fn delete_run_conversation(thread_id: &str) -> Result<(), String> {
         .map_err(|error| error.to_string())
 }
 
+/// Run a command action: the platform shell, the task's directory, a bounded
+/// deadline, and the captured output.
+///
+/// The line is handed to the platform's shell (`sh -c` / `cmd /C`) rather than
+/// split into argv here: a scheduled command is a shell line the user wrote
+/// (`./run.sh --flag`, `cd x && make`, a pipeline), and re-splitting it in this
+/// process would give it a quoting rule no shell documents.
+///
+/// The pipes are drained while the process runs, not after it exits — a command
+/// that prints more than a pipe buffer holds would otherwise deadlock against
+/// its own output. On a timeout the command *and everything it started* is
+/// killed (see [`kill_command_tree`]) and whatever it had printed is still
+/// returned: a build that hung after printing its errors is exactly the case
+/// where the last lines matter.
+async fn run_command(task: &Task) -> CommandOutcome {
+    let line = task.action.command().unwrap_or_default();
+    let timeout_secs = task.action.timeout_secs();
+    let started = now_ms();
+    let mut cmd = shell_command(line);
+    // An empty directory is not an error: a command has no conversation
+    // workspace of its own, so it runs where the host runs. A task that touches
+    // files names its directory, and the form asks for one.
+    if !task.cwd.trim().is_empty() {
+        cmd.current_dir(task.cwd.trim());
+    }
+    // Identity for a script that wants to tie its own log to this run.
+    cmd.env("FUTURE_TASK_ID", &task.id);
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    // A process group of its own, so the deadline can end everything the shell
+    // started with one signal instead of killing the shell and leaving the
+    // command it forked running (`kill_command_tree`).
+    #[cfg(unix)]
+    cmd.process_group(0);
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(error) => {
+            return CommandOutcome {
+                exit_code: None,
+                timed_out: false,
+                duration_ms: now_ms() - started,
+                stdout: String::new(),
+                stderr: String::new(),
+                error: Some(error.to_string()),
+            };
+        }
+    };
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let stdout_reader = tokio::spawn(drain(stdout));
+    let stderr_reader = tokio::spawn(drain(stderr));
+    let waited = tokio::time::timeout(Duration::from_secs(timeout_secs), child.wait()).await;
+    let timed_out = waited.is_err();
+    if timed_out {
+        // Kill the tree, then `wait`: the second call reaps the shell, so the
+        // pipes close and the readers finish. Without it a killed process
+        // would be a zombie until this host exits.
+        kill_command_tree(&mut child).await;
+        let _ = child.wait().await;
+    }
+    let exit_code = match &waited {
+        Ok(Ok(status)) => status.code(),
+        Ok(Err(_)) | Err(_) => None,
+    };
+    let duration_ms = now_ms() - started;
+    // A process that escaped the kill (a command that detached its own session)
+    // could keep the pipes open past it, so each reader keeps its own bound —
+    // but they are independent, so the two graces run side by side instead of
+    // charging the run two of them one after the other.
+    let (stdout, stderr) = tokio::join!(drain_bounded(stdout_reader), drain_bounded(stderr_reader));
+    CommandOutcome {
+        exit_code,
+        timed_out,
+        duration_ms,
+        stdout,
+        stderr,
+        error: None,
+    }
+}
+
+/// The platform's way of running one command line.
+#[cfg(windows)]
+fn shell_command(line: &str) -> tokio::process::Command {
+    let mut cmd = tokio::process::Command::new("cmd");
+    cmd.arg("/C").arg(line);
+    cmd
+}
+
+#[cfg(not(windows))]
+fn shell_command(line: &str) -> tokio::process::Command {
+    let mut cmd = tokio::process::Command::new("sh");
+    cmd.arg("-c").arg(line);
+    cmd
+}
+
+/// End the command, not only the shell that runs it.
+///
+/// The line runs under `sh -c` / `cmd /C`, and neither shell replaces itself
+/// with what it was given: `dash` forks the command and `cmd` spawns it, so
+/// both inherit the pipes and the shell stays the parent. `Child::kill` signals
+/// that one pid, which left the real command running to its own end — still
+/// holding the pipes, which is what made a run whose deadline had long fired
+/// wait the command out (measured: `sleep 5` under a 1 s deadline settled at
+/// 5.0 s on Linux and Windows, 1.6 s on macOS, whose `sh` is bash and *does*
+/// replace itself). A run that says "killed after 1 s" while the work goes on
+/// is also simply wrong about what it did.
+///
+/// Unix: `run_command` spawns the child as its own process group's leader, so
+/// one signal to the group reaches the shell and everything it forked.
+/// Windows: a process group is not a signal target, so the tree is walked by
+/// parent links with `taskkill /T /F` — the same call the PTY teardown uses,
+/// and the closest portable equivalent (a Job Object would be strictly
+/// better). Anything that left its own session is beyond the kill; the pipe
+/// readers keep their own bound for exactly that case.
+async fn kill_command_tree(child: &mut tokio::process::Child) {
+    #[cfg(unix)]
+    {
+        if let Some(pid) = child.id() {
+            // SAFETY: a negative pid targets the process group `pid` leads; the
+            // group has no other member than this command tree.
+            unsafe {
+                libc::killpg(pid as libc::pid_t, libc::SIGKILL);
+            }
+        }
+        // The command can also have ended between the deadline and here, in
+        // which case the group is gone and `kill` just reaps the shell.
+        let _ = child.kill().await;
+    }
+
+    #[cfg(windows)]
+    {
+        use crate::NoWindow;
+        if let Some(pid) = child.id() {
+            let pid = pid.to_string();
+            let mut tree = tokio::process::Command::new("taskkill");
+            tree.args(["/PID", pid.as_str(), "/T", "/F"])
+                .no_window()
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+            let _ = tree.status().await;
+        }
+        let _ = child.kill().await;
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = child.kill().await;
+    }
+}
+
+/// Read a child's pipe to the end. A read error ends the read with what was
+/// captured so far: the run still has to settle.
+async fn drain(mut reader: Option<impl tokio::io::AsyncRead + Unpin + Send + 'static>) -> Vec<u8> {
+    use tokio::io::AsyncReadExt;
+    let Some(reader) = reader.as_mut() else {
+        return Vec::new();
+    };
+    let mut buffer = Vec::new();
+    let _ = reader.read_to_end(&mut buffer).await;
+    buffer
+}
+
+/// How long a pipe reader may take to finish after the process is gone.
+const DRAIN_GRACE: Duration = Duration::from_secs(2);
+
+async fn drain_bounded(handle: tokio::task::JoinHandle<Vec<u8>>) -> String {
+    let bytes = match tokio::time::timeout(DRAIN_GRACE, handle).await {
+        Ok(Ok(bytes)) => bytes,
+        // A reader that did not finish (a grandchild holding the pipe) or a
+        // panic: the output is lost, not the run.
+        Ok(Err(_)) | Err(_) => Vec::new(),
+    };
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
 /// The inner run: resolve the session and submit the prompt. Returns the final assistant
 /// text on success.
 async fn run_inner(
@@ -670,6 +1004,18 @@ async fn run_inner(
     run: &mut TaskRun,
     notify: &Notifier,
 ) -> (Store, Result<RunAnswer, String>) {
+    // 0. The Agent has to be there before this run does anything.
+    //    A scheduled run fires at a slot nobody chose, and a slot claimed at a
+    //    moment the Agent is briefly not accepting connections (a storage
+    //    stall, a restart) used to be recorded as a failed run that never did
+    //    a byte of work. The retry is bounded and covers the transport class
+    //    only, and it stands here — before the conversation, the task binding
+    //    and the ledger row are written — so a second attempt can never run a
+    //    prompt or a side effect twice.
+    if let Err(error) = crate::agent_client::connect_agent_retrying_transport().await {
+        return (store, Err(error));
+    }
+
     // 1. Session: new conversation, or the task's bound one (lazy create).
     //    Every store access below happens between awaits, never across one:
     //    the store owns a `rusqlite::Connection`, which is `Send` but not
@@ -953,6 +1299,23 @@ mod tests {
     use future_tasks::{Task, TriggerKind};
     use tempfile::TempDir;
 
+    // The command lines these tests feed a real shell. Written per platform
+    // because the executor hands the line to `sh -c` or `cmd /C` as-is.
+    #[cfg(windows)]
+    const ECHO_HELLO: &str = "echo hello";
+    #[cfg(not(windows))]
+    const ECHO_HELLO: &str = "echo hello";
+
+    #[cfg(windows)]
+    const PRINT_AND_FAIL: &str = "echo hello & echo warn 1>&2 & exit 7";
+    #[cfg(not(windows))]
+    const PRINT_AND_FAIL: &str = "printf 'hello\\n'; printf 'warn\\n' >&2; exit 7";
+
+    #[cfg(windows)]
+    const SLEEP_FIVE: &str = "ping -n 6 127.0.0.1 >nul";
+    #[cfg(not(windows))]
+    const SLEEP_FIVE: &str = "sleep 5";
+
     /// A store rooted at a throwaway directory (the real `future_home()` is
     /// never touched by these tests).
     fn store() -> (TempDir, Store) {
@@ -1009,6 +1372,27 @@ mod tests {
     }
 
     // ─── the executor (mock agent) ────────────────────────────────────────
+
+    /// The loop sleeps until the next slot when that is sooner than its own
+    /// cadence — the whole point of second-level intervals — and never sleeps
+    /// past the cadence, because another process can add a task without waking
+    /// this loop.
+    #[test]
+    fn the_loop_sleeps_toward_a_sooner_slot_and_never_past_the_cadence() {
+        let now = 1_700_000_000_000_i64;
+        // 5 seconds away, and a 1-second interval both land before the cadence.
+        assert_eq!(next_wait(Some(now + 5_000), now), Duration::from_secs(5));
+        assert_eq!(next_wait(Some(now + 1_000), now), Duration::from_secs(1));
+        // Hours away: still only the cadence, so a store write from the CLI or
+        // the phone is picked up in bounded time.
+        assert_eq!(next_wait(Some(now + 3 * 60 * 60_000), now), TICK_INTERVAL);
+        // Nothing scheduled at all.
+        assert_eq!(next_wait(None, now), TICK_INTERVAL);
+        // Already due after a tick: its run is in flight — the backstop rate,
+        // not a spin and not the full cadence.
+        assert_eq!(next_wait(Some(now), now), BLOCKED_RETRY);
+        assert_eq!(next_wait(Some(now - 5_000), now), BLOCKED_RETRY);
+    }
 
     /// A whole run: the task opens a conversation, drives one prompt turn, and
     /// records the agent's answer on the run row.
@@ -1132,6 +1516,237 @@ mod tests {
             announcements.last(),
             Some(&(Some(thread_id), false)),
             "the settlement is announced last: {announcements:?}"
+        );
+    }
+
+    // ─── command actions ──────────────────────────────────────────────────
+
+    /// A command's success path: the line runs in the task's directory, and
+    /// the run records what the process printed. No conversation, no session,
+    /// no agent — nothing here would reach one.
+    #[tokio::test]
+    async fn a_command_run_records_its_exit_code_and_output_without_a_conversation() {
+        let _home = crate::agent_bridge::test_support::TestHome::new("tasks-command-ok");
+        let dir = TempDir::new().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+
+        let mut t = task("cmd");
+        t.action = TaskAction::Command {
+            command: ECHO_HELLO.to_string(),
+            timeout_secs: None,
+        };
+        t.cwd = dir.path().display().to_string();
+        store.insert_task(&t).unwrap();
+        let run = claim(&store, &t, ClaimReason::Explicit).unwrap();
+        // A command run has no prompt, so it names no prompt version.
+        assert!(run.prompt_version.is_none(), "{run:?}");
+
+        let notified: Notifier = std::sync::Arc::new(|_: Option<&str>| {});
+        execute(&notified, store, t.clone(), run.clone())
+            .await
+            .expect("execute");
+
+        let store = Store::open(dir.path()).unwrap();
+        let finished = store.get_run(&run.id).unwrap().unwrap();
+        assert_eq!(finished.status, RunStatus::Completed, "{finished:?}");
+        assert_eq!(
+            finished.finish_reason.as_deref(),
+            Some(finish_reason::COMMAND_SUCCEEDED)
+        );
+        assert!(
+            finished.thread_id.is_none(),
+            "no conversation: {finished:?}"
+        );
+        assert!(finished.session_id.is_none(), "{finished:?}");
+        assert!(finished.error_message.is_none(), "{finished:?}");
+        let summary = finished.result_summary.as_deref().unwrap();
+        assert!(summary.starts_with("$ "), "{summary}");
+        assert!(summary.contains("exit 0"), "{summary}");
+        assert!(summary.contains("hello"), "{summary}");
+        // The same text is the saved output, so `future task output` still
+        // answers after the row is the only thing left.
+        let saved = store.run_output(&run.id).unwrap().unwrap();
+        assert!(saved.contains("hello"), "{saved}");
+    }
+
+    /// A non-zero exit is a failed run, and the output that explains it is kept:
+    /// a failure that said only "exit 7" would throw away the one thing the
+    /// user needs to act on.
+    #[tokio::test]
+    async fn a_command_that_exits_non_zero_fails_with_its_output() {
+        let _home = crate::agent_bridge::test_support::TestHome::new("tasks-command-fail");
+        let dir = TempDir::new().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+
+        let mut t = task("cmd-fail");
+        t.action = TaskAction::Command {
+            command: PRINT_AND_FAIL.to_string(),
+            timeout_secs: None,
+        };
+        t.cwd = dir.path().display().to_string();
+        store.insert_task(&t).unwrap();
+        let run = claim(&store, &t, ClaimReason::Explicit).unwrap();
+
+        let notified: Notifier = std::sync::Arc::new(|_: Option<&str>| {});
+        execute(&notified, store, t.clone(), run.clone())
+            .await
+            .expect("execute");
+
+        let store = Store::open(dir.path()).unwrap();
+        let finished = store.get_run(&run.id).unwrap().unwrap();
+        assert_eq!(finished.status, RunStatus::Failed, "{finished:?}");
+        assert_eq!(
+            finished.finish_reason.as_deref(),
+            Some(finish_reason::COMMAND_FAILED)
+        );
+        assert_eq!(finished.error_message.as_deref(), Some("exit code 7"));
+        let summary = finished.result_summary.as_deref().unwrap();
+        assert!(summary.contains("exit 7"), "{summary}");
+        assert!(summary.contains("hello"), "{summary}");
+        assert!(summary.contains("warn"), "stderr is kept too: {summary}");
+        // The failure note says where the output went, for a list that only
+        // shows the note.
+        assert!(finished.finish_note.unwrap().contains("stderr"));
+    }
+
+    /// A command still running at its deadline is killed, and the run says so
+    /// rather than waiting for it: an unattended task must not hang for ever.
+    ///
+    /// The bound is well under the command's own 5 s: a settle that merely
+    /// waits the command out (the grandchild-held-pipes shape this test caught
+    /// in CI: 5.01 s on Linux, 5.37 s on Windows) has to fail here, not land
+    /// just inside a 5 s ceiling.
+    #[tokio::test]
+    async fn a_command_past_its_deadline_is_killed_and_reported_as_a_timeout() {
+        let _home = crate::agent_bridge::test_support::TestHome::new("tasks-command-timeout");
+        let dir = TempDir::new().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+
+        let mut t = task("cmd-slow");
+        t.action = TaskAction::Command {
+            command: SLEEP_FIVE.to_string(),
+            timeout_secs: Some(1),
+        };
+        t.cwd = dir.path().display().to_string();
+        store.insert_task(&t).unwrap();
+        let run = claim(&store, &t, ClaimReason::Explicit).unwrap();
+
+        let started = std::time::Instant::now();
+        let notified: Notifier = std::sync::Arc::new(|_: Option<&str>| {});
+        execute(&notified, store, t.clone(), run.clone())
+            .await
+            .expect("execute");
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "the run waited for the command: {:?}",
+            started.elapsed()
+        );
+
+        let store = Store::open(dir.path()).unwrap();
+        let finished = store.get_run(&run.id).unwrap().unwrap();
+        assert_eq!(finished.status, RunStatus::Failed, "{finished:?}");
+        assert_eq!(
+            finished.finish_reason.as_deref(),
+            Some(finish_reason::TIMEOUT)
+        );
+        assert!(
+            finished
+                .error_message
+                .as_deref()
+                .unwrap_or_default()
+                .contains("killed after 1s"),
+            "{finished:?}"
+        );
+    }
+
+    /// The deadline ends the whole command, not only the shell that runs it.
+    ///
+    /// `sh -c` forks the line rather than replacing itself (dash, and `cmd` on
+    /// Windows, always do), so a kill aimed at the shell alone leaves the real
+    /// command running: still doing the work the run already reported as
+    /// killed, and still holding both pipes, which is what made the settle wait
+    /// the command out. The background pid here is a stand-in for any command
+    /// that is not the shell itself — a `make`, a `pytest`, a `sleep`.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_killed_command_takes_its_children_with_it() {
+        let _home = crate::agent_bridge::test_support::TestHome::new("tasks-command-tree");
+        let dir = TempDir::new().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+
+        let pid_file = dir.path().join("child.pid");
+        let mut t = task("cmd-tree");
+        t.action = TaskAction::Command {
+            // `$!` is the child the shell forked; `wait` keeps the shell (and
+            // with it the run) alive for it.
+            command: format!("sleep 30 & echo $! > '{}'; wait", pid_file.display()),
+            timeout_secs: Some(1),
+        };
+        t.cwd = dir.path().display().to_string();
+        store.insert_task(&t).unwrap();
+        let run = claim(&store, &t, ClaimReason::Explicit).unwrap();
+
+        let started = std::time::Instant::now();
+        let notified: Notifier = std::sync::Arc::new(|_: Option<&str>| {});
+        execute(&notified, store, t.clone(), run.clone())
+            .await
+            .expect("execute");
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "the run waited for the command: {:?}",
+            started.elapsed()
+        );
+        let recorded = std::fs::read_to_string(&pid_file)
+            .expect("the shell exited before it recorded the child it forked");
+        let pid: i32 = recorded.trim().parse().expect("pid");
+        // Reaping a process whose parent is gone is the one asynchronous part:
+        // SIGKILL itself is delivered by the time the shell's wait returned.
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while crate::terminal::pty::pid_running(pid) && std::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(
+            !crate::terminal::pty::pid_running(pid),
+            "the command's own child survived the kill (pid {pid})"
+        );
+    }
+
+    /// A line that cannot start at all (a missing directory here) is a failed
+    /// run with its own reason, not a panic and not a silent success.
+    #[tokio::test]
+    async fn a_command_that_cannot_start_fails_with_the_reason() {
+        let _home = crate::agent_bridge::test_support::TestHome::new("tasks-command-spawn");
+        let dir = TempDir::new().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+
+        let mut t = task("cmd-nowhere");
+        t.action = TaskAction::Command {
+            command: ECHO_HELLO.to_string(),
+            timeout_secs: None,
+        };
+        t.cwd = dir.path().join("does-not-exist").display().to_string();
+        store.insert_task(&t).unwrap();
+        let run = claim(&store, &t, ClaimReason::Explicit).unwrap();
+
+        let notified: Notifier = std::sync::Arc::new(|_: Option<&str>| {});
+        execute(&notified, store, t.clone(), run.clone())
+            .await
+            .expect("execute");
+
+        let store = Store::open(dir.path()).unwrap();
+        let finished = store.get_run(&run.id).unwrap().unwrap();
+        assert_eq!(finished.status, RunStatus::Failed, "{finished:?}");
+        assert_eq!(
+            finished.finish_reason.as_deref(),
+            Some(finish_reason::ERROR)
+        );
+        assert!(
+            finished
+                .error_message
+                .as_deref()
+                .unwrap_or_default()
+                .starts_with("[COMMAND_SPAWN]"),
+            "{finished:?}"
         );
     }
 
@@ -2521,6 +3136,43 @@ mod tests {
         reset_for_test();
     }
 
+    /// A second-level schedule reaches the loop as a short sleep, not the
+    /// 30-second cadence: the tick's parting word is the earliest slot it left
+    /// behind, and `next_wait` turns that into a couple of seconds.
+    #[tokio::test]
+    async fn a_second_level_schedule_wakes_the_loop_on_its_own_grid() {
+        let _home = crate::agent_bridge::test_support::TestHome::new("tasks-loop-seconds");
+        let dir = TempDir::new().unwrap();
+        std::env::set_var("FUTURE_HOME", dir.path());
+        crate::store::initialize_app_store().expect("app store");
+        reset_for_test();
+        let store = Store::open(dir.path()).unwrap();
+
+        let now = now_ms();
+        let mut quick = task("quick");
+        quick.trigger_kind = TriggerKind::Schedule;
+        quick.trigger_json = serde_json::json!({"mode":"interval","every_seconds":2});
+        // Not due this tick: the run that would fire is what the next slot is
+        // measured after, and this test is about the sleep in between.
+        quick.next_due_at = Some(now + 2_000);
+        store.insert_task(&quick).unwrap();
+
+        let notify: Notifier = std::sync::Arc::new(|_| {});
+        let next = tick(&notify).await.expect("tick").expect("a slot is ahead");
+        assert!(
+            (now + 1_000..=now + 3_000).contains(&next),
+            "the slot the loop was told to wait for: {next} vs now {now}"
+        );
+        let wait = next_wait(Some(next), now);
+        assert!(
+            wait <= Duration::from_secs(2) && wait > Duration::from_millis(500),
+            "a 2 s schedule sleeps about 2 s, not the {TICK_INTERVAL:?} cadence: {wait:?}"
+        );
+
+        reset_for_test();
+        std::env::remove_var("FUTURE_HOME");
+    }
+
     /// The loop's own exit and error arms: closed admission ends it before it
     /// waits for a tick, and a tick that cannot reach the task store is
     /// reported without ending the loop (a store that is briefly unavailable
@@ -2836,6 +3488,121 @@ mod tests {
             "nothing is sent to the Agent for an unrecordable prompt"
         );
     }
+
+    // ─── retrying a start the Agent was not ready for ────────────────────
+
+    /// Point the shared Agent channel at an unparseable endpoint (a real
+    /// connect failure, not a scripted one) for a moment, then restore the
+    /// mock's address — the shape of "the Agent was briefly not accepting
+    /// connections". Every caller holds the mock guard, which is what keeps the
+    /// endpoint env var stable around this window.
+    fn break_endpoint_for(milliseconds: u64) -> std::thread::JoinHandle<()> {
+        let prev =
+            std::env::var("FUTURE_AGENT_GRPC_ADDR").expect("mock guard sets the agent endpoint");
+        std::env::set_var("FUTURE_AGENT_GRPC_ADDR", "http://[::1");
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(milliseconds));
+            std::env::set_var("FUTURE_AGENT_GRPC_ADDR", prev);
+        })
+    }
+
+    /// A scheduled run fires at a slot nobody chose. Claimed while the Agent
+    /// was not accepting connections, the run used to be recorded as failed
+    /// after ~1.6 s without doing any work; the bounded start retry has to wait
+    /// it out and then run normally — one conversation, one prompt, one answer.
+    #[tokio::test]
+    async fn a_run_claimed_while_the_agent_was_unreachable_retries_and_completes() {
+        let _home = crate::agent_bridge::test_support::TestHome::new("tasks-start-retry");
+        let mock = crate::agent_bridge::test_support::mock_agent();
+        let dir = TempDir::new().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+
+        let t = task("start-retry");
+        store.insert_task(&t).unwrap();
+        let run = claim(&store, &t, ClaimReason::Explicit).unwrap();
+        script_agent_setup(&mock, "sess_start_retry");
+        mock.push_stream(crate::agent_bridge::test_support::StreamScript::Events(
+            vec![crate::agent_bridge::test_support::stream_event(
+                "@attach",
+                0,
+                "agent_end",
+                r#"{"reason":"complete"}"#,
+            )],
+            None,
+        ));
+
+        // The first connect attempt fails; the endpoint is back well inside
+        // the retry ladder's second attempt (250 ms).
+        let restore = break_endpoint_for(120);
+
+        execute(&notifier(), store, t.clone(), run.clone())
+            .await
+            .expect("execute");
+        restore.join().expect("restore the mock endpoint");
+
+        let store = Store::open(dir.path()).unwrap();
+        let finished = store.get_run(&run.id).unwrap().expect("the run row");
+        assert_eq!(finished.status, RunStatus::Completed, "{finished:?}");
+        assert!(finished.error_message.is_none(), "{finished:?}");
+        assert_eq!(finished.session_id.as_deref(), Some("sess_start_retry"));
+        // The retry happened *before* the conversation existed: one thread, one
+        // prompt. A retry that opened a second conversation would show up here.
+        assert_eq!(
+            mock.requests_of("new_session").len(),
+            1,
+            "the retry must not open a second conversation"
+        );
+        assert_eq!(
+            mock.requests_of("prompt").len(),
+            1,
+            "the retry must not send the prompt twice"
+        );
+    }
+
+    /// The other side of the predicate: an Agent that accepts the connection
+    /// but refuses the readiness handshake is not the transport class, so the
+    /// run reports its failure once instead of burning the ~5.5 s ladder. The
+    /// argument is the Agent's own request log — the same single-attempt shape
+    /// a plain `connect_agent` produces.
+    #[tokio::test]
+    async fn a_run_start_does_not_retry_a_failure_that_is_not_the_transport_class() {
+        let _home = crate::agent_bridge::test_support::TestHome::new("tasks-start-no-retry");
+        let mock = crate::agent_bridge::test_support::mock_agent();
+        let dir = TempDir::new().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+
+        let t = task("start-no-retry");
+        store.insert_task(&t).unwrap();
+        let mut run = claim(&store, &t, ClaimReason::Explicit).unwrap();
+        script_agent_setup(&mock, "sess_start_no_retry");
+
+        // Reachable socket, refusing Agent: every command answers `unavailable`,
+        // which the connection layer reports as `Unverified`, not `ConnectError`.
+        mock.set_down(true);
+        let before = mock.requests_of("get_agent_readiness").len();
+        let started = std::time::Instant::now();
+        let (_store, outcome) = run_inner(store, &t, &mut run, &notifier()).await;
+        let elapsed = started.elapsed();
+        let attempts = mock.requests_of("get_agent_readiness").len() - before;
+        outcome.expect_err("an Agent that refuses readiness still fails the run");
+
+        // One `connect_agent` under the same conditions is the baseline shape;
+        // the run's start must not produce more attempts than that.
+        let baseline_before = mock.requests_of("get_agent_readiness").len();
+        let _ = crate::agent_client::connect_agent().await;
+        let baseline = mock.requests_of("get_agent_readiness").len() - baseline_before;
+        mock.set_down(false);
+
+        assert_eq!(
+            attempts, baseline,
+            "a non-transport failure must be attempted exactly as often as one plain connect"
+        );
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "the retry ladder (5.5 s) must not be spent on a non-transport failure: {elapsed:?}"
+        );
+    }
+
     // ─── settling an empty or cut-off run ────────────────────────────────
 
     /// Drive one run against the mock and return the settled ledger row.
