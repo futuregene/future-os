@@ -30,6 +30,7 @@ vi.mock("./Composer", () => ({
       data-composer=""
       data-disabled={String(Boolean(props.disabled))}
       data-preparing={String(Boolean(props.preparing))}
+      data-send-blocked={String(Boolean(props.sendBlocked))}
       data-draft-key={String(props.draftKey)}
       data-session-mentions={String((props.sessionMentions as unknown[] | undefined)?.length ?? 0)}
       data-workspace-id={props.workspaceId == null ? "" : String(props.workspaceId)}
@@ -44,6 +45,12 @@ vi.mock("./Composer", () => ({
       <button
         data-send=""
         onClick={() => {
+          // Same contract as the real composer: with nothing to send with, the
+          // click goes to the shell instead of reaching `onSend`.
+          if (props.sendBlocked) {
+            (props.onSendBlocked as (() => void) | undefined)?.();
+            return;
+          }
           void (props.onSend as (p: unknown) => Promise<void> | void)({ attachments: [], content: "hello" });
         }}
         type="button"
@@ -384,6 +391,35 @@ describe("newConversation sending", () => {
     expect(composer().dataset.preparing).toBe("false");
     await click("[data-send]");
     expect(props.onStart).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks for a model instead of sending once the empty catalogue has settled", async () => {
+    // regression: an install with no account and no provider has an empty
+    // catalogue forever, and the screen used to hold the send button under
+    // "Loading models…" as if it were on its way. Once the probe has answered,
+    // the wait is over and the click has to lead somewhere.
+    const onNeedsModel = vi.fn();
+    render({ modelOptions: [], modelsLoading: false, onNeedsModel });
+
+    expect(composer().dataset.preparing).toBe("false");
+    expect(composer().dataset.sendBlocked).toBe("true");
+    await click("[data-send]");
+
+    expect(onNeedsModel).toHaveBeenCalledTimes(1);
+    expect(props.onStart).not.toHaveBeenCalled();
+  });
+
+  it("still waits while the model probe has not answered", async () => {
+    // boundary: `modelsLoading` absent (a caller that does not report the probe)
+    // keeps the old reading — an empty catalogue is loading, not empty.
+    const onNeedsModel = vi.fn();
+    render({ modelOptions: [], onNeedsModel });
+    expect(composer().dataset.preparing).toBe("true");
+    expect(composer().dataset.sendBlocked).toBe("false");
+
+    await click("[data-send]");
+    expect(onNeedsModel).not.toHaveBeenCalled();
+    expect(props.onStart).not.toHaveBeenCalled();
   });
 
   it("starts a workspace conversation with the active workspace", async () => {

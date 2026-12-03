@@ -68,9 +68,15 @@ interface Props {
    * button back and puts the reason on screen.
    */
   preparing?: boolean;
+  /**
+   * No model to send with at all (no account, no provider of the user's own).
+   * The button stays live and the row says what pressing it does; `Composer`
+   * hands the click to `onSendBlocked`.
+   */
+  sendBlocked?: boolean;
   modelId?: string;
   modelOptions: AgentModelOption[];
-  modelsEmptyReason?: "no_models" | "all_disabled";
+  modelsEmptyReason?: "no_models" | "all_disabled" | "needs_login";
   onModelChange?: (modelId: string) => void;
   /** Open Settings → Models, where a platform model can be turned on. */
   onOpenModels?: () => void;
@@ -118,7 +124,7 @@ interface Props {
   };
 }
 
-export function ComposerControls({ disabled, preparing, modelId, modelOptions, modelsEmptyReason, onModelChange, onOpenModels, thinkingLevel, onThinkingLevelChange, approvalTier, futureSessionStatus, subscriptionActive = null, onChangeApprovalTier, sending, onAbort, handleAttachFiles, inputEmpty, attachmentCount, sendPending, recommendPending, compactionPending, sendHolding = false, queue }: Props) {
+export function ComposerControls({ disabled, preparing, sendBlocked, modelId, modelOptions, modelsEmptyReason, onModelChange, onOpenModels, thinkingLevel, onThinkingLevelChange, approvalTier, futureSessionStatus, subscriptionActive = null, onChangeApprovalTier, sending, onAbort, handleAttachFiles, inputEmpty, attachmentCount, sendPending, recommendPending, compactionPending, sendHolding = false, queue }: Props) {
   const { t, i18n } = useTranslation("agent");
   const sandboxAvailability = useSandboxAvailability();
   const writeOnlySandbox = isWriteOnlySandbox(sandboxAvailability);
@@ -306,7 +312,15 @@ export function ComposerControls({ disabled, preparing, modelId, modelOptions, m
                   ? t("composer.subscriptionRequired")
                   : t("composer.model")}
               >
-                <span className="truncate">{modelLabel(activeModelId, modelOptions) ?? t("common:modelFallback")}</span>
+                <span className="truncate">
+                  {/* An empty catalogue has no label to resolve, and the raw
+                      model id it would fall back to (`westlake/Qwen`) is the
+                      last-used pick from another install — a model this
+                      account cannot call. Say what the state actually is. */}
+                  {modelOptions.length === 0
+                    ? t("composer.modelNotConfigured")
+                    : modelLabel(activeModelId, modelOptions) ?? t("common:modelFallback")}
+                </span>
                 <ChevronDown className="size-3 shrink-0" />
               </button>
             )}
@@ -316,7 +330,9 @@ export function ComposerControls({ disabled, preparing, modelId, modelOptions, m
                   <div className="px-3 py-2 text-sm text-ink-muted">
                     {modelsEmptyReason === "all_disabled"
                       ? t("composer.allModelsDisabled")
-                      : t("composer.startAgentForModels")}
+                      : modelsEmptyReason === "needs_login"
+                        ? t("composer.needsLoginForModels")
+                        : t("composer.startAgentForModels")}
                   </div>
                 )
               : null}
@@ -494,6 +510,19 @@ export function ComposerControls({ disabled, preparing, modelId, modelOptions, m
                         </span>
                       )
                     : null}
+                  {/* No model at all: nothing is on its way, so the row states
+                      what pressing send does instead of pretending to wait for
+                      a catalogue that will never arrive. */}
+                  {sendBlocked && !preparing
+                    ? (
+                        <span
+                          className="shrink-0 text-xs whitespace-nowrap text-ink-muted"
+                          role="status"
+                        >
+                          {t("composer.needsModel")}
+                        </span>
+                      )
+                    : null}
                   <button
                     className="inline-flex size-7 items-center justify-center rounded-md bg-accent-fill text-white transition-colors hover:bg-accent-fill-hover disabled:bg-accent-fill-disabled"
                     disabled={
@@ -515,7 +544,9 @@ export function ComposerControls({ disabled, preparing, modelId, modelOptions, m
                       ? t("composer.sendAfterCompaction")
                       : recommendPending
                         ? t("composer.recommending")
-                        : preparing ? t("composer.preparing") : t("composer.send")}
+                        : preparing
+                          ? t("composer.preparing")
+                          : sendBlocked ? t("composer.needsModelHint") : t("composer.send")}
                   >
                     {recommendPending || sendHolding
                       ? <Loader2 className="size-3.5 animate-spin" />
