@@ -121,10 +121,13 @@ describe("modelsPage layout", () => {
     expect(refreshMocks.requestModelCatalogRefresh).toHaveBeenCalledTimes(1);
   });
 
-  it("explains the picker default above the list", async () => {
+  it("explains what turning a model on does, above the list", async () => {
     const container = await renderPage();
 
-    expect(container.textContent).toContain("The picker shows the recommended models only");
+    expect(container.textContent).toContain("Turn a model on and it appears in the picker");
+    // The old sentence sent readers looking for a "recommended only" rule the
+    // page no longer describes; the copy now says only what the switch does.
+    expect(container.textContent).not.toContain("recommended models only");
   });
 
   it("groups models by provider display name", async () => {

@@ -346,23 +346,41 @@ export function isModelVisible(
   return Boolean(model.recommended) || visibility.enabledModels.includes(key);
 }
 
-/** The models the picker may offer, in catalogue order. */
+/**
+ * The models the picker may offer: the account's default model first, then the
+ * catalogue order the agent sent.
+ */
 export function visibleModelOptions(
   models: AgentModelOption[],
   visibility: ModelVisibility,
 ): AgentModelOption[] {
-  return models.filter(model => isModelVisible(model, visibility));
+  const visible = models.filter(model => isModelVisible(model, visibility));
+  // "The default is the first row" is the only place a backend setting shows
+  // up without opening anything else, and it keeps a long list predictable:
+  // the model the account starts on is where the eye lands.
+  const index = visible.findIndex(model => model.isDefault);
+  if (index <= 0)
+    return visible;
+  return [
+    ...visible.slice(index, index + 1),
+    ...visible.slice(0, index),
+    ...visible.slice(index + 1),
+  ];
 }
 
 /**
- * The model a new account starts on, as declared by the platform: an explicit
- * `recommendedDefault`, else the first recommended entry, else the first
- * Future model. Returns `undefined` when the catalogue is empty.
+ * The model this account starts on. The agent's effective default (`isDefault`)
+ * wins: it is the backend setting — a saved choice outranks the platform's own
+ * declaration, and the agent already resolved that order. Older agents that
+ * send no `isDefault` fall back to the platform's declaration
+ * (`recommendedDefault`, else the first recommended entry), then the first
+ * Future model.
  */
-export function platformDefaultModelOption(
+export function defaultModelOption(
   models: AgentModelOption[],
 ): AgentModelOption | undefined {
-  return models.find(model => model.recommendedDefault)
+  return models.find(model => model.isDefault)
+    ?? models.find(model => model.recommendedDefault)
     ?? models.find(model => model.recommended && isPlatformModel(model))
     ?? models.find(model => model.recommended)
     ?? models.find(model => model.provider === FUTURE_PROVIDER_ID)
@@ -400,7 +418,8 @@ export function readLastUsedModel(): string | null {
  * first Future model → the first model in the catalog.
  *
  * No model id is baked in here: which model a new account starts on is decided
- * by the platform catalogue (`recommendedDefault` / first recommended entry).
+ * by the agent's default (`isDefault`, which already folds in the platform
+ * catalogue's `recommendedDefault` / first recommended entry).
  *
  * When the catalog is empty (models haven't loaded yet), returns the
  * last-used model or the empty fallback — harmless because reconciliation
@@ -415,10 +434,10 @@ export function resolveInitialModelId(models: AgentModelOption[]): string {
   // Catalog not loaded yet — return last-used as best-effort seed (if any).
   if (models.length === 0)
     return lastUsed || defaultAgentModelId;
-  // Full catalog available — follow the platform's default, then the catalog.
-  const platformDefault = platformDefaultModelOption(models);
-  if (platformDefault)
-    return modelKey(platformDefault);
+  // Full catalog available — follow the account's default, then the catalog.
+  const preferred = defaultModelOption(models);
+  if (preferred)
+    return modelKey(preferred);
   return defaultAgentModelId;
 }
 

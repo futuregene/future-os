@@ -5,7 +5,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useFutureLoginFlow } from "../../features/settings/useFutureLoginFlow";
 import { getLanguagePreference, LANGUAGE_LABELS, LANGUAGE_PREFERENCES, setLanguage } from "../../i18n";
-import { loadAgentModelOptions, modelKey, platformDefaultModelOption, rememberLastUsedModel, syncFutureModels } from "../../integrations/agent/agentClient";
+import { defaultModelOption, loadAgentModelOptions, modelKey, rememberLastUsedModel, syncFutureModels } from "../../integrations/agent/agentClient";
 import { getFutureEnvironment } from "../../integrations/agent/providers";
 import { bootstrapBuiltinSkills } from "../../integrations/skills/skillsClient";
 import { invokeCommand } from "../../integrations/tauri/invoke";
@@ -210,17 +210,17 @@ export function OnboardingGate({ communityEdition = false, onEnableBYOK, onInitC
   }, [phase, initPending, initializing, runInit]);
 
   // Once init is done (and the live catalog agrees when we confirmed models),
-  // apply the platform's default model and close the gate. There is no model
-  // chooser any more: the platform names its default (`default: true`), else its
-  // first recommended entry, and the picker itself is where a user can change
-  // it later.
+  // apply the account's default model and close the gate. There is no model
+  // chooser any more: the agent already resolved the default (a saved choice,
+  // else the platform's `default: true`, else its first recommended entry), and
+  // the picker itself is where a user can change it later.
   useEffect(() => {
     if (!(initDone && (modelsConfirmed ? modelsReady : true)))
       return;
     if (finalizeHandledRef.current)
       return;
     finalizeHandledRef.current = true;
-    void applyDefaultAndFinish(platformDefaultModelOption(loadedModels) ?? null);
+    void applyDefaultAndFinish(defaultModelOption(loadedModels) ?? null);
   }, [initDone, modelsConfirmed, modelsReady, loadedModels, applyDefaultAndFinish]);
 
   // Auto-start the login flow when the gate is opened from Settings (reconnect).

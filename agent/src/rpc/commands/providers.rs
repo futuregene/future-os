@@ -1,4 +1,4 @@
-﻿//! Sessionless provider / auth / model-registry command handlers.
+//! Sessionless provider / auth / model-registry command handlers.
 
 use crate::rpc::{AppState, RpcCommand, RpcResponse};
 use future_rpc::payloads_ext::{SkillCandidatePayload, SuggestSkillPayload};
@@ -189,10 +189,21 @@ pub(crate) fn list_models_response(
         .collect();
 
     models.sort_by(|left, right| {
-        left.provider
-            .cmp(&right.provider)
-            .then_with(|| left.name.cmp(&right.name))
-            .then_with(|| left.id.cmp(&right.id))
+        left.provider.cmp(&right.provider).then_with(|| {
+            // The Future catalogue's order is the platform's own: it is the
+            // order the account was configured with, so it must survive to the
+            // clients (a catalogue that lists the flagship first reads that way
+            // in the picker). Every other provider stays alphabetical — those
+            // lists are merged from several builtin catalogues and their
+            // arrival order is not something anyone chose.
+            if left.provider == "future" {
+                std::cmp::Ordering::Equal
+            } else {
+                left.name
+                    .cmp(&right.name)
+                    .then_with(|| left.id.cmp(&right.id))
+            }
+        })
     });
     models.dedup_by(|left, right| left.id == right.id && left.provider == right.provider);
 
@@ -201,6 +212,17 @@ pub(crate) fn list_models_response(
     let effective_default = crate::models::get_default_model_with(registry)
         .or_else(|| models.first().map(|m| format!("{}/{}", m.provider, m.id)))
         .unwrap_or_default();
+
+    // The model this account starts on leads the list. Clients render the rows
+    // in the order they arrive, and "the default is the first row" is the one
+    // place a backend setting becomes visible without opening anything else.
+    if let Some(index) = models
+        .iter()
+        .position(|m| format!("{}/{}", m.provider, m.id) == effective_default)
+    {
+        let default_model = models.remove(index);
+        models.insert(0, default_model);
+    }
 
     // The default model as *the platform* declares it (explicit `default: true`,
     // else its first recommended entry). Distinct from `isDefault`, which is the

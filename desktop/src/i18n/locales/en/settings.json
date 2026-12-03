@@ -295,7 +295,7 @@
   },
   "models": {
     "searchPlaceholder": "Search models…",
-    "pickerHint": "The picker shows the recommended models only. Turn a model on to add it to the picker; models you configured yourself are always listed.",
+    "pickerHint": "Turn a model on and it appears in the picker.",
     "noModels": "No models loaded from the Agent. Make sure it's running and signed in.",
     "noMatch": "No matching models.",
     "modality": {
