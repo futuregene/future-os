@@ -198,7 +198,7 @@
     "openModelSettings": "模型设置",
     "modelHintDismiss": "知道了",
     "modelGuide": "已为你默认使用 {{model}}。如需使用其他模型，可前往「模型设置」开启。",
-    "modelNotice": "模型选择器已精简：默认展示推荐模型，其他平台模型并未下线。如需使用，可前往「模型设置」开启。你已配置并开启的模型不受影响。",
+    "modelNotice": "模型选择器已精简：默认展示推荐模型，其他平台模型并未下线。如需使用，可前往「模型设置」开启。",
     "thinkingLevel": "思考强度",
     "thinkingUnsupported": "此模型没有可选的思考等级。",
     "send": "发送",
