@@ -2189,6 +2189,7 @@ function ReadyAppShell({
     onOpenModels: handleOpenModels,
     onOpenProviders: handleOpenProviders,
     onRetryAgentConnection: () => void refreshAgentModels(),
+    onSignIn: handleSignIn,
     onThinkingLevelChange: changeThinkingLevel,
     sessionMentions,
     skillRecommend: appSettings.skillRecommend,
@@ -2211,6 +2212,7 @@ function ReadyAppShell({
     handleOpenAccount,
     handleOpenModels,
     handleOpenProviders,
+    handleSignIn,
     loadingStore,
     refreshAgentModels,
     refreshStore,
@@ -2561,6 +2563,7 @@ function ReadyAppShell({
                                         modelPickerHint={modelPickerHint}
                                         onDismissModelPickerHint={dismissModelPickerHint}
                                         onOpenProviders={handleOpenProviders}
+                                        onSignIn={handleSignIn}
                                         onToggleLeftPanel={handleToggleLeftPanel}
                                         skillRecommend={appSettings.skillRecommend}
                                         // The store's map names only the threads the

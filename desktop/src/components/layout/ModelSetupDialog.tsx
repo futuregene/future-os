@@ -96,6 +96,10 @@ export function ModelSetupDialog({
 
   return (
     <Dialog
+      // No body: the title and the one sentence under it say what the two rows
+      // are, and a second paragraph between them and the buttons only pushed the
+      // choice further from the reader's eye.
+      bodyClassName="mt-0"
       description={copy.detail}
       footer={(
         <>
@@ -128,7 +132,7 @@ export function ModelSetupDialog({
       open={open}
       title={copy.title}
     >
-      <p className="text-sm leading-5 text-ink-soft">{t("modelSetup.composerHint")}</p>
+      {null}
     </Dialog>
   );
 }

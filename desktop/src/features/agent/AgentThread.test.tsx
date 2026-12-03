@@ -260,6 +260,7 @@ beforeEach(() => {
     onOpenProviders: vi.fn(),
     onPromptConsumed: vi.fn(),
     onRetryAgentConnection: vi.fn(),
+    onSignIn: vi.fn(),
     onThreadActivity: vi.fn(),
     onThinkingLevelChange: vi.fn(),
     onToggleLeftPanel: vi.fn(),
@@ -325,8 +326,8 @@ function notice(): HTMLElement | null {
   return container.querySelector<HTMLElement>("div[class*='bg-warning-soft']");
 }
 
-function noticeButtonLabel() {
-  return notice()?.querySelector("button")?.textContent ?? null;
+function noticeButtonLabels() {
+  return [...(notice()?.querySelectorAll("button") ?? [])].map(button => button.textContent ?? "");
 }
 
 describe("agentThread composition", () => {
@@ -988,20 +989,22 @@ describe("agentThread compaction", () => {
 });
 
 describe("agentThread agent-connection notice", () => {
-  const cases: [string, AgentConnectionState, string, string][] = [
-    ["agent unreachable", { kind: "agent_unavailable", status: "disconnected" }, "FutureOS background service is not running", "Retry"],
-    ["a model catalog error", { error: "the catalog is corrupt", kind: "model_error", status: "disconnected" }, "the catalog is corrupt", "Retry"],
-    ["an unclassified disconnect", { kind: "unknown", status: "disconnected" }, "Connection error", "Retry"],
-    ["a login that is needed", { readiness: "needs_login", status: "connected" }, "No model configured", "Configure providers"],
-    ["every model disabled", { readiness: "all_disabled", status: "connected" }, "All models disabled", "Model settings"],
-    ["no models configured", { readiness: "no_models", status: "connected" }, "No models available", "Model settings"],
+  const cases: [string, AgentConnectionState, string, string[]][] = [
+    ["agent unreachable", { kind: "agent_unavailable", status: "disconnected" }, "FutureOS background service is not running", ["Retry"]],
+    ["a model catalog error", { error: "the catalog is corrupt", kind: "model_error", status: "disconnected" }, "the catalog is corrupt", ["Retry"]],
+    ["an unclassified disconnect", { kind: "unknown", status: "disconnected" }, "Connection error", ["Retry"]],
+    // Both ways out, the recommendation first: an account needs nothing
+    // configured, a provider needs a key from somewhere else.
+    ["a login that is needed", { readiness: "needs_login", status: "connected" }, "No model configured", ["Sign in (recommended)", "Configure providers"]],
+    ["every model disabled", { readiness: "all_disabled", status: "connected" }, "All models disabled", ["Model settings"]],
+    ["no models configured", { readiness: "no_models", status: "connected" }, "No models available", ["Model settings"]],
   ];
 
-  it.each(cases)("shows the notice for %s", (_case, connection, title, label) => {
+  it.each(cases)("shows the notice for %s", (_case, connection, title, labels) => {
     render({ agentConnection: connection });
     expect(notice()).not.toBeNull();
     expect(notice()!.textContent).toContain(title);
-    expect(noticeButtonLabel()).toBe(label);
+    expect(noticeButtonLabels()).toEqual(labels);
   });
 
   it("stays silent for a healthy or still-checking connection", () => {
@@ -1021,9 +1024,9 @@ describe("agentThread agent-connection notice", () => {
   });
 
   it("routes each notice's action to the right shell handler", async () => {
-    async function clickNotice() {
+    async function clickNotice(which = 0) {
       await act(async () => {
-        notice()!.querySelector<HTMLButtonElement>("button")!.click();
+        notice()!.querySelectorAll<HTMLButtonElement>("button")[which]!.click();
         await Promise.resolve();
       });
     }
@@ -1032,8 +1035,14 @@ describe("agentThread agent-connection notice", () => {
     await clickNotice();
     expect(props.onRetryAgentConnection).toHaveBeenCalledTimes(1);
 
+    // The recommendation is the first row: signing in.
     rerender({ agentConnection: { readiness: "needs_login", status: "connected" } });
     await clickNotice();
+    expect(props.onSignIn).toHaveBeenCalledTimes(1);
+    expect(props.onOpenProviders).not.toHaveBeenCalled();
+
+    // The second row is the user's own provider — still one press away.
+    await clickNotice(1);
     expect(props.onOpenProviders).toHaveBeenCalledTimes(1);
 
     rerender({ agentConnection: { readiness: "all_disabled", status: "connected" } });

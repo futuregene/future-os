@@ -109,11 +109,13 @@ fn admit(
     operation_id: &str,
     strategy: &str,
 ) -> Result<Admission, ContextError> {
-    let estimate = prompt
+    let local_total = prompt
         .total_message_tokens()
         .saturating_add(prompt.usage.fixed_input_tokens)
-        .max(prompt.usage.estimated_input_tokens)
-        .max(prompt.usage.input_tokens.unwrap_or(0));
+        .max(prompt.usage.estimated_input_tokens);
+    // Same calibrated basis as `semantic::plan`, so the journal gate and the
+    // plan it admits cannot disagree about whether the trigger fired.
+    let estimate = prompt.usage.admission_estimate(local_total);
     let threshold = if !manager.enabled && trigger == CompactionTrigger::ModelContextDownshift {
         manager.input_limit(&prompt)
     } else {
