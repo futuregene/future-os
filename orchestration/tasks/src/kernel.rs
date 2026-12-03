@@ -86,6 +86,85 @@ pub fn finish_note(answer_chars: usize, last_tool: Option<&str>) -> String {
     )
 }
 
+// ─── command actions ──────────────────────────────────────────────────────
+
+/// The ledger's `finish_reason` for a command action that ran to a terminal
+/// state. A spawn failure and a timeout have their own tokens (`error`,
+/// `timeout`); this is only for a process that actually exited.
+pub fn command_finish_reason(exit_code: Option<i32>) -> &'static str {
+    use crate::types::finish_reason as fr;
+    match exit_code {
+        Some(0) => fr::COMMAND_SUCCEEDED,
+        _ => fr::COMMAND_FAILED,
+    }
+}
+
+/// One line saying what the process did: exit code, or how it was stopped,
+/// and how long it took.
+pub fn command_status_line(
+    exit_code: Option<i32>,
+    timed_out: bool,
+    timeout_secs: u64,
+    duration_ms: i64,
+) -> String {
+    let outcome = if timed_out {
+        format!("killed after {timeout_secs}s")
+    } else {
+        match exit_code {
+            Some(code) => format!("exit {code}"),
+            // No code and no timeout: the process died on a signal.
+            None => "killed by signal".to_string(),
+        }
+    };
+    format!("{outcome} · {}", format_elapsed(duration_ms))
+}
+
+/// Milliseconds as something a person reads: sub-second, then seconds, then
+/// minutes. Used for a command's duration in its result summary.
+pub fn format_elapsed(duration_ms: i64) -> String {
+    let ms = duration_ms.max(0);
+    if ms < 1_000 {
+        return format!("{ms}ms");
+    }
+    let seconds = ms as f64 / 1000.0;
+    if seconds < 60.0 {
+        return format!("{seconds:.1}s");
+    }
+    let whole = ms / 1000;
+    format!("{}m{:02}s", whole / 60, whole % 60)
+}
+
+/// The text a command run records: the line, its outcome, and the captured
+/// output.
+///
+/// This is both what the run's summary is cut from and what `future task
+/// output` prints in full, so the head of it has to answer "what ran and how
+/// did it end" on its own — a list that only showed stdout could not tell a
+/// command that printed nothing and succeeded from one that never started.
+pub fn command_output(
+    command: &str,
+    exit_code: Option<i32>,
+    timed_out: bool,
+    timeout_secs: u64,
+    duration_ms: i64,
+    stdout: &str,
+    stderr: &str,
+) -> String {
+    let mut text = format!(
+        "$ {command}\n{}",
+        command_status_line(exit_code, timed_out, timeout_secs, duration_ms)
+    );
+    if !stdout.trim().is_empty() {
+        text.push('\n');
+        text.push_str(stdout.trim_end());
+    }
+    if !stderr.trim().is_empty() {
+        text.push_str("\n\n--- stderr ---\n");
+        text.push_str(stderr.trim_end());
+    }
+    text
+}
+
 /// Truncate to `max` bytes, keeping the head (context) and tail (conclusion)
 /// with a single `…` marker. Byte-budget safe for any UTF-8 content.
 ///
@@ -681,7 +760,7 @@ pub fn compose_run_prompt(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::{SessionPolicy, SessionRetention, Task, TriggerKind};
+    use crate::types::{SessionPolicy, SessionRetention, Task, TaskAction, TriggerKind};
     use chrono::{Local, NaiveDate, TimeZone, Timelike};
 
     fn task(trigger: serde_json::Value, kind: TriggerKind) -> Task {
@@ -691,6 +770,7 @@ mod tests {
             enabled: true,
             prompt: "p".into(),
             prompt_version: 1,
+            action: TaskAction::Prompt,
             cwd: "/tmp".into(),
             model_id: None,
             thinking_level: None,
@@ -1724,5 +1804,49 @@ mod finish_reason_tests {
             finish_note(0, Some("  ")),
             "answer: 0 chars · last tool call: none"
         );
+    }
+
+    // ─── command actions ──────────────────────────────────────────────────
+
+    /// A command's exit code is the only thing that decides success; a process
+    /// killed by a signal never reads as one.
+    #[test]
+    fn a_command_s_outcome_is_named_by_its_exit_code() {
+        use crate::types::finish_reason as fr;
+        assert_eq!(command_finish_reason(Some(0)), fr::COMMAND_SUCCEEDED);
+        assert_eq!(command_finish_reason(Some(1)), fr::COMMAND_FAILED);
+        assert_eq!(command_finish_reason(Some(-1)), fr::COMMAND_FAILED);
+        assert_eq!(command_finish_reason(None), fr::COMMAND_FAILED);
+    }
+
+    #[test]
+    fn durations_read_in_the_unit_that_fits() {
+        assert_eq!(format_elapsed(0), "0ms");
+        assert_eq!(format_elapsed(999), "999ms");
+        assert_eq!(format_elapsed(1_000), "1.0s");
+        assert_eq!(format_elapsed(3_400), "3.4s");
+        assert_eq!(format_elapsed(60_000), "1m00s");
+        assert_eq!(format_elapsed(125_000), "2m05s");
+        // A clock that went backwards cannot print a negative duration.
+        assert_eq!(format_elapsed(-5), "0ms");
+    }
+
+    /// The recorded text leads with what ran and how it ended, because that is
+    /// what a list or a reader sees first — stdout alone could not tell a
+    /// command that printed nothing and succeeded from one that never started.
+    #[test]
+    fn command_output_leads_with_the_line_and_the_outcome() {
+        let text = command_output("echo hi", Some(0), false, 60, 12, "hi\n", "");
+        assert_eq!(text, "$ echo hi\nexit 0 · 12ms\nhi");
+
+        let failed = command_output("false", Some(1), false, 60, 5, "", "boom\n");
+        assert_eq!(failed, "$ false\nexit 1 · 5ms\n\n--- stderr ---\nboom");
+
+        let killed = command_output("sleep 9", None, true, 1, 1_200, "partial", "");
+        assert_eq!(killed, "$ sleep 9\nkilled after 1s · 1.2s\npartial");
+
+        // A silent success is still a report, not an empty string.
+        let silent = command_output("true", Some(0), false, 60, 3, "", "");
+        assert_eq!(silent, "$ true\nexit 0 · 3ms");
     }
 }

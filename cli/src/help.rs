@@ -934,12 +934,13 @@ side stops accepting that credential when it expires.
 Asks for confirmation; --yes skips the prompt, and a command without a terminal
 on stdin must pass it."#;
 
-pub const TASK_HELP: &str = r#"future task — manage scheduled tasks (reusable prompt + trigger + full-permission runs)
+pub const TASK_HELP: &str = r#"future task — manage scheduled tasks (reusable action + trigger + full-permission runs)
 
-A scheduled task is a reusable work unit: prompt + working directory +
-model/thinking level, run at full permission when its trigger fires — and on
-demand whenever you ask. Each run produces an ordinary conversation and a
-durable run-ledger entry.
+A scheduled task is a reusable work unit: an action (a prompt for the agent, or
+a command line), a working directory and a trigger — run at full permission
+when the trigger fires, and on demand whenever you ask. A prompt run produces
+an ordinary conversation and a durable run-ledger entry; a command run records
+the exit code and the captured output on the same ledger, without a model call.
 
 Usage:
   future task                                                  What is scheduled now
@@ -954,6 +955,7 @@ Usage:
          | --weekly --days mon,wed,fri [--time 10:00]
          | --monthly --day 31 [--time 09:00]
          | --yearly --month 12 --day 31 [--time 22:00])
+  future task add --name N --command "LINE" [--timeout 30m] --cwd D …
   future task edit <id|name> [any add flag] [--enable|--disable] [--json]
   future task enable|disable <id|name>
   future task remove <id|name> [--yes]              Soft-delete; runs are kept
@@ -964,6 +966,20 @@ Usage:
   future task prompt log <id|name> [--json]         The prompt version history
   future task prompt apply <id|name> <revision-id>  Put a stored version back in force
   future task prompt revert <id|name>               Back to the previous version
+
+Action:
+  --prompt P / --prompt-file F   Submit P to the agent (the default action).
+  --command "LINE"               Run LINE on the platform shell (`sh -c` on
+                                 Unix, `cmd /C` on Windows) in the task's
+                                 working directory. No model call, no
+                                 conversation: the run records the exit code,
+                                 stdout and stderr, and fails when the exit
+                                 code is not 0. `--timeout` bounds it (default
+                                 one hour); a run still in flight holds its
+                                 task's next slot, never overlaps it.
+                                 A task runs one action: --command cannot be
+                                 combined with --prompt/--prompt-file.
+  --timeout D                    Command deadline: 30, 30s, 5m, 1h.
 
 Triggers:
   --manual    Only runs when triggered: `future task run`, the desktop panel,

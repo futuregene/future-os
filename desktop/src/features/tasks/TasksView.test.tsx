@@ -73,6 +73,9 @@ function task(overrides: Partial<TaskView> = {}): TaskView {
     enabled: true,
     prompt: "summarize yesterday",
     promptVersion: 3,
+    action: "prompt",
+    command: null,
+    commandTimeoutSecs: null,
     cwd: "/tmp/repo",
     modelId: "future/gpt-5",
     thinkingLevel: "high",
@@ -610,6 +613,75 @@ describe("tasksView", () => {
       },
     });
     expect(created?.[1]).toMatchObject({ input: { modelId: "future/gpt-5", thinkingLevel: "high" } });
+  });
+
+  // A command task runs a line directly: no model call, no conversation. The
+  // form asks for the line and its deadline, and the working directory (where
+  // the line runs) is required even for a chat-typed task.
+  it("creates a command task without asking for a model or a prompt", async () => {
+    const { container } = await renderView([]);
+    await click(buttonByText(container, "New scheduled task"));
+    mocks.invokeCommand.mockClear();
+
+    await setValue(field(container, "Name") as HTMLInputElement, "nightly");
+    await setValue(field(container, "Action") as HTMLSelectElement, "command");
+    // The prompt is not asked for, and neither are the agent's own settings.
+    expect(fieldOrNull(container, "Prompt")).toBeNull();
+    expect(fieldOrNull(container, "Model")).toBeNull();
+    expect(fieldOrNull(container, "Thinking level")).toBeNull();
+    // The directory is: it is where the line runs.
+    expect(fieldOrNull(container, "Working directory")).not.toBeNull();
+
+    await click(buttonByText(container, "Save"));
+    expect(container.textContent).toContain("Enter the command to run.");
+
+    await setValue(field(container, "Command") as HTMLInputElement, "./scripts/nightly.sh --quiet");
+    await setValue(field(container, "Deadline (seconds)") as HTMLInputElement, "90");
+    await setValue(field(container, "Working directory") as HTMLInputElement, "/tmp/repo");
+    await setValue(triggerModeSelect(container), "daily");
+    await setValue(field(container, "Time") as HTMLInputElement, "09:00");
+    await click(buttonByText(container, "Save"));
+
+    const created = mocks.invokeCommand.mock.calls.find(([command]) => command === "create_task");
+    expect(created?.[1]).toMatchObject({
+      input: {
+        name: "nightly",
+        action: "command",
+        command: "./scripts/nightly.sh --quiet",
+        commandTimeoutSecs: 90,
+        cwd: "/tmp/repo",
+        triggerKind: "schedule",
+        trigger: { mode: "daily", time: "09:00" },
+      },
+    });
+  });
+
+  // A command's detail names what runs and for how long, and says nothing
+  // about a prompt version: a command is edited in place, it has no history.
+  it("shows a command task's line and deadline instead of agent settings", async () => {
+    const { container } = await renderView([
+      task({ action: "command", command: "./scripts/nightly.sh", commandTimeoutSecs: 90, modelId: null, thinkingLevel: null }),
+    ]);
+    await openDetail(container);
+    const text = container.textContent ?? "";
+    expect(text).toContain("Command");
+    expect(text).toContain("./scripts/nightly.sh");
+    expect(text).toContain("90 s");
+    expect(text).not.toContain("Prompt version");
+    expect(text).not.toContain("Model");
+
+    // Editing opens on the command action with its stored deadline.
+    await click(buttonByText(container, "Edit")!);
+    expect(container.textContent).not.toContain("Choose a model first");
+    expect((field(container, "Action") as HTMLSelectElement).value).toBe("command");
+    expect((field(container, "Command") as HTMLInputElement).value).toBe("./scripts/nightly.sh");
+    expect((field(container, "Deadline (seconds)") as HTMLInputElement).value).toBe("90");
+
+    await click(buttonByText(container, "Save")!);
+    const updated = mocks.invokeCommand.mock.calls.find(([command]) => command === "update_task");
+    expect(updated?.[1]).toMatchObject({
+      input: { action: "command", command: "./scripts/nightly.sh", commandTimeoutSecs: 90 },
+    });
   });
 
   // The trigger times are real clock times, so the form asks which clock they

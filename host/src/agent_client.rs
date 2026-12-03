@@ -170,7 +170,96 @@ pub fn reset_test_connection() {
     TEST_CONNECTION_GENERATION.fetch_add(1, Ordering::AcqRel);
 }
 
+/// One connection attempt, with the one distinction a caller that is allowed to
+/// retry needs: was the failure the Agent's endpoint refusing the connection
+/// itself?
+///
+/// That is what `future_rpc::transport::ConnectError` names, and the only class
+/// worth a second try — the Agent was momentarily not accepting connections.
+/// It is kept here as a type rather than parsed back out of
+/// `crate::Error::AgentUnavailable`'s message, which flattens
+/// `ConnectError::kind` into prose. Every other outcome (instance/readiness
+/// refusal, incompatible Agent, a command-level rejection) is `transport:
+/// false`, because retrying it only turns a real fault into a slow one.
+struct ConnectAttempt {
+    error: crate::Error,
+    transport: bool,
+}
+
+impl From<crate::Error> for ConnectAttempt {
+    fn from(error: crate::Error) -> Self {
+        Self {
+            error,
+            transport: false,
+        }
+    }
+}
+
 pub async fn connect_agent() -> Result<AgentClient, crate::Error> {
+    connect_agent_once().await.map_err(|attempt| attempt.error)
+}
+
+/// How many times a run's start may try to reach the Agent, and how long it
+/// waits before each retry after the first attempt.
+///
+/// The first attempt is immediate, so a healthy Agent pays no waiting at all;
+/// the ladder is 250 + 750 + 1500 + 3000 ms ≈ 5.5 s in the worst case — wide
+/// enough to step over the storage pause behind the incident this covers
+/// (~1.2 s, and the median of the Agent's slow storage jobs), and short enough
+/// that a genuinely absent Agent still fails the slot in seconds.
+const START_ATTEMPTS: usize = 5;
+const START_RETRY_DELAYS: [Duration; START_ATTEMPTS - 1] = [
+    Duration::from_millis(250),
+    Duration::from_millis(750),
+    Duration::from_millis(1500),
+    Duration::from_millis(3000),
+];
+
+/// [`connect_agent`], retried when — and only when — the Agent's endpoint
+/// refused the connection.
+///
+/// For the start of a scheduled run, which is a moment nobody chose: the run
+/// has a schedule slot to honour, and an Agent that is briefly not accepting
+/// connections (a storage stall, a restart) should not turn that slot into a
+/// failed run before any work has happened.
+///
+/// Callers must only use this *before* their first side effect: retrying past a
+/// sent prompt would run that prompt twice.
+pub async fn connect_agent_retrying_transport() -> Result<AgentClient, String> {
+    let mut attempt = 0;
+    loop {
+        attempt += 1;
+        let failure = match connect_agent_once().await {
+            Ok(client) => return Ok(client),
+            Err(failure) => failure,
+        };
+        match START_RETRY_DELAYS.get(attempt - 1) {
+            Some(delay) if failure.transport => {
+                tracing::debug!(
+                    event = "run_start_retry",
+                    attempt,
+                    max_attempts = START_ATTEMPTS,
+                    delay_ms = delay.as_millis() as u64,
+                    error = %failure.error,
+                    "FutureOS tasks: the Agent was not accepting connections at run start; retrying"
+                );
+                tokio::time::sleep(*delay).await;
+            }
+            _ => {
+                // The last attempt reports how hard it tried, so the run row
+                // says "tried 5 times" instead of looking like a single blip.
+                let message = if attempt > 1 {
+                    format!("{} (tried {attempt} times)", failure.error)
+                } else {
+                    failure.error.to_string()
+                };
+                return Err(message);
+            }
+        }
+    }
+}
+
+async fn connect_agent_once() -> Result<AgentClient, ConnectAttempt> {
     let configured = raw_agent_addr();
     let key = format!(
         "{}|{}|{:?}",
@@ -198,7 +287,9 @@ pub async fn connect_agent() -> Result<AgentClient, crate::Error> {
             .spawn(async move { client.verify().await.map(|()| client) })
             .await
             .map_err(|error| {
-                crate::Error::AgentUnavailable(format!("Agent verification task failed: {error}"))
+                ConnectAttempt::from(crate::Error::AgentUnavailable(format!(
+                    "Agent verification task failed: {error}"
+                )))
             })?;
         match result {
             Ok(client) => return Ok(AgentClient::new(client)),
@@ -207,12 +298,17 @@ pub async fn connect_agent() -> Result<AgentClient, crate::Error> {
                 if cached.as_ref().is_some_and(|(saved, _)| saved == &key) {
                     *cached = None;
                 }
+                let transport =
+                    matches!(error, future_rpc::connection::ConnectionError::Transport(_));
                 if !matches!(
                     error,
                     future_rpc::connection::ConnectionError::Transport(_)
                         | future_rpc::connection::ConnectionError::Unverified(_)
                 ) {
-                    return Err(map_connection_error(error));
+                    return Err(ConnectAttempt {
+                        error: map_connection_error(error),
+                        transport,
+                    });
                 }
             }
         }
@@ -229,9 +325,14 @@ pub async fn connect_agent() -> Result<AgentClient, crate::Error> {
         })
         .await
         .map_err(|error| {
-            crate::Error::AgentUnavailable(format!("Agent connection task failed: {error}"))
+            ConnectAttempt::from(crate::Error::AgentUnavailable(format!(
+                "Agent connection task failed: {error}"
+            )))
         })?
-        .map_err(map_connection_error)?;
+        .map_err(|error| ConnectAttempt {
+            transport: matches!(error, future_rpc::connection::ConnectionError::Transport(_)),
+            error: map_connection_error(error),
+        })?;
     *AGENT_CHANNEL.lock().await = Some((key, client.clone()));
     Ok(AgentClient::new(client))
 }
