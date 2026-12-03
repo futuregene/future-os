@@ -245,6 +245,11 @@ pub struct ServerSession {
     pub cost_split_complete: Arc<std::sync::atomic::AtomicBool>,
     /// Last API call's prompt_tokens (actual context size, reset each call)
     pub last_prompt_tokens: Arc<std::sync::atomic::AtomicI64>,
+    /// Provider count plus local estimate for the last completed request; the
+    /// compaction trigger anchors on it. Session-owned because the agent loop is
+    /// rebuilt per run, and a fresh run must judge the prompt by the provider's
+    /// real size instead of the heuristic's inflated one.
+    pub prompt_anchor: Arc<parking_lot::Mutex<Option<crate::compaction::PromptAnchor>>>,
     /// Approval gate: holds pending approval requests and their decisions.
     pub approval_gate: ApprovalGate,
     /// Cancellation generation for direct shell RPCs, including idle sessions.
@@ -399,25 +404,28 @@ impl ServerSession {
             tracing::error!(session_id, "failed to configure event journal: {error:#}");
         }
         // Clone token counter Arcs and queue senders from the agent loop for lock-free access
-        let (ti, to, tcr, tcw, lpt, active_checkpoint) = if let Ok(loop_) = agent_loop.try_read() {
-            (
-                loop_.cumulative_input_tokens.clone(),
-                loop_.cumulative_output_tokens.clone(),
-                loop_.cumulative_cache_read_tokens.clone(),
-                loop_.cumulative_cache_write_tokens.clone(),
-                loop_.last_prompt_tokens.clone(),
-                loop_.active_checkpoint.clone(),
-            )
-        } else {
-            (
-                Arc::new(std::sync::atomic::AtomicI64::new(0)),
-                Arc::new(std::sync::atomic::AtomicI64::new(0)),
-                Arc::new(std::sync::atomic::AtomicI64::new(0)),
-                Arc::new(std::sync::atomic::AtomicI64::new(0)),
-                Arc::new(std::sync::atomic::AtomicI64::new(0)),
-                Arc::new(parking_lot::Mutex::new(None)),
-            )
-        };
+        let (ti, to, tcr, tcw, lpt, prompt_anchor, active_checkpoint) =
+            if let Ok(loop_) = agent_loop.try_read() {
+                (
+                    loop_.cumulative_input_tokens.clone(),
+                    loop_.cumulative_output_tokens.clone(),
+                    loop_.cumulative_cache_read_tokens.clone(),
+                    loop_.cumulative_cache_write_tokens.clone(),
+                    loop_.last_prompt_tokens.clone(),
+                    loop_.prompt_anchor.clone(),
+                    loop_.active_checkpoint.clone(),
+                )
+            } else {
+                (
+                    Arc::new(std::sync::atomic::AtomicI64::new(0)),
+                    Arc::new(std::sync::atomic::AtomicI64::new(0)),
+                    Arc::new(std::sync::atomic::AtomicI64::new(0)),
+                    Arc::new(std::sync::atomic::AtomicI64::new(0)),
+                    Arc::new(std::sync::atomic::AtomicI64::new(0)),
+                    Arc::new(parking_lot::Mutex::new(None)),
+                    Arc::new(parking_lot::Mutex::new(None)),
+                )
+            };
         let is_streaming = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let runtime = Arc::new(crate::runtime::SessionRuntime::new(is_streaming.clone()));
         let (scheduler_wake_tx, scheduler_wake_rx) = tokio::sync::mpsc::unbounded_channel();
@@ -485,6 +493,7 @@ impl ServerSession {
             )),
             cost_split_complete: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             last_prompt_tokens: lpt,
+            prompt_anchor,
             approval_gate,
             permission_level: DEFAULT_PERMISSION_LEVEL.to_string(),
             sandbox_policy: None,
@@ -1932,6 +1941,12 @@ impl ServerSession {
                 restore_i64("tokens_cache_r", &self.tokens_cache_r);
                 restore_i64("tokens_cache_w", &self.tokens_cache_w);
                 restore_i64("last_prompt_tokens", &self.last_prompt_tokens);
+                if let Some(anchor) = info
+                    .get("prompt_anchor")
+                    .and_then(|value| serde_json::from_value(value.clone()).ok())
+                {
+                    *self.prompt_anchor.lock() = Some(anchor);
+                }
                 if let Some(cost) = info.get("total_cost").and_then(|v| v.as_f64()) {
                     *self.cumulative_cost.lock() = cost;
                 }

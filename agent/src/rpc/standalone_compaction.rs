@@ -41,6 +41,7 @@ pub(crate) struct StandaloneCompaction {
     active_checkpoint: Arc<parking_lot::Mutex<Option<crate::compaction::ContextCheckpoint>>>,
     checkpoint_loaded: Arc<std::sync::atomic::AtomicBool>,
     last_prompt_tokens: Arc<std::sync::atomic::AtomicI64>,
+    prompt_anchor: Arc<parking_lot::Mutex<Option<crate::compaction::PromptAnchor>>>,
     agent_loop: Arc<tokio::sync::RwLock<crate::agent::Loop>>,
     session_manager: Arc<crate::session::Manager>,
     persistence: crate::session::SessionPersistence,
@@ -74,6 +75,7 @@ impl StandaloneCompaction {
             active_checkpoint: session.active_checkpoint.clone(),
             checkpoint_loaded: session.checkpoint_loaded.clone(),
             last_prompt_tokens: session.last_prompt_tokens.clone(),
+            prompt_anchor: session.prompt_anchor.clone(),
             agent_loop: session.agent_loop.clone(),
             session_manager: session.session_manager.clone(),
             persistence: session.persistence.clone(),
@@ -501,10 +503,15 @@ impl StandaloneCompaction {
                     return Err(error);
                 }
                 self.last_prompt_tokens.store(0, Ordering::Relaxed);
-                if let Err(error) = self
-                    .persistence
-                    .update_info("last_prompt_tokens", serde_json::json!(0))
-                {
+                *self.prompt_anchor.lock() = None;
+                if let Err(error) = self.persistence.update_info_fields(
+                    [
+                        ("last_prompt_tokens".to_owned(), serde_json::json!(0)),
+                        ("prompt_anchor".to_owned(), serde_json::Value::Null),
+                    ]
+                    .into_iter()
+                    .collect(),
+                ) {
                     tracing::warn!(%error, "checkpoint committed but usage-baseline persistence failed");
                 }
                 *self.active_checkpoint.lock() = Some((*checkpoint).clone());
