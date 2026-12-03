@@ -126,6 +126,13 @@ export interface AgentThreadProps {
    * that needs nothing configured by hand.
    */
   onSignIn: () => void;
+  /**
+   * Pressing send with no model to send with: the shell opens its setup guide
+   * (sign in, or configure a provider) and the draft stays in the box.
+   *
+   * Absent in the panel's reading layer, which has no shell to open one from.
+   */
+  onNeedsModel?: () => void;
   onForked: (threadId: string) => void;
   onThreadActivity: () => void;
   onToggleLeftPanel: () => void;
@@ -237,6 +244,7 @@ export function AgentThread({
   onDismissModelPickerHint,
   onOpenProviders,
   onSignIn,
+  onNeedsModel,
   onForked,
   onThreadActivity,
   onToggleLeftPanel,
@@ -410,6 +418,20 @@ export function AgentThread({
   // queue can never fire into a conversation that refuses to be written to.
   const archived = thread?.status === "archived";
   const composerDisabled = archived || !thread || loadingThread || loadingStore || historyStatus?.canContinue === false;
+
+  /**
+   * No model to send with: a press here would reach the Agent with no model and
+   * come back as a failure, so the click is handed to the shell instead — the
+   * same guide the new-conversation screen opens (sign in, or configure your
+   * own provider).
+   *
+   * Only while the shell supplied a handler: the panel's reading layer renders
+   * this view with none, and a send button that neither sent nor explained
+   * itself would be worse than the old one.
+   */
+  const sendBlocked = onNeedsModel !== undefined
+    && modelOptions.length === 0
+    && agentConnection.status !== "checking";
 
   // ── Send while the reply streams ─────────────────────────────────────────
   // A message written while a reply is streaming leaves immediately and the
@@ -889,10 +911,12 @@ export function AgentThread({
           disabled={composerDisabled}
           modelId={modelId}
           modelOptions={modelOptions}
+          sendBlocked={sendBlocked}
+          onSendBlocked={onNeedsModel}
           modelsEmptyReason={
             agentConnection.readiness === "all_disabled"
               ? "all_disabled"
-              : "no_models"
+              : agentConnection.readiness === "needs_login" ? "needs_login" : "no_models"
           }
           onModelChange={onModelChange}
           onOpenModels={onOpenModels}
