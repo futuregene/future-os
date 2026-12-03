@@ -172,6 +172,7 @@ const VIEW: VibeThreadViewProps = {
   onOpenModels: () => {},
   onOpenProviders: () => {},
   onRetryAgentConnection: () => {},
+  onSignIn: () => {},
   onThinkingLevelChange: () => {},
   onThreadActivity: () => {},
   sessionMentions: [],

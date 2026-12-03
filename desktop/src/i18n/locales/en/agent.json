@@ -149,8 +149,9 @@
     },
     "needsLogin": {
       "title": "No model configured",
-      "detail": "The background service is connected. Configure a model provider in Settings to get started.",
-      "action": "Configure providers"
+      "detail": "Sign in to use the platform's models, or configure your own model provider with your own API key.",
+      "action": "Sign in (recommended)",
+      "actionProviders": "Configure providers"
     },
     "noModels": {
       "title": "No models available",
@@ -288,9 +289,8 @@
   "modelSetup": {
     "title": "Sign in, or configure your own model",
     "detail": "Signing in to FutureOS unlocks the platform's models, and new accounts get free credits. You can also point FutureOS at a model service with your own API key.",
-    "composerHint": "Your message is still in the box — send it once you're signed in or the model is set up.",
-    "signIn": "Sign in to FutureOS",
-    "signInRecommended": "Sign in to FutureOS (recommended)",
+    "signIn": "Sign in",
+    "signInRecommended": "Sign in (recommended)",
     "configureOwn": "Configure your own model",
     "openModels": "Model settings",
     "communityTitle": "Configure your own model",

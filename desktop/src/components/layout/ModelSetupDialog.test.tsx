@@ -59,15 +59,14 @@ describe("modelSetupDialog", () => {
     render();
 
     expect(container.textContent).toContain("Sign in, or configure your own model");
-    expect(container.textContent).toContain("Your message is still in the box");
     const labels = buttons().map(candidate => candidate.textContent?.trim());
     expect(labels).toEqual([
       "Cancel",
-      "Sign in to FutureOS (recommended)",
+      "Sign in (recommended)",
       "Configure your own model",
     ]);
 
-    act(() => button("Sign in to FutureOS (recommended)")!.click());
+    act(() => button("Sign in (recommended)")!.click());
     expect(props.onSignIn).toHaveBeenCalledTimes(1);
     act(() => button("Configure your own model")!.click());
     expect(props.onOpenProviders).toHaveBeenCalledTimes(1);
@@ -97,9 +96,9 @@ describe("modelSetupDialog", () => {
       "Cancel",
       "Model settings",
       "Configure your own model",
-      "Sign in to FutureOS",
+      "Sign in",
     ]);
-    act(() => button("Sign in to FutureOS")!.click());
+    act(() => button("Sign in")!.click());
     expect(props.onSignIn).toHaveBeenCalledTimes(1);
   });
 
