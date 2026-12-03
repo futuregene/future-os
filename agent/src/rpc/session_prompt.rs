@@ -969,6 +969,7 @@ impl ServerSession {
         run_loop.cumulative_cost = self.cumulative_cost.clone();
         run_loop.cumulative_cost_split = self.cumulative_cost_split.clone();
         run_loop.last_prompt_tokens = self.last_prompt_tokens.clone();
+        run_loop.prompt_anchor = self.prompt_anchor.clone();
 
         // Whether the active model accepts image input (catalog modalities).
         // Uses the cached registry from ServerSession to avoid ~15% CPU overhead
@@ -1213,6 +1214,7 @@ impl ServerSession {
         let cumulative_cost_split = self.cumulative_cost_split.clone();
         let cost_split_complete = self.cost_split_complete.clone();
         let last_prompt = self.last_prompt_tokens.clone();
+        let prompt_anchor = self.prompt_anchor.clone();
         let session_name = self.session_name.clone();
         let created_by = self.created_by.clone();
         let creator_id = self.creator_id.clone();
@@ -1888,6 +1890,11 @@ impl ServerSession {
                     "tokens_cache_r": tokens_cache_r.load(Ordering::Relaxed),
                     "tokens_cache_w": tokens_cache_w.load(Ordering::Relaxed),
                     "last_prompt_tokens": last_prompt.load(Ordering::Relaxed),
+                    // Provider/local pair for the compaction trigger; persisted so
+                    // the next run starts calibrated instead of at the heuristic's
+                    // inflated size.
+                    "prompt_anchor": serde_json::to_value(*prompt_anchor.lock())
+                        .unwrap_or(serde_json::Value::Null),
                     "total_cost": total_cost,
                     "cost_split": serde_json::to_value(*cumulative_cost_split.lock())
                         .unwrap_or(serde_json::Value::Null),
@@ -2208,6 +2215,7 @@ impl ServerSession {
         r#loop.cumulative_cost = self.cumulative_cost.clone();
         r#loop.cumulative_cost_split = self.cumulative_cost_split.clone();
         r#loop.last_prompt_tokens = self.last_prompt_tokens.clone();
+        r#loop.prompt_anchor = self.prompt_anchor.clone();
     }
 
     /// Install the journal-aware context manager and restore the latest durable
@@ -2446,6 +2454,8 @@ impl ServerSession {
                 "tokens_cache_r": self.tokens_cache_r.load(Ordering::Relaxed),
                 "tokens_cache_w": self.tokens_cache_w.load(Ordering::Relaxed),
                 "last_prompt_tokens": self.last_prompt_tokens.load(Ordering::Relaxed),
+                "prompt_anchor": serde_json::to_value(*self.prompt_anchor.lock())
+                    .unwrap_or(serde_json::Value::Null),
                 "total_cost": *self.cumulative_cost.lock(),
                 "cost_split": serde_json::to_value(*self.cumulative_cost_split.lock())
                     .unwrap_or(serde_json::Value::Null),
