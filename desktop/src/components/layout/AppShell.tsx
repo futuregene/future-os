@@ -58,7 +58,7 @@ import { TerminalToggleButton } from "../../features/terminal/TerminalToggleButt
 import { useTerminalPanel } from "../../features/terminal/useTerminalPanel";
 import { exitNativeFullscreen } from "../../features/vibe/fullscreen";
 import { VibeStage } from "../../features/vibe/VibeStage";
-import { applyThreadApprovalTier, callableModelOptions, defaultAgentModelId, modelKey, modelOption, platformDefaultModelOption, readLastUsedModel, resolveInitialModelId } from "../../integrations/agent/agentClient";
+import { applyThreadApprovalTier, callableModelOptions, defaultAgentModelId, defaultModelOption, modelKey, modelOption, readLastUsedModel, resolveInitialModelId } from "../../integrations/agent/agentClient";
 import { installAgentEventListener, revalidateAgentState } from "../../integrations/agent/agentStateCache";
 import { getFutureEnvironment } from "../../integrations/agent/providers";
 import { refreshSkills } from "../../integrations/skills/skillsClient";
@@ -559,15 +559,15 @@ function ReadyAppShell({
   // user turned on. Two one-time messages explain that without blocking: a new
   // account is told which default it got (never to an anonymous user), and an
   // upgraded account is told the other platform models are hidden, not gone.
-  const platformDefault = useMemo(
-    () => platformDefaultModelOption(modelOptions),
+  const defaultModel = useMemo(
+    () => defaultModelOption(modelOptions),
     [modelOptions],
   );
   const modelPickerHint = useMemo<{ message: string } | null>(() => {
     if (!appSettingsReady)
       return null;
-    if (!appSettings.modelPickerGuideSeen && loggedIn && platformDefault) {
-      return { message: tAgent("composer.modelGuide", { model: platformDefault.label }) };
+    if (!appSettings.modelPickerGuideSeen && loggedIn && defaultModel) {
+      return { message: tAgent("composer.modelGuide", { model: defaultModel.label }) };
     }
     if (!appSettings.modelPickerNoticeSeen && appSettings.modelPickerGuideSeen) {
       const hiddenByPolicy = modelOptions.some(model =>
@@ -579,7 +579,7 @@ function ReadyAppShell({
         return { message: tAgent("composer.modelNotice") };
     }
     return null;
-  }, [appSettings, appSettingsReady, loggedIn, modelOptions, platformDefault, tAgent]);
+  }, [appSettings, appSettingsReady, loggedIn, modelOptions, defaultModel, tAgent]);
 
   // Dismissing the guide also settles the notice: a brand-new account has no
   // "models disappeared" story to hear.

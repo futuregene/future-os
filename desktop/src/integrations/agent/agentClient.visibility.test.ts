@@ -2,8 +2,8 @@
 import type { AgentModelOption } from "./agentClient";
 import { beforeEach, describe, expect, it } from "vitest";
 import {
+  defaultModelOption,
   isModelVisible,
-  platformDefaultModelOption,
   resolveInitialModelId,
   visibleModelOptions,
 } from "./agentClient";
@@ -59,21 +59,42 @@ describe("model visibility", () => {
     const duplicated = [FUTURE_PRO, model("kimi-k3.1-pro", "acme")];
     expect(visibleModelOptions(duplicated, NONE)).toHaveLength(2);
   });
+
+  it("leads with the account's default model", () => {
+    // The agent resolves the default (a saved choice, else the platform's); the
+    // picker borrows that answer so the row the account starts on is the first
+    // one, without the client knowing any model id.
+    const flashDefault = { ...FUTURE_FLASH, isDefault: true };
+    expect(visibleModelOptions([FUTURE_PRO, flashDefault], NONE).map(model => `${model.provider}/${model.id}`)).toEqual([
+      "future/deepseek-flash",
+      "future/kimi-k3.1-pro",
+    ]);
+    // A default the user switched off cannot lead: it is not in the list at all.
+    const hidden = { ...FUTURE_HIDDEN, isDefault: true };
+    expect(visibleModelOptions([FUTURE_PRO, hidden], NONE).map(model => model.id)).toEqual(["kimi-k3.1-pro"]);
+  });
 });
 
-describe("platform default model", () => {
-  it("prefers the platform's explicit default flag", () => {
+describe("default model", () => {
+  it("takes the agent's effective default over the platform's declaration", () => {
+    // The backend setting wins: the agent already folded a saved choice over the
+    // platform's `default: true` when it computed `isDefault`.
+    const kimiDefault = model("kimi-k3.1-pro", "future", { recommended: true, isDefault: true });
+    const platformSays = model("deepseek-flash", "future", { recommended: true, recommendedDefault: true });
+    expect(defaultModelOption([platformSays, kimiDefault])).toBe(kimiDefault);
+  });
+
+  it("falls back to the platform's flag, first recommended entry, then the first model", () => {
     const explicit = model("kimi-k3.1-pro", "future", { recommended: true, recommendedDefault: true });
-    expect(platformDefaultModelOption([FUTURE_FLASH, explicit])).toBe(explicit);
+    expect(defaultModelOption([FUTURE_FLASH, explicit])).toBe(explicit);
+    expect(defaultModelOption([FUTURE_FLASH, FUTURE_PRO])).toBe(FUTURE_FLASH);
+    expect(defaultModelOption([FUTURE_HIDDEN])).toBe(FUTURE_HIDDEN);
+    expect(defaultModelOption([])).toBeUndefined();
   });
 
-  it("falls back to the first recommended entry, then to the first model", () => {
-    expect(platformDefaultModelOption([FUTURE_FLASH, FUTURE_PRO])).toBe(FUTURE_FLASH);
-    expect(platformDefaultModelOption([FUTURE_HIDDEN])).toBe(FUTURE_HIDDEN);
-    expect(platformDefaultModelOption([])).toBeUndefined();
-  });
-
-  it("seeds the initial selection from the platform default, not a baked-in model id", () => {
+  it("seeds the initial selection from the default model, not a baked-in model id", () => {
+    const kimiDefault = { ...FUTURE_PRO, isDefault: true };
+    expect(resolveInitialModelId([FUTURE_FLASH, kimiDefault])).toBe("future/kimi-k3.1-pro");
     expect(resolveInitialModelId([FUTURE_FLASH, FUTURE_PRO])).toBe("future/deepseek-flash");
     expect(resolveInitialModelId([FUTURE_PRO, FUTURE_FLASH])).toBe("future/kimi-k3.1-pro");
   });
