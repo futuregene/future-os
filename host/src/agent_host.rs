@@ -45,7 +45,7 @@ pub enum OwnedWork {
 /// without a live service: a supervisor's next move depends entirely on which of
 /// these four answers it gets.
 fn classify_owned_work(
-    activity: Result<Option<future_agent::service::AgentActivity>, crate::Error>,
+    activity: &Result<Option<future_agent::service::AgentActivity>, crate::Error>,
 ) -> OwnedWork {
     match activity {
         Ok(None) => OwnedWork::NotOwned,
@@ -370,7 +370,21 @@ impl AgentHost {
     /// What this host's *own* Agent reports about its work, read from the
     /// service control handle instead of the RPC a broken Agent cannot answer.
     pub fn owned_work(&self) -> OwnedWork {
-        classify_owned_work(self.activity())
+        classify_owned_work(&self.activity())
+    }
+
+    /// One look at the owned Agent's work, keeping the snapshot that produced
+    /// the verdict.
+    ///
+    /// The supervisor needs both halves of the same look: the verdict says
+    /// whether a stop is allowed, and the snapshot is the only evidence of
+    /// progress it can get while the RPC probe times out. Read once, here, so a
+    /// verdict and its evidence can never describe different moments — and so
+    /// "the handle answered" has exactly one meaning for both.
+    pub fn owned_work_reading(&self) -> (OwnedWork, Option<future_agent::service::AgentActivity>) {
+        let activity = self.activity();
+        let work = classify_owned_work(&activity);
+        (work, activity.ok().flatten())
     }
 
     pub fn start(&self, configured: String) -> Result<(), crate::Error> {
