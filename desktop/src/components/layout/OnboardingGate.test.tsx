@@ -89,6 +89,15 @@ function buttonByText(container: HTMLElement, text: string) {
   return [...container.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent?.includes(text));
 }
 
+/**
+ * The `set_default_model` writes the gate used to make. Onboarding must leave
+ * `settings.json` alone so the account keeps following the platform's default;
+ * the pick it applies lives in this device's last-used slot instead.
+ */
+function savedDefaultWrites() {
+  return mocks.invoke.mock.calls.filter(([command]) => command === "set_default_model");
+}
+
 /** Let the init flow run to completion under fake timers. */
 async function runInitToCompletion(steps = 20, ms = 2000) {
   for (let index = 0; index < steps; index++) {
@@ -227,13 +236,15 @@ describe("onboarding gate initialization", () => {
 
     expect(mocks.syncFutureModels).toHaveBeenCalledTimes(1);
     expect(mocks.bootstrapBuiltinSkills).toHaveBeenCalledTimes(1);
-    expect(mocks.invoke).toHaveBeenCalledWith("set_default_model", { modelId: "future/solo" });
+    // The pick is remembered for this device only; no account-wide default is
+    // saved, so the platform's own default keeps applying on every later launch.
+    expect(savedDefaultWrites()).toHaveLength(0);
     expect(mocks.rememberLastUsedModel).toHaveBeenCalledWith("future/solo");
     expect(p.onInitComplete).toHaveBeenCalledTimes(1);
     view.unmount();
   });
 
-  it("falls back to the first catalog model when the platform recommends none", async () => {
+  it("seeds the last-used slot from the first catalog model when none is recommended", async () => {
     mocks.loadModels.mockResolvedValue([model("plain")]);
     const p = baseProps({ initPending: true, modelsReady: true });
     const view = mount(<OnboardingGate {...p} />);
@@ -241,18 +252,8 @@ describe("onboarding gate initialization", () => {
 
     // No recommendation and no explicit default: the first entry is the only
     // sensible pick, and the user is never left without a model.
-    expect(mocks.invoke).toHaveBeenCalledWith("set_default_model", { modelId: "future/plain" });
-    expect(p.onInitComplete).toHaveBeenCalledTimes(1);
-    view.unmount();
-  });
-
-  it("still finishes when the default-model write fails", async () => {
-    mocks.loadModels.mockResolvedValue([model("solo", { recommended: true })]);
-    mocks.invoke.mockRejectedValue(new Error("agent busy"));
-    const p = baseProps({ initPending: true, modelsReady: true });
-    const view = mount(<OnboardingGate {...p} />);
-    await runInitToCompletion();
-
+    expect(mocks.rememberLastUsedModel).toHaveBeenCalledWith("future/plain");
+    expect(savedDefaultWrites()).toHaveLength(0);
     expect(p.onInitComplete).toHaveBeenCalledTimes(1);
     view.unmount();
   });
@@ -311,9 +312,10 @@ describe("onboarding gate initialization", () => {
     await runInitToCompletion();
 
     // There is no model-selection page any more: the platform names the default,
-    // the gate applies it and gets out of the way.
+    // the gate seeds it for this device and gets out of the way.
     expect(view.container.textContent).not.toContain("Choose your AI model");
-    expect(mocks.invoke).toHaveBeenCalledWith("set_default_model", { modelId: "future/first" });
+    expect(mocks.rememberLastUsedModel).toHaveBeenCalledWith("future/first");
+    expect(savedDefaultWrites()).toHaveLength(0);
     expect(p.onInitComplete).toHaveBeenCalledTimes(1);
     view.unmount();
   });
@@ -329,7 +331,8 @@ describe("onboarding gate initialization", () => {
     const view = mount(<OnboardingGate {...p} />);
     await runInitToCompletion();
 
-    expect(mocks.invoke).toHaveBeenCalledWith("set_default_model", { modelId: "future/pro" });
+    expect(mocks.rememberLastUsedModel).toHaveBeenCalledWith("future/pro");
+    expect(savedDefaultWrites()).toHaveLength(0);
     expect(p.onInitComplete).toHaveBeenCalledTimes(1);
     view.unmount();
   });
@@ -350,7 +353,8 @@ describe("onboarding gate initialization", () => {
     await act(async () => {
       await Promise.resolve();
     });
-    expect(mocks.invoke).toHaveBeenCalledWith("set_default_model", { modelId: "future/first" });
+    expect(mocks.rememberLastUsedModel).toHaveBeenCalledWith("future/first");
+    expect(savedDefaultWrites()).toHaveLength(0);
     expect(p.onInitComplete).toHaveBeenCalledTimes(1);
     view.unmount();
   });
