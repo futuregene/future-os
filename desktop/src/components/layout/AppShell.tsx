@@ -2564,6 +2564,7 @@ function ReadyAppShell({
                                         onDismissModelPickerHint={dismissModelPickerHint}
                                         onOpenProviders={handleOpenProviders}
                                         onSignIn={handleSignIn}
+                                        onNeedsModel={() => setModelSetupOpen(true)}
                                         onToggleLeftPanel={handleToggleLeftPanel}
                                         skillRecommend={appSettings.skillRecommend}
                                         // The store's map names only the threads the
