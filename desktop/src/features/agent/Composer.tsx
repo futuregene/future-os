@@ -7,7 +7,7 @@ import type { ApprovalChipTier } from "./composer/ComposerControls";
 import type { ContextToolOption, MentionEditorHandle, SkillMentionOption } from "./MentionEditor";
 import type { SessionMentionOption } from "./sessionMention";
 import { fusionTask } from "@future-os/thread-projection";
-import { Paperclip, TriangleAlert, X } from "lucide-react";
+import { Info, Paperclip, TriangleAlert, X } from "lucide-react";
 import { memo, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { modelKey, modelOption } from "../../integrations/agent/agentClient";
@@ -134,11 +134,37 @@ interface ComposerProps {
    * submission is held, and the control row says what it is waiting for.
    */
   preparing?: boolean;
+  /**
+   * There is no model to send with: no account, and no provider the user
+   * configured themselves.
+   *
+   * Not `preparing`: that state promises the wait will end (the catalogue is on
+   * its way), and here nothing is coming until the reader does something. So the
+   * button stays live — pressing it hands the click to `onSendBlocked`, which
+   * opens the way out — and the draft stays in the box, because the one thing a
+   * refusal must never do is eat the sentence that was just typed.
+   */
+  sendBlocked?: boolean;
+  /** What pressing send means while `sendBlocked` (sign in / configure a model). */
+  onSendBlocked?: () => void;
   modelId?: string;
   modelOptions: AgentModelOption[];
-  /** Why the picker list is empty, to tailor its empty-state copy. */
-  modelsEmptyReason?: "no_models" | "all_disabled";
+  /**
+   * Why the picker list is empty, to tailor its empty-state copy: nothing
+   * loaded, everything the user turned off, or nothing configured at all (no
+   * account and no provider of their own).
+   */
+  modelsEmptyReason?: "no_models" | "all_disabled" | "needs_login";
   onModelChange?: (modelId: string) => void;
+  /** Open Settings → Models from the picker footer. */
+  onOpenModels?: () => void;
+  /**
+   * One-time model-picker message rendered above the editor: the new-account
+   * hint (a default model is already chosen) or the upgrade notice (other
+   * platform models are hidden, not withdrawn). `null`/absent: nothing to say.
+   */
+  modelPickerHint?: { message: string } | null;
+  onDismissModelPickerHint?: () => void;
   thinkingLevel?: string;
   onThinkingLevelChange?: (thinkingLevel: string) => void;
   approvalTier?: ApprovalChipTier;
@@ -259,10 +285,15 @@ function ComposerImpl({
   className,
   disabled,
   preparing,
+  sendBlocked,
+  onSendBlocked,
   modelId,
   modelOptions,
   modelsEmptyReason,
   onModelChange,
+  onOpenModels,
+  modelPickerHint,
+  onDismissModelPickerHint,
   thinkingLevel,
   onThinkingLevelChange,
   approvalTier,
@@ -603,6 +634,13 @@ function ComposerImpl({
       // the reader stops trusting, and a remote control has no second way in.
       if (!disabled)
         onEmptySubmit?.();
+      return;
+    }
+    // No model to send with: hand the click to the caller instead of refusing
+    // it silently. Nothing is written down here and the editor is untouched, so
+    // the draft survives the detour (see `ComposerProps.sendBlocked`).
+    if (sendBlocked && !disabled) {
+      onSendBlocked?.();
       return;
     }
     // The conversation is still running: keep what was said instead of dropping it.
@@ -985,6 +1023,39 @@ function ComposerImpl({
       )}
       onSubmit={handleSubmit}
     >
+      {/* One-time model-picker message: the new-account hint that a default
+          model is already chosen, or the upgrade notice explaining that
+          non-recommended platform models are hidden, not withdrawn. Non-blocking
+          and dismissible; the shell decides which one (if either) to show. */}
+      {modelPickerHint
+        ? (
+            <div
+              className="mb-2 flex items-start gap-2 rounded-md border border-line bg-surface-subtle px-2.5 py-1.5 text-xs text-ink-soft"
+              data-testid="model-picker-hint"
+            >
+              <Info className="mt-0.5 size-3.5 shrink-0 text-accent" />
+              <span className="min-w-0 flex-1 leading-relaxed">{modelPickerHint.message}</span>
+              {onOpenModels
+                ? (
+                    <button
+                      className="shrink-0 rounded px-1 font-medium text-accent transition-colors hover:bg-accent-soft"
+                      onClick={onOpenModels}
+                      type="button"
+                    >
+                      {t("composer.openModelSettings")}
+                    </button>
+                  )
+                : null}
+              <button
+                className="shrink-0 rounded px-1 text-ink-muted transition-colors hover:bg-surface hover:text-ink"
+                onClick={onDismissModelPickerHint}
+                type="button"
+              >
+                {t("composer.modelHintDismiss")}
+              </button>
+            </div>
+          )
+        : null}
       {skillRecommendation?.card
         ? (
             <SkillRecommendCard
@@ -1090,10 +1161,12 @@ function ComposerImpl({
             <ComposerControls
               disabled={disabled}
               preparing={preparing}
+              sendBlocked={sendBlocked}
               modelId={modelId}
               modelOptions={modelOptions}
               modelsEmptyReason={modelsEmptyReason}
               onModelChange={onModelChange}
+              onOpenModels={onOpenModels}
               thinkingLevel={thinkingLevel}
               onThinkingLevelChange={onThinkingLevelChange}
               approvalTier={approvalTier}

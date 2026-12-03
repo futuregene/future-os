@@ -1533,7 +1533,7 @@ const handlers: Record<string, (args: any) => unknown> = {
         grantedCredits: 5,
         usedCredits: 1.5,
         remainingCredits: 3.5,
-        eligibleModels: ["deepseek-v3"],
+        eligibleModels: ["future-free"],
       }),
   start_future_login: () => ({ loginUrl: "https://future-os.cn/login", expiresAt: Date.now() + 300_000 }),
   poll_future_login: () => ({ status: "pending" }),

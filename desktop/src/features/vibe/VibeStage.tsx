@@ -77,6 +77,8 @@ export interface VibeThreadViewProps {
   onOpenAccount: () => void;
   onOpenModels: () => void;
   onOpenProviders: () => void;
+  /** Start the FutureOS sign-in flow (see `AgentThread`'s same-named prop). */
+  onSignIn: () => void;
   onRetryAgentConnection: () => void;
   onThinkingLevelChange: (thinkingLevel: string) => void;
   onThreadActivity: () => void;
@@ -1466,6 +1468,7 @@ function VibeThreadView({
       onOpenAccount={view.onOpenAccount}
       onOpenModels={view.onOpenModels}
       onOpenProviders={view.onOpenProviders}
+      onSignIn={view.onSignIn}
       onPromptConsumed={() => {}}
       onQueue={onQueue}
       onRetryAgentConnection={view.onRetryAgentConnection}

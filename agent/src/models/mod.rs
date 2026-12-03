@@ -507,33 +507,48 @@ pub fn get_default_model_with(registry: &Registry) -> Option<String> {
                 let credentialed = !m.api_key.is_empty() || auth.get(&m.provider).is_some();
                 credentialed && (format!("{}/{}", m.provider, m.id) == chosen || m.id == chosen)
             };
-            if let Some(m) = all.iter().find(|m| matches(m)) {
+            if let Some(m) = all.iter().find(|m| matches(m) && !m.hide) {
                 return Some(format!("{}/{}", m.provider, m.id));
             }
         }
     }
 
-    // Prefer future/deepseek-v4-pro when the future provider is configured,
-    // otherwise fall back to the first model with credentials.
-    let preferred = if auth.get("future").is_some()
+    // The platform names its default model: an explicit `default: true` in the
+    // catalogue, else its first recommended entry. That declaration wins over
+    // any local heuristic, so the picker and session creation agree and neither
+    // side has to bake in a model id. Consulted only while the Future provider
+    // is usable, and the pick must still be credential-reachable and visible.
+    if auth.get("future").is_some()
         || all
             .iter()
             .any(|m| m.provider == "future" && !m.api_key.is_empty())
     {
-        all.into_iter()
-            .find(|m| m.provider == "future" && m.id == "deepseek-v4-pro")
-            .map(|m| format!("{}/{}", m.provider, m.id))
-    } else {
-        None
-    };
-    preferred.or_else(|| {
-        registry
-            .all_models()
-            .into_iter()
-            .filter(|model| model.output.iter().any(|kind| kind == "text"))
-            .find(|m| !m.api_key.is_empty() || auth.get(&m.provider).is_some())
-            .map(|m| format!("{}/{}", m.provider, m.id))
-    })
+        if let Some(default_id) = crate::models::future::platform_default_model_id() {
+            if let Some(m) = all.iter().find(|m| {
+                m.provider == "future"
+                    && m.id == default_id
+                    && !m.hide
+                    && (!m.api_key.is_empty() || auth.get(&m.provider).is_some())
+            }) {
+                return Some(format!("{}/{}", m.provider, m.id));
+            }
+        }
+    }
+
+    // Otherwise fall back to the first model with credentials.
+    registry
+        .all_models()
+        .into_iter()
+        .filter(|model| model.output.iter().any(|kind| kind == "text"))
+        .find(|m| !m.hide && (!m.api_key.is_empty() || auth.get(&m.provider).is_some()))
+        .map(|m| format!("{}/{}", m.provider, m.id))
+}
+
+/// The platform's declared default model id: an explicit `default: true` in
+/// the Future catalogue, else its first recommended entry. `None` until a
+/// catalogue has been fetched. See [`future::platform_default_model_id`].
+pub(crate) fn platform_default_model_id() -> Option<String> {
+    future::platform_default_model_id()
 }
 
 /// Synchronously pull the Future provider's models from the platform and warm
@@ -2263,10 +2278,15 @@ mod tests {
             provider_overrides: HashMap::new(),
             auth_store: auth_with_future.clone(),
         };
+        // A configured Future provider no longer short-circuits to a hard-coded
+        // flagship. Its default is whatever the *platform* declares — an
+        // explicit `default: true`, else the first recommended entry — and that
+        // is carried in the catalogue cache. With no catalogue fetched here,
+        // the first credentialed text model wins.
         assert_eq!(
             super::get_default_model_with(&future_registry).as_deref(),
-            Some("future/deepseek-v4-pro"),
-            "a configured future provider wins over the first credentialed model"
+            Some("cov100-fixture/cov100-auth-text"),
+            "without a platform-declared default, the first credentialed text model wins"
         );
     }
 
