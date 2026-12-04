@@ -263,7 +263,7 @@ export function useThreadMessages({
       }
       const merged = replacingRef.current
         ? { messages: result.messages, keptOlder: false }
-        : reconcileThreadHistory(messagesRef.current, result.messages, baseline, historyCursorRef.current !== null, settle);
+        : reconcileThreadHistory(messagesRef.current, result.messages, baseline, historyCursorRef.current !== null, settle, result.truncated);
       historyEpochRef.current += 1;
       olderInFlightRef.current = null;
       if (!merged.keptOlder || historyCursorRef.current === null) {
