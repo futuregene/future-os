@@ -130,3 +130,106 @@ it("puts a prompt that arrived mid-reload above the reply its run is writing", (
 
   expect(result.messages.map(m => m.id)).toEqual(["u_prev", "m_prev", "user_new", "stream_run-new"]);
 });
+
+it("keeps the questions on screen when a reload lands on a truncated page", () => {
+  // The shape measured on this machine (a mesh thread, 6199 entries): the newest
+  // turn was far larger than one page, so the host served its newest rows without
+  // the question they answer and flagged the page `truncated`. The projection
+  // cannot build a turn without its question, so the page arrived as one in-turn
+  // compaction divider that matched nothing on screen — and the reload rebuilt
+  // the transcript from it, deleting every question and reply the reader had
+  // already loaded. What was left was one answer with no question above it.
+  const previousQuestion = message("m_u_prev", {
+    role: "user",
+    runId: "run-prev",
+    content: "继续 mesh 开发并提交 PR",
+    createdAt: "2026-01-01T09:20:00Z",
+  });
+  const previousReply = message("m_a_prev", { runId: "run-prev", createdAt: "2026-01-01T09:21:00Z" });
+  const question = message("m_277699d8", {
+    role: "user",
+    runId: "run-giant",
+    content: "这个文件列表的命令行删除掉 不允许列出文件",
+    createdAt: "2026-01-01T09:47:00Z",
+  });
+  const reply = message("m_a8654202", { runId: "run-giant", createdAt: "2026-01-01T09:52:00Z" });
+  const divider = message("m_checkpoint_1", {
+    content: "",
+    createdAt: "2026-01-01T09:50:00Z",
+    segments: [{ id: "seg_cp_1", kind: "compaction", checkpointId: "cp-1" }],
+  });
+  const current = [previousQuestion, previousReply, question, reply];
+
+  const result = reconcileThreadHistory(current, [divider], current, true, true, true);
+
+  expect(result.keptOlder).toBe(true);
+  expect(result.messages.map(item => item.id)).toEqual([
+    "m_u_prev",
+    "m_a_prev",
+    "m_277699d8",
+    "m_checkpoint_1",
+    "m_a8654202",
+  ]);
+});
+
+it("folds a truncated page into the screen in place and by time", () => {
+  const u1 = message("u1", { role: "user", runId: "run-1", createdAt: "2026-01-01T00:00:00Z" });
+  const a1 = message("a1", { runId: "run-1", content: "first reply", createdAt: "2026-01-01T00:00:05Z" });
+  const u2 = message("u2", { role: "user", runId: "run-2", createdAt: "2026-01-01T00:10:00Z" });
+  const a2 = message("a2", { runId: "run-2", content: "still streaming", createdAt: "2026-01-01T00:10:05Z" });
+  const current = [u1, a1, u2, a2];
+  const divider = message("m_checkpoint_1", {
+    content: "",
+    createdAt: "2026-01-01T00:05:00Z",
+    segments: [{ id: "seg_cp_1", kind: "compaction", checkpointId: "cp-1" }],
+  });
+  const pageReply = { ...a2, content: "persisted reply" };
+
+  const result = reconcileThreadHistory([u1, a1, u2, a2], [divider, pageReply], current, true, true, true);
+
+  // The page's version of a row on screen replaces it where it already is; a row
+  // the page introduces lands at its own place in time.
+  expect(result.messages.map(item => item.id)).toEqual(["u1", "a1", "m_checkpoint_1", "u2", "a2"]);
+  expect(result.messages[4]?.content).toBe("persisted reply");
+});
+
+it("keeps older rows when a complete tail page carries only newer history", () => {
+  const u1 = message("u1", { role: "user", runId: "run-1", createdAt: "2026-01-01T00:00:00Z" });
+  const a1 = message("a1", { runId: "run-1", createdAt: "2026-01-01T00:00:05Z" });
+  const u2 = message("u2", { role: "user", runId: "run-2", createdAt: "2026-01-01T00:10:00Z" });
+  const a2 = message("a2", { runId: "run-2", createdAt: "2026-01-01T00:10:05Z" });
+
+  // Nothing on screen belongs to the page (it was written while this thread sat
+  // in the background/open) — that is not a reason to drop the conversation.
+  const result = reconcileThreadHistory([u1, a1], [u2, a2], [u1, a1], true, true, false);
+
+  expect(result.keptOlder).toBe(true);
+  expect(result.messages.map(item => item.id)).toEqual(["u1", "a1", "u2", "a2"]);
+});
+
+it("keeps a live bubble below a truncated page's newest rows", () => {
+  const question = message("u1", { role: "user", runId: "run-1", createdAt: "2026-01-01T00:00:00Z" });
+  const reply = message("a1", { runId: "run-1", createdAt: "2026-01-01T00:00:05Z" });
+  const streaming = message("stream_run-2", {
+    runId: "run-2",
+    status: "streaming",
+    content: "",
+    createdAt: "2026-01-01T00:20:00.000Z",
+  });
+  const divider = message("m_checkpoint_1", {
+    content: "",
+    createdAt: "2026-01-01T00:10:00Z",
+    segments: [{ id: "seg_cp_1", kind: "compaction", checkpointId: "cp-1" }],
+  });
+
+  const result = reconcileThreadHistory(
+    [question, reply, streaming],
+    [divider],
+    [question, reply, streaming],
+    true,
+    false,
+    true,
+  );
+
+  expect(result.messages.map(item => item.id)).toEqual(["u1", "a1", "m_checkpoint_1", "stream_run-2"]);
+});
