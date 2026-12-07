@@ -1416,6 +1416,10 @@ export const models = [
   // picker without it is exactly the bug the plan-visibility rule fixes.
   { id: "future-free", label: "Future Free", provider: "future", reasoning: true, thinkingLevel: "medium", contextWindow: 128_000, supportsImages: false, requiresSubscription: true, description: "套餐内的通用模型，适合日常科研问答", descriptionEn: "The plan's everyday model" },
   { id: "future-vision", label: "Future Vision", provider: "future", reasoning: true, thinkingLevel: "medium", contextWindow: 200_000, supportsImages: true, description: "看图、读图表与扫描件", descriptionEn: "Reads figures and scans" },
+  // A model the reader configured themselves. It belongs to the picker's second
+  // run (「我的模型」), which is the only place a capture of the grouped menu can
+  // show the two headings.
+  { id: "qwen3-32b", label: "Qwen3 32B", provider: "local-vllm", reasoning: true, thinkingLevel: "medium", contextWindow: 32_768, supportsImages: false, description: "实验室本地部署，数据不出内网", descriptionEn: "Lab-hosted, stays on the intranet" },
 ];
 
 export const providersView = {

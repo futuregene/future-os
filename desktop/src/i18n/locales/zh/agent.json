@@ -196,6 +196,8 @@
     "needsModel": "先登录或配置模型",
     "needsModelHint": "还没有可用模型：登录 FutureOS 账号，或配置你自己的模型",
     "openModelSettings": "模型设置",
+    "platformModels": "平台模型",
+    "myModels": "我的模型",
     "modelHintDismiss": "知道了",
     "modelGuide": "已为你默认使用 {{model}}。如需使用其他模型，可前往「模型设置」开启。",
     "modelNotice": "模型选择器已精简，如需使用其他平台模型，可前往「模型设置」开启。",
