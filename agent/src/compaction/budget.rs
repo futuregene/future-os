@@ -61,12 +61,20 @@ pub fn set_request_budget(
     tools: &[ToolDef],
     max_output: i32,
 ) {
-    let tool_text = serde_json::to_string(tools).unwrap_or_default();
-    let fixed = estimate_text_tokens(system) as u64 + estimate_text_tokens(&tool_text) as u64;
+    let fixed = request_fixed_tokens(system, tools);
     let messages = prompt.total_message_tokens();
     prompt.usage.fixed_input_tokens = fixed;
     prompt.usage.output_reserve_tokens = max_output.max(0) as u64;
     prompt.usage.estimated_input_tokens = fixed.saturating_add(messages);
+}
+
+/// Estimated size of the fixed part of a request: the system prompt and the tool
+/// definitions. Shared by the runtime budget and the handoff-summary request so both
+/// count the same overhead — after a downshift to a smaller window it is a real share of
+/// a request, not a rounding difference.
+pub fn request_fixed_tokens(system: &str, tools: &[ToolDef]) -> u64 {
+    let tool_text = serde_json::to_string(tools).unwrap_or_default();
+    estimate_text_tokens(system) as u64 + estimate_text_tokens(&tool_text) as u64
 }
 
 impl ContextManager {
