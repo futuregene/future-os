@@ -670,15 +670,27 @@ discarded if longer, so prefer terse bullets and keep the identifiers rather tha
         budget = budget,
         words = budget.saturating_mul(3) / 4
     );
+    let max_output = budget.saturating_mul(2);
+    // Everything in the request that is not one of the live messages: the caller's system
+    // prompt, the tool definitions and the instruction appended below. A smaller model
+    // after a downshift can make these a large share of the window, so they are part of
+    // the input fit rather than left out of it.
+    let reserved = crate::compaction::budget::request_fixed_tokens(system_prompt, tools)
+        .saturating_add(estimate_text_tokens(&instruction));
+    if summary_input_budget(manager, max_output, reserved) == 0 {
+        return Err(SummaryCallError::Other(format!(
+            "the summary request does not fit this model window: {reserved} tokens of fixed context, {max_output} of output and the runtime margin leave no input room"
+        )));
+    }
     let text = super::call_summary_model_with_messages(
         provider,
         &manager.model,
         system_prompt,
-        fit_messages(live, manager, budget.saturating_mul(2)),
+        fit_messages(live, manager, max_output, reserved),
         instruction,
         tools.to_vec(),
         interrupted,
-        budget.saturating_mul(2) as i32,
+        max_output as i32,
         on_usage,
     )
     .await?;
@@ -690,25 +702,41 @@ discarded if longer, so prefer terse bullets and keep the identifiers rather tha
     Ok(text.trim().to_string())
 }
 
+/// Input room the summary request has left: the model window minus what that request asks
+/// the provider to generate, the runtime margin, and the fixed context the request itself
+/// carries. The last part matters after a downshift: on a 1M session moved to a 262K
+/// window, a 40K system prompt and tool set is 15% of the window, and counting only the
+/// messages sent a request the provider rejected, quietly turning every such compaction
+/// into evidence-only.
+pub(super) fn summary_input_budget(
+    manager: &ContextManager,
+    max_output: u64,
+    reserved: u64,
+) -> u64 {
+    let window = manager.context_window.max(1) as u64;
+    let margin = 2_048_u64.min(window / 16);
+    window
+        .saturating_sub(max_output)
+        .saturating_sub(margin)
+        .saturating_sub(reserved)
+}
+
 /// Keep the live conversation inside the window while preserving both ends.
 ///
 /// Compaction fires because the context is nearly full, so the summary request
 /// starts with almost no headroom. Dropping from the middle preserves the protected
 /// originals at the head (which the summary must not lose) and the current work at
-/// the tail, and only when the whole thing genuinely does not fit.
+/// the tail, and only when the whole thing genuinely does not fit. `reserved` is the
+/// part of the request that is not in `messages` (system prompt, tools, instruction):
+/// it is subtracted here rather than ignored, because a smaller model after a downshift
+/// can make it a large share of the window.
 fn fit_messages(
     messages: Vec<AgentMessage>,
     manager: &ContextManager,
     max_output: u64,
+    reserved: u64,
 ) -> Vec<AgentMessage> {
-    let window = manager.context_window.max(1) as u64;
-    // Headroom for what THIS request asks the provider to generate, plus the same small
-    // margin the runtime uses. An earlier version withheld a quarter of the window,
-    // which dropped ~470 of 480 messages on a conversation that fit the window
-    // perfectly well -- and dropping from the middle is what stops the request from
-    // being served out of the prefix cache.
-    let margin = 2_048_u64.min(window / 16);
-    let budget = window.saturating_sub(max_output).saturating_sub(margin);
+    let budget = summary_input_budget(manager, max_output, reserved);
     let cost = |messages: &[AgentMessage]| {
         messages
             .iter()
@@ -721,37 +749,101 @@ fn fit_messages(
         // paths rather than only when trimming.
         return repair_tool_pairs(messages);
     }
-    // Genuinely larger than one request can carry. Keep the leading originals (which
-    // remain a valid cache prefix) and as much of the newest history as fits; the tail
-    // grows while it is affordable, so nothing is dropped that could have been kept.
-    let head = 2.min(messages.len());
-    let mut tail = 0_usize;
-    loop {
-        let next = tail + 1;
-        if head + next > messages.len() {
+    let Some(newest_index) = messages.len().checked_sub(1) else {
+        return messages;
+    };
+    // The newest message carries the current work. A history written against a larger
+    // model can hold one message larger than this window's entire input room, so the
+    // newest is clipped (with an explicit marker) as a last resort: sending it whole is a
+    // request the provider rejects, and the summary is then replaced by evidence alone.
+    let mut newest = messages[newest_index].clone();
+    if cost(std::slice::from_ref(&newest)) > budget {
+        clip_to_budget(&mut newest, budget);
+        if cost(std::slice::from_ref(&newest)) > budget {
+            // Even a marked excerpt cannot fit (a degenerate window): send the leading
+            // originals alone rather than nothing, as this function always did.
+            return repair_tool_pairs(messages[..2.min(messages.len())].to_vec());
+        }
+    }
+    let mut used = cost(std::slice::from_ref(&newest));
+    // Genuinely larger than one request can carry. Keep the current work and as much of
+    // the newest history as fits; the tail grows while it is affordable, so nothing is
+    // dropped that could have been kept.
+    let mut start = newest_index;
+    while start > 0 {
+        let candidate_cost = cost(&messages[start - 1..start]);
+        if used.saturating_add(candidate_cost) > budget {
             break;
         }
-        let candidate: Vec<AgentMessage> = messages[..head]
-            .iter()
-            .cloned()
-            .chain(messages[messages.len() - next..].iter().cloned())
-            .collect();
-        if cost(&candidate) > budget {
-            break;
-        }
-        tail = next;
+        used += candidate_cost;
+        start -= 1;
     }
-    if tail == 0 {
-        // Even the leading originals plus one message exceed the budget; send the
-        // originals alone rather than nothing.
-        return repair_tool_pairs(messages[..head].to_vec());
-    }
-    let kept: Vec<AgentMessage> = messages[..head]
-        .iter()
-        .cloned()
-        .chain(messages[messages.len() - tail..].iter().cloned())
-        .collect();
+    // The leading originals remain a valid cache prefix, but only when they fit beside
+    // the current work; otherwise the newest history wins.
+    let head = 2.min(start);
+    let mut kept = if cost(&messages[..head]).saturating_add(used) <= budget {
+        messages[..head].to_vec()
+    } else {
+        Vec::new()
+    };
+    kept.extend_from_slice(&messages[start..newest_index]);
+    kept.push(newest);
     repair_tool_pairs(kept)
+}
+
+const CLIPPED_MARKER: &str =
+    "\n… [the middle of this message was clipped so the summary request fits the model window]\n";
+
+/// Shrink one text block to head + marker + tail. Returns whether it actually shrank; a
+/// block already reduced to the marker cannot shrink, which is what stops the loop.
+fn shrink_block(block: &mut ContentBlock) -> bool {
+    let text = match block {
+        ContentBlock::Text { text } => text,
+        ContentBlock::ToolResult { content, .. } => content,
+        _ => return false,
+    };
+    let total = text.chars().count();
+    let keep = total / 4;
+    let head: String = text.chars().take(keep).collect();
+    let tail: String = text
+        .chars()
+        .rev()
+        .take(keep)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    let clipped = format!("{head}{CLIPPED_MARKER}{tail}");
+    if clipped.chars().count() >= total {
+        return false;
+    }
+    *text = clipped;
+    true
+}
+
+/// Clip a single message to `budget` estimated tokens by repeatedly halving its largest
+/// text block, newest content last: both ends survive, because an error string or a
+/// conclusion can sit at either one.
+fn clip_to_budget(message: &mut AgentMessage, budget: u64) {
+    while super::projected_token_cost_message(message) > budget {
+        let mut order = message
+            .content
+            .iter()
+            .enumerate()
+            .filter_map(|(index, block)| match block {
+                ContentBlock::Text { text } => Some((index, text.chars().count())),
+                ContentBlock::ToolResult { content, .. } => Some((index, content.chars().count())),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        order.sort_by_key(|(_, chars)| std::cmp::Reverse(*chars));
+        if !order
+            .into_iter()
+            .any(|(index, _)| shrink_block(&mut message.content[index]))
+        {
+            return;
+        }
+    }
 }
 
 /// Make an array valid for a provider: every `tool_calls` id answered, and no tool
