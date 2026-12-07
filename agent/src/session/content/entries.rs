@@ -67,7 +67,7 @@ pub(super) fn prepare_unleased(
     session: &str,
     entries: Vec<Value>,
 ) -> Result<Vec<Value>> {
-    prepare_owned(store, session, entries, "entry", None, false)
+    prepare_owned(store, session, entries, "entry", None, false, None)
 }
 
 /// A reset stages independently owned references before publication. The
@@ -78,15 +78,40 @@ pub(crate) fn prepare_staged(
     entries: Vec<Value>,
     prefix: &str,
 ) -> Result<Vec<Value>> {
-    prepare_owned(store, session, entries, "checkpoint", Some(prefix), false)
+    prepare_owned(
+        store,
+        session,
+        entries,
+        "checkpoint",
+        Some(prefix),
+        false,
+        None,
+    )
 }
 
 /// Only a receipt-owned unpublished fork may supply trusted shared fields.
 /// Public append callers must present their actual bodies for identity checks.
+/// Kept for tests; production forks pass their pinned fields through
+/// [`prepare_shared_fork_pinned`] so they do not re-read them per entry.
+#[cfg(test)]
 pub(crate) fn prepare_shared_fork(
     store: &SqliteStore,
     session: &str,
     entries: Vec<Value>,
+) -> Result<Vec<Value>> {
+    prepare_shared_fork_pinned(store, session, entries, None)
+}
+
+/// The fork path already knows which fields it pinned from the parent, so it
+/// does not have to re-read them one entry at a time: on a long conversation
+/// that read was one of the per-entry round trips that made a fork take longer
+/// than its command deadline. A `None` map keeps the public append path's
+/// identity read exactly as before.
+pub(crate) fn prepare_shared_fork_pinned(
+    store: &SqliteStore,
+    session: &str,
+    entries: Vec<Value>,
+    pinned: Option<&std::collections::HashMap<String, Vec<(String, String)>>>,
 ) -> Result<Vec<Value>> {
     let id = session.to_owned();
     store.db.read(move |db| {
@@ -94,7 +119,7 @@ pub(crate) fn prepare_shared_fork(
         let hidden:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM fork_operations f JOIN sessions s ON s.id=f.child_session_id JOIN session_formats v ON v.session_id=s.id WHERE s.id=?1 AND s.revision=-1 AND v.format=2)",[id],|row|row.get(0))?;
         ensure!(hidden,"shared entry preparation requires an unpublished fork receipt");Ok(())
     })?;
-    prepare_owned(store, session, entries, "entry", None, true)
+    prepare_owned(store, session, entries, "entry", None, true, pinned)
 }
 
 fn prepare_owned(
@@ -104,6 +129,7 @@ fn prepare_owned(
     owner_kind: &'static str,
     prefix: Option<&str>,
     shared: bool,
+    pinned: Option<&std::collections::HashMap<String, Vec<(String, String)>>>,
 ) -> Result<Vec<Value>> {
     let mut prepared = Vec::with_capacity(entries.len());
     for value in entries {
@@ -113,37 +139,45 @@ fn prepare_owned(
         if value["type"] == "session_info" {
             super::metadata::validate_input(&value["content"])?;
         }
-        let entry = value["id"]
+        let source_id = value["id"]
             .as_str()
             .context("entry identity is required")?
             .to_owned();
-        let entry = prefix.map_or(entry.clone(), |prefix| format!("{prefix}{entry}"));
+        let entry = prefix.map_or(source_id.clone(), |prefix| format!("{prefix}{source_id}"));
         // References copied from byte-identical retained source fields are
         // already authoritative, including unsealed recovered prefixes. Do
         // not rehash, copy or seal their shared content object.
-        let prelinked = if prefix.is_some() || shared {
-            let mut fields = std::collections::HashMap::new();
-            let mut after = String::new();
-            loop {
-                let (session, owner, cursor) = (session.to_owned(), entry.clone(), after.clone());
-                let page=store.db.read(move |db| {
-                    let owner=super::owner_key(db,&session,owner_kind,&owner)?;
-                    let session=crate::session::identity::session_key(db,&session)?;
-                    let mut query=db.prepare("SELECT field,encoding FROM content_references WHERE session_id=?1 AND owner_kind=?2 AND owner_id=?3 AND field>?4 ORDER BY field LIMIT 64")?;
-                    let rows=query.query_map(params![session,owner_kind,owner,cursor],|row|Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
-                    ensure!(rows.iter().map(|(field,encoding)|field.len()+encoding.len()).sum::<usize>()<=super::READ_BYTES,"shared field identity page exceeds budget");Ok(rows)
-                })?;
-                if page.is_empty() {
-                    break;
+        let prelinked = match pinned {
+            // The fork just wrote these references, so re-reading them per entry
+            // would only repeat a question it already answered.
+            Some(pins) => pins
+                .get(&source_id)
+                .map(|fields| fields.iter().cloned().collect())
+                .unwrap_or_default(),
+            None if prefix.is_some() || shared => {
+                let mut fields = std::collections::HashMap::new();
+                let mut after = String::new();
+                loop {
+                    let (session, owner, cursor) =
+                        (session.to_owned(), entry.clone(), after.clone());
+                    let page=store.db.read(move |db| {
+                        let owner=super::owner_key(db,&session,owner_kind,&owner)?;
+                        let session=crate::session::identity::session_key(db,&session)?;
+                        let mut query=db.prepare("SELECT field,encoding FROM content_references WHERE session_id=?1 AND owner_kind=?2 AND owner_id=?3 AND field>?4 ORDER BY field LIMIT 64")?;
+                        let rows=query.query_map(params![session,owner_kind,owner,cursor],|row|Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+                        ensure!(rows.iter().map(|(field,encoding)|field.len()+encoding.len()).sum::<usize>()<=super::READ_BYTES,"shared field identity page exceeds budget");Ok(rows)
+                    })?;
+                    if page.is_empty() {
+                        break;
+                    }
+                    for (field, encoding) in page {
+                        after = field.clone();
+                        fields.insert(field, encoding);
+                    }
                 }
-                for (field, encoding) in page {
-                    after = field.clone();
-                    fields.insert(field, encoding);
-                }
+                fields
             }
-            fields
-        } else {
-            std::collections::HashMap::new()
+            None => std::collections::HashMap::new(),
         };
         for (field, encoding) in &prelinked {
             let arguments = field
