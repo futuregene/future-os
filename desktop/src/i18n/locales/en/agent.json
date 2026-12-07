@@ -195,6 +195,8 @@
     "needsModel": "Sign in or configure a model",
     "needsModelHint": "No model yet: sign in to FutureOS, or configure your own",
     "openModelSettings": "Model settings",
+    "platformModels": "Platform models",
+    "myModels": "My models",
     "modelHintDismiss": "Got it",
     "modelGuide": "{{model}} is selected by default. To use another model, open Model settings and turn it on.",
     "modelNotice": "The model picker is shorter now. To use another platform model, open Model settings and turn it on.",
