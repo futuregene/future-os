@@ -1404,17 +1404,17 @@ export const models = [
   // one-line reasons the platform ships (`recommended` + `description` in
   // `agent/src/models/future.rs`). Every other fixture model is un-recommended
   // on purpose: it is the state a screenshot of the "其他模型默认隐藏" rule needs.
-  { id: "kimi-k3.1-pro", label: "Kimi K3.1 Pro", provider: "future", reasoning: true, thinkingLevel: "medium", contextWindow: 200_000, isDefault: true, supportsImages: true, description: "适合复杂推理、文献综述与长文写作", descriptionEn: "Deep reasoning for literature reviews and long writing", recommended: true },
+  { id: "kimi-k3.1-pro", label: "Kimi K3.1 Pro", provider: "future", reasoning: true, thinkingLevel: "medium", contextWindow: 200_000, isDefault: true, supportsImages: true, description: "能力最强，价格稍贵", descriptionEn: "The most capable model; costs a bit more", recommended: true },
   // The model the parser session runs on — the same one the TUI's scripted agent
   // reports, so the two frames describe one session rather than two.
-  { id: "deepseek-flash", label: "DeepSeek Flash", provider: "future", reasoning: true, thinkingLevel: "medium", contextWindow: 200_000, supportsImages: false, description: "适合快速问答与日常文本处理", descriptionEn: "Fast answers for everyday text work", recommended: true },
+  { id: "deepseek-flash", label: "DeepSeek Flash", provider: "future", reasoning: true, thinkingLevel: "medium", contextWindow: 200_000, supportsImages: false, description: "日常工作首选，价格实惠", descriptionEn: "The everyday workhorse at a fair price", recommended: true },
   { id: "deepseek-v4-pro", label: "DeepSeek V4 Pro", provider: "future", reasoning: true, thinkingLevel: "medium", contextWindow: 128_000, supportsImages: true, description: "推理与长上下文兼顾，适合文献综述与数据分析", descriptionEn: "Balanced reasoning and long context" },
   { id: "deepseek-v4", label: "DeepSeek V4", provider: "future", reasoning: true, thinkingLevel: "medium", contextWindow: 128_000, supportsImages: true, description: "日常问答与改写的快模型", descriptionEn: "Fast model for everyday work" },
   { id: "future-flash", label: "Future Flash", provider: "future", reasoning: false, thinkingLevel: "off", contextWindow: 64_000, description: "低延迟，适合小改动", descriptionEn: "Low latency for small edits" },
   // The plan's model: not recommended by the platform, gated on a subscription,
   // and listed in the mock plan's `eligibleModels`. A capture that opens the
   // picker without it is exactly the bug the plan-visibility rule fixes.
-  { id: "future-free", label: "Future Free", provider: "future", reasoning: true, thinkingLevel: "medium", contextWindow: 128_000, supportsImages: false, requiresSubscription: true, description: "套餐内的通用模型，适合日常科研问答", descriptionEn: "The plan's everyday model" },
+  { id: "future-free", label: "Future Free", provider: "future", reasoning: true, thinkingLevel: "medium", contextWindow: 128_000, supportsImages: false, requiresSubscription: true, description: "适合简单任务，免费模型", descriptionEn: "Free, for simple tasks" },
   { id: "future-vision", label: "Future Vision", provider: "future", reasoning: true, thinkingLevel: "medium", contextWindow: 200_000, supportsImages: true, description: "看图、读图表与扫描件", descriptionEn: "Reads figures and scans" },
   // A model the reader configured themselves. It belongs to the picker's second
   // run (「我的模型」), which is the only place a capture of the grouped menu can
