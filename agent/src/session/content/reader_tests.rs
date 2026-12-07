@@ -715,6 +715,44 @@ fn a_display_page_is_the_same_json_as_materialising_each_entry() {
     }
 }
 
+/// The batched header read must produce exactly the JSON the per-entry path
+/// produces: a fork resolves its fork point and copies the parent through these
+/// headers, and one page of them costs a few statements instead of several per
+/// entry.
+#[test]
+fn a_header_page_is_the_same_json_as_materialising_each_entry() {
+    let (_dir, store) = store();
+    store
+        .append(
+            "s",
+            vec![
+                message("a"),
+                json!({"id":"tool_result","type":"tool","role":"tool",
+                    "timestamp":"2026-10-26T00:00:02+08:00","meta":{"run_id":"r"},
+                    "content":[{"type":"tool_result","tool_call_id":"tool","is_error":false,
+                        "text":"正文".repeat(50_000)}]}),
+                message("b"),
+            ],
+        )
+        .unwrap();
+    let snapshot = Snapshot::capture(&store, "s").unwrap();
+    let entries = snapshot.page(&store, -1).unwrap();
+    assert!(entries.len() >= 4, "the fixture must span several entries");
+
+    let one_by_one: Vec<Value> = entries
+        .iter()
+        .map(|entry| snapshot.header(&store, entry).unwrap())
+        .collect();
+    let batched = snapshot.headers_page(&store, &entries).unwrap();
+    assert_eq!(batched.len(), one_by_one.len());
+    for (index, (batched, single)) in batched.iter().zip(&one_by_one).enumerate() {
+        assert_eq!(
+            batched, single,
+            "entry {index} differs between the two reads"
+        );
+    }
+}
+
 /// One page is one read: a row that cannot be read fails the whole page rather
 /// than silently shortening it. The response is the conversation's content, so a
 /// page that quietly dropped an entry would look like history that never existed.
