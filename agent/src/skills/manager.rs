@@ -47,6 +47,12 @@ fn now_millis() -> i64 {
 struct CatalogueCache {
     #[serde(rename = "fetchedAtMs")]
     fetched_at_ms: i64,
+    /// Fingerprint of the credential the catalogue was fetched with. A copy
+    /// fetched by another account must never be served: it may contain skills
+    /// this account is not entitled to (and is missing the ones it is). Older
+    /// caches have no field and therefore read as stale.
+    #[serde(default)]
+    account: Option<String>,
     skills: Vec<CatalogueSkill>,
 }
 
@@ -166,12 +172,54 @@ impl SkillManager {
         }
         let url = format!("{}/client/v1/skills", self.platform_url);
         Ok(self
-            .client
-            .get(url)
+            .authorized_get(&url)
             .send()?
             .error_for_status()?
             .json::<Response>()?
             .skills)
+    }
+
+    /// A GET carrying the platform credential when the account has one.
+    ///
+    /// The catalogue and download endpoints are public for public skills, but
+    /// a gated skill is only listed and downloadable for an entitled account.
+    /// Anonymous (community / not signed in) requests stay valid and simply see
+    /// the public subset.
+    fn authorized_get(&self, url: &str) -> reqwest::blocking::RequestBuilder {
+        let request = self.client.get(url);
+        match self.api_key() {
+            Some(key) => request.header("Authorization", format!("Bearer {key}")),
+            None => request,
+        }
+    }
+
+    /// The `future` credential from this agent home's `auth.json`.
+    ///
+    /// Read per request rather than cached: a login that lands after startup
+    /// must start unlocking gated skills without rebuilding the manager.
+    fn api_key(&self) -> Option<String> {
+        let raw = fs::read(self.agent_dir.join("auth.json")).ok()?;
+        let value: serde_json::Value = serde_json::from_slice(&raw).ok()?;
+        value
+            .get("future")
+            .and_then(|future| future.get("key"))
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|key| !key.is_empty())
+            .map(str::to_string)
+    }
+
+    /// Identity of the cached catalogue's owner. The hash keeps the credential
+    /// out of a file that sits beside the skills database.
+    fn account_fingerprint(&self) -> String {
+        match self.api_key() {
+            Some(key) => format!("{:x}", Sha256::digest(key.as_bytes()))[..16].to_string(),
+            None => "anonymous".to_string(),
+        }
+    }
+
+    fn cache_belongs_to_current_account(&self, cache: &CatalogueCache) -> bool {
+        cache.account.as_deref() == Some(self.account_fingerprint().as_str())
     }
 
     /// The platform catalogue as a **read**.
@@ -245,10 +293,15 @@ impl SkillManager {
             .get(&cache_path)
             .cloned()
         {
-            return Some(cache);
+            if self.cache_belongs_to_current_account(&cache) {
+                return Some(cache);
+            }
         }
         let raw = fs::read(&cache_path).ok()?;
         let cache: CatalogueCache = serde_json::from_slice(&raw).ok()?;
+        if !self.cache_belongs_to_current_account(&cache) {
+            return None;
+        }
         CATALOGUE
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -259,6 +312,7 @@ impl SkillManager {
     fn store_catalogue(&self, skills: &[CatalogueSkill]) {
         let cache = CatalogueCache {
             fetched_at_ms: now_millis(),
+            account: Some(self.account_fingerprint()),
             skills: skills.to_vec(),
         };
         let path = self.catalogue_cache_path();
@@ -813,7 +867,7 @@ impl SkillManager {
             "{}/client/v1/skills/{id}/versions/{version}/download",
             self.platform_url
         );
-        let response = self.client.get(url).send()?.error_for_status()?;
+        let response = self.authorized_get(&url).send()?.error_for_status()?;
         if response
             .content_length()
             .is_some_and(|size| size > MAX_DOWNLOAD_BYTES)
@@ -1296,6 +1350,90 @@ mod tests {
 
     fn manager_of(root: &tempfile::TempDir, url: String) -> SkillManager {
         SkillManager::new(root.path().join("agent"), root.path().join("global"), url).unwrap()
+    }
+
+    fn cached_skill() -> CatalogueSkill {
+        CatalogueSkill {
+            id: "demo".into(),
+            latest_version: Some("1.0.0".into()),
+            builtin: false,
+            name: "Demo".into(),
+            description: "cached".into(),
+            name_zh: String::new(),
+            description_zh: String::new(),
+            category: "test".into(),
+            category_zh: String::new(),
+            upgrade_available: false,
+        }
+    }
+
+    fn write_auth(agent_dir: &Path, key: &str) {
+        fs::create_dir_all(agent_dir).unwrap();
+        fs::write(
+            agent_dir.join("auth.json"),
+            format!(r#"{{"future":{{"type":"api_key","key":"{key}"}}}}"#),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn catalogue_and_download_send_the_platform_credential() {
+        let root = tempfile::tempdir().unwrap();
+        let agent_dir = root.path().join("agent");
+        write_auth(&agent_dir, "test-key");
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0u8; 4096];
+            let count = stream.read(&mut request).unwrap();
+            tx.send(String::from_utf8_lossy(&request[..count]).to_string())
+                .unwrap();
+            let body = br#"{"skills":[]}"#;
+            let header = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            stream.write_all(header.as_bytes()).unwrap();
+            stream.write_all(body).unwrap();
+        });
+
+        let manager = SkillManager::new(agent_dir, root.path().join("global"), address).unwrap();
+        manager.catalogue().unwrap();
+        let request = rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("catalogue request");
+        assert!(
+            request
+                .to_lowercase()
+                .contains("authorization: bearer test-key"),
+            "gated skills are unreachable without the credential: {request}"
+        );
+    }
+
+    #[test]
+    fn a_cached_catalogue_is_not_served_to_another_account() {
+        let root = tempfile::tempdir().unwrap();
+        let agent_dir = root.path().join("agent");
+        write_auth(&agent_dir, "account-a");
+
+        let manager = manager_of(&root, "http://127.0.0.1:9".to_string());
+        manager.store_catalogue(&[cached_skill()]);
+        assert_eq!(
+            manager.catalogue_read().unwrap().len(),
+            1,
+            "the owner still reads its own cache"
+        );
+
+        write_auth(&agent_dir, "account-b");
+        let next = manager_of(&root, "http://127.0.0.1:9".to_string());
+        assert!(
+            next.catalogue_read().is_err(),
+            "another account's cached catalogue must not be served; with the platform \
+             unreachable the read must fail rather than show stale entitlements"
+        );
     }
 
     #[test]
