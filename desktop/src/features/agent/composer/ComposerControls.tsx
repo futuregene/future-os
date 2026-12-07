@@ -395,7 +395,10 @@ export function ComposerControls({ disabled, preparing, sendBlocked, modelId, mo
             {customModels.map(renderModelRow)}
             {onOpenModels
               ? (
-                  <div className="mt-1 border-t border-line pt-1">
+                  // No `border-t` here: the panel's own `divide-y` already draws
+                  // the line between the last model row and this one, and the two
+                  // together read as a double rule.
+                  <div className="mt-1 pt-1 pb-1.5">
                     <SelectMenuItem
                       className="py-1"
                       selected={false}
