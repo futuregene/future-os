@@ -342,7 +342,7 @@ function isPlatformModel(model: Pick<AgentModelOption, "provider">): boolean {
  * both stay selectable and are told apart by their group in the picker.
  */
 export function isModelVisible(
-  model: Pick<AgentModelOption, "id" | "provider" | "recommended">,
+  model: Pick<AgentModelOption, "id" | "provider" | "recommended" | "isDefault">,
   visibility: ModelVisibility,
 ): boolean {
   const key = modelKey(model);
@@ -350,7 +350,11 @@ export function isModelVisible(
     return false;
   if (!isPlatformModel(model))
     return true;
-  return Boolean(model.recommended)
+  // The account's default is visible by construction: a catalogue that marks a
+  // model `default` without also recommending it would otherwise be selected
+  // by nobody and announced to nobody, which reads as a broken picker.
+  return Boolean(model.isDefault)
+    || Boolean(model.recommended)
     || visibility.enabledModels.includes(key)
     || isEntitledModel(model, visibility.entitledModels);
 }
