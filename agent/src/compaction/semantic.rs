@@ -252,10 +252,18 @@ fn plan(
         .collect::<Vec<_>>();
     let summary_budget = (window / 8).clamp(1, summary_cap);
     let history_room = hard_limit.saturating_sub(prompt.usage.fixed_input_tokens);
-    // 32K is a soft target. Expand up to MAX_EXPANDED_HISTORY for protected originals
-    // while preserving headroom; never silently truncate user/assistant text.
+    // 32K is a soft target. Expand for protected originals while preserving headroom, but
+    // aim below the trigger rather than merely below the hard limit: a compaction that
+    // lands just under the trigger pays for a summary and fires again within a turn or
+    // two. The proportional target is capped by the absolute ceiling and the capacity
+    // bound, and floored at TARGET_HISTORY for small windows. Never silently truncate
+    // user/assistant text.
     let maximum_target =
         super::budget::MAX_EXPANDED_HISTORY.min(history_room.saturating_mul(3) / 4);
+    let retention_target =
+        super::budget::healthy_history_target(threshold, prompt.usage.fixed_input_tokens)
+            .max(super::budget::TARGET_HISTORY)
+            .min(maximum_target);
     let base_required = protected
         .iter()
         .filter(|p| p.message.role == "user")
@@ -264,7 +272,7 @@ fn plan(
         .sum::<u64>()
         .saturating_add(summary_budget)
         .saturating_add(64);
-    let mut output_room = maximum_target.saturating_sub(base_required);
+    let mut output_room = retention_target.saturating_sub(base_required);
     let mut summarized_outputs = 0;
     // Preserve all user directives. If originals outgrow the expanded budget,
     // keep the newest assistant texts that fit and explicitly summarize the rest.
@@ -1539,6 +1547,207 @@ mod tests {
             .summary
             .iter()
             .any(|b| matches!(b,ContentBlock::Text{text} if text.contains("Retention note: 1"))));
+    }
+
+    /// A compaction on a 262K window must leave the session below 60% of the trigger it
+    /// just crossed. With the 128K absolute ceiling as the budget, every assistant
+    /// original was kept: replaying checkpoint `cp_7b55ac22` gave 154 171 tokens, 73% of
+    /// the 209 715 trigger, and the session compacted again a few turns later.
+    #[tokio::test]
+    async fn s2_leaves_headroom_below_the_trigger_by_demoting_assistant_originals() {
+        let window = 262_144;
+        let (reserve_tokens, keep_recent_tokens) = super::super::context_token_budgets(window);
+        let manager = ContextManager {
+            enabled: true,
+            reserve_tokens,
+            keep_recent_tokens,
+            context_window: window,
+            model: "deepseek-flash".into(),
+        };
+        // 40 turns of 20 assistant answers each: ~243K tokens, well past the trigger, and
+        // the last turn fits the retained tail so the cut lands on a turn boundary.
+        let mut messages = Vec::new();
+        for turn in 0..40 {
+            messages.push(
+                projected("user", &format!("requirement {turn}"), &format!("u{turn}")).message,
+            );
+            for reply in 0..20 {
+                messages.push(
+                    projected(
+                        "assistant",
+                        &format!("answer {turn}.{reply} {}", "x".repeat(1_180)),
+                        &format!("a{turn}-{reply}"),
+                    )
+                    .message,
+                );
+            }
+        }
+        let mut prompt = super::super::project_prompt_context(&messages, None, None, window as u64);
+        super::super::set_request_budget(&mut prompt, "s", &[], 32_768);
+        let trigger = manager.effective_trigger(&prompt);
+        assert!(
+            prompt.usage.estimated_input_tokens > trigger,
+            "the fixture must cross the automatic trigger: {} vs {trigger}",
+            prompt.usage.estimated_input_tokens
+        );
+        let (compacted, checkpoint) = into_compacted(
+            manager
+                .prepare_evidence(
+                    prompt.clone(),
+                    &raw_of(&prompt),
+                    CompactionTrigger::Automatic,
+                    phase_of(CompactionTrigger::Automatic),
+                    None,
+                    &AtomicBool::new(false),
+                    None,
+                )
+                .unwrap(),
+        )
+        .expect("the fixture must compact");
+        // 60% of the trigger, plus estimator slack for the summary wrapper.
+        let sixty = trigger * 3 / 5;
+        assert!(
+            checkpoint.tokens_after <= sixty + 1_500,
+            "after {} tokens, target {sixty}",
+            checkpoint.tokens_after
+        );
+        // Two median turns of growth (34K each, measured in real sessions) still fit.
+        assert!(
+            trigger - checkpoint.tokens_after >= 80_000,
+            "headroom {}",
+            trigger - checkpoint.tokens_after
+        );
+        // The newest answers survive verbatim; the oldest do not.
+        let kept = compacted
+            .messages
+            .iter()
+            .filter(|m| m.message.role == "assistant")
+            .count();
+        assert!(kept > 0 && kept < 780, "kept {kept} of 780");
+        assert!(compacted
+            .messages
+            .iter()
+            .any(|m| m.message.text().contains("answer 39.19 ")));
+        assert!(!compacted
+            .messages
+            .iter()
+            .any(|m| m.message.text().contains("answer 0.0 ")));
+        // Every user original stays, and the demotion is visible in the checkpoint.
+        assert_eq!(
+            compacted
+                .messages
+                .iter()
+                .filter(|m| m.message.text().starts_with("requirement "))
+                .count(),
+            40
+        );
+        assert!(checkpoint.summary.iter().any(|b| matches!(
+            b,
+            ContentBlock::Text { text } if text.contains("older assistant outputs were omitted")
+        )));
+    }
+
+    /// A history dominated by user directives can exceed the 60% target and still fit the
+    /// absolute ceiling. It must compact — demoting every assistant original — rather than
+    /// fail, and every user original must survive verbatim.
+    #[tokio::test]
+    async fn s2_preserves_user_originals_when_they_dominate_the_target() {
+        let window = 262_144;
+        let (reserve_tokens, keep_recent_tokens) = super::super::context_token_budgets(window);
+        let manager = ContextManager {
+            enabled: true,
+            reserve_tokens,
+            keep_recent_tokens,
+            context_window: window,
+            model: "deepseek-flash".into(),
+        };
+        let mut messages = Vec::new();
+        for turn in 0..100 {
+            messages.push(
+                projected(
+                    "user",
+                    &format!("requirement {turn} {}", "u".repeat(3_585)),
+                    &format!("u{turn}"),
+                )
+                .message,
+            );
+            messages.push(
+                projected(
+                    "assistant",
+                    &format!("answer {turn} {}", "y".repeat(2_388)),
+                    &format!("a{turn}"),
+                )
+                .message,
+            );
+            messages.push(
+                projected_message(
+                    AgentMessage {
+                        role: "tool".into(),
+                        content: vec![ContentBlock::tool_result(
+                            format!("c{turn}"),
+                            "z".repeat(2_394),
+                            false,
+                        )],
+                        ..Default::default()
+                    },
+                    &format!("t{turn}"),
+                )
+                .message,
+            );
+        }
+        let mut prompt = super::super::project_prompt_context(&messages, None, None, window as u64);
+        // 40K tokens of fixed context keeps the proportional target (85 829) well below
+        // the user originals (87 882), while the absolute ceiling still admits them.
+        super::super::set_request_budget(&mut prompt, &"s".repeat(160_000), &[], 32_768);
+        let trigger = manager.effective_trigger(&prompt);
+        let (compacted, checkpoint) = into_compacted(
+            manager
+                .prepare_evidence(
+                    prompt.clone(),
+                    &raw_of(&prompt),
+                    CompactionTrigger::Automatic,
+                    phase_of(CompactionTrigger::Automatic),
+                    None,
+                    &AtomicBool::new(false),
+                    None,
+                )
+                .unwrap(),
+        )
+        .expect("user-dominated history must still compact");
+        // The user originals alone exceed 60% of the trigger; that is the floor, not a
+        // reason to fail, and the total history still fits the absolute ceiling.
+        assert!(
+            checkpoint.tokens_after > trigger * 3 / 5,
+            "after {} tokens",
+            checkpoint.tokens_after
+        );
+        let history_after = checkpoint
+            .tokens_after
+            .saturating_sub(prompt.usage.fixed_input_tokens);
+        assert!(
+            history_after <= super::super::budget::MAX_EXPANDED_HISTORY,
+            "history after {history_after}"
+        );
+        assert_eq!(
+            compacted
+                .messages
+                .iter()
+                .filter(|m| m.message.text().starts_with("requirement "))
+                .count(),
+            100
+        );
+        assert!(!compacted
+            .messages
+            .iter()
+            .any(|m| m.message.text().starts_with("answer 0 ")));
+        assert!(compacted
+            .messages
+            .iter()
+            .any(|m| m.message.text().starts_with("answer 99 ")));
+        assert!(checkpoint.summary.iter().any(|b| matches!(
+            b,
+            ContentBlock::Text { text } if text.contains("Retention note: 97")
+        )));
     }
 
     #[tokio::test(flavor = "current_thread", start_paused = true)]
