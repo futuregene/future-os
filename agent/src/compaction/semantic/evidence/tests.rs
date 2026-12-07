@@ -493,7 +493,7 @@ fn fit_messages_truncates_at_the_compaction_trigger() {
         .iter()
         .map(super::super::projected_token_cost_message)
         .sum();
-    let fitted = fit_messages(messages.clone(), &manager, 2_048);
+    let fitted = fit_messages(messages.clone(), &manager, 2_048, 0);
     eprintln!(
         "trigger={trigger} conversation={cost} messages={} fitted={}",
         messages.len(),
@@ -524,7 +524,7 @@ fn fit_messages_keeps_the_newest_history_when_it_must_drop() {
     let messages: Vec<AgentMessage> = (0..count)
         .map(|_i| AgentMessage::new_user("user", serde_json::json!("x".repeat(per_message * 4))))
         .collect();
-    let fitted = fit_messages(messages.clone(), &manager, 2_048);
+    let fitted = fit_messages(messages.clone(), &manager, 2_048, 0);
     eprintln!("messages={} fitted={}", messages.len(), fitted.len());
     assert!(
         fitted.len() > 8,
@@ -543,6 +543,222 @@ fn fit_messages_keeps_the_newest_history_when_it_must_drop() {
     assert!(
         kept_tokens <= 1_000_000_u64 - 2_048 - 2_048,
         "the kept set must fit the window: {kept_tokens}"
+    );
+}
+
+/// A summary request carries more than its messages: the system prompt and the tool
+/// definitions are part of the same window. After a downshift from a 1M model to a 262K
+/// one they are a real share of it, and a request that ignored them went over the window.
+#[test]
+fn fit_messages_subtracts_the_rest_of_the_request_from_the_window() {
+    let manager = ContextManager {
+        enabled: true,
+        reserve_tokens: 52_429,
+        keep_recent_tokens: 8_000,
+        context_window: 262_144,
+        model: "m".into(),
+    };
+    let messages: Vec<AgentMessage> = (0..700)
+        .map(|index| {
+            message(
+                &format!("m{index}"),
+                if index % 2 == 0 { "user" } else { "assistant" },
+                vec![ContentBlock::text("x".repeat(4_000))],
+            )
+        })
+        .collect();
+    let reserved = 40_000; // system prompt + tools + instruction
+    let fitted = fit_messages(messages.clone(), &manager, 8_192, reserved);
+    let kept_tokens: u64 = fitted.iter().map(projected_token_cost_message).sum();
+    let window = 262_144_u64;
+    let margin = 2_048_u64;
+    assert!(
+        kept_tokens + reserved <= window - 8_192 - margin,
+        "the whole request must fit the window: {kept_tokens} messages + {reserved} fixed"
+    );
+    // The newest message is the current work and must survive the trim.
+    assert_eq!(
+        fitted
+            .last()
+            .and_then(|m| m.journal_entry_id().map(str::to_string)),
+        Some("m699".to_string())
+    );
+    assert!(fitted.len() < messages.len());
+    // The same history without the fixed context is what used to be "fitted": the request
+    // the provider then rejected.
+    let without_reserved = fit_messages(messages, &manager, 8_192, 0);
+    let unfitted_tokens: u64 = without_reserved
+        .iter()
+        .map(projected_token_cost_message)
+        .sum();
+    assert!(
+        unfitted_tokens + reserved > window - 8_192 - margin,
+        "the regression fixture must demonstrate the over-window request"
+    );
+}
+
+/// One message can be larger than the whole input room, and after a downshift that is
+/// common: a tool result collected against a 1M window. It is clipped with a marker
+/// instead of sending the provider a request it will reject.
+#[test]
+fn fit_messages_clips_a_message_larger_than_the_input_room() {
+    let manager = ContextManager {
+        enabled: true,
+        reserve_tokens: 52_429,
+        keep_recent_tokens: 8_000,
+        context_window: 262_144,
+        model: "m".into(),
+    };
+    let history = vec![
+        message("u0", "user", vec![ContentBlock::text("keep the objective")]),
+        message(
+            "a0",
+            "assistant",
+            vec![ContentBlock::text("prior conclusion")],
+        ),
+        message(
+            "a1",
+            "assistant",
+            vec![ContentBlock::text("x".repeat(1_600_000))],
+        ),
+    ];
+    let fitted = fit_messages(history, &manager, 8_192, 40_000);
+    let newest = fitted.last().expect("the newest message is kept");
+    assert_eq!(
+        newest.journal_entry_id(),
+        Some("a1"),
+        "the clipped message is the newest one"
+    );
+    let kept_tokens = projected_token_cost_message(newest);
+    assert!(
+        kept_tokens + 40_000 <= 262_144 - 8_192 - 2_048,
+        "the clipped message must fit the input room: {kept_tokens}"
+    );
+    let text = newest.text();
+    assert!(
+        text.contains(CLIPPED_MARKER.trim()),
+        "the omission is marked"
+    );
+    assert!(
+        text.starts_with('x') && text.ends_with('x'),
+        "both ends survive"
+    );
+}
+
+/// A session that grew against a 1M window and is then switched to a 262K model: the
+/// handoff summary is asked for a history that no longer fits. The request must be fitted
+/// to the smaller window rather than sent over it — that silent failure is what made the
+/// summary fall back to evidence-only on every such downshift.
+struct WindowBoundSummary {
+    window: u64,
+    observed: std::sync::atomic::AtomicU64,
+}
+
+#[async_trait::async_trait]
+impl LLMProvider for WindowBoundSummary {
+    async fn stream_model(
+        &self,
+        request: crate::llm::schema::ModelRequest,
+    ) -> anyhow::Result<tokio_stream::wrappers::ReceiverStream<crate::llm::schema::ModelStreamEvent>>
+    {
+        use crate::llm::schema::ModelStreamEvent;
+        let fixed = estimate_text_tokens(&request.system_prompt)
+            + estimate_text_tokens(&serde_json::to_string(&request.tools).unwrap_or_default());
+        let total = fixed
+            + request
+                .messages
+                .iter()
+                .map(projected_token_cost_message)
+                .sum::<u64>();
+        self.observed.fetch_max(total, Ordering::Relaxed);
+        anyhow::ensure!(
+            total <= self.window,
+            "the summary request is {total} tokens for a {}-token window",
+            self.window
+        );
+        let (tx, rx) = tokio::sync::mpsc::channel(2);
+        tx.try_send(ModelStreamEvent::TextDelta {
+            id: "s".into(),
+            text: "## Objective\n- continue the work".into(),
+        })?;
+        tx.try_send(ModelStreamEvent::Finish {
+            reason: crate::llm::schema::FinishReason::Stop,
+            usage: None,
+        })?;
+        Ok(tokio_stream::wrappers::ReceiverStream::new(rx))
+    }
+}
+
+#[tokio::test]
+async fn a_downshift_summary_request_fits_the_smaller_window() {
+    use crate::compaction::{
+        context_token_budgets, project_prompt_context, set_request_budget, CompactionSummaryStatus,
+    };
+    let window = 262_144;
+    let (reserve_tokens, keep_recent_tokens) = context_token_budgets(window);
+    let manager = ContextManager {
+        enabled: true,
+        reserve_tokens,
+        keep_recent_tokens,
+        context_window: window,
+        model: "small".into(),
+    };
+    // ~750K tokens: a conversation that comfortably ran against a 1M window.
+    let mut raw = Vec::new();
+    for turn in 0..250 {
+        raw.push(message(
+            &format!("u{turn}"),
+            "user",
+            vec![ContentBlock::text(format!("requirement {turn}"))],
+        ));
+        for reply in 0..3 {
+            raw.push(message(
+                &format!("a{turn}-{reply}"),
+                "assistant",
+                vec![ContentBlock::text("x".repeat(4_000))],
+            ));
+        }
+    }
+    let system = "s".repeat(160_000); // ~40K tokens of system prompt and tools
+    let mut prompt = project_prompt_context(&raw, None, None, window as u64);
+    set_request_budget(&mut prompt, &system, &[], 32_768);
+    let provider = WindowBoundSummary {
+        window: window as u64,
+        observed: Default::default(),
+    };
+    let fallbacks = std::sync::Mutex::new(Vec::new());
+    let prepared = manager
+        .prepare_evidence_with_summary(
+            prompt,
+            &raw,
+            CompactionTrigger::ModelContextDownshift,
+            CompactionPhase::PreTurn,
+            None,
+            &AtomicBool::new(false),
+            None,
+            Some(&provider),
+            Some(&system),
+            &[],
+            None,
+            Some(&|reason| fallbacks.lock().unwrap().push(reason.to_string())),
+        )
+        .await
+        .unwrap();
+    let ContextPreparation::Compacted { checkpoint, .. } = prepared else {
+        panic!("the downshift must compact");
+    };
+    assert!(
+        fallbacks.lock().unwrap().is_empty(),
+        "the summary must not fall back: {:?}",
+        fallbacks.lock().unwrap()
+    );
+    assert_eq!(
+        checkpoint.summary_outcome.as_ref().unwrap().status,
+        CompactionSummaryStatus::Generated
+    );
+    assert!(
+        provider.observed.load(Ordering::Relaxed) <= window as u64,
+        "the summary request must fit the window"
     );
 }
 
@@ -1214,7 +1430,7 @@ fn fit_messages_sends_the_head_once_when_the_window_cannot_hold_the_history() {
         message("u0", "user", vec![ContentBlock::text("中".repeat(60))]),
         message("a0", "assistant", vec![ContentBlock::text("中".repeat(60))]),
     ];
-    let fitted = fit_messages(history, &manager, 2);
+    let fitted = fit_messages(history, &manager, 2, 0);
     assert_eq!(
         fitted
             .iter()
