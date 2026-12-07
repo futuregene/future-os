@@ -1399,18 +1399,28 @@ export const availableSkills = [
 // ─── Models & providers ──────────────────────────────────────────────────
 
 export const models = [
-  { id: "deepseek-v4-pro", label: "DeepSeek V4 Pro", provider: "future", reasoning: true, thinkingLevel: "medium", contextWindow: 128_000, isDefault: true, supportsImages: true, description: "推理与长上下文兼顾，适合文献综述与数据分析", descriptionEn: "Balanced reasoning and long context", recommended: true },
+  // The picker opens with the platform's recommendation set and nothing else, so
+  // the fixture carries exactly those two as `recommended` — the names and
+  // one-line reasons the platform ships (`recommended` + `description` in
+  // `agent/src/models/future.rs`). Every other fixture model is un-recommended
+  // on purpose: it is the state a screenshot of the "其他模型默认隐藏" rule needs.
+  { id: "kimi-k3.1-pro", label: "Kimi K3.1 Pro", provider: "future", reasoning: true, thinkingLevel: "medium", contextWindow: 200_000, isDefault: true, supportsImages: true, description: "适合复杂推理、文献综述与长文写作", descriptionEn: "Deep reasoning for literature reviews and long writing", recommended: true },
   // The model the parser session runs on — the same one the TUI's scripted agent
   // reports, so the two frames describe one session rather than two.
-  { id: "deepseek-flash", label: "DeepSeek Flash", provider: "future", reasoning: true, thinkingLevel: "medium", contextWindow: 200_000, supportsImages: false, description: "快模型，适合定位 bug 与改代码", descriptionEn: "Fast model for bug hunting and small edits" },
+  { id: "deepseek-flash", label: "DeepSeek Flash", provider: "future", reasoning: true, thinkingLevel: "medium", contextWindow: 200_000, supportsImages: false, description: "适合快速问答与日常文本处理", descriptionEn: "Fast answers for everyday text work", recommended: true },
+  { id: "deepseek-v4-pro", label: "DeepSeek V4 Pro", provider: "future", reasoning: true, thinkingLevel: "medium", contextWindow: 128_000, supportsImages: true, description: "推理与长上下文兼顾，适合文献综述与数据分析", descriptionEn: "Balanced reasoning and long context" },
   { id: "deepseek-v4", label: "DeepSeek V4", provider: "future", reasoning: true, thinkingLevel: "medium", contextWindow: 128_000, supportsImages: true, description: "日常问答与改写的快模型", descriptionEn: "Fast model for everyday work" },
   { id: "future-flash", label: "Future Flash", provider: "future", reasoning: false, thinkingLevel: "off", contextWindow: 64_000, description: "低延迟，适合小改动", descriptionEn: "Low latency for small edits" },
+  // The plan's model: not recommended by the platform, gated on a subscription,
+  // and listed in the mock plan's `eligibleModels`. A capture that opens the
+  // picker without it is exactly the bug the plan-visibility rule fixes.
+  { id: "future-free", label: "Future Free", provider: "future", reasoning: true, thinkingLevel: "medium", contextWindow: 128_000, supportsImages: false, requiresSubscription: true, description: "套餐内的通用模型，适合日常科研问答", descriptionEn: "The plan's everyday model" },
   { id: "future-vision", label: "Future Vision", provider: "future", reasoning: true, thinkingLevel: "medium", contextWindow: 200_000, supportsImages: true, description: "看图、读图表与扫描件", descriptionEn: "Reads figures and scans" },
 ];
 
 export const providersView = {
   builtin: [
-    { id: "future", name: "FutureOS", baseUrl: "https://api.future-os.cn", hasApiKey: true, modelCount: 5, requiresBaseUrl: false },
+    { id: "future", name: "FutureOS", baseUrl: "https://api.future-os.cn", hasApiKey: true, modelCount: 7, requiresBaseUrl: false },
     { id: "openai", name: "OpenAI", baseUrl: "https://api.openai.com/v1", hasApiKey: false, modelCount: 6, requiresBaseUrl: false },
     { id: "anthropic", name: "Anthropic", baseUrl: "https://api.anthropic.com", hasApiKey: false, modelCount: 4, requiresBaseUrl: false },
   ],
@@ -1445,9 +1455,18 @@ export const providersView = {
 
 export const appSettings = {
   approvalTier: "off",
+  // The picker's two one-time messages are captured on purpose
+  // (`scripts/screenshots/scenarios.d/model-picker.json` flips the guide back to
+  // unseen with `?settings=`). Every other frame would otherwise carry the strip.
+  modelPickerGuideSeen: true,
+  modelPickerNoticeSeen: true,
   // One model is hidden so the settings page has to show it with its switch
   // off — the state the picker's list cannot represent.
   hiddenModels: ["future/future-vision"],
+  // Explicitly empty, like a fresh install: the platform's recommended models
+  // need no entry here, so the picker's list and this array are not the same
+  // thing.
+  enabledModels: [] as string[],
   autoUpgradeSkills: true,
   autoConnectRemote: true,
   skillGuideDismissed: true,

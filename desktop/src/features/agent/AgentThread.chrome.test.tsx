@@ -147,6 +147,7 @@ beforeEach(() => {
     onOpenProviders: vi.fn(),
     onPromptConsumed: vi.fn(),
     onRetryAgentConnection: vi.fn(),
+    onSignIn: vi.fn(),
     onThreadActivity: vi.fn(),
     onThinkingLevelChange: vi.fn(),
     onToggleLeftPanel: vi.fn(),

@@ -1,6 +1,6 @@
 import type { AgentModelOption } from "../../../integrations/agent/agentClient";
 import type { ApprovalTier } from "../../../integrations/storage/appSettings";
-import { ArrowUp, ChevronDown, Loader2, Paperclip, ShieldCheck, ShieldKeyhole, ShieldOff, ShieldQuestion, Square } from "lucide-react";
+import { ArrowUp, ChevronDown, Loader2, Paperclip, Settings2, ShieldCheck, ShieldKeyhole, ShieldOff, ShieldQuestion, Square } from "lucide-react";
 import { useState } from "react";
 import { Trans, useTranslation } from "react-i18next";
 import { SelectMenu, SelectMenuItem } from "../../../components/ui/SelectMenu";
@@ -68,10 +68,18 @@ interface Props {
    * button back and puts the reason on screen.
    */
   preparing?: boolean;
+  /**
+   * No model to send with at all (no account, no provider of the user's own).
+   * The button stays live and the row says what pressing it does; `Composer`
+   * hands the click to `onSendBlocked`.
+   */
+  sendBlocked?: boolean;
   modelId?: string;
   modelOptions: AgentModelOption[];
-  modelsEmptyReason?: "no_models" | "all_disabled";
+  modelsEmptyReason?: "no_models" | "all_disabled" | "needs_login";
   onModelChange?: (modelId: string) => void;
+  /** Open Settings → Models, where a platform model can be turned on. */
+  onOpenModels?: () => void;
   thinkingLevel?: string;
   onThinkingLevelChange?: (level: string) => void;
   approvalTier?: ApprovalChipTier;
@@ -116,7 +124,7 @@ interface Props {
   };
 }
 
-export function ComposerControls({ disabled, preparing, modelId, modelOptions, modelsEmptyReason, onModelChange, thinkingLevel, onThinkingLevelChange, approvalTier, futureSessionStatus, subscriptionActive = null, onChangeApprovalTier, sending, onAbort, handleAttachFiles, inputEmpty, attachmentCount, sendPending, recommendPending, compactionPending, sendHolding = false, queue }: Props) {
+export function ComposerControls({ disabled, preparing, sendBlocked, modelId, modelOptions, modelsEmptyReason, onModelChange, onOpenModels, thinkingLevel, onThinkingLevelChange, approvalTier, futureSessionStatus, subscriptionActive = null, onChangeApprovalTier, sending, onAbort, handleAttachFiles, inputEmpty, attachmentCount, sendPending, recommendPending, compactionPending, sendHolding = false, queue }: Props) {
   const { t, i18n } = useTranslation("agent");
   const sandboxAvailability = useSandboxAvailability();
   const writeOnlySandbox = isWriteOnlySandbox(sandboxAvailability);
@@ -276,11 +284,14 @@ export function ComposerControls({ disabled, preparing, modelId, modelOptions, m
             : null}
         </div>
         <div className="ms-auto flex min-w-0 items-center gap-2">
+          {/* Widened for the platform's blurb (and for two lines of an English
+              one): a truncated "适合复杂推理…" tells nobody which model to
+              pick, which is the whole reason the blurb is here. */}
           <SelectMenu
             className="hidden md:block"
             open={modelMenuOpen}
             onDismiss={() => setModelMenuOpen(false)}
-            panelClassName="max-h-[40vh] w-56 overflow-y-auto"
+            panelClassName="max-h-[40vh] w-72 overflow-y-auto"
             trigger={(
               <button
                 className="inline-flex h-7 max-w-48 min-w-0 items-center gap-1.5 rounded-md px-2 text-xs font-medium text-ink-soft transition-colors hover:bg-surface-subtle hover:text-ink"
@@ -301,7 +312,15 @@ export function ComposerControls({ disabled, preparing, modelId, modelOptions, m
                   ? t("composer.subscriptionRequired")
                   : t("composer.model")}
               >
-                <span className="truncate">{modelLabel(activeModelId, modelOptions) ?? t("common:modelFallback")}</span>
+                <span className="truncate">
+                  {/* An empty catalogue has no label to resolve, and the raw
+                      model id it would fall back to (`westlake/Qwen`) is the
+                      last-used pick from another install — a model this
+                      account cannot call. Say what the state actually is. */}
+                  {modelOptions.length === 0
+                    ? t("composer.modelNotConfigured")
+                    : modelLabel(activeModelId, modelOptions) ?? t("common:modelFallback")}
+                </span>
                 <ChevronDown className="size-3 shrink-0" />
               </button>
             )}
@@ -311,7 +330,9 @@ export function ComposerControls({ disabled, preparing, modelId, modelOptions, m
                   <div className="px-3 py-2 text-sm text-ink-muted">
                     {modelsEmptyReason === "all_disabled"
                       ? t("composer.allModelsDisabled")
-                      : t("composer.startAgentForModels")}
+                      : modelsEmptyReason === "needs_login"
+                        ? t("composer.needsLoginForModels")
+                        : t("composer.startAgentForModels")}
                   </div>
                 )
               : null}
@@ -337,13 +358,38 @@ export function ComposerControls({ disabled, preparing, modelId, modelOptions, m
                 >
                   <span className="min-w-0 flex-1 space-y-0.5">
                     <span className="block truncate font-medium leading-tight text-ink">{model.label}</span>
-                    <span className="block truncate text-xs leading-tight text-ink-muted">
-                      {providerNames[model.provider] ?? model.provider}
+                    {/* Second line: the platform's own blurb (which is what
+                        tells a reader which model suits what), falling back to
+                        the provider name when the catalogue has none. */}
+                    <span className="block line-clamp-2 text-xs leading-tight text-ink-muted">
+                      {localizedModelDescription(model, i18n.language)
+                        ?? providerNames[model.provider]
+                        ?? model.provider}
                     </span>
                   </span>
                 </SelectMenuItem>
               );
             })}
+            {onOpenModels
+              ? (
+                  <div className="mt-1 border-t border-line pt-1">
+                    <SelectMenuItem
+                      className="py-1"
+                      selected={false}
+                      onSelect={() => {
+                        setModelMenuOpen(false);
+                        onOpenModels();
+                      }}
+                      title={t("composer.openModelSettings")}
+                    >
+                      <span className="flex items-center gap-2 text-xs text-ink-muted">
+                        <Settings2 className="size-3.5 shrink-0" />
+                        {t("composer.openModelSettings")}
+                      </span>
+                    </SelectMenuItem>
+                  </div>
+                )
+              : null}
           </SelectMenu>
           <SelectMenu
             className="hidden md:block"
@@ -464,6 +510,19 @@ export function ComposerControls({ disabled, preparing, modelId, modelOptions, m
                         </span>
                       )
                     : null}
+                  {/* No model at all: nothing is on its way, so the row states
+                      what pressing send does instead of pretending to wait for
+                      a catalogue that will never arrive. */}
+                  {sendBlocked && !preparing
+                    ? (
+                        <span
+                          className="shrink-0 text-xs whitespace-nowrap text-ink-muted"
+                          role="status"
+                        >
+                          {t("composer.needsModel")}
+                        </span>
+                      )
+                    : null}
                   <button
                     className="inline-flex size-7 items-center justify-center rounded-md bg-accent-fill text-white transition-colors hover:bg-accent-fill-hover disabled:bg-accent-fill-disabled"
                     disabled={
@@ -485,7 +544,9 @@ export function ComposerControls({ disabled, preparing, modelId, modelOptions, m
                       ? t("composer.sendAfterCompaction")
                       : recommendPending
                         ? t("composer.recommending")
-                        : preparing ? t("composer.preparing") : t("composer.send")}
+                        : preparing
+                          ? t("composer.preparing")
+                          : sendBlocked ? t("composer.needsModelHint") : t("composer.send")}
                   >
                     {recommendPending || sendHolding
                       ? <Loader2 className="size-3.5 animate-spin" />

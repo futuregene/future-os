@@ -24,8 +24,24 @@ pub struct AppSettings {
     /// Approval tier: `"off"` (fully open, default), `"manual"` (ask), or
     /// `"sandbox"` (the available OS sandbox wraps shell commands; tools ask).
     pub approval_tier: String,
-    /// Model identifiers (`provider/id`) hidden from the model picker.
+    /// Model identifiers (`provider/id`) hidden from the model picker. An
+    /// explicit "off" beats every "on" below, including a platform-recommended
+    /// model and a model the user had enabled.
     pub hidden_models: Vec<String>,
+    /// Platform models (`provider/id`) the user explicitly enabled beyond the
+    /// recommended set. The picker shows a platform model when it is
+    /// recommended **or** listed here, and never when it is in
+    /// `hidden_models`. User-configured (non-Future) models ignore this list:
+    /// they are visible unless the user turned them off.
+    pub enabled_models: Vec<String>,
+    /// The one-time composer hint telling a new account that a default model
+    /// is already selected and where model settings live. Shown once per
+    /// account; never to an anonymous user.
+    pub model_picker_guide_seen: bool,
+    /// The one-time notice explaining that non-recommended platform models are
+    /// hidden from the picker rather than withdrawn. Shown once per account
+    /// after an upgrade that actually hid models the user could see before.
+    pub model_picker_notice_seen: bool,
     /// Silently upgrade installed skills to their latest catalogue version on
     /// app open (and immediately when toggled on). On by default.
     pub auto_upgrade_skills: bool,
@@ -91,6 +107,9 @@ pub struct AppSettings {
 pub struct UpdateAppSettingsInput {
     pub approval_tier: Option<String>,
     pub hidden_models: Option<Vec<String>>,
+    pub enabled_models: Option<Vec<String>>,
+    pub model_picker_guide_seen: Option<bool>,
+    pub model_picker_notice_seen: Option<bool>,
     pub auto_upgrade_skills: Option<bool>,
     pub auto_connect_remote: Option<bool>,
     pub skill_guide_dismissed: Option<bool>,
@@ -111,6 +130,9 @@ pub struct UpdateAppSettingsInput {
 
 pub const KEY_APPROVAL_TIER: &str = "approval_tier";
 pub const KEY_HIDDEN_MODELS: &str = "hidden_models";
+pub const KEY_ENABLED_MODELS: &str = "enabled_models";
+pub const KEY_MODEL_PICKER_GUIDE_SEEN: &str = "model_picker_guide_seen";
+pub const KEY_MODEL_PICKER_NOTICE_SEEN: &str = "model_picker_notice_seen";
 pub const KEY_AUTO_UPGRADE_SKILLS: &str = "auto_upgrade_skills";
 pub const KEY_AUTO_CONNECT_REMOTE: &str = "auto_connect_remote";
 pub const KEY_SKILL_GUIDE_DISMISSED: &str = "skill_guide_dismissed";
@@ -261,6 +283,24 @@ pub const SETTINGS: &[Setting] = &[
         stored: KEY_HIDDEN_MODELS,
         kind: ValueKind::Models,
         help: "Model ids hidden from the model picker",
+    },
+    Setting {
+        key: "enabledModels",
+        stored: KEY_ENABLED_MODELS,
+        kind: ValueKind::Models,
+        help: "Platform model ids the user enabled beyond the recommended set",
+    },
+    Setting {
+        key: "modelPickerGuideSeen",
+        stored: KEY_MODEL_PICKER_GUIDE_SEEN,
+        kind: ValueKind::Bool,
+        help: "New-account model-picker hint acknowledged",
+    },
+    Setting {
+        key: "modelPickerNoticeSeen",
+        stored: KEY_MODEL_PICKER_NOTICE_SEEN,
+        kind: ValueKind::Bool,
+        help: "Hidden-platform-models upgrade notice acknowledged",
     },
     Setting {
         key: "autoUpgradeSkills",
@@ -518,6 +558,9 @@ pub fn defaults() -> AppSettings {
     AppSettings {
         approval_tier: "off".to_string(),
         hidden_models: Vec::new(),
+        enabled_models: Vec::new(),
+        model_picker_guide_seen: false,
+        model_picker_notice_seen: false,
         auto_upgrade_skills: true,
         auto_connect_remote: true,
         skill_guide_dismissed: false,
@@ -565,6 +608,15 @@ pub fn read(conn: &Connection) -> Result<AppSettings, Error> {
     let hidden_models = read_value(conn, KEY_HIDDEN_MODELS)?
         .and_then(|value| serde_json::from_str::<Vec<String>>(&value).ok())
         .unwrap_or_default();
+    let enabled_models = read_value(conn, KEY_ENABLED_MODELS)?
+        .and_then(|value| serde_json::from_str::<Vec<String>>(&value).ok())
+        .unwrap_or_default();
+    let model_picker_guide_seen = read_value(conn, KEY_MODEL_PICKER_GUIDE_SEEN)?
+        .map(|value| value == "true")
+        .unwrap_or(false); // Off by default — a new account sees the hint once.
+    let model_picker_notice_seen = read_value(conn, KEY_MODEL_PICKER_NOTICE_SEEN)?
+        .map(|value| value == "true")
+        .unwrap_or(false); // Off by default — the upgrade notice shows once.
     let auto_upgrade_skills = read_value(conn, KEY_AUTO_UPGRADE_SKILLS)?
         .map(|value| value == "true")
         .unwrap_or(true); // On by default — keeps skills current without manual intervention.
@@ -617,6 +669,9 @@ pub fn read(conn: &Connection) -> Result<AppSettings, Error> {
     Ok(AppSettings {
         approval_tier,
         hidden_models,
+        enabled_models,
+        model_picker_guide_seen,
+        model_picker_notice_seen,
         auto_upgrade_skills,
         auto_connect_remote,
         skill_guide_dismissed,
@@ -651,6 +706,16 @@ pub fn apply(
     if let Some(hidden_models) = &input.hidden_models {
         let json = serde_json::to_string(hidden_models)?;
         write_value(conn, KEY_HIDDEN_MODELS, &json, now)?;
+    }
+    if let Some(enabled_models) = &input.enabled_models {
+        let json = serde_json::to_string(enabled_models)?;
+        write_value(conn, KEY_ENABLED_MODELS, &json, now)?;
+    }
+    if let Some(seen) = input.model_picker_guide_seen {
+        write_value(conn, KEY_MODEL_PICKER_GUIDE_SEEN, bool_str(seen), now)?;
+    }
+    if let Some(seen) = input.model_picker_notice_seen {
+        write_value(conn, KEY_MODEL_PICKER_NOTICE_SEEN, bool_str(seen), now)?;
     }
     if let Some(auto_upgrade_skills) = input.auto_upgrade_skills {
         write_value(
@@ -832,6 +897,9 @@ mod tests {
         UpdateAppSettingsInput {
             approval_tier: Some("sandbox".to_string()),
             hidden_models: Some(vec!["openai/gpt-x".to_string()]),
+            enabled_models: None,
+            model_picker_guide_seen: None,
+            model_picker_notice_seen: None,
             auto_upgrade_skills: Some(false),
             auto_connect_remote: Some(true),
             skill_guide_dismissed: Some(true),
@@ -993,6 +1061,9 @@ mod tests {
                 "communityEdition": input.community_edition,
                 "skillRecommend": input.skill_recommend,
                 "choiceCards": input.choice_cards,
+                "enabledModels": input.enabled_models,
+                "modelPickerGuideSeen": input.model_picker_guide_seen,
+                "modelPickerNoticeSeen": input.model_picker_notice_seen,
             });
             let set: Vec<&str> = serialized
                 .as_object()
@@ -1160,6 +1231,47 @@ mod tests {
         assert_eq!(settings.value("notAKey"), None);
         // The internal device identity is not part of this document.
         assert_eq!(settings.value("deviceId"), None);
+    }
+
+    #[test]
+    fn model_picker_visibility_settings_round_trip() {
+        let conn = conn();
+        // Defaults: nothing enabled beyond the recommended set, neither one-time
+        // hint acknowledged yet.
+        let initial = read(&conn).expect("read");
+        assert!(initial.enabled_models.is_empty());
+        assert!(!initial.model_picker_guide_seen);
+        assert!(!initial.model_picker_notice_seen);
+
+        let updated = apply(
+            &conn,
+            &UpdateAppSettingsInput {
+                enabled_models: Some(vec!["future/qwen4-max".to_string()]),
+                model_picker_guide_seen: Some(true),
+                model_picker_notice_seen: Some(true),
+                ..Default::default()
+            },
+            1,
+        )
+        .expect("apply");
+        assert_eq!(updated.enabled_models, vec!["future/qwen4-max".to_string()]);
+
+        let read_back = read(&conn).expect("read");
+        assert_eq!(
+            read_back.enabled_models,
+            vec!["future/qwen4-max".to_string()]
+        );
+        assert!(read_back.model_picker_guide_seen);
+        assert!(read_back.model_picker_notice_seen);
+    }
+
+    #[test]
+    fn enabled_models_accepts_a_comma_list_from_the_cli() {
+        let input = update_from_text("enabledModels", "future/a, future/b ,").expect("comma list");
+        assert_eq!(
+            input.enabled_models.unwrap(),
+            vec!["future/a".to_string(), "future/b".to_string()]
+        );
     }
 
     #[test]

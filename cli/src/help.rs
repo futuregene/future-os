@@ -244,6 +244,9 @@ time it reads the settings.
 Settable keys (camelCase, as the desktop API spells them):
   approvalTier            off|manual|sandbox|auto  Approval tier for file access and shell
   hiddenModels            list               Model ids hidden from the model picker
+  enabledModels           list               Platform models enabled beyond the recommended set
+  modelPickerGuideSeen    true|false         New-account model-picker hint acknowledged
+  modelPickerNoticeSeen   true|false         Hidden-models upgrade notice acknowledged
   autoUpgradeSkills       true|false         Upgrade installed skills on app open
   autoConnectRemote       true|false         Keep the remote desktop on after a restart
   skillGuideDismissed     true|false         Skills onboarding banner dismissed

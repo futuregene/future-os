@@ -103,6 +103,7 @@ export function SettingsDialog({
   hasUpdate,
   initialTab = "appearance",
   modelOptions,
+  entitledModels,
   onChangeSettings,
   onClose,
   onProvidersChanged,
@@ -126,6 +127,8 @@ export function SettingsDialog({
   /** Tab to show when the dialog opens (e.g. a "Models" quick entry). */
   initialTab?: SettingsTab;
   modelOptions: AgentModelOption[];
+  /** Models the active plan pays for; the models page shows them switched on. */
+  entitledModels?: string[];
   onChangeSettings: (patch: Partial<AppSettings>) => Promise<void>;
   onClose: () => void;
   /** Refresh the available model list after a provider mutation. */
@@ -376,9 +379,11 @@ export function SettingsDialog({
             {tab === "models"
               ? (
                   <ModelsPage
+                    enabledModels={appSettings.enabledModels}
                     hiddenModels={appSettings.hiddenModels}
+                    entitledModels={entitledModels}
                     modelOptions={modelOptions}
-                    onChangeHidden={hiddenModels => onChangeSettings({ hiddenModels })}
+                    onChangeVisibility={({ hiddenModels, enabledModels }) => onChangeSettings({ hiddenModels, enabledModels })}
                   />
                 )
               : null}

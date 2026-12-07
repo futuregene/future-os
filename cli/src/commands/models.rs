@@ -48,6 +48,19 @@ fn declared_levels_label(levels: &[String]) -> String {
         .join(",")
 }
 
+/// Whether this row is the account's default model.
+///
+/// `defaultModel` is written as `provider/id` by the agent's
+/// `set_default_model`, but an older or hand-written `settings.json` may hold a
+/// bare id — accept both, exactly as the agent's own resolution does. Comparing
+/// only the bare id made `future models` print no `[default]` marker and report
+/// `"isDefault": false` for every row once a qualified default was saved.
+fn is_default_model(model: &Model, default_model: &str) -> bool {
+    !default_model.is_empty()
+        && (default_model == model.id
+            || default_model == format!("{}/{}", model.provider, model.id))
+}
+
 /// JSON row — field order matches the TS object literal `{id, label,
 /// contextWindow, supportsImages, thinkingLevels, isDefault}` (serde structs
 /// serialize fields in declaration order; `serde_json::Map` would sort).
@@ -195,7 +208,6 @@ pub async fn models(args: &[String], out: &Output) -> Result<(), String> {
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_string();
-
     if json_flag {
         // `[...new Set(data.models.map(m => m.provider))].sort()`
         let mut providers: Vec<String> = raw_models.iter().map(|m| m.provider.clone()).collect();
@@ -217,7 +229,7 @@ pub async fn models(args: &[String], out: &Output) -> Result<(), String> {
                     context_window: m.context_window,
                     supports_images: m.supports_images,
                     thinking_levels: m.thinking_levels.clone(),
-                    is_default: m.id == default_model,
+                    is_default: is_default_model(m, &default_model),
                 })
                 .collect();
             by_provider.push((provider.clone(), rows));
@@ -245,7 +257,7 @@ pub async fn models(args: &[String], out: &Output) -> Result<(), String> {
             provider_models.len()
         ));
         for m in provider_models {
-            let is_default = m.id == default_model;
+            let is_default = is_default_model(m, &default_model);
             let ctx_win = human_context_window(m.context_window);
             let img = if m.supports_images { "  image" } else { "" };
             // The implicit `default` is not a capability: a model that declares
@@ -524,6 +536,32 @@ mod tests {
             json!(["default"])
         );
         assert_eq!(parsed["models"]["openai"][0]["isDefault"], false);
+    }
+
+    /// `set_default_model` persists `provider/id`, so a real agent's default is
+    /// qualified. The marker and `isDefault` must still land on that row —
+    /// comparing only the bare id left every row marked `false`.
+    #[tokio::test]
+    async fn models_marks_a_qualified_default() {
+        let agent = crate::test_server::MockAgent::respond(
+            "list_models",
+            "{\"models\":[\
+                {\"id\":\"kimi-k3.1-pro\",\"label\":\"Kimi K3.1 Pro\",\"provider\":\"future\",\"contextWindow\":262144},\
+                {\"id\":\"deepseek-flash\",\"label\":\"DeepSeek Flash\",\"provider\":\"future\",\"contextWindow\":262144}\
+            ],\"defaultModel\":\"future/kimi-k3.1-pro\"}",
+        );
+        let addr = crate::test_server::spawn_mock(agent).await;
+        let (out, cap) = Output::memory();
+        let args = vec!["--json".to_string(), addr];
+        models(&args, &out).await.expect("models");
+        let stdout = String::from_utf8(cap.out.lock().unwrap().clone()).unwrap();
+        let parsed: Value = serde_json::from_str(&stdout).expect("json");
+        let rows = parsed["models"]["future"].as_array().unwrap();
+        // Sorted by id: deepseek-flash first, kimi-k3.1-pro second.
+        assert_eq!(rows[0]["id"], "deepseek-flash");
+        assert_eq!(rows[0]["isDefault"], false);
+        assert_eq!(rows[1]["id"], "kimi-k3.1-pro");
+        assert_eq!(rows[1]["isDefault"], true);
     }
 
     /// The mock agent that answers `list_models` (above) and a `refresh` mock

@@ -102,9 +102,9 @@ vi.mock("./ProvidersPage", () => ({
   ),
 }));
 vi.mock("./ModelsPage", () => ({
-  ModelsPage: (props: { hiddenModels: string[]; modelOptions: unknown[]; onChangeHidden: (v: string[]) => void }) => (
-    <div data-page="models" data-hidden={props.hiddenModels.join(",")} data-options={String(props.modelOptions.length)}>
-      <button data-hide-model onClick={() => props.onChangeHidden(["future/gpt-5"])}>hide</button>
+  ModelsPage: (props: { enabledModels: string[]; hiddenModels: string[]; modelOptions: unknown[]; onChangeVisibility: (v: { hiddenModels: string[]; enabledModels: string[] }) => void }) => (
+    <div data-enabled={props.enabledModels.join(",")} data-page="models" data-hidden={props.hiddenModels.join(",")} data-options={String(props.modelOptions.length)}>
+      <button data-hide-model onClick={() => props.onChangeVisibility({ hiddenModels: ["future/gpt-5"], enabledModels: ["future/qwen4-max"] })}>hide</button>
     </div>
   ),
 }));
@@ -143,6 +143,7 @@ const APP_SETTINGS: AppSettings = {
   autoTitleFirstTurn: false,
   communityEdition: true,
   hiddenModels: ["deepseek/deepseek-chat"],
+  enabledModels: ["future/qwen4-max"],
   skillRecommend: false,
   choiceCards: false,
 };
@@ -736,19 +737,23 @@ describe("settingsDialog settings wiring", () => {
     expect(onRefreshFutureBalance).toHaveBeenCalledTimes(1);
   });
 
-  it("maps the model visibility change onto hiddenModels", async () => {
+  it("maps the model visibility change onto both settings lists", async () => {
     const onChangeSettings = vi.fn().mockResolvedValue(undefined);
     const { container } = mount({ onChangeSettings });
 
     act(() => navButton(container, "Models").click());
     expect(container.querySelector("[data-page=models]")!.getAttribute("data-hidden")).toBe("deepseek/deepseek-chat");
+    expect(container.querySelector("[data-page=models]")!.getAttribute("data-enabled")).toBe("future/qwen4-max");
     expect(container.querySelector("[data-page=models]")!.getAttribute("data-options")).toBe("1");
 
     await act(async () => {
       container.querySelector<HTMLButtonElement>("[data-hide-model]")!.click();
     });
 
-    expect(onChangeSettings).toHaveBeenCalledExactlyOnceWith({ hiddenModels: ["future/gpt-5"] });
+    expect(onChangeSettings).toHaveBeenCalledExactlyOnceWith({
+      hiddenModels: ["future/gpt-5"],
+      enabledModels: ["future/qwen4-max"],
+    });
   });
 
   it("wires the providers page to the account gate and forwards its change signal", () => {

@@ -115,7 +115,24 @@ export interface AgentThreadProps {
   onRetryAgentConnection: () => void;
   onOpenAccount: () => void;
   onOpenModels: () => void;
+  /** One-time model-picker message (see `Composer.modelPickerHint`). */
+  modelPickerHint?: { message: string } | null;
+  onDismissModelPickerHint?: () => void;
   onOpenProviders: () => void;
+  /**
+   * Start the FutureOS sign-in flow (the shell reopens its onboarding gate).
+   *
+   * The "no model" notice offers this first: it is the account path, and the one
+   * that needs nothing configured by hand.
+   */
+  onSignIn: () => void;
+  /**
+   * Pressing send with no model to send with: the shell opens its setup guide
+   * (sign in, or configure a provider) and the draft stays in the box.
+   *
+   * Absent in the panel's reading layer, which has no shell to open one from.
+   */
+  onNeedsModel?: () => void;
   onForked: (threadId: string) => void;
   onThreadActivity: () => void;
   onToggleLeftPanel: () => void;
@@ -223,7 +240,11 @@ export function AgentThread({
   onRetryAgentConnection,
   onOpenAccount,
   onOpenModels,
+  modelPickerHint,
+  onDismissModelPickerHint,
   onOpenProviders,
+  onSignIn,
+  onNeedsModel,
   onForked,
   onThreadActivity,
   onToggleLeftPanel,
@@ -397,6 +418,20 @@ export function AgentThread({
   // queue can never fire into a conversation that refuses to be written to.
   const archived = thread?.status === "archived";
   const composerDisabled = archived || !thread || loadingThread || loadingStore || historyStatus?.canContinue === false;
+
+  /**
+   * No model to send with: a press here would reach the Agent with no model and
+   * come back as a failure, so the click is handed to the shell instead — the
+   * same guide the new-conversation screen opens (sign in, or configure your
+   * own provider).
+   *
+   * Only while the shell supplied a handler: the panel's reading layer renders
+   * this view with none, and a send button that neither sent nor explained
+   * itself would be worse than the old one.
+   */
+  const sendBlocked = onNeedsModel !== undefined
+    && modelOptions.length === 0
+    && agentConnection.status !== "checking";
 
   // ── Send while the reply streams ─────────────────────────────────────────
   // A message written while a reply is streaming leaves immediately and the
@@ -792,6 +827,7 @@ export function AgentThread({
                 onOpenModels={onOpenModels}
                 onOpenAccount={onOpenAccount}
                 onOpenProviders={onOpenProviders}
+                onSignIn={onSignIn}
                 onRetry={onRetryAgentConnection}
               />
             )
@@ -875,12 +911,17 @@ export function AgentThread({
           disabled={composerDisabled}
           modelId={modelId}
           modelOptions={modelOptions}
+          sendBlocked={sendBlocked}
+          onSendBlocked={onNeedsModel}
           modelsEmptyReason={
             agentConnection.readiness === "all_disabled"
               ? "all_disabled"
-              : "no_models"
+              : agentConnection.readiness === "needs_login" ? "needs_login" : "no_models"
           }
           onModelChange={onModelChange}
+          onOpenModels={onOpenModels}
+          modelPickerHint={modelPickerHint}
+          onDismissModelPickerHint={onDismissModelPickerHint}
           thinkingLevel={thinkingLevel}
           onThinkingLevelChange={onThinkingLevelChange}
           approvalTier={approvalTier}
@@ -1101,10 +1142,24 @@ function shouldShowAgentNotice(connection: AgentConnectionState) {
   );
 }
 
+interface AgentNoticeAction {
+  label: string;
+  onClick: () => void;
+  /** The recommendation: filled, and what the notice means to make easy. */
+  primary?: boolean;
+}
+
 interface AgentNotice {
   title: string;
   detail: string;
-  action: { label: string; onClick: () => void };
+  /**
+   * One row per way out, strongest first.
+   *
+   * "Not configured" has two answers — sign in to the platform, or bring your
+   * own provider — and they are not the same amount of work, so the notice names
+   * both instead of sending everyone into Settings to find out.
+   */
+  actions: AgentNoticeAction[];
 }
 
 function AgentConnectionNotice({
@@ -1113,30 +1168,39 @@ function AgentConnectionNotice({
   onOpenAccount,
   onOpenModels,
   onOpenProviders,
+  onSignIn,
 }: {
   connection: AgentConnectionState;
   onRetry: () => void;
   onOpenAccount: () => void;
   onOpenModels: () => void;
   onOpenProviders: () => void;
+  onSignIn: () => void;
 }) {
   const { t } = useTranslation("agent");
   const notice = agentNotice(
     connection,
-    { onOpenModels, onOpenAccount, onOpenProviders, onRetry },
+    { onOpenModels, onOpenAccount, onOpenProviders, onRetry, onSignIn },
     t,
   );
   return (
     <div className="pointer-events-auto mx-auto w-full max-w-3xl rounded-md border border-warning-line bg-warning-soft px-3 py-2 text-xs leading-5 text-warning shadow-xs">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="font-medium">{notice.title}</span>
-        <button
-          className="h-7 rounded-md bg-surface px-2 text-xs font-medium text-warning ring-1 ring-warning-line transition-colors hover:bg-warning-soft"
-          onClick={notice.action.onClick}
-          type="button"
-        >
-          {notice.action.label}
-        </button>
+        <div className="flex shrink-0 items-center gap-2">
+          {notice.actions.map(action => (
+            <button
+              className={action.primary
+                ? "h-7 rounded-md bg-accent-fill px-2 text-xs font-medium text-white transition-colors hover:bg-accent-fill-hover"
+                : "h-7 rounded-md bg-surface px-2 text-xs font-medium text-warning ring-1 ring-warning-line transition-colors hover:bg-warning-soft"}
+              key={action.label}
+              onClick={action.onClick}
+              type="button"
+            >
+              {action.label}
+            </button>
+          ))}
+        </div>
       </div>
       <div className="mt-1 text-warning">{notice.detail}</div>
     </div>
@@ -1150,10 +1214,11 @@ function agentNotice(
     onOpenAccount: () => void;
     onOpenModels: () => void;
     onOpenProviders: () => void;
+    onSignIn: () => void;
   },
   t: (key: string) => string,
 ): AgentNotice {
-  const retry = { label: t("notice.retry"), onClick: actions.onRetry };
+  const retry: AgentNoticeAction = { label: t("notice.retry"), onClick: actions.onRetry };
 
   // Can't reach the agent at all.
   if (connection.status === "disconnected") {
@@ -1161,32 +1226,35 @@ function agentNotice(
       return {
         title: t("notice.agentUnavailable.title"),
         detail: t("notice.agentUnavailable.detail"),
-        action: retry,
+        actions: [retry],
       };
     }
     if (connection.kind === "model_error") {
       return {
         title: t("notice.modelError.title"),
         detail: connection.error ?? t("notice.modelError.detail"),
-        action: retry,
+        actions: [retry],
       };
     }
     return {
       title: t("notice.connectionError.title"),
       detail: connection.error ?? t("notice.connectionError.detail"),
-      action: retry,
+      actions: [retry],
     };
   }
 
   // Connected, but no usable models: distinguish "not configured" from "empty".
+  // Signing in is the recommendation (it is what unlocks the platform's own
+  // models, and the one path that needs nothing configured), with the user's own
+  // provider beside it for anyone who would rather not create an account.
   if (connection.readiness === "needs_login") {
     return {
       title: t("notice.needsLogin.title"),
       detail: t("notice.needsLogin.detail"),
-      action: {
-        label: t("notice.needsLogin.action"),
-        onClick: actions.onOpenProviders,
-      },
+      actions: [
+        { label: t("notice.needsLogin.action"), onClick: actions.onSignIn, primary: true },
+        { label: t("notice.needsLogin.actionProviders"), onClick: actions.onOpenProviders },
+      ],
     };
   }
   // Models loaded, but the user disabled every one — guide them to re-enable.
@@ -1194,18 +1262,18 @@ function agentNotice(
     return {
       title: t("notice.allModelsDisabled.title"),
       detail: t("notice.allModelsDisabled.detail"),
-      action: {
+      actions: [{
         label: t("notice.allModelsDisabled.action"),
         onClick: actions.onOpenModels,
-      },
+      }],
     };
   }
   return {
     title: t("notice.noModels.title"),
     detail: t("notice.noModels.detail"),
-    action: {
+    actions: [{
       label: t("notice.noModels.action"),
       onClick: actions.onOpenModels,
-    },
+    }],
   };
 }

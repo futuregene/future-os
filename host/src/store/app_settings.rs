@@ -109,6 +109,9 @@ mod tests {
         UpdateAppSettingsInput {
             approval_tier: Some("sandbox".to_string()),
             hidden_models: Some(vec!["openai/gpt-x".to_string()]),
+            enabled_models: Some(vec!["anthropic/claude-x".to_string()]),
+            model_picker_guide_seen: Some(true),
+            model_picker_notice_seen: Some(true),
             auto_upgrade_skills: Some(false),
             auto_connect_remote: Some(true),
             skill_guide_dismissed: Some(true),
@@ -203,6 +206,12 @@ mod tests {
         let updated = update_app_settings(full_input()).expect("update");
         assert_eq!(updated.approval_tier, "sandbox");
         assert_eq!(updated.hidden_models, vec!["openai/gpt-x".to_string()]);
+        assert_eq!(
+            updated.enabled_models,
+            vec!["anthropic/claude-x".to_string()]
+        );
+        assert!(updated.model_picker_guide_seen);
+        assert!(updated.model_picker_notice_seen);
         assert!(!updated.auto_upgrade_skills);
         assert!(updated.auto_connect_remote);
         assert!(updated.skill_guide_dismissed);

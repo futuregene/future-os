@@ -51,8 +51,29 @@ interface NewConversationProps {
   leftPanelExpanded: boolean;
   modelId: string;
   modelOptions: AgentModelOption[];
-  modelsEmptyReason?: "no_models" | "all_disabled";
+  modelsEmptyReason?: "no_models" | "all_disabled" | "needs_login";
+  /**
+   * Whether the shell's model probe is still unanswered.
+   *
+   * `false` with an empty catalogue is the state that used to be permanent: no
+   * account and no provider of the user's own, so nothing was on its way and
+   * the composer said "正在加载模型…" forever. Then the screen stops waiting and
+   * asks for a model instead (`onNeedsModel`). `undefined` (callers that do not
+   * report the probe, i.e. tests) keeps the old reading: an empty catalogue is
+   * still loading.
+   */
+  modelsLoading?: boolean;
+  /**
+   * Pressing send with nothing to send it with. The shell opens the way out
+   * (sign in, or configure a provider); the draft stays in the box.
+   */
+  onNeedsModel?: () => void;
   onModelChange: (modelId: string) => void;
+  /** Open Settings → Models from the composer's picker footer. */
+  onOpenModels?: () => void;
+  /** One-time model-picker message (see `Composer.modelPickerHint`). */
+  modelPickerHint?: { message: string } | null;
+  onDismissModelPickerHint?: () => void;
   thinkingLevel: string;
   onThinkingLevelChange: (thinkingLevel: string) => void;
   approvalTier: ApprovalTier;
@@ -95,8 +116,13 @@ export function NewConversation({
   modelId,
   modelOptions,
   modelsEmptyReason,
+  modelsLoading,
+  onNeedsModel,
   onAddWorkspace,
   onModelChange,
+  onOpenModels,
+  modelPickerHint,
+  onDismissModelPickerHint,
   thinkingLevel,
   onThinkingLevelChange,
   approvalTier,
@@ -178,7 +204,13 @@ export function NewConversation({
   // (v4-flash), so submission is held — but the *editor* stays usable: typing
   // the first message while the list loads is normal, and a locked editor drops
   // those keystrokes without a trace (see Composer's `preparing`).
-  const catalogLoading = modelOptions.length === 0;
+  //
+  // Only an unanswered probe is "loading". Once the probe has answered with an
+  // empty catalogue (no account, no provider), nothing is coming on its own, so
+  // holding the send button with a loading label told the reader to wait for a
+  // catalogue that would never arrive. That case asks for a model instead.
+  const catalogLoading = modelOptions.length === 0 && modelsLoading !== false;
+  const needsModel = modelOptions.length === 0 && !catalogLoading;
   const [guideStarting, setGuideStarting] = useState(false);
   // Inline "tutorial entry hidden" notice shown in the banner's slot for a
   // few seconds after the user dismisses it (a top toast would sit far away
@@ -250,12 +282,11 @@ export function NewConversation({
   );
 
   function handleSend({ attachments, content }: ComposerSendPayload) {
-    // Belt and braces: the composer refuses to submit while `preparing` (the
-    // same `catalogLoading`), and an onStart that resolved without creating a
-    // thread would make the composer drop the draft for nothing. Returning here
-    // is therefore unreachable from the UI — keep it so a future call site
-    // cannot send with the wrong model.
-    if (catalogLoading)
+    // The composer refuses to submit while `preparing` (the same
+    // `catalogLoading`) and hands a click with no model to `onNeedsModel`, so
+    // neither branch is reachable from the UI. Keep both: a future call site
+    // must not send with the wrong model, nor with none at all.
+    if (catalogLoading || needsModel)
       return;
     // Return onStart's promise so the composer clears only after the thread is
     // actually created (see ComposerProps.onSend).
@@ -316,6 +347,9 @@ export function NewConversation({
               modelOptions={modelOptions}
               modelsEmptyReason={modelsEmptyReason}
               onModelChange={onModelChange}
+              onOpenModels={onOpenModels}
+              modelPickerHint={modelPickerHint}
+              onDismissModelPickerHint={onDismissModelPickerHint}
               thinkingLevel={thinkingLevel}
               onThinkingLevelChange={onThinkingLevelChange}
               approvalTier={approvalTier}
@@ -324,6 +358,8 @@ export function NewConversation({
               onChangeApprovalTier={onChangeApprovalTier}
               onSend={handleSend}
               preparing={catalogLoading}
+              sendBlocked={needsModel}
+              onSendBlocked={onNeedsModel}
               skillRecommendation={{
                 card: recommendation.state.recommendation,
                 onEvaluate: recommendation.evaluate,

@@ -73,9 +73,11 @@ afterEach(() => {
 });
 
 interface PageProps {
+  enabledModels?: string[];
   hiddenModels?: string[];
+  entitledModels?: string[];
   modelOptions?: AgentModelOption[];
-  onChangeHidden?: (next: string[]) => void;
+  onChangeVisibility?: (next: { hiddenModels: string[]; enabledModels: string[] }) => void;
 }
 
 /** Mount and wait for the provider-name lookup, so sections show display names. */
@@ -87,9 +89,11 @@ async function renderPage(props: PageProps = {}) {
   await act(async () => {
     root.render(
       <ModelsPage
+        enabledModels={props.enabledModels ?? []}
         hiddenModels={props.hiddenModels ?? []}
+        entitledModels={props.entitledModels}
         modelOptions={props.modelOptions ?? MODELS}
-        onChangeHidden={props.onChangeHidden ?? (() => {})}
+        onChangeVisibility={props.onChangeVisibility ?? (() => {})}
       />,
     );
   });
@@ -113,10 +117,31 @@ function type(container: HTMLElement, value: string) {
 }
 
 describe("modelsPage layout", () => {
+  it("switches on a model the account's plan pays for", async () => {
+    // Not a recommended model (the fixture's GPT-5 is not), so without the plan
+    // its switch reads off — the state that made a bought model look missing.
+    const before = await renderPage();
+    const off = switches(before).find(node => node.getAttribute("aria-label") === "GPT-5");
+    expect(off?.getAttribute("aria-checked")).toBe("false");
+
+    const after = await renderPage({ entitledModels: ["gpt-5"] });
+    const on = switches(after).find(node => node.getAttribute("aria-label") === "GPT-5");
+    expect(on?.getAttribute("aria-checked")).toBe("true");
+  });
+
   it("asks for a background catalogue refresh when the page opens", async () => {
     await renderPage();
 
     expect(refreshMocks.requestModelCatalogRefresh).toHaveBeenCalledTimes(1);
+  });
+
+  it("explains what turning a model on does, above the list", async () => {
+    const container = await renderPage();
+
+    expect(container.textContent).toContain("Turn a model on and it appears in the picker");
+    // The old sentence sent readers looking for a "recommended only" rule the
+    // page no longer describes; the copy now says only what the switch does.
+    expect(container.textContent).not.toContain("recommended models only");
   });
 
   it("groups models by provider display name", async () => {
@@ -203,9 +228,53 @@ describe("modelsPage layout", () => {
 });
 
 describe("modelsPage visibility", () => {
-  it("hides one model by appending its provider/id key", async () => {
-    const onChangeHidden = vi.fn();
-    const container = await renderPage({ onChangeHidden });
+  it("turns a recommended platform model off by recording it as hidden", async () => {
+    const onChangeVisibility = vi.fn();
+    const container = await renderPage({
+      modelOptions: [model({ id: "kimi-k3.1-pro", provider: "future", recommended: true })],
+      onChangeVisibility,
+    });
+    const modelSwitch = switches(container)[1]!;
+
+    expect(modelSwitch.getAttribute("aria-checked")).toBe("true");
+    act(() => modelSwitch.click());
+
+    expect(onChangeVisibility).toHaveBeenCalledExactlyOnceWith({
+      hiddenModels: ["future/kimi-k3.1-pro"],
+      enabledModels: [],
+    });
+  });
+
+  it("keeps a non-recommended platform model off until it is enabled", async () => {
+    const onChangeVisibility = vi.fn();
+    const container = await renderPage({
+      modelOptions: [model({ id: "qwen4-max", provider: "future" })],
+      onChangeVisibility,
+    });
+    // Provider switch first, then the model.
+    const modelSwitch = switches(container)[1]!;
+
+    expect(modelSwitch.getAttribute("aria-checked")).toBe("false");
+    act(() => modelSwitch.click());
+
+    expect(onChangeVisibility).toHaveBeenCalledExactlyOnceWith({
+      hiddenModels: [],
+      enabledModels: ["future/qwen4-max"],
+    });
+  });
+
+  it("shows a platform model the user enabled earlier", async () => {
+    const container = await renderPage({
+      enabledModels: ["future/qwen4-max"],
+      modelOptions: [model({ id: "qwen4-max", provider: "future" })],
+    });
+
+    expect(switches(container)[1]!.getAttribute("aria-checked")).toBe("true");
+  });
+
+  it("hides a user model by appending its provider/id key", async () => {
+    const onChangeVisibility = vi.fn();
+    const container = await renderPage({ onChangeVisibility });
     // Switch order per section: the provider switch first, then its models, and
     // sections are sorted by display name (DashScope, DeepSeek, FutureOS).
     const modelSwitch = switches(container)[3]!;
@@ -214,66 +283,107 @@ describe("modelsPage visibility", () => {
     expect(modelSwitch.getAttribute("aria-checked")).toBe("true");
     act(() => modelSwitch.click());
 
-    expect(onChangeHidden).toHaveBeenCalledExactlyOnceWith(["deepseek/deepseek-chat"]);
+    expect(onChangeVisibility).toHaveBeenCalledExactlyOnceWith({
+      hiddenModels: ["deepseek/deepseek-chat"],
+      enabledModels: [],
+    });
   });
 
   it("shows a hidden model again without touching the other keys", async () => {
-    const onChangeHidden = vi.fn();
-    const container = await renderPage({ hiddenModels: ["deepseek/deepseek-chat", "future/gpt-5"], onChangeHidden });
+    const onChangeVisibility = vi.fn();
+    const container = await renderPage({
+      hiddenModels: ["deepseek/deepseek-chat", "future/gpt-5"],
+      onChangeVisibility,
+    });
     const modelSwitch = switches(container)[3]!;
 
     expect(modelSwitch.getAttribute("aria-checked")).toBe("false");
     act(() => modelSwitch.click());
 
-    expect(onChangeHidden).toHaveBeenCalledExactlyOnceWith(["future/gpt-5"]);
+    expect(onChangeVisibility).toHaveBeenCalledExactlyOnceWith({
+      hiddenModels: ["future/gpt-5"],
+      enabledModels: [],
+    });
   });
 
-  it("uses the bare model id as the key when the model has no provider", async () => {
-    const onChangeHidden = vi.fn();
+  it("drops the key from enabledModels when a model is turned off", async () => {
+    const onChangeVisibility = vi.fn();
     const container = await renderPage({
-      modelOptions: [model({ id: "orphan", label: "Orphan", provider: "" })],
-      onChangeHidden,
+      enabledModels: ["future/qwen4-max"],
+      modelOptions: [model({ id: "qwen4-max", provider: "future" })],
+      onChangeVisibility,
     });
 
     act(() => switches(container)[1]!.click());
 
-    expect(onChangeHidden).toHaveBeenCalledExactlyOnceWith(["orphan"]);
+    expect(onChangeVisibility).toHaveBeenCalledExactlyOnceWith({
+      hiddenModels: ["future/qwen4-max"],
+      enabledModels: [],
+    });
+  });
+
+  it("uses the bare model id as the key when the model has no provider", async () => {
+    const onChangeVisibility = vi.fn();
+    const container = await renderPage({
+      modelOptions: [model({ id: "orphan", label: "Orphan", provider: "" })],
+      onChangeVisibility,
+    });
+
+    act(() => switches(container)[1]!.click());
+
+    expect(onChangeVisibility).toHaveBeenCalledExactlyOnceWith({
+      hiddenModels: ["orphan"],
+      enabledModels: [],
+    });
   });
 
   it("hides every model of a provider in one patch", async () => {
-    const onChangeHidden = vi.fn();
-    const container = await renderPage({ modelOptions: TWO_MODEL_PROVIDER, onChangeHidden });
+    const onChangeVisibility = vi.fn();
+    const container = await renderPage({ modelOptions: TWO_MODEL_PROVIDER, onChangeVisibility });
     const providerSwitch = switches(container)[0]!;
 
     expect(providerSwitch.getAttribute("aria-label")).toBe("vendor");
     expect(providerSwitch.getAttribute("aria-checked")).toBe("true");
     act(() => providerSwitch.click());
 
-    expect(onChangeHidden).toHaveBeenCalledExactlyOnceWith(["vendor/a", "vendor/b"]);
+    expect(onChangeVisibility).toHaveBeenCalledExactlyOnceWith({
+      hiddenModels: ["vendor/a", "vendor/b"],
+      enabledModels: [],
+    });
   });
 
   it("appends only the provider's missing keys, leaving other providers alone", async () => {
-    const onChangeHidden = vi.fn();
-    const container = await renderPage({ modelOptions: TWO_MODEL_PROVIDER, hiddenModels: ["other/x"], onChangeHidden });
+    const onChangeVisibility = vi.fn();
+    const container = await renderPage({
+      hiddenModels: ["other/x"],
+      modelOptions: TWO_MODEL_PROVIDER,
+      onChangeVisibility,
+    });
     const providerSwitch = switches(container)[0]!;
 
     expect(providerSwitch.getAttribute("aria-checked")).toBe("true");
     act(() => providerSwitch.click());
 
-    expect(onChangeHidden).toHaveBeenCalledExactlyOnceWith(["other/x", "vendor/a", "vendor/b"]);
+    expect(onChangeVisibility).toHaveBeenCalledExactlyOnceWith({
+      hiddenModels: ["other/x", "vendor/a", "vendor/b"],
+      enabledModels: [],
+    });
   });
 
   it("shows every model of a provider in one patch, dropping only its keys", async () => {
-    const onChangeHidden = vi.fn();
+    const onChangeVisibility = vi.fn();
     const container = await renderPage({
-      modelOptions: TWO_MODEL_PROVIDER,
       hiddenModels: ["vendor/a", "vendor/b", "other/x"],
-      onChangeHidden,
+      modelOptions: TWO_MODEL_PROVIDER,
+      onChangeVisibility,
     });
 
     act(() => switches(container)[0]!.click());
 
-    expect(onChangeHidden).toHaveBeenCalledExactlyOnceWith(["other/x"]);
+    expect(onChangeVisibility).toHaveBeenCalledExactlyOnceWith({
+      hiddenModels: ["other/x"],
+      enabledModels: [],
+    });
   });
 
   // A partly hidden provider is neither on nor off. Reporting it as "off"
@@ -281,7 +391,7 @@ describe("modelsPage visibility", () => {
   // a Terra visual rerun caught exactly that on a two-model provider with one
   // model hidden, so the third state is pinned here.
   it("reports a partly hidden provider as mixed, not off", async () => {
-    const container = await renderPage({ modelOptions: TWO_MODEL_PROVIDER, hiddenModels: ["vendor/a"] });
+    const container = await renderPage({ hiddenModels: ["vendor/a"], modelOptions: TWO_MODEL_PROVIDER });
     const providerSwitch = switches(container)[0]!;
 
     expect(providerSwitch.getAttribute("aria-label")).toBe("vendor");
@@ -289,12 +399,16 @@ describe("modelsPage visibility", () => {
   });
 
   it("turns a mixed provider fully on instead of flipping it to off", async () => {
-    const onChangeHidden = vi.fn();
-    const container = await renderPage({ modelOptions: TWO_MODEL_PROVIDER, hiddenModels: ["vendor/a"], onChangeHidden });
+    const onChangeVisibility = vi.fn();
+    const container = await renderPage({
+      hiddenModels: ["vendor/a"],
+      modelOptions: TWO_MODEL_PROVIDER,
+      onChangeVisibility,
+    });
 
     act(() => switches(container)[0]!.click());
 
-    expect(onChangeHidden).toHaveBeenCalledExactlyOnceWith([]);
+    expect(onChangeVisibility).toHaveBeenCalledExactlyOnceWith({ hiddenModels: [], enabledModels: [] });
   });
 
   it("stays true when every model of the provider is visible", async () => {
@@ -304,7 +418,7 @@ describe("modelsPage visibility", () => {
   });
 
   it("stays false when no model of the provider is visible", async () => {
-    const container = await renderPage({ modelOptions: TWO_MODEL_PROVIDER, hiddenModels: ["vendor/a", "vendor/b"] });
+    const container = await renderPage({ hiddenModels: ["vendor/a", "vendor/b"], modelOptions: TWO_MODEL_PROVIDER });
 
     expect(switches(container)[0]!.getAttribute("aria-checked")).toBe("false");
   });

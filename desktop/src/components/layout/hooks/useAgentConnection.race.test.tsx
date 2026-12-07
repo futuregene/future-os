@@ -29,7 +29,7 @@ function deferred<T>() {
   return { promise, reject, resolve };
 }
 
-const model = (id: string) => ({ id, label: id, provider: "future" });
+const model = (id: string) => ({ id, label: id, provider: "future", recommended: true });
 
 beforeEach(() => {
   mocks.loadModels.mockReset().mockResolvedValue([]);

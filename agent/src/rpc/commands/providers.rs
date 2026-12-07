@@ -15,7 +15,7 @@ pub(crate) fn handle_reload_auth(state: &AppState, id: &str) -> String {
         .unwrap_or_else(|poison| poison.into_inner());
     // Rebuild the shared model registry FIRST so runtime-added/
     // removed providers and models.json edits become visible to every
-    // session — set_model now resolves against this cache instead of
+    // session 鈥?set_model now resolves against this cache instead of
     // constructing a fresh Registry per call.
     refresh_authoritative_provider_state(state);
     let revision = state
@@ -60,8 +60,7 @@ pub(crate) fn handle_request_future_models_refresh(id: &str) -> String {
     // Non-blocking counterpart of `handle_sync_future_models`, for callers that
     // only want the catalogue to catch up (a model picker opening) and must not
     // wait on the platform: this asks the models layer to start the background
-    // fetch the registry build uses — same backoff, same single-flight slot —
-    // and answers at once. When that fetch lands, the sync callback installed by
+    // fetch the registry build uses 鈥?same backoff, same single-flight slot 鈥?    // and answers at once. When that fetch lands, the sync callback installed by
     // the service rebuilds the registry and publishes `provider_config_changed`,
     // so the picker refreshes from the event instead of from this response.
     let requested = crate::models::request_future_models_refresh();
@@ -164,7 +163,7 @@ pub(crate) fn list_models_response(
 ) -> String {
     // Always return all available models.  Scoping / defaults are client-side.
     // Builtin catalog models are only listed when they are credential-reachable
-    // (an API key inline or in auth.json) — otherwise the picker would drown
+    // (an API key inline or in auth.json) 鈥?otherwise the picker would drown
     // under ~900 unusable entries.  Models the user explicitly configured in
     // models.json are always listed: they are intentional even when keyless
     // (e.g. a local Ollama-style endpoint that needs no key at all).
@@ -180,6 +179,9 @@ pub(crate) fn list_models_response(
         .all_models()
         .into_iter()
         .filter(|model| model.output.iter().any(|o| o == "text"))
+        // A platform-withdrawn model (`hide`) is neither listed nor offered;
+        // it stays resolvable so an open conversation can still finish.
+        .filter(|model| !model.hide)
         .filter(|model| {
             registry.is_user_defined(model)
                 || registry.is_model_available(&format!("{}/{}", model.provider, model.id))
@@ -187,10 +189,21 @@ pub(crate) fn list_models_response(
         .collect();
 
     models.sort_by(|left, right| {
-        left.provider
-            .cmp(&right.provider)
-            .then_with(|| left.name.cmp(&right.name))
-            .then_with(|| left.id.cmp(&right.id))
+        left.provider.cmp(&right.provider).then_with(|| {
+            // The Future catalogue's order is the platform's own: it is the
+            // order the account was configured with, so it must survive to the
+            // clients (a catalogue that lists the flagship first reads that way
+            // in the picker). Every other provider stays alphabetical — those
+            // lists are merged from several builtin catalogues and their
+            // arrival order is not something anyone chose.
+            if left.provider == "future" {
+                std::cmp::Ordering::Equal
+            } else {
+                left.name
+                    .cmp(&right.name)
+                    .then_with(|| left.id.cmp(&right.id))
+            }
+        })
     });
     models.dedup_by(|left, right| left.id == right.id && left.provider == right.provider);
 
@@ -199,6 +212,22 @@ pub(crate) fn list_models_response(
     let effective_default = crate::models::get_default_model_with(registry)
         .or_else(|| models.first().map(|m| format!("{}/{}", m.provider, m.id)))
         .unwrap_or_default();
+
+    // The model this account starts on leads the list. Clients render the rows
+    // in the order they arrive, and "the default is the first row" is the one
+    // place a backend setting becomes visible without opening anything else.
+    if let Some(index) = models
+        .iter()
+        .position(|m| format!("{}/{}", m.provider, m.id) == effective_default)
+    {
+        let default_model = models.remove(index);
+        models.insert(0, default_model);
+    }
+
+    // The default model as *the platform* declares it (explicit `default: true`,
+    // else its first recommended entry). Distinct from `isDefault`, which is the
+    // agent's effective default for this account (a saved user choice wins).
+    let platform_default = crate::models::platform_default_model_id();
 
     let payload_models: Vec<serde_json::Value> = models
         .into_iter()
@@ -231,6 +260,8 @@ pub(crate) fn list_models_response(
                 "contextWindow": model.context_window,
                 "maxTokens": crate::models::effective_max_tokens(&model),
                 "isDefault": qualified_id == effective_default,
+                "recommendedDefault": model.provider == "future"
+                    && platform_default.as_deref() == Some(id.as_str()),
                 "description": model.description,
                 "descriptionEn": model.description_en,
                 "recommended": model.recommended,
@@ -494,7 +525,7 @@ pub(crate) fn cmd_upsert_provider(state: &AppState, id: &str, cmd: &RpcCommand) 
     // The agent is the authority on its own built-in catalog: reject any write
     // that would *define* a custom provider (name/api/models/key) under an id
     // that belongs to a built-in provider or the Future platform. Pure base-URL
-    // overrides (no name/api/models/key) are still allowed — that is how clients
+    // overrides (no name/api/models/key) are still allowed 鈥?that is how clients
     // legitimately point a built-in provider at a different endpoint. Guarding
     // here (not only in the GUI) keeps the invariant correct no matter which
     // client issues the write and whether any client-side catalog is stale or
@@ -575,8 +606,8 @@ pub(crate) fn cmd_probe_thinking_level(state: &AppState, id: &str, cmd: &RpcComm
     let mut spec = probe.clone();
     // A probe of a configured model may leave the wire details out: the
     // registered model already knows how it is addressed (its catalog base URL
-    // with any user override), and a client probing `provider/model` — the CLI
-    // does exactly that — should not have to restate them. The caller still
+    // with any user override), and a client probing `provider/model` 鈥?the CLI
+    // does exactly that 鈥?should not have to restate them. The caller still
     // supplies them for a provider it is only editing.
     if let Some(model) = inherited.as_ref() {
         if spec.api.trim().is_empty() {
@@ -595,8 +626,7 @@ pub(crate) fn cmd_probe_thinking_level(state: &AppState, id: &str, cmd: &RpcComm
     }
     let model = crate::llm::probe::probe_model(&spec, inherited.as_ref());
     // An empty key means "the key this provider already has": the editor's key
-    // field is blank when the user is keeping the stored one, and the agent —
-    // not the client — owns auth.json.
+    // field is blank when the user is keeping the stored one, and the agent 鈥?    // not the client 鈥?owns auth.json.
     let api_key = if spec.api_key.trim().is_empty() {
         crate::AuthStore::load()
             .get(spec.provider_id.trim())
@@ -628,7 +658,7 @@ pub(crate) fn cmd_delete_provider(state: &AppState, id: &str, cmd: &RpcCommand) 
     // The agent is the authority on its own catalog: refuse to delete a
     // built-in provider or the Future platform entry via this command. Clients
     // legitimately remove built-in overrides / the Future login through the
-    // dedicated set_auth / upsert paths — a direct `delete_provider` must never
+    // dedicated set_auth / upsert paths 鈥?a direct `delete_provider` must never
     // be able to wipe the Future sign-in credentials or a built-in's key/URL
     // override. The GUI already guards this; guarding here closes the bypass
     // for any other gRPC client.
@@ -671,7 +701,7 @@ pub(crate) fn cmd_refresh_skills(state: &AppState, id: &str) -> String {
     // This used to be gated behind a 5 s minimum-interval rate limit, but that
     // limit was process-global and kept getting consumed by the harmless scan
     // the GUI fires on startup / page open / agent (re)connect. The invalidation
-    // that actually matters — the one right after a write — then landed inside
+    // that actually matters 鈥?the one right after a write 鈥?then landed inside
     // the window and was silently skipped, so get_commands kept returning the
     // pre-install cache and the Skills view showed the old installed/uninstalled
     // state until the app was restarted (which resets the limit and forces a
@@ -680,7 +710,7 @@ pub(crate) fn cmd_refresh_skills(state: &AppState, id: &str) -> String {
     crate::skills::invalidate_skills_cache();
     let skills = crate::skills::discover_skills_cached(&crate::skills::global_skill_dirs());
     let skill_names: Vec<String> = skills.iter().map(|s| s.name.clone()).collect();
-    // Keep the get_state snapshot in step with the discovery cache — reload_config
+    // Keep the get_state snapshot in step with the discovery cache 鈥?reload_config
     // updates it too, but that path needs a session, and refresh_skills is the
     // sessionless post-install/uninstall entry point. Without this, get_state
     // kept reporting the pre-install skill list until the next reload_config.
@@ -699,9 +729,9 @@ pub(crate) fn cmd_refresh_skills(state: &AppState, id: &str) -> String {
 /// `suggest_skill`: recommend at most one UNINSTALLED skill for the user's
 /// message via the decider route. The caller decides when to invoke (which turns, length
 /// bounds, login/balance, daily budget) and supplies the candidate set
-/// (catalog − installed); this handler only performs the decider call and the
+/// (catalog 鈭?installed); this handler only performs the decider call and the
 /// refusal gate. `skill` is null on refusal, timeout, error, or when the
-/// account is not signed in — recommendation is best-effort, so every failure
+/// account is not signed in 鈥?recommendation is best-effort, so every failure
 /// collapses to "no recommendation" and the client submits normally.
 pub(crate) fn cmd_suggest_skill(id: &str, cmd: &RpcCommand) -> String {
     let skill = crate::skill_reco::suggest_skill(&cmd.suggest_query, &cmd.suggest_candidates);

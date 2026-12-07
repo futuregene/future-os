@@ -36,19 +36,8 @@ mod tests {
             hidden_models: Some(vec!["openai/gpt-x".into()]),
             auto_upgrade_skills: Some(false),
             auto_connect_remote: Some(true),
-            skill_guide_dismissed: None,
-            skill_intro_dismissed: None,
-            archive_guide_seen: None,
-            archive_run_log_cleanup: None,
-            archive_run_log_notice_seen: None,
-            auto_archive_enabled: None,
-            auto_archive_idle_days: None,
-            bell_on_complete: None,
-            auto_title_first_turn: None,
-            title_language: None,
             community_edition: Some(true),
-            skill_recommend: None,
-            choice_cards: None,
+            ..Default::default()
         })
         .expect("update");
         assert_eq!(updated.approval_tier, "manual");
