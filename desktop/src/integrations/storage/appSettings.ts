@@ -16,7 +16,29 @@ export function isApprovalTier(value: string | null | undefined): value is Appro
 
 export interface AppSettings {
   approvalTier: ApprovalTier;
+  /**
+   * Model keys (`provider/id`) the user turned off. An explicit off beats every
+   * on below, including a platform-recommended model and one the user enabled.
+   */
   hiddenModels: string[];
+  /**
+   * Platform model keys (`provider/id`) the user turned on beyond the
+   * recommended set. The picker shows a platform model when it is recommended
+   * or listed here; user-configured models ignore this list (they are visible
+   * unless hidden).
+   */
+  enabledModels: string[];
+  /**
+   * The one-time composer hint telling a new account that a default model is
+   * already selected and where model settings live. Never shown to an
+   * anonymous user.
+   */
+  modelPickerGuideSeen: boolean;
+  /**
+   * The one-time notice explaining that non-recommended platform models are
+   * hidden from the picker rather than withdrawn.
+   */
+  modelPickerNoticeSeen: boolean;
   /**
    * Silently upgrade installed skills to their latest version on app open (and
    * immediately when toggled on). Off by default.
@@ -82,6 +104,9 @@ export interface AppSettings {
 export const DEFAULT_APP_SETTINGS: AppSettings = {
   approvalTier: "off",
   hiddenModels: [],
+  enabledModels: [],
+  modelPickerGuideSeen: false,
+  modelPickerNoticeSeen: false,
   autoUpgradeSkills: false,
   autoConnectRemote: true,
   skillGuideDismissed: false,
@@ -106,6 +131,9 @@ export async function getAppSettings() {
 export async function updateAppSettings(input: {
   approvalTier?: ApprovalTier;
   hiddenModels?: string[];
+  enabledModels?: string[];
+  modelPickerGuideSeen?: boolean;
+  modelPickerNoticeSeen?: boolean;
   autoUpgradeSkills?: boolean;
   autoConnectRemote?: boolean;
   skillGuideDismissed?: boolean;

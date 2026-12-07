@@ -899,24 +899,13 @@ mod tests {
         assert_eq!(policy.tier, "off");
 
         // A configured tier is pushed verbatim.
+        //
+        // Only the tier is set, and the rest is the default: this test is about
+        // the sandbox policy, and spelling out every field is how it broke the
+        // build the last time one was added to the input.
         crate::store::update_app_settings(crate::store::UpdateAppSettingsInput {
             approval_tier: Some("sandbox".to_string()),
-            hidden_models: None,
-            auto_upgrade_skills: None,
-            auto_connect_remote: None,
-            skill_guide_dismissed: None,
-            skill_intro_dismissed: None,
-            archive_guide_seen: None,
-            archive_run_log_cleanup: None,
-            archive_run_log_notice_seen: None,
-            auto_archive_enabled: None,
-            auto_archive_idle_days: None,
-            bell_on_complete: None,
-            auto_title_first_turn: None,
-            title_language: None,
-            community_edition: None,
-            skill_recommend: None,
-            choice_cards: None,
+            ..Default::default()
         })
         .expect("update settings");
         mock.push("set_sandbox_policy", Reply::Data("{}".to_string()));

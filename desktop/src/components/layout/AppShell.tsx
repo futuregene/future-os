@@ -58,7 +58,7 @@ import { TerminalToggleButton } from "../../features/terminal/TerminalToggleButt
 import { useTerminalPanel } from "../../features/terminal/useTerminalPanel";
 import { exitNativeFullscreen } from "../../features/vibe/fullscreen";
 import { VibeStage } from "../../features/vibe/VibeStage";
-import { applyThreadApprovalTier, callableModelOptions, defaultAgentModelId, modelKey, modelOption, readLastUsedModel, resolveInitialModelId } from "../../integrations/agent/agentClient";
+import { applyThreadApprovalTier, callableModelOptions, defaultAgentModelId, defaultModelOption, modelKey, modelOption, readLastUsedModel, resolveInitialModelId } from "../../integrations/agent/agentClient";
 import { installAgentEventListener, revalidateAgentState } from "../../integrations/agent/agentStateCache";
 import { getFutureEnvironment } from "../../integrations/agent/providers";
 import { refreshSkills } from "../../integrations/skills/skillsClient";
@@ -115,6 +115,7 @@ import { useUpdateChecker } from "./hooks/useUpdateChecker";
 import { useWindowWidth } from "./hooks/useWindowWidth";
 import { useWorkspaceDialogs } from "./hooks/useWorkspaceDialogs";
 import { MachineBadge } from "./MachineBadge";
+import { ModelSetupDialog } from "./ModelSetupDialog";
 import { OnboardingGate } from "./OnboardingGate";
 import { WorkspaceBadge } from "./WorkspaceBadge";
 import { WorkspaceDialogs } from "./WorkspaceDialogs";
@@ -339,6 +340,11 @@ function ReadyAppShell({
   /** The host whose create-workspace form is open, if any. */
   const [remoteWorkspaceHost, setRemoteWorkspaceHost] = useState<RemotePeer | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  /**
+   * The "no model to send with" dialog (see `ModelSetupDialog`). Opened by the
+   * new-conversation composer when its send has nothing to carry.
+   */
+  const [modelSetupOpen, setModelSetupOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [cheatSheetOpen, setCheatSheetOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("appearance");
@@ -547,7 +553,74 @@ function ReadyAppShell({
     selectedModelId,
     setSelectedModelId,
     refreshAgentModels,
-  } = useAgentConnection(appSettings.hiddenModels);
+  } = useAgentConnection({
+    hiddenModels: appSettings.hiddenModels,
+    enabledModels: appSettings.enabledModels,
+    // A plan's models are the ones the reader paid for: they stay in the picker
+    // even when the platform does not recommend them. `active` is the gate — an
+    // expired plan's list must not keep offering models it no longer covers,
+    // and `null` (plan unknown) adds nothing rather than hiding anything.
+    entitledModels: subscriptionActive ? futureSubscription?.eligibleModels : undefined,
+  });
+
+  const loggedIn = futureSessionStatus === "authenticated";
+
+  // ── Model-picker upgrades ────────────────────────────────────────────────
+  // The picker now shows only platform-recommended models plus the ones the
+  // user turned on. Two one-time messages explain that without blocking: a new
+  // account is told which default it got (never to an anonymous user), and an
+  // upgraded account is told the other platform models are hidden, not gone.
+  const defaultModel = useMemo(
+    () => defaultModelOption(modelOptions),
+    [modelOptions],
+  );
+  const modelPickerHint = useMemo<{ message: string } | null>(() => {
+    if (!appSettingsReady)
+      return null;
+    if (!appSettings.modelPickerGuideSeen && loggedIn && defaultModel) {
+      return { message: tAgent("composer.modelGuide", { model: defaultModel.label }) };
+    }
+    if (!appSettings.modelPickerNoticeSeen && appSettings.modelPickerGuideSeen) {
+      const hiddenByPolicy = modelOptions.some(model =>
+        model.provider === "future"
+        && !model.recommended
+        && !appSettings.enabledModels.includes(modelKey(model))
+        && !appSettings.hiddenModels.includes(modelKey(model)));
+      if (hiddenByPolicy)
+        return { message: tAgent("composer.modelNotice") };
+    }
+    return null;
+  }, [appSettings, appSettingsReady, loggedIn, modelOptions, defaultModel, tAgent]);
+
+  // Dismissing the guide also settles the notice: a brand-new account has no
+  // "models disappeared" story to hear.
+  const dismissModelPickerHint = useCallback(() => {
+    void changeSettings(
+      appSettings.modelPickerGuideSeen
+        ? { modelPickerNoticeSeen: true }
+        : { modelPickerGuideSeen: true, modelPickerNoticeSeen: true },
+    );
+  }, [appSettings.modelPickerGuideSeen, changeSettings]);
+
+  // Upgrade migration: the model this user was actually using must not vanish
+  // because it is no longer recommended. Record it as enabled once, when the
+  // catalogue is known. An explicit choice in either list is left alone.
+  const modelMigrationDoneRef = useRef(false);
+  useEffect(() => {
+    if (!appSettingsReady || modelMigrationDoneRef.current || modelOptions.length === 0)
+      return;
+    modelMigrationDoneRef.current = true;
+    const lastUsed = readLastUsedModel();
+    if (!lastUsed)
+      return;
+    const model = modelOption(lastUsed, modelOptions);
+    if (!model || model.provider !== "future" || model.recommended)
+      return;
+    const key = modelKey(model);
+    if (appSettings.enabledModels.includes(key) || appSettings.hiddenModels.includes(key))
+      return;
+    void changeSettings({ enabledModels: [...appSettings.enabledModels, key] });
+  }, [appSettings, appSettingsReady, changeSettings, modelOptions]);
 
   // A draft pick the account cannot call — a subscription that lapsed since it
   // was chosen — must not survive: the picker greys that row out, and starting
@@ -686,6 +759,20 @@ function ReadyAppShell({
     visibleModelOptions,
     refreshStore,
   });
+  /**
+   * What the composer should say when its model list is empty.
+   *
+   * `useModelSelection` only sees the list, so it can say "nothing loaded" but
+   * not *why*. The connection probe knows: a settled, empty catalogue with no
+   * credentials at all is `needs_login`, which is the one case where the answer
+   * is the account rather than model settings. And while the probe has not
+   * answered, the catalogue is genuinely still loading (`modelsLoading`), so the
+   * composer keeps waiting instead of asking for something.
+   */
+  const composerModelsEmptyReason: "no_models" | "all_disabled" | "needs_login" | undefined
+    = modelsEmptyReason === "no_models" && agentConnection.readiness === "needs_login"
+      ? "needs_login"
+      : modelsEmptyReason;
   /**
    * What the composer's approval badge renders for the open conversation.
    *
@@ -1026,6 +1113,19 @@ function ReadyAppShell({
   const handleOpenProviders = useCallback(() => {
     setSettingsTab("providers");
     setSettingsOpen(true);
+  }, []);
+
+  /**
+   * Start the FutureOS sign-in flow from anywhere in the shell.
+   *
+   * The account flow lives in the onboarding gate, and `show-onboarding` reopens
+   * that gate in its reconnect mode — which auto-starts the device login instead
+   * of showing the first-launch buttons. Reusing it keeps one entry point for
+   * signing in (`AccountPage` and the remote views already do the same).
+   */
+  const handleSignIn = useCallback(() => {
+    setModelSetupOpen(false);
+    emitFutureEvent("show-onboarding", undefined);
   }, []);
 
   function handleSelectThread(thread: StoredThread) {
@@ -2094,6 +2194,7 @@ function ReadyAppShell({
     onOpenModels: handleOpenModels,
     onOpenProviders: handleOpenProviders,
     onRetryAgentConnection: () => void refreshAgentModels(),
+    onSignIn: handleSignIn,
     onThinkingLevelChange: changeThinkingLevel,
     sessionMentions,
     skillRecommend: appSettings.skillRecommend,
@@ -2116,6 +2217,7 @@ function ReadyAppShell({
     handleOpenAccount,
     handleOpenModels,
     handleOpenProviders,
+    handleSignIn,
     loadingStore,
     refreshAgentModels,
     refreshStore,
@@ -2237,9 +2339,14 @@ function ReadyAppShell({
                               leftPanelExpanded={showLeftPanel}
                               modelId={selectedModelId}
                               modelOptions={visibleModelOptions}
-                              modelsEmptyReason={modelsEmptyReason}
+                              modelsEmptyReason={composerModelsEmptyReason}
+                              modelsLoading={agentConnection.status === "checking"}
+                              onNeedsModel={() => setModelSetupOpen(true)}
                               onAddWorkspace={handleAddWorkspace}
                               onModelChange={changeDraftModel}
+                              onOpenModels={handleOpenModels}
+                              modelPickerHint={modelPickerHint}
+                              onDismissModelPickerHint={dismissModelPickerHint}
                               thinkingLevel={selectedThinkingLevel}
                               onThinkingLevelChange={changeDraftThinkingLevel}
                               approvalTier={appSettings.approvalTier}
@@ -2458,7 +2565,11 @@ function ReadyAppShell({
                                         onRetryAgentConnection={() => void refreshAgentModels()}
                                         onOpenAccount={handleOpenAccount}
                                         onOpenModels={handleOpenModels}
+                                        modelPickerHint={modelPickerHint}
+                                        onDismissModelPickerHint={dismissModelPickerHint}
                                         onOpenProviders={handleOpenProviders}
+                                        onSignIn={handleSignIn}
+                                        onNeedsModel={() => setModelSetupOpen(true)}
                                         onToggleLeftPanel={handleToggleLeftPanel}
                                         skillRecommend={appSettings.skillRecommend}
                                         // The store's map names only the threads the
@@ -2569,6 +2680,27 @@ function ReadyAppShell({
           onConfirmDeleteThread={() => void confirmDelete()}
           onConfirmRenameThread={() => void confirmRename()}
           onGenerateTitle={() => void generateTitle()}
+        />
+        <ModelSetupDialog
+          communityEdition={communityEdition}
+          connection={agentConnection}
+          loggedIn={loggedIn}
+          onClose={() => setModelSetupOpen(false)}
+          onOpenModels={() => {
+            setModelSetupOpen(false);
+            handleOpenModels();
+          }}
+          onOpenProviders={() => {
+            setModelSetupOpen(false);
+            handleOpenProviders();
+          }}
+          onRetry={() => {
+            setModelSetupOpen(false);
+            void refreshAgentModels();
+          }}
+          onSignIn={handleSignIn}
+          open={modelSetupOpen}
+          reason={composerModelsEmptyReason}
         />
         <WorkspaceDialogs
           deleteDialog={workspaceDeleteDialog}
@@ -2688,6 +2820,7 @@ function ReadyAppShell({
             hasUpdate={hasUpdate}
             initialTab={settingsTab}
             modelOptions={modelOptions}
+            entitledModels={subscriptionActive ? futureSubscription?.eligibleModels : undefined}
             onChangeSettings={changeSettings}
             onClose={() => setSettingsOpen(false)}
             onProvidersChanged={() => void refreshAgentModels()}
