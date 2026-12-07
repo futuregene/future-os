@@ -434,3 +434,92 @@ fn startup_recovers_only_abandoned_hidden_forks_and_shared_parent_bytes_survive(
         "answer🙂".repeat(5000)
     );
 }
+
+/// A fork copies history in chunks and pins each chunk's unchanged fields in
+/// one batch. The per-entry version of both paths was what pushed a fork of a
+/// long conversation past its command deadline, so this exercises several
+/// chunk boundaries *and* a pin page boundary (more than 512 references inside
+/// one chunk: 127 assistants with five body fields each).
+#[test]
+fn a_long_fork_copies_every_entry_across_chunk_and_page_boundaries() {
+    let (_root, manager) = setup();
+    let store = manager.storage().unwrap();
+    store.reserve_segmented("long").unwrap();
+    let turns = 400;
+    let parts = 5;
+    let answer = |turn: usize, part: usize| format!("answer {turn} part {part} ").repeat(40);
+    let mut entries = vec![
+        json!({"id":"info","type":"session_info","timestamp":"2026-10-26T00:00:00Z","content":{"model":"mock","cwd":"/synthetic","session_name":"long"}}),
+    ];
+    for turn in 0..turns {
+        entries.push(json!({"id":format!("u{turn}"),"type":"user","role":"user","timestamp":"2026-10-26T00:00:01Z","meta":{"run_id":"r"},"content":format!("ask {turn}")}));
+        entries.push(json!({"id":format!("a{turn}"),"type":"assistant","role":"assistant","timestamp":"2026-10-26T00:00:02Z","meta":{"run_id":"r"},
+            "content":(0..parts).map(|part|json!({"type":"text","text":answer(turn,part)})).collect::<Vec<_>>()}));
+    }
+    store.replace("long", entries).unwrap();
+    let fork = manager
+        .create_fork_identity(ForkRequest {
+            request_id: "long".into(),
+            parent_session_id: "long".into(),
+            point: ForkPoint::ThroughEntry(format!("a{}", turns - 1)),
+            created_by: "test".into(),
+            creator_id: "device".into(),
+        })
+        .unwrap();
+    assert!(fork.created);
+    let child = store.entries(&fork.session_id).unwrap();
+    assert_eq!(child.len(), turns * 2 + 1);
+    assert_eq!(
+        child
+            .iter()
+            .filter(|entry| entry["type"] == "assistant")
+            .count(),
+        turns
+    );
+    let last = child
+        .iter()
+        .find(|entry| entry["meta"]["fork_origin"]["entry_id"] == format!("a{}", turns - 1))
+        .unwrap();
+    assert_eq!(
+        last["content"][0]["text"],
+        answer(turns - 1, 0),
+        "the last copied answer must keep its body"
+    );
+    assert_eq!(
+        last["content"][parts - 1]["text"],
+        answer(turns - 1, parts - 1)
+    );
+    // Chunks split before a turn start, so these assistants sit on either side
+    // of a chunk boundary; unchanged fields must still share the parent bytes.
+    for source in ["a126", "a127", "a253", "a254", "a126"] {
+        let target = child
+            .iter()
+            .find(|entry| entry["meta"]["fork_origin"]["entry_id"] == source)
+            .unwrap();
+        for part in 0..parts {
+            let field = format!("/content/{part}/text");
+            assert_eq!(
+                body_id(store, "long", source, &field),
+                body_id(
+                    store,
+                    &fork.session_id,
+                    target["id"].as_str().unwrap(),
+                    &field
+                ),
+                "{source} {field} must be pinned to the parent's body"
+            );
+        }
+    }
+    store
+        .db
+        .read(|db| {
+            assert_eq!(
+                db.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |row| {
+                    row.get::<_, i64>(0)
+                })?,
+                0
+            );
+            Ok(())
+        })
+        .unwrap();
+}
