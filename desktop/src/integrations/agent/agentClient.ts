@@ -342,7 +342,7 @@ function isPlatformModel(model: Pick<AgentModelOption, "provider">): boolean {
  * both stay selectable and are told apart by their group in the picker.
  */
 export function isModelVisible(
-  model: Pick<AgentModelOption, "id" | "provider" | "recommended">,
+  model: Pick<AgentModelOption, "id" | "provider" | "recommended" | "isDefault">,
   visibility: ModelVisibility,
 ): boolean {
   const key = modelKey(model);
@@ -350,7 +350,11 @@ export function isModelVisible(
     return false;
   if (!isPlatformModel(model))
     return true;
-  return Boolean(model.recommended)
+  // The account's default is visible by construction: a catalogue that marks a
+  // model `default` without also recommending it would otherwise be selected
+  // by nobody and announced to nobody, which reads as a broken picker.
+  return Boolean(model.isDefault)
+    || Boolean(model.recommended)
     || visibility.enabledModels.includes(key)
     || isEntitledModel(model, visibility.entitledModels);
 }
@@ -370,25 +374,42 @@ export function isEntitledModel(
 }
 
 /**
- * The models the picker may offer: the account's default model first, then the
- * catalogue order the agent sent.
+ * The models the picker may offer, in the order it offers them:
+ *
+ * 1. Platform models, ranked the way a reader picks: the account's default
+ *    first, then the platform's recommendations, then what the current plan
+ *    pays for, then anything turned on by hand. Within a rank the platform's
+ *    own catalogue order survives, so operations can reorder without a client
+ *    release.
+ * 2. The reader's own models after them: their count and names are theirs, and
+ *    mixing them into the platform run is what made the short list long again
+ *    (and made one model look listed twice with no explanation).
  */
 export function visibleModelOptions(
   models: AgentModelOption[],
   visibility: ModelVisibility,
 ): AgentModelOption[] {
   const visible = models.filter(model => isModelVisible(model, visibility));
-  // "The default is the first row" is the only place a backend setting shows
-  // up without opening anything else, and it keeps a long list predictable:
-  // the model the account starts on is where the eye lands.
-  const index = visible.findIndex(model => model.isDefault);
-  if (index <= 0)
-    return visible;
-  return [
-    ...visible.slice(index, index + 1),
-    ...visible.slice(0, index),
-    ...visible.slice(index + 1),
-  ];
+  const rank = (model: AgentModelOption): number => {
+    if (model.isDefault)
+      return 0;
+    if (model.recommended)
+      return 1;
+    if (isEntitledModel(model, visibility.entitledModels))
+      return 2;
+    return 3;
+  };
+  const decorated = visible.map((model, index) => ({ model, index }));
+  decorated.sort((left, right) => {
+    // `isPlatformModel` splits the two runs first: 0 for a platform model, 1 for
+    // the reader's own. The stable index keeps the agent's order inside a rank.
+    const leftGroup = isPlatformModel(left.model) ? 0 : 1;
+    const rightGroup = isPlatformModel(right.model) ? 0 : 1;
+    return leftGroup - rightGroup
+      || (leftGroup === 0 ? rank(left.model) - rank(right.model) : 0)
+      || left.index - right.index;
+  });
+  return decorated.map(entry => entry.model);
 }
 
 /**

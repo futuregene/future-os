@@ -91,3 +91,57 @@ it("does not ask again when the picker is merely closed", async () => {
   const requests = vi.mocked(invokeCommand).mock.calls.filter(([command]) => command === "request_future_models_refresh");
   expect(requests).toHaveLength(1);
 });
+
+const mixedModels = [
+  { id: "kimi-k3.1-pro", provider: "future", label: "Kimi K3.1 Pro", recommended: true },
+  { id: "one", provider: "custom", label: "One" },
+];
+
+async function mountWith(options: typeof mixedModels, modelId: string) {
+  await act(async () => root.render(
+    <ComposerControls
+      approvalTier="off"
+      attachmentCount={0}
+      futureSessionStatus="ready"
+      handleAttachFiles={async () => {}}
+      inputEmpty
+      modelId={modelId}
+      modelOptions={options}
+      modelsEmptyReason={undefined}
+      onModelChange={() => {}}
+      onThinkingLevelChange={() => {}}
+      sendPending={false}
+      recommendPending={false}
+      compactionPending={false}
+      thinkingLevel="off"
+    />,
+  ));
+  await act(async () => modelTrigger().click());
+}
+
+it("titles the platform and personal runs when both are present", async () => {
+  await mountWith(mixedModels, "future/kimi-k3.1-pro");
+
+  // Only the open panel — the trigger above it already prints the active model.
+  const panel = container.querySelector("div.shadow-panel");
+  const text = panel?.textContent ?? "";
+  const platformAt = text.indexOf("Platform models");
+  const modelAt = text.indexOf("Kimi K3.1 Pro");
+  const mineAt = text.indexOf("My models");
+  expect(platformAt, "platform heading").toBeGreaterThanOrEqual(0);
+  expect(mineAt, "personal heading").toBeGreaterThanOrEqual(0);
+  // Platform run first, then the reader's own — the order the list itself uses.
+  expect(platformAt).toBeLessThan(modelAt);
+  expect(modelAt).toBeLessThan(mineAt);
+});
+
+it("leaves a one-run list untitled", async () => {
+  // Someone with no provider of their own: headings would only say "this is
+  // the only list there is".
+  await mountWith([{ id: "kimi-k3.1-pro", provider: "future", label: "Kimi K3.1 Pro", recommended: true }], "future/kimi-k3.1-pro");
+
+  const text = container.querySelector("div.shadow-panel")?.textContent ?? "";
+  expect(text).toContain("Kimi K3.1 Pro");
+  expect(text).not.toContain("Platform models");
+  expect(text).not.toContain("My models");
+});

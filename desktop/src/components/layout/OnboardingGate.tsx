@@ -1,11 +1,10 @@
 import type { LanguagePreference } from "../../i18n";
-import type { AgentModelOption } from "../../integrations/agent/agentClient";
 import { Loader2 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useFutureLoginFlow } from "../../features/settings/useFutureLoginFlow";
 import { getLanguagePreference, LANGUAGE_LABELS, LANGUAGE_PREFERENCES, setLanguage } from "../../i18n";
-import { defaultModelOption, loadAgentModelOptions, modelKey, rememberLastUsedModel, syncFutureModels } from "../../integrations/agent/agentClient";
+import { loadAgentModelOptions, syncFutureModels } from "../../integrations/agent/agentClient";
 import { getFutureEnvironment } from "../../integrations/agent/providers";
 import { bootstrapBuiltinSkills } from "../../integrations/skills/skillsClient";
 import { invokeCommand } from "../../integrations/tauri/invoke";
@@ -88,9 +87,6 @@ export function OnboardingGate({ communityEdition = false, onEnableBYOK, onInitC
   // for the app's live catalog (`modelsReady`) to catch up before closing the
   // gate, so the composer never flashes the "no models configured" banner.
   const [modelsConfirmed, setModelsConfirmed] = useState(false);
-  // The catalog snapshot captured during init's confirmation loop, used to
-  // apply the platform's default model before the gate closes.
-  const [loadedModels, setLoadedModels] = useState<AgentModelOption[]>([]);
   const startRef = useRef(0);
   // Reset in `runInit` so the finalize gate is re-entrant across init cycles.
   const finalizeHandledRef = useRef(false);
@@ -140,7 +136,6 @@ export function OnboardingGate({ communityEdition = false, onEnableBYOK, onInitC
           const models = await loadAgentModelOptions();
           if (models.length > 0) {
             confirmed = true;
-            setLoadedModels(models);
             break;
           }
         }
@@ -174,15 +169,13 @@ export function OnboardingGate({ communityEdition = false, onEnableBYOK, onInitC
     setInitDone(true);
   }, []);
 
-  // Seed this device's last-used pick and nudge the live catalog to refresh,
-  // then close the gate. The account-wide default is deliberately NOT written:
-  // `settings.json` keeps following the platform (its `default: true`, else its
-  // first recommended entry) until the user pins a default explicitly, so a
-  // platform-side change reaches every install that never chose for itself.
-  const applyDefaultAndFinish = useCallback((model: AgentModelOption | null) => {
+  // Nudge the live catalog to refresh, then close the gate. Nothing is written
+  // to this device's remembered pick: the composer resolves the account's
+  // default on its own, and seeding it here made a freshly signed-in profile
+  // look like one with history - the upgrade notice replaced the first-run
+  // guide, and a returning user's own pick was silently overwritten.
+  const applyDefaultAndFinish = useCallback(() => {
     try {
-      if (model)
-        rememberLastUsedModel(modelKey(model));
       // Refresh the live catalog so its `isDefault` reflects the account's
       // current default and the composer reconciliation settles on this model.
       emitFutureEvent("future-models-synced", undefined);
@@ -205,19 +198,18 @@ export function OnboardingGate({ communityEdition = false, onEnableBYOK, onInitC
   }, [phase, initPending, initializing, runInit]);
 
   // Once init is done (and the live catalog agrees when we confirmed models),
-  // seed the device's last-used model from the catalogue default and close the
-  // gate. There is no model chooser and no saved default any more: the agent
-  // resolves the default live (a saved choice, else the platform's `default:
-  // true`, else its first recommended entry), and the picker is where a user
-  // changes the model for this device.
+  // close the gate. There is no model chooser and no saved default any more:
+  // the agent resolves the default live (a saved choice, else the platform's
+  // `default: true`, else its first recommended entry), and the picker is where
+  // a user changes the model for this device.
   useEffect(() => {
     if (!(initDone && (modelsConfirmed ? modelsReady : true)))
       return;
     if (finalizeHandledRef.current)
       return;
     finalizeHandledRef.current = true;
-    applyDefaultAndFinish(defaultModelOption(loadedModels) ?? null);
-  }, [initDone, modelsConfirmed, modelsReady, loadedModels, applyDefaultAndFinish]);
+    applyDefaultAndFinish();
+  }, [initDone, modelsConfirmed, modelsReady, applyDefaultAndFinish]);
 
   // Auto-start the login flow when the gate is opened from Settings (reconnect).
   const autoLoginFiredRef = useRef(false);
