@@ -1404,7 +1404,11 @@ export const models = [
   // one-line reasons the platform ships (`recommended` + `description` in
   // `agent/src/models/future.rs`). Every other fixture model is un-recommended
   // on purpose: it is the state a screenshot of the "其他模型默认隐藏" rule needs.
-  { id: "kimi-k3.1-pro", label: "Kimi K3.1 Pro", provider: "future", reasoning: true, thinkingLevel: "medium", contextWindow: 200_000, isDefault: true, supportsImages: true, description: "能力最强，价格稍贵", descriptionEn: "The most capable model; costs a bit more", recommended: true },
+  // The catalogue's own starting level for the default model
+  // (`default_thinking_level` in the platform's `config/models.yaml`), so a
+  // capture of a fresh draft shows the effort the platform picked rather than
+  // the implicit `default`.
+  { id: "kimi-k3.1-pro", label: "Kimi K3.1 Pro", provider: "future", reasoning: true, thinkingLevel: "medium", defaultThinkingLevel: "xhigh", contextWindow: 200_000, isDefault: true, supportsImages: true, description: "能力最强，价格稍贵", descriptionEn: "The most capable model; costs a bit more", recommended: true },
   // The model the parser session runs on — the same one the TUI's scripted agent
   // reports, so the two frames describe one session rather than two.
   { id: "deepseek-flash", label: "DeepSeek Flash", provider: "future", reasoning: true, thinkingLevel: "medium", contextWindow: 200_000, supportsImages: false, description: "日常工作首选，价格实惠", descriptionEn: "The everyday workhorse at a fair price", recommended: true },
