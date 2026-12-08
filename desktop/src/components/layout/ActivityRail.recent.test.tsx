@@ -250,11 +250,15 @@ describe("the recent view's order", () => {
   });
 
   it("keeps a pinned conversation in its place, with its marker still drawn", () => {
+    const pinned = thread("pinned-stale", { title: "Pinned stale", pinned: true, lastMessageAt: now - 90 * minute });
+    const fresh = thread("fresh", { title: "Fresh", lastMessageAt: now - minute });
     const view = mount(
-      <ActivityRail {...props([
-        thread("pinned-stale", { title: "Pinned stale", pinned: true, lastMessageAt: now - 90 * minute }),
-        thread("fresh", { title: "Fresh", lastMessageAt: now - minute }),
-      ])}
+      <ActivityRail {...props([pinned, fresh], {
+        // The view draws the rows its stream returned, and the recent page
+        // carries pins (host `pinned_page_clause`): a pinned conversation that
+        // is in the stream is an ordinary row here, not a section of its own.
+        recentThreadIds: new Set([pinned.id, fresh.id]),
+      })}
       />,
     );
     showRecent(view.container);

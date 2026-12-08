@@ -4,18 +4,37 @@ use crate::types::ToolDef;
 
 pub const TARGET_HISTORY: u64 = 32_000;
 /// Ceiling for the compacted history, before the capacity clamp
-/// (`min(this, (limit - fixed) * 3/4)`). This is the budget the protected assistant
-/// originals compete for: user originals are never dropped, so when they plus the retained
-/// tail and the evidence slot no longer fit, the plan fails outright rather than truncating
-/// them; assistant originals are demoted newest-first and counted in a retention note.
+/// (`min(this, (limit - fixed) * 3/4)`). This is an absolute ceiling, not the ordinary
+/// budget: [`healthy_history_target`] normally binds well below it.
 ///
-/// Measured against every session in a real Agent database (the largest had 634K tokens of
-/// history), 64 000 left that session 281 tokens of headroom: it kept every original, but
-/// any further growth would have started demoting assistant text — and the trigger change
-/// in the same series lets sessions grow past that point now. 128 000 restores a real
-/// margin, and yields to the capacity clamp on smaller windows (128K window: 82 176;
-/// 262K window: 96 768).
+/// A fixed ceiling is the wrong shape on its own. On a 262K-token window the trigger is
+/// 209 715, and fixed context (system prompt, tool definitions, project context) measured
+/// 12K-55K on real sessions, so a 128K history left the result at 67%-87% of the trigger.
+/// Re-measured against 1 033 real 262K-window compactions, the post-compaction total was
+/// 183 448 at the maximum and 152 721 at p90, and 4% of them left less than one median
+/// turn of growth (34K) before the trigger fired again - session `da9e0f83` compacted 81
+/// times, the worst gaps 5.8-17.5 minutes apart. The assistant originals were not being
+/// demoted at all (807 of 807 kept in a replay of checkpoint `cp_7b55ac22`), because the
+/// absolute ceiling always left room for them.
+///
+/// Kept as the upper bound for a large window, where a proportional target is larger than
+/// any history a session realistically carries; the capacity clamp still applies on
+/// smaller ones.
 pub const MAX_EXPANDED_HISTORY: u64 = 128_000;
+/// Share of the effective trigger a compaction result should occupy.
+///
+/// The result has to survive a few more turns, not merely fit the window: a compaction
+/// that leaves the session at 85% of its trigger pays for a summary and then compacts
+/// again almost immediately. 60% leaves about two median turns of growth on a 262K
+/// window, while 1M windows stay governed by [`MAX_EXPANDED_HISTORY`].
+pub const HEALTHY_HISTORY_PERCENT: u64 = 60;
+
+/// History tokens a compaction should retain below `trigger`, after `fixed_input_tokens`
+/// of system prompt and tool definitions. The caller clamps it to
+/// [`MAX_EXPANDED_HISTORY`] and its capacity bound and floors it at [`TARGET_HISTORY`].
+pub fn healthy_history_target(trigger: u64, fixed_input_tokens: u64) -> u64 {
+    (trigger.saturating_mul(HEALTHY_HISTORY_PERCENT) / 100).saturating_sub(fixed_input_tokens)
+}
 pub const RECENT_HISTORY: u64 = 8_000;
 
 /// The economic trigger: 80% of the declared window, with no absolute cap.
@@ -42,12 +61,20 @@ pub fn set_request_budget(
     tools: &[ToolDef],
     max_output: i32,
 ) {
-    let tool_text = serde_json::to_string(tools).unwrap_or_default();
-    let fixed = estimate_text_tokens(system) as u64 + estimate_text_tokens(&tool_text) as u64;
+    let fixed = request_fixed_tokens(system, tools);
     let messages = prompt.total_message_tokens();
     prompt.usage.fixed_input_tokens = fixed;
     prompt.usage.output_reserve_tokens = max_output.max(0) as u64;
     prompt.usage.estimated_input_tokens = fixed.saturating_add(messages);
+}
+
+/// Estimated size of the fixed part of a request: the system prompt and the tool
+/// definitions. Shared by the runtime budget and the handoff-summary request so both
+/// count the same overhead — after a downshift to a smaller window it is a real share of
+/// a request, not a rounding difference.
+pub fn request_fixed_tokens(system: &str, tools: &[ToolDef]) -> u64 {
+    let tool_text = serde_json::to_string(tools).unwrap_or_default();
+    estimate_text_tokens(system) as u64 + estimate_text_tokens(&tool_text) as u64
 }
 
 impl ContextManager {
@@ -101,6 +128,30 @@ mod tests {
         assert_eq!(trigger_tokens(200_000), 160_000);
         assert_eq!(trigger_tokens(128_000), 102_400);
         assert_eq!(trigger_tokens(32_000), 25_600);
+    }
+
+    /// The retained history scales with the window instead of using the absolute ceiling,
+    /// and the fixed request context is subtracted first so the *total* lands at 60% of
+    /// what would trigger the next compaction.
+    #[test]
+    fn healthy_history_leaves_room_below_the_trigger() {
+        // 262K window: trigger 209 715; 60% is 125 829. On the sessions measured with
+        // 30K-55K of fixed context that leaves 70K-96K of history, so the projected
+        // total is about 60% of the trigger instead of the 128K-history + fixed 67%-87%
+        // the absolute ceiling produced.
+        let trigger = trigger_tokens(262_144);
+        assert_eq!(trigger, 209_715);
+        assert_eq!(healthy_history_target(trigger, 30_000), 95_829);
+        assert_eq!(healthy_history_target(trigger, 55_000), 70_829);
+        assert!(healthy_history_target(trigger, 30_000) + 30_000 <= trigger * 3 / 5);
+        // A large window is larger than any realistic history; the caller's
+        // MAX_EXPANDED_HISTORY clamp binds there, not this function.
+        assert_eq!(
+            healthy_history_target(trigger_tokens(1_000_000), 12_000),
+            468_000
+        );
+        // Fixed context larger than the share cannot produce a negative budget.
+        assert_eq!(healthy_history_target(trigger, trigger), 0);
     }
     /// Calibration moves only the economic trigger. A prompt the heuristic
     /// places above the window must stay rejected even when the anchor would

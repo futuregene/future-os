@@ -7,6 +7,10 @@ use rusqlite::{params, OptionalExtension};
 use serde_json::Value;
 use std::collections::HashMap;
 
+/// The raw parent header per source entry id, together with the transcript
+/// position the fork pins that entry's unchanged fields against.
+type ForkSourceHeaders = HashMap<String, (i64, Value)>;
+
 impl Manager {
     /// Resolve, materialize, and record a fork under one SQLite transaction.
     /// Replaying the same request returns the same child; reusing a request id
@@ -92,7 +96,7 @@ impl Manager {
                         let value: Value = serde_json::from_str(&raw)?;
                         entries.push(serde_json::from_value::<SessionEntry>(value.clone())?);
                         if let Some(id) = value["id"].as_str() {
-                            sources.insert(id.to_owned(), value);
+                            sources.insert(id.to_owned(), (position, value));
                         }
                     }
                 }
@@ -136,11 +140,17 @@ impl Manager {
             tx.commit()?;Ok(())
         })?;
         let result = (|| -> Result<()> {
+            let mut sources = sources;
+            let mut items: Vec<(Value, Option<(i64, Value)>)> = Vec::with_capacity(values.len());
             for mut entry in values {
                 let target = entry["id"]
                     .as_str()
-                    .ok_or_else(|| anyhow!("fork entry identity missing"))?;
-                if let Some(source) = origins.get(target).and_then(|source| sources.get(source)) {
+                    .ok_or_else(|| anyhow!("fork entry identity missing"))?
+                    .to_owned();
+                let origin = origins
+                    .get(&target)
+                    .and_then(|source| sources.remove(source));
+                if let Some((_, source)) = &origin {
                     // SessionEntry owns the known envelope. Preserve opaque root
                     // extensions from the captured raw header as well.
                     for (key, value) in source
@@ -167,14 +177,39 @@ impl Manager {
                                 .or_insert_with(|| value.clone());
                         }
                     }
-                    if let ForkSource::Segmented(snapshot) = &scope {
-                        store.pin_fork_fields(snapshot, &child_id, source, &entry)?;
-                    }
                 }
-                let prepared = crate::session::content::entries::prepare_shared_fork(
+                items.push((entry, origin));
+            }
+            let mut start = 0;
+            while start < items.len() {
+                let end = fork_chunk_end(&items, start);
+                let chunk = &items[start..end];
+                let pairs = chunk
+                    .iter()
+                    .filter_map(|(target, origin)| {
+                        origin.as_ref().map(|(position, source)| {
+                            crate::session::content::fork::ForkFieldSource {
+                                position: *position,
+                                source,
+                                target,
+                            }
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                // One batch read/write per chunk instead of one per entry: on a
+                // long conversation the per-entry round trips were what pushed
+                // the fork past its command deadline.
+                let pins = match &scope {
+                    ForkSource::Segmented(snapshot) => {
+                        store.pin_fork_fields_batch(snapshot, &child_id, &pairs)?
+                    }
+                    ForkSource::Legacy(_) => Default::default(),
+                };
+                let prepared = crate::session::content::entries::prepare_shared_fork_pinned(
                     store,
                     &child_id,
-                    vec![entry],
+                    chunk.iter().map(|(entry, _)| entry.clone()).collect(),
+                    matches!(&scope, ForkSource::Segmented(_)).then_some(&pins),
                 )?;
                 let (id, check) = (child_id.clone(), scope.clone());
                 store.db.call_as("session_fork", move |db| {
@@ -191,6 +226,7 @@ impl Manager {
                     tx.commit()?;
                     Ok(())
                 })?;
+                start = end;
             }
             let (id, check) = (child_id.clone(), scope.clone());
             store.db.call_as("session_fork", move |db| {
@@ -220,7 +256,7 @@ impl Manager {
         &self,
         scope: &Snapshot,
         point: &crate::session::ForkPoint,
-    ) -> Result<(crate::session::Session, HashMap<String, Value>)> {
+    ) -> Result<(crate::session::Session, ForkSourceHeaders)> {
         let store = self.storage()?;
         let mut raw = Vec::new();
         let mut typed = Vec::new();
@@ -231,12 +267,15 @@ impl Manager {
             if page.is_empty() {
                 break;
             }
-            for locator in page {
-                after = locator.position;
-                let header = scope.header(store, &locator)?;
+            after = page.last().expect("nonempty entry page").position;
+            // One scoped read for the whole page (the per-entry header path
+            // costs several round trips for every entry, which is what made a
+            // fork of a long conversation take tens of seconds).
+            let headers = scope.headers_page(store, &page)?;
+            for (locator, header) in page.into_iter().zip(headers) {
                 typed.push(serde_json::from_value::<SessionEntry>(header.clone())?);
-                raw.push(header);
                 locators.push(locator);
+                raw.push(header);
             }
         }
         anyhow::ensure!(!typed.is_empty(), "fork parent has no history");
@@ -266,11 +305,12 @@ impl Manager {
         let parent = Self::session_from_entries(scope.session_id(), typed)?;
         let sources = raw
             .into_iter()
-            .filter_map(|value| {
+            .zip(locators)
+            .filter_map(|(value, locator)| {
                 value["id"]
                     .as_str()
                     .map(str::to_owned)
-                    .map(|id| (id, value))
+                    .map(|id| (id, (locator.position, value)))
             })
             .collect();
         Ok((parent, sources))
@@ -360,6 +400,29 @@ impl LegacyForkSource {
             drop(rows);drop(query);tx.commit()?;Ok(page)
         })
     }
+}
+
+/// A fork writes its copied history in chunks, not one transaction per entry.
+/// A chunk must not split a turn: `insert_transcript_entries` derives a missing
+/// run id from the nearest following run marker, and that marker has to stay in
+/// the same chunk. Splitting where the next entry starts a turn keeps that
+/// relationship intact; a single very long turn still falls back to the cap.
+const FORK_CHUNK_ENTRIES: usize = 256;
+
+fn fork_chunk_end(items: &[(Value, Option<(i64, Value)>)], start: usize) -> usize {
+    let cap = (start + FORK_CHUNK_ENTRIES).min(items.len());
+    if cap == items.len() || cap <= start + 1 {
+        return cap;
+    }
+    (start + 1..cap)
+        .rev()
+        .find(|index| {
+            matches!(
+                items[*index].0["type"].as_str(),
+                Some("user" | "session_info")
+            )
+        })
+        .unwrap_or(cap)
 }
 
 /// Forks serialize only with other fork requests against the same database,

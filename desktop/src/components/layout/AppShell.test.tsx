@@ -4181,15 +4181,17 @@ describe("app shell keyboard commands", () => {
     view.unmount();
   });
 
-  it("announces the default model only to a profile with no history", () => {
-    // A fresh install: nothing in the store, no pick remembered.
+  it("announces the default model only to a profile with no conversations", () => {
+    // A fresh install: nothing in the store. A remembered pick stays
+    // irrelevant — signing in no longer seeds one, and an older build's seed
+    // must not turn a first run into an "upgrade".
     mocks.store.threadStore = {
       ...(mocks.store.threadStore as Record<string, unknown>),
       activeThread: null,
       activeThreadId: null,
       threads: [],
     };
-    window.localStorage.removeItem("futureos:last-used-model");
+    window.localStorage.setItem("futureos:last-used-model", "future/m1");
     const view = mount(<AppShell />);
     // Whichever surface the shell lands on (a new-chat page or an empty thread),
     // it carries the same one-time message.

@@ -297,6 +297,15 @@ impl Snapshot {
         self.page_impl(store, page, Hydration::Display)
     }
 
+    /// The batched form of [`Self::header`]. A fork resolves its fork point and
+    /// copies the parent through these headers, and on a long conversation the
+    /// per-entry path costs several round trips per entry — thousands of them
+    /// for one fork. This runs the same assembly as [`Self::header`] against one
+    /// scoped read job per page.
+    pub(crate) fn headers_page(&self, store: &SqliteStore, page: &[Entry]) -> Result<Vec<Value>> {
+        self.page_impl(store, page, Hydration::Header)
+    }
+
     fn page_impl(
         &self,
         store: &SqliteStore,
@@ -503,6 +512,22 @@ impl Snapshot {
                 }
                 if let Some(entry_references) = references.remove(&entry.position) {
                     for (field, range, encoding) in entry_references {
+                        // Header hydration keeps the stored shape but never reads a
+                        // referenced body: a field the entry does not carry is
+                        // recorded as its empty placeholder, exactly as the
+                        // per-entry path does. A fork uses those placeholders to
+                        // decide the field is unchanged and pin the parent's bytes.
+                        if hydration == Hydration::Header {
+                            if value.pointer(&field).is_none() {
+                                let empty = if encoding == Encoding::Json {
+                                    Value::Null
+                                } else {
+                                    json!("")
+                                };
+                                set_field(&mut value, &field, empty)?;
+                            }
+                            continue;
+                        }
                         // Display hydration drops a field the projection never reads
                         // before its body is fetched, exactly as the per-entry path
                         // does — otherwise the batched read would ship bytes no

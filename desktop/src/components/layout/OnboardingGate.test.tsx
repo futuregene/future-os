@@ -236,23 +236,21 @@ describe("onboarding gate initialization", () => {
 
     expect(mocks.syncFutureModels).toHaveBeenCalledTimes(1);
     expect(mocks.bootstrapBuiltinSkills).toHaveBeenCalledTimes(1);
-    // The pick is remembered for this device only; no account-wide default is
-    // saved, so the platform's own default keeps applying on every later launch.
+    // Nothing is written about the model: no account-wide default, and no
+    // device pick either (the composer resolves the default on its own).
     expect(savedDefaultWrites()).toHaveLength(0);
-    expect(mocks.rememberLastUsedModel).toHaveBeenCalledWith("future/solo");
     expect(p.onInitComplete).toHaveBeenCalledTimes(1);
     view.unmount();
   });
 
-  it("seeds the last-used slot from the first catalog model when none is recommended", async () => {
+  it("closes the gate when no model is recommended", async () => {
     mocks.loadModels.mockResolvedValue([model("plain")]);
     const p = baseProps({ initPending: true, modelsReady: true });
     const view = mount(<OnboardingGate {...p} />);
     await runInitToCompletion();
 
-    // No recommendation and no explicit default: the first entry is the only
-    // sensible pick, and the user is never left without a model.
-    expect(mocks.rememberLastUsedModel).toHaveBeenCalledWith("future/plain");
+    // No recommendation and no explicit default: the gate still closes, and the
+    // composer's own resolution falls back to the first model.
     expect(savedDefaultWrites()).toHaveLength(0);
     expect(p.onInitComplete).toHaveBeenCalledTimes(1);
     view.unmount();
@@ -301,7 +299,7 @@ describe("onboarding gate initialization", () => {
     view.unmount();
   });
 
-  it("applies the platform's first recommended model without showing a chooser", async () => {
+  it("closes the gate without a chooser and without writing a choice", async () => {
     mocks.loadModels.mockResolvedValue([
       model("first", { recommended: true }),
       model("second", { recommended: true }),
@@ -311,27 +309,9 @@ describe("onboarding gate initialization", () => {
     const view = mount(<OnboardingGate {...p} />);
     await runInitToCompletion();
 
-    // There is no model-selection page any more: the platform names the default,
-    // the gate seeds it for this device and gets out of the way.
+    // There is no model-selection page any more, and the gate no longer seeds a
+    // pick: the composer follows the account's default by itself.
     expect(view.container.textContent).not.toContain("Choose your AI model");
-    expect(mocks.rememberLastUsedModel).toHaveBeenCalledWith("future/first");
-    expect(savedDefaultWrites()).toHaveLength(0);
-    expect(p.onInitComplete).toHaveBeenCalledTimes(1);
-    view.unmount();
-  });
-
-  it("follows an explicit platform default over the catalogue order", async () => {
-    // `recommendedDefault` is the platform's own `default: true`; it wins over
-    // whichever recommended model happens to be listed first.
-    mocks.loadModels.mockResolvedValue([
-      model("first", { recommended: true }),
-      model("pro", { recommended: true, recommendedDefault: true }),
-    ]);
-    const p = baseProps({ initPending: true, modelsReady: true });
-    const view = mount(<OnboardingGate {...p} />);
-    await runInitToCompletion();
-
-    expect(mocks.rememberLastUsedModel).toHaveBeenCalledWith("future/pro");
     expect(savedDefaultWrites()).toHaveLength(0);
     expect(p.onInitComplete).toHaveBeenCalledTimes(1);
     view.unmount();
@@ -353,7 +333,6 @@ describe("onboarding gate initialization", () => {
     await act(async () => {
       await Promise.resolve();
     });
-    expect(mocks.rememberLastUsedModel).toHaveBeenCalledWith("future/first");
     expect(savedDefaultWrites()).toHaveLength(0);
     expect(p.onInitComplete).toHaveBeenCalledTimes(1);
     view.unmount();

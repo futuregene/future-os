@@ -294,9 +294,18 @@ pub fn command_policy(command: &str) -> Option<CommandPolicy> {
             RetryPolicy::Never,
             ExecutionKind::Bounded,
         ),
+        // Copying a whole conversation scales with its history. Fork/clone are
+        // explicitly requested and idempotent (the receipt returns the same
+        // child), so they get the maintenance deadline instead of the storage
+        // read one: a 6k-entry transcript's fork already takes seconds, and the
+        // 30 s storage wall turned a legitimate fork into a client timeout.
+        "clone" | "fork" => policy(
+            MAINTENANCE_TIMEOUT,
+            RetryPolicy::Never,
+            ExecutionKind::Bounded,
+        ),
         "add_session_rule"
         | "append_system_prompt"
-        | "clone"
         | "cycle_model"
         | "cycle_thinking_level"
         | "delete_provider"
@@ -305,7 +314,6 @@ pub fn command_policy(command: &str) -> Option<CommandPolicy> {
         | "disable_builtin_tools"
         | "disable_tools"
         | "export_html"
-        | "fork"
         | "new_session"
         | "prune_run_events"
         | "refresh_skills"
