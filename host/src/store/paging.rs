@@ -95,8 +95,9 @@ pub struct ThreadsPage {
     ///
     /// A cursor answers "what comes next", never "how much is left", so a
     /// reader offering to show the rest has no honest number without this. It
-    /// counts *roots* under the same filter the page does (pinned rows are
-    /// outside every page, so they are outside this count too).
+    /// counts *roots* under the same filter the page does (a scope whose page
+    /// leaves pinned rows out counts them out too; the recent view pages them,
+    /// so it counts them in).
     pub total_roots: i64,
 }
 
@@ -154,8 +155,9 @@ fn qualify_filter(filter: &str, thread_alias: &str, workspace_alias: &str) -> St
 }
 
 /// The rows a scope admits, as a single SQL fragment over `threads t` joined to
-/// `workspaces w`. Pinned rows are excluded here: they are fetched whole by the
-/// rail's shortcut section and never take part in a page.
+/// `workspaces w`. Pinned rows are not excluded here: which scopes page them
+/// is [`pinned_page_clause`]'s decision, because the recent view has no pinned
+/// section to hoist them into.
 fn thread_scope_filter(scope: &ThreadScope) -> String {
     match scope {
         ThreadScope::Chat => "t.status = 'active' AND t.deleted_at IS NULL
@@ -186,6 +188,24 @@ fn thread_scope_filter(scope: &ThreadScope) -> String {
     }
 }
 
+/// The clause that keeps a page from repeating what its scope already shows
+/// whole.
+///
+/// Every scope but the recent view lifts pins into a section of their own
+/// ([`list_pinned_threads`]), so a page must leave them out. The recent view
+/// has no such section — a pin is a marker on an ordinary row — and it draws
+/// exactly the rows its stream returned, so a pin left out of the page there
+/// disappears from the view the moment its run settles: the in-flight exemption
+/// is the only other thing that put it on the list, and it does not apply to a
+/// finished conversation. The recent stream therefore carries pins at their own
+/// recency position, like every other row.
+fn pinned_page_clause(scope: &ThreadScope) -> &'static str {
+    match scope {
+        ThreadScope::Recent => "",
+        _ => "AND t.pinned = 0",
+    }
+}
+
 /// One page of conversation trees.
 ///
 /// `limit` counts *roots* (clamped 1..=100); the returned rows also include each
@@ -199,6 +219,7 @@ pub fn list_threads_page(
     let limit = limit.clamp(1, 100);
     let conn = connect()?;
     let filter = thread_scope_filter(scope);
+    let pinned = pinned_page_clause(scope);
     let activity = thread_activity("t");
     let cursor = cursor.and_then(decode_cursor);
 
@@ -213,7 +234,7 @@ pub fn list_threads_page(
     let roots_sql = format!(
         "SELECT {columns}, {activity} AS activity
          FROM threads t JOIN workspaces w ON w.id = t.workspace_id
-         WHERE {filter} AND t.pinned = 0 AND {root_predicate}
+         WHERE {filter} {pinned} AND {root_predicate}
            {cursor_clause}
          ORDER BY activity DESC, t.id DESC
          LIMIT {limit}",
@@ -253,7 +274,7 @@ pub fn list_threads_page(
         &format!(
             "SELECT COUNT(*)
                FROM threads t JOIN workspaces w ON w.id = t.workspace_id
-              WHERE {filter} AND t.pinned = 0 AND {root_predicate}",
+              WHERE {filter} {pinned} AND {root_predicate}",
             root_predicate = root_predicate(&filter)
         ),
         [],
@@ -761,9 +782,55 @@ mod tests {
 
         let page = list_threads_page(&ThreadScope::Chat, None, 50).expect("page");
         assert!(page.threads.iter().all(|t| !t.pinned), "pins stay out");
+        assert_eq!(
+            page.total_roots, 1,
+            "a scope that leaves out pins counts them out"
+        );
         let pinned = list_pinned_threads(&ThreadScope::Chat).expect("pinned");
         assert_eq!(pinned.len(), 1);
         assert_eq!(pinned[0].id, "pin");
+    }
+
+    /// The recent view is the one scope whose page carries pinned rows.
+    ///
+    /// It has no pinned section to hoist them into — a pin is a marker on an
+    /// ordinary row — and the view draws exactly the rows its stream returned.
+    /// A pin left out of the page disappeared from the recent list the moment
+    /// its run settled (the in-flight exemption was the only thing putting it
+    /// there), which is the bug this guards.
+    #[test]
+    fn the_recent_page_carries_pinned_rows_at_their_own_place() {
+        let (_home, conn) = guarded_conn("page_pinned_recent");
+        workspace(&conn, "ws", false);
+        seed(&conn, "ws", "old", 10, None);
+        seed(&conn, "ws", "pin", 30, None);
+        seed(&conn, "ws", "new", 20, None);
+        conn.execute("UPDATE threads SET pinned = 1 WHERE id = 'pin'", [])
+            .unwrap();
+        drop(conn);
+
+        let page = list_threads_page(&ThreadScope::Recent, None, 50).expect("page");
+        let ids: Vec<&str> = page.threads.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec!["pin", "new", "old"],
+            "newest activity first, the pin among them"
+        );
+        assert_eq!(page.total_roots, 3, "the scope counts what its page lists");
+
+        // The page is also how a *later* window reaches an older pin: the cursor
+        // walks the same order, so a pin the first page did not hold is not lost.
+        let first = list_threads_page(&ThreadScope::Recent, None, 1).expect("first");
+        assert_eq!(first.threads.len(), 1);
+        let cursor = first.next_cursor.expect("a full page carries a cursor");
+        let rest = list_threads_page(&ThreadScope::Recent, Some(&cursor), 50).expect("rest");
+        let rest_ids: Vec<&str> = rest.threads.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(rest_ids, vec!["new", "old"]);
+
+        // The scopes with a pinned section still leave the pin out of the page.
+        let chat = list_threads_page(&ThreadScope::Chat, None, 50).expect("chat");
+        assert!(chat.threads.iter().all(|t| !t.pinned));
+        assert_eq!(chat.total_roots, 2);
     }
 
     #[test]

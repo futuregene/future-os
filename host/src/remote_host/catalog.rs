@@ -304,9 +304,12 @@ fn read_sessions(pair_id: &str, cursor: Option<&str>, limit: i64) -> Option<Valu
             crate::store::list_threads_page(&crate::store::ThreadScope::Recent, cursor, limit)
                 .ok()?;
         let mut threads = Vec::new();
-        // Pinned conversations lead every list and are never paged, so they ride
-        // with the first page (and only there: a later page is a continuation of
-        // the stream, not another copy of the shortcuts).
+        // Pinned conversations are read whole, not paged: the client draws them
+        // as shortcuts on its tree, so they ride with the first page (and only
+        // there: a later page is a continuation of the stream, not another copy
+        // of the shortcuts). The recent scope's page carries the pins inside its
+        // own window as well, so the snapshot is deduped before it leaves (see
+        // the retain below).
         if cursor.is_none() {
             threads.extend(
                 crate::store::list_pinned_threads(&crate::store::ThreadScope::Recent).ok()?,
@@ -338,6 +341,12 @@ fn read_sessions(pair_id: &str, cursor: Option<&str>, limit: i64) -> Option<Valu
         }
         let total_roots = page.total_roots;
         threads.extend(page.threads);
+        // One row, once: a pin the recent window already reached arrived in
+        // `page.threads`, and the whole-pinned read above also carried it. A
+        // client merges by session id either way, but a snapshot that lists the
+        // same conversation twice is a snapshot a client can count twice.
+        let mut seen = std::collections::HashSet::new();
+        threads.retain(|thread| seen.insert(thread.id.clone()));
         Some((threads, json!(page.next_cursor), json!(total_roots)))
     } else {
         None
@@ -690,8 +699,9 @@ mod tests {
     /// The whole list is what a machine with hundreds of conversations used to
     /// send on every connect. A client that declared `catalog_window_v1` gets
     /// one page of it — roots newest activity first, each with its fork tree,
-    /// the pinned conversations leading — plus the two facts that make the rest
-    /// reachable: where the page ends, and how many roots the scope holds.
+    /// the pinned conversations riding whole with the first page — plus the two
+    /// facts that make the rest reachable: where the page ends, and how many
+    /// roots the scope holds.
     #[test]
     fn a_windowed_catalogue_carries_the_newest_roots_and_a_cursor_for_the_rest() {
         let _home = crate::remote::test_support::HomeGuard::new("catalog-window");
@@ -704,7 +714,9 @@ mod tests {
         record_thread_message_activity(&oldest.id, 2_001).expect("activity");
         record_thread_message_activity(&newer.id, 2_002).expect("activity");
         record_thread_message_activity(&newest.id, 2_003).expect("activity");
-        // A pinned conversation is a shortcut and rides with every first page.
+        // A pinned conversation rides whole with the first page (a client draws
+        // it as a shortcut), and the recent scope's own page holds it too — the
+        // snapshot must name it once.
         let pinned = new_thread("sess-window-pin", "Pinned");
         crate::store::pin_thread(crate::store::PinThreadInput {
             thread_id: pinned.id.clone(),
@@ -723,22 +735,32 @@ mod tests {
                 .collect()
         };
         assert_eq!(first.payload["windowed"], json!(true));
-        assert_eq!(first.payload["totalRoots"], json!(3), "every unpinned root");
+        assert_eq!(
+            first.payload["totalRoots"],
+            json!(4),
+            "every root of the recent scope, pins included"
+        );
         let cursor = first.payload["nextCursor"]
             .as_str()
             .expect("a full page carries the next cursor")
             .to_owned();
         assert_eq!(
             ids(&first.payload),
-            vec!["sess-window-pin", "sess-window-c", "sess-window-b"],
-            "the pinned shortcut, then the two newest"
+            vec!["sess-window-pin", "sess-window-c"],
+            "the pinned row once, then the newest root of the page"
         );
 
         let second = sessions_catalog_window("pair_window", Some(&cursor), 2).expect("second page");
-        assert_eq!(ids(&second.payload), vec!["sess-window-a"]);
-        assert_eq!(second.payload["totalRoots"], json!(3));
+        assert_eq!(ids(&second.payload), vec!["sess-window-b", "sess-window-a"]);
+        assert_eq!(second.payload["totalRoots"], json!(4));
+        let rest = second.payload["nextCursor"]
+            .as_str()
+            .expect("a full page still names its successor")
+            .to_owned();
+        let third = sessions_catalog_window("pair_window", Some(&rest), 2).expect("third page");
+        assert!(ids(&third.payload).is_empty());
         assert_eq!(
-            second.payload["nextCursor"],
+            third.payload["nextCursor"],
             Value::Null,
             "the last page names no successor"
         );

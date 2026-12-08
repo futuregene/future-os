@@ -54,9 +54,14 @@ mandatory content that cannot fit fails explicitly rather than being silently tr
    small windows.
 3. Roughly 8K of recent paired tool/conversation history, reduced on small windows.
 
-The history target is about 32K, excluding fixed system/tool costs, and may expand up to
-**128K** only within request capacity: `min(128000, (limit − fixed) × 3/4)`, so a 128K window
-yields 82K and a 262K window 96K.
+The retained history is sized from the trigger rather than from a fixed ceiling:
+`min(max(0.6 × trigger − fixed, 32K), 128K, (limit − fixed) × 3/4)`. On a 262K window that
+is about 126K including the fixed context — 60% of the 209 715 trigger — leaving roughly two
+median turns of growth before the next compaction; the old 128K ceiling let results land at
+67%–87% of the trigger, which is why 4% of measured compactions left less than one turn of
+headroom. A 1M window is still bounded by 128K, and a small window by its 32K floor. A
+history dominated by user text can exceed the 60% target but still compacts while it fits the
+ceiling; the plan refuses only when even that cannot hold the user originals.
 
 User text has priority. When assistant originals exceed the remaining room, newer ones that
 fit are kept and the omitted ones are marked **not summarized**; their originals stay
@@ -105,6 +110,18 @@ slot margin, granted only when a summary is wanted, and it widens the admitted b
 evidence index keeps its full size and the summary fits inside the target `finalize`
 enforces. When the summary fails or no provider is available, the deterministic projection is
 committed and the index header states that no summary accompanies it.
+
+The request is also fitted to the model window as a whole:
+`W − max_output − margin − fixed`, where `fixed` is the system prompt, the tool definitions
+and the appended instruction — not just the messages. The distinction matters on a downshift:
+a session grown against a 1M window and then switched to a 262K model sent 251 904 tokens of
+messages plus about 40K of fixed context, over the window, so the provider rejected the
+request and the compaction silently became evidence-only. The live history is now trimmed
+from the middle (the leading originals are kept only when they fit beside the current work),
+and a single message larger than the remaining room — a tool result collected against the
+larger model — is clipped to head + marker + tail. When the fixed context alone leaves no
+input room the summary is skipped with that reason and the deterministic projection is
+committed.
 
 ## Checkpoints and idempotency
 
