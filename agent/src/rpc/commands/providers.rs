@@ -156,6 +156,20 @@ pub(crate) fn get_agent_readiness_response(state: &AppState, id: &str) -> String
     )
 }
 
+/// The thinking level a conversation starts at on a model, given the levels a
+/// client may offer (the implicit `default` first).
+///
+/// The Future catalogue may name a starting level (`xhigh` on kimi-k3.1-pro);
+/// it wins when the model offers it. Anything else — no declaration, or a
+/// level the model does not accept — is the implicit `default`, which sends no
+/// thinking parameter at all.
+pub(crate) fn starting_thinking_level(declared: Option<&str>, allowed: &[String]) -> String {
+    crate::llm::schema::clamp_thinking_level(
+        declared.unwrap_or(crate::rpc::session::DEFAULT_THINKING_LEVEL),
+        allowed,
+    )
+}
+
 pub(crate) fn list_models_response(
     id: &str,
     registry: &crate::models::Registry,
@@ -243,11 +257,12 @@ pub(crate) fn list_models_response(
             // then the model's declared wire values. Always non-empty.
             let thinking_levels = model.allowed_thinking_levels();
             // The level a conversation starts at for this model, already clamped
-            // to that list (`default` on a current agent).
-            let default_thinking_level = crate::llm::schema::clamp_thinking_level(
-                crate::rpc::session::DEFAULT_THINKING_LEVEL,
-                &thinking_levels,
-            );
+            // to that list. A catalogue-declared starting level (`xhigh` on
+            // kimi-k3.1-pro) wins over the implicit `default`; a value the model
+            // does not offer clamps back to `default`, so the picker never offers
+            // a level the request would be rejected for.
+            let default_thinking_level =
+                starting_thinking_level(model.default_thinking_level.as_deref(), &thinking_levels);
             serde_json::json!({
                 "id": id.clone(),
                 "label": label,
