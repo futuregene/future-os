@@ -3,9 +3,12 @@ use super::{estimate_text_tokens, ContextManager, PromptContext};
 use crate::types::ToolDef;
 
 pub const TARGET_HISTORY: u64 = 32_000;
-/// Ceiling for the compacted history, before the capacity clamp
-/// (`min(this, (limit - fixed) * 3/4)`). This is an absolute ceiling, not the ordinary
-/// budget: [`healthy_history_target`] normally binds well below it.
+/// Economic ceiling for the compacted history, before the capacity clamp
+/// (`min(this, (limit - fixed) * 3/4)`). This is where a healthy result should land, not
+/// the admission bound: [`healthy_history_target`] normally binds well below it, and a
+/// plan whose preserved originals need more than this is still admitted while it fits the
+/// history room the window leaves (`semantic::plan` compares against that room, not this).
+/// The capacity clamp keeps the ceiling below the request limit on smaller windows.
 ///
 /// A fixed ceiling is the wrong shape on its own. On a 262K-token window the trigger is
 /// 209 715, and fixed context (system prompt, tool definitions, project context) measured
