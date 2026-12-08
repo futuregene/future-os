@@ -1320,14 +1320,11 @@ async fn queued_follow_ups_keep_independent_runs() {
     assert_eq!(b.accepted_state, crate::runtime::RunAcceptedState::Queued);
     assert_eq!(session.scheduler.queued().len(), 2);
 
-    // Interrupt the stalled run so its queued work can drain.
+    // Interrupt the stalled run so its queued work can drain. Abort is
+    // cooperative: wait for the terminal commit and completion monitor rather
+    // than assuming the whole cancellation path fits a short wall-clock budget.
     session.abort_run(Some(&first.run_id)).unwrap();
-    for _ in 0..500 {
-        if session.runtime.snapshot().is_none() {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    }
+    wait_for_run_end(&session).await;
     assert!(session.runtime.snapshot().is_none());
 
     // Drain manually (the fixture has no scheduler worker). Each accepted

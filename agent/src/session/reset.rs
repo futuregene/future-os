@@ -3,14 +3,17 @@
 //!
 //! Why this exists (and why compaction cannot do it): compaction is a *bounded
 //! projection* with a hard invariant — `compaction::protected_text` keeps every
-//! user original, and `compaction/budget.rs` fails the plan outright rather than
+//! user original, and `compaction/semantic.rs` fails the plan outright rather than
 //! dropping one. So the thing that actually kills a long session (user originals
-//! accumulated over hundreds of turns, against `MAX_EXPANDED_HISTORY = 128_000`
-//! in `compaction/budget.rs`) is exactly the thing compaction is forbidden to
-//! touch: once the user originals plus the retained tail no longer fit that
-//! ceiling, the session reports "context compaction budget exceeded" and does
-//! **not** self-heal. This module is the tool that lifts that ceiling, by
-//! deleting the parts of the history the user explicitly chose.
+//! accumulated over hundreds of turns) is exactly the thing compaction is forbidden
+//! to touch: once the user originals plus the retained tail and the summary slot no
+//! longer fit the history room the window leaves (the request limit minus the fixed
+//! context), the session reports "context compaction budget exceeded" and does
+//! **not** self-heal. `MAX_EXPANDED_HISTORY = 128_000` in `compaction/budget.rs` is
+//! the economic target a healthy result aims for, not the refusal bound: compaction
+//! keeps working past it while the window has room. This module is the tool that
+//! lifts the real ceiling, by deleting the parts of the history the user explicitly
+//! chose.
 //!
 //! The two paths therefore do not share an invariant, deliberately:
 //!
@@ -21,8 +24,8 @@
 //!
 //! Do not "unify" them: teaching compaction to drop user originals removes the
 //! guarantee that an unattended compaction never loses the user's words, and
-//! making this respect the compaction invariant removes the only escape from the
-//! 128K ceiling. Everything here is a pure function of the entry list plus the
+//! making this respect the compaction invariant removes the only escape from a
+//! history whose user originals outgrow the window. Everything here is a pure function of the entry list plus the
 //! selectors, so the preview the user approves and the rewrite that is executed
 //! are produced by the same code.
 

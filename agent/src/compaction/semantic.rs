@@ -258,6 +258,11 @@ fn plan(
     // two. The proportional target is capped by the absolute ceiling and the capacity
     // bound, and floored at TARGET_HISTORY for small windows. Never silently truncate
     // user/assistant text.
+    //
+    // This is an economic target, not the admission bound. The bound that decides whether
+    // a plan can run is `history_room`: a prompt whose fixed context plus `required` fits
+    // the request limit is admissible, however far past the target preserved user text
+    // pushes it (see the check below).
     let maximum_target =
         super::budget::MAX_EXPANDED_HISTORY.min(history_room.saturating_mul(3) / 4);
     let retention_target =
@@ -298,14 +303,22 @@ fn plan(
         .sum::<u64>()
         .saturating_add(summary_budget)
         .saturating_add(64);
-    if required > maximum_target {
-        // This refusal has no user-side remedy when the fixed context dominates the
-        // window: the summary slot alone (`window/8`) can exceed a `maximum_target`
-        // derived from a small `history_room`, so shrinking the conversation or
-        // starting a new session changes nothing. Name the three quantities that
-        // make up the shortfall instead of blaming the input.
+    if required > history_room {
+        // Refuse only when the result cannot fit the window at all: `required` is the
+        // floor a compaction can produce (every user directive verbatim, the retained
+        // tail, the summary slot), and `history_room` is what the window leaves after
+        // the fixed context and the output reserve. Naming those quantities is the whole
+        // remedy here, because neither shrinking the conversation nor starting a new
+        // session changes the window or the command's fixed context.
+        //
+        // `required` may also exceed `maximum_target` while still fitting the window: on
+        // a 1M-token window a measured session carried 246 212 tokens of user originals
+        // (25 670 fixed, 906 746 of history room) and was refused for exceeding the
+        // 128 000 economic ceiling, leaving it unable to compact at all. Accepting the
+        // larger, still-admissible result is strictly better than a dead session; the
+        // next compaction simply comes sooner.
         return Err(ContextError::BudgetExceeded(format!(
-            "this compaction cannot fit the model window: {fixed} tokens of fixed context (system prompt, tool definitions and project context) leave {history_room} tokens of history, but required {required} exceeds maximum_target {maximum_target} and the summary alone needs {summary_budget} tokens",
+            "this compaction cannot fit the model window: {fixed} tokens of fixed context (system prompt, tool definitions and project context) leave {history_room} tokens of history, but required {required} exceeds that room and the summary alone needs {summary_budget} tokens",
             fixed = prompt.usage.fixed_input_tokens,
         )));
     }
@@ -1220,10 +1233,10 @@ mod tests {
     }
 
     /// A length of ASCII text that alone exceeds `MAX_EXPANDED_HISTORY` (4 chars per
-    /// estimated token). Sized from the constant so the two tests below keep testing the
-    /// mechanism — the plan refuses rather than truncating a user original; an assistant
-    /// original that does not fit is demoted and counted — instead of a ceiling value they
-    /// happen to hard-code.
+    /// estimated token). Sized from the constant so the tests below keep testing the
+    /// mechanism instead of a ceiling value they happen to hard-code: a user original
+    /// past the economic ceiling is still kept verbatim when the window has room for it,
+    /// while an assistant original that does not fit is demoted and counted.
     fn oversized_original_len() -> usize {
         (super::super::budget::MAX_EXPANDED_HISTORY as usize) * 4 + 8_192
     }
@@ -1417,8 +1430,6 @@ mod tests {
         super::super::set_request_budget(&mut prompt, &"s".repeat(104_000), &[], 8_192);
         let fixed = prompt.usage.fixed_input_tokens;
         let history_room = manager.input_limit(&prompt) - fixed;
-        let maximum_target =
-            super::super::budget::MAX_EXPANDED_HISTORY.min(history_room.saturating_mul(3) / 4);
         // 5 120 is the summary slot the runtime plans with here: `window/8` (5 120)
         // clamped to EVIDENCE_TOKENS (2 048) + `window/16` (2 560) + 512.
         let summary_cap = 5_120;
@@ -1430,8 +1441,8 @@ mod tests {
             + summary_budget
             + 64;
         assert!(
-            required > maximum_target,
-            "the fixture must fail the budget check ({required} <= {maximum_target})"
+            required > history_room,
+            "the fixture must fail the budget check ({required} <= {history_room})"
         );
 
         let error = match plan(
@@ -1450,15 +1461,13 @@ mod tests {
         // ② Neither remedy can help this shape, so neither may be suggested.
         assert!(!message.contains("split large input material"), "{message}");
         assert!(!message.contains("use a new session"), "{message}");
-        // ① The two budgets that conflict...
+        // ① The two budgets that conflict: the plan's floor and the history the window
+        // leaves for it.
         assert!(
             message.contains(&format!("required {required}")),
             "{message}"
         );
-        assert!(
-            message.contains(&format!("maximum_target {maximum_target}")),
-            "{message}"
-        );
+        assert!(message.contains("exceeds that room"), "{message}");
         // ③ ...and the three quantities: fixed context, history room, summary need.
         assert!(
             message.contains(&format!("{fixed} tokens of fixed context")),
@@ -1474,8 +1483,12 @@ mod tests {
         );
     }
 
+    /// A user original past the economic ceiling is not a reason to refuse by itself: the
+    /// original is stored history, so no user-side edit can make it fit differently, and a
+    /// window with room for it must admit the larger result instead of leaving the session
+    /// unable to compact. The original itself is never truncated.
     #[tokio::test]
-    async fn s2_rejects_oversized_protected_text_before_calling_model() {
+    async fn s2_keeps_an_oversized_user_original_when_the_window_has_room() {
         let (reserve_tokens, keep_recent_tokens) = super::super::context_token_budgets(1_000_000);
         let manager = ContextManager {
             enabled: true,
@@ -1484,24 +1497,144 @@ mod tests {
             context_window: 1_000_000,
             model: "m".into(),
         };
+        let original = "x".repeat(oversized_original_len());
         let prompt = PromptContext {
             messages: vec![
-                projected("user", &"x".repeat(oversized_original_len()), "u"),
+                projected("user", &original, "u"),
                 projected("assistant", "answer", "a"),
             ],
             message_tokens: Vec::new(),
             usage: ContextUsage::default(),
         };
-        let result = manager.prepare_evidence(
-            prompt.clone(),
-            &raw_of(&prompt),
-            CompactionTrigger::Manual,
-            phase_of(CompactionTrigger::Manual),
-            None,
-            &AtomicBool::new(false),
-            None,
+        let (compacted, checkpoint) = into_compacted(
+            manager
+                .prepare_evidence(
+                    prompt.clone(),
+                    &raw_of(&prompt),
+                    CompactionTrigger::Manual,
+                    phase_of(CompactionTrigger::Manual),
+                    None,
+                    &AtomicBool::new(false),
+                    None,
+                )
+                .expect("a user original that fits the window must not block compaction"),
+        )
+        .expect("the plan must compact rather than return the prompt unchanged");
+        assert!(compacted
+            .messages
+            .iter()
+            .any(|m| m.message.text() == original));
+        let history_after = checkpoint
+            .tokens_after
+            .saturating_sub(prompt.usage.fixed_input_tokens);
+        assert!(
+            history_after > super::super::budget::MAX_EXPANDED_HISTORY,
+            "the retained original alone is past the ceiling; history after {history_after}"
         );
-        assert!(matches!(result, Err(ContextError::BudgetExceeded(_))));
+        assert!(
+            checkpoint.tokens_after <= manager.input_limit(&prompt),
+            "the admitted result must still fit the request limit ({} > {})",
+            checkpoint.tokens_after,
+            manager.input_limit(&prompt)
+        );
+    }
+
+    /// Regression for a live session that could no longer compact at all: a 1M-token
+    /// window with 25 670 tokens of fixed context left 906 746 tokens of history room,
+    /// and 246 212 tokens of user originals plus the summary slot (252 932 in total) were
+    /// refused for exceeding the 128 000 economic ceiling. The refusal stranded the
+    /// session — every later turn re-triggers compaction and fails the run — although
+    /// the result fits the window several times over. Anything admissible must plan.
+    #[tokio::test]
+    async fn s2_admits_user_originals_past_the_ceiling_when_they_fit_the_window() {
+        let window = 1_000_000;
+        let (reserve_tokens, keep_recent_tokens) = super::super::context_token_budgets(window);
+        let manager = ContextManager {
+            enabled: true,
+            reserve_tokens,
+            keep_recent_tokens,
+            context_window: window,
+            model: "deepseek-flash".into(),
+        };
+        // Three ~82 K-token user directives (246 K together) interleaved with assistant
+        // originals large enough that the manual recent tail keeps none of them.
+        let mut messages = Vec::new();
+        for turn in 0..3 {
+            messages.push(
+                projected(
+                    "user",
+                    &format!("requirement {turn} {}", "u".repeat(82_000 * 4)),
+                    &format!("u{turn}"),
+                )
+                .message,
+            );
+            messages.push(
+                projected(
+                    "assistant",
+                    &format!("answer {turn} {}", "y".repeat(40_000 * 4)),
+                    &format!("a{turn}"),
+                )
+                .message,
+            );
+        }
+        messages.push(projected("user", "latest question", "u3").message);
+        let mut prompt = super::super::project_prompt_context(&messages, None, None, window as u64);
+        // The measured shape: 102 680 ASCII characters of system prompt (25 670 tokens)
+        // with a 65 536-token output reserve.
+        super::super::set_request_budget(&mut prompt, &"s".repeat(102_680), &[], 65_536);
+        let input_limit = manager.input_limit(&prompt);
+        let history_room = input_limit.saturating_sub(prompt.usage.fixed_input_tokens);
+        assert!(
+            history_room > super::super::budget::MAX_EXPANDED_HISTORY,
+            "the fixture must be the roomy shape (room {history_room})"
+        );
+        let (compacted, checkpoint) = into_compacted(
+            manager
+                .prepare_evidence(
+                    prompt.clone(),
+                    &raw_of(&prompt),
+                    CompactionTrigger::Manual,
+                    phase_of(CompactionTrigger::Manual),
+                    None,
+                    &AtomicBool::new(false),
+                    None,
+                )
+                .expect("user originals that fit the window must still compact"),
+        )
+        .expect("the plan must compact rather than return the prompt unchanged");
+        let history_after = checkpoint
+            .tokens_after
+            .saturating_sub(prompt.usage.fixed_input_tokens);
+        assert!(
+            history_after > super::super::budget::MAX_EXPANDED_HISTORY,
+            "history after {history_after} must reproduce the refusal shape"
+        );
+        assert!(
+            checkpoint.tokens_after <= input_limit,
+            "result {} must still fit the admitted limit {input_limit}",
+            checkpoint.tokens_after
+        );
+        for turn in 0..3 {
+            let expected = format!("requirement {turn} {}", "u".repeat(82_000 * 4));
+            assert!(
+                compacted
+                    .messages
+                    .iter()
+                    .any(|m| m.message.text() == expected),
+                "user directive {turn} must survive verbatim"
+            );
+        }
+        assert!(
+            !compacted
+                .messages
+                .iter()
+                .any(|m| m.message.text().starts_with("answer 0 ")),
+            "assistant originals past the ceiling are demoted, not kept"
+        );
+        assert!(checkpoint.summary.iter().any(|block| matches!(
+            block,
+            ContentBlock::Text { text } if text.contains("Retention note: 3")
+        )));
     }
 
     #[tokio::test]
