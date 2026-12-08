@@ -86,6 +86,16 @@ pub struct Model {
     /// the agent itself still sends the call (the API is the authority).
     #[serde(default)]
     pub requires_subscription: bool,
+    /// The thinking level a conversation starts at on this model, when the
+    /// Future catalogue names one (`xhigh` on kimi-k3.1-pro). Clients clamp it
+    /// to `thinking_levels`; absent keeps the implicit `default`, which sends
+    /// no thinking parameter at all. Built-in / user models leave this `None`.
+    #[serde(
+        rename = "DefaultThinkingLevel",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub default_thinking_level: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -392,6 +402,7 @@ fn model_from_builtin(m: builtin::Model) -> Model {
         description_en: None,
         recommended: false,
         requires_subscription: false,
+        default_thinking_level: None,
     }
 }
 

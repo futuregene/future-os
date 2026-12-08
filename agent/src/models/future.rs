@@ -442,6 +442,11 @@ struct FutureModelEntry {
     /// platform adds the key, the default follows it with no client release.
     #[serde(default, alias = "default", alias = "isDefault")]
     is_default: bool,
+    /// Platform-declared starting thinking level for this model (e.g. `xhigh`
+    /// for kimi-k3.1-pro). Carried onto the converted model, which clamps it to
+    /// the levels it actually offers.
+    #[serde(default, alias = "defaultThinkingLevel")]
+    default_thinking_level: Option<String>,
     /// Platform-declared global hide: withdrawn or retired. Highest visibility
     /// precedence — the model is neither offered in the picker nor re-enablable
     /// from model settings.
@@ -780,6 +785,10 @@ fn convert_future_model(entry: FutureModelEntry, base_url: &str) -> Model {
         description_en: entry.description_en,
         recommended: entry.recommended.unwrap_or(false),
         requires_subscription: entry.requires_subscription,
+        default_thinking_level: entry
+            .default_thinking_level
+            .map(|level| level.trim().to_string())
+            .filter(|level| !level.is_empty()),
     };
     apply_disabled_effort_compat(&mut model);
     model
@@ -1373,11 +1382,54 @@ mod tests {
             hide: false,
             is_default: false,
             requires_subscription: false,
+            default_thinking_level: None,
         };
         let model = convert_future_model(entry, "https://api.example.com/v1");
         assert!(model.reasoning);
         assert_eq!(model.provider, "future");
         assert_eq!(model.max_tokens, 384000);
+    }
+
+    /// A catalogue-declared starting thinking level rides the converted model
+    /// and is trimmed; a blank declaration is the same as none.
+    #[test]
+    fn convert_model_carries_the_declared_starting_thinking_level() {
+        let entry = FutureModelEntry {
+            id: "kimi-k3.1-pro".to_string(),
+            name: None,
+            context_length: Some(1048576),
+            max_tokens: Some(1048576),
+            architecture: None,
+            pricing: None,
+            supported_parameters: Some(vec!["reasoning_effort".to_string()]),
+            thinking_levels: Some(vec![
+                "off".to_string(),
+                "low".to_string(),
+                "xhigh".to_string(),
+            ]),
+            knowledge_cutoff: None,
+            provider: None,
+            description: None,
+            description_en: None,
+            recommended: Some(true),
+            hide: false,
+            is_default: true,
+            requires_subscription: false,
+            default_thinking_level: Some("  xhigh  ".to_string()),
+        };
+        let model = convert_future_model(entry, "https://api.example.com/v1");
+        assert_eq!(model.default_thinking_level.as_deref(), Some("xhigh"));
+
+        let blank = serde_json::json!({
+            "id": "plain",
+            "default_thinking_level": "   ",
+        });
+        let entry: FutureModelEntry = serde_json::from_value(blank).unwrap();
+        let model = convert_future_model(entry, "https://api.example.com/v1");
+        assert_eq!(
+            model.default_thinking_level, None,
+            "a blank declaration is the same as none"
+        );
     }
 
     #[test]
@@ -1399,6 +1451,7 @@ mod tests {
             hide: false,
             is_default: false,
             requires_subscription: false,
+            default_thinking_level: None,
         };
         let model = convert_future_model(entry, "https://api.example.com/v1");
         assert!(!model.reasoning);
@@ -1428,6 +1481,7 @@ mod tests {
             hide: false,
             is_default: false,
             requires_subscription: false,
+            default_thinking_level: None,
         };
         let model = convert_future_model(entry, "https://api.example.com/v1");
         assert!(model.input.iter().any(|i| i == "image"));
@@ -1466,6 +1520,7 @@ mod tests {
             hide: false,
             is_default: false,
             requires_subscription: false,
+            default_thinking_level: None,
         };
         let model = convert_future_model(entry, "https://api.example.com/v1");
         assert_eq!(model.cost.input, 1000.0); // 0.001 * 1M / 1

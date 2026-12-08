@@ -599,6 +599,40 @@ fn list_models_sends_each_models_thinking_levels_and_starting_level() {
     assert_eq!(row("plain")["defaultThinkingLevel"], "default");
 }
 
+/// A catalogue-declared starting level wins when the model offers it; anything
+/// the model does not offer falls back to the implicit `default` instead of
+/// sending a level the upstream would reject.
+#[test]
+fn starting_thinking_level_prefers_the_declared_level_when_offered() {
+    let allowed = [
+        "default", "off", "minimal", "low", "medium", "high", "xhigh",
+    ]
+    .iter()
+    .map(|level| (*level).to_string())
+    .collect::<Vec<_>>();
+
+    // kimi-k3.1-pro: the catalogue names `xhigh`.
+    assert_eq!(
+        crate::rpc::commands::providers::starting_thinking_level(Some("xhigh"), &allowed),
+        "xhigh"
+    );
+    // No declaration: the implicit `default`, which sends no parameter at all.
+    assert_eq!(
+        crate::rpc::commands::providers::starting_thinking_level(None, &allowed),
+        "default"
+    );
+    // A level this model does not offer (deepseek-flash stops at `max`).
+    assert_eq!(
+        crate::rpc::commands::providers::starting_thinking_level(Some("max"), &allowed),
+        "default"
+    );
+    // The literal `default` is always legal and stays `default`.
+    assert_eq!(
+        crate::rpc::commands::providers::starting_thinking_level(Some("default"), &allowed),
+        "default"
+    );
+}
+
 /// The two `list_models` filters are a conjunction, and the cheap one
 /// (`output` contains text) runs first purely for cost. A reorder must not
 /// change the set — in particular, "user-defined" does not exempt a model from
