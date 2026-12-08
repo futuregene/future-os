@@ -51,6 +51,17 @@ describe("model visibility", () => {
     expect(isModelVisible(model("future-free", "future"), { ...plan, hiddenModels: ["future/future-free"] })).toBe(false);
   });
 
+  it("keeps the account's default model visible even if it is not recommended", () => {
+    // The catalogue may name a default that it does not also recommend (a
+    // config mistake the platform guards against separately). It still has to
+    // appear: a picker whose first row is a model nobody can select is worse
+    // than one that lists it.
+    const start = model("kimi-k3.1-pro", "future", { isDefault: true });
+    expect(isModelVisible(start, NONE)).toBe(true);
+    // …while an explicit off still wins.
+    expect(isModelVisible(start, { hiddenModels: ["future/kimi-k3.1-pro"], enabledModels: [] })).toBe(false);
+  });
+
   it("lets an explicit off win over a recommendation and an opt-in", () => {
     expect(isModelVisible(FUTURE_PRO, { hiddenModels: ["future/kimi-k3.1-pro"], enabledModels: [] })).toBe(false);
     expect(isModelVisible(FUTURE_HIDDEN, {
@@ -82,9 +93,37 @@ describe("model visibility", () => {
       "future/deepseek-flash",
       "future/kimi-k3.1-pro",
     ]);
+    // A default the catalogue forgot to recommend is still listed (and leads):
+    // the account starts on it, so a picker that hid it would announce a model
+    // nobody could pick.
+    const oddDefault = { ...FUTURE_HIDDEN, isDefault: true };
+    expect(visibleModelOptions([FUTURE_PRO, oddDefault], NONE).map(model => model.id)).toEqual(["qwen4-max", "kimi-k3.1-pro"]);
     // A default the user switched off cannot lead: it is not in the list at all.
-    const hidden = { ...FUTURE_HIDDEN, isDefault: true };
-    expect(visibleModelOptions([FUTURE_PRO, hidden], NONE).map(model => model.id)).toEqual(["kimi-k3.1-pro"]);
+    expect(visibleModelOptions([FUTURE_PRO, oddDefault], { hiddenModels: ["future/qwen4-max"], enabledModels: [] }).map(model => model.id))
+      .toEqual(["kimi-k3.1-pro"]);
+  });
+
+  it("ranks default → recommended → plan → turned-on, then the reader's own models", () => {
+    // The order a reader picks by: what I start on, what the product suggests,
+    // what I paid for, what I turned on myself — and my own providers last,
+    // where their count cannot push the curated rows out of sight.
+    const turnedOn = model("old-flash", "future");
+    const plan = model("future-free", "future");
+    const recommended = model("kimi-k3.1-pro", "future", { recommended: true });
+    const start = model("deepseek-flash", "future", { recommended: true, isDefault: true });
+    const mine = model("house-model", "acme");
+    const visibility = { hiddenModels: [], enabledModels: ["future/old-flash"], entitledModels: ["future-free"] };
+
+    const ordered = visibleModelOptions([turnedOn, mine, plan, recommended, start], visibility);
+    expect(ordered.map(model => model.id)).toEqual([
+      "deepseek-flash",
+      "kimi-k3.1-pro",
+      "future-free",
+      "old-flash",
+      "house-model",
+    ]);
+    // Within one rank the catalogue order survives (the agent's input order).
+    expect(ordered[1]).toBe(recommended);
   });
 });
 

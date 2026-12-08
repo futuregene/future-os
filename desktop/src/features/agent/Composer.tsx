@@ -1025,34 +1025,45 @@ function ComposerImpl({
     >
       {/* One-time model-picker message: the new-account hint that a default
           model is already chosen, or the upgrade notice explaining that
-          non-recommended platform models are hidden, not withdrawn. Non-blocking
-          and dismissible; the shell decides which one (if either) to show. */}
+          non-recommended platform models are hidden, not withdrawn. Drawn as a
+          bubble above the box (not a strip inside it): the composer keeps its
+          height, and the pointer aims at the model chip the message is about.
+          Non-blocking and dismissible; the shell decides which one (if any). */}
       {modelPickerHint
         ? (
             <div
-              className="mb-2 flex items-start gap-2 rounded-md border border-line bg-surface-subtle px-2.5 py-1.5 text-xs text-ink-soft"
+              className="absolute right-2 bottom-full z-30 mb-2 w-64 rounded-lg border border-line bg-surface px-3 py-2 text-xs text-ink-soft shadow-panel"
               data-testid="model-picker-hint"
+              role="status"
             >
-              <Info className="mt-0.5 size-3.5 shrink-0 text-accent" />
-              <span className="min-w-0 flex-1 leading-relaxed">{modelPickerHint.message}</span>
-              {onOpenModels
-                ? (
-                    <button
-                      className="shrink-0 rounded px-1 font-medium text-accent transition-colors hover:bg-accent-soft"
-                      onClick={onOpenModels}
-                      type="button"
-                    >
-                      {t("composer.openModelSettings")}
-                    </button>
-                  )
-                : null}
-              <button
-                className="shrink-0 rounded px-1 text-ink-muted transition-colors hover:bg-surface hover:text-ink"
-                onClick={onDismissModelPickerHint}
-                type="button"
-              >
-                {t("composer.modelHintDismiss")}
-              </button>
+              <div className="flex items-start gap-2">
+                <Info className="mt-0.5 size-3.5 shrink-0 text-accent" />
+                <span className="min-w-0 flex-1 leading-relaxed">{modelPickerHint.message}</span>
+              </div>
+              <div className="mt-2 flex items-center justify-end gap-3">
+                {onOpenModels
+                  ? (
+                      <button
+                        className="rounded px-1 font-medium text-accent transition-colors hover:bg-accent-soft"
+                        onClick={onOpenModels}
+                        type="button"
+                      >
+                        {t("composer.openModelSettings")}
+                      </button>
+                    )
+                  : null}
+                <button
+                  className="rounded px-1 text-ink-muted transition-colors hover:bg-surface-subtle hover:text-ink"
+                  onClick={onDismissModelPickerHint}
+                  type="button"
+                >
+                  {t("composer.modelHintDismiss")}
+                </button>
+              </div>
+              <span
+                aria-hidden
+                className="absolute -bottom-1 right-20 size-2 rotate-45 border-r border-b border-line bg-surface"
+              />
             </div>
           )
         : null}

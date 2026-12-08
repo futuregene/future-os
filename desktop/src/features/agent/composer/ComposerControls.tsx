@@ -7,6 +7,7 @@ import { SelectMenu, SelectMenuItem } from "../../../components/ui/SelectMenu";
 import { callableModelOptions, isModelLockedBySubscription, localizedModelDescription, modelKey, modelLabel, modelOption, modelThinkingLevels, resolveThinkingLevel, thinkingLevelName } from "../../../integrations/agent/agentClient";
 import { automaticApprovalAvailable, effectiveApprovalTier } from "../../../integrations/agent/automaticApproval";
 import { requestModelCatalogRefresh } from "../../../integrations/agent/modelCatalogRefresh";
+import { FUTURE_PROVIDER_ID } from "../../../integrations/agent/providers";
 import { useProviderNames } from "../../../integrations/agent/useProviderNames";
 import { isWriteOnlySandbox, useSandboxAvailability } from "../../../integrations/agent/useSandboxAvailability";
 import { isLinux, isWindows } from "../../../lib/platform";
@@ -167,6 +168,46 @@ export function ComposerControls({ disabled, preparing, sendBlocked, modelId, mo
   // Models the account cannot call are dropped from the ring: stepping is a
   // blind walk, so it must never land on a row the menu refuses to offer.
   const callableModels = callableModelOptions(modelOptions, subscriptionActive);
+  // The picker's two runs: the platform's models, then the reader's own. Titles
+  // only when both exist — a reader who never configured a provider gets the
+  // same short list as before, with no headings to explain.
+  const platformModels = modelOptions.filter(model => model.provider === FUTURE_PROVIDER_ID);
+  const customModels = modelOptions.filter(model => model.provider !== FUTURE_PROVIDER_ID);
+  const showGroupTitles = platformModels.length > 0 && customModels.length > 0;
+
+  const renderModelRow = (model: AgentModelOption) => {
+    // A model the platform reserves for subscribers stays in the list — hiding
+    // it would just leave the reader wondering where it went — but cannot be
+    // picked while the account has no plan. `null` (unknown) locks nothing.
+    const locked = isModelLockedBySubscription(model, subscriptionActive);
+    return (
+      <SelectMenuItem
+        className="py-1"
+        key={`${model.provider}/${model.id}`}
+        selected={model === activeModel}
+        unavailable={locked}
+        onSelect={() => {
+          onModelChange?.(modelKey(model));
+          setModelMenuOpen(false);
+        }}
+        title={locked
+          ? t("composer.subscriptionRequired")
+          : localizedModelDescription(model, i18n.language) ?? undefined}
+      >
+        <span className="min-w-0 flex-1 space-y-0.5">
+          <span className="block truncate font-medium leading-tight text-ink">{model.label}</span>
+          {/* Second line: the platform's own blurb (which is what tells a reader
+              which model suits what), falling back to the provider name when
+              the catalogue has none. */}
+          <span className="block line-clamp-2 text-xs leading-tight text-ink-muted">
+            {localizedModelDescription(model, i18n.language)
+              ?? providerNames[model.provider]
+              ?? model.provider}
+          </span>
+        </span>
+      </SelectMenuItem>
+    );
+  };
   const canStepModel = !disabled && callableModels.length > 1 && Boolean(onModelChange);
   useCommand("composer.model.previous", () => {
     const next = stepRing(callableModels, activeModel, -1);
@@ -336,43 +377,28 @@ export function ComposerControls({ disabled, preparing, sendBlocked, modelId, mo
                   </div>
                 )
               : null}
-            {modelOptions.map((model) => {
-              // A model the platform reserves for subscribers stays in the list
-              // — hiding it would just leave the reader wondering where it went
-              // — but cannot be picked while the account has no plan. `null`
-              // (unknown) locks nothing.
-              const locked = isModelLockedBySubscription(model, subscriptionActive);
-              return (
-                <SelectMenuItem
-                  className="py-1"
-                  key={`${model.provider}/${model.id}`}
-                  selected={model === activeModel}
-                  unavailable={locked}
-                  onSelect={() => {
-                    onModelChange?.(modelKey(model));
-                    setModelMenuOpen(false);
-                  }}
-                  title={locked
-                    ? t("composer.subscriptionRequired")
-                    : localizedModelDescription(model, i18n.language) ?? undefined}
-                >
-                  <span className="min-w-0 flex-1 space-y-0.5">
-                    <span className="block truncate font-medium leading-tight text-ink">{model.label}</span>
-                    {/* Second line: the platform's own blurb (which is what
-                        tells a reader which model suits what), falling back to
-                        the provider name when the catalogue has none. */}
-                    <span className="block line-clamp-2 text-xs leading-tight text-ink-muted">
-                      {localizedModelDescription(model, i18n.language)
-                        ?? providerNames[model.provider]
-                        ?? model.provider}
-                    </span>
-                  </span>
-                </SelectMenuItem>
-              );
-            })}
+            {showGroupTitles
+              ? (
+                  <div className="px-3 pt-2 pb-1 text-[11px] font-medium text-ink-muted">
+                    {t("composer.platformModels")}
+                  </div>
+                )
+              : null}
+            {platformModels.map(renderModelRow)}
+            {showGroupTitles
+              ? (
+                  <div className="mt-1 border-t border-line-soft px-3 pt-2 pb-1 text-[11px] font-medium text-ink-muted">
+                    {t("composer.myModels")}
+                  </div>
+                )
+              : null}
+            {customModels.map(renderModelRow)}
             {onOpenModels
               ? (
-                  <div className="mt-1 border-t border-line pt-1">
+                  // No `border-t` here: the panel's own `divide-y` already draws
+                  // the line between the last model row and this one, and the two
+                  // together read as a double rule.
+                  <div className="mt-1 pt-1 pb-1.5">
                     <SelectMenuItem
                       className="py-1"
                       selected={false}

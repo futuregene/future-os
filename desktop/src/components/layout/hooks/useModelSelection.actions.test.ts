@@ -167,6 +167,32 @@ describe("useModelSelection persistence", () => {
     harness.unmount();
   });
 
+  it("starts a new draft on the model's declared starting level", () => {
+    // kimi-k3.1-pro declares `xhigh` in the catalogue. A first-time user has
+    // no remembered level, so the composer must show the model's own starting
+    // point rather than the implicit `default` the desktop falls back to.
+    const xhigh: AgentModelOption = {
+      id: "kimi",
+      label: "Kimi K3.1 Pro",
+      provider: "future",
+      thinkingLevels: ["default", "off", "low", "medium", "high", "xhigh"],
+      defaultThinkingLevel: "xhigh",
+    };
+    const harness = renderHook(() => useModelSelection({
+      activeThread: null,
+      selectedModelId: "future/kimi",
+      setSelectedModelId: vi.fn(),
+      modelOptions: [xhigh],
+      visibleModelOptions: [xhigh],
+      refreshStore: vi.fn().mockResolvedValue(undefined),
+    }));
+
+    expect(harness.current.activeThinkingLevel).toBe("xhigh");
+    // Nothing was remembered: the level is the model's, not a device choice.
+    expect(localStorage.getItem("futureos:last-used-thinking-level")).toBeNull();
+    harness.unmount();
+  });
+
   it("switches the draft model and follows that model's starting level", () => {
     const { harness } = mount(null);
     act(() => harness.current.changeDraftModel("future/plain"));
