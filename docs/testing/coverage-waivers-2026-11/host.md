@@ -1670,3 +1670,32 @@ gate; run the full suite off the per-turn path.
   any more — `test/cov2-host-fixture` was merged into `dev-huichen` as `48b5483ee`
   immediately afterwards, so `fixture.rs` and `execute_tests.rs` are on the integration
   branch now. The three commits landed through that merge; no follow-up is needed.
+
+### Re-anchored at the integration tip (2026-12-09 23:30)
+
+| pass | commit | suite | `host/src` DA:0 |
+|---|---|---|---:|
+| previous anchor | `d1fdf1bdd` | 2 436 passed / 0 failed | 4 837 |
+| **current** | **`278601c79`** | **2 455 passed / 0 failed / 15 ignored** (537.49 s) + the two `#[ignore]` legs | **3 969** |
+
+**−868** since the last anchor, on a green pass with no red contamination:
+`coverage/2026-12/host4/tip-full.info` (lcov) and `tip-full.log` (the run,
+`suite exit=0`, `broker exit=0`, `catalog exit=0`, `report exit=0`). Recompute
+with `python3 coverage/2026-12/host3/da0.py coverage/2026-12/host4/tip-full.info`
+→ `host/src 3969/84288 DA:0`.
+
+Two things this measurement corrected in the lane's own method, worth keeping:
+
+- The `#[ignore]` legs must be invoked with `--ignored`; without it cargo reports
+  `0 passed; 1 ignored` and the pass silently omits them. This run's first
+  attempt did exactly that (logged at `test result: ok. 0 passed … 1 ignored`);
+  the two legs were then re-run with `--ignored` and the report regenerated. The
+  total did not move — the suite already covers those lines — but a reader must
+  not assume the legs contributed.
+- `fusion.rs` at this tip reads **323** DA:0 (from 459 before the fixture merge),
+  so the fixture and the follow-up fix are worth **−136** on that file.
+
+The bucket split (switch/waived/open) is still not re-derived for this tree; the
+record in `host-lane.json` is unchanged, so `lane-check.py` continues to pass on
+the count it carries. Re-deriving it from a per-line inventory of
+`tip-full.info` remains the open accounting task.
