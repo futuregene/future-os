@@ -1248,6 +1248,51 @@ Two consequences the lane has to live with, both now recorded:
    else, or the number is a draw from a distribution. The honest target is the named-row ledger
    with every row either covered or exempted, which is what this file already is.
 
+## Wave 62: `settings.rs`'s 42 dark rows are platform arms — and the probe verbs are already covered
+
+I went after `rpc/commands/settings.rs` (42 dark rows, the seventh-largest file) expecting a
+cheap win on its three sandbox-probe verbs, wrote three tests for them — and the isolated run
+proved they were **redundant**: rows 21, 22, 26, 36, 37, 39, 56, 57, 63, 65 are already dark-free
+in the lane lcov, because `sandbox_probe_commands_answer_with_the_host_product`
+(`settings_tests.rs:1803`) already drives all three through the dispatcher, asserting more than my
+versions did (it also pins `removedCapabilities` as a count, not a list). The three tests were
+deleted rather than committed; `iso_gain2.py` reports `newly covered: 0`.
+
+What the file actually holds, row by row, each with the mechanism that makes it unreachable on a
+non-Windows host:
+
+| rows | n | why it cannot run here |
+| --- | ---: | --- |
+| 12–14, 17–19 | 6 | serialization-failure helpers for the probe payloads; `serde_json::to_value` over a struct of `bool`/`String` cannot fail |
+| 28–31, 48–51 | 8 | the probes' `Err` arms; `platform_sandbox_probe_product()` builds `Ok` unconditionally (`sandbox/mod.rs:1113-1140`), and `probe_windows_sandbox_host()` returns `Ok(unavailable_without_error)` off Windows (`mod.rs:1261-1266`) |
+| 40 | 1 | the `tracing::warn!` behind `result.diagnostic().is_some()`; an off-Windows probe is `unavailable_without_error`, so the diagnostic is `None` |
+| 58–61 | 4 | `handle_reset_windows_sandbox`'s `Ok` arm; off Windows the reset returns `Err(Unsupported)` (`mod.rs:1286-1292`), which is the arm the existing test exercises |
+| 357–359, 363–367 | 8 | the compaction thread-spawn failure arm (`spawn` is `Err` only if the OS refuses a thread), with its fence re-open |
+| 627–631, 634–641, 649–650 | 15 | `set_sandbox_policy`'s probe-failure fallbacks; the missing-payload refusal (623) *is* covered — the dark rows are the `Err` branches below it |
+
+Sum: 6 + 8 + 1 + 4 + 8 + 15 = **42**, the whole file. **Falsifier for all of them**: a Windows
+runner (36 rows) or a host whose `sandbox-exec` probe actually errors. Nothing here is "nobody
+wrote a test": the wiring test exists and passes.
+
+```
+r21 @ 3b35eb60b (pre-wave-62):  DA:0 = 1 909 / 98 992  (98.072 %)
+r22 @ 9aeb28c07 (rebased):      DA:0 = 1 901 / 99 053  (98.081 %)   product 1 723 / 53 573 = 96.784 %
+```
+
+The −8 is upstream (`agent/run_loop.rs` 66 → 59, three more dev commits); this wave adds no
+coverage.
+
+| target | result |
+| --- | --- |
+| `cargo test -p future-agent --lib` (lane) | **3 283 passed, 0 failed, 7 ignored**, 152.22 s |
+| `cargo fmt -p future-agent --check` | rc=0 |
+| `cargo clippy -p future-agent --all-targets -- -D warnings` | rc=0 |
+| lane measurement | 12 targets `rc=0`, wall 266 s |
+
+**Lesson recorded for the next wave**: check the lane lcov's `DA` rows for the handler *before*
+writing a test for it. A file with 42 dark rows can still have its happy paths fully covered —
+`ranges.py` lists what is dark, not what is untested.
+
 ## Wave 61: the branch rebased onto a merged tip, re-measured — the fall is upstream's, not this lane's
 
 No test was added this wave. After sixteen commits landed on `dev-huichen`, the branch was
