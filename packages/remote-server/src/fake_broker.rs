@@ -101,7 +101,11 @@ pub struct FakeBroker {
     url: String,
     state: Arc<Mutex<BrokerState>>,
     record: Arc<Record>,
-    accept: tokio::task::JoinHandle<()>,
+    /// The accept loop. Behind an `Arc` so [`FakeBroker::shutdown`] can abort it
+    /// through `&self` — a test holds the broker by shared reference everywhere
+    /// else, and taking the listener away is the only way to make a reconnect
+    /// *fail* rather than land on a broker that is still there.
+    accept: Arc<tokio::task::JoinHandle<()>>,
 }
 
 impl FakeBroker {
@@ -109,13 +113,34 @@ impl FakeBroker {
         let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
             .await
             .expect("bind the fake broker");
+        Self::serve(listener)
+    }
+
+    /// Listen again on the address a previous broker at `url` was serving.
+    ///
+    /// A relay that comes back is a different fact from a client that retried:
+    /// the credential names one address, so a recovered broker has to answer at
+    /// the same one or the test is describing a re-pairing instead of a restart.
+    pub async fn restart_at(url: &str) -> Self {
+        let address = url.trim_start_matches("nats://");
+        let listener = tokio::net::TcpListener::bind(address)
+            .await
+            .unwrap_or_else(|error| panic!("rebind {address} for the fixture: {error}"));
+        Self::serve(listener)
+    }
+
+    fn serve(listener: tokio::net::TcpListener) -> Self {
         let port = listener.local_addr().expect("fake broker address").port();
         let state = Arc::new(Mutex::new(BrokerState::default()));
         let record = Arc::new(Record {
             entries: Mutex::new(VecDeque::new()),
             tap: tokio::sync::broadcast::channel(256).0,
         });
-        let accept = tokio::spawn(serve_connections(listener, state.clone(), record.clone()));
+        let accept = Arc::new(tokio::spawn(serve_connections(
+            listener,
+            state.clone(),
+            record.clone(),
+        )));
         FakeBroker {
             url: format!("nats://127.0.0.1:{port}"),
             state,
@@ -245,6 +270,18 @@ impl FakeBroker {
             .unwrap_or_else(|poison| poison.into_inner())
             .connections
             .clear();
+    }
+
+    /// Go away: stop listening and drop every connection.
+    ///
+    /// What a relay restart looks like to a client that is not being restarted
+    /// with it. `max_reconnects` is one, so the library's own retry fails, the
+    /// connection closes and every subscription ends — the state that makes the
+    /// runtime take over, which a broker that is still listening can never
+    /// produce.
+    pub fn shutdown(&self) {
+        self.accept.abort();
+        self.close_connections();
     }
 
     /// How many live connections hold a subscription to `pattern`.
