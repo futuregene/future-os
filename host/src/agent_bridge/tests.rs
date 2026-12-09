@@ -2074,6 +2074,161 @@ mod pipeline_tests {
         );
     }
 
+    /// A reply whose closing frame offers a choice is badged on the **run**, which
+    /// is where every list reads it (`latest_run_infos`). A follow-up turn creates
+    /// its own row, so the mark clears when the reader answers and no second
+    /// bookkeeping pass is needed; without this write the rail shows a
+    /// conversation waiting on nothing.
+    #[tokio::test]
+    async fn a_reply_that_offers_a_choice_badges_its_run() {
+        let fixture = pipeline_fixture("pipe-offers-choice", "Waiting");
+        let (message, thread_id, run_id) = prompt_args(&fixture);
+        fixture.mock.push_data(
+            "new_session",
+            serde_json::json!({"sessionId": "sess-choice"}),
+        );
+        fixture.mock.push_stream(StreamScript::Events(
+            vec![
+                stream_event(&run_id, 0, "text_chunk", r#"{"text":"pick one"}"#),
+                stream_event(
+                    &run_id,
+                    1,
+                    "agent_end",
+                    r#"{"reason":"complete","offers_choice":true}"#,
+                ),
+            ],
+            None,
+        ));
+
+        let response = agent_prompt_with_model_context(AgentPromptRequest {
+            message,
+            model_context: String::new(),
+            attachments: None,
+            thread_id: thread_id.clone(),
+            session_id: None,
+            run_id: Some(run_id.clone()),
+            model_id: None,
+            thinking_level: None,
+            busy_policy: String::new(),
+            choice: None,
+        })
+        .await
+        .expect("prompt");
+
+        assert!(response.complete);
+        assert!(
+            response.offers_choice,
+            "the closing frame offered the reader a choice"
+        );
+        let info = crate::store::latest_run_infos(std::slice::from_ref(&thread_id))
+            .expect("latest runs")
+            .pop()
+            .expect("the conversation has a run");
+        assert_eq!(info.run_id, run_id);
+        assert!(
+            info.offers_choice,
+            "the badge rides with the run a list reads, not just the reply"
+        );
+    }
+
+    /// `/fusion` with no task is a mistake the Host can name. It must not travel
+    /// as plain text (an older Agent would run it as an ordinary turn) and must
+    /// not be sent as an empty task either, so nothing is asked of the Agent —
+    /// not even whether it speaks Fusion.
+    #[tokio::test]
+    async fn a_fusion_prompt_without_a_task_is_refused_on_the_host() {
+        let fixture = pipeline_fixture("pipe-fusion-empty", "Fusion");
+        let error = agent_prompt_with_model_context(AgentPromptRequest {
+            message: "/fusion   ".to_string(),
+            model_context: String::new(),
+            attachments: None,
+            thread_id: fixture.thread.id.clone(),
+            session_id: None,
+            run_id: Some(fixture.run.id.clone()),
+            model_id: None,
+            thinking_level: None,
+            busy_policy: String::new(),
+            choice: None,
+        })
+        .await
+        .expect_err("an empty fusion task is not a turn");
+
+        assert_eq!(error.to_string(), "Use /fusion followed by a task");
+        assert!(
+            fixture.mock.requests_of("get_fusion_status").is_empty(),
+            "a request already refused needs nothing from the Agent"
+        );
+        assert!(fixture.mock.requests_of("prompt").is_empty());
+    }
+
+    /// A Host that speaks Fusion may be talking to an Agent that does not. The
+    /// capability is asked of the Agent before the task is sent, so the task
+    /// never degrades into ordinary text on the other side — and every shape of
+    /// refusal says what it is: a transport refusal names the needed upgrade, a
+    /// bare rejection falls back to it, and an answered rejection keeps the
+    /// Agent's own words.
+    #[tokio::test]
+    async fn a_fusion_prompt_is_refused_when_the_agent_cannot_answer_for_it() {
+        let fixture = pipeline_fixture("pipe-fusion-agent", "Fusion agent");
+        let ask = || {
+            agent_prompt_with_model_context(AgentPromptRequest {
+                message: "/fusion summarise the last answer".to_string(),
+                model_context: String::new(),
+                attachments: None,
+                thread_id: fixture.thread.id.clone(),
+                session_id: None,
+                run_id: Some(fixture.run.id.clone()),
+                model_id: None,
+                thinking_level: None,
+                busy_policy: String::new(),
+                choice: None,
+            })
+        };
+
+        fixture.mock.push(
+            "get_fusion_status",
+            Reply::Status(tonic::Code::Unimplemented, "unknown method"),
+        );
+        let text = ask()
+            .await
+            .expect_err("an Agent without fusion must not receive the task")
+            .to_string();
+        assert!(
+            text.starts_with("Fusion requires an upgraded Agent: "),
+            "{text}"
+        );
+        assert!(text.contains("unknown method"), "{text}");
+
+        fixture
+            .mock
+            .push("get_fusion_status", Reply::Reject(String::new()));
+        let text = ask()
+            .await
+            .expect_err("a silent refusal is still a refusal")
+            .to_string();
+        assert_eq!(text, "Fusion requires an upgraded Agent");
+
+        fixture.mock.push(
+            "get_fusion_status",
+            Reply::Reject("unknown command: get_fusion_status".into()),
+        );
+        let text = ask()
+            .await
+            .expect_err("an agent that rejects the probe is refused too")
+            .to_string();
+        assert_eq!(text, "unknown command: get_fusion_status");
+
+        assert_eq!(
+            fixture.mock.requests_of("get_fusion_status").len(),
+            3,
+            "each attempt asks the Agent itself rather than trusting a version string"
+        );
+        assert!(
+            fixture.mock.requests_of("prompt").is_empty(),
+            "no fusion task ever reached an Agent that refused the probe"
+        );
+    }
+
     fn prompt_args(fixture: &PipelineFixture) -> (String, String, String) {
         (
             "hello from the test".to_string(),
@@ -3788,6 +3943,109 @@ mod first_paint_weight {
             plain,
             crate::agent_bridge::queries::page_weight_as_sent(&entry),
             "nothing is removed for this client, so nothing is discounted"
+        );
+    }
+}
+
+#[cfg(test)]
+mod queries_tests {
+    use super::test_support::{mock_agent, Reply, TestHome};
+    use super::*;
+
+    /// A page the Agent answers with nothing is still a page: the envelope keeps
+    /// its `messages` key, so a client that reads `messages.length` sees zero
+    /// rather than an undefined field. The reader asks for one page and this side
+    /// does not slice again — the offsets travel unchanged, which is the whole
+    /// point of letting the Agent page (it stopped ignoring them).
+    #[tokio::test]
+    async fn a_page_that_answers_with_nothing_still_reads_as_an_empty_page() {
+        let _home = TestHome::new("queries-page-empty");
+        let mock = mock_agent();
+
+        mock.push("get_messages", Reply::Data(String::new()));
+        let value = get_session_messages_page("sess-1".to_string(), 40, 20)
+            .await
+            .expect("an empty page is not an error");
+        assert_eq!(value, serde_json::json!({ "messages": [] }));
+
+        let asked = mock.requests_of("get_messages");
+        assert_eq!(asked.len(), 1, "{asked:?}");
+        assert_eq!(asked[0].offset, Some(40));
+        assert_eq!(asked[0].limit, Some(20));
+
+        // A page that has rows is passed through as the Agent shaped it.
+        mock.push_data(
+            "get_messages",
+            serde_json::json!({ "messages": [{"role": "user", "content": "hi"}] }),
+        );
+        let value = get_session_messages_page("sess-1".to_string(), 0, 50)
+            .await
+            .expect("page");
+        assert_eq!(value["messages"][0]["content"], "hi");
+        assert_eq!(
+            mock.requests_of("get_messages").len(),
+            2,
+            "one request per page: the page is not re-read or re-sliced here"
+        );
+    }
+
+    /// An unknown phase is refused *before* the Agent is asked: the maintenance
+    /// dialog drives three named steps, and a typo must not reach a sessionless
+    /// `organize_database` call that could start work nobody asked for.
+    #[tokio::test]
+    async fn an_unknown_database_phase_is_refused_before_the_agent_is_asked() {
+        let _home = TestHome::new("queries-organize-unknown");
+        let mock = mock_agent();
+
+        let error = organize_agent_database("compact".to_string(), None)
+            .await
+            .expect_err("an unknown phase is refused");
+        assert!(
+            error
+                .to_string()
+                .contains("Unknown database organization phase"),
+            "{error}"
+        );
+        assert!(
+            mock.requests_of("organize_database").is_empty(),
+            "nothing is sent for a phase this build does not run"
+        );
+    }
+
+    /// The phase is what the Agent dispatches on, so it travels in the
+    /// instructions field; `plan`/`finish` are sessionless (empty id) while
+    /// `session` carries the id the frozen list is walking.
+    #[tokio::test]
+    async fn each_database_phase_travels_in_the_instructions_field() {
+        let _home = TestHome::new("queries-organize-phases");
+        let mock = mock_agent();
+
+        mock.push_data("organize_database", serde_json::json!({ "planned": 3 }));
+        let value = organize_agent_database("plan".to_string(), None)
+            .await
+            .expect("plan");
+        assert_eq!(value["planned"], 3, "the Agent's step report is returned");
+        assert_eq!(
+            mock.requests_of("organize_database")[0].custom_instructions,
+            "plan"
+        );
+        assert_eq!(mock.requests_of("organize_database")[0].session_id, "");
+
+        mock.push_data("organize_database", serde_json::json!({ "organized": 1 }));
+        organize_agent_database("session".to_string(), Some("sess-9".to_string()))
+            .await
+            .expect("session");
+        let asked = &mock.requests_of("organize_database")[1];
+        assert_eq!(asked.custom_instructions, "session");
+        assert_eq!(asked.session_id, "sess-9");
+
+        mock.push_data("organize_database", serde_json::json!({ "done": true }));
+        organize_agent_database("finish".to_string(), None)
+            .await
+            .expect("finish");
+        assert_eq!(
+            mock.requests_of("organize_database")[2].custom_instructions,
+            "finish"
         );
     }
 }

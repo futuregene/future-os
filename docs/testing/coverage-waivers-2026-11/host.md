@@ -2029,3 +2029,37 @@ was green twice (**2 495 passed / 0 failed / 15 ignored**, 490.22 s and 492.78 s
 The pairing test's own weakness stands unfixed and belongs to its owner: it
 asserts an error classification that a busy database can produce, so it reports
 contention as a mapping bug.
+
+### `application/archive_cleanup.rs` 22 → 0 — a whole file closed
+
+The highest uncovered *ratio* in the crate (22 of 57 executable lines) and the
+module the batch-archive test already calls into. It decides whether an archived
+conversation's Shell output may be dropped, and each of its promises was
+unmeasured:
+
+| promise | test |
+|---|---|
+| switched off means **nothing attempted** (the product default is **on** — `read_value(...).unwrap_or(true)`) | `cleanup_attempts_nothing_once_it_is_switched_off` |
+| a conversation that never reached an Agent needs no Agent call, and still counts as purged | `a_conversation_without_a_session_id_is_counted_and_skipped` |
+| a confirmed purge is recorded **only on terminal runs** | `a_confirmed_purge_marks_the_runs_and_is_not_repeated` |
+| a broken store is reported against the selection, never propagated | `a_store_failure_is_recorded_against_the_selection` |
+
+Two store behaviours had to be learned to write them, and both are worth
+knowing before writing another fixture here:
+
+- `store::create_thread` with `mode: "chat"` **always** resolves the chat
+  workspace and ignores `workspace_id` (`threads.rs:145`); only workspace mode
+  honours a named workspace, and the id must already exist in `workspaces`.
+- `store::mark_run_logs_purged` rewrites `status IN (terminal)` only. A *queued*
+  run takes the purge (the Agent was asked and confirmed) while its row stays
+  unmarked — so an assertion on `logs_purged_at` after a fresh `create_run` fails
+  for a real reason, not a fixture bug.
+
+Lane at that tree: **`host/src` 3 524 / 85 360** (from 3 546 / 85 225), suite
+**2 499 passed / 0 failed / 15 ignored** in 491.11 s, both legs green.
+
+The full pass then found **one** remaining uncovered line in this file — inside my
+own helper: the `"chat"` arm of a mode choice whose every caller passes a
+workspace. Removed rather than covered, so the file measures **0** (verified on a
+module-scoped instrumented pass, `archive_cleanup.rs: DA:0 = 0`). That removes
+one executable line, so the lane reads 3 523 on a pass taken after it.

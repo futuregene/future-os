@@ -119,19 +119,14 @@ mod tests {
         crate::store::test_support::seed_workspace(&home.path().join("workspaces"), name).id
     }
 
-    fn seed(workspace_id: Option<&str>, session: Option<&str>, with_run: bool) -> String {
+    fn seed(workspace_id: &str, session: Option<&str>, with_run: bool) -> String {
         // A chat conversation always resolves the *chat* workspace (its own
         // directory holds its Files tab), so enrolling one in a named workspace
         // takes workspace mode — the only path that honours `workspace_id`.
         let thread = crate::store::create_thread(crate::store::CreateThreadInput {
-            mode: if workspace_id.is_some() {
-                "workspace"
-            } else {
-                "chat"
-            }
-            .into(),
+            mode: "workspace".into(),
             title: Some("Chat".into()),
-            workspace_id: workspace_id.map(str::to_string),
+            workspace_id: Some(workspace_id.to_string()),
             workspace_path: None,
             workspace_name: None,
             agent_session_id: session.map(str::to_string),
@@ -166,7 +161,7 @@ mod tests {
         })
         .expect("switch the cleanup off");
         let workspace_id = workspace(&home, "ws-off");
-        let thread = seed(Some(&workspace_id), None, true);
+        let thread = seed(&workspace_id, None, true);
 
         assert_eq!(
             thread_tree_if_enabled(&thread).await,
@@ -198,8 +193,8 @@ mod tests {
         enable_cleanup();
 
         let workspace_id = workspace(&home, "ws-on");
-        let with_run = seed(Some(&workspace_id), None, true);
-        let _without_run = seed(Some(&workspace_id), None, false);
+        let with_run = seed(&workspace_id, None, true);
+        let _without_run = seed(&workspace_id, None, false);
 
         let report = thread_tree_if_enabled(&with_run).await;
         assert_eq!(
@@ -272,7 +267,7 @@ mod tests {
         });
         enable_cleanup();
         let workspace_id = workspace(&home, "ws-purge");
-        let thread = seed(Some(&workspace_id), Some("sess-purge"), true);
+        let thread = seed(&workspace_id, Some("sess-purge"), true);
         // `mark_run_logs_purged` only rewrites *terminal* runs: a running run's
         // log may still be written, so purging it is not a fact yet.
         let path = std::path::Path::new(&std::env::var("HOME").expect("test home"))

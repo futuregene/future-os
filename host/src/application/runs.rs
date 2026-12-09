@@ -587,6 +587,69 @@ mod tests {
         );
     }
 
+    /// The window is what a pushed live preview re-reads after a gap: the bounds
+    /// are inclusive on the run's own span (`after` against its end, `before`
+    /// against its start), and the answer is newest first so the caller can take
+    /// the head without sorting.
+    #[test]
+    fn a_run_window_is_inclusive_on_both_ends_and_answers_newest_first() {
+        let (_home, thread) = seeded("cmd_run_window");
+        let first = create_run(run_input(&thread.id, "run_first")).expect("first run");
+        let second = create_run(run_input(&thread.id, "run_second")).expect("second run");
+
+        let all = list_runs_in_window(thread.id.clone(), None, None).expect("window");
+        assert_eq!(all.len(), 2, "{all:?}");
+        assert_eq!(all[0].id, "run_second", "newest first");
+        assert_eq!(all[1].id, "run_first");
+
+        // A bound past every run's span keeps nothing: `after` is compared with
+        // the run's end, `before` with its start.
+        let after_end = list_runs_in_window(
+            thread.id.clone(),
+            Some(first.updated_at.max(second.updated_at) + 1),
+            None,
+        )
+        .expect("window");
+        assert!(after_end.is_empty(), "{after_end:?}");
+        let before_start = list_runs_in_window(
+            thread.id.clone(),
+            None,
+            Some(first.created_at.min(second.created_at) - 1),
+        )
+        .expect("window");
+        assert!(before_start.is_empty(), "{before_start:?}");
+
+        // Both bounds are inclusive: a run that starts exactly at `before` is in.
+        let at_the_edge = list_runs_in_window(
+            thread.id.clone(),
+            None,
+            Some(second.created_at.max(first.created_at)),
+        )
+        .expect("window");
+        assert_eq!(at_the_edge.len(), 2, "{at_the_edge:?}");
+
+        // Another conversation's runs are never in this window. A second
+        // `HomeGuard` would deadlock on the process-wide home lock, so the second
+        // conversation lives in the same store.
+        let other = crate::store::create_thread(store::CreateThreadInput {
+            mode: "chat".into(),
+            title: Some("Elsewhere".into()),
+            workspace_id: None,
+            workspace_path: None,
+            workspace_name: None,
+            agent_session_id: None,
+        })
+        .expect("second thread");
+        let elsewhere = create_run(run_input(&other.id, "run_elsewhere")).expect("run");
+        assert_eq!(elsewhere.thread_id, other.id);
+        let scoped = list_runs_in_window(thread.id.clone(), None, None).expect("window");
+        assert_eq!(
+            scoped.len(),
+            2,
+            "a window is scoped to its own conversation"
+        );
+    }
+
     /// The settle loop ends when the Agent stops reporting the conversation as
     /// streaming — not after a fixed wait. A conversation that is still
     /// streaming when the stop lands would otherwise let the archive that
