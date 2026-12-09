@@ -1067,4 +1067,179 @@ mod tests {
             .unwrap()
             .contains("outside-tool"));
     }
+
+    /// A transport is decided by which key is set. Every wrong combination is
+    /// named at the one place that holds the whole spec — before a process is
+    /// spawned or a connection attempted — and `endpoint` is that same decision
+    /// read back for a list row or an error message.
+    #[test]
+    fn a_spec_names_its_transport_and_refuses_every_mixed_configuration() {
+        let stdio: ServerSpec = serde_json::from_value(
+            serde_json::json!({"command": "rea", "args": ["--mcp", "serve"]}),
+        )
+        .unwrap();
+        assert_eq!(stdio.transport().unwrap(), Transport::Stdio);
+        assert_eq!(stdio.endpoint(), "rea --mcp serve");
+
+        let http: ServerSpec = serde_json::from_value(serde_json::json!({
+            "url": "https://mcp.test/sse",
+            "headers": {"Authorization": "Bearer token"},
+        }))
+        .unwrap();
+        assert_eq!(http.transport().unwrap(), Transport::Http);
+        assert_eq!(http.endpoint(), "https://mcp.test/sse");
+
+        // HTTP-only settings on a stdio server, process-only settings on an HTTP
+        // one, both keys, and neither: four mistakes, four different answers.
+        for (value, expected) in [
+            (
+                serde_json::json!({"command": "rea", "headers": {"A": "b"}}),
+                "sets \"headers\"",
+            ),
+            (
+                serde_json::json!({"url": "https://mcp.test/sse", "args": ["--x"]}),
+                "sets \"args\", \"env\" or \"cwd\"",
+            ),
+            (
+                serde_json::json!({"command": "rea", "url": "https://mcp.test/sse"}),
+                "not both",
+            ),
+            (serde_json::json!({}), "needs a \"command\""),
+        ] {
+            let spec: ServerSpec = serde_json::from_value(value.clone()).unwrap();
+            let error = spec.transport().unwrap_err();
+            assert!(
+                error.contains(expected),
+                "{value} must be refused with {expected:?}, got {error:?}"
+            );
+        }
+    }
+
+    /// The validation that runs before the registry is opened: a URL that is not
+    /// an HTTP endpoint and an environment entry that cannot be an environment
+    /// variable are refused with the server's name, and nothing is written.
+    #[test]
+    fn a_url_that_is_not_http_and_an_unusable_environment_entry_are_refused_unwritten() {
+        let fixture = tempfile::tempdir().unwrap();
+        let home = fixture.path();
+        let add_spec = |value: serde_json::Value| {
+            apply_mcp_mutation(
+                home,
+                McpMutation::Add {
+                    name: "remote".to_owned(),
+                    spec: Box::new(serde_json::from_value(value).unwrap()),
+                },
+                false,
+            )
+        };
+
+        let error = add_spec(serde_json::json!({"url": "ftp://mcp.test/listen"})).unwrap_err();
+        assert!(
+            error.contains("must start with http:// or https://"),
+            "{error}"
+        );
+        assert!(
+            !user_mcp_config_path(home).exists(),
+            "a refused spec must not create the registry"
+        );
+
+        let error =
+            add_spec(serde_json::json!({"command": "rea", "env": {"": "value"}})).unwrap_err();
+        assert!(error.contains("invalid environment entry"), "{error}");
+        let error =
+            add_spec(serde_json::json!({"command": "rea", "env": {"PORT": 8080}})).unwrap_err();
+        assert!(error.contains("invalid environment entry"), "{error}");
+        assert!(
+            !user_mcp_config_path(home).exists(),
+            "neither refusal may leave a registry behind"
+        );
+    }
+
+    /// A registry written as nothing but whitespace means "empty"; one that is not
+    /// JSON at all is an error that names the file, so an operator can find it.
+    #[test]
+    fn a_blank_registry_reads_as_empty_and_a_malformed_one_names_its_file() {
+        let fixture = tempfile::tempdir().unwrap();
+        let home = fixture.path();
+        let shared = user_mcp_config_path(home);
+        fs::create_dir_all(shared.parent().unwrap()).unwrap();
+
+        fs::write(&shared, b"  \n\t\n").unwrap();
+        assert!(load_mcp_config(home).unwrap().servers.is_empty());
+
+        fs::write(&shared, br#"{"servers": {"half": "#).unwrap();
+        let error = load_mcp_config(home).unwrap_err();
+        assert!(error.contains("is not valid"), "{error}");
+        assert!(
+            error.contains("mcp.json"),
+            "the message must name the file an operator has to fix: {error}"
+        );
+    }
+
+    /// The legacy reader refuses a registry above its byte cap from the stat
+    /// alone: a 16 MiB file is never read into memory to discover that it is too
+    /// large, and the refused file is left where the operator can see it.
+    #[test]
+    fn a_legacy_registry_above_the_byte_cap_is_refused_without_reading_it() {
+        let fixture = tempfile::tempdir().unwrap();
+        let home = fixture.path().join("future");
+        fs::create_dir_all(&home).unwrap();
+        let legacy = home.join(CONFIG_FILE);
+        let file = fs::File::create(&legacy).unwrap();
+        // Sparse: the length is what makes it too large, so nothing is allocated.
+        file.set_len(MAX_LEGACY_CONFIG_BYTES + 1).unwrap();
+        drop(file);
+
+        let error = prepare_mcp_config(&home).unwrap_err();
+        assert!(error.contains("too large"), "{error}");
+        assert!(legacy.exists(), "a refused registry is not deleted");
+    }
+
+    /// Migration re-reads the legacy body before deleting it. A writer that got
+    /// there first must not lose its registration: the difference is reported so
+    /// the next migration imports both.
+    #[test]
+    fn a_legacy_registry_that_changed_while_being_migrated_is_kept() {
+        let fixture = tempfile::tempdir().unwrap();
+        let home = fixture.path();
+        old_config(&home.join(CONFIG_FILE), &[("first", "one")]);
+        let legacy = LegacyRegistry::load(home).unwrap().unwrap();
+        // The other writer's registration lands after this migration read it.
+        old_config(
+            &home.join(CONFIG_FILE),
+            &[("first", "one"), ("second", "two")],
+        );
+
+        let error = legacy.clear_persisted_file().unwrap_err();
+        assert!(
+            error.contains("changed while it was being migrated"),
+            "{error}"
+        );
+        assert!(
+            home.join(CONFIG_FILE).exists(),
+            "the newer bytes are what the next migration has to import"
+        );
+    }
+
+    /// A legacy sandbox registry that cannot be decoded is reported and retained:
+    /// those bytes are what a fixed migration needs, and deleting them would drop
+    /// a registration nobody asked to lose.
+    #[test]
+    fn an_unreadable_legacy_sandbox_registry_is_retained_and_reported() {
+        let fixture = tempfile::tempdir().unwrap();
+        let home = fixture.path().join("future");
+        let legacy = home.join("sandbox-mcp").join(CONFIG_FILE);
+        fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+        fs::write(&legacy, b"{ not a registry").unwrap();
+
+        prepare_mcp_config(&home).unwrap();
+        assert!(
+            legacy.exists(),
+            "an unreadable legacy registry is not deleted"
+        );
+        assert!(
+            load_mcp_config(&home).unwrap().servers.is_empty(),
+            "nothing may be imported from bytes that could not be decoded"
+        );
+    }
 }

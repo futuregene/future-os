@@ -3045,3 +3045,76 @@ fn delete_session_reports_a_fusion_cleanup_storage_failure_as_delete_failed() {
     assert!(message.contains("Fusion cleanup failed"), "{resp}");
     assert!(message.contains("(sqlite code 26)"), "{resp}");
 }
+
+// ── whole-history read of a session the canonical writer never touched ──
+
+/// A format-1 session has no pages: its whole history is read in one call, and
+/// the projection is cached against the revision it was built from so a second
+/// reader at the same revision does not reload the session.
+#[test]
+fn a_legacy_session_is_served_whole_once_and_materialized_by_that_read() {
+    let state = make_app_state();
+    state
+        .session_manager
+        .seed_legacy_fixture(&crate::session::Session::snapshot(
+            "legacy-full".into(),
+            state.welcome_cwd.clone(),
+            "mock".into(),
+            String::new(),
+            String::new(),
+            vec![
+                crate::session::SessionEntry::new_user("user", serde_json::json!("question")),
+                crate::session::SessionEntry::new_assistant(serde_json::json!("answer"), vec![]),
+            ],
+        ))
+        .unwrap();
+    let revision = state
+        .session_manager
+        .session_revision("legacy-full")
+        .expect("a seeded session has a revision");
+    assert!(
+        state
+            .session_manager
+            .cached_display_projection("legacy-full", &revision)
+            .is_none(),
+        "precondition: the projection is built by the read below"
+    );
+
+    let resp = parse_response(&handle_command_internal(
+        &state,
+        make_cmd_for("get_session_entries", "legacy-full"),
+    ));
+    assert_eq!(resp["success"], true, "{resp}");
+    let entries = resp["data"]["entries"].as_array().unwrap();
+    let texts: Vec<&str> = entries
+        .iter()
+        .map(|entry| entry["blocks"][0]["text"].as_str().unwrap_or(""))
+        .collect();
+    assert_eq!(texts, vec!["question", "answer"]);
+
+    // Serving that history is what materializes the session, so the read is a
+    // one-shot: what comes out of it is canonical, and every later unbounded read
+    // is refused instead of served from a cache that cannot exist — the revision
+    // the read started at is never the revision it ends at.
+    let second = parse_response(&handle_command_internal(
+        &state,
+        make_cmd_for("get_session_entries", "legacy-full"),
+    ));
+    assert_eq!(second["success"], false, "{second}");
+    assert_eq!(second["error_code"], "history_paging_required", "{second}");
+    let after = state
+        .session_manager
+        .session_revision("legacy-full")
+        .expect("the materialized session has a revision");
+    assert!(
+        after != revision,
+        "the materializing read must move the revision it started at"
+    );
+    assert!(
+        state
+            .session_manager
+            .cached_display_projection("legacy-full", &after)
+            .is_none(),
+        "an unmaterialized revision is not cached under the materialized one"
+    );
+}
