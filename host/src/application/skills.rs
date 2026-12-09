@@ -203,4 +203,36 @@ mod tests {
         assert!(!uninstall_skill("absent".into()).await.expect("uninstall"));
         script_mock_agent(MockScript::default());
     }
+
+    /// The page's guide comes from this module, and it is a platform call
+    /// (not an agent one): the delegation is what the onboarding banner goes
+    /// through, so it is exercised against a local platform here rather than
+    /// asserted to exist.
+    #[tokio::test]
+    async fn the_skill_guide_is_fetched_through_the_platform_delegation() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0u8; 1024];
+            let count = stream.read(&mut request).unwrap();
+            assert!(String::from_utf8_lossy(&request[..count]).contains("/client/v1/guide"));
+            let body = r#"{"links":{"help":"https://future-os.cn/help"}}"#;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(response.as_bytes()).unwrap();
+        });
+        let _home = crate::auth_store::test_support::HomeGuard::new("cmd-skills-guide");
+        crate::auth_store::set_future_base_url(&format!("{url}/api")).unwrap();
+
+        let guide = get_skill_guide().await.expect("the guide is returned");
+        assert_eq!(guide.links.help, "https://future-os.cn/help");
+        assert_eq!(
+            guide.skills.coach_prompt.en, "",
+            "a document that omits the skills section leaves it empty"
+        );
+    }
 }
