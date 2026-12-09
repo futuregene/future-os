@@ -170,6 +170,19 @@ mod tests {
     use crate::auth_store::test_support::HomeGuard;
     use crate::store;
 
+    /// The storage timing event (`desktop_storage_completed`) is a `debug!`,
+    /// and its field values are only *evaluated* when a subscriber has that
+    /// level enabled; the one the app installs process-wide is at `info!`. A
+    /// thread-local default at DEBUG executes them for the calls below.
+    fn debug_events() -> tracing::subscriber::DefaultGuard {
+        tracing::subscriber::set_default(
+            tracing_subscriber::fmt()
+                .with_max_level(tracing::Level::DEBUG)
+                .with_writer(std::io::sink)
+                .finish(),
+        )
+    }
+
     fn seeded(label: &str) -> (HomeGuard, store::ThreadRecord) {
         let home = HomeGuard::new(label);
         crate::store::initialize_app_store().expect("init store");
@@ -245,17 +258,24 @@ mod tests {
                 ("abort_run", serde_json::json!({ "threadId": "x" })),
                 ("list_run_events_since", serde_json::json!({ "runId": "x" })),
                 ("list_tool_outputs", serde_json::json!({ "runId": "x" })),
-                // The paged run read satisfies its first two arguments so the
-                // *last* one is what fails.
+                // Both window bounds are `Option`s, so a *missing* key is a
+                // legitimate `None` and the body would be valid; the last one
+                // is given a wrong type instead.
                 (
                     "list_runs",
-                    serde_json::json!({ "threadId": "x", "after": null }),
+                    serde_json::json!({ "threadId": "x", "after": null, "before": "x" }),
                 ),
                 ("cancel_queued_run", serde_json::json!({ "threadId": "x" })),
                 ("release_queued_run", serde_json::json!({ "threadId": "x" })),
+                // `choice` is an `Option` too: wrong-typed, not missing.
                 (
                     "edit_queued_run",
-                    serde_json::json!({ "threadId": "x", "runId": "r", "message": "m" }),
+                    serde_json::json!({
+                        "threadId": "x",
+                        "runId": "r",
+                        "message": "m",
+                        "choice": 5,
+                    }),
                 ),
             ],
         );
@@ -287,6 +307,7 @@ mod tests {
     #[tokio::test]
     async fn run_read_wrappers_round_trip() {
         let (_home, thread) = seeded("cmd_runs");
+        let _debug = debug_events();
         let created = create_run(run_input(&thread.id, "run_1"))
             .await
             .expect("create run");

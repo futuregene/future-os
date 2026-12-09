@@ -84,11 +84,11 @@ mod tests {
             .env("GIT_COMMITTER_EMAIL", "fixture@example.com")
             .output()
             .expect("run git");
-        assert!(
-            output.status.success(),
-            "git {args:?} failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        // Hoisted: the format arguments of an `assert!` are only evaluated when
+        // it fails, so an inline `from_utf8_lossy` is a line no green run ever
+        // executes.
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        assert!(output.status.success(), "git {args:?} failed: {stderr}");
         String::from_utf8_lossy(&output.stdout).trim().to_string()
     }
 

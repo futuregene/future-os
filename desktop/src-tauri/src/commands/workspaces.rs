@@ -107,8 +107,18 @@ mod tests {
     #[test]
     fn async_command_wrapper_rejects_malformed_body() {
         crate::commands::ipc_harness::assert_all_reject_bad_body(
+            tauri::generate_handler![delete_workspace, archive_workspace],
+            &["delete_workspace", "archive_workspace"],
+        );
+        // `delete_scope` is an `Option`, so the second argument is failed by a
+        // wrong type rather than by a missing key — that is the `?` the macro
+        // attributes to the attribute line.
+        crate::commands::ipc_harness::assert_all_reject_bodies(
             tauri::generate_handler![delete_workspace],
-            &["delete_workspace"],
+            &[(
+                "delete_workspace",
+                serde_json::json!({ "workspaceId": "w", "deleteScope": 5 }),
+            )],
         );
     }
 

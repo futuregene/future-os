@@ -175,6 +175,20 @@ mod tests {
     }
 
     #[test]
+    fn the_organizer_wrapper_rejects_a_body_missing_its_last_argument() {
+        // `sessionId` is an `Option`; a wrong-typed value is what reaches the
+        // wrapper's final `?` (the empty body fails `phase`, one argument
+        // earlier, on the signature line).
+        crate::commands::ipc_harness::assert_all_reject_bodies(
+            tauri::generate_handler![organize_agent_database],
+            &[(
+                "organize_agent_database",
+                serde_json::json!({ "phase": "plan", "sessionId": 7 }),
+            )],
+        );
+    }
+
+    #[test]
     fn get_future_environment_classifies_the_resolved_platform() {
         let _home = HomeGuard::new("cmd-env");
         // No auth.json yet: resolves to the default (production) platform.
