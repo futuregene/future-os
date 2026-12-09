@@ -29,6 +29,9 @@ mod read_page_tests;
 mod runtime_broker_tests;
 
 #[cfg(all(test, not(miri)))]
+mod runtime_recovery_tests;
+
+#[cfg(all(test, not(miri)))]
 mod runtime_push_tests;
 
 #[cfg(all(test, not(miri)))]

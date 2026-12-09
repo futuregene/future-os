@@ -378,10 +378,23 @@ pub(crate) struct BrokerHost {
     pub labels: StdMutex<Vec<(String, Option<String>, Option<String>)>>,
     /// The grant a refresh answers with, so a renewal test can watch it land.
     pub refreshed: StdMutex<Option<Refreshed>>,
+    /// A refresh answer a test chose instead of the ordinary renewal — a grant
+    /// that arrives already lapsed, say. Persisted rather than taken, because
+    /// "the platform keeps answering the same way" is what such a test is about.
+    pub refreshed_answer: StdMutex<Option<Refreshed>>,
+    /// What a claim answers, and how many upserts reached the store.
+    pub claimed: StdMutex<Option<Claimed>>,
+    pub upserted: AtomicUsize,
+    /// A store that refuses the rotated grant: the retry rung's subject.
+    pub refuse_updates: std::sync::atomic::AtomicBool,
+    /// Where a refresh says the relay is. The book's own address is not used:
+    /// a fresh pairing refreshes *before* anything is stored.
+    pub nats_url: StdMutex<String>,
 }
 
 impl BrokerHost {
     pub(crate) fn new(creds: PeerCreds) -> Arc<Self> {
+        let creds_url = creds.nats_url.clone();
         Arc::new(Self {
             book: StdMutex::new(PeerBook {
                 peers: vec![PeerRecord {
@@ -396,12 +409,28 @@ impl BrokerHost {
             refreshes: AtomicUsize::new(0),
             labels: StdMutex::new(Vec::new()),
             refreshed: StdMutex::new(None),
+            refreshed_answer: StdMutex::new(None),
+            claimed: StdMutex::new(None),
+            upserted: AtomicUsize::new(0),
+            refuse_updates: std::sync::atomic::AtomicBool::new(false),
+            nats_url: StdMutex::new(creds_url),
         })
     }
 
     /// The pairing as the book holds it now (after a refresh, say).
     pub(crate) fn creds(&self) -> PeerCreds {
         self.book.lock().unwrap().peers[0].creds.clone()
+    }
+
+    /// One host's stored credential, wherever it sits in the book.
+    pub(crate) fn creds_of(&self, desktop_id: &str) -> Option<PeerCreds> {
+        self.book
+            .lock()
+            .unwrap()
+            .peers
+            .iter()
+            .find(|record| record.creds.desktop_id == desktop_id)
+            .map(|record| record.creds.clone())
     }
 }
 
@@ -419,6 +448,7 @@ impl ClientHost for BrokerHost {
         Ok(self.book.lock().unwrap().clone())
     }
     fn upsert(&self, creds: PeerCreds) -> Result<(), crate::Error> {
+        self.upserted.fetch_add(1, Ordering::SeqCst);
         self.book.lock().unwrap().peers.push(PeerRecord {
             creds,
             label: Default::default(),
@@ -432,6 +462,9 @@ impl ClientHost for BrokerHost {
     ) -> Result<bool, crate::Error> {
         self.updates.fetch_add(1, Ordering::SeqCst);
         *self.refreshed.lock().unwrap() = Some(fresh.clone());
+        if self.refuse_updates.load(Ordering::SeqCst) {
+            return Ok(false);
+        }
         let mut book = self.book.lock().unwrap();
         let Some(record) = book
             .peers
@@ -497,20 +530,25 @@ impl ClientHost for BrokerHost {
         _: &'a str,
         _: &'a str,
     ) -> BoxFuture<'a, Result<Claimed, crate::Error>> {
-        async {
-            Err(crate::Error::Message(
-                "the fixture host is already paired".into(),
-            ))
+        async move {
+            self.claimed
+                .lock()
+                .unwrap()
+                .take()
+                .ok_or_else(|| crate::Error::Message("the fixture host is already paired".into()))
         }
         .boxed()
     }
     fn refresh<'a>(&'a self, _: &'a PeerCreds) -> BoxFuture<'a, Result<Refreshed, crate::Error>> {
         async move {
             self.refreshes.fetch_add(1, Ordering::SeqCst);
+            if let Some(answer) = self.refreshed_answer.lock().unwrap().clone() {
+                return Ok(answer);
+            }
             Ok(Refreshed {
                 user_jwt: "renewed-token-fixture".into(),
-                nats_url: self.creds().nats_url.clone(),
-                nats_ws_url: self.creds().nats_ws_url.clone(),
+                nats_url: self.nats_url.lock().unwrap().clone(),
+                nats_ws_url: "ws://127.0.0.1:1".into(),
                 jwt_expires_at: now_secs() + 3600,
             })
         }
