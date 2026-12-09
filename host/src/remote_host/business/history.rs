@@ -824,6 +824,233 @@ mod tests {
         super::execute(&cmd, &sink).await;
     }
 
+    /// The entries page a current Agent answers with carries a total, and the
+    /// remote restates the absolute cursor from it — the same rule the message
+    /// page follows, on the row list a lean client reads.
+    #[tokio::test]
+    async fn an_entries_page_restates_the_absolute_cursor_from_the_agents_total() {
+        use crate::remote::test_support::RecordingSink;
+        use crate::test_support::agent::{mock_agent, TestHome};
+        use future_remote_protocol::IncomingCmd;
+        use serde_json::json;
+
+        let _home = TestHome::new("bridge-history-entries-page");
+        let mock = mock_agent();
+        let sink = RecordingSink::default();
+        let entry = |id: &str| {
+            json!({
+                "id": id,
+                "kind": "message",
+                "role": "user",
+                "createdAtMs": 1_700_000_000_000i64,
+                "blocks": []
+            })
+        };
+        mock.script(
+            "get_session_entries",
+            true,
+            json!({
+                "entries": [entry("e3"), entry("e4")],
+                "hasMore": true,
+                "nextOffset": 5,
+                "total": 9
+            }),
+            "",
+        );
+
+        super::execute(
+            &IncomingCmd {
+                cmd_type: "get_session_entries".into(),
+                id: "entries-page".into(),
+                session_id: "sess-entries".into(),
+                offset: 3,
+                limit: 2,
+                ..Default::default()
+            },
+            &sink,
+        )
+        .await;
+
+        let (ok, value, error) = sink.last();
+        assert!(ok, "{error:?}");
+        assert_eq!(
+            value["entries"].as_array().map(Vec::len),
+            Some(2),
+            "{value}"
+        );
+        assert_eq!(
+            value["offset"],
+            json!(3),
+            "the page starts where it was asked to"
+        );
+        assert_eq!(value["nextOffset"], json!(5), "{value}");
+        assert_eq!(value["total"], json!(9));
+        assert_eq!(
+            value["hasMore"],
+            json!(true),
+            "four rows are still behind this page: {value}"
+        );
+    }
+
+    /// A continuation page is a cursor read, not a second replay: the client
+    /// sends `offset` counting what it already has, the seek starts at
+    /// `offset - 1`, and when the answer really begins at `offset` it is used
+    /// as-is — with the same pagination envelope a full read would have given it,
+    /// or the client would ask for this page forever.
+    #[tokio::test]
+    async fn a_continuation_page_seeks_and_keeps_the_envelope_a_full_read_would_give() {
+        use crate::remote::test_support::RecordingSink;
+        use crate::test_support::agent::{mock_agent, TestHome};
+        use future_remote_protocol::IncomingCmd;
+        use serde_json::json;
+
+        let _home = TestHome::new("bridge-history-seek-hit");
+        let mock = mock_agent();
+        let sink = RecordingSink::default();
+        mock.script(
+            "get_events_since",
+            true,
+            json!({
+                "events": [{ "idx": 5, "kind": "delta", "data": "five" }],
+                "watermark": 7,
+                "projection": { "cursor": 4 },
+                "hasMore": true
+            }),
+            "",
+        );
+
+        super::execute(
+            &IncomingCmd {
+                cmd_type: "get_events_since".into(),
+                id: "seek-hit".into(),
+                session_id: "sess-seek".into(),
+                run_id: "run-seek".into(),
+                chunked_read: true,
+                offset: 5,
+                limit: 2,
+                since_idx: -1,
+                ..Default::default()
+            },
+            &sink,
+        )
+        .await;
+
+        let (ok, value, error) = sink.last();
+        assert!(ok, "{error:?}");
+        assert_eq!(
+            mock.requests_of("get_events_since").len(),
+            1,
+            "a seek that lands where it was asked must not replay the run"
+        );
+        let events = value["events"].as_array().expect("events");
+        assert_eq!(events.len(), 1, "{value}");
+        assert_eq!(events[0]["idx"], json!(5));
+        assert_eq!(value["offset"], json!(5), "{value}");
+        assert_eq!(
+            value["nextOffset"],
+            json!(6),
+            "the cursor advances by what was delivered: {value}"
+        );
+        assert_eq!(
+            value["total"],
+            json!(8),
+            "the run has watermark + 1 events in it: {value}"
+        );
+        assert_eq!(value["watermark"], json!(7));
+        assert_eq!(value["nextSinceIdx"], json!(5));
+        assert_eq!(
+            value["hasMore"],
+            json!(true),
+            "the run has more after this page: {value}"
+        );
+
+        let asked = &mock.requests_of("get_events_since")[0];
+        assert_eq!(
+            asked.since_idx, 4,
+            "the seek begins one before the cursor, because a dense log starts at 0"
+        );
+    }
+
+    /// A seek that lands somewhere else — a gapped or multi-epoch log — falls
+    /// back to the full read, which is the old behaviour spelled out. The client
+    /// gets `offset` rows either way; what it must not get is a page numbered as
+    /// if no seek had happened.
+    #[tokio::test]
+    async fn a_seek_that_lands_elsewhere_falls_back_to_the_full_replay() {
+        use crate::remote::test_support::RecordingSink;
+        use crate::test_support::agent::{mock_agent, TestHome};
+        use future_remote_protocol::IncomingCmd;
+        use serde_json::json;
+
+        let _home = TestHome::new("bridge-history-seek-miss");
+        let mock = mock_agent();
+        let sink = RecordingSink::default();
+        // The seek answer begins somewhere the caller did not ask for.
+        mock.script(
+            "get_events_since",
+            true,
+            json!({
+                "events": [{ "idx": 99, "kind": "delta", "data": "elsewhere" }],
+                "watermark": 100,
+                "projection": { "cursor": 98 },
+                "hasMore": false
+            }),
+            "",
+        );
+        // The full replay the handler falls back to.
+        mock.script(
+            "get_events_since",
+            true,
+            json!({
+                "events": [
+                    { "idx": 0, "kind": "delta", "data": "a" },
+                    { "idx": 1, "kind": "delta", "data": "b" },
+                    { "idx": 2, "kind": "delta", "data": "c" }
+                ],
+                "watermark": 2,
+                "projection": { "cursor": 0 },
+                "hasMore": false
+            }),
+            "",
+        );
+
+        super::execute(
+            &IncomingCmd {
+                cmd_type: "get_events_since".into(),
+                id: "seek-miss".into(),
+                session_id: "sess-seek-miss".into(),
+                run_id: "run-seek-miss".into(),
+                chunked_read: true,
+                offset: 2,
+                limit: 2,
+                since_idx: -1,
+                ..Default::default()
+            },
+            &sink,
+        )
+        .await;
+
+        let (ok, value, error) = sink.last();
+        assert!(ok, "{error:?}");
+        assert_eq!(
+            mock.requests_of("get_events_since").len(),
+            2,
+            "the miss is what makes the second (full) read happen"
+        );
+        let events = value["events"].as_array().expect("events");
+        assert_eq!(
+            events.first().and_then(|event| event["idx"].as_i64()),
+            Some(2),
+            "the fallback page resumes at the event the client has not seen: {value}"
+        );
+        assert_eq!(value["offset"], json!(2), "{value}");
+        assert_eq!(
+            value["hasMore"],
+            json!(false),
+            "a settled three-event run has nothing behind this page: {value}"
+        );
+    }
+
     /// A paged read from a current Agent carries its own total, and the remote
     /// restates the absolute cursor from it. The rows are the page the Agent
     /// resolved — re-slicing here would shift every later page by `offset` twice
