@@ -268,6 +268,11 @@ describe("sending", () => {
     ["A message can contain at most 10 images.", "t:attachment.errors.attachment_image_count"],
     // The connection was handed over under the send: nothing was delivered.
     ["client_closed", "t:chat.sendOffline"],
+    // The link is up but the paired desktop has not proven it is there, so the
+    // client answers every request with this code until its next heartbeat. The
+    // outbox still holds the message, so the sentence says "not yet" rather than
+    // showing the bare code as a send fault (reported 2026-12-09).
+    ["communication_frozen", "t:chat.sendOffline"],
   ])("a failed send reports %s and hands the draft back", async (error, expectedToast) => {
     const remote = remoteFor({ sendMessage: jest.fn(async () => { throw new Error(error); }) });
     const { setAttachments, setMessage, setTransferProgress } = mount({ remote, message: "keep me", attachments: [attachment] });

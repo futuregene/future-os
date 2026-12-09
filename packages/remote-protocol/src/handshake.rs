@@ -60,6 +60,12 @@ pub fn advertised_features(terminal: bool) -> Vec<&'static str> {
         "fork_v1",
         "tasks_v1",
         "task_deps_v1",
+        // Files may be added to a message that is already waiting, in the place
+        // it holds: `edit_queued_run` carries the uploads and the Agent appends
+        // them to the accepted prompt. Without the flag a phone has to cancel the
+        // row and send it again — which re-uploads every file it already carried
+        // and puts the amended message at the back of a queue the reader ordered.
+        "queued_attachments_v1",
         // A chunk's bytes may travel outside the JSON reply, behind a
         // length-prefixed header, instead of base64 inside it. Advertised rather
         // than merely honoured because the client gates its declaration on this

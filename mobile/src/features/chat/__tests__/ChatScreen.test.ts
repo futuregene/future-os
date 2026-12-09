@@ -106,7 +106,10 @@ const mockRemote = {
   getQueue: jest.fn<Promise<SessionQueueSnapshot>, [string]>(async () => ({ acks: [], rows: [] })),
   cancelQueuedRun: jest.fn<Promise<void>, [string, string]>(async () => {}),
   releaseQueuedRun: jest.fn<Promise<void>, [string, string]>(async () => {}),
-  editQueuedRun: jest.fn<Promise<void>, [string, string, string, unknown?]>(async () => {}),
+  editQueuedRun: jest.fn<Promise<void>, [string, string, string, unknown?, unknown?]>(async () => {}),
+  // Files for a message that is already waiting: uploaded first, named in the
+  // edit that follows. The id is all the desktop needs; the bytes are its own.
+  uploadPromptAttachments: jest.fn<Promise<{ uploadId: string }[]>, [unknown[]]>(async () => []),
   // A waiting message's files are copied down before the row is cancelled, so an
   // edit can send them again. These are the same transfer calls `retryMessage`
   // makes for a sent message's attachments.
@@ -324,6 +327,7 @@ beforeEach(async () => {
   mockRemote.cancelQueuedRun.mockReset().mockResolvedValue(undefined);
   mockRemote.releaseQueuedRun.mockReset().mockResolvedValue(undefined);
   mockRemote.editQueuedRun.mockReset().mockResolvedValue(undefined);
+  mockRemote.uploadPromptAttachments.mockReset().mockResolvedValue([]);
   mockRemote.loadOlderTimeline.mockReset().mockResolvedValue([]);
   mockRemote.dismissSessionChoice.mockReset().mockResolvedValue(undefined);
   mockDraft.message = "";
@@ -1869,6 +1873,106 @@ test("adding a photo to a waiting message sends the kept files with it", async (
   expect(sent[0]).toBe("look");
   expect(sent[1]!.map(item => (item as { name: string }).name)).toEqual(["shot.png", "new.png"]);
   expect(sent[3]).toEqual({ busyPolicy: QUEUED_SEND_POLICY });
+});
+
+/**
+ * A desktop that can add files to a waiting message does exactly that.
+ *
+ * The photo goes up on its own, then one edit names it — so the row keeps the
+ * place it was given, nothing it already carried is uploaded again, and the
+ * composer's prompt lane is never entered. That last part is the report this
+ * answers (2026-12-09): adding a photo while a previous message was still on its
+ * way answered "the previous message is still sending", and the cancel-and-send
+ * again it was falling back on also re-uploaded every file the row carried over a
+ * phone link.
+ */
+test("adding a photo to a waiting message edits it in place, keeping its place", async () => {
+  const remoteFiles = jest.requireMock("../../../remote/files") as {
+    pickAttachments: jest.Mock;
+  };
+  remoteFiles.pickAttachments.mockResolvedValueOnce([
+    {
+      kind: "image",
+      localUri: "file:///cache/new.png",
+      mimeType: "image/png",
+      name: "new.png",
+      originalSize: 100,
+      transferSize: 100,
+    },
+  ]);
+  mockRemote.capabilities = new Set(["queued_attachments_v1"]);
+  mockRemote.uploadPromptAttachments.mockResolvedValueOnce([{ uploadId: "upload-1" }]);
+  await mountWithQueue([
+    queueRow({ attachments: [queuedPhoto], runId: "run_a", text: "look" }),
+  ]);
+
+  await act(async () => {
+    tree.root.findByType(ComposerDock).props.onQueueAddAttachments("run_a");
+  });
+  const menu = tree.root.findByType(AttachmentSourceMenu);
+  await act(async () => { menu.props.onPick("files"); });
+  await settleQueue();
+
+  // Only the new file travels up, and only its id travels on to the edit.
+  expect(mockRemote.uploadPromptAttachments).toHaveBeenCalledWith([
+    expect.objectContaining({ name: "new.png" }),
+  ]);
+  expect(mockRemote.editQueuedRun).toHaveBeenCalledWith(
+    "history",
+    "run_a",
+    "look",
+    undefined,
+    [{ uploadId: "upload-1" }],
+  );
+  // The row never left the queue, nothing was re-sent, and the kept file was
+  // never copied down: the session still holds it by path.
+  expect(mockRemote.cancelQueuedRun).not.toHaveBeenCalled();
+  expect(mockRemote.sendMessage).not.toHaveBeenCalled();
+  expect(mockRemote.prepareAttachment).not.toHaveBeenCalled();
+  // The photo is the row's now, not a draft the next send would carry twice.
+  expect(attachmentsInBox()).toEqual([]);
+});
+
+/**
+ * The in-place add can be refused too — most often because the row left the queue
+ * while the picker was open. Whatever the reason, the files the reader picked are
+ * still theirs: they land in the message box, once, and the row is not cancelled
+ * behind their back as a second attempt.
+ */
+test("a photo the in-place add could not place stays in the message box", async () => {
+  const toast = jest.spyOn(chatUtils, "showToast").mockImplementation(() => {});
+  const remoteFiles = jest.requireMock("../../../remote/files") as {
+    pickAttachments: jest.Mock;
+  };
+  remoteFiles.pickAttachments.mockResolvedValueOnce([
+    {
+      kind: "image",
+      localUri: "file:///cache/new.png",
+      mimeType: "image/png",
+      name: "new.png",
+      originalSize: 100,
+      transferSize: 100,
+    },
+  ]);
+  mockRemote.capabilities = new Set(["queued_attachments_v1"]);
+  mockRemote.uploadPromptAttachments.mockResolvedValueOnce([{ uploadId: "upload-1" }]);
+  await mountWithQueue([queueRow({ attachments: [], runId: "run_a", text: "look" })]);
+  mockRemote.editQueuedRun.mockRejectedValueOnce(
+    new Error("Future Agent did not change the queued message: run `run_a` is not queued"),
+  );
+
+  await act(async () => {
+    tree.root.findByType(ComposerDock).props.onQueueAddAttachments("run_a");
+  });
+  const menu = tree.root.findByType(AttachmentSourceMenu);
+  await act(async () => { menu.props.onPick("files"); });
+  await settleQueue();
+
+  expect(mockRemote.cancelQueuedRun).not.toHaveBeenCalled();
+  expect(mockRemote.sendMessage).not.toHaveBeenCalled();
+  expect(attachmentsInBox()).toEqual(["new.png"]);
+  expect(toast).toHaveBeenCalled();
+  toast.mockRestore();
 });
 
 /** What the message box holds after every update the screen made to it. */

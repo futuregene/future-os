@@ -2,9 +2,10 @@ import type { Dispatch, MutableRefObject, SetStateAction } from "react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { MAX_PROMPT_MESSAGE_BYTES, randomId, utf8Bytes } from "./codec";
 import { isDeferredRequestError, isTransientNatsRequestError, type RemoteClient } from "./client";
+import type { QueuedAttachmentUpload } from "./sessionQueue";
 import { clearSessionDraftIfMatches } from "./draftStorage";
 import { desktopDraftKey } from "./desktopDraftKey";
-import { uploadAttachments } from "./files";
+import { uploadAttachments as uploadTransferAttachments } from "./files";
 import {
   clearPendingContinuation,
   discardPendingContinuation,
@@ -141,7 +142,7 @@ async function deliverPendingPrompt(
     (!pending.bridgeInstanceId || pending.bridgeInstanceId !== client.accessIdentity)
   )
     throw new Error("remote_access_changed");
-  const uploaded = await uploadAttachments(client, pending.attachments, onUploadProgress);
+  const uploaded = await uploadTransferAttachments(client, pending.attachments, onUploadProgress);
   assertCurrentPairing();
   return (
     await client.requestRetry<PromptAck>(
@@ -509,6 +510,39 @@ export function usePromptOutbox({
     ],
   );
 
+  /**
+   * Upload files that are meant for a message already waiting on the session.
+   *
+   * Adding a file to a queued row is not a send: the phone uploads the bytes and
+   * then names them in an in-place edit, so this deliberately does not take the
+   * prompt lane. A reader adding a photo while another message is on its way must
+   * not be told "the previous message is still sending" — that sentence was the
+   * whole answer to a "+" that had nothing to do with the message in flight
+   * (reported 2026-12-09).
+   *
+   * The pairing is re-checked after the transfer: the bytes belong to the machine
+   * that answered them, and a link re-paired mid-upload leaves an upload on
+   * another machine. The caller is told so, rather than having its edit addressed
+   * at a desktop that never received the file.
+   */
+  const uploadAttachments = useCallback(async (
+    attachments: MobileAttachment[],
+    onUploadProgress?: (completedBytes: number, totalBytes: number) => void,
+  ): Promise<QueuedAttachmentUpload[]> => {
+    if (attachments.length === 0) return [];
+    const client = clientRef.current;
+    const credentials = credentialsRef.current;
+    if (!client || !credentials) throw new Error("not_connected");
+    if (!fileTransferSupported) throw new Error("attachment_unsupported_desktop");
+    const uploaded = await uploadTransferAttachments(client, attachments, onUploadProgress);
+    const current = credentialsRef.current;
+    if (clientRef.current !== client || !current || !pendingMatchesCredentials(credentials, current))
+      throw new Error("pairing_changed");
+    return uploaded
+      .map(item => ({ uploadId: item.uploadId ?? "" }))
+      .filter(item => item.uploadId.length > 0);
+  }, [clientRef, credentialsRef, fileTransferSupported]);
+
   const recoverPendingPrompt = useCallback(async () => {
     if (sendingRef.current) return;
     if (pendingRecoveryRef.current) return pendingRecoveryRef.current;
@@ -725,5 +759,5 @@ export function usePromptOutbox({
     return () => { active = false; };
   }, [phase, businessReady, recordError, recoverPendingContinuation, recoverPendingPrompt]);
 
-  return { sending, sendMessage, continueRun };
+  return { sending, sendMessage, uploadAttachments, continueRun };
 }

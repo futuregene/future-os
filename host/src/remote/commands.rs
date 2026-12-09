@@ -680,6 +680,10 @@ mod bridge_tests {
                 "fork_v1",
                 "tasks_v1",
                 "task_deps_v1",
+                // A waiting message's files can be added to (and only added to)
+                // in place, so the phone's "+" on a queued row does not have to
+                // cancel it and send it again at the back of the queue.
+                "queued_attachments_v1",
                 // Advertised, not merely honoured: a client only declares the
                 // frame carrier after finding it here.
                 "read_binary_v1",
