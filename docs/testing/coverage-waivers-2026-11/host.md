@@ -1794,3 +1794,60 @@ each). All are inside the retry/consultation machinery (`866-895`: provider and
 budget failure *inside* the retry loop; `1213-1219`: the answer-only lineage
 sub-branch), except `121` (the panicking-executor arm), which stays OPEN until a
 `cfg(test)` seam exists.
+
+### Anchor at `8f77f77cc` — a revisit's sources, and a flake named twice
+
+| | tip | suite | `host/src` DA:0 |
+|---|---|---|---:|
+| previous anchor | `1327e48ea` | 2 462 passed / 0 failed / 15 ignored | 3 783 |
+| **current** | **`8f77f77cc`** | **2 463 passed / 0 failed / 15 ignored** (601.25 s) | **3 779** |
+
+Artifact `coverage/2026-12/host9b/ledger-f3.info` with `f3-suite.log` (`suite exit=0`).
+Recompute: `python3 /tmp/tot2.py coverage/2026-12/host9b/ledger-f3.info` →
+`host/src 3779/84353`. `fusion.rs` **190**.
+
+The attributable part is `fusion.rs` **197 → 190** (−7, `1213-1219` now hit); the
+lane total moved −4, the rest of that being the ±3 jitter this crate shows
+between passes on a loaded box.
+
+#### `fusion.rs:1213-1219` — a sealed follow-up cites the previous request
+
+`execute` adds `lineage.previous_input.parent_request` to the task list that
+`answer::validate_sources` checks against. Nothing reached it: the only
+answer-only fixture had no lineage, and `Store::prepare_with_revisit` refuses a
+revisit without a **completed** compatible decision in the same conversation.
+
+The test therefore does the whole thing: runs a first answer-only decision to
+`delivering`, marks it `delivered` through the store, then prepares a sealed
+follow-up whose source check quotes a phrase only the *previous* request
+contains (`parity budget`). It can only pass by treating that request as
+supplied — if the second task were dropped, the check would fail on line 71 of
+`answer.rs`.
+
+Three product rules surfaced and are now pinned by the fixture:
+
+- a closed answer's scope **is** its parent request: `question` must equal
+  `parent_request` or `ConsultationInput::validate` refuses the row;
+- a reopen must carry `decision_update` (`Reopened decision requires
+  decision_update`), and `maintain` additionally requires the answer to be
+  unchanged from the prior conclusion;
+- a sealed follow-up is recognised by `answer_only` + a new parent run + a
+  different parent request, which is what lets the question change legally.
+
+#### Two red passes in `tasks`, same mechanism
+
+Two full runs in this session were red, both in a module this lane does not own:
+
+| test | assertion | observed |
+|---|---|---|
+| `tasks::tests::a_command_past_its_deadline_is_killed_and_reported_as_a_timeout` (`tasks.rs:1639`) | `elapsed < 3 s` for a 1 s deadline | 5.36 s |
+| `tasks::tests::a_killed_command_takes_its_children_with_it` (`tasks.rs:1694`) | same | 5.37 s |
+
+Both observations equal the child's own lifetime (`SLEEP_FIVE`), which is the
+tell: the command's kill only happens when `tokio::time::timeout` **wins** the
+race (`tasks.rs:878`), so a timer that arrives late leaves `child.wait()`
+resolving normally — no kill, no timeout, elapsed = the full sleep. This is
+timer starvation from 2 470-way test parallelism plus other lanes' builds, not a
+product defect and not this lane's tests; both pass alone (1.02 s, 0.01 s) and
+both passed in the green runs. A lane reporting only its own diff's verdict
+would have called these "unexplained red" twice.
