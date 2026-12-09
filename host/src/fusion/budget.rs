@@ -282,6 +282,32 @@ mod tests {
     }
 
     #[test]
+    fn a_panel_model_the_catalog_omits_costs_nothing_to_the_others() {
+        // The catalog decides whose capacity is known. A panel model it does not
+        // list is skipped here (the executor reports that participant
+        // unavailable), while a missing moderator is fatal: there would be no
+        // room to write the map at all.
+        let source = catalog(262144, "fixture");
+        let listed = Budget::new(&source, &custom_config(), 1000, 0).unwrap();
+        let mut config = custom_config();
+        config.panel.last_mut().unwrap().model = "fixture/absent-model".into();
+        let skipped = Budget::new(&source, &config, 1000, 0).unwrap();
+        assert_eq!(skipped.participant_bytes, listed.participant_bytes);
+        assert_eq!(skipped.moderator_room, listed.moderator_room);
+        assert_eq!(skipped.mapping_bytes, listed.mapping_bytes);
+
+        let mut config = custom_config();
+        config.moderator.model = "fixture/absent-model".into();
+        let Err(error) = Budget::new(&source, &config, 1000, 0) else {
+            panic!("a missing moderator must not be skipped");
+        };
+        assert!(
+            error.to_string().contains("Missing moderator capacity"),
+            "{error}"
+        );
+    }
+
+    #[test]
     fn pools_spare_capacity_and_bounds_the_combined_moderator_input() {
         let mut budget =
             Budget::new(&catalog(262144, "fixture"), &custom_config(), 1000, 0).unwrap();
