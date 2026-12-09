@@ -2788,3 +2788,134 @@ mod inner_execution_tests {
         );
     }
 }
+
+/// The file tools are scoped to a captured snapshot, and only a consultation
+/// creates one. A parent run reaches the same helpers through the tool
+/// registry, so the refusal is asserted where it is enforced.
+#[cfg(test)]
+mod inner_tool_scope_tests {
+    use super::*;
+    use crate::test_support::TestHome;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::Arc;
+
+    fn parent() -> Parent {
+        Parent {
+            database_id: "db:0".into(),
+            session_id: "sess".into(),
+            run_id: "parent-run".into(),
+            tool_call_id: "tool".into(),
+        }
+    }
+
+    fn input() -> future_fusion::ConsultationInput {
+        future_fusion::ConsultationInput {
+            question: "Which way?".into(),
+            goal: "decide".into(),
+            background: "because".into(),
+            constraints: vec![],
+            parent_request: None,
+            answer_only: false,
+            legacy_options: vec![],
+            evidence: vec![],
+            read_scope: vec![],
+        }
+    }
+
+    fn scope(store: Store, parent: Parent, workspace: std::path::PathBuf) -> ContextScope {
+        ContextScope::Parent {
+            parent,
+            parent_request: None,
+            user_images: Arc::new(future_fusion::UserImages::default()),
+            answer_only: false,
+            workspace,
+            store,
+            sandbox: Arc::new(crate::sandbox::ResolvedSandbox::default()),
+            cancelled: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    fn running_run(store: &Store, workspace: &std::path::Path) -> String {
+        let current = store.settings().unwrap();
+        store
+            .update_settings(future_fusion::SettingsPatch {
+                expected_revision: current.revision,
+                enabled: Some(true),
+                configuration: None,
+            })
+            .unwrap();
+        let (run, _) = store.prepare(parent(), input(), workspace).unwrap();
+        store.ready(&run.id).unwrap();
+        let claimed = store.claim("test-owner").unwrap().expect("a queued run");
+        assert_eq!(claimed.id, run.id);
+        run.id
+    }
+
+    async fn snapshot_fixture(
+        store: &Store,
+        home: &std::path::Path,
+    ) -> Arc<future_fusion::Snapshot> {
+        let run = running_run(store, home);
+        let recorded = store.get(&run).unwrap();
+        let root = std::path::PathBuf::from(&recorded.snapshot_root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("notes.txt"), "hello").unwrap();
+        let canonical = root.canonicalize().unwrap();
+        std::fs::write(
+            root.join("manifest.json"),
+            serde_json::json!({
+                "workspace": recorded.workspace,
+                "root": canonical.to_str().unwrap(),
+                "files": [{"path": "notes.txt", "bytes": 5, "sha256": "an-ls-does-not-verify-it"}],
+                "directories": [""],
+                "excluded": [],
+                "capture_started_at": 0,
+                "capture_finished_at": 1,
+            })
+            .to_string(),
+        )
+        .unwrap();
+        Arc::new(future_fusion::Snapshot::load(&root).unwrap())
+    }
+
+    #[tokio::test]
+    async fn a_parent_run_cannot_reach_the_file_tools_and_a_child_cannot_deliver() {
+        let _home = TestHome::new();
+        let home = crate::utils::future_home();
+        let store = Store::open(&home).unwrap();
+        let snapshot = snapshot_fixture(&store, &home).await;
+
+        let listing = CONTEXT
+            .scope(ContextScope::Inner(Arc::clone(&snapshot)), async {
+                query("ls", serde_json::json!({})).await
+            })
+            .await
+            .expect("a captured snapshot answers an ls");
+        assert!(
+            listing.contains("notes.txt"),
+            "the listing names the captured file: {listing}"
+        );
+
+        let refusal = CONTEXT
+            .scope(scope(store.clone(), parent(), home.clone()), async {
+                query("ls", serde_json::json!({})).await
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            format!("{refusal:#}").contains("only available inside a consultation"),
+            "a parent run must not reach the file tools: {refusal:#}"
+        );
+
+        let refusal = CONTEXT
+            .scope(ContextScope::Inner(snapshot), async {
+                record_delivery(&serde_json::json!({"conclusion": "not a delivery"}).to_string())
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            format!("{refusal:#}").contains("Invalid Fusion delivery context"),
+            "a child run cannot deliver a conclusion: {refusal:#}"
+        );
+    }
+}
