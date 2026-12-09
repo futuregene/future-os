@@ -1237,6 +1237,56 @@ Two consequences the lane has to live with, both now recorded:
    else, or the number is a draw from a distribution. The honest target is the named-row ledger
    with every row either covered or exempted, which is what this file already is.
 
+## Wave 51: a shared-home race, and the one command nothing ever called
+
+Head `d5ce2a2c0` on `test/cov2-agent-fusion` (cut from `dev-huichen` @ `e7b538175`), Rust
+1.99.1, macOS arm64. **`DA:0` = 2341 of 97481 executable lines (97.599 %), 210 files**, 12 test
+targets, every one `rc=0`; lcov `/tmp/agent2r5/r5.info`, driver `/tmp/agent2r5/measure5.sh`,
+logs `/tmp/agent2r5/r5.*.log`, wall 402 s. Two independent parsers agree on the count
+(`coverage/tools/lcov-missed.py` prints `hit: 95140` of `97481`, and a plain `SF:`/`DA:` recount
+prints the same 2341).
+
+### The flake was a shared home, not a slow suite
+
+`delete_session_reports_a_fusion_cleanup_storage_failure_as_delete_failed` drives the
+cleanup-failure branch by writing a deliberately corrupt `fusion.db` into its `TestHome` — which
+replaces the process-wide `FUTURE_HOME` under `HOME_ENV_LOCK`. The other seven delete tests used
+`make_app_state()` **without** that lock, so any of them running at the same time resolved to the
+swapped home, opened the garbage file and failed with `SQLITE_NOTADB`:
+
+```
+RUST_TEST_THREADS=8 cargo test -p future-agent --lib rpc::commands::session_lifecycle
+  before   94 passed; 2 failed   (delete_session_publishes_global_session_deleted,
+                                  delete_session_refuses_while_compaction_holds_the_session)
+  skip the corrupting test: 95 passed; 0 failed
+  after    96 passed; 0 failed   × 3 runs, 6.6-10.4 s
+```
+
+`1821dff35` gives every delete test its own `TestHome`, i.e. the same lock, which also stops them
+writing into the developer's real `~/.future`. Full suite at 8 threads: 3229 passed, 232 s
+(before the fix the same configuration was 2 failed / 280 s).
+
+### `fusion::query_status` had no caller
+
+The eleven rows reported as a regression at `252 -> 263` were not a regression in behaviour:
+`grep` across `agent/src` and `agent/tests` finds **no test** issuing `get_fusion_status`, the only
+route to `fusion::query_status`. `d5ce2a2c0` adds `rpc/commands/fusion_tests.rs`, which dispatches
+the command and asserts the answer against its two sources (the Fusion store's own settings, the
+session store's `storage_identity()`), the four policy-version constants, the instance id and the
+config revision — plus the failure the other way, a session store that cannot be opened.
+
+A targeted instrumented run (`cargo llvm-cov --lib -p future-agent -- fusion_tests`, 116 s) shows
+`fusion.rs` 533-546 **hit once**: the body is reachable and measured, and `fusion.rs` is back at
+**252** missed, its pre-round level. So the earlier `263` was the absence of a caller, and this
+round closes it with a test rather than an exemption.
+
+### What the next wave should not re-learn
+
+- The suite is green at both thread counts and no longer depends on the ambient home; a red
+  `session_lifecycle` run is now information, not scheduling noise.
+- The lane's full measurement is 402 s and its lib suite 165-250 s, so the 120 s verify ceiling on
+  this lane remains unsatisfiable — unchanged from wave 50.
+
 ## Wave 50: the gate splits into build + run, and two replay arms get a falsifier
 
 Measured at this wave's tip (`dev-huichen` @ `b47bc1184` + the tests below): **`DA:0` 1103 → 1080**,
