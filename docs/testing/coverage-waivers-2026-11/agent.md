@@ -1248,6 +1248,30 @@ Two consequences the lane has to live with, both now recorded:
    else, or the number is a draw from a distribution. The honest target is the named-row ledger
    with every row either covered or exempted, which is what this file already is.
 
+## Wave 56: the recursion guard, and a measurement that did not move
+
+Head `20fc501aa` on `test/cov2-agent-fusion`, Rust 1.99.1, macOS arm64. **`DA:0` = 2060 of
+98500 executable lines (97.909 %), 210 files**; 12 targets, lib suite **3273 passed / 0 failed /
+7 ignored** in 195.17 s; lcov `/tmp/agent2r5/r17.info`, wall 320 s.
+
+`fusion::invoke` — the fusion tool's own entry point — had no covering test. One test now pins the
+two ways it must refuse: an unscoped parent gets *"Fusion unavailable outside an explicitly
+enabled parent run"*, and a consultation trying to start another gets **"Recursive Fusion is
+prohibited"**. It also asserts `settings_enabled()` reads the stored setting once a store exists,
+rather than the "no `fusion.db` means enabled" shortcut.
+
+**The number did not improve, and the ledger says why.** Per-file delta r16 → r17 is `fusion.rs`
+**−1**, `rpc/commands/observability.rs` −1, against `rpc/commands/session_lifecycle.rs` **+4**,
+`service/shutdown.rs` +2, `sandbox/rules.rs` +2, `llm/mod.rs` +1 — all files this wave did not
+touch, in the ambient class. The tree also gained 135 executable lines from three merged
+`dev-huichen` commits. Net **+7** rows: this wave's real contribution is the recursion guard
+(2 rows), and the ambient swing is larger than it.
+
+That is also the honest statement about what is left: `rpc/session_prompt.rs` (169) and
+`agent/run_loop.rs` (160) are now two thirds of the non-waived total, and their largest clusters
+are `tracing!` argument blocks (never executed without a subscriber — the harness-level class this
+campaign already ruled out) or the fusion-inner prompt path.
+
 ## Wave 55: the delivery context, and the two delete tests that still raced
 
 Head `8d940221e` on `test/cov2-agent-fusion`, Rust 1.99.1, macOS arm64. **`DA:0` = 2053 of
