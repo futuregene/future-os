@@ -17,6 +17,7 @@ import { SessionsScreen } from "../SessionsScreen";
 import { useSessionCatalog } from "../../remote/useSessionCatalog";
 import type { RemoteClient } from "../../remote/client";
 import { SessionList } from "../SessionList";
+import { SessionListActions } from "../SessionListActions";
 import { DesktopPicker } from "../DesktopPicker";
 import { ActionMenu } from "../../components/ActionMenu";
 import type { MachineStatus, MachineSummary } from "../../remote/desktopStatus";
@@ -89,6 +90,9 @@ const mockRemote = {
   refreshWorkspaces: jest.fn(async () => {}),
   refreshModels: jest.fn(async () => {}),
   clearError: jest.fn(),
+  // The archive notice records its answer on the owning machine, so the
+  // screen needs the write even in the cases that never answer it.
+  updateDesktopSettings: jest.fn(async (_patch: Record<string, unknown>) => {}),
   phase: "connected" as string,
   hasConnectedContent: true,
   error: null as string | null,
@@ -975,7 +979,7 @@ describe("screen-owned surfaces", () => {
     const dialog = visibleModal()!;
     const confirm = dialog.findAllByType(Button)
       .find(node => node.props.label === "sessions.unpair")!;
-    act(() => confirm.props.onPress());
+    act(() => { confirm.props.onPress(); });
     expect(mockRemote.unpair).not.toHaveBeenCalled();
     act(() => dialog.props.onDismiss());
     expect(mockRemote.unpair).toHaveBeenCalledTimes(1);
@@ -1068,7 +1072,7 @@ describe("screen-owned surfaces", () => {
     const dialog = visibleModal()!;
     const confirm = dialog.findAllByType(Button)
       .find(node => node.props.label === "sessions.delete")!;
-    act(() => confirm.props.onPress());
+    act(() => { confirm.props.onPress(); });
     await act(async () => { dialog.props.onDismiss(); });
     expect(mockRemote.deleteSession).toHaveBeenCalledWith("s", "t");
     // A refused delete is reported instead of leaving the row in place silently.
@@ -1302,7 +1306,7 @@ describe("conversations on other machines", () => {
       // the notice is decided from that snapshot, so let it land first.
       await act(async () => { await Promise.resolve(); });
       openMenu();
-      act(() => button("sessions.archive").props.onPress());
+      act(() => { button("sessions.archive").props.onPress(); });
       await act(async () => { visibleMenu().findByType(Modal).props.onDismiss(); });
 
       // Nothing is shelved until the reader answers the notice, and the dialog
@@ -1332,7 +1336,7 @@ describe("conversations on other machines", () => {
     // machine the shelving goes to, so let the snapshot land first.
     await act(async () => { await Promise.resolve(); });
     openMenu();
-    act(() => button("sessions.archive").props.onPress());
+    act(() => { button("sessions.archive").props.onPress(); });
     await act(async () => { visibleMenu().findByType(Modal).props.onDismiss(); });
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
     expect(peerCommands.archiveSession).toHaveBeenCalledWith("elsewhere", "t-elsewhere");
@@ -1345,7 +1349,7 @@ describe("conversations on other machines", () => {
     const labels = actions().map((action: { label: string }) => action.label);
     expect(labels).toContain("sessions.restore");
     expect(labels).not.toContain("sessions.pin");
-    act(() => button("sessions.restore").props.onPress());
+    act(() => { button("sessions.restore").props.onPress(); });
     await act(async () => { visibleMenu().findByType(Modal).props.onDismiss(); });
     expect(peerCommands.restoreSession).toHaveBeenCalledWith("elsewhere", "t-elsewhere");
   });
@@ -1709,7 +1713,9 @@ describe("the machine the picker names", () => {
       // machine the phone is talking to.
       const reconnect = empty.root.findAllByType(Button)[0]!;
       expect(reconnect.props.label).toBe("connection.reconnect");
-      act(() => reconnect.props.onPress());
+      // Braced so `act` never receives the handler's promise: an unawaited
+    // thenable leaves the act scope open and every later render empty.
+    act(() => { reconnect.props.onPress(); });
       expect(mockRemote.reconnect).toHaveBeenCalledWith("desktop_2");
       empty.unmount();
     },
@@ -1997,4 +2003,147 @@ test("a run's conversation opens after the settings modal has closed", async () 
 
   await act(async () => modal.props.onDismiss());
   expect(mockRemote.selectSession).toHaveBeenCalledWith("sess_9");
+});
+
+/**
+ * The shelf on the phone's own machine, and the empty shelf that is not empty.
+ *
+ * A shelf draws the catalogues of the machines that are answering, so "nothing
+ * archived" is only true of the machines this phone could read. When one of them
+ * is silent the page names it and offers the one action that changes it. The
+ * shelf items themselves are commands to the machine that owns the row, which is
+ * why a host has to advertise them before they are offered at all.
+ *
+ * The empty state is read from the element the list is handed rather than from a
+ * second render root: `SessionList` is mocked out here, so what the screen draws
+ * *is* that element, and the copy belongs to it.
+ */
+describe("the phone's own shelf", () => {
+  // The archive verbs are offered only where the machine answered `archive_v1`,
+  // so these cases read the sheet a current host draws. The flag belongs to the
+  // host, not to this file, so it is put back after every case.
+  const capabilities = mockRemote.capabilities;
+  const revision = mockRemote.desktopSettingsRevision;
+  beforeEach(() => {
+    mockRemote.capabilities = new Set([...capabilities, "archive_v1"]);
+    mockRemote.desktopOnline = true;
+  });
+  afterEach(() => {
+    mockRemote.capabilities = capabilities;
+    mockRemote.desktopSettingsRevision = revision;
+    mockCatalogs.machines = [];
+    mockRemote.getDesktopSettings.mockImplementation(async () => ({
+      autoUpgradeSkills: true, autoTitleFirstTurn: true, autoConnectRemote: true, hiddenModels: [],
+      archiveRunLogCleanup: true, archiveRunLogNoticeSeen: true,
+    }));
+  });
+  const list = () => tree.root.findByType(SessionList).props;
+  /** Every string drawn inside an element tree, in order. */
+  const textsOf = (node: ReactNode): string[] => {
+    if (typeof node === "string") return [node];
+    if (Array.isArray(node)) return node.flatMap(textsOf);
+    if (!node || typeof node !== "object") return [];
+    return textsOf((node as ReactElement<{ children?: ReactNode }>).props.children);
+  };
+  /** Let the settings snapshot the archive prompt reads settle. */
+  const settingsRead = async () => {
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+  };
+  /** Run the sheet item that was just tapped: the sheet's own dismissal does. */
+  const runTappedItem = async () => {
+    await act(async () => { visibleMenu().findByType(Modal).props.onDismiss(); });
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+  };
+
+  test("names the silent machine and offers the reconnect it takes", () => {
+    mockCatalogs.machines = [
+      { desktopId: "desktop_2", label: "Office", active: false, status: "offline" },
+    ];
+    act(() => tree.update(createElement(SessionsScreen, { onManageDesktops })));
+    act(() => { tree.root.findByType(SessionListActions).props.onToggleArchived(); });
+    expect(list().archived).toBe(true);
+
+    // The shelf holds nothing because nothing is archived — but the Office
+    // machine could not be read, so the sentence names it instead of claiming
+    // the archive is empty.
+    const empty = list().empty as ReactElement<{ children?: ReactNode }>;
+    expect(textsOf(empty)).toContain("sessions.archivedMachineSilent:Office");
+    expect(textsOf(empty)).not.toContain("sessions.archivedEmpty");
+    // ...and the one action that changes it is the header's own reconnect.
+    const reconnect = (Children.toArray(empty.props.children) as ReactElement<ComponentProps<typeof Button>>[])
+      .find(child => child.props.label === "connection.reconnect")!;
+    expect(reconnect.type).toBe(Button);
+    // Braced so `act` never receives the handler's promise: an unawaited
+    // thenable leaves the act scope open and every later render empty.
+    act(() => { reconnect.props.onPress(); });
+    expect(mockCatalogs.reconnect).toHaveBeenCalledTimes(1);
+  });
+
+  test("the shelf is entered and left through the list it draws", () => {
+    act(() => tree.update(createElement(SessionsScreen, { onManageDesktops })));
+    expect(list().archived).toBe(false);
+    act(() => { tree.root.findByType(SessionListActions).props.onToggleArchived(); });
+    expect(list().archived).toBe(true);
+    // Leaving the shelf is the list's own callback, not a second toggle: the
+    // shelf's footer and the back gesture both go through it.
+    act(() => { list().onExitArchived(); });
+    expect(list().archived).toBe(false);
+  });
+
+  test("a restore the desktop refuses is reported instead of closing silently", async () => {
+    jest.mocked(mockRemote.restoreSession).mockRejectedValueOnce(new Error("desktop busy"));
+    act(() => tree.update(createElement(SessionsScreen, { onManageDesktops })));
+    await settingsRead();
+    act(() => { list().onMenu({ ...session, archived: true }); });
+    act(() => { button("sessions.restore").props.onPress(); });
+    await runTappedItem();
+    expect(mockRemote.restoreSession).toHaveBeenCalledWith("s", "t");
+    expect(modalText()).toContain("common.error");
+    expect(modalText()).toContain("sessions.archiveFailed");
+  });
+
+  test("a shelving the desktop refuses is reported too", async () => {
+    jest.mocked(mockRemote.archiveSession).mockRejectedValueOnce(new Error("desktop busy"));
+    act(() => tree.update(createElement(SessionsScreen, { onManageDesktops })));
+    // The notice counts as answered here, which is what makes this the plain
+    // archive path: the refusal still has to reach the reader.
+    await settingsRead();
+    act(() => { list().onMenu(session); });
+    act(() => { button("sessions.archive").props.onPress(); });
+    await runTappedItem();
+    expect(mockRemote.archiveSession).toHaveBeenCalledWith("s", "t");
+    expect(modalText()).toContain("sessions.archiveFailed");
+  });
+
+  test("answering the cleanup notice records it on the machine that will stop asking", async () => {
+    mockRemote.getDesktopSettings.mockImplementation(async () => ({
+      autoUpgradeSkills: true, autoTitleFirstTurn: true, autoConnectRemote: true, hiddenModels: [],
+      archiveRunLogCleanup: true, archiveRunLogNoticeSeen: false,
+    }));
+    // The snapshot is read on mount, so the answer this case needs arrives as a
+    // refresh: bumping the revision is what makes the screen read it again.
+    mockRemote.desktopSettingsRevision += 1;
+    act(() => tree.update(createElement(SessionsScreen, { onManageDesktops })));
+    await settingsRead();
+
+    act(() => { list().onMenu(session); });
+    act(() => { button("sessions.archive").props.onPress(); });
+    await act(async () => { visibleMenu().findByType(Modal).props.onDismiss(); });
+    // The notice asks before anything is shelved; its confirm is what both
+    // shelves the conversation and records that this reader has been told.
+    expect(mockRemote.archiveSession).not.toHaveBeenCalled();
+    expect(modalText()).toContain("sessions.archiveCleanupNotice");
+    const dialog = visibleModal()!;
+    const confirm = dialog.findAllByType(Button)
+      .find(node => node.props.label === "sessions.archiveAndClear")!;
+    // Recording the answer is best effort: the write failing must not turn a
+    // completed archive into a reported failure.
+    jest.mocked(mockRemote.updateDesktopSettings).mockRejectedValueOnce(new Error("desktop busy"));
+    act(() => { confirm.props.onPress(); });
+    await act(async () => { dialog.props.onDismiss(); });
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    expect(mockRemote.archiveSession).toHaveBeenCalledWith("s", "t");
+    expect(mockRemote.updateDesktopSettings).toHaveBeenCalledWith({ archiveRunLogNoticeSeen: true });
+    expect(visibleModal()).toBeUndefined();
+  });
 });

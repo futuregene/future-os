@@ -104,6 +104,13 @@ interface MockClientCallbacks {
   // to (see `RemoteClientCallbacks`). `useDesktopConnection` always wires this
   // one, so the harness keeps it required and the frames below are real ones.
   onSessionActivity(activity: SessionActivity[], version?: SnapshotVersion): void;
+  /** The row-level catalogue packet, when the desktop declared the lane. */
+  onSessionDelta?(packet: {
+    full: boolean;
+    rows: PresenceSession[];
+    removed: string[];
+    version?: SnapshotVersion;
+  }): void;
   // The harness types this loosely on purpose: the frames it feeds are the ones
   // the hook forwards verbatim, and a test may carry either an epoch-stamped
   // version or (for the old shape) a bare number.
@@ -546,6 +553,63 @@ describe("useDesktopConnection", () => {
       options.selectedRef.current = "s1";
       act(() => client().callbacks.onSessions([]));
       expect(options.applySessionStreaming).toHaveBeenCalledWith("s1", false);
+    });
+
+    /**
+     * The row-level catalogue lane does the same three things a snapshot does:
+     * retire the merge's own casualties, keep the open conversation consistent
+     * with the row that just arrived, and close it when its row was removed. A
+     * packet the gate refuses — or one that arrives while another device holds
+     * control — must not touch the screen at all.
+     */
+    test("a row-level packet keeps the open conversation consistent with its row", async () => {
+      await mountConnected();
+      options.selectedRef.current = "s1";
+      act(() => client().callbacks.onSessionDelta!({
+        full: false,
+        rows: [presenceSession("s1", true)],
+        removed: [],
+      }));
+      expect(options.applySessionDelta).toHaveBeenCalled();
+      expect(options.applySessionStreaming).toHaveBeenCalledWith("s1", true);
+      expect(options.closeConversation).not.toHaveBeenCalled();
+    });
+
+    test("a packet that removes the open conversation closes it", async () => {
+      await mountConnected();
+      options.selectedRef.current = "s1";
+      act(() => client().callbacks.onSessionDelta!({
+        full: false,
+        rows: [],
+        removed: ["s1"],
+      }));
+      expect(options.closeConversation).toHaveBeenCalled();
+      // No row to read a liveness flag from, so nothing is restated.
+      expect(options.applySessionStreaming).not.toHaveBeenCalled();
+    });
+
+    test("a refused packet, or one with no conversation open, changes nothing", async () => {
+      await mountConnected();
+      cast<jest.Mock>(options.applySessionDelta).mockReturnValueOnce(false);
+      options.selectedRef.current = "s1";
+      act(() => client().callbacks.onSessionDelta!({
+        full: true,
+        rows: [presenceSession("s1", true)],
+        removed: [],
+      }));
+      expect(options.applySessionStreaming).not.toHaveBeenCalled();
+      expect(options.closeConversation).not.toHaveBeenCalled();
+
+      // Nothing is open: the catalogue still merges, but no row of it is this
+      // screen's, so the conversation controls stay as they are.
+      options.selectedRef.current = "";
+      act(() => client().callbacks.onSessionDelta!({
+        full: false,
+        rows: [presenceSession("s1", true)],
+        removed: [],
+      }));
+      expect(options.applySessionStreaming).not.toHaveBeenCalled();
+      expect(options.closeConversation).not.toHaveBeenCalled();
     });
 
     test("onFeatures updates capabilities", async () => {

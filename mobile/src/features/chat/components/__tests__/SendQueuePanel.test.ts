@@ -1,4 +1,5 @@
 import { createElement } from "react";
+import { TextInput } from "react-native";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import { SendQueuePanel, sendQueueListHeight } from "../SendQueuePanel";
 
@@ -297,5 +298,75 @@ describe("a queued message that answered a card", () => {
       items: [{ id: "run_1", content: "x", choice: ANSWER }],
     });
     expect(tree!.root.findAll(node => node.props.testID === "send-queue-choice")).toHaveLength(0);
+  });
+});
+
+describe("editing and clearing a waiting message", () => {
+  const byTestId = (id: string) =>
+    tree!.root.findAll(node => node.props.testID === id && typeof node.props.onPress === "function")[0]!;
+
+  it("draws nothing at all for an empty queue", () => {
+    render({ items: [] });
+    // Not an empty frame: the composer sits directly against the conversation.
+    expect(tree!.root.findAll(node => node.props.testID === "send-queue")).toHaveLength(0);
+    expect(painted()).not.toContain("Send queue");
+  });
+
+  it("saves the edited words in place, and cancelling keeps the original", () => {
+    const onUpdate = jest.fn();
+    render({ items: items(1), onUpdate });
+    act(() => toggle().props.onPress());
+    act(() => byTestId("send-queue-edit").props.onPress());
+    // The field carries no test id of its own (it is the only TextInput a row
+    // draws while editing), so it is found by its role.
+    const field = tree!.root.findAllByType(TextInput)[0]!;
+    expect(field.props.value).toBe("message 1");
+    act(() => field.props.onChangeText("改一句"));
+    act(() => byTestId("send-queue-save").props.onPress());
+    expect(onUpdate).toHaveBeenCalledWith("run_1", "改一句");
+    // The row goes back to its own words rather than staying in the field.
+    expect(tree!.root.findAllByType(TextInput)).toHaveLength(0);
+
+    // Cancelling a second edit leaves the waiting message as it was.
+    act(() => byTestId("send-queue-edit").props.onPress());
+    const again = tree!.root.findAllByType(TextInput)[0]!;
+    act(() => again.props.onChangeText("不要这句"));
+    const cancel = tree!.root.findAll(node =>
+      typeof node.props.onPress === "function"
+      && node.findAll(inner => inner.props.children === "chat.queue.cancel").length > 0)[0]!;
+    act(() => cancel.props.onPress());
+    expect(onUpdate).toHaveBeenCalledTimes(1);
+    expect(tree!.root.findAllByType(TextInput)).toHaveLength(0);
+  });
+
+
+  it("opens, removes and adds a waiting message's files from its chips", () => {
+    const onPreviewAttachment = jest.fn();
+    const onRemoveAttachment = jest.fn();
+    const onAddAttachments = jest.fn();
+    const attachments = [{ kind: "image", name: "shot.png", path: "/x/shot.png", size: 2048 }];
+    render({
+      items: [{ id: "run_1", content: "", attachments }],
+      onAddAttachments,
+      onPreviewAttachment,
+      onRemoveAttachment,
+    });
+    act(() => toggle().props.onPress());
+    act(() => byTestId("send-queue-attachment-preview").props.onPress());
+    expect(onPreviewAttachment).toHaveBeenCalledWith(attachments[0]);
+    act(() => byTestId("send-queue-attachment-remove").props.onPress());
+    expect(onRemoveAttachment).toHaveBeenCalledWith("run_1", "/x/shot.png");
+    act(() => byTestId("send-queue-attachment-add").props.onPress());
+    expect(onAddAttachments).toHaveBeenCalledWith("run_1");
+  });
+  it("releases a parked row and removes any waiting row from its own button", () => {
+    const onRelease = jest.fn();
+    const onRemove = jest.fn();
+    render({ items: items(1, true), onRelease, onRemove });
+    act(() => toggle().props.onPress());
+    act(() => byTestId("send-queue-release").props.onPress());
+    expect(onRelease).toHaveBeenCalledWith("run_1");
+    act(() => byTestId("send-queue-remove").props.onPress());
+    expect(onRemove).toHaveBeenCalledWith("run_1");
   });
 });

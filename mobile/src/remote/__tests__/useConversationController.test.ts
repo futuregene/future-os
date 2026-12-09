@@ -1170,3 +1170,132 @@ describe("on-demand reasoning fetch", () => {
   });
 });
 
+
+/**
+ * A fusion chart's step body is read on demand, like a lean tool row's
+ * arguments: the row names a step and an offset, and the controller turns the
+ * answered entry into the JSON string the viewer parses. The reply is a JSON
+ * document, not a text field, so a failure has to surface as an error the row
+ * can show rather than as `"null"` painted on the page.
+ */
+describe("fusion step body read", () => {
+  it("answers with the entry the desktop returned, as JSON", async () => {
+    const requestRetry = jest.fn(async () => ({
+      success: true,
+      data: { summary: "把两步并成一步", steps: [{ id: "s1", title: "重画森林图" }] },
+    }));
+    const h = await mountController({ selected: "session-a", requestRetry });
+    await expect(current(h).resolveToolCallTarget("c1", "run-1", { stepId: "s1", offset: 0 }))
+      .resolves.toBe(JSON.stringify({ summary: "把两步并成一步", steps: [{ id: "s1", title: "重画森林图" }] }));
+    expect(requestRetry).toHaveBeenCalledWith(
+      { type: "get_fusion", sessionId: "session-a", runId: "run-1", toolCallId: "c1", entryId: "s1", offset: 0 },
+      "session-a",
+    );
+    act(() => h.renderer.unmount());
+  });
+
+  it("rejects with the desktop's error so the row says why it is empty", async () => {
+    const requestRetry = jest.fn(async () => ({ success: false, error: "fusion_step_missing" }));
+    const h = await mountController({ selected: "session-a", requestRetry });
+    await expect(current(h).resolveToolCallTarget("c1", "run-1", { stepId: "s9" }))
+      .rejects.toThrow("fusion_step_missing");
+    act(() => h.renderer.unmount());
+  });
+
+  it("falls back to its own message when the desktop gives none", async () => {
+    const requestRetry = jest.fn(async () => ({ success: false }));
+    const h = await mountController({ selected: "session-a", requestRetry });
+    await expect(current(h).resolveToolCallTarget("c1", "run-1", { stepId: "s9" }))
+      .rejects.toThrow("fusion_read_failed");
+    act(() => h.renderer.unmount());
+  });
+});
+
+/**
+ * The commit sheet's two reads. They are plain pages, not a live lane, so a
+ * failure is the sheet's to show — and a page that returns after the reader
+ * switched conversations must not answer the one now on screen.
+ */
+describe("commit sheet reads", () => {
+  it("forwards the cursor and hands back the page", async () => {
+    const page = { isRepo: true, path: "/repo", commits: [], truncated: false };
+    const requestRetry = jest.fn(async () => ({ data: page }));
+    const h = await mountController({ selected: "session-a", requestRetry });
+    await expect(current(h).listGitCommits("at:5")).resolves.toBe(page);
+    expect(requestRetry).toHaveBeenCalledWith(
+      { type: "list_git_commits", sessionId: "session-a", cursor: "at:5", chunkedRead: true },
+      "session-a",
+    );
+    act(() => h.renderer.unmount());
+  });
+
+  it("reads the first page when the sheet opens without a cursor", async () => {
+    const requestRetry = jest.fn(async () => ({ data: { isRepo: true, path: "/repo", commits: [] } }));
+    const h = await mountController({ selected: "session-a", requestRetry });
+    await current(h).listGitCommits();
+    expect(requestRetry).toHaveBeenCalledWith(
+      expect.objectContaining({ type: "list_git_commits", cursor: "" }),
+      "session-a",
+    );
+    act(() => h.renderer.unmount());
+  });
+
+  it("refuses to read a history with no conversation open", async () => {
+    const h = await mountController({ selected: "" });
+    await expect(current(h).listGitCommits()).rejects.toThrow("git_no_session");
+    await expect(current(h).getGitCommit("4c1a7e2")).rejects.toThrow("git_no_session");
+    act(() => h.renderer.unmount());
+  });
+
+  it("returns one commit's patch with its refs", async () => {
+    const detail = { short: "4c1a7e2", patch: " x | 1 +\n", truncated: false, refs: { branches: [], remotes: [], tags: [], head: false } };
+    const requestRetry = jest.fn(async () => ({ data: detail }));
+    const h = await mountController({ selected: "session-a", requestRetry });
+    await expect(current(h).getGitCommit("4c1a7e2")).resolves.toBe(detail);
+    expect(requestRetry).toHaveBeenCalledWith(
+      { type: "get_git_commit", sessionId: "session-a", gitRef: "4c1a7e2" },
+      "session-a",
+    );
+    act(() => h.renderer.unmount());
+  });
+
+  it("drops a patch that arrives after the reader left the conversation", async () => {
+    let settle: (value: unknown) => void = () => {};
+    const requestRetry = jest.fn(() => new Promise((resolve) => { settle = resolve; }));
+    const h = await mountController({ selected: "session-a", requestRetry });
+    // The rejection is expected: attach its handler before the reply lands, or
+    // the act() below sees it as unhandled.
+    const pending = current(h).getGitCommit("4c1a7e2").catch((error: Error) => error);
+    h.selectedRef.current = "session-b";
+    await act(async () => { settle({ data: { short: "4c1a7e2", patch: "", truncated: false } }); });
+    expect(((await pending) as Error).message).toBe("stale_sync_lane");
+    act(() => h.renderer.unmount());
+  });
+});
+
+/**
+ * Stop-and-archive acts on a list row, so the command names its session rather
+ * than the selected one. Nothing to stop is not an error: the button stays
+ * pressable while a run is ending.
+ */
+describe("stopping another conversation's run", () => {
+  it("names the row's session instead of the selected one", async () => {
+    const h = await mountController({ selected: "session-a" });
+    await current(h).abortSession("session-b");
+    expect(h.request).toHaveBeenCalledWith({ type: "abort", sessionId: "session-b" }, "session-b");
+    act(() => h.renderer.unmount());
+  });
+
+  it("sends nothing for an empty session id", async () => {
+    const h = await mountController({ selected: "session-a" });
+    await current(h).abortSession("   ");
+    expect(h.request).not.toHaveBeenCalled();
+    act(() => h.renderer.unmount());
+  });
+
+  it("reports a disconnected desktop rather than silently doing nothing", async () => {
+    const h = await mountController({ selected: "session-a", client: null });
+    await expect(current(h).abortSession("session-b")).rejects.toThrow("not_connected");
+    act(() => h.renderer.unmount());
+  });
+});

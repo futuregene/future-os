@@ -262,3 +262,19 @@ test("local-link-wrapped images and formatted labels are not flattened into text
   expect(tree.root.findAllByType(Image)).toHaveLength(1);
   expect(JSON.stringify(tree.toJSON())).toContain('"fontWeight":"700"');
 });
+
+test("a remote picture registers the URL it already has in the drawing's gallery", async () => {
+  const gallery = createImageGallery();
+  const loader = { scope: "one", cached: () => null, load: jest.fn(async () => null) };
+  await act(async () => {
+    tree = create(createElement(MarkdownImageLoaderContext, { value: loader },
+      createElement(ImageGalleryContext, { value: gallery },
+        createElement(ImageViewerContext, { value: jest.fn() },
+          createElement(MarkdownText, { text: "![chart](https://example.com/chart.png)" })))));
+  });
+  // Nothing is downloaded to register it: the URL is both what is drawn and what
+  // the viewer opens, so a gallery entry that waited for bytes would be empty.
+  expect(gallery.snapshot()).toEqual([
+    expect.objectContaining({ name: "chart", src: "https://example.com/chart.png", uri: "https://example.com/chart.png" }),
+  ]);
+});
