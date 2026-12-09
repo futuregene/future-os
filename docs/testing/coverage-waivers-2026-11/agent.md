@@ -739,6 +739,69 @@ round 8. `cli_smoke` flaked twice (24 passed / 1 failed) and passed on its third
 test is the instance-lock one this lane has been tracking since round 6, and the measurement script
 retries it by design.
 
+## 2026-12 round 11: the closed-fusion delivery arm, and the whole Parent policy with it
+
+Rounds 4-10 worked the `rpc` handlers. This round went back to the biggest file in the lane and found
+that its largest dark block was not class B at all: **no test had ever run a closed fusion turn**. The
+15 fusion tests in `run_loop.rs` all use `ContextScope::Inner` (a child executing a snapshot), which is a
+different branch of the same function. Staging a `Parent` scope with a one-tool registry is what makes
+`closed_fusion` true (`run_loop.rs:350-354`), and the production code shows how to build one
+(`rpc/session_prompt.rs:1332`); the queue tests in `fusion.rs:1736-1759` show the same thing with nothing
+but a tempdir, `Store::open` and `ResolvedSandbox::disabled`.
+
+**Two tests, 95 rows.**
+
+- `a_closed_fusion_run_delivers_the_moderator_answer_as_its_own_turn` drives the delivery arm
+  (`2077-2126`): a scripted provider emits one `fusion` tool call, the tool's handler returns the
+  moderator's completed answer, and the run must end there — with the answer streamed into its own
+  `fusion-answer` block, published through `on_text` exactly once, appended to the context as an assistant
+  message carrying `fusion_delivery` provenance (`origin: moderator_answer`, the run id, and
+  `additional_model_request: false`), and bracketed by `MessageStart`/`MessageEnd` **only** when the
+  session stores segments. Both storage shapes run, because the bracket is the one part a legacy session
+  cannot express.
+- `a_fusion_tool_without_a_conclusion_falls_through_to_the_next_turn` is the control the first test needs:
+  the same fixture with a tool that reports `has_conclusion: false` must **not** deliver anything, and must
+  continue with the moderator's own next model turn (`2127-2129`). Without it, every assertion in the
+  first test would also pass for a loop that delivered the tool result unconditionally.
+
+**What else came with it.** Making a Parent run possible lights up the policy that only a Parent run
+executes, and it is substantial: the per-stage deadline applied to the transport call
+(`794-805`, `1055-1059`), the `stream_model_with_controls` dispatch (`796-798`), the progress observer
+(`1102`), the "real delivery may legitimately be long" cutover that hands liveness from a wall-clock
+budget to the content-idle guards (`1104-1111`), the stage policy log (`754-760`), the
+`fusion_request_policy` provenance stamped on each assistant message (`1813-1818`), and — the one worth
+naming — the guard that refuses an answer the moderator never gave (`1994-1998`: a Routing-stage turn that
+does not produce exactly one `fusion` call is an error, not an answer). Attribution in the measurement is
+therefore 81 rows in `run_loop.rs`, plus 9 in `agent/mod.rs` (`461-462`, `699-705`) and 5 in `fusion.rs`
+(`508-531`) that the same runs reach.
+
+**Numbers.** `DA:0` for `agent/src` at `final11` is **2136** (executable 98309, hit 96173,
+**97.827 %**), against `final10`'s 2216. Row-set difference: **closed 96, opened 16**:
+
+| file | closed | opened | attribution |
+|---|---:|---:|---|
+| `agent/run_loop.rs` | 81 | 0 | this round's two tests (delivery arm `2077-2126`, fall-through `2127-2129`, Parent policy above) |
+| `agent/mod.rs` | 9 | 0 | reached by the same runs (`461-462`, `699-705`) |
+| `fusion.rs` | 5 | 0 | reached by the same runs (`508-531`) |
+| `session/history/paging.rs` | 1 | 0 | band (`661`, which flips both ways) |
+| `rpc/commands/providers.rs` | 0 | 9 | band (`418-423`, `437-439` — these opened in round 9 too) |
+| `sandbox/rules.rs` | 0 | 4 | band (`705-706`, `713-714` — the pair has flipped every round since 6) |
+| `sandbox/mcp_storage.rs` | 0 | 3 | band (`458`, `460`, `462` — flipping since round 4) |
+
+So 95 of the 96 closes are this round's work and all 16 opens are band in files this round did not touch;
+the executable count grew by 252 because the new tests are themselves lines, and their fixture bodies run
+in the passing tests rather than sitting dark.
+
+**Waivers unchanged: 212.** `waiver-check.py final11.info` re-derives W1 3, W2 24, W3 1, W5 6, W6 12,
+W8 7, W12 6, W13 1, W14 3, W15 71, W16 68, W17 3 = **205**, plus `arms-check.py`'s **7**. Open is
+2136 − 212 = **1924**, against 2004 after round 10 — the largest single-round reduction in this lane.
+
+**Gate.** `cargo fmt -p future-agent --check` and
+`cargo clippy -p future-agent --all-targets -- -D warnings` green (Homebrew 1.96.0). The instrumented
+`--lib` behind `final11.info` is a clean full pass: **3255 passed, 0 failed, 7 ignored, 147.29 s,
+rc=0** — the 3253 of round 10 plus these two tests. (The `0 passed` line at the end of the same log is
+the `--bins` target, `src/main.rs`.)
+
 ## 2026-12 round: re-measured at `8567e7414`, four tests, and one test that raced
 
 **The baseline moved because the tree did.** `agent/src` at this commit holds **2672** `DA:0` rows
@@ -847,7 +910,7 @@ is therefore always answered by the early `return repair_tool_pairs(messages)` t
 3. Re-derive `rpc/session_prompt.rs`'s rows before reusing the 2026-11 note ("mid-run transcript
    write"): the December sessions renumbered that file, so the old ranges cannot be quoted as is.
 
-## Waived (212 rows, re-derived from `final10.info`)
+## Waived (212 rows, re-derived from `final11.info`)
 
 The header number is no longer the sum of the `lines` column: it is what the two checkers read out of
 the lcov. `waiver-check.py` re-derives **205** dark rows across W1–W17 and `arms-check.py`
