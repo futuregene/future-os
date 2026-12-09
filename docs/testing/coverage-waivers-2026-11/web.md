@@ -45,46 +45,46 @@ exists), and the falsifier. The ledger convention (`docs/testing/waiver-ledger.m
 | # | file:line | category | construct | pinned by |
 |---|---|---|---|---|
 | 1 | `desktop/src/lib/theme.ts:229` | **W2** | re-read guard: `if (mode !== "system") return` | `src/lib/theme.test.ts` :: *stops after a few attempts instead of polling for ever* |
-| 2 | `desktop/src/features/terminal/tabs.ts:160` | **W2** | post-loop fallback `return used.size + 1` | `src/features/terminal/tabs.test.ts` :: *round-trips the view state* |
+| 2 | `desktop/src/features/terminal/tabs.ts:169` | **W2** | post-loop fallback `return used.size + 1` | `src/features/terminal/tabs.test.ts` :: *round-trips the view state* |
 | 3 | `desktop/src/features/vibe/attention.ts:74` | **W2** | post-loop fallback `return waiting[0]!` | `src/features/vibe/VibeStage.test.tsx` :: *walks the queue in panel order and wraps* |
 | 4 | `desktop/src/features/agent/threadMessageCache.ts:49` | **W2** | eviction's `if (oldest === undefined) break` | `src/features/agent/threadMessageCache.test.ts` :: *bounds snapshots and refreshes recency on reads* |
-| 5 | `desktop/src/features/agent/NewConversation.tsx:149` | **W2** | effect's `setSelectedWorkspace(first.id)` | `src/features/agent/NewConversation.test.tsx` :: *falls back to the first workspace when the selected one disappears* |
+| 5 | `desktop/src/features/agent/NewConversation.tsx:181` | **W2** | effect's `setSelectedWorkspace(first.id)` | `src/features/agent/NewConversation.test.tsx` :: *falls back to the first workspace when the selected one disappears* |
 | 6 | `desktop/src/components/layout/DeviceSelector.tsx:80` | **W2** | `takeOver`'s `if (!onTakeControl \|\| takingOver) return` | `src/components/layout/DeviceSelector.test.tsx` :: *says when another paired device is driving a machine* |
 | 7 | `desktop/src/features/agent/ThreadHeader.tsx:65` | **W2** | `openUsage`'s `if (!thread?.agentSessionId) return` | `src/features/agent/ThreadHeader.test.tsx` :: *omits the button without an agent session and reports missing usage honestly* |
-| 8 | `desktop/src/features/filetree/useFileTree.ts:47` | **W2** | LRU's `if (!oldest) break` | *(static: the cache is keyed by workspace path)* |
-| 9 | `desktop/src/components/layout/RailViewSwitch.tsx:78` | **W2** | `viewAt`'s `if (!node) continue` | `src/components/layout/RailViewSwitch.test.tsx` :: *exchanges the two segments when one is dragged onto the other* |
-| 10 | `desktop/src/features/vibe/VibeStage.tsx:435` | **W2** | `stepFocus`'s `if (slotCount === 0) return` | `src/features/vibe/VibeStage.test.tsx` :: *does not step past the ends of the row while reading* |
-| 11 | `desktop/src/features/vibe/VibeStage.tsx:480` | **W2** | `vibe.open`'s `if (!focused) return` | `src/features/vibe/VibeStage.test.tsx` :: *falls back to the first cell when the tile the ring sits on has been filled* |
-| 12 | `desktop/src/features/vibe/VibeStage.tsx:556` | **W2** | `vibe.queue.cancel`'s `if (!focusedLocal) return` | `src/features/vibe/VibeStage.test.tsx` :: *cancels from the input layer's own key* |
-| 13 | `desktop/src/features/vibe/VibeStage.tsx:617` | **W2** | `vibe.attention`'s `if (!target) return` | `src/features/vibe/VibeStage.test.tsx` :: *jumps to the next cell that needs a human, and lands on its reading layer* |
-| 14 | `desktop/src/features/vibe/VibeStage.tsx:672` | **W2** | `cellBody`'s `if (!catalog \|\| !cell.session) return null` | `src/features/vibe/VibeStage.test.tsx` :: *puts a host's pinned conversations in the grid beside this machine's* |
-| 15 | `desktop/src/features/vibe/VibeStage.tsx:752` | **W8** | add-menu row's `if (cell) setFocus(cell)` — the producer is finite | `src/features/vibe/VibeStage.test.tsx` :: *adds a recent conversation from the tile's list, and rings it* |
-| 16 | `desktop/src/features/vibe/VibeStage.tsx:943` | **W2** | `open-in-shell` row's `if (!focused) return` | `src/features/vibe/VibeMenu.test.tsx` :: *does not run a disabled row* |
-| 17 | `desktop/src/features/vibe/VibeStage.tsx:1271` | **W2** | reading transcript's dblclick `if (!focused) return` | `src/features/vibe/VibeStage.test.tsx` :: *opens a host's conversation in the shell from the reading layer's transcript* |
-| 18 | `desktop/src/features/settings/AccountPage.tsx:60` | **W2** | `handleRecharge`'s `if (!platformUrl) return` | `src/features/settings/AccountPage.test.tsx` :: *disables the recharge button until the platform URL is known* |
+| 8 | `desktop/src/features/filetree/useFileTree.ts:55` | **W2** | LRU's `if (!oldest) break` | *(static: the cache is keyed by workspace path)* |
+| 9 | `desktop/src/components/layout/RailViewSwitch.tsx:79` | **W2** | `viewAt`'s `if (!node) continue` | `src/components/layout/RailViewSwitch.test.tsx` :: *exchanges the two segments when one is dragged onto the other* |
+| 10 | `desktop/src/features/vibe/VibeStage.tsx:437` | **W2** | `stepFocus`'s `if (slotCount === 0) return` | `src/features/vibe/VibeStage.test.tsx` :: *does not step past the ends of the row while reading* |
+| 11 | `desktop/src/features/vibe/VibeStage.tsx:482` | **W2** | `vibe.open`'s `if (!focused) return` | `src/features/vibe/VibeStage.test.tsx` :: *falls back to the first cell when the tile the ring sits on has been filled* |
+| 12 | `desktop/src/features/vibe/VibeStage.tsx:558` | **W2** | `vibe.queue.cancel`'s `if (!focusedLocal) return` | `src/features/vibe/VibeStage.test.tsx` :: *cancels from the input layer's own key* |
+| 13 | `desktop/src/features/vibe/VibeStage.tsx:619` | **W2** | `vibe.attention`'s `if (!target) return` | `src/features/vibe/VibeStage.test.tsx` :: *jumps to the next cell that needs a human, and lands on its reading layer* |
+| 14 | `desktop/src/features/vibe/VibeStage.tsx:674` | **W2** | `cellBody`'s `if (!catalog \|\| !cell.session) return null` | `src/features/vibe/VibeStage.test.tsx` :: *puts a host's pinned conversations in the grid beside this machine's* |
+| 15 | `desktop/src/features/vibe/VibeStage.tsx:754` | **W8** | add-menu row's `if (cell) setFocus(cell)` — the producer is finite | `src/features/vibe/VibeStage.test.tsx` :: *adds a recent conversation from the tile's list, and rings it* |
+| 16 | `desktop/src/features/vibe/VibeStage.tsx:945` | **W2** | `open-in-shell` row's `if (!focused) return` | `src/features/vibe/VibeMenu.test.tsx` :: *does not run a disabled row* |
+| 17 | `desktop/src/features/vibe/VibeStage.tsx:1273` | **W2** | reading transcript's dblclick `if (!focused) return` | `src/features/vibe/VibeStage.test.tsx` :: *opens a host's conversation in the shell from the reading layer's transcript* |
+| 18 | `desktop/src/features/settings/AccountPage.tsx:90` | **W2** | `handleRecharge`'s `if (!platformUrl) return` | `src/features/settings/AccountPage.test.tsx` :: *disables the recharge button until the platform URL is known* |
 | 19 | `desktop/src/features/settings/EnvironmentPage.tsx:45` | **W2** | `handleSwitch`'s `if (!changed) return` | `src/features/settings/EnvironmentPage.test.tsx` :: *ignores a switch request while the picker matches the active environment* |
 | 20 | `desktop/src/features/settings/CommunityEditionSection.tsx:27` | **W2** | `handleSwitch`'s `if (selected === communityEdition) return` | *(static: the save button is disabled on that same comparison)* |
-| 21 | `desktop/src/features/runs/RunsPanel.tsx:155` | **W2** | `archiveFinished`'s `if (archiving \|\| finishedCount === 0) return` | `src/features/runs/RunsPanel.test.tsx` :: *renders the first page and appends another page near the bottom* |
-| 22 | `desktop/src/features/terminal/TerminalPanel.tsx:239` | **W2** | `ErrorBar`'s `if (!error) return null` | `src/features/terminal/TerminalPanel.test.tsx` :: *shows a create failure with a retry and no home-fallback shortcut* |
-| 23 | `desktop/src/components/layout/AppShell.tsx:1058` | **W2** | `handlePreviewLeftPanel`'s `if (showLeftPanel) return` | `src/components/layout/AppShell.test.tsx` :: *previews the collapsed rail on hover and drops it again on leave* |
-| 24 | `desktop/src/components/layout/AppShell.tsx:1261` | **W2** | `openRemoteConversation`'s `if (conversation.desktopId === null) return` | `src/components/layout/AppShell.test.tsx` :: *opens a remote conversation on the machine that owns it* |
-| 25 | `desktop/src/components/layout/ActivityRail.tsx:1107` | **W2** | `stepConversation`'s `if (walkableRows.length === 0) return` | `src/components/layout/ActivityRail.nav.test.tsx` :: *leaves the keys unclaimed on a section with no list* |
-| 26 | `desktop/src/components/layout/ActivityRail.tsx:1125` | **W2** | `stepGroup`'s `if (groupStops.length === 0) return` | `src/components/layout/ActivityRail.nav.test.tsx` :: *walks to the next and previous conversation in the drawn order* |
-| 27 | `desktop/src/components/layout/ActivityRail.tsx:1165` | **W2** | `stepDevice`'s `if (!onChangeDeviceFilter) return` | `src/components/layout/ActivityRail.remote.test.tsx` :: *shows only the chosen machine's conversations when one is filtered* |
-| 28 | `desktop/src/components/layout/ActivityRail.tsx:1360` | **W2** | `featureItems.length > 0` branch's `<NavButton>` open | `src/components/layout/ActivityRail.nav.test.tsx` :: *renders exactly the expected set of nav entries* |
-| 29 | `desktop/src/components/layout/ActivityRail.tsx:1365` | **W2** | the same row's `onClick` | same |
-| 30 | `desktop/src/components/layout/ActivityRail.tsx:1684` | **W8** | collapsed rail's `featureItems.map((item) => { const Icon = item.icon;` | same |
-| 31 | `desktop/src/components/layout/ActivityRail.tsx:1685` | **W8** | the same callback's `return (` | same |
-| 32 | `desktop/src/components/layout/ActivityRail.tsx:1691` | **W8** | the same row's `onClick` | same |
-| 33 | `desktop/src/components/layout/ActivityRail.tsx:1761` | **W2** | `sortThreads`' `return a.status === "active" ? -1 : 1` | `src/components/layout/ActivityRail.recent.test.tsx` :: *draws every conversation flat, with no heading for where it lives* |
+| 21 | `desktop/src/features/runs/RunsPanel.tsx:167` | **W2** | `archiveFinished`'s `if (archiving \|\| finishedCount === 0) return` | `src/features/runs/RunsPanel.test.tsx` :: *renders the first page and appends another page near the bottom* |
+| 22 | `desktop/src/features/terminal/TerminalPanel.tsx:469` | **W2** | `ErrorBar`'s `if (!error) return null` | `src/features/terminal/TerminalPanel.test.tsx` :: *shows a create failure with a retry and no home-fallback shortcut* |
+| 23 | `desktop/src/components/layout/AppShell.tsx:1608` | **W2** | `handlePreviewLeftPanel`'s `if (showLeftPanel) return` | `src/components/layout/AppShell.test.tsx` :: *previews the collapsed rail on hover and drops it again on leave* |
+| 24 | `desktop/src/components/layout/AppShell.tsx:1829` | **W2** | `openRemoteConversation`'s `if (conversation.desktopId === null) return` | `src/components/layout/AppShell.test.tsx` :: *opens a remote conversation on the machine that owns it* |
+| 25 | `desktop/src/components/layout/ActivityRail.tsx:1826` | **W2** | `stepConversation`'s `if (walkableRows.length === 0) return` | `src/components/layout/ActivityRail.nav.test.tsx` :: *leaves the keys unclaimed on a section with no list* |
+| 26 | `desktop/src/components/layout/ActivityRail.tsx:1844` | **W2** | `stepGroup`'s `if (groupStops.length === 0) return` | `src/components/layout/ActivityRail.nav.test.tsx` :: *walks to the next and previous conversation in the drawn order* |
+| 27 | `desktop/src/components/layout/ActivityRail.tsx:1884` | **W2** | `stepDevice`'s `if (!onChangeDeviceFilter) return` | `src/components/layout/ActivityRail.remote.test.tsx` :: *shows only the chosen machine's conversations when one is filtered* |
+| 28 | `desktop/src/components/layout/ActivityRail.tsx:2102` | **W8** | `featureItems.length > 0` branch's `<NavButton>` open (`featureItems` is a constant empty array, `:279` — dead producer) | `src/components/layout/ActivityRail.nav.test.tsx` :: *renders exactly the expected set of nav entries* |
+| 29 | `desktop/src/components/layout/ActivityRail.tsx:2107` | **W8** | the same row's `onClick` (same dead producer) | same |
+| 30 | `desktop/src/components/layout/ActivityRail.tsx:2755` | **W8** | collapsed rail's `featureItems.map((item) => { const Icon = item.icon;` | same |
+| 31 | `desktop/src/components/layout/ActivityRail.tsx:2756` | **W8** | the same callback's `return (` | same |
+| 32 | `desktop/src/components/layout/ActivityRail.tsx:2762` | **W8** | the same row's `onClick` | same |
+| 33 | `desktop/src/components/layout/ActivityRail.tsx:2834` | **W2** | `sortThreads`' `return a.status === "active" ? -1 : 1` | `src/components/layout/ActivityRail.recent.test.tsx` :: *draws every conversation flat, with no heading for where it lives* |
 | 34 | `desktop/src/components/layout/hooks/useAppSettings.ts:144` | **W2** | auto-approval fallback's `if (autoFallbackRef.current) return` | `src/components/layout/hooks/useAppSettings.test.tsx` :: *mirrors the UI language for automatic titles and preserves an explicit opt-out despite the enabled default* |
 | 35 | `desktop/src/components/layout/hooks/useAppSettings.ts:155` | **W2** | sandbox fallback's `if (sandboxFallbackRef.current) return` | `src/components/layout/hooks/useAppSettings.sandboxFallback.test.tsx` :: *falls back to manual approval exactly once under StrictMode* |
-| 36 | `desktop/src/features/agent/AgentThread.tsx:349` | **W2** | `thread.copyReply`'s `if (!lastReply) return` | `src/features/agent/AgentThread.test.tsx` :: *leaves the copy key unclaimed while the turn has no answer* |
-| 37 | `desktop/src/features/agent/MentionEditor.tsx:201` | **W2** | the mutation effect's `if (!editor) return` | `src/features/agent/MentionEditor.placeholder.test.tsx` :: *tracks DOM edits even without an input event, without replacing the text or caret* |
-| 38 | `desktop/src/features/agent/Composer.tsx:516` | **W2** | `dropSubmittedDraft`'s `if (!isCurrent() \|\| !editorRef.current \|\| draftKeyRef.current !== submittedDraftKey) return` | `src/features/agent/Composer.delivery.test.tsx` :: *keeps a draft typed after the send instead of restoring the refused message* |
-| 39 | `desktop/src/features/agent/Composer.tsx:573` | **W2** | `installRecommendedSkill`'s `if (!reco?.card \|\| installingSkill) return` | `src/features/agent/Composer.skillRecommend.test.tsx` :: *installs, appends the slash command and sends on 安装并使用* |
-| 40 | `desktop/src/features/agent/Composer.tsx:606` | **W2** | `dismissRecommendedSkill`'s `if (!skillRecommendation?.card) return` | `src/features/agent/Composer.skillRecommend.test.tsx` :: *sends the original draft unchanged on dismiss* |
-| 41 | `desktop/src/features/agent/Composer.tsx:249` | **W2** | `handleContextToolSelect`'s `if (toolId !== "compact" \|\| !onCompactContext \|\| compactionPending) return` | `src/features/agent/Composer.tools.test.tsx` :: *withdraws the /compact tool while a run is streaming* |
+| 36 | `desktop/src/features/agent/AgentThread.tsx:561` | **W2** | `thread.copyReply`'s `if (!lastReply) return` | `src/features/agent/AgentThread.test.tsx` :: *leaves the copy key unclaimed while the turn has no answer* |
+| 37 | `desktop/src/features/agent/MentionEditor.tsx:284` | **W2** | the mutation effect's `if (!editor) return` | `src/features/agent/MentionEditor.placeholder.test.tsx` :: *tracks DOM edits even without an input event, without replacing the text or caret* |
+| 38 | `desktop/src/features/agent/Composer.tsx:908` | **W2** | `dropSubmittedDraft`'s `if (!isCurrent() \|\| !editorRef.current \|\| draftKeyRef.current !== submittedDraftKey) return` | `src/features/agent/Composer.delivery.test.tsx` :: *keeps a draft typed after the send instead of restoring the refused message* |
+| 39 | `desktop/src/features/agent/Composer.tsx:968` | **W2** | `installRecommendedSkill`'s `if (!reco?.card \|\| installingSkill) return` | `src/features/agent/Composer.skillRecommend.test.tsx` :: *installs, appends the slash command and sends on 安装并使用* |
+| 40 | `desktop/src/features/agent/Composer.tsx:1006` | **W2** | `dismissRecommendedSkill`'s `if (!skillRecommendation?.card) return` | `src/features/agent/Composer.skillRecommend.test.tsx` :: *sends the original draft unchanged on dismiss* |
+| 41 | `desktop/src/features/agent/Composer.tsx:511` | **W2** | `handleContextToolSelect`'s `if (toolId !== "compact" \|\| !onCompactContext \|\| compactionPending) return` | `src/features/agent/Composer.tools.test.tsx` :: *withdraws the /compact tool while a run is streaming* |
 
 ## 1. `theme.ts:229` — W2
 
@@ -112,7 +112,7 @@ re-read *before* the assignment, so a scheduled `recheckSystemTheme` can only ru
 - Note: the only way it could run in a real engine is a timer already dequeued by the event
   loop in the same turn — not reachable by a deterministic test, which is why it is W2 and not W4.
 
-## 2. `tabs.ts:160` — W2
+## 2. `tabs.ts:169` — W2
 
 ```ts
 155:   const used = new Set(all.map(tab => tab.titleNumber).filter(number => number > 0));
@@ -170,7 +170,7 @@ and its key iterator always yields a value.
 - **Positive control (stated)**: set `MAX_CACHED_THREADS` negative (`size > -1` is true on an
   empty map) → line 49 executes on the first read.
 
-## 5. `NewConversation.tsx:149` — W2
+## 5. `NewConversation.tsx:181` — W2
 
 ```ts
 143:   const activeWorkspace
@@ -223,7 +223,7 @@ drawn under the same condition, so the handler cannot be reached for a thread wi
 - **Positive control (stated)**: register the command unconditionally
   (`useCommand("thread.usage", openUsage, true)`) and run it on a session-less thread → line 65 executes.
 
-## 8. `useFileTree.ts:47` — W2
+## 8. `useFileTree.ts:55` — W2
 
 ```ts
 44:   while (cache.size > CACHE_MAX_ROOTS) {
@@ -240,7 +240,7 @@ yields. Line 47 (the `break`) needs an empty-string root.
 - **Positive control (stated)**: mount a tree for the root `""` after filling the cache past
   `CACHE_MAX_ROOTS` → the eviction loop meets the falsy key and breaks.
 
-## 9. `RailViewSwitch.tsx:78` — W2
+## 9. `RailViewSwitch.tsx:79` — W2
 
 ```ts
 76:   for (const id of order) {
@@ -385,7 +385,7 @@ examined closely and is recorded here as **reachable**, because the difference m
   a state a test can build by changing the store between opening the dialog and pressing Delete,
   which is exactly why it is a work item and not a W2 arm.
 
-## 23. `AppShell.tsx:1058` — W2
+## 23. `AppShell.tsx:1608` — W2
 
 The left panel's hover-preview is armed by two elements, and **both are rendered only
 while the panel is collapsed**:
@@ -410,7 +410,7 @@ a guard written for a third caller that does not exist yet.
   `!showLeftPanel &&` on line 1664) → with the panel shown, a hover reaches line 1058.
 - **Falsifier**: any call site outside a `!showLeftPanel` branch.
 
-## 24. `AppShell.tsx:1261` — W2
+## 24. `AppShell.tsx:1829` — W2
 
 The rail's merged-row opener splits the two kinds before it calls this shell handler:
 
@@ -660,7 +660,7 @@ guard's condition cannot be true.
   check the card (e.g. an unmount cleanup) → line 606 executes.
 - **Falsifier**: a dismiss trigger while no card is on screen.
 
-## 41. `Composer.tsx:249` — W2
+## 41. `Composer.tsx:511` — W2
 
 ```ts
 237:   const contextTools = useMemo<ContextToolOption[]>(() => {
@@ -794,3 +794,78 @@ python3 coverage/2026-12/web/waiver-audit.py \
 "未分类"是诚实的结论：这 481 行里本轮只读了约 120 行，剩下的既没有写成豁免，也没有
 算作已交付。下一段入手成本最低的四个：`ActivityRailMenus`（12）、`useThreadDialogs`（11）、
 `liveRunProjection`（14，其中 6 行要一个会抛的投影）、`threads.ts` 最后 1 行。
+
+
+## 2026-12-09 第二轮复核（`test/cov2-web`，第 2 轮）
+
+上一节停在"481 行、34 行台账待重锚"。本节是接着它做的一轮：**先重测、再重锚、最后清可测行**，
+下面每个数字都来自文末那条可复跑的命令。
+
+### 测量
+
+```bash
+cd desktop
+node --version   # v26.3.0（vitest 5.1.1）
+npx vitest run --coverage \
+  --coverage.reportsDirectory=/Users/geilige/future-os/coverage/2026-12/web2/raw \
+  --coverage.reporter=lcov --coverage.reporter=json-summary
+python3 /Users/geilige/future-os/coverage/tools/lcov-missed.py \
+  /Users/geilige/future-os/coverage/2026-12/web2/raw/lcov.info --filter src/ \
+  --json /Users/geilige/future-os/coverage/2026-12/web2/before.json
+# 收工同一条命令，输出目录 .../web2/final：
+python3 /Users/geilige/future-os/coverage/tools/lcov-missed.py \
+  /Users/geilige/future-os/coverage/2026-12/web2/final/lcov.info --filter src/ \
+  --json /Users/geilige/future-os/coverage/2026-12/web2/final.json
+```
+
+**开工**：`DA:0` = **481** 行 / **100** 文件；可执行行 **20093**，命中 **19612** → **97.606%**。
+**收工**：`DA:0` = **427** 行 / **97** 文件；命中 **19666** → **97.875%**。
+分母两次都是 **20093**：本轮只写测试与文档，没有改产品代码，所以差值可以和行数直接相加。
+
+### 清掉的行（5 个文件，54 行）
+
+| 文件 | before → after | 新增/扩充的测试 |
+|---|---|---|
+| `components/layout/ArchivedRows.tsx` | 15 → 0 | 新增 `ArchivedRows.actions.test.tsx`（8 例）：整行打开、批量勾选不误开、行菜单的开合与三个动作、Escape/外点两条关闭路径、工作区标题右键、组的三种空态与"更多"一行 |
+| `components/layout/hooks/useArchiveView.ts` | 13 → 0 | 新增 `useArchiveView.edges.test.ts`（7 例）：未加载时的 refresh/翻页 no-op、`archive-changed` 触发重读、工作区列表第二页、组读失败画空且不重试、宿主回同一个游标就停、无游标不翻页 |
+| `components/layout/hooks/useThreadDialogs.ts` | 11 → 0 | 新增 `useThreadDialogs.failures.test.tsx`（9 例）：单条归档失败发 toast、确认失败把原因写回对话框、提交中再点只写一次、空选择 no-op、批量成功后回执 cleanup、停流失败保留对话框、活动读取失败按"空闲"处理 |
+| `components/layout/ActivityRailMenus.tsx` | 12 → 1 | `railMenus.test.tsx` 补 `ArchivedWorkspaceMenu` 整个 describe + 表头的"归档工作区"行（`kind='user'` 才有） |
+| `features/agent/agentQueue.ts` | 11 → 7 | `agentQueue.test.ts` 补一条"宿主答案里有洞"的用例（数组里的 `null`、缺 path 的附件、非对象的选项） |
+
+合计 **−54**，没有文件变差（`before.json` 与 `final.json` 逐文件求差，和恰好 −54）。
+`ActivityRailMenus.tsx:448`（菜单里一个可选行都没有时 `handleMenuKeyDown` 的 `return`）与
+`agentQueue.ts` 剩下的 7 行仍是**未分类**，不冒充已交付。
+
+### 台账：上一节的"已命中"其实是漂移，不是收口
+
+用本轮的 lcov 跑同一支审计脚本，开工时读到 **rows 83 / closed 22 / missed 24 / drifted 37**。
+逐条打开源码后，那 22 条"该行现在有命中"里 **21 条不是收口**：旧行号落在同一函数上移
+一两行后的**签名或注释**上，守卫本身仍在下面一行且是 `DA:0`。三个抽样：
+
+| 台账行 | 旧行号上的实际代码 | 守卫的真实位置 |
+|---|---|---|
+| `VibeStage.tsx:435` | `435 const stepFocus = useCallback(...)`（有命中） | `436 if (slotCount === 0)` → **437** `return;`，`DA:0` |
+| `RailViewSwitch.tsx:78` | `78 if (!node)`（有命中） | **79** `continue;`，`DA:0` |
+| `Composer.tsx:516` | `516 result.catch(...)`（有命中） | `907 if (!isCurrent() ...)` → **908** `return;`，`DA:0` |
+
+判据：**"该行有命中"不等于"这个守卫被走到"**，只有当命中行本身就是台账写的那条构造时才算收口。
+按这条判据处理的结果：
+
+- **重锚 58 条**（本文件 32、`web-remote.md` 26）：每一条都在当前源码里定位到同一构造，且新行在
+  本轮 lcov 里是 `DA:0`。表里的行号是新的；文中引用的代码块保留采集时的左侧行号，**以表为准**。
+- **退役 1 条**（`web-remote.md` 的 `useRemoteTimeline.ts:834`）：`settleRunsInPage` 现在用
+  `streams?.knownRuns()` 的可选链，`if (!streams) return` 这个构造已经不存在，行留着就是假证据。
+- **保留 24 条**：仍是 `DA:0`，豁免原样成立。
+- 其中 2 条改了台账文字：`RemoteComposer.tsx` 的 `attach` 守卫现在是 `if (locked) return`
+  （`locked = held || archived`）；`ActivityRail.tsx` 的 `featureItems` 两条从 **W2 改判 W8** —
+  `:279` 是 `const featureItems: ... = []`，一个常量空数组，`length > 0` 的分支没有生产者。
+
+收工时同一支脚本的输出：
+
+```
+$ python3 coverage/2026-12/web/waiver-audit.py coverage/2026-12/web2/final/lcov.info \
+    --docs docs/testing/coverage-waivers-2026-11
+rows 82  closed 0  missed 82  drifted 0
+```
+
+`drifted` 非零时脚本退出码是 1，所以这行可以当门禁：**没有一条台账行需要靠"没有记录"来蒙混**。
