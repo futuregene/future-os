@@ -321,3 +321,67 @@ pub fn new_revision_id() -> String {
 fn default_conversation_mode() -> ConversationMode {
     ConversationMode::Workspace
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn command(timeout_secs: Option<u64>) -> TaskAction {
+        TaskAction::Command {
+            command: "make test".into(),
+            timeout_secs,
+        }
+    }
+
+    /// The discriminator the scheduler uses to decide whether a run needs a
+    /// shell at all; both arms matter, and a prompt must never be mistaken for a
+    /// command.
+    #[test]
+    fn only_the_command_variant_is_a_command() {
+        assert!(
+            command(None).is_command(),
+            "a Command action must report is_command() == true"
+        );
+        assert!(
+            !TaskAction::Prompt.is_command(),
+            "a Prompt action must report is_command() == false"
+        );
+        assert_eq!(
+            command(None).command(),
+            Some("make test"),
+            "a Command action yields its own line"
+        );
+        assert_eq!(
+            TaskAction::Prompt.command(),
+            None,
+            "a Prompt action has no command line"
+        );
+    }
+
+    /// Every command has a deadline: an absent one means the default, and a
+    /// zero is treated as absent because a zero-second deadline would kill the
+    /// process before it started.
+    #[test]
+    fn a_command_always_has_a_positive_deadline() {
+        assert_eq!(
+            command(None).timeout_secs(),
+            DEFAULT_COMMAND_TIMEOUT_SECS,
+            "an absent timeout must fall back to the default"
+        );
+        assert_eq!(
+            command(Some(0)).timeout_secs(),
+            DEFAULT_COMMAND_TIMEOUT_SECS,
+            "a zero timeout must fall back to the default, not kill the process at once"
+        );
+        assert_eq!(
+            command(Some(5)).timeout_secs(),
+            5,
+            "an explicit timeout must be used as given"
+        );
+        assert_eq!(
+            TaskAction::Prompt.timeout_secs(),
+            DEFAULT_COMMAND_TIMEOUT_SECS,
+            "a prompt is bounded by the same default when it has no command deadline"
+        );
+    }
+}

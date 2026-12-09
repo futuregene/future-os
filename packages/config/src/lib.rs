@@ -246,6 +246,60 @@ mod tests {
     }
 
     #[test]
+    fn the_config_lock_serializes_and_returns_the_closure_result() {
+        // The lock is what keeps two read-modify-writes from interleaving; the
+        // observable contract is that the closure runs while the path is locked
+        // and its value comes back unchanged, including an error value.
+        let path = temp_path("lock");
+        let ok: Result<u32, Error> = with_config_lock(&path, || Ok(7));
+        assert_eq!(ok.unwrap(), 7, "the closure's value is returned as-is");
+
+        // A second acquisition of the same path must still work once the first
+        // guard is dropped (the lock is released, not consumed).
+        let again: u32 = with_config_lock(&path, || Ok::<u32, Error>(11)).unwrap();
+        assert_eq!(again, 11, "the same path can be locked again afterwards");
+
+        // An error from the body is returned rather than swallowed.
+        let failed: Result<u32, Error> =
+            with_config_lock(&path, || Err(Error::Message("body failed".into())));
+        let message = failed.unwrap_err().to_string();
+        assert!(
+            message.contains("body failed"),
+            "the body's error must come back, got {message:?}"
+        );
+    }
+
+    #[test]
+    fn an_owner_only_write_round_trips() {
+        // `auth.json` is written through this path, so it must produce a
+        // readable document; on unix it must also not be world- or group-readable.
+        let path = temp_path("owner-only");
+        let _ = std::fs::remove_file(&path);
+        write_json_atomic(&path, &json!({ "token": "secret" }), true)
+            .expect("an owner-only write to a fresh temp dir must succeed");
+        assert_eq!(
+            read_json_object(&path).unwrap(),
+            json!({ "token": "secret" }),
+            "the owner-only path writes the same document as the ordinary one"
+        );
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path)
+                .expect("the written file must exist")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(
+                mode, 0o600,
+                "an owner-only write must leave mode 0600, found {mode:o}"
+            );
+        }
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
     fn write_over_a_directory_fails_and_cleans_up() {
         // Renaming the temp file over an existing directory fails; the writer
         // must remove the abandoned temp file on the error path.

@@ -1167,6 +1167,55 @@ mod tests {
         assert!(!store_path(empty.path()).exists());
     }
 
+    /// A store whose schema is too new (or whose file is not a database at all)
+    /// is `None` for a reader, never an error and never a migration: the panel
+    /// this feeds simply shows fewer rows instead of failing the host.
+    #[test]
+    fn a_reader_declines_a_store_it_cannot_read() {
+        let dir = TempDir::new().unwrap();
+        let path = store_path(dir.path());
+        std::fs::create_dir_all(path.parent().expect("the store has a parent directory")).unwrap();
+        std::fs::write(&path, b"this is not a sqlite database").unwrap();
+
+        let opened = Store::open_existing_read_only(dir.path())
+            .expect("an unreadable store must not be an error for a reader");
+        assert!(
+            opened.is_none(),
+            "a file that is not a readable tasks database must be declined, not opened"
+        );
+    }
+
+    /// The sentence a taken name produces must stay grammatical when the id of
+    /// the task holding it could not be read back (a racing delete): no empty
+    /// pair of brackets in a message a user reads.
+    #[test]
+    fn a_taken_name_without_an_id_still_reads_as_a_sentence() {
+        let anonymous = TaskNameTaken {
+            name: "daily backup".into(),
+            existing_id: String::new(),
+        }
+        .to_string();
+        assert_eq!(
+            anonymous,
+            "a task named \"daily backup\" already exists; rename this one or edit that task instead",
+            "the sentence must not carry an empty id placeholder"
+        );
+        assert!(
+            !anonymous.contains("()"),
+            "no empty parentheses may reach the user, got {anonymous:?}"
+        );
+
+        let known = TaskNameTaken {
+            name: "daily backup".into(),
+            existing_id: "tsk_42".into(),
+        }
+        .to_string();
+        assert!(
+            known.contains("tsk_42"),
+            "a known holder must be named for the user to act on, got {known:?}"
+        );
+    }
+
     #[test]
     fn insert_get_round_trip() {
         let (_dir, s) = store();
