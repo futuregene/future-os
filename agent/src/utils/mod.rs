@@ -22,42 +22,50 @@ struct ImageUrlCache {
 static IMAGE_URL_CACHE: LazyLock<parking_lot::Mutex<ImageUrlCache>> =
     LazyLock::new(Default::default);
 
+impl ImageUrlCache {
+    fn get(&mut self, key: &ImageCacheKey) -> Option<String> {
+        let index = self
+            .entries
+            .iter()
+            .position(|(candidate, _)| candidate == key)?;
+        let entry = self.entries.remove(index)?;
+        let url = entry.1.clone();
+        self.entries.push_back(entry);
+        Some(url)
+    }
+
+    fn put(&mut self, key: ImageCacheKey, url: &str) {
+        if url.len() > IMAGE_CACHE_MAX_ENTRY_BYTES {
+            return;
+        }
+        if let Some(index) = self
+            .entries
+            .iter()
+            .position(|(candidate, _)| candidate == &key)
+        {
+            if let Some((_, old)) = self.entries.remove(index) {
+                self.bytes = self.bytes.saturating_sub(old.len());
+            }
+        }
+        while !self.entries.is_empty()
+            && (self.entries.len() >= IMAGE_CACHE_ENTRIES
+                || self.bytes.saturating_add(url.len()) > IMAGE_CACHE_BYTES)
+        {
+            if let Some((_, old)) = self.entries.pop_front() {
+                self.bytes = self.bytes.saturating_sub(old.len());
+            }
+        }
+        self.bytes = self.bytes.saturating_add(url.len());
+        self.entries.push_back((key, url.to_owned()));
+    }
+}
+
 fn cached_image_url(key: &ImageCacheKey) -> Option<String> {
-    let mut cache = IMAGE_URL_CACHE.lock();
-    let index = cache
-        .entries
-        .iter()
-        .position(|(candidate, _)| candidate == key)?;
-    let entry = cache.entries.remove(index)?;
-    let url = entry.1.clone();
-    cache.entries.push_back(entry);
-    Some(url)
+    IMAGE_URL_CACHE.lock().get(key)
 }
 
 fn remember_image_url(key: ImageCacheKey, url: &str) {
-    if url.len() > IMAGE_CACHE_MAX_ENTRY_BYTES {
-        return;
-    }
-    let mut cache = IMAGE_URL_CACHE.lock();
-    if let Some(index) = cache
-        .entries
-        .iter()
-        .position(|(candidate, _)| candidate == &key)
-    {
-        if let Some((_, old)) = cache.entries.remove(index) {
-            cache.bytes = cache.bytes.saturating_sub(old.len());
-        }
-    }
-    while !cache.entries.is_empty()
-        && (cache.entries.len() >= IMAGE_CACHE_ENTRIES
-            || cache.bytes.saturating_add(url.len()) > IMAGE_CACHE_BYTES)
-    {
-        if let Some((_, old)) = cache.entries.pop_front() {
-            cache.bytes = cache.bytes.saturating_sub(old.len());
-        }
-    }
-    cache.bytes = cache.bytes.saturating_add(url.len());
-    cache.entries.push_back((key, url.to_owned()));
+    IMAGE_URL_CACHE.lock().put(key, url);
 }
 
 /// Standard UUID v4 for new application-owned identities. Time is stored in
@@ -610,6 +618,167 @@ mod image_prep_tests {
         std::fs::remove_file(&path).ok();
         let url = url.expect("noise image should still fit after JPEG q80");
         assert!(url.starts_with("data:image/jpeg;base64,"), "{url:.40}");
+    }
+}
+
+#[cfg(test)]
+mod image_url_tests {
+    use super::*;
+
+    /// A real PNG produced by the encoder the product code already depends on,
+    /// so the fixture cannot be a magic string with a broken stream.
+    fn png_data_url(width: u32, height: u32) -> String {
+        use base64::Engine as _;
+        use image::ImageEncoder as _;
+        let mut png = Vec::new();
+        image::codecs::png::PngEncoder::new(&mut png)
+            .write_image(
+                &vec![0x40u8; (width * height * 4) as usize],
+                width,
+                height,
+                image::ExtendedColorType::Rgba8,
+            )
+            .expect("the PNG encoder must accept a solid RGBA bitmap");
+        format!(
+            "data:image/png;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(&png)
+        )
+    }
+
+    #[test]
+    fn an_embedded_png_is_accepted_and_forwarded_unchanged() {
+        let source = png_data_url(4, 4);
+        let normalized =
+            normalize_inline_model_image(&source).expect("a 4x4 PNG data URL must be accepted");
+        assert_eq!(
+            normalized, source,
+            "an image under the dimension and payload caps must be forwarded byte-for-byte \
+             rather than re-encoded, but it came back as {normalized}"
+        );
+    }
+
+    #[test]
+    fn anything_that_is_not_an_embedded_base64_image_is_refused() {
+        for (input, why) in [
+            (
+                "https://example.test/cat.png",
+                "a remote URL may change after the parent turn",
+            ),
+            (
+                "data:text/plain;base64,aGVsbG8=",
+                "only image media types may be embedded",
+            ),
+            (
+                "data:image/png,aGVsbG8=",
+                "the payload must be base64-encoded",
+            ),
+            (
+                "data:image/png;base64,!!!not base64!!!",
+                "the payload must decode with the standard alphabet",
+            ),
+            (
+                "data:image/png;base64,aGVsbG8=",
+                "the decoded bytes must be a decodable image",
+            ),
+        ] {
+            assert!(
+                normalize_inline_model_image(input).is_none(),
+                "{input:?} should be refused because {why}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_source_larger_than_the_cap_is_refused_before_any_decoding() {
+        let oversized = vec![0u8; MAX_IMAGE_SOURCE_BYTES + 1];
+        assert!(
+            model_image_data_url(&oversized).is_none(),
+            "{} bytes is above the {} byte source cap and must be refused",
+            oversized.len(),
+            MAX_IMAGE_SOURCE_BYTES
+        );
+    }
+}
+
+#[cfg(test)]
+mod image_cache_tests {
+    use super::*;
+
+    fn hash(seed: u8) -> ImageCacheKey {
+        [seed; 32]
+    }
+
+    #[test]
+    fn a_url_above_the_entry_cap_is_never_stored() {
+        let mut cache = ImageUrlCache::default();
+        let oversized = "u".repeat(IMAGE_CACHE_MAX_ENTRY_BYTES + 1);
+        let key = hash(0xC1);
+        cache.put(key, &oversized);
+        assert!(
+            cache.get(&key).is_none(),
+            "a {} byte url is above the {} byte per-entry cap and must not enter the cache",
+            oversized.len(),
+            IMAGE_CACHE_MAX_ENTRY_BYTES
+        );
+        assert!(
+            cache.entries.is_empty(),
+            "the refusal must not leave a slot behind"
+        );
+    }
+
+    #[test]
+    fn a_repeated_key_replaces_its_entry_and_leaves_the_byte_counter_exact() {
+        let mut cache = ImageUrlCache::default();
+        let key = hash(0xC2);
+        cache.put(key, "data:image/png;base64,first");
+        cache.put(key, "data:image/png;base64,second");
+        assert_eq!(
+            cache.get(&key).as_deref(),
+            Some("data:image/png;base64,second"),
+            "a second url for one content hash must replace the first, not sit beside it"
+        );
+        assert_eq!(
+            cache.entries.iter().filter(|(k, _)| *k == key).count(),
+            1,
+            "one content hash must occupy exactly one slot"
+        );
+        let accounted: usize = cache.entries.iter().map(|(_, url)| url.len()).sum();
+        assert_eq!(
+            cache.bytes, accounted,
+            "the replaced entry's bytes must be subtracted, so the counter stays equal to \
+             the size of the urls actually held"
+        );
+    }
+
+    #[test]
+    fn filling_the_cache_past_its_slot_limit_evicts_the_oldest_entries() {
+        let mut cache = ImageUrlCache::default();
+        let oldest = hash(0xD0);
+        cache.put(oldest, "data:image/png;base64,oldest");
+        let mut newest = oldest;
+        for i in 0..(IMAGE_CACHE_ENTRIES + 8) {
+            newest = hash(i as u8 + 1);
+            cache.put(newest, &format!("data:image/png;base64,{i}"));
+        }
+        assert_eq!(
+            cache.entries.len(),
+            IMAGE_CACHE_ENTRIES,
+            "the slot cap must bound the queue once more keys than slots are inserted"
+        );
+        assert!(
+            cache.entries.iter().all(|(k, _)| *k != oldest),
+            "eviction removes from the front, so the very first entry must be gone"
+        );
+        assert_eq!(
+            cache.entries.back().map(|(k, _)| *k),
+            Some(newest),
+            "the newest entry must be appended at the back"
+        );
+        let accounted: usize = cache.entries.iter().map(|(_, url)| url.len()).sum();
+        assert_eq!(
+            cache.bytes, accounted,
+            "the byte counter must match the entries left after eviction"
+        );
     }
 }
 

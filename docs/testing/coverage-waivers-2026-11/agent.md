@@ -43,17 +43,82 @@ round's *Numbers* section for the arithmetic).
 
 | state | lines |
 |---|---:|
-| **waived** (mechanism + falsifier named below, 13 rows) | **145** |
-| `open` — **no test and no justification yet** | **2455** (2026-12 base) |
+| **waived** (mechanism + falsifier named below; re-anchored at `c06bd5e1a`) | **67** |
+| `open` — **no test and no justification yet** | **2435** (`c06bd5e1a`) |
 
-Reconciliation at the 2026-12 base: of the 2600 rows, the 13 waiver rows below name **145**
-lines, and the remaining **2455** carry no justification yet. The generated ledger's class column
-(`open`, `a`, `W6`, `W5`, `W7`, `W1`, `lane`) *subdivides* those 2455; it does not reduce them.
+Reconciliation at `c06bd5e1a`: of the 2502 `DA:0` rows, nine waiver rows name **67** lines
+(the round-2 re-anchoring table below is the authority; four waivers were deleted because their
+rows now measure as covered), and the remaining **2435** carry no justification yet. The
+generated ledger's class column (`open`, `a`, `W6`, `W5`, `W7`, `W1`, `lane`) *subdivides* those
+2435; it does not reduce them.
+
+The 145-line figure this table held through round 1 was the round-1 base; it is superseded
+because twenty-nine of those rows were subsequently covered by tests, not because any mechanism
+claim was withdrawn. `python3 coverage/2026-12/agent2/waiver-check.py` re-derives every row
+below from any lcov file and prints which are still `DA:0`.
 
 The class column of the generated ledger is a first-cut reading of each line's own text
 (`?` tails, lone `}`, `tracing::`, `assert`, platform attributes). **It is not a waiver.**
 A row becomes a waiver only when this file names the code that makes it unreachable *and*
 how to falsify that claim — the ledger convention of `docs/testing/waiver-ledger.md`.
+
+## 2026-12 round 2: `2604` → `2502`, and the waiver table re-anchored by measurement
+
+**Base.** `before.info` at `9eaf7c995` (round 1 merged): **2604** `DA:0` in 153 files, 96 969
+executable lines. `after` at `c06bd5e1a`: **2502** in 153 files, 97 269 executable lines, 97.428 %.
+Wall clock: 534 s for the run at `78f4afea5`, 387 s for the run at `c06bd5e1a`; both measured with
+`coverage/2026-12/agent2/measure.sh`, each of the 12 targets in its own invocation.
+
+| file | before | after | what cleared it |
+|---|---:|---:|---|
+| `fusion.rs` | 333 | 252 | `test(agent): drive the Fusion queue end to end from a test host` — one in-memory `Store` fixture drives claim → step → snapshot → queue, with assertions on the queue's parent/child state and the delivered answer |
+| `utils/mod.rs` | 20 | 2 | `normalize_inline_model_image` and the LRU cache: a PNG built by the crate's own encoder, five refusal shapes, and eviction/refusal/replacement on a private `ImageUrlCache` instance. The 2 rows left are this round's own never-built panic arguments (`oversized.len()` at 697 and 720) |
+| `service/shutdown.rs` | 23 | 21 | run-to-run pairing, not a test |
+| `sandbox/mcp_storage.rs` | 76 | 75 | run-to-run pairing, not a test |
+
+Per-file delta, reproducible: `python3 coverage/2026-12/agent2/perfile-delta.py
+coverage/2026-12/agent2/before.json coverage/2026-12/agent2/final2.json` — prints exactly those
+four files and `-102`. Two runs of *different* trees (`final` at `78f4afea5`, `final2` at
+`c06bd5e1a`) each total 2502 while `mcp_storage.rs`/`rules.rs` trade four rows between them: the
+same ambient pair the header already documents.
+
+**One product-code change, and why.** The cache arms were first written against the global
+`IMAGE_URL_CACHE`, which the rest of the suite mutates concurrently; the replacement assertion
+failed once in two runs. Rather than retry until green or assert less, the body moved into
+`impl ImageUrlCache { fn get, fn put }` and the two free functions became `lock().get(..)` /
+`lock().put(..)`. Behaviour is unchanged (the same calls, the same order, one extra function-call
+frame), and the tests now drive a cache of their own, so eviction is asserted exactly instead of
+in spite of other tests.
+
+**The waiver table was re-anchored, not rewritten.** `waiver-check.py` reads the ledger's stated
+rows out of `final2.info`:
+
+| # | still `DA:0` at `c06bd5e1a` | what changed |
+|---|---|---|
+| 1 | `execution.rs:725-727` (3) | 21 of the 24 rows the table quotes now measure covered (716-724, 729-745); only the three inside the report-shape `match` remain |
+| 2 | `glob_scan.rs:613-634,636,639` (24) | unchanged |
+| 3 | `transport.rs:212` (1) | unchanged |
+| 4 | — (0) | **deleted**: `sandbox/mod.rs:1041` now measures covered and `1059` is no longer an executable row |
+| 5 | `settings.rs:12-14,17-19` (6) | unchanged |
+| 6 | `settings.rs:28-31,48-51,58-61` (12) | 553-557 and 562-566 now measure covered; 575-576 is no longer executable |
+| 7 | — (0) | **deleted**: `session_prompt.rs:306-314` all measure covered |
+| 8 | `reader_recall.rs:51-56,59` (7) | was 9 rows over 51-59; two are not executable this run |
+| 9 | — (0) | **deleted**: `providers.rs:370-373,389-391` measure covered — this is the ambient-`thinkingLevels` pair the header calls noise, so deleting it is the honest end of it, not a claim |
+| 10 | — (0) | **deleted**: the `tx.is_closed()` arm is at `llm/mod.rs:631` and covered in this measurement |
+| 11 | 7 of 26 rows | `cli/shutdown.rs:261`, `skills.rs:27`, `glob_scan.rs:624,633`, `plan.rs:807,817`, `fragment_cache.rs:251`; the other 19 transcribed rows now report covered |
+| 12 | `console.rs:414-416,783-785` (6) | **re-anchored**: the two mock `flush` bodies moved down 79 and 190 lines |
+| 13 | `evidence.rs:753` (1) | unchanged |
+
+Re-deriving waiver 11's class from source at the *new* line numbers is **OPEN**: the 19 rows that
+measure covered are removed from the waiver because a covered row needs no exemption, not because
+the mechanism was disproved.
+
+**What this round deliberately did not do.** `rpc/session_prompt.rs` (179) and `run_loop.rs`
+(173) were re-read at current line numbers and kept their round-1 classification: `run_loop.rs`
+2077-2129 is the closed-fusion *delivery* arm (interrupt guard → `completed_answer` → segmented
+message events → `fusion_delivery` metadata → `after_tools` reset), which needs a run-loop seam,
+not another fixture. The full A/B/C/D split with the seam inventory is
+`coverage/2026-12/agent2/classification.md`.
 
 ## Reproducing
 
