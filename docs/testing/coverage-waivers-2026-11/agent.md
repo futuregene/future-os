@@ -197,7 +197,12 @@ clean profile set, 659 s wall):
 46 → 46` — this section's three rows are still exactly the three that stay dark, which the checker
 re-derives as `missed=3 [1123, 1142, 1144]`, `covered=0`. One per-file regression offsets the net:
 `fusion.rs 252 → 263` (+11 missed on the same 1230 rows), unexplained and **not** written off as
-noise — it is the round-5 handoff's first question, not a rounding note.
+noise — it is the round-5 handoff's first question, not a rounding note. The eleven rows are
+`536-546`, the body of `fusion::query_status`: the file is byte-identical between the two trees
+(`git diff --stat e76b26150 HEAD -- agent/src/fusion.rs` prints nothing), the dispatcher arm is
+`rpc/commands/mod.rs:76`, and no test in the crate names `get_fusion_status`, so the covering path
+is indirect — a targeted instrumented run of whatever issues that command is the check that settles
+it.
 
 **Stale waivers found by re-running the checker on this lcov (not retired here).** Five windows
 now have every row *covered*: W4 `sandbox/mod.rs:1041` (1059 is no longer an executable row),
