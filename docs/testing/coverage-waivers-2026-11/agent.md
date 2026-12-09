@@ -14,10 +14,10 @@ tests, 3211 after, 7 ignored, 0 failed**). Measurement recipe and its two red at
 > twelve waivers, not as a statement about the current tree.
 
 **Result (2026-12 base)**: `DA:0` = **2672** lines in **153** files under `agent/src` at
-`8567e7414`; **2598** in 153 files after this round's four tests and one test-only race fix
-(**97.321 %** of 96 969 executable lines, 85 rows cleared, 11 rows re-appeared — 6 of them the
-same source rows renumbered by the inserted test module, 5 run-to-run noise; see the round's
-*Numbers* section for the arithmetic).
+`8567e7414`; **2600** in 153 files after this round's four tests and one test-only race fix
+(**97.319 %** of the same 96 969 executable lines, 84 rows cleared, 12 rows re-appeared — 6 of
+them the same source rows renumbered by the inserted test module, 6 run-to-run noise; see the
+round's *Numbers* section for the arithmetic).
 
 **Result (2026-11 base, superseded)**: `DA:0` = **1080** lines in **129** files under `agent/src`.
 
@@ -44,11 +44,11 @@ same source rows renumbered by the inserted test module, 5 run-to-run noise; see
 | state | lines |
 |---|---:|
 | **waived** (mechanism + falsifier named below, 13 rows) | **145** |
-| `open` — **no test and no justification yet** | **2453** (2026-12 base) |
+| `open` — **no test and no justification yet** | **2455** (2026-12 base) |
 
-Reconciliation at the 2026-12 base: of the 2598 rows, the 13 waiver rows below name **145**
-lines, and the remaining **2453** carry no justification yet. The generated ledger's class column
-(`open`, `a`, `W6`, `W5`, `W7`, `W1`, `lane`) *subdivides* those 2453; it does not reduce them.
+Reconciliation at the 2026-12 base: of the 2600 rows, the 13 waiver rows below name **145**
+lines, and the remaining **2455** carry no justification yet. The generated ledger's class column
+(`open`, `a`, `W6`, `W5`, `W7`, `W1`, `lane`) *subdivides* those 2455; it does not reduce them.
 
 The class column of the generated ledger is a first-cut reading of each line's own text
 (`?` tails, lone `}`, `tracing::`, `assert`, platform attributes). **It is not a waiver.**
@@ -119,14 +119,21 @@ evidence that twelve of them ran.
 | | `DA:0` | files | executable lines | wall clock |
 |---|---:|---:|---:|---:|
 | before (`before.info`) | **2672** | 153 | 96 969 | 318 s first clean run, then 3 retries (the red attempts above) |
-| after (`after.info`) | **2598** | 153 | 96 969 (97.321 % hit) | **292 s** clean, 12/12 targets, `cli_smoke` green on attempt 1 |
+| after (`after.info`) | **2600** | 153 | 96 969 (97.319 % hit) | **241 s** clean, 12/12 targets, `cli_smoke` green on attempt 1 |
 
-Cleared **85** rows in 7 files; **11** rows re-appeared, of which **6** are the same source rows in
+Cleared **84** rows in 5 files; **12** rows re-appeared, of which **6** are the same source rows in
 `rpc/mod.rs` renumbered by **+74** (the inserted test module: 1535→1609, 1540→1614, 1544→1618,
-1581→1655, 1586→1660, 1590→1664) and **5** are run-to-run noise on error arms
-(`sandbox/rules.rs:705-706`, `sandbox/mcp_storage.rs:458,460,462`). The before profile is the union
-of three lib attempts, the after profile a single one, so the comparison is biased *towards* the
-before at exactly this size. Net: **2672 → 2598**.
+1581→1655, 1586→1660, 1590→1664) and **6** are run-to-run noise in `skills/manager.rs:304-309`
+(the corrupted-catalogue eviction and the cache insert, which only run when the on-disk cache
+belongs to another account).
+
+**The noise floor is now measured on this tree, not quoted from an old wave.** Two clean runs of
+one tree — same source, same twelve targets — produced **2598** and **2600**: the difference is
+exactly those six `skills/manager.rs` rows, and an earlier pair of the same size lived in
+`sandbox/rules.rs:705-706` and `sandbox/mcp_storage.rs:458,460,462` instead. So a single wave's
+gain has to exceed ~6 state-dependent rows before it is distinguishable from the run, and the
+before profile here is the union of three lib attempts against the after profile's one — biased
+*towards* the before at exactly that size. Net, both runs: **2672 → 2598/2600**.
 
 | file | before | after | what the test is |
 |---|---:|---:|---|
@@ -134,7 +141,6 @@ before at exactly this size. Net: **2672 → 2598**.
 | `rpc/mod.rs` | 54 | 15 (+6 renumbered) | `queued_choice`, the answer a `futureos-choice` card gave a queued prompt |
 | `compaction/semantic/evidence.rs` | 39 | 37 | the two clip arms that carry no text |
 | `session/content/reader.rs` | 31 | 30 | the empty-page guard |
-| `lib.rs` | — | — | row 390 cleared (not asserted on; a side effect of the after run) |
 
 ### A test that raced, not a flake
 

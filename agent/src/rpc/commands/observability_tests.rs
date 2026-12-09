@@ -342,10 +342,10 @@ fn paged_get_messages_answers_only_the_requested_slice() {
     cmd.limit = Some(1);
     let resp = parse_response(&handle_command_internal(&state, cmd));
     assert_eq!(resp["success"], true, "{resp}");
-    assert_eq!(resp["data"]["total"], 3);
-    assert_eq!(resp["data"]["offset"], 1);
-    assert_eq!(resp["data"]["nextOffset"], 2);
-    assert_eq!(resp["data"]["hasMore"], true);
+    assert_eq!(resp["data"]["total"], 3, "{resp}");
+    assert_eq!(resp["data"]["offset"], 1, "{resp}");
+    assert_eq!(resp["data"]["nextOffset"], 2, "{resp}");
+    assert_eq!(resp["data"]["hasMore"], true, "{resp}");
     let messages = resp["data"]["messages"].as_array().unwrap();
     assert_eq!(messages.len(), 1, "{resp}");
     assert_eq!(messages[0]["role"], "assistant", "{resp}");
@@ -357,8 +357,8 @@ fn paged_get_messages_answers_only_the_requested_slice() {
     cmd.limit = Some(2);
     let resp = parse_response(&handle_command_internal(&state, cmd));
     assert_eq!(resp["success"], true, "{resp}");
-    assert_eq!(resp["data"]["total"], 3);
-    assert_eq!(resp["data"]["hasMore"], false);
+    assert_eq!(resp["data"]["total"], 3, "{resp}");
+    assert_eq!(resp["data"]["hasMore"], false, "{resp}");
     assert!(resp["data"]["messages"].as_array().unwrap().is_empty());
     let _ = state.session_manager.delete(session_id);
 }
