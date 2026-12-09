@@ -971,8 +971,10 @@ mod tests {
     fn an_out_of_range_archive_window_is_refused_and_not_stored() {
         for days in [0u32, 366] {
             let conn = conn();
-            let mut input = UpdateAppSettingsInput::default();
-            input.auto_archive_idle_days = Some(days);
+            let input = UpdateAppSettingsInput {
+                auto_archive_idle_days: Some(days),
+                ..Default::default()
+            };
             let error = apply(&conn, &input, 1).expect_err(&format!(
                 "an idle window of {days} days is outside 1..=365 and must be refused"
             ));
@@ -991,8 +993,10 @@ mod tests {
         // The boundaries themselves are legal.
         for days in [1u32, 365] {
             let conn = conn();
-            let mut input = UpdateAppSettingsInput::default();
-            input.auto_archive_idle_days = Some(days);
+            let input = UpdateAppSettingsInput {
+                auto_archive_idle_days: Some(days),
+                ..Default::default()
+            };
             apply(&conn, &input, 2).expect("a boundary window is inside the range");
             assert_eq!(
                 read(&conn).expect("re-read").auto_archive_idle_days,

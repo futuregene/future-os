@@ -1417,3 +1417,265 @@ mod tests {
         assert_eq!(run.result.unwrap().conclusion, "A");
     }
 }
+
+#[cfg(test)]
+mod lifecycle_tests {
+    use super::*;
+    use crate::types::{ConsultationInput, Parent, Step};
+    use serde_json::json;
+
+    fn parent() -> Parent {
+        Parent {
+            database_id: "db".into(),
+            session_id: "sess-1".into(),
+            run_id: "run-1".into(),
+            tool_call_id: "call-1".into(),
+        }
+    }
+
+    fn input() -> ConsultationInput {
+        ConsultationInput {
+            question: "Which option?".into(),
+            goal: "decide".into(),
+            background: "context".into(),
+            constraints: vec![],
+            parent_request: None,
+            answer_only: false,
+            legacy_options: vec![],
+            evidence: vec![],
+            read_scope: vec![],
+        }
+    }
+
+    fn step(run_id: &str, status: &str) -> Step {
+        Step {
+            id: "step-1".into(),
+            fusion_run_id: run_id.into(),
+            phase: "answers".into(),
+            model: "model-a".into(),
+            participant: "p1".into(),
+            attempt: 1,
+            input: "question".into(),
+            session_id: String::new(),
+            agent_run_id: String::new(),
+            status: status.into(),
+            output: String::new(),
+            error: None,
+            started_at: 1,
+            finished_at: None,
+            usage: json!({}),
+            settings: None,
+            failure_kind: None,
+            report_quality: None,
+        }
+    }
+
+    /// The queue-to-claim handoff: exactly one owner gets a queued run, and the
+    /// status it is handed back with is the one the worker acts on.
+    #[test]
+    fn a_queued_run_is_claimed_once_and_records_its_steps() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let (run, created) = store.prepare(parent(), input(), dir.path()).unwrap();
+        assert!(created, "a first consultation must be created");
+
+        store.ready(&run.id).unwrap();
+        let claimed = store
+            .claim("owner-a")
+            .unwrap()
+            .expect("a run marked ready must be claimable");
+        assert_eq!(claimed.id, run.id, "the claim hands back the queued run");
+        assert_eq!(
+            claimed.status, "running",
+            "a claimed run must be marked running before any work starts"
+        );
+        assert!(
+            store.claim("owner-b").unwrap().is_none(),
+            "a run already claimed must not be handed to a second owner"
+        );
+
+        let mut in_flight = step(&run.id, "running");
+        store.record_step(&in_flight).unwrap();
+        let unfinished = store.unfinished_steps().unwrap();
+        assert_eq!(
+            unfinished.len(),
+            1,
+            "a running step must be listed as unfinished, got {unfinished:?}"
+        );
+        assert_eq!(unfinished[0].id, "step-1");
+
+        // Recording the same step again with a finished status must update that
+        // row rather than add a second one: the step id is the identity.
+        in_flight.status = "done".into();
+        in_flight.finished_at = Some(2);
+        store.record_step(&in_flight).unwrap();
+        assert!(
+            store.unfinished_steps().unwrap().is_empty(),
+            "a finished step must no longer be listed as unfinished"
+        );
+        let steps = store.steps(&run.id).unwrap();
+        assert_eq!(steps.len(), 1, "one step id is one row, got {steps:?}");
+        assert_eq!(steps[0].status, "done", "the later status wins");
+    }
+
+    /// A host that dies mid-consultation leaves `running` rows behind. The next
+    /// start has to interrupt them and say so in the transcript, because a
+    /// silently repeated consultation would answer a question the user may have
+    /// already acted on.
+    #[test]
+    fn a_restart_interrupts_the_run_and_its_steps_and_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let (run, _) = store.prepare(parent(), input(), dir.path()).unwrap();
+        store.ready(&run.id).unwrap();
+        store.claim("owner-a").unwrap().expect("claim the run");
+        store.record_step(&step(&run.id, "running")).unwrap();
+
+        store.reconcile().unwrap();
+
+        let reconciled = store.get(&run.id).unwrap();
+        assert_eq!(
+            reconciled.status, "interrupted",
+            "a run left running by a dead host must be interrupted"
+        );
+        let reason = reconciled
+            .error
+            .as_deref()
+            .expect("an interrupted run must carry the reason");
+        assert!(
+            reason.contains("Do not silently repeat"),
+            "the reason must warn against repeating the consultation, got {reason:?}"
+        );
+        assert!(
+            store.unfinished_steps().unwrap().is_empty(),
+            "no step may stay unfinished after reconciliation"
+        );
+
+        let discussion = store.discussion(&run.id).unwrap();
+        let kinds: Vec<&str> = discussion.events.iter().map(|e| e.kind.as_str()).collect();
+        assert!(
+            kinds.contains(&"interrupted"),
+            "the interruption must be in the transcript a reader replays, got {kinds:?}"
+        );
+        assert_eq!(
+            discussion.steps.len(),
+            1,
+            "the interrupted step stays readable in the discussion"
+        );
+        assert_eq!(discussion.steps[0].status, "interrupted");
+        assert_eq!(discussion.run.id, run.id);
+
+        // Reconciling a store with nothing in flight is a no-op, not an error.
+        store
+            .reconcile()
+            .expect("a second reconcile must be harmless");
+    }
+
+    /// Issues and the stances taken on them are what the moderator reads back;
+    /// they must land in the tables keyed by the run, with one id per issue.
+    #[test]
+    fn recorded_issues_and_stances_are_stored_for_the_moderator() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let (run, _) = store.prepare(parent(), input(), dir.path()).unwrap();
+        store
+            .record_issues(
+                &run.id,
+                &json!({"issues": [
+                    {"title": "first", "stances": [{"participant": "p1"}, {"participant": "p2"}]},
+                    {"title": "second", "stances": [{"participant": "p1"}]}
+                ]}),
+            )
+            .unwrap();
+
+        let db = store.connect().unwrap();
+        let issues: Vec<(String, String)> = db
+            .prepare("SELECT id, data FROM fusion_issues WHERE run_id=?1 ORDER BY id")
+            .unwrap()
+            .query_map([&run.id], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        assert_eq!(
+            issues.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(),
+            vec!["I1", "I2"],
+            "issues are numbered in the order they were given"
+        );
+        assert!(
+            issues[0].1.contains("first"),
+            "the stored issue must be the one that was recorded, got {:?}",
+            issues[0].1
+        );
+
+        let positions: i64 = db
+            .query_row(
+                "SELECT COUNT(*) FROM fusion_positions WHERE run_id=?1",
+                [&run.id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            positions, 3,
+            "two stances on the first issue plus one on the second must be three positions"
+        );
+
+        // A stance with no participant is refused: the moderator keys on it.
+        // This needs a run of its own — issue ids are `I1..` per run, so reusing
+        // this one would fail on the primary key before reaching the check.
+        let mut second = parent();
+        second.tool_call_id = "call-2".into();
+        let (other, _) = store.prepare(second, input(), dir.path()).unwrap();
+        let error = store
+            .record_issues(&other.id, &json!({"issues": [{"stances": [{}]}]}))
+            .expect_err("a stance without a participant must be refused");
+        assert!(
+            error.to_string().contains("participant"),
+            "the refusal must name the missing field, got {error}"
+        );
+    }
+
+    /// A direct final answer is only legal for a sealed parent; anything else
+    /// would let a general consultation answer instead of advising.
+    #[test]
+    fn a_final_answer_requires_a_sealed_parent_and_a_purge_removes_the_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let (run, _) = store.prepare(parent(), input(), dir.path()).unwrap();
+        store.ready(&run.id).unwrap();
+        store.claim("owner-a").unwrap().expect("claim the run");
+
+        let mut conclusion = crate::types::Conclusion {
+            conclusion: "prefer A".into(),
+            ..Default::default()
+        };
+        conclusion.final_answer = Some("do A".into());
+        let error = store
+            .finish(&run.id, "owner-a", conclusion.clone(), "full")
+            .expect_err("an unsealed consultation must not carry a final answer");
+        assert!(
+            error.to_string().contains("sealed parent scope"),
+            "the refusal must explain the scope requirement, got {error}"
+        );
+
+        // Nothing was written by the refused finish: the run is still running.
+        assert_eq!(
+            store.get(&run.id).unwrap().status,
+            "running",
+            "a refused finish must leave the run where it was"
+        );
+
+        // Purging the parent session removes the run and its children.
+        assert_eq!(store.runs_for_parent("sess-1").unwrap().len(), 1);
+        store.purge_parent("sess-1").unwrap();
+        assert!(
+            store.runs_for_parent("sess-1").unwrap().is_empty(),
+            "a purged parent must leave no run behind"
+        );
+        let remaining: i64 = store
+            .connect()
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM fusion_runs", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(remaining, 0, "the run row itself must be deleted");
+    }
+}
