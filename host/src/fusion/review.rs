@@ -538,6 +538,38 @@ mod tests {
         correction.insert("source_quote".into(), json!("Use files."));
         let expanded = expand_citations(&review.to_string(), &prompt, &task).unwrap();
         validate(&expanded, &prompt, "P1", &task, None).unwrap();
+
+        // The one moderator-map shape that *is* a source: the /quote field of a
+        // row that names its participant. The path is consumed and the excerpt
+        // copied, so the correction carries the participant's wording too.
+        review["mapping_corrections"] = json!([{
+            "summary_path":"/moderator_map/issues/0/stances/0/position",
+            "source_path":"/moderator_map/issues/0/stances/0/quote",
+            "correction":"This is a preference, not proof",
+            "reason":"The original is qualified"
+        }]);
+        let expanded: Value =
+            parse_json(&expand_citations(&review.to_string(), &prompt, &task).unwrap()).unwrap();
+        let correction = &expanded["mapping_corrections"][0];
+        assert!(correction.get("source_path").is_none(), "{correction}");
+        assert!(
+            correction["source_quote"]
+                .as_str()
+                .is_some_and(|q| !q.trim().is_empty()),
+            "the participant excerpt must be copied from the map: {correction}"
+        );
+    }
+
+    #[test]
+    fn the_moderator_statement_search_reads_nested_text_and_skips_other_leaves() {
+        // Model-authored maps carry numbers and flags next to their prose; the
+        // search for a quoted moderator statement must walk past them instead of
+        // treating them as text (or failing on them).
+        let doc =
+            json!({"topic":"storage", "rows":[1, true, null], "nested":{"point":"Keep data"}});
+        let mut found = strings(&doc);
+        found.sort_unstable();
+        assert_eq!(found, vec!["Keep data", "storage"]);
     }
 
     #[test]
