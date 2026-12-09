@@ -718,6 +718,11 @@ mod tests {
         assert!(
             matches!(&spans[0].target, LinkTarget::File(path) if path.ends_with("docs/a b.png"))
         );
+        // A `%` that is not followed by two hex digits is a `%`: a name with one
+        // in it is decoded as written rather than swallowed.
+        assert_eq!(percent_decode("100%zz sure"), "100%zz sure");
+        assert_eq!(percent_decode("100% sure"), "100% sure");
+        assert_eq!(percent_decode("%41"), "A");
         fs::remove_dir_all(&cwd).ok();
     }
 
