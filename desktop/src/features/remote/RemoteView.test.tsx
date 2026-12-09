@@ -420,6 +420,19 @@ describe("the switch", () => {
     // Off means this machine accepts nothing, so there is no id to hand out.
     expect(container.querySelector("[data-testid='local-device-id']")).toBeNull();
   });
+
+  /**
+   * A host that has not reported its own id yet draws no row for it.
+   *
+   * The switch can be on before the bridge has answered with an identity, and a
+   * row whose `code` is empty is a Copy button that copies nothing.
+   */
+  it("draws no id row before the host reports what this machine is called", async () => {
+    await mount({ remoteStatus: status({ pairId: "pair_alpha", phase: "ready", desktopId: "" }), preference: true });
+
+    expect(switchState()).toBe("on");
+    expect(container.querySelector("[data-testid='local-device-id']")).toBeNull();
+  });
 });
 
 describe("off hides everything the switch enables", () => {
@@ -703,6 +716,32 @@ describe("adding a connection", () => {
     await flush();
     expect(clipboardWrite).toHaveBeenCalledWith(invited.pairingCode);
     expect(addDialog()!.textContent).toContain("Copied");
+  });
+
+  /**
+   * Before the host has minted a code, the window says so instead of offering a
+   * Copy button for a code that does not exist.
+   *
+   * The invitation is opened by a press that returns before the platform has
+   * answered, so this is the window's first frame on every pairing.
+   */
+  it("offers no copy control while the invitation has no code yet", async () => {
+    await mount({
+      remoteStatus: status({
+        pairId: "pair_alpha",
+        phase: "ready",
+        devices: [control, { ...invited, pairingCode: null, pairingCodeExpiresAt: null }],
+      }),
+    });
+    await act(async () => buttonByText("Add a device")!.click());
+    await flush();
+
+    const dialog = addDialog()!;
+    expect(dialog).not.toBeNull();
+    expect(dialog.textContent).toContain("Establishing a secure connection");
+    expect(dialog.querySelector("[data-testid='pairing-code']")).toBeNull();
+    expect([...dialog.querySelectorAll<HTMLButtonElement>("button")]
+      .filter(button => (button.textContent ?? "").trim() === "Copy")).toHaveLength(0);
   });
 
   it("closes the window without stopping the remote desktop", async () => {
