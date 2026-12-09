@@ -19,6 +19,12 @@ statements** (80 registered, 6 decision, 72 work items). Nothing in the 229 is s
 missing — the section *Not waived* exists so that "not covered" and "cannot be covered" are
 never the same sentence.
 
+> **Wave 19 (2026-12) re-read this lane on a base 8 302 lines of `cli/src` ahead of wave 18's,
+> and it reads `704` — see § *Wave 19*. The 229 above is wave 18's own base (`6dd66e645`);
+> the 94 registered rows below keep their wave-18 line numbers, which this lane did **not**
+> re-map onto the new base (the re-mapper, `waiver_check.py`, is not in this worktree). Treat
+> every row that names a line as *needing a re-read* before it is used as evidence.**
+
 Wave 18 closes **five** lines with tests and registers **eleven** in two rows:
 
 | what | lines | how |
@@ -84,6 +90,171 @@ executes. Three more come off `browser/safari/safari_manager.rs` (14 → 11) fro
 lane's** rewrite of the two launch tests (`0900e710c`, merged into the base this wave was
 finally measured on); those three are that lane's test-side arms, and this file lists them
 only so the total is not read as this wave's doing.
+
+## Wave 19 (2026-12): the base had moved, and four files closed 187 lines
+
+**The first fact of this wave is that the lane's last number was not comparable to it.** Wave 18
+was measured on `6dd66e645`; this wave was cut from `8567e7414`, and `git diff --stat 6dd66e645
+HEAD -- cli/src` is **8 302 insertions / 850 deletions across 38 files** — `axi.rs` (442 lines),
+`commands/archive.rs` (655), `commands/home.rs` (297), `commands/logs.rs` (80),
+`commands/model_settings.rs` (901 + 441 of its own tests), `commands/pin.rs` (1 030),
+`commands/task.rs` (+920), `lib.rs` (+488), `rpc.rs` (+264), `flags.rs` (162), `help.rs` (196) —
+every one of them new *product* code with no lane history. So the re-read starts at **882
+`DA:0` of 59 744 lines**, not 229, and the 229 above is not stale prose: it is another base.
+
+| | `DA:0` | of |
+|---|---:|---:|
+| before (this base, `before.info`) | **882** | 59 744 |
+| final (`final.info`) | **704** | 60 119 |
+| closed by this wave / opened by it | 187 / 9 | |
+
+`python3 delta.py before-missed.json final-missed.json` prints the whole table; every file not
+listed is ±0:
+
+```
+file                                    closed opened
+commands/fusion.rs                          57      4
+commands/logs.rs                            43      0
+commands/home.rs                            51      1
+rpc.rs                                      30      0      (the fusion RPC client, driven by the new tests)
+axi.rs                                       4      1
+browser/chromium/cdp_connection.rs           1      0
+commands/task.rs                             1      0
+relay/cli.rs                                 0      3      (see "drift" below)
+lines closed in total: 187, opened: 9
+```
+
+### What closed, and the input that reaches it
+
+`future fusion` had **no test at all** — all 57 lines of `commands/fusion.rs` read 0. Seven tests
+close 53 of them and, through the RPC client they drive, 30 more in `rpc.rs`:
+
+* `a_bare_group_and_any_request_for_help_print_the_usage` — no subcommand, `fusion --help`,
+  and `fusion show -h` all print the usage and return `Ok` without an Agent.
+* `a_group_that_is_neither_settings_nor_show_is_refused_by_name` — `future fusion history` is
+  refused with the sentence that names the command which exists, and prints nothing.
+* `show_refuses_an_incomplete_or_unreadable_invocation_before_it_dials` — seven shapes
+  (`--run` without `--tool`, a missing value, a non-numeric and a negative `--offset`, a flag
+  with no session) plus an unknown flag. Each is decided *before* a socket is opened, so every
+  case also proves the order.
+* `show_prints_the_consultation_the_agent_answers_and_names_what_it_read` — a `MockAgent`
+  answering `get_fusion`; the printed document, the parent session, `run_id`, `tool_call_id`
+  (a value, not `None`), `entry_id` and the byte `offset` are all asserted from the command
+  the Agent recorded. `show_without_a_run_reads_the_latest_and_sends_no_tool_call` is the other
+  side of that: no `--run`/`--tool` means an empty run id and `tool_call_id: None`.
+* `settings_prints_the_stored_profile_and_only_writes_when_asked` — `--json` alone prints the
+  stored `future_fusion::Settings` and sends **no** `update_fusion_settings`; `--panel-timeout
+  90` sends a patch whose `expected_revision` is the revision it read, whose
+  `configuration.panel_timeout_secs` is 90, and whose `enabled` is null (it does not claim a
+  change it was not asked for).
+* `a_patch_the_settings_writer_refuses_is_reported_with_its_sentence` — `--enable --disable`
+  is refused by the settings writer's own sentence, mapped through the command's `?`.
+
+`future logs` was in the same state (44 lines, no test). Five tests close 43:
+
+* `every_request_for_help_prints_the_usage`, `an_incomplete_or_unknown_invocation_is_refused_with_the_usage`
+  (`path` with no flag, `--component` with no value, an unknown component, an unknown
+  subcommand) — and the component refusal is asserted to **list** the six names.
+* `path_prints_the_component_file_under_the_effective_home` — three components, each compared
+  against `PathBuf::from(future_home()).join(..)` built from literals, so the assertion is about
+  the home the command resolved, not about echoing its own output.
+* `status_lists_every_component_and_the_profile_this_build_defaults_to` and
+  `status_as_json_is_one_document_every_component_and_this_builds_version` — six rows, the
+  build's own version, a lower-case profile, and a round trip through `serde_json` (never a
+  substring of a hand-built document).
+
+`future` with no arguments (`commands/home.rs`) already had two tests, but they only ever ran on
+a machine where **nothing** exists: every "there is something" branch was unmeasured. One test,
+`the_view_reads_a_running_agent_a_scheduled_task_and_an_installed_skill`, builds all three
+pieces for real — a `MockAgent` answering `list_sessions` with a session stamped two minutes
+old, a task written by `future task add --daily`, and a skill directory holding a `SKILL.md` —
+and closes 50 of the file's 61 lines: the `Some` arm of the Agent report (45-48), the whole
+session-count/age tail (82-95), the explicit-endpoint arm of `agent_endpoint` (108), the
+scheduled-task report (128-144), the installed-skill count (154-158, 165) and `now_ms`
+(183-188).
+
+`axi.rs`: `Format::is_data` (70-72) had no caller and no test, and `hints`' empty-list guard
+(135) was never taken — one assertion each (`text_is_a_view_and_the_other_two_formats_are_data`,
+`hints_print_nothing_for_an_empty_list`).
+
+### The nine lines this wave opened, and why none of them is a regression
+
+* **Four in `commands/fusion.rs`** (205, 207, 254, 324) and **one in `axi.rs`** (462): my own
+  tests' diagnostic arguments — the `panic!` inside an `unwrap_or_else` that never runs on a
+  green run, and `stdout_of(&captured)` used as an `assert!` message, which is evaluated only
+  when the assertion fails. They are the same class as the fifteen test-side lines in
+  `commands/remote.rs` above and are counted, not waived.
+* **Three in `relay/cli.rs`** (519, 520, 522): the room-purge tick of row 1. They were **covered
+  in the before take and 0 in the final take** on an unchanged file. That is the strongest
+  evidence this lane has produced for row 1's own words — the arm needs a second tick of a
+  60-second interval, and whether a given run produces one is wall clock, not input. A lane that
+  reports these as closed on one run and open on the next is measuring load.
+* **One each in `browser/chromium/cdp_connection.rs` and `commands/task.rs`**: they were covered
+  before and are 0 now on files this wave did not touch — the same kind of run-to-run drift, in
+  the opposite direction (they are inside `test result: ok` runs of both takes).
+
+### What is left in the four files, by class
+
+| file | left | class |
+|---|---:|---|
+| `commands/home.rs` | 11 | **A**: 93 (a session with no `updatedAtMs` at all), 130 (an enabled-but-not-scheduled task set), 144 (`none scheduled`), 126 (a task store that opens but will not list). **B/C**: 102-106 is `agent_endpoint`'s `AUTO_ENDPOINT` arm — reaching it needs an Agent *and* no explicit address, i.e. a mock on the default Unix socket (Windows would need the named-pipe twin). **D**: 248, 369 are two pre-existing tests' assertion arguments |
+| `commands/fusion.rs` | 4 | **D**: this wave's own test-side lines (above) |
+| `commands/logs.rs` | 1 | **A**: 68 is the `"present"` half of the status table — one log file under the home being reported. The final take's tests run on the ambient measurement home, which has none |
+| `axi.rs` | 6 | **A/B**: 206-208 are `toon_scalar`, whose only caller is `mcp status`'s uncovered report line (`commands/mcp_servers.rs:599`). **C**: 228 (`current_exe()` cannot fail on any platform this lane runs on — W3), 236 (`user_home()` answering `None`, i.e. no `HOME` and no passwd entry — W1). **D**: 406, 462 |
+
+Nothing above is claimed as unreachable: each names the input or the class it needs, and 206-236's
+two platform arms are the only ones this lane will never be able to move on macOS.
+
+### How this wave was measured, and the subprocess question it answers
+
+```bash
+cd coverage/2026-12/cli
+./measure-before.sh     # clean → full suite → before.info → before-missed.json
+./measure-final.sh      # profraw reset → full suite → final.info → final-missed.json
+python3 lines.py final-missed.json commands/fusion.rs commands/logs.rs   # DA:0 lists per file
+python3 delta.py before-missed.json final-missed.json                    # the table above
+```
+
+Both scripts pin `HOME` to `target/test-home`, unset every `CARGO_*`, put the 1.99.1 toolchain
+first on `PATH`, and raise `ulimit -n 8192`. They keep **`CARGO_HOME` on the real registry** on
+purpose: `HOME` isolation alone relocates the 1.8 GB dependency cache and turns a 4-minute
+incremental build into a full re-download, which is not what the home isolation is for
+(`~/.future/auth.json` is).
+
+**Do the processes `cli/tests/*` spawn contribute coverage?** They do. The suite is 15 test
+targets, and after it runs there are **147 `*.profraw` files** in `target/llvm-cov-target` on the
+final take (**202** on the first, heavier take); the counters are reset to 0 first in both. About
+ten of those are the harness's own targets, so the great majority are the real `future` binary
+being spawned by the process-level tests — `LLVM_PROFILE_FILE` is inherited and they all land in
+the same directory the report merges. That is why `main()`'s dispatch lines and the relay
+subprocess arms are measured at all, and it is the answer to this todo's "count the profraw
+children" question: no in-process rewrite is needed, and none was written.
+
+Wall clock, on this machine with another lane's `cargo llvm-cov` running at the same time:
+before take **461 s** end to end — it included a cold build, because `cargo llvm-cov clean` had
+just emptied `target/llvm-cov-target` — and the final take **336 s** incrementally (`lib` alone
+178.98 s of it); `cargo clippy -p future-cli --all-targets -- -D warnings` **106 s**; the plain
+`cargo test -p future-cli` runs are **1741 tests passed, 2 ignored** (the pair is the relay
+lane's `nats` targets, unchanged) in **284 s** each — `tests.log` and `run3.log` in the artifact
+directory have them.
+
+**The first plain run was not green, and it is recorded rather than retried away.**
+`commands::mcp_servers::tests::process::serve_drives_a_real_stdin_session` failed once
+(`cli/src/commands/mcp_servers.rs:3026`, "serves child failed:", and the child's own
+:2979 "the session runs to its end: \"unknown MCP server 'fake': none are configured …\"") at
+**load average 44**, with another lane's `cargo llvm-cov` compiling on the same machine. The
+same test passed in all three instrumented takes of this wave and in every plain run after it,
+and nothing in this wave touches `mcp_servers.rs`. The shape of the failure — a re-exec'd child
+that cannot see the `mcp.json` its parent wrote a moment earlier into a path both agree on — is
+a candidate for the `HOME`/`FUTURE_HOME` window that the parent of that test does **not** hold
+`ENV_LOCK` across (its child is spawned with the parent's ambient environment and then re-points
+`FUTURE_HOME` itself), while `commands/home.rs`'s tests *do* hold the lock and a temp `HOME` for
+their whole body. That is a hypothesis, not a measurement: the test was not touched, no deadline
+was raised, and the lane's two green consecutive runs are the ones after it.
+
+Not run, deliberately: the `--ignored` nats leg (`--include-ignored` on the whole package has
+deadlocked `host` before) and `--test relay_nats_auth` — the credential pair needs a
+`nats-server` and nothing in this wave touches the relay.
 
 ## Headline
 
