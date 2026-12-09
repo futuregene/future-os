@@ -170,6 +170,19 @@ mod tests {
     use crate::auth_store::test_support::HomeGuard;
     use crate::store;
 
+    /// The storage timing event (`desktop_storage_completed`) is a `debug!`,
+    /// and its field values are only *evaluated* when a subscriber has that
+    /// level enabled; the one the app installs process-wide is at `info!`. A
+    /// thread-local default at DEBUG executes them for the calls below.
+    fn debug_events() -> tracing::subscriber::DefaultGuard {
+        tracing::subscriber::set_default(
+            tracing_subscriber::fmt()
+                .with_max_level(tracing::Level::DEBUG)
+                .with_writer(std::io::sink)
+                .finish(),
+        )
+    }
+
     fn seeded(label: &str) -> (HomeGuard, store::ThreadRecord) {
         let home = HomeGuard::new(label);
         crate::store::initialize_app_store().expect("init store");
@@ -232,12 +245,45 @@ mod tests {
         // line. Fail the *last* argument instead to hit the error arm on the
         // `#[tauri::command]` attribute line.
         crate::commands::ipc_harness::assert_all_reject_bodies(
-            tauri::generate_handler![abort_run, list_run_events_since, list_tool_outputs],
+            tauri::generate_handler![
+                abort_run,
+                list_run_events_since,
+                list_tool_outputs,
+                list_runs,
+                cancel_queued_run,
+                release_queued_run,
+                edit_queued_run
+            ],
             &[
                 ("abort_run", serde_json::json!({ "threadId": "x" })),
                 ("list_run_events_since", serde_json::json!({ "runId": "x" })),
                 ("list_tool_outputs", serde_json::json!({ "runId": "x" })),
+                // Both window bounds are `Option`s, so a *missing* key is a
+                // legitimate `None` and the body would be valid; the last one
+                // is given a wrong type instead.
+                (
+                    "list_runs",
+                    serde_json::json!({ "threadId": "x", "after": null, "before": "x" }),
+                ),
+                ("cancel_queued_run", serde_json::json!({ "threadId": "x" })),
+                ("release_queued_run", serde_json::json!({ "threadId": "x" })),
+                // `choice` is an `Option` too: wrong-typed, not missing.
+                (
+                    "edit_queued_run",
+                    serde_json::json!({
+                        "threadId": "x",
+                        "runId": "r",
+                        "message": "m",
+                        "choice": 5,
+                    }),
+                ),
             ],
+        );
+        // The single-argument commands the queue/stop cases reach: the same
+        // empty body fails their one argument.
+        crate::commands::ipc_harness::assert_all_reject_bad_body(
+            tauri::generate_handler![create_run, stop_threads, session_queue],
+            &["create_run", "stop_threads", "session_queue"],
         );
     }
 
@@ -261,6 +307,7 @@ mod tests {
     #[tokio::test]
     async fn run_read_wrappers_round_trip() {
         let (_home, thread) = seeded("cmd_runs");
+        let _debug = debug_events();
         let created = create_run(run_input(&thread.id, "run_1"))
             .await
             .expect("create run");
@@ -413,6 +460,175 @@ mod tests {
             .expect("abort");
         assert_eq!(aborted.id, "run_wave");
         assert_eq!(aborted.status, "cancelled");
+        script_mock_agent(MockScript::default());
+    }
+
+    /// The status writer's guard, the choice mark, and the queue: the snapshot
+    /// a conversation's panel reads, and the three mutations that address one
+    /// waiting row. The queue is the Agent's, so a scripted state is what the
+    /// wrapper answers (and the row it names is the row that comes back), while
+    /// each mutation reaches its own command — a scripted refusal names which
+    /// one it was, and the conversation/run pair is checked *before* any RPC,
+    /// which is what makes a foreign run id refusable.
+    #[tokio::test]
+    async fn the_status_and_queue_commands_forward_their_arguments() {
+        use crate::commands::agent_mock::{mock_agent_lock, script_mock_agent, MockScript};
+        use std::collections::HashMap;
+
+        let _lock = mock_agent_lock();
+        let (_home, thread) = seeded("cmd_runs_queue");
+        crate::commands::agent_mock::ensure_mock_agent();
+        script_mock_agent(MockScript::default());
+
+        // Nothing is waiting on a choice mark, so the call answers "unchanged"
+        // rather than pretending it cleared something.
+        assert!(
+            !dismiss_thread_choice(thread.id.clone()).expect("dismiss with nothing waiting"),
+            "a conversation with no waiting choice has nothing to dismiss"
+        );
+        assert!(
+            !dismiss_thread_choice("thread_absent".into()).expect("dismiss an unknown thread"),
+            "an unknown conversation has no mark to clear either"
+        );
+
+        // The status writer is guarded by the run's own state: a terminal run is
+        // not clobbered by a late writer, and the answer is the run's real
+        // status rather than the one the caller tried to write.
+        create_run(run_input(&thread.id, "run_guard"))
+            .await
+            .expect("create run");
+        let completed = update_run_status(store::UpdateRunStatusInput {
+            run_id: "run_guard".into(),
+            status: "completed".into(),
+            error_message: None,
+            error_type: None,
+        })
+        .expect("complete the run");
+        assert_eq!(completed.status, "completed");
+        let late = update_run_status(store::UpdateRunStatusInput {
+            run_id: "run_guard".into(),
+            status: "failed".into(),
+            error_message: Some("late writer".into()),
+            error_type: Some("late".into()),
+        })
+        .expect("a late writer is answered, not applied");
+        assert_eq!(
+            late.status, "completed",
+            "a terminal run keeps the status it reached first"
+        );
+        assert!(
+            update_run_status(store::UpdateRunStatusInput {
+                run_id: "run_absent".into(),
+                status: "completed".into(),
+                error_message: None,
+                error_type: None,
+            })
+            .is_err(),
+            "an unknown run is refused"
+        );
+
+        // The snapshot: the conversation's own session addresses the Agent's
+        // get_state, and the rows it hands back are the queue the panel draws.
+        script_mock_agent(MockScript {
+            data: HashMap::from([(
+                "get_state".into(),
+                serde_json::json!({
+                    "queuedRuns": [{
+                        "runId": "run_queued",
+                        "queuePosition": 2,
+                        "acceptedAt": "2026-01-01T00:00:00Z",
+                        "displayText": "waiting words",
+                        "state": "queued",
+                    }],
+                })
+                .to_string(),
+            )]),
+            ..Default::default()
+        });
+        let queue = session_queue(thread.id.clone())
+            .await
+            .expect("queue snapshot");
+        assert_eq!(queue["queued"][0]["runId"], serde_json::json!("run_queued"));
+        assert_eq!(queue["queued"][0]["position"], serde_json::json!(2));
+        assert_eq!(
+            queue["queued"][0]["text"],
+            serde_json::json!("waiting words")
+        );
+        // A conversation the store does not hold has no session to ask about,
+        // so the answer is the empty queue rather than an Agent round trip.
+        let absent_queue = session_queue("thread_absent".into())
+            .await
+            .expect("queue of an unknown conversation");
+        assert_eq!(absent_queue["queued"], serde_json::json!([]));
+
+        // Each mutation reaches its own command. The scripted refusal is what
+        // names which one the wrapper sent.
+        script_mock_agent(MockScript {
+            errors: HashMap::from([
+                (
+                    "cancel_queued_run".to_string(),
+                    "mock cancel refusal".to_string(),
+                ),
+                (
+                    "release_queued_run".to_string(),
+                    "mock release refusal".to_string(),
+                ),
+                (
+                    "edit_queued_run".to_string(),
+                    "mock edit refusal".to_string(),
+                ),
+            ]),
+            ..Default::default()
+        });
+        let cancel = cancel_queued_run(thread.id.clone(), "run_queued".into())
+            .await
+            .expect_err("scripted cancel refusal");
+        assert!(
+            cancel.to_string().contains("mock cancel refusal"),
+            "{cancel}"
+        );
+        let release = release_queued_run(thread.id.clone(), "run_queued".into())
+            .await
+            .expect_err("scripted release refusal");
+        assert!(
+            release.to_string().contains("mock release refusal"),
+            "{release}"
+        );
+        let edit = edit_queued_run(
+            thread.id.clone(),
+            "run_queued".into(),
+            "corrected words".into(),
+            None,
+        )
+        .await
+        .expect_err("scripted edit refusal");
+        assert!(edit.to_string().contains("mock edit refusal"), "{edit}");
+
+        // A run id that belongs to another conversation is refused before the
+        // RPC: the pair the caller named is checked against the row.
+        let other = crate::store::create_thread(store::CreateThreadInput {
+            mode: "chat".into(),
+            title: Some("Other".into()),
+            workspace_id: None,
+            workspace_path: None,
+            workspace_name: None,
+            agent_session_id: None,
+        })
+        .expect("create other thread");
+        let foreign = cancel_queued_run(other.id.clone(), "run_guard".into())
+            .await
+            .expect_err("a run is only editable from its own conversation");
+        assert!(
+            foreign.to_string().contains("another conversation"),
+            "{foreign}"
+        );
+
+        // Stopping: nothing to stop answers at once, and a named conversation
+        // is stopped without the archive that follows being run here.
+        stop_threads(Vec::new()).await.expect("stop nothing");
+        stop_threads(vec![thread.id.clone(), "thread_absent".into()])
+            .await
+            .expect("stop the conversation");
         script_mock_agent(MockScript::default());
     }
 }

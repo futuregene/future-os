@@ -467,3 +467,110 @@ Not comparable with §1's 604-624: that run was `--lib` + `--test gui_main_threa
 legs at the driver's default 2 s settle on `8567e7414`, three weeks of unrelated work later —
 `agent_supervisor.rs` reads 150 here against 63 there, and §2.9.1 is the record of what the knob
 buys. **Next measurement should re-run with the knob before comparing the two rounds.**
+
+## 7. Round 11 (2026-12-09) — the `commands/` surface, and what a wrong-typed `Option` buys
+
+Branch `test/cov2-tauri` (worktree `cov2-tauri2`), base `c848d1e4f`, tip `73005da71`. rustc
+1.99.1, `ulimit -n 8192`, `HOME` isolated to `<worktree>/target/test-home`, both legs with
+`--features test-support` and the merged report filtered to `desktop/src-tauri` (§6.1 —
+`measure.sh`, unchanged, now at `coverage/2026-12/tauri/r2/measure.sh`).
+
+Artifacts (gitignored) in `coverage/2026-12/tauri/r2/`: `before.info` / `final2.info` (the two
+quoted runs; `after.info`, `after2.info` and the abandoned `final.info` are the intermediate
+rounds), the per-run logs, `measure.sh`, `show.py` (one file's `DA:0` lines with their source,
+grouped into runs) and `diff.py` (per-file delta between two report dumps).
+
+### 7.1 The number, before → after (both legs, same script, same host)
+
+| | `DA:0` | executable lines | line coverage | wall clock |
+|---|---:|---:|---:|---:|
+| `before.info` (`c848d1e4f`) | **855** | 13 772 | 93.792 % | 6 m 44 s (cold) |
+| `final2.info` (`73005da71`) | **689** | 14 467 | 95.237 % | 4 m 10 s |
+
+The round-1 number reproduces exactly on the merged base: **855** on `c848d1e4f`, per file
+identical to §6.4's `after.info`, so nothing of round 10's own work had to be re-derived and the
+166 closed lines below are this round's. `desktop/src-tauri/src/host_environment.rs` reads
+**0** in both runs — the failure arms the todo named as this round's target are already covered
+(the GUI-disabled compile fix and the `future_host::build_info::VERSION` swap in §6.2 are what
+changed that file, and its case runs in both legs); nothing was left to register there.
+
+`terminal/server.rs` reads 67 against 66 before (the ±1 interleaving of §2.5 — no test in this
+round touches that file).
+
+### 7.2 What was covered, and by which case
+
+| file | `DA:0` | case |
+|---|---:|---|
+| `src/commands/threads.rs` | 47 → **2** | `the_paged_shelf_and_tree_commands_forward_their_arguments`: the paged list (limit + cursor, the `total_roots` count, an unknown scope refused), the pinned section and its absence from a page, the approval tier read back from the store (an unknown tier normalises), `archive_thread_tree`/`restore_thread_tree`, the batch archive **twice** — once with a running member, which is skipped and named, and once after the run finishes, when the same call takes the tree — the active stretch, search (a word no title holds answers nothing), and `set_foreground_thread` through the auto-archive sweep: backdated past the idle period, run with the conversation as foreground (0 taken) and again with it cleared (1 taken) |
+| `src/commands/runs.rs` | 35 → **2** | `the_status_and_queue_commands_forward_their_arguments`: the choice mark's false answer, `update_run_status`'s terminal guard (a late writer is answered with the status the run already reached) and its unknown-run refusal, the queue snapshot from a scripted `get_state` (and the empty queue of a conversation the store does not hold), each of the three queue mutations proven by the scripted refusal that names the command it was sent as, a run id belonging to another conversation refused before any RPC, and `stop_threads` both empty and populated |
+| `src/commands/workspaces.rs` | 32 → **0** | `the_shelf_page_and_summary_commands_forward_their_arguments`: `get_workspace` for the chat scratch workspace the list deliberately omits (and `None` for an unknown id), the page's limit/cursor with the exhausted-list answer, the pinned section, archive→shelf→restore, and the delete summary on one live + one shelved conversation, which answers **different numbers for the two scopes** |
+| `src/commands/git_history.rs` | 25 → **0** | `the_history_commands_read_the_repository_the_caller_named`: a real one-commit repository built by the fixture (identity passed per invocation, so no `~/.gitconfig` is required), the listing's repo name/commit/subject, the commit's patch, a plain directory answering `is_repo: false`, and both refusals |
+| `src/commands/agent.rs` | 20 → **3** | `the_fusion_commands_forward_the_run_and_the_settings_patch`: the per-run answer from a scripted `get_fusion`, the unknown run's refusal, the settings pair, and a scripted rejection carried to the caller |
+| `src/commands/debug.rs` | 15 → **8** | `organizing_the_agent_database_names_its_phase`: a known phase reaches the scripted Agent, an unknown one is refused by the service's vocabulary |
+| `src/commands/update_state.rs` | 8 → **0** | `every_stage_writes_the_label_it_reads_back_from`: every `Stage` label round-tripped through `parse`, plus a distinctness check |
+
+Nine new cases; the mode that made most of them possible is the harness entry below.
+
+### 7.3 The harness rule this round measured: an `Option` is not failed by a missing key
+
+Six of the residual attribute lines were *registered wrong* rather than unreachable. The rule the
+harness documents ("fail the **last** argument") has an exception: an `Option<T>` argument
+accepts a missing key as `None`, so a body that omits it is **valid** — the command then ran, and
+its attribute line stayed `DA:0`. `list_runs` (`before`), `edit_queued_run` (`choice`),
+`delete_workspace` (`deleteScope`), `get_git_history` (`cursor`) and `organize_agent_database`
+(`sessionId`) are all in that family; a **wrong-typed** value is what reaches the final `?`. The
+same mistake, in the other direction, was writing `{"path": "/tmp"}` for `get_git_history`: the
+case passed its rejection assertion only because the *body* was valid and the command failed for
+a different reason — the assertion is on `is_err()`, which is why the harness comment now says
+which argument must fail rather than which body to send.
+
+`update_fusion_settings(input: serde_json::Value)` is the opposite: `Value` accepts every body, so
+its attribute line has no reachable error arm at all (`651`, registered in §7.4).
+
+### 7.4 The residue in the files this round touched, classified
+
+| file:line | n | class | mechanism | positive control |
+|---|---:|---|---|---|
+| `threads.rs:52-53`, `runs.rs:13-14` | 4 | **OPEN** | `desktop_storage_completed`'s `elapsed_ms` / `success` fields. The event is a `debug!` and its field values are only evaluated when a subscriber has that level enabled; the subscriber the app installs process-wide is at `info!`, so the call is covered while these two lines are not. **Measured, not assumed**: a thread-local `tracing` default at DEBUG was installed around the creating call in both cases and the lcov run of that commit read the same four lines `DA:0`; the scaffolding was removed rather than left behind claiming a mechanism the measurement contradicts | the call itself is covered and its effect asserted (the row exists, and the storage event's siblings in `files.rs`/`history_transfer.rs` are registered the same way) |
+| `agent.rs:5` | 1 | `W5` | `get_agent_status<R: Runtime>(app: AppHandle<R>)` — `AppHandle::from_command` is always `Ok`, so the async wrapper's only `?` has no reachable error arm (the `AppHandle<R>`-only family §2.6 names) | the function body is covered by its own cases |
+| `agent.rs:88` | 1 | race window | the ACK send of the `accepted` branch in `agent_prompt`'s `select!`. The biassed poll takes the prompt's own branch whenever both are ready, and the sibling send in the `result` branch is what runs in practice (line 91 is `DA>0` in the same run) | both branches are exercised; which of the two sends the ACK is the ordering |
+| `agent.rs:651` | 1 | attribution-equivalent | `update_fusion_settings(input: Value)`: `Value` deserialises every body, so the wrapper's `?` has no error to take | `update_fusion_settings` is covered by its two cases |
+| `debug.rs:9, 23, 105`, `25-27, 107-109` | 8 | `W5` | `clear_app_data` / `set_future_environment` take `app: tauri::AppHandle` — the concrete `AppHandle<Wry>`, which no mock webview can satisfy, and their bodies end in `app.restart()`, which re-execs the process. `organize_agent_database`'s attribute line (9) was in this list before the wrong-typed `sessionId` body reached it | `clear_app_data_with` / `set_future_environment_with` are covered with an injected relaunch (`clear_app_data_and_set_future_environment_run_end_to_end`) |
+
+### 7.5 Falsified before it was trusted
+
+Each mutation was applied to the wrapper the case drives, the case run, and the mutation reverted.
+
+| mutation | result |
+|---|---|
+| `workspace_delete_summary` ignores its scope (`DeleteScope::Active` always) | `the shelf scope takes the shelved half and keeps the live one: WorkspaceDeleteSummary { deleted_threads: 1, kept_live_threads: 0, … }` |
+| `Stage::Prepared` labelled `"preparing"` | `the label "preparing" reads back as its own stage` |
+| `list_threads_page` forwards `None` instead of the cursor | the second page is the first page again (`assert_ne!` on the two ids) |
+| `set_foreground_thread` drops its argument | `the foreground conversation is not a candidate: AutoArchiveReport { archived_trees: 1, … }` |
+| `cancel_queued_run` sends `release_queued_run` instead | the scripted cancel refusal does not arrive |
+| `get_git_commit` asks for an empty key | `the commit's patch: Message("The commit is not a commit id.")` |
+| `get_fusion` ignores the run id | `fusion answer: Message("Parent run not found")` |
+| `organize_agent_database` ignores the phase | the unknown-phase refusal stops happening |
+
+One failure was **not** falsification but a real defect this round introduced and fixed: the git
+history case drives a wrapper that admits through the host's command gate, and the desktop's own
+stop path closes that gate for the rest of the process — so the case failed
+(`Host background task admission is closed`) whenever the desktop-shutdown fixture ran first,
+which is what the instrumented run did. It now takes the environment lock that fixture holds (a
+`HomeGuard`) and reopens the gate under it. Verified two ways: the failing instrumented run, and
+`--test-threads=1`, where the modules run in name order and the shutdown fixture comes first.
+
+### 7.6 What is still not measured (the work list, unchanged by this round)
+
+`update.rs` 190 (§2.8.1's product decision is 129 of them), `agent_supervisor.rs` 150 (§2.9, and
+§7.1's knob), `terminal/server.rs` 67 (±1), `lib.rs` 43 (§2.6), `remote_peer.rs` 32,
+`history_transfer.rs` 30, `files.rs` 29, `remote.rs` 16, `update_adapters.rs` 15, `launch.rs` 14,
+`license.rs` 12, `update_journal.rs` 11, `skills_bootstrap.rs` 11, `desktop_shutdown.rs` 10,
+`app.rs` 7, `main.rs` 7, `update_macos.rs` 5, `update_recovery.rs` 5, and 10 lines spread over
+seven files.
+
+Two of those are cheap and were simply out of this round's scope: `remote.rs` 71-76 and 115-118
+(`remote_disconnect_device`, `remote_takeover`, both plain `remote::supervisor` delegations), and
+`app.rs` 39-43/50/52 (`set_window_caption_colors` — an `AppHandle<Wry>` command whose non-Windows
+body is one `Ok(())`, i.e. the same `W5` family as `debug.rs`). The rest of `remote_peer.rs` and
+`history_transfer.rs` want the remote-runtime fixture, not another store case.

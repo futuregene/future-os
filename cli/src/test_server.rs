@@ -32,6 +32,13 @@ pub struct MockAgent {
     pub fail_types: HashSet<String>,
     /// Types answered with success=false and a CUSTOM error message.
     pub fail_with: HashMap<String, String>,
+    /// Types answered with success=false from their (1-based) Nth call onwards.
+    ///
+    /// A command that reads, writes, then reads again needs the *second* read
+    /// to fail while the first one succeeded — which `fail_types` cannot say,
+    /// because it refuses every call. The count is over the calls of that
+    /// command type only, so unrelated traffic does not move it.
+    pub fail_after: HashMap<String, usize>,
     /// Types answered with success=false and an EMPTY error message.
     pub fail_silent_types: HashSet<String>,
     /// Types that fail the unary call with a message-less tonic Status.
@@ -92,6 +99,17 @@ impl FutureAgent for MockAgent {
             }));
         }
         self.seen.lock().expect("seen").push(cmd.clone());
+        let call = self
+            .seen
+            .lock()
+            .expect("seen")
+            .iter()
+            .filter(|seen| seen.r#type == cmd.r#type)
+            .count();
+        let refused_late = self
+            .fail_after
+            .get(&cmd.r#type)
+            .is_some_and(|after| call > *after);
         if self.status_empty_types.contains(&cmd.r#type) {
             return Err(tonic::Status::new(tonic::Code::Unknown, ""));
         }
@@ -125,7 +143,8 @@ impl FutureAgent for MockAgent {
             .unwrap_or_else(|| "{}".to_string());
         let success = !self.fail_types.contains(&cmd.r#type)
             && !self.fail_silent_types.contains(&cmd.r#type)
-            && !self.fail_with.contains_key(&cmd.r#type);
+            && !self.fail_with.contains_key(&cmd.r#type)
+            && !refused_late;
         Ok(tonic::Response::new(RpcResponse {
             id: cmd.id,
             r#type: "response".into(),
