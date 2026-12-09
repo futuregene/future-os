@@ -310,6 +310,11 @@ describe("useDesktopConnection", () => {
 
       expect(options.verifyPairing).toHaveBeenCalledWith(credentials);
       expect(options.onUnpaired).toHaveBeenCalledTimes(1);
+      // The confirmation is the ending, not a failure to retry: the connection
+      // settles where the desktop's own `unpaired` notice would leave it, so the
+      // screens say the pairing is over and offer the way out.
+      expect(result.current.phase).toBe("revoked");
+      expect(result.current.error).toBe("credentials_revoked");
     });
 
     test("a pairing that can still renew its credentials is left to the desktop", async () => {

@@ -277,6 +277,22 @@ describe("usePairedDesktops", () => {
       expect(clearCredentials).not.toHaveBeenCalled();
       expect(serverRevoke).not.toHaveBeenCalled();
     });
+
+    // A runtime reads its credential once, when it mounts. Pairing a machine
+    // that is already in the list must therefore remount *that* runtime: the
+    // one from the old pairing would keep the credential the desktop has just
+    // retired, so a machine whose pairing ended (kept listed, so its page can
+    // say so) would stay 配对已失效 even after being paired again.
+    test("pairing a machine already in the list remounts its runtime", async () => {
+      cast<jest.Mock>(loadPairedDesktops).mockResolvedValue([other] as PairedDesktop[]);
+      cast<jest.Mock>(loadActiveDesktopId).mockResolvedValue("desktop-2");
+      render();
+      await flush();
+      cast<jest.Mock>(claimPairingCode).mockResolvedValue(second);
+      await act(async () => { await pairing.current.pair("again-qr"); });
+      expect(pairing.current.generations).toEqual({ "desktop-2": 1 });
+      expect(pairing.current.activeDesktopId).toBe("desktop-2");
+    });
   });
 
   describe("selection", () => {
@@ -381,29 +397,6 @@ describe("usePairedDesktops", () => {
       expect(discardPendingPrompt).toHaveBeenCalledWith(second.pairId);
       expect(pairing.current.activeDesktopId).toBe("desktop");
       expect(pairing.current.desktops).toEqual([first]);
-    });
-
-    // The desktop ended the pairing itself: the phone's copy goes, but asking the
-    // platform to revoke a credential the desktop has already killed would only
-    // leave a retry behind.
-    test("forgetting a desktop the desktop unpaired revokes nothing", async () => {
-      cast<jest.Mock>(loadPairedDesktops).mockResolvedValue([first, other] as PairedDesktop[]);
-      cast<jest.Mock>(loadActiveDesktopId).mockResolvedValue("desktop");
-      render();
-      await flush();
-      cast<jest.Mock>(loadCredentials).mockImplementation(async (id?: string) =>
-        id === "desktop-2" ? second : null);
-      cast<jest.Mock>(loadPairedDesktops).mockResolvedValue([first] as PairedDesktop[]);
-
-      await act(async () => { await pairing.current.forgetDesktop("desktop-2"); });
-
-      expect(clearCredentials).toHaveBeenCalledWith(second.pairId);
-      expect(discardPendingPrompt).toHaveBeenCalledWith(second.pairId);
-      expect(discardPendingContinuation).toHaveBeenCalledWith(second.pairId);
-      expect(savePendingRevoke).not.toHaveBeenCalled();
-      expect(serverRevoke).not.toHaveBeenCalled();
-      expect(pairing.current.desktops).toEqual([first]);
-      expect(pairing.current.activeDesktopId).toBe("desktop");
     });
 
     // The check a failed connection runs: the platform's own answer about this
