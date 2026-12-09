@@ -276,6 +276,138 @@ mod tests {
         assert_eq!(pictures[0].path, "/tmp/shot(1).png");
     }
 
+    /// A compaction entry is a divider, not a message from anyone: it carries
+    /// the checkpoint's two counts when both are there, and the bare label when
+    /// only one (or neither) is.
+    #[test]
+    fn a_compaction_entry_becomes_a_divider_with_its_counts() {
+        let rows = vec![
+            json!({
+                "kind": "compaction",
+                "id": "c1",
+                "checkpoint": {"tokensBefore": 1000, "tokensAfter": 200},
+            }),
+            json!({
+                "kind": "compaction",
+                "checkpoint": {"tokensBefore": 5},
+            }),
+        ];
+        let messages = rows_to_messages(&rows);
+        assert_eq!(messages.len(), 2, "both entries render a row");
+        assert_eq!(messages[0].id, "c1", "the entry's own id is kept");
+        assert_eq!(
+            messages[0].content,
+            compaction_text_of(Some(1000), Some(200)),
+            "the pair of counts is the divider's text"
+        );
+        assert!(
+            messages[0].content.contains("1000") && messages[0].content.contains("200"),
+            "both counts are named: {:?}",
+            messages[0].content
+        );
+        assert_eq!(
+            messages[1].id, "compaction",
+            "an entry with no id gets the divider's stable one"
+        );
+        assert_eq!(
+            messages[1].content,
+            compaction_text_of(None, None),
+            "a lone count keeps the bare label"
+        );
+        assert_eq!(
+            messages[1].content,
+            compaction_text(None, None),
+            "the JSON wrapper agrees with the pair form"
+        );
+    }
+
+    /// Rows the transcript cannot read are skipped rather than rendered empty:
+    /// no blocks array, a call with no id, a role nothing draws.
+    #[test]
+    fn a_row_that_cannot_be_read_is_skipped() {
+        let rows = vec![
+            json!({"role": "user", "blocks": "not an array"}),
+            json!({"role": "user", "blocks": [{"kind": "tool_call", "text": ""}]}),
+            json!({"role": "system", "blocks": [{"kind": "text", "text": "a system line"}]}),
+        ];
+        let messages = rows_to_messages(&rows);
+        assert!(
+            messages.is_empty(),
+            "none of the three rows renders anything, got {:?}",
+            messages.iter().map(|m| m.content.clone()).collect::<Vec<_>>()
+        );
+    }
+
+    /// A row with no id is a shape this build never writes; it still gets a
+    /// throwaway id rather than an empty one (which would collide).
+    #[test]
+    fn a_row_without_an_id_gets_a_fresh_one() {
+        let rows = vec![json!({
+            "role": "user",
+            "blocks": [{"kind": "text", "text": "no id"}],
+        })];
+        let messages = rows_to_messages(&rows);
+        assert_eq!(messages.len(), 1);
+        let id = &messages[0].id;
+        assert_eq!(id.len(), 36, "a UUID, not an empty id: {id:?}");
+        assert!(id.contains('-'), "a UUID has dashes: {id:?}");
+        assert_eq!(messages[0].content, "no id");
+    }
+
+    /// A call's arguments travel whatever shape they have: a string stays the
+    /// string, an object is carried as its JSON, and a result finds its call's
+    /// arguments when its own block has none.
+    #[test]
+    fn a_call_carries_its_arguments_in_whatever_shape_they_came() {
+        let rows = vec![
+            json!({
+                "id": "a1",
+                "role": "assistant",
+                "blocks": [
+                    {"kind": "text", "text": "running it"},
+                    {
+                        "kind": "tool_call",
+                        "toolCallId": "c1",
+                        "name": "shell",
+                        "arguments": {"command": "ls"},
+                    },
+                ],
+            }),
+            json!({
+                "id": "t1",
+                "role": "tool",
+                "blocks": [{
+                    "kind": "tool_result",
+                    "toolCallId": "c2",
+                    "text": "ok",
+                    "arguments": "plain string",
+                }],
+            }),
+            json!({
+                "id": "t2",
+                "role": "tool",
+                "blocks": [{"kind": "tool_result", "toolCallId": "c1", "text": "ok"}],
+            }),
+        ];
+        let messages = rows_to_messages(&rows);
+        assert_eq!(messages.len(), 3, "three rows render");
+        let object = messages[0].tool_args.clone();
+        assert!(
+            object.as_deref().is_some_and(|args| args.contains("ls")),
+            "an object's arguments are carried as JSON, got {object:?}"
+        );
+        assert_eq!(
+            messages[1].tool_args.as_deref(),
+            Some("plain string"),
+            "a string's arguments stay the string"
+        );
+        assert_eq!(
+            messages[2].tool_args, messages[0].tool_args,
+            "a result with no arguments of its own finds its call's"
+        );
+        assert_eq!(messages[2].name.as_deref(), Some("shell"), "and its call's name");
+    }
+
     #[test]
     fn a_picture_alone_still_makes_a_rendered_row() {
         // A message whose whole content is a picture renders nothing as text,
