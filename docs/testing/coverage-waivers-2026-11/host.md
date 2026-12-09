@@ -1889,3 +1889,31 @@ never leaves the Host. `fusion.rs` **190 → 183**.
 - `fusion.rs:862` — the `?` on `ctx.skip(...)`: its early-return region runs
   only if `Store::save_report` fails inside `ctx.skip`, i.e. a persistence
   error mid-run. Same class as line 47.
+
+#### Six statuses, one or-pattern
+
+`fusion.rs:1386-1393` looked like a single unreachable arm — a child session that
+ends outside completion. It is six alternatives in one `|` pattern (`failed`,
+`error`, `cancelled`, `interrupted`, `interrupted_by_restart`, `incomplete`),
+and llvm-cov counts each alternative as its own region, so a test driving one
+status covers one line and leaves five dark. Driving only `failed` moved the
+file by three lines and looked like the arm was mostly unreachable.
+
+Driving all six through one fixture — accept the mapping prompt, report the
+status from `get_state` — produced the table the product actually implements,
+which is not uniform:
+
+| child status | run | run-level error |
+|---|---|---|
+| `failed` | `delivering` | none |
+| `error` | `delivering` | none |
+| `interrupted` | `delivering` | none |
+| `interrupted_by_restart` | `delivering` | none |
+| `incomplete` | `delivering` | none |
+| `cancelled` | `failed` | `Inner model cancelled: null` |
+
+Five of the six cost the map, not the run: the strategy degrades to
+analysis-only and the answer is still delivered from the analyses. Only a
+cancellation ends the run. The test asserts the whole table rather than a single
+row, so a change that promoted any of the other five to a run-level failure
+fails here. `fusion.rs` **183 → 174**, and `1386-1393` is fully covered.
