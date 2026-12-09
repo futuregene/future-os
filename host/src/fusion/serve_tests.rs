@@ -719,6 +719,111 @@ async fn an_unreachable_moderator_skips_every_participant_it_would_consult() {
     );
 }
 
+/// `deliberation::packet` decides which objections the moderator **must** answer.
+/// Its review half and its lineage half are `pub(super)` over plain values, so
+/// they are testable without a run — and no run reached them: a fixture review
+/// with empty `objections`/`responses` and no lineage produces only `support:*`.
+#[test]
+fn the_packet_lists_review_objections_responses_and_the_previous_decision() {
+    let _lock = mock_agent_lock();
+    let fx = Admission::new("serve_packet");
+    let mut run = fx.prepare("call-packet");
+    let review = json!({
+        "participant": "P1",
+        "objections": [{"participant": "P2", "quote": "q", "reason": "r", "effect": "e"}],
+        "responses": [
+            {"participant": "P2", "quote": "q", "decision": "disagree", "reason": "r"},
+            {"participant": "P3", "quote": "q", "decision": "agree", "reason": "r"},
+        ],
+    })
+    .to_string();
+    let reviews = vec![json!({
+        "participant": "P1",
+        "validation_errors": [],
+        "response": review,
+    })];
+    const RECOMMENDATION: &str = "{\"recommendation\":\"Keep it on disk\"}";
+    let current = vec![
+        json!({
+            "participant": "P1", "response": RECOMMENDATION, "source_phase": "reviewing",
+            "validation_errors": [], "forwarded_truncated": null,
+        }),
+        json!({
+            "participant": "P2", "response": RECOMMENDATION, "source_phase": "reviewing",
+            "validation_errors": [], "forwarded_truncated": null,
+        }),
+        // An invalid review may not manufacture a majority: it is counted as a
+        // report but never as a reviewed position.
+        json!({
+            "participant": "P3", "response": RECOMMENDATION, "source_phase": "reviewing",
+            "validation_errors": ["unmatched quotation"], "forwarded_truncated": null,
+        }),
+    ];
+    let mapping = json!({"issues": [{"id": "I1", "topic": "existing disagreement"}],
+        "consensus": [], "excluded": []});
+    run.lineage = Some(future_fusion::DecisionLineage {
+        revisit: future_fusion::Revisit {
+            previous_run_id: "run-prev".into(),
+            kind: future_fusion::RevisitKind::NewEvidence,
+            reason: "a measurement arrived".into(),
+            user_scope_quote: None,
+        },
+        previous_input: future_fusion::ConsultationInput {
+            question: "Which storage shape should the cache use?".into(),
+            goal: "Pick one".into(),
+            background: "One measured incident".into(),
+            constraints: vec![],
+            parent_request: None,
+            answer_only: false,
+            legacy_options: vec![],
+            evidence: vec!["The incident was disk-backed.".into()],
+            read_scope: vec![],
+        },
+        previous_result: future_fusion::Conclusion {
+            conclusion: "Keep it on disk.".into(),
+            unresolved: vec!["Whether the incident repeats.".into()],
+            ..Default::default()
+        },
+    });
+
+    let packet = super::deliberation::packet(&run, &mapping, &reviews, &current);
+    let objections = packet["objections"].as_object().expect("objections");
+    // One `support:*` per report, the mapped issue, the review's objection and
+    // its non-agreeing response — the agreeing one is not an objection.
+    assert!(objections.contains_key("support:P1"), "{objections:?}");
+    assert!(objections.contains_key("I1"), "{objections:?}");
+    assert!(objections.contains_key("OP1-1"), "{objections:?}");
+    assert!(objections.contains_key("RP1-1"), "{objections:?}");
+    assert!(!objections.contains_key("RP1-2"), "{objections:?}");
+    // Two agreeing reports carry the majority; the invalid third does not vote.
+    let majority = objections
+        .values()
+        .find(|objection| objection["recommendation"].as_str() == Some("Keep it on disk"))
+        .expect("the post-review majority is an objection the moderator must address");
+    assert_eq!(majority["participating_count"], 3, "{majority:?}");
+    // The lineage is addressable: the previous decision, its request and its
+    // evidence are sources, and its unresolved item is an objection.
+    let sources = packet["sources"].as_object().expect("sources");
+    assert_eq!(
+        sources["previous_decision"]["conclusion"],
+        json!("Keep it on disk."),
+        "the previous decision is addressable as a source: {:?}",
+        sources["previous_decision"]
+    );
+    assert_eq!(
+        sources["previous_request"],
+        json!("Which storage shape should the cache use?")
+    );
+    assert_eq!(
+        sources["previous_evidence:0"],
+        json!("The incident was disk-backed.")
+    );
+    assert!(
+        objections.contains_key("previous:run-prev:U1"),
+        "the previous run's unresolved item is still open: {objections:?}"
+    );
+}
+
 /// A map that asks the panel for cross-review is the only way into the
 /// `reviewing` branch: `direct_synthesis` fires whenever `review_focus` is
 /// empty, which is every other map in this module.
