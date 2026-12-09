@@ -1505,6 +1505,53 @@ mod tests {
         );
     }
 
+    /// Purging marks the rows the Agent's archive rewrite actually rewrote:
+    /// terminal runs of this conversation only. A run that is still generating
+    /// keeps NULL, so the UI never reports retained output as purged, and
+    /// another conversation's rows are untouched.
+    #[test]
+    fn purging_run_logs_marks_this_conversations_terminal_runs_only() {
+        let (_home, conn) = guarded_conn("runs-purged");
+        conn.execute_batch(
+            "INSERT INTO workspaces (id, name, kind, path, created_at, updated_at)
+                 VALUES ('ws-p', 'W', 'user', '/tmp/ws-p', 1, 1);
+             INSERT INTO threads (id, workspace_id, mode, title, created_at, updated_at)
+                 VALUES ('t-p', 'ws-p', 'chat', 'P', 1, 1),
+                        ('t-q', 'ws-p', 'chat', 'Q', 1, 1);
+             INSERT INTO runs (id, thread_id, status, created_at, updated_at)
+                 VALUES ('r-done', 't-p', 'completed', 1, 1),
+                        ('r-failed', 't-p', 'failed', 2, 2),
+                        ('r-cancelled', 't-p', 'cancelled', 3, 3),
+                        ('r-live', 't-p', 'running', 4, 4),
+                        ('r-other', 't-q', 'completed', 5, 5);",
+        )
+        .expect("seed runs");
+
+        assert_eq!(
+            super::mark_run_logs_purged("t-p", 42).expect("mark"),
+            3,
+            "completed, failed and cancelled are the terminal statuses"
+        );
+        let marked = |id: &str| -> Option<i64> {
+            conn.query_row(
+                "SELECT logs_purged_at FROM runs WHERE id = ?1",
+                params![id],
+                |row| row.get(0),
+            )
+            .expect("read back")
+        };
+        assert_eq!(marked("r-done"), Some(42));
+        assert_eq!(marked("r-failed"), Some(42));
+        assert_eq!(marked("r-cancelled"), Some(42));
+        assert_eq!(marked("r-live"), None, "a generating run owes more output");
+        assert_eq!(marked("r-other"), None, "another conversation is not this one");
+        assert_eq!(
+            super::mark_run_logs_purged("t-empty", 99).expect("mark"),
+            0,
+            "a conversation with no runs updates nothing"
+        );
+    }
+
     /// Declining a card: the conversation's current run keeps its status and its
     /// timestamps, and only the mark a list reads goes. A second dismissal, a
     /// reply that never offered a card, and a conversation with no runs are all
