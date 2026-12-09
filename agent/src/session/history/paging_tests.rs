@@ -606,7 +606,10 @@ fn first_native_page_keeps_one_snapshot_across_startup_metadata_replacement() {
         let expected = manager
             .history_page(&session, before, Some(0), Some(10))
             .unwrap();
-        let snapshot = store.db.read_snapshot().unwrap();
+        // This checks snapshot consistency, not the production response
+        // deadline. The deliberate startup write and body collection below
+        // must not make its result depend on the CI runner's speed.
+        let snapshot = store.db.read_snapshot_without_expiry_for_test().unwrap();
         let mut page = snapshot
             .read(|db| read_display_page(db, &session, before, Some(0), Some(10)))
             .unwrap();
