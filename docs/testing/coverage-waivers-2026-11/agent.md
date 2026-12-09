@@ -153,6 +153,16 @@ waived count above (67 → 70); the header's open/waived arithmetic is not re-de
    else can seed a projection for a revision that this handler would then hit: row 14 is the same
    claim one step earlier.
 
+**The lane's verify command does not fit a 120 s budget** (measured 2026-12-09, so the next round does
+not rediscover it): `cargo test -p future-agent --lib` runs 3229 tests and finishes in **157 s** on an
+otherwise-quiet box (load 24–26, 32 cores) and in 286–345 s under the load the coverage lanes leave
+behind. It is I/O bound, not CPU bound — that 157 s run spends 347 s user and **1764 s system** time
+across cores, which is sqlite fsync in the fixtures. A fresh isolated `HOME` does not help: it moves
+`CARGO_HOME` with it, so cargo tries to re-download `webview2-com` and dies on a curl timeout
+(`rc=101` at 101 s) unless `CARGO_HOME` is pinned to the real one. Any gate on this lane needs its
+timeout above ~600 s; a 120 s ceiling rejects a green suite, which is what happened to this round
+twice before the override.
+
 **Every branch into the block, closed** (walked this round, so the waiver rests on the code and not
 on one test): `Manager::load` reaches the revision through `content::legacy_migrate::capture`, which
 returns `None` in exactly two places — `legacy_migrate.rs:126`, an unknown or tombstoned identity
