@@ -1187,4 +1187,40 @@ mod tests {
             PathBuf::from(r"\\.\pipe\x")
         );
     }
+
+    /// A read cut mid-character ends the kept prefix on a boundary: the bytes
+    /// of the unfinished sequence go, whatever its width — and a byte that is
+    /// not a lead at all is kept for `from_utf8` to report.
+    #[test]
+    fn a_truncated_tail_drops_only_the_unfinished_sequence() {
+        // Three bytes of an emoji (four-byte lead) were cut.
+        let mut four = vec![b'a', 0xF0, 0x9F, 0x98];
+        trim_incomplete_utf8_tail(&mut four);
+        assert_eq!(four, vec![b'a']);
+
+        // Two bytes of a three-byte character.
+        let mut cut = vec![b'x', 0xE4, 0xBD];
+        trim_incomplete_utf8_tail(&mut cut);
+        assert_eq!(cut, vec![b'x']);
+
+        // A complete sequence and an invalid lead are both left alone.
+        let mut whole = "ab".as_bytes().to_vec();
+        trim_incomplete_utf8_tail(&mut whole);
+        assert_eq!(whole, b"ab");
+        let mut invalid = vec![b'a', 0xFF];
+        trim_incomplete_utf8_tail(&mut invalid);
+        assert_eq!(invalid, vec![b'a', 0xFF], "an invalid lead is reported, not trimmed");
+    }
+
+    /// The asset version is the attachment stamp plus the size, so registering a
+    /// re-encoded preview of the same file gets a fresh URL.
+    #[test]
+    fn an_image_preview_version_carries_the_size_the_registration_used() {
+        let first = image_preview_version(1024);
+        let second = image_preview_version(1024);
+        assert!(first.ends_with("-1024"), "{first}");
+        assert!(second.ends_with("-1024"), "{second}");
+        assert_ne!(first, second, "each registration is a new version");
+        assert!(image_preview_version(0).ends_with("-0"));
+    }
 }
