@@ -1248,6 +1248,65 @@ Two consequences the lane has to live with, both now recorded:
    else, or the number is a draw from a distribution. The honest target is the named-row ledger
    with every row either covered or exempted, which is what this file already is.
 
+## Wave 63: what the remaining 1 901 rows actually are — a class split, and the fusion-inner deadlock
+
+No test this wave; the two candidate seams both turned out to be unreachable, and the second one
+for a structural reason worth writing down. What this wave produces instead is the classification
+the campaign needs to decide what "100 %" can mean for this lane.
+
+### 1. The residual by mechanism
+
+`/tmp/agent2r5/classify2.py` reads `r22.info`, resolves each dark row to its source line, and walks
+up to 20 lines to see whether the row is an argument of a multi-line `tracing!`/`log!` macro:
+
+| class | rows | share | what it means |
+| --- | ---: | ---: | --- |
+| statement | 1 064 | 56.0 % | code a test simply never runs |
+| question-mark | 297 | 15.6 % | the `Err` branch of a `?` whose call never failed |
+| edge | 243 | 12.8 % | `continue`/`break`/brace rows of loops and `match`es |
+| tracing-arg + line | 236 | 12.4 % | logging, including its argument expressions — the class this campaign ruled harness-level |
+| error-arm | 61 | 3.2 % | `Err(_) =>` / `_ => unreachable!()` arms |
+| **total** | **1 901** | 100 % | |
+
+Two consequences follow, and they are the honest ones:
+
+- **22 % of the residual (297 + 61 + 236 = 594) is failure plumbing.** Those rows are reached only
+  by making a *specific* call fail — a different induced fault per row — and the `tracing` third of
+  it is excluded by the campaign's own rule. Covering them is not "write more tests"; it is a
+  fault-injection harness per call site.
+- **56 % is plain unreached code**, and its distribution is what the file table below says.
+
+Top statement-class files (rows in that class only): `rpc/session_prompt.rs` 132,
+`session/manager/fork.rs` 44, `session/journal_reclaim.rs` 31, `tools/shell/execution.rs` 44
+(Linux-only), `agent/run_loop.rs` 30, `session/compaction_ops.rs` 32 (waived), `rpc/commands/settings.rs` 0
+(wave 62 classified it as platform arms — they are `statement` rows but unreachable, which is the
+limit of a syntactic classifier and why the per-file tables are kept).
+
+### 2. The fusion-inner block cannot be reached by a test, as written
+
+`session_prompt.rs` 1258–1285 (18 rows) runs when `self.created_by == "fusion"` (line 877) and
+immediately calls `crate::fusion::inner_execution(&self.source_meta, &session_id, &run_lease.run_id, …)`
+and **bails** unless it returns `Some`. `run_lease.run_id` is minted by the runtime for the run being
+started, so the store cannot hold a step naming it before the prompt begins; and the step's
+`agent_run_id` is exactly what `inner_execution` matches on. Pre-seeding is therefore impossible
+without a seam that lets a prompt adopt a caller-supplied run id — a product change this campaign
+forbids.
+
+So the 18 + 6 rows behind that guard (`1259–1276`, `1306–1310`, `1314–1319`, and the
+`before_tool_call` refusal at `1537–1543`) are **B: no harness exists, and none can be built from
+outside**. Falsifier: a test-visible way to fix the run id before the run starts.
+
+The same block also holds the safety rule I wanted to test — a consultation may run only
+`future_fusion::INNER_TOOL_NAMES`; every other tool is refused with "Fusion is read-only" — and
+that rule stays untested until the seam exists. It is recorded here rather than quietly waived.
+
+### Numbers
+
+Unchanged this wave: **`DA:0` 1 901 / 99 053 (98.081 %)**, product 1 723 / 53 573 (96.784 %) at
+`9aeb28c07`; the branch was rebased twice onto `dev-huichen` (35 commits, clean) and re-gated
+(`fmt --check` rc=0, `clippy --all-targets -D warnings` rc=0). No source change, so no new
+measurement — the classification uses `r22.info` as measured.
+
 ## Wave 62: `settings.rs`'s 42 dark rows are platform arms — and the probe verbs are already covered
 
 I went after `rpc/commands/settings.rs` (42 dark rows, the seventh-largest file) expecting a
