@@ -862,6 +862,80 @@ fn argument_path(arguments: &serde_json::Value) -> Option<String> {
 mod tests {
     use super::*;
 
+    // ─── queued_choice ───────────────────────────────────────────────────
+
+    /// The chip that answers a choice card is rebuilt from the payload the
+    /// prompt was submitted with, so every field the row draws has to survive
+    /// that round trip — and a payload that cannot describe a usable card has
+    /// to come back as no answer rather than as an empty one.
+    #[test]
+    fn a_queued_choice_is_read_back_from_its_submitted_payload() {
+        let payload = serde_json::json!({
+            "choice": {
+                "title": "Which model?",
+                "options": [
+                    {"id": "a", "label": "Claude"},
+                    {"id": "b", "label": "GPT"},
+                    {"id": "c"},
+                    {"label": "no id"},
+                ],
+                "selectedIds": ["b", "a", 7],
+            }
+        });
+        let choice = queued_choice(&payload).expect("a complete card is an answer");
+        assert_eq!(choice.title, "Which model?", "the question is kept");
+        assert_eq!(
+            choice.mode, "single",
+            "a payload from a client that predates `mode` reads as a single pick"
+        );
+        assert_eq!(
+            choice
+                .options
+                .iter()
+                .map(|option| option.id.as_str())
+                .collect::<Vec<_>>(),
+            ["a", "b"],
+            "an option without an id or a label cannot be drawn and is dropped"
+        );
+        assert_eq!(
+            choice.selected_ids,
+            ["b", "a"],
+            "picks keep their order and a non-string pick is dropped"
+        );
+
+        // The snake_case spelling is what an older client wrote.
+        let snake = serde_json::json!({
+            "choice": {
+                "title": "How many?",
+                "mode": "multi",
+                "options": [{"id": "1", "label": "one"}],
+                "selected_ids": ["1"],
+            }
+        });
+        let choice = queued_choice(&snake).expect("snake_case ids are still an answer");
+        assert_eq!(choice.mode, "multi");
+        assert_eq!(choice.selected_ids, ["1"]);
+    }
+
+    #[test]
+    fn a_payload_that_cannot_describe_a_card_has_no_choice() {
+        // No answer at all.
+        assert!(queued_choice(&serde_json::json!({"message": "hello"})).is_none());
+        // An answer with no question is not drawable.
+        assert!(queued_choice(
+            &serde_json::json!({"choice": {"options": [{"id":"a","label":"A"}]}})
+        )
+        .is_none());
+        // A card whose options all failed to parse has nothing to switch to.
+        assert!(
+            queued_choice(&serde_json::json!({
+                "choice": {"title": "Empty", "options": [{"id": "a"}]}
+            }))
+            .is_none(),
+            "an empty option list must read as no answer, not as an empty card"
+        );
+    }
+
     // ─── argument_path ─────────────────────────────────────────────────────
 
     #[test]
