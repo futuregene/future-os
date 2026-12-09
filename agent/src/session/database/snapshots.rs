@@ -47,6 +47,17 @@ impl Readers {
 
     #[track_caller]
     pub(super) fn acquire(&self) -> Result<ReadSnapshot> {
+        self.acquire_with_lifetime(Some(LIFETIME))
+    }
+
+    #[cfg(test)]
+    #[track_caller]
+    pub(super) fn acquire_without_expiry_for_test(&self) -> Result<ReadSnapshot> {
+        self.acquire_with_lifetime(None)
+    }
+
+    #[track_caller]
+    fn acquire_with_lifetime(&self, lifetime: Option<Duration>) -> Result<ReadSnapshot> {
         let started = Instant::now();
         let request = super::request::Context::current();
         let deadline = started + WAIT;
@@ -62,7 +73,7 @@ impl Readers {
                 let snapshot = ReadSnapshot(Arc::new(Lease {
                     connection: parking_lot::Mutex::new(Some(connection)),
                     pool: self.0.clone(),
-                    deadline: Instant::now() + LIFETIME,
+                    deadline: lifetime.map(|lifetime| Instant::now() + lifetime),
                 }));
                 state.active.retain(|lease| lease.strong_count() != 0);
                 state.active.push(Arc::downgrade(&snapshot.0));
@@ -126,7 +137,7 @@ pub(crate) struct ReadSnapshot(Arc<Lease>);
 struct Lease {
     connection: parking_lot::Mutex<Option<Connection>>,
     pool: Arc<Pool>,
-    deadline: Instant,
+    deadline: Option<Instant>,
 }
 impl ReadSnapshot {
     pub(crate) fn pins_transaction(&self) -> bool {
@@ -135,7 +146,9 @@ impl ReadSnapshot {
     #[track_caller]
     pub(crate) fn read<T>(&self, read: impl FnOnce(&mut Connection) -> Result<T>) -> Result<T> {
         ensure!(
-            Instant::now() < self.0.deadline,
+            self.0
+                .deadline
+                .is_none_or(|deadline| Instant::now() < deadline),
             "history read snapshot expired"
         );
         ensure!(
@@ -151,12 +164,13 @@ impl ReadSnapshot {
             .record(queued.elapsed(), true);
         let started = Instant::now();
         let request = super::request::Context::current();
-        let budget = request
-            .clone()
-            .unwrap_or_else(|| {
-                super::request::Context::new("history_snapshot".into(), String::new(), None)
-            })
-            .bounded(self.0.deadline);
+        let budget = request.clone().unwrap_or_else(|| {
+            super::request::Context::new("history_snapshot".into(), String::new(), None)
+        });
+        let budget = match self.0.deadline {
+            Some(deadline) => budget.bounded(deadline),
+            None => budget,
+        };
         let result = budget.run(
             connection.as_mut().context("history snapshot is closed")?,
             read,

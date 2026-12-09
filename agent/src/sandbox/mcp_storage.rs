@@ -1221,6 +1221,38 @@ mod tests {
         );
     }
 
+    /// The directory guard is what keeps the registry inside the active home, and
+    /// one shape reaches it that no product path builds: a `..` tail, which
+    /// canonicalizes to a directory the path no longer names directly. The check
+    /// is two containment tests (the path inside its direct child, and back), and
+    /// both must be satisfied or the directory is refused — otherwise an alias
+    /// could hand the registry a parent outside the home.
+    #[test]
+    fn a_directory_named_through_its_own_parent_component_is_refused() {
+        let fixture = tempfile::tempdir().unwrap();
+        let inner = fixture.path().join("a").join("b");
+        fs::create_dir_all(&inner).unwrap();
+
+        // Positive control: the same directory, named by its own last component,
+        // is accepted and returned canonicalized.
+        assert_eq!(
+            validate_directory(&inner).unwrap(),
+            paths::canonicalize_existing(&inner).unwrap()
+        );
+
+        // `a/b/..` names `a` through `b`, so its canonical form is not the direct
+        // child of the parent it claims: the guard refuses it.
+        let climbing = fixture.path().join("a").join("b").join("..");
+        let error = validate_directory(&climbing).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        assert!(
+            error
+                .to_string()
+                .contains("must stay within the active FutureOS home"),
+            "{error}"
+        );
+    }
+
     /// A legacy sandbox registry that cannot be decoded is reported and retained:
     /// those bytes are what a fixed migration needs, and deleting them would drop
     /// a registration nobody asked to lose.

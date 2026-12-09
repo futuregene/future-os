@@ -1814,6 +1814,22 @@ mod tests {
             },
             "a stated zero clears the timeout instead of inheriting the stored one"
         );
+
+        // A prompt task turned into a command by this write inherits no
+        // deadline: a prompt task has none to inherit.
+        let mut prompt = task("prompt", future_tasks::SessionPolicy::New);
+        prompt.action = TaskAction::Prompt;
+        assert_eq!(
+            task_action_from_payload(
+                &json!({"action": "command", "command": "make test"}),
+                Some(&prompt)
+            )
+            .expect("a phone turning a prompt task into a command"),
+            TaskAction::Command {
+                command: "make test".into(),
+                timeout_secs: None,
+            }
+        );
     }
 
     /// A zone the payload states in a shape the host cannot read is a caller

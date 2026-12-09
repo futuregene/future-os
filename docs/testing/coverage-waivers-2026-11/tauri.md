@@ -574,3 +574,176 @@ Two of those are cheap and were simply out of this round's scope: `remote.rs` 71
 `app.rs` 39-43/50/52 (`set_window_caption_colors` — an `AppHandle<Wry>` command whose non-Windows
 body is one `Ok(())`, i.e. the same `W5` family as `debug.rs`). The rest of `remote_peer.rs` and
 `history_transfer.rs` want the remote-runtime fixture, not another store case.
+
+## 8. Round 12 (2026-12-09) — the watchdog knob on one commit, two delegations, and a line that cannot be measured
+
+Branch `test/cov2-tauri` (worktree `cov2-tauri3`), base `1da54ce14`, tip `f1187ffdd`. rustc
+1.99.1, both legs with `--features test-support`, `ulimit -n 8192`, `HOME` isolated to
+`<worktree>/target/test-home`, merged report filtered to `desktop/src-tauri`. Script
+`coverage/2026-12/tauri/r3/measure.sh` runs the same two legs as round 11 with one change: the
+reset between runs deletes `*.profraw` instead of `cargo llvm-cov clean`, so a three-point ladder
+costs three *executions* rather than three rebuilds. `recount.py` in the same directory recomputes
+every number below from the `.info` with its own parser and agrees with `lcov-missed.py` line for
+line (the `MATCH` line it prints).
+
+### 8.1 The ladder: three runs, one commit
+
+| settle | lane `DA:0` | executable | line cov | `agent_supervisor.rs` | `update.rs` | `terminal/server.rs` | wall clock |
+|---|---:|---:|---:|---:|---:|---:|---|
+| 2 s (default) | **678** | 14 521 | 95.331 % | **158** | 190 | 67 | 4 m 41 s (rebuild) |
+| 12 s | **661** | 14 521 | 95.448 % | **142** | 190 | 66 | 2 m 42 s |
+| 70 s | **655** | 14 521 | 95.489 % | **140** | 186 | 66 | 4 m 16 s |
+
+What each step buys, named:
+
+* **12 s → 16 lines in the watchdog file.** The driver now outlives the watchdog's first 3 s
+  probe, so one full iteration runs while the embedded Agent is up: probe → `Attached` →
+  `loss.reset` → `reachable_since` → `Attached::of` → `last_notice = None` → `continue`. The lane
+  moves 17, the extra line being `terminal/server.rs` 67 → 66 — §2.5's ±1 interleaving, a file no
+  case in this round touches.
+* **70 s → 2 more in the watchdog, 4 in `update.rs`.** `Attached::of ≥ STABLE_AFTER` (60 s) is
+  `Stable`, so `confirm_update_startup` runs; its four lines in `update.rs` are the −4. Lane −6.
+
+So the knob is worth **23 lane lines, 18 of them the watchdog file itself**. It is not free: a
+suite run with the override takes 2 m 42 s–4 m 16 s instead of ~2 m, and the 70 s point only pays
+for `update.rs`'s four lines.
+
+**§2.9's table is stale, not wrong.** Its numbers (63 → 59 → 55) belong to an `agent_supervisor.rs`
+that has since been rewritten: the watchdog now lives at 365-568, not 72-130, and the file reads
+**158** at the default settle, not 63. The classes §2.9 records still hold line for line where the
+construct still exists; every line number in it is superseded by this section.
+
+**Run-to-run variance, measured.** Round 11's `final2` read **150** in this same, untouched file at
+the same default settle; this round's `settle2` reads **158**. The watchdog's iteration count is a
+function of how long the driver's app outlives the 3 s probe under whatever load the machine was
+carrying, so an absolute per-file number is timing-sensitive and the ladder's deltas are the honest
+reading (one script, one machine, three runs). A future round that wants a tighter number should
+widen the driver's probe clock, not compare two lone runs.
+
+### 8.2 `commands/remote.rs` — 16 → 8
+
+`remote_disconnect_device` and `remote_takeover` had no caller. Both are plain
+`remote::supervisor` delegations, so the case
+(`the_per_device_actions_are_the_supervisors_answers`) asserts the *supervisor's* refusal for a
+device this machine is not serving — `device_offline`. That string comes from
+`packages/remote-server/src/supervisor/shutdown.rs:153`, i.e. from behind the delegation; a wrapper
+that never called it could not produce it.
+
+Closed: 72-76 and 116-118 (8 statements). Still `0`: 71 and 115 (the `#[tauri::command]`
+attribute lines — an argument-deserialization failure is the only thing that attributes to one, and
+neither command has a fallible body), 57 (the same, for `remote_unpair_device`), 29/32/33 (the
+start-failure arms) and 150-151 (the OS opener's failure closure).
+
+### 8.3 `commands/remote_peer.rs` — 32 → 21
+
+Closed: **31-32** and **293-301** (11 lines).
+
+* 31-32 is the body of the closure `emitter()` hands the runtime — the only path a decrypted
+  peer push takes into the webview. Round 11 had covered *only* the failure reporter beside it
+  (`report_emit_failure`, `an_undeliverable_push_is_reported_not_raised`), which is the arm a
+  mock app's `emit` never takes. `the_emitter_hands_a_push_to_the_app` builds the emitter on a
+  mock app and delivers a real `PeerEvent`.
+* 293-301 is the named-variant download. `a_named_variant_is_the_one_the_host_prepares` is the
+  phone reader's branch end to end: the host prepares the variant it was asked for and the bytes
+  land where the caller chose.
+
+Still open, and why (both are the fixture's reach, not a missing case):
+
+| lines | what it needs |
+|---|---|
+| 159, 169-173 | one **successful** history read through the bridge: `remote_peer_request`'s history arm takes the transfer lease, asks, and hands the value to `remote_reply` |
+| 186-198 | `remote_peer_probe_thinking_level`, whose answer is only the host's Agent's |
+| 81 | `remote_peer_list`'s `#[tauri::command]` attribute line (a zero-argument command has no fallible argument to attribute an error to) |
+| 367 | the preview fallback's `?` on the second variant |
+
+§8.5 records the two attempts at the first two rows and what they measured.
+
+### 8.4 `commands/history_transfer.rs` — 30 → 30, and what the thirty are
+
+No line closed, and the round's main negative result is *why*: these are not arms waiting for a
+case.
+
+| lines | n | class | mechanism | positive control |
+|---|---:|---|---|---|
+| 24-25, 86, 104, 136, 147, 234, 245-246, 254-256, 299, 304-306, 308 | **17** | `T4` | `tracing` field lines. The event *runs* — only its field-expression region is attributed to the statement line above it, never to its own line | `retirement_logs_distinguish_completion_and_expiry_without_recording_bodies` parses the captured JSON of `history_transfer_retired` and asserts `fields.reason`, `fields.transfer_id`, `fields.offset`; those fields are recorded only if `total_bytes`, `chunks` and `elapsed_ms` on the next lines were evaluated. And the probe in §8.6 captured `history_transfer_admitted` with `queued_ms: 0` while the run's own lcov still read line 86 `DA:0` |
+| 79, 117 | 2 | arm not entered | 79 is the admission **timeout** `warn!` (needs `ACTIVE` held for 5 s); 117 is the read-failed `warn!` (needs `get_session_entries_page` to fail) | `waiting_for_an_encoding_slot_expires_after_its_deadline` covers the timeout machinery, `a_full_queue_is_refused_without_touching_the_history` the queue-full refusal |
+| 128-130 | 3 | `T6` | `spawn_blocking`'s join error: the closure would have to panic | the same closure's `Ok` runs in every transfer case |
+| 132-133 | 2 | arm not entered | the encode-failure `warn!`: a page whose JSON exceeds the 16 MiB budget. On the host side that page needs a real Agent (§8.5) | `encoding_refuses_over_budget_before_appending_that_write` pins `BoundedJson`'s cap directly |
+| 94, 275 | 2 | attribute lines | `#[tauri::command]` on the two async transfer commands. The raw-bytes refusal that exists (`the_transfer_command_refuses_a_raw_bytes_payload`) lands on the *signature*, because the first argument is the `WebviewWindow`, not the last `Option<String>` | both bodies are covered by the transfer cases |
+| 333-335, 409 | 4 | `T5` | test scaffolding that cannot run: the capturing writer's `flush` (the fmt layer never flushes it) and `reply_bytes`'s `Json` arm (the adapter always answers `Response::new(Vec<u8>)`, i.e. `Raw`) | the `Raw` arm is what every chunk case asserts |
+
+### 8.5 Two client commands the in-process fixture cannot reach
+
+`remote_peer_request`'s history arm (169-173) and `remote_peer_probe_thinking_level` (186-198) both
+need an answer *from the host's Agent*, and the fixture's host bridge does not consult either mock
+that is available from a desktop test:
+
+* `future_host::remote::test_support::ensure_mock_agent()` — the mock the **host** crate's own
+  bridge tests use — is never consulted: a scripted `probe_thinking_level` answers
+  `RemoteTransport("Remote request failed: request timed out: deadline has elapsed")` after 12.42 s
+  (the request deadline), i.e. the bridge accepted the request and waited on some other Agent.
+* `crate::commands::agent_mock::script_mock_agent` (the one `commands::threads`/`commands::runs`
+  drive, taken under `mock_agent_lock()` before the `HomeGuard`) makes a forwarded
+  `get_session_entries` **abort the test process**: `thread 'tokio-rt-worker' has overflowed its
+  stack`, SIGABRT, reproduced with a 40 KiB page, with one entry, and with `{"entries": []}`.
+  `list_workspaces` through the same fixture and the same mock is answered normally, so the
+  trigger is the history command's path through the bridge, not the mock's presence.
+
+Both are **OPEN**. The next useful check is to reproduce the overflow inside `future_host`'s own
+bridge test (where the Agent mock is reachable) and see whether the recursion is in the bridge's
+history handler — that is a defect, not a coverage problem, and it should be filed as one.
+
+### 8.6 Rejected: the process-wide TRACE subscriber
+
+Round 11 left four lines (`threads.rs:52-53`, `runs.rs:13-14`) **OPEN** on the finding that their
+`debug!` fields are never evaluated because the app installs an `info` subscriber, and recorded that
+a thread-local DEBUG subscriber measured as a no-op. This round implemented the stronger form —
+`tracing::subscriber::set_global_default` at TRACE, which rebuilds `tracing-core`'s per-callsite
+interest cache, so every callsite reached afterwards on any thread is enabled — called from the
+cases that drive those lines and from the transfer module.
+
+**It closed zero lines.** `history_transfer.rs` read 30 before and 30 after (the two-line shift in
+its test scaffolding cancelled out), and neither `threads.rs` nor `runs.rs` changed. A temporary
+probe then answered the question the number could not: with a capturing global subscriber in a
+single case, `admit()` emitted
+
+```
+{"level":"DEBUG","fields":{"event":"history_transfer_admitted","queued_ms":0}, …}
+```
+
+— the field expression ran, and the lcov of that same commit still read line 86 `DA:0`. So §7.4's
+mechanism was wrong in both directions: there is no info-level subscriber in the lib test process at
+all (§7.4's "the subscriber the app installs process-wide" is the app's, which only the driver
+leg installs), and the field lines are unmeasurable at any level. The install was reverted rather
+than left claiming a mechanism the measurement contradicts — the same rule round 11 applied to its
+own subscriber, applied to this one.
+
+The lines stay classified as what they are: `T4` attribution artifacts (§8.4), not open work.
+
+### 8.7 What these cases assert, and what they do not
+
+Round 11 falsified every case it added by mutating the wrapper. Three of this round's cases do not
+carry that kind of assertion, and saying so is the honest form:
+
+| case | assertion | a mutation that would still pass |
+|---|---|---|
+| `the_per_device_actions_are_the_supervisors_answers` | the refusal is `device_offline`, a string only `packages/remote-server/src/supervisor/shutdown.rs` produces — a wrapper that answered `Ok` could not produce it | sending the *wrong* pair id: the supervisor refuses any device it is not serving, so the assertion does not pin the argument |
+| `a_named_variant_is_the_one_the_host_prepares` | the bytes arrive at the chosen destination through the variant branch (§8.3) | dropping the variant and calling `download_for_desktop`: the host substitutes the original bytes for a variant it cannot prepare, so the bytes are identical. The *branch* is covered; the argument is pinned only by the IPC-shape case |
+| `the_emitter_hands_a_push_to_the_app` | the closure body runs on a real `PeerEvent` | dropping the event inside the closure: a mock app's `emit` answers `Ok` with no webview, so nothing observable changes |
+
+None of the three is a behaviour test that would catch a regression in what the user sees; they are
+coverage cases whose value is that the statement runs at all, and the ledger does not dress them up
+as more.
+
+### 8.8 What is still not measured
+
+`update.rs` **186** (190 at default settle − 4 for `confirm_update_startup`; §2.8.1 still owns the
+129-line product decision), `agent_supervisor.rs` **140** (§2.9's classes, at the 70 s point),
+`terminal/server.rs` 66 (±1), `lib.rs` 43 (§2.6), `history_transfer.rs` 30 (§8.4),
+`files.rs` 29, `remote_peer.rs` 21 (§8.5 for 12 of them), `update_adapters.rs` 15, `launch.rs` 14,
+`license.rs` 12, `runs.rs` 2, `threads.rs` 2, `remote.rs` 8, `app.rs` 7, `main.rs` 7,
+`update_macos.rs` 5, `update_recovery.rs` 5, `update_journal.rs` 11, `skills_bootstrap.rs` 11,
+`desktop_shutdown.rs` 10, and the single-line files.
+
+Nothing in this round is pushed: the three commits stay on `test/cov2-tauri` for the supervisor to
+merge.
