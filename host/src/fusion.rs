@@ -1551,6 +1551,166 @@ mod tests {
         );
     }
 
+    /// The settings verbs are two `rpc()` calls: the in-process mock Agent
+    /// answers them, so the envelope, the patch the desktop sends and the
+    /// Agent's own refusal are all asserted here rather than against a live
+    /// process.
+    #[tokio::test]
+    async fn the_settings_verbs_reach_the_agent_and_carry_the_patch() {
+        use crate::test_support::agent::{mock_agent, Reply};
+
+        let mock = mock_agent();
+        mock.push_data(
+            "get_fusion_settings",
+            json!({"version": 3, "stepTimeoutSecs": 0}),
+        );
+        let read = settings().await.expect("read the settings");
+        assert_eq!(read["version"], 3);
+
+        mock.push_data(
+            "update_fusion_settings",
+            json!({"version": 3, "stepTimeoutSecs": 600}),
+        );
+        let written = update_settings(json!({"stepTimeoutSecs": 600}))
+            .await
+            .expect("write the settings");
+        assert_eq!(written["stepTimeoutSecs"], 600);
+        let sent = mock.requests_of("update_fusion_settings");
+        assert_eq!(sent.len(), 1, "one patch, one command");
+        assert_eq!(
+            sent[0].fusion_settings_json, r#"{"stepTimeoutSecs":600}"#,
+            "the patch travels as the Agent reads it"
+        );
+
+        mock.push("get_fusion_settings", Reply::Reject("no settings".into()));
+        let error = settings()
+            .await
+            .expect_err("a rejected read fails the call");
+        assert!(error.to_string().contains("no settings"), "{error}");
+    }
+
+    /// A Fusion query is a read adapter over the Agent's `get_fusion` verb: it
+    /// carries the run, the tool call and the step the UI asked for, and the
+    /// Agent's refusal comes back as the message the UI shows.
+    #[tokio::test]
+    async fn a_fusion_query_carries_the_run_and_step_to_the_agent() {
+        use crate::test_support::agent::{mock_agent, Reply};
+        let _home = crate::auth_store::test_support::HomeGuard::new("fusion_query");
+        crate::store::initialize_app_store().expect("store");
+
+        let mock = mock_agent();
+        mock.push_data(
+            "get_fusion",
+            json!({"run": {"id": "fus_1"}, "steps": [{"id": "step-1"}]}),
+        );
+        let answer = query(
+            "sess-1".into(),
+            "run-1".into(),
+            "call-1".into(),
+            Some("step-1".into()),
+            Some(2),
+        )
+        .await
+        .expect("query the discussion");
+        assert_eq!(answer["run"]["id"], "fus_1");
+
+        let sent = mock.requests_of("get_fusion");
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].session_id, "sess-1");
+        assert_eq!(sent[0].run_id, "run-1");
+        assert_eq!(sent[0].entry_id, "step-1", "the step the viewer opened");
+        assert_eq!(sent[0].offset, Some(2));
+
+        mock.push("get_fusion", Reply::Reject("no such run".into()));
+        let error = query("sess-1".into(), "run-9".into(), "call-1".into(), None, None)
+            .await
+            .expect_err("a refused query fails");
+        assert!(error.to_string().contains("no such run"), "{error}");
+    }
+
+    /// The run-addressed entry point resolves the conversation the run belongs
+    /// to before asking, so a viewer holding only a run id reaches the right
+    /// session — and an unknown run is named as such rather than asked about.
+    #[tokio::test]
+    async fn a_run_addressed_query_resolves_its_session_first() {
+        use crate::test_support::agent::mock_agent;
+        let _home = crate::auth_store::test_support::HomeGuard::new("fusion_query_run");
+        crate::store::initialize_app_store().expect("store");
+
+        let thread = crate::store::create_thread(crate::store::CreateThreadInput {
+            mode: "chat".into(),
+            title: Some("Fusion parent".into()),
+            workspace_id: None,
+            workspace_path: Some(std::env::temp_dir().display().to_string()),
+            workspace_name: None,
+            agent_session_id: Some("sess-parent".into()),
+        })
+        .expect("thread");
+        let run = crate::store::create_run(crate::store::CreateRunInput {
+            id: Some("run-parent".into()),
+            thread_id: thread.id.clone(),
+            trigger_message_id: None,
+            model_provider: None,
+            model_id: None,
+        })
+        .expect("run");
+
+        let mock = mock_agent();
+        mock.push_data("get_fusion", json!({"run": {"id": "fus_2"}, "steps": []}));
+        let answer = query_for_run(run.id.clone(), "call-1".into(), None, None)
+            .await
+            .expect("query by run");
+        assert_eq!(answer["run"]["id"], "fus_2");
+        let sent = mock.requests_of("get_fusion");
+        assert_eq!(
+            sent[0].session_id, "sess-parent",
+            "the run's own agent session, not the local thread id"
+        );
+
+        let error = query_for_run("run-missing".into(), "call-1".into(), None, None)
+            .await
+            .expect_err("an unknown run is refused before the agent is asked");
+        assert!(
+            error.to_string().contains("Parent run not found"),
+            "{error}"
+        );
+    }
+
+    /// Aborting a step is one `abort` verb carrying that child's own run id, so
+    /// the Agent stops the attempt the Host started rather than the session.
+    #[tokio::test]
+    async fn aborting_a_step_names_the_child_run_it_started() {
+        use crate::test_support::agent::mock_agent;
+
+        let step: Step = serde_json::from_value(json!({
+            "id": "step-1",
+            "fusion_run_id": "fus_1",
+            "phase": "analyzing",
+            "model": "future/gpt-5",
+            "participant": "P1",
+            "attempt": 1,
+            "input": "analyse",
+            "session_id": "child-1",
+            "agent_run_id": "run-child-1",
+            "status": "running",
+            "output": "",
+            "started_at": 1,
+            "usage": {},
+        }))
+        .expect("a step record");
+
+        let mock = mock_agent();
+        mock.push_data("abort", json!({"aborted": true}));
+        abort(&step).await.expect("abort the child");
+        let sent = mock.requests_of("abort");
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].session_id, "child-1");
+        assert_eq!(
+            sent[0].run_id, "run-child-1",
+            "the exact child run, not the session"
+        );
+    }
+
     #[test]
     fn rejects_invalid_moderator_output_before_recording_completion() {
         assert!(validate_step_output(
