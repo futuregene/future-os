@@ -86,7 +86,6 @@ test("a model row carries the catalogue's own reason, in the reader's language",
   const render = (language?: string) => act(() => tree.update(createElement(ModelSelectorSheet, {
     ...props,
     remote: { ...props.remote, models: withBlurb },
-    modelId: "future/kimi-k3.1-pro",
     language,
   })));
   render("zh");
