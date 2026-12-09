@@ -796,6 +796,12 @@ mod util_tests {
 
     #[test]
     fn is_future_managed_dir_detects_future_root() {
+        // `home_dir()` reads HOME and `is_future_managed_dir` reads FUTURE_HOME, and every
+        // fixture that redirects either one holds this lock while it does. Taking it here
+        // keeps the two reads on one environment: without it a concurrent `HomeGuard`
+        // section can be entered between them, and the test then compares a path under
+        // the developer's home with a FutureOS root under a temp dir.
+        let _guard = crate::test_support::home_env_lock();
         let home = home_dir();
         assert!(is_future_managed_dir(
             &home
