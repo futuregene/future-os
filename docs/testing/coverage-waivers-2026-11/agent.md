@@ -188,6 +188,26 @@ Re-derive the three rows from any lcov:
 python3 coverage/2026-12/agent2/waiver-check.py <lcov.info>   # W14 rows added for these three
 ```
 
+**Measured on `9dbf89688`'s tree** (the two tests below plus this section — its doc commit has since
+been re-written as `e5bc58c21` with the same text, the code did not move; the lane's 11 targets, one
+clean profile set, 659 s wall):
+`DA:0 2373 → 2354`, line coverage `97.564 % → 97.584 %`, `agent/src` executable lines
+`97433 → 97448`. Per file: `session/journal_reclaim.rs 77 → 56` (−21),
+`sandbox/mcp_storage.rs 27 → 20` (−7, the guard's rows), `rpc/commands/session_lifecycle.rs
+46 → 46` — this section's three rows are still exactly the three that stay dark, which the checker
+re-derives as `missed=3 [1123, 1142, 1144]`, `covered=0`. One per-file regression offsets the net:
+`fusion.rs 252 → 263` (+11 missed on the same 1230 rows), unexplained and **not** written off as
+noise — it is the round-5 handoff's first question, not a rounding note.
+
+**Stale waivers found by re-running the checker on this lcov (not retired here).** Five windows
+now have every row *covered*: W4 `sandbox/mod.rs:1041` (1059 is no longer an executable row),
+W7 `rpc/session_prompt.rs:306-314`, W9 `rpc/commands/providers.rs:370-375,389-391`,
+W10 `llm/mod.rs:439`, W12 `console.rs:335-337,593-595`. They are still inside the waived count, so
+`67 → 70` overstates the exemption by about 20 rows. Retiring them means deleting their entries
+from `waiver-check.py`'s `WAIVERS`, deleting their rows from `## Waived`, and re-deriving the
+header's arithmetic from the table — left to round 5 on purpose, because that number has to come
+from the table and not from this paragraph.
+
 ## Reproducing
 
 ```bash
