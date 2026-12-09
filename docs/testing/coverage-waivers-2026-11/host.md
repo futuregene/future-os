@@ -1917,3 +1917,73 @@ analysis-only and the answer is still delivered from the analyses. Only a
 cancellation ends the run. The test asserts the whole table rather than a single
 row, so a change that promoted any of the other five to a run-level failure
 fails here. `fusion.rs` **183 → 174**, and `1386-1393` is fully covered.
+
+## 2026-12 round 4, continued — the lane re-anchored on a tree that grew 1 141 lines
+
+The previous anchor (3 779 / 84 353 at `8f77f77cc`) could not be carried
+forward: `host/src` gained **1 141 lines** from other lanes
+(`agent_bridge/observer.rs`, `application/queue.rs`,
+`remote_host/business/history.rs`, `tasks.rs`, `terminal/service.rs`). The lane
+was therefore re-measured at the integration tip rather than adjusted.
+
+| tip | command | suite | `host/src` DA:0 | executable |
+|---|---|---|---:|---:|
+| `2e4148af8` | `cargo llvm-cov -p future-host --lib --no-report` | **2 494 passed / 0 failed / 15 ignored**, 685.45 s | **3 567** | 85 194 |
+
+Per-file at that tip: `host/src/fusion.rs` **165**, `host/src/fusion/deliberation.rs`
+**12**. Both legs that can run here are green with the instrumented build:
+`remote::verify_e2e::verify_e2e_real_broker_round_trip` (0.88 s) and
+`remote::verify_e2e::measure_catalog_activity_lane` (2.86 s).
+
+The closing pair, plain `cargo test -p future-host --lib` on the same tree:
+**2 494 passed / 0 failed / 15 ignored** at 506.12 s and 497.69 s — two
+consecutive greens, with no `tasks.rs` timer-starvation failure in either.
+
+### The recipe had a leg that filtered out everything
+
+`measure_catalog_activity_lane` lives in `remote::verify_e2e`, not
+`remote::catalog`. Filtered with the wrong path, cargo reports
+`ok. 0 passed; 2 509 filtered out` and exits **0** — a leg that looks green
+while running nothing. That is the same silent-skip class as the earlier
+missing `--ignored`, which reported `0 passed; 1 ignored`. Every leg in a recipe
+must therefore assert a non-zero pass count, not just an exit code.
+
+`--ignored` also does not mean "the 15 ignored tests all run": they are the
+network and measurement harnesses (`real_network`, `download_tiers_network`,
+`relay_e2e`, `verify_e2e`'s four transport cases, `tasks`, `agent_bridge`,
+`remote_host`'s two snapshot harnesses), and each needs a broker, a live relay,
+an isolated DB snapshot or script-produced inputs. Round 3 measured them one at
+a time: two green, six red at their own first fixture assertion.
+
+### `fusion.rs` 174 → 166 — one advisor is not a panel
+
+`configuration.validate()` accepts 2–5 panel models, but nothing guarantees the
+Agent catalog offers all of them. When only one advisor remains callable,
+`execute` takes the `single_advisor` strategy — skipping both the issue map and
+the cross-review — and the default policy never produces that state, so the
+branch was dark.
+
+The fixture now advertises a filtered catalog (`catalog()` extracted,
+`script_handshake_with_catalog` scripts `list_models` **twice**, because an
+unusable `future/*` model makes the host sync the catalog and list it again) and
+scripts a report with **one** disposition, since the packet then carries a single
+`support:P1` objection and `deliberation::validate` rejects unknown IDs:
+
+```
+decision_audit.dispositions[1] (support:P2): unknown objection ID
+decision_audit.dispositions[2] (support:P3): unknown objection ID
+```
+
+The test asserts the row reaches `delivering`, the ineligible advisor is recorded
+as `participant_unavailable` rather than dropped, and the durable report carries
+`strategy = "single_advisor"` with `issue_mapping` and `reviewing` in
+`skipped_phases`. `fusion.rs` **174 → 166**; `359-365` all hit.
+
+### Still OPEN in `fusion.rs`, with the reason a fixture cannot close it
+
+| lines | why |
+|---|---|
+| `30-32`, `47` | `start()`'s production entry and the loop's `Err` log need `Store::open` to fail at `future_home_root()`; the fixture's `HomeGuard` exists to prevent exactly that |
+| `862` | the `?` on `ctx.skip(...)` needs `Store::save_report` to fail mid-run |
+| `872-881`, `885-895` | the loop's defensive circuit re-checks can only fire if a circuit opens between the entry guard and the first iteration — with the provider fixed and `COOLDOWN` driven by the run's own failures, a test would measure a race |
+| `367-375`, `423-430`, `491-496` | the budget arms need `available == 0`, but `summary_reserve_ms ≤ run/3`, so it is unreachable at elapsed 0; closing them needs an aged `created_at` (SQL) or a mock delay knob |
