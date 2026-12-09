@@ -654,9 +654,8 @@ mod tests {
     #[test]
     fn a_row_skips_sequences_it_does_not_own_and_closes_an_unterminated_link() {
         let cwd = temp_dir("unterminated");
-        let rows = vec![format!(
-            "\x1b]0;a title\x07see \x1b]8;;https://example.com\x1b\\the site"
-        )];
+        let rows =
+            vec!["\x1b]0;a title\x07see \x1b]8;;https://example.com\x1b\\the site".to_string()];
         let spans = found(&rows, &cwd);
         assert_eq!(spans.len(), 1, "{spans:?}");
         assert_eq!((spans[0].start, spans[0].end), (4, 12));
