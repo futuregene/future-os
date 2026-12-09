@@ -97,6 +97,33 @@ describe("the conversation's image viewer", () => {
       expect(tree.root.findAll(node => node.props.accessibilityLabel === "common.previousImage")).toHaveLength(0);
     });
 
+
+    test("a picture whose bytes cannot be read says so instead of spinning", async () => {
+      const load = jest.fn(async () => { throw new Error("attachment_read_failed"); });
+      const loader = { scope: "one", cached: () => null, load };
+      const target = {
+        uri: "file:///first.png",
+        name: "first.png",
+        gallery: {
+          entries: [
+            { id: "first", name: "first.png", src: "file:///first.png", uri: "file:///first.png" },
+            { id: "gone", name: "gone.png", src: "assets/gone.png", uri: null },
+          ],
+          index: 0,
+        },
+      };
+      await act(async () => {
+        tree = create(createElement(MarkdownImageLoaderContext, { value: loader },
+          createElement(ImageViewer, { onClose: jest.fn(), target })));
+      });
+      act(() => tree.root.findByType(ZoomableImage).props.onPage(1));
+      await act(async () => { await Promise.resolve(); });
+      // A failed read is an answer, not a state to wait in: the page says the
+      // picture is unavailable rather than leaving a spinner under a dead file.
+      expect(tree.root.findAll(node => node.props.children === "common.imageUnavailable")).not.toHaveLength(0);
+      expect(tree.root.findAllByType(ZoomableImage)).toHaveLength(0);
+    });
+
     test("loads a picture whose bytes had not arrived when the viewer opened", async () => {
       const load = jest.fn(async () => "file:///loaded.png");
       const loader = { scope: "one", cached: () => null, load };
