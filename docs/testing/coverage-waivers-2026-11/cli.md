@@ -106,6 +106,7 @@ identical per-line result — not about the code.
 | wave 19 final (`coverage/2026-12/cli/final.info`) | 704 | 60 119 |
 | wave 20 before, re-measured here (`cli2/before.info`) | **704** | 60 119 |
 | wave 20 after (`cli2/after.info`) | **453** | 60 360 |
+| wave 20 take after the two flake fixes (`cli2/final2.info`) | **451** | 60 361 |
 
 Line coverage 98.829 % → **99.250 %**; 267 lines closed and 16 opened (12 of the 16 are
 `test_server.rs` line numbers shifted by the helper this wave added, one is `test_env.rs`'s
@@ -326,6 +327,36 @@ product code is untouched — and the tree was under **three other lanes' instru
 Run 9 is the sixth green of nine runs and pairs with run 8 for the two consecutive passes the
 hand-off asks for; both ran with the other lanes still building.
 
+The passes the lane now stands on are **runs 11 and 12** (`test-run11.log` 295 s, load 16.7;
+`test-run12.log` 265 s, load 20.4 — both green, on the tree with the two fixes below), not 8 and
+9: the fixes changed `cli/src`, so the earlier pair describes a tree that no longer exists. Two
+sessions measured this worktree at once and the first of the new passes briefly reused the name
+`test-run9.log`, so run 9's artifact is gone — its row above is the record of that run.
+
+**Correction, same day, after the two failures were reproduced on purpose.** The paragraph above
+calls all three reds *ambient*, and for the reconnect test that holds — a live-broker fixture
+whose window is wall clock. For the other two it does not, and the re-runs do not show what they
+were asked to show: a race that is not running is silent whether it is real or not. Both were
+reproduced deterministically on a quiet tree, each from **one input**:
+
+* `logs::path…` — the old body with `FUTURE_HOME` moved between its two reads prints another
+  test's tempdir (`CONTROL root=…/target/test-home/…`, `CONTROL printed=/var/folders/…/.tmpDoWhoI/…`).
+  No threads, no load, no retry: run 7's message is what that body does whenever any sibling
+  guard lands in the window, and 130 siblings do hold `ENV_LOCK` while they land.
+* `serve_drives_a_real_stdin_session` — `FUTURE_SANDBOX_MCP_BROKER=1` in the ambient environment
+  fails the child in **0.01 s** with run 5's message byte for byte
+  (`…/T/.tmpw837ES/mcp/mcp.json`): the inherited marker makes the child's `load_config` skip
+  `prepare_mcp_config`, which is the call that migrates the legacy `<home>/mcp.json` the loop
+  writes. A sibling test sets that variable for its body, which is how it reached the child here.
+
+Both are fixed in test code — the env lock plus a home of its own for the first; a lock across
+the loop and `.env_remove(SANDBOX_MCP_BROKER_ENV)` on the child for the second — and the lane was
+**re-measured** afterwards rather than left describing a tree with a known race in it. The
+argument for leaving them ("a test-only fix would move line numbers after the report was taken")
+buys one re-measurement against a suite that reds itself; §*Two reds, two controls, two fixes*
+below is the record. This is the same rule the rest of this file applies to product lines: a
+waiver needs a measurement, and "it passed when I ran it again" is not one.
+
 ## Wave 19 (2026-12): the base had moved, and four files closed 187 lines
 
 **The first fact of this wave is that the lane's last number was not comparable to it.** Wave 18
@@ -473,23 +504,86 @@ just emptied `target/llvm-cov-target` — and the final take **336 s** increment
 lane's `nats` targets, unchanged) in **284 s** each — `tests.log` and `run3.log` in the artifact
 directory have them.
 
-**The first plain run was not green, and it is recorded rather than retried away.**
-`commands::mcp_servers::tests::process::serve_drives_a_real_stdin_session` failed once
-(`cli/src/commands/mcp_servers.rs:3026`, "serves child failed:", and the child's own
-:2979 "the session runs to its end: \"unknown MCP server 'fake': none are configured …\"") at
-**load average 44**, with another lane's `cargo llvm-cov` compiling on the same machine. The
-same test passed in all three instrumented takes of this wave and in every plain run after it,
-and nothing in this wave touches `mcp_servers.rs`. The shape of the failure — a re-exec'd child
-that cannot see the `mcp.json` its parent wrote a moment earlier into a path both agree on — is
-a candidate for the `HOME`/`FUTURE_HOME` window that the parent of that test does **not** hold
-`ENV_LOCK` across (its child is spawned with the parent's ambient environment and then re-points
-`FUTURE_HOME` itself), while `commands/home.rs`'s tests *do* hold the lock and a temp `HOME` for
-their whole body. That is a hypothesis, not a measurement: the test was not touched, no deadline
-was raised, and the lane's two green consecutive runs are the ones after it.
+**The verification runs were not green, and both reds are now attributed and fixed.**
+Four full-suite passes recorded `run4 ok (247 s)`, `run5 red (132 s)`, `run6 ok (240 s)`,
+`run7 red (168 s)`: re-running until green would have been the wrong answer to the hand-off's
+"two consecutive green", because the reds were reproducible. They are two different tests with
+one shared cause — process-global environment that a sibling test mutates while the failing test
+is mid-body — and each fix was falsified first with a control that reproduces the red, before it
+was kept. See §*Two reds, two controls, two fixes* below. The `mcp_servers` failure recorded in
+this paragraph *is* `run5`'s, and it is a hypothesis no longer.
+
+### Two reds, two controls, two fixes
+
+Both are test code (`cli/src`), both are inside the lane's own directory, and neither changes a
+product line — the discipline this lane has held since wave 1. Each was reproduced *before* it
+was fixed, because a flake that is "fixed" by re-running is a flake that is still there.
+
+**Run 7 — `commands::logs::tests::path_prints_the_component_file_under_the_effective_home`
+(this lane's own wave-20 test).** It reads `future_rpc::home::future_home()` once to build the
+expectation, and `run` reads the same function again a microsecond later. Some 130 tests in this
+binary repoint `FUTURE_HOME` for their bodies — all of them under `ENV_LOCK` — and this one held
+no lock, so a sibling's guard could land between the two reads. `run7` failed exactly so:
+
+```
+left:  /var/folders/…/T/.tmp2D3lPS/.future/agent/logs/agent.log      (printed by the command)
+right: …/cov2-cli2/target/test-home/.future/agent/logs/agent.log     (read by the test)
+```
+
+*Control* (deterministic, no threads): the old body with `FUTURE_HOME` set between the two
+reads printed `CONTROL root=…/target/test-home/.future/agent/logs/agent.log` and
+`CONTROL printed=/var/folders/…/T/.tmpDoWhoI/agent/logs/agent.log` — the failure's shape, from
+one input. *Fix*: `#[tokio::test]` + `lock_env()` + `EnvGuard::temp_home()`, so the root is this
+test's own and cannot move under it.
+
+**Run 5 — `commands::mcp_servers::tests::process::serve_drives_a_real_stdin_session`
+(pre-existing; this is the failure wave 19 speculated about).** The child is a re-exec of the
+test binary and is spawned with the parent's **ambient** environment, which the test re-points
+at its own `FUTURE_HOME` from inside. One sibling test —
+`an_unavailable_sandbox_broker_keeps_registry_reads_working_and_refuses_writes` — sets
+`FUTURE_SANDBOX_MCP_BROKER` to `""` for its body. If that lands in the spawn window, the child
+inherits the marker, and `load_config` then **skips `prepare_mcp_config`** — which is the call
+that migrates the legacy `<home>/mcp.json` this loop writes into `<home>/mcp/mcp.json`. The child
+reports the server as missing while naming the very file the parent just wrote:
+
+```
+the session runs to its end: "unknown MCP server 'fake': none are configured. Add one with
+`future mcp add`, which writes /var/folders/…/T/.tmpF5XE57/mcp/mcp.json"
+```
+
+*Control*: `FUTURE_SANDBOX_MCP_BROKER=1 cargo test -p future-cli --lib <name> -- --exact`
+**without** the fix fails in 0.01 s with that message byte for byte
+(`…/T/.tmpw837ES/mcp/mcp.json`); with the fix, green. One measurement note worth carrying: the
+first control this round exported `SANDBOX_MCP_BROKER_ENV` — the *identifier*, not its value
+`FUTURE_SANDBOX_MCP_BROKER` — and passed, which is why the hypothesis above read as unfalsified
+until the constant's value was checked. A control that passes is evidence only about what it
+actually set.
+
+*Fix*: the parent holds `lock_env()` across the loop (no sibling mutation can be in flight while
+it spawns), and the child is spawned with `.env_remove(SANDBOX_MCP_BROKER_ENV)` — the same strip
+`commands::mcp_client` already applies to its children. The second half is not belt-and-braces:
+a developer running the suite from inside a sandboxed FutureOS shell has that variable set for
+real, and this test then failed deterministically rather than intermittently. Measured both
+ways: with the strip, `FUTURE_SANDBOX_MCP_BROKER=1` passes; all 74 `mcp_servers` tests together
+(including the broker test and this one) pass.
+
+**The take after the fixes.** The lane was re-measured rather than left describing the old tree:
+`final2.info`, from a full instrumented run (`cargo llvm-cov -p future-cli --no-report`, rc=0,
+**428 s** at load 12–15 with four other lanes building, **147** `*.profraw` after deleting every
+one first) reports **451 `DA:0` of 60 361 lines — 99.2528 %**, 50 files with any miss. That is
+-2 against `after.info`'s 453, and the movement is **not** the fix: `delta.py` names it, both
+lines are `relay/server.rs:1109-1110`, an arm this round never touched — the same run-to-run
+drift class the file already records for that global (`cache`/`metrics` reporting under load).
+Test code closes no product line, and this round's whole diff is test code: `logs.rs` and
+`mcp_servers.rs` read the same `DA:0` sets on both reports (`logs.rs` `[68]`, `mcp_servers.rs`'s
+27 lines unchanged), with one extra `DA` record from the guard the fix added.
+`recount.py` — an independent walk of the lcov, not the lane's own tool — gives
+`before.info` 704, `after.info` 453, `final2.info` 451.
 
 Not run, deliberately: the `--ignored` nats leg (`--include-ignored` on the whole package has
 deadlocked `host` before) and `--test relay_nats_auth` — the credential pair needs a
 `nats-server` and nothing in this wave touches the relay.
+
 
 ## Headline
 
