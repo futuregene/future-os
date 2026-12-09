@@ -121,7 +121,20 @@ evidence that twelve of them ran.
 | before (`before.info`) | **2672** | 153 | 96 969 | 318 s first clean run, then 3 retries (the red attempts above) |
 | after (`after.info`) | **2600** | 153 | 96 969 (97.319 % hit) | **241 s** clean, 12/12 targets, `cli_smoke` green on attempt 1 |
 
-Cleared **84** rows in 5 files; **12** rows re-appeared, of which **6** are the same source rows in
+Recompute from the two lcov files alone (no rebuild, no source tree needed beyond the paths the
+records name):
+
+```bash
+python3 coverage/tools/lcov-missed.py coverage/2026-12/agent/before.info --filter agent/src \
+    --json /tmp/before.json     # total 2672
+python3 coverage/tools/lcov-missed.py coverage/2026-12/agent/after.info  --filter agent/src \
+    --json /tmp/after.json      # total 2600
+python3 coverage/2026-12/agent/delta.py /tmp/before.json /tmp/after.json
+# before total 2672  after total 2600; files changed 5; cleared 84; regressed 12
+```
+
+Cleared **84** rows across **4** files (5 files changed — `skills/manager.rs` gained the noise
+rows and lost none); **12** rows re-appeared, of which **6** are the same source rows in
 `rpc/mod.rs` renumbered by **+74** (the inserted test module: 1535→1609, 1540→1614, 1544→1618,
 1581→1655, 1586→1660, 1590→1664) and **6** are run-to-run noise in `skills/manager.rs:304-309`
 (the corrupted-catalogue eviction and the cache insert, which only run when the on-disk cache
@@ -205,7 +218,7 @@ it needs.
 | 10 | `llm/mod.rs:439` | 1 | **W4** (race window) | `return;` after `if tx.is_closed()` — the stream stops when the receiver has gone | whether the receiver is observed closed at that instant is a timing property: `stability.py` shows the row flipping between runs of the same binary. Covered whenever the consumer disconnects before the next frame, which no ordering guarantee forces |
 | 11 | 26 rows, listed below | 26 | **W2** (assertion-failure arms) | the `panic!` / `unreachable!` arm of an assertion inside `#[cfg(test)]`: it runs only when the test is *already failing* | none possible by design: a green suite never executes them. `testside.py --rows <lcov>` re-derives the list from any measurement; every row spot-checked on this tree reads `panic!(…)` / `unreachable!()` |
 | 12 | `console.rs:335-337,593-595` | 6 | **W7** (mock trait body) | the `flush` bodies of the two test-local `Write` mocks (`Broken`, `Written`) | not removable: `std::io::Write::flush` is a **required** trait item with no default body, so deleting either impl stops the crate compiling — measured 2026-11-02 on this tree: `error[E0046]: not all trait items implemented, missing: flush`, twice, in `wave48-fast-console.log`. No product path can call them either: `write_line` writes and never flushes, and the `tracing` writer's flush belongs to the subscriber |
-| 13 | `compaction/semantic/evidence.rs:753` | 1 | **W2** | the `else { return messages; }` arm of `let Some(newest_index) = messages.len().checked_sub(1)` in `fit_messages` | none possible: the arm is reached only when `cost(&messages) > budget`, `cost` is a sum over the messages (so an empty history costs 0), and `summary_input_budget` is a chain of `saturating_sub` on `u64` (so the budget can never go below 0) — an empty history is therefore always answered by the early `return repair_tool_pairs(messages)`. Falsified by any input with `cost(&[]) > budget`, i.e. `0 > budget >= 0` |
+| 13 | `compaction/semantic/evidence.rs:753` | 1 | **W2** | the `else { return messages; }` arm of `let Some(newest_index) = messages.len().checked_sub(1)` in `fit_messages` (positive control: `compaction::semantic::evidence::tests::blocks_without_text_are_never_clipped_and_stop_the_shrink_loop` executes the `messages.len() < 2` and `cost > budget` guards immediately above it, so the exemption sits on the right line and not on a stale one) | none possible: the arm is reached only when `cost(&messages) > budget`, `cost` is a sum over the messages (so an empty history costs 0), and `summary_input_budget` is a chain of `saturating_sub` on `u64` (so the budget can never go below 0) — an empty history is therefore always answered by the early `return repair_tool_pairs(messages)`. Falsified by any input with `cost(&[]) > budget`, i.e. `0 > budget >= 0` |
 
 ### 11. The 26 assertion-failure arms
 
