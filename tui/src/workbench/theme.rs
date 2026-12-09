@@ -674,6 +674,56 @@ impl Palette {
 mod tests {
     use super::*;
 
+    /// The syntax palette is the theme's own colours: every token kind is one
+    /// of the eight roles, and the two borrowed ones stay borrowed (a key wears
+    /// the function colour, an attribute is a keyword in bold).
+    #[test]
+    fn every_syntax_token_is_one_of_the_theme_s_own_roles() {
+        let palette = FUTURE_DARK;
+        assert_eq!(
+            palette.token(syntax::Token::Keyword, "fn"),
+            palette.text(palette.purple, "fn")
+        );
+        assert_eq!(
+            palette.token(syntax::Token::Type, "u8"),
+            palette.text(palette.iris, "u8")
+        );
+        assert_eq!(
+            palette.token(syntax::Token::Function, "run"),
+            palette.text(palette.accent, "run")
+        );
+        assert_eq!(
+            palette.token(syntax::Token::String, "\"s\""),
+            palette.text(palette.green, "\"s\"")
+        );
+        assert_eq!(
+            palette.token(syntax::Token::Number, "42"),
+            palette.text(palette.amber, "42")
+        );
+        assert_eq!(
+            palette.token(syntax::Token::Comment, "// x"),
+            palette.dim("// x")
+        );
+        assert_eq!(
+            palette.token(syntax::Token::Attribute, "#[test]"),
+            palette.strong(palette.purple, "#[test]")
+        );
+        assert_eq!(
+            palette.token(syntax::Token::Key, "name:"),
+            palette.text(palette.accent, "name:")
+        );
+    }
+
+    /// A palette the shared catalogue knows prints its label; one it does not
+    /// prints the id spelled out, and an empty piece of an id prints nothing.
+    #[test]
+    fn a_palette_label_is_the_catalogue_s_or_the_id_spelled_out() {
+        let known = crate::themes::spec_by_id("dark").map(|spec| spec.label.to_string());
+        assert_eq!(label("dark"), known.unwrap());
+        assert_eq!(label("some-build-only-palette"), "Some Build Only Palette");
+        assert_eq!(label("a--b"), "A  B", "an empty piece takes no capital");
+    }
+
     /// The 256-colour table's three stretches: the named colours, a cube whose
     /// levels jump by forty, and a grey ramp of tens. Reading a palette's
     /// *brightness* off its indices is only possible through this conversion.
