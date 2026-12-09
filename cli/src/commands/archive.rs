@@ -632,6 +632,93 @@ mod tests {
         assert!(error.contains("No workspace matches"), "{error}");
     }
 
+    /// A store `future workspace add` created before the desktop app ever ran has
+    /// no `threads` table, and that is not a broken store: the row rule is the
+    /// whole rule there.
+    #[tokio::test]
+    async fn a_store_the_app_never_opened_shelves_through_the_row_rule() {
+        let _guard = crate::test_env::lock_env().await;
+        let home = tempfile::tempdir().unwrap();
+        let _env = EnvGuard::set(&[("HOME", home.path().as_os_str().to_owned())]);
+        let app = home.path().join(".future").join("app");
+        std::fs::create_dir_all(&app).unwrap();
+        let project = home.path().join("demo");
+        std::fs::create_dir_all(&project).unwrap();
+        let workspace = {
+            let mut conn = Connection::open(app.join("app.db")).unwrap();
+            workspaces::ensure_table(&conn).expect("workspaces table only");
+            workspaces::create(&mut conn, project.to_str().unwrap(), None, None, false, 1)
+                .expect("workspace")
+        };
+        // The precondition this test is about: no `threads` table.
+        assert!(
+            !workspaces::threads_table_exists(&Connection::open(app.join("app.db")).unwrap())
+                .unwrap()
+        );
+
+        let (out, captured) = Output::memory();
+        workspace_command(false, &args(&[&workspace.id]), &out)
+            .await
+            .expect("archive");
+        assert!(text(captured.out).contains("Archived workspace demo"));
+        let conn = Connection::open(app.join("app.db")).unwrap();
+        let stored = workspaces::get(&conn, &workspace.id).unwrap().expect("row");
+        assert!(stored.archived_at.is_some(), "the row rule really ran");
+    }
+
+    /// A conversation archive as `--json`: the row's own fields plus the shelf
+    /// it landed on, because the next command in a script reads the document
+    /// rather than the sentence.
+    #[tokio::test]
+    async fn a_session_archive_as_json_reports_the_row_and_the_shelf() {
+        let _guard = crate::test_env::lock_env().await;
+        let store_home = Store::new();
+        let project = store_home.directory("demo");
+        let workspace = add_workspace(&store_home, &project);
+        add_thread(&store_home, &workspace.id, "sess-1", "Fix the parser");
+
+        let (out, captured) = Output::memory();
+        session_command(false, &args(&["sess-1", "--json"]), &out)
+            .await
+            .expect("archive");
+        let parsed: Value = serde_json::from_str(&text(captured.out)).unwrap();
+        assert_eq!(parsed["id"], "thr-sess-1");
+        assert_eq!(parsed["archived"], true);
+        assert_eq!(
+            parsed["database"],
+            store_home.database().display().to_string()
+        );
+    }
+
+    /// A run another client started has no local `runs` row, so the store alone
+    /// cannot see it: the Agent's own streaming list is the second source, and a
+    /// conversation on it keeps its workspace off the shelf.
+    #[tokio::test]
+    async fn a_conversation_the_agent_says_is_streaming_keeps_the_shelf_shut() {
+        let _guard = crate::test_env::lock_env().await;
+        let store_home = Store::new();
+        let project = store_home.directory("demo");
+        let workspace = add_workspace(&store_home, &project);
+        add_thread(&store_home, &workspace.id, "sess-1", "Fix the parser");
+        let agent = crate::test_server::MockAgent::respond(
+            "list_streaming_sessions",
+            r#"{"sessionIds":["sess-1"]}"#,
+        );
+        let addr = crate::test_server::spawn_mock(agent).await;
+        let _grpc = EnvGuard::set(&[(
+            "FUTURE_AGENT_GRPC_ADDR",
+            std::ffi::OsString::from(addr),
+        )]);
+
+        let (out, _) = Output::memory();
+        let error = workspace_command(false, &args(&[&workspace.id]), &out)
+            .await
+            .unwrap_err();
+        assert!(error.contains("Fix the parser"), "{error}");
+        assert!(error.contains("still running"), "{error}");
+        assert!(archived_at(&store_home, &workspace.id).is_none());
+    }
+
     /// `--help` is answered without touching the store, so it works before the
     /// app has ever run.
     #[tokio::test]
