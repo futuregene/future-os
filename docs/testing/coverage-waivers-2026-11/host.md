@@ -1519,8 +1519,8 @@ block-closing braces after a `return`.
 acceptance `oneshot` (`headless.rs:392`, `tokio::time::timeout(3s, accepted)`)
 expires before the spawned run publishes acceptance.
 
-Failure rate over the six full-suite runs this lane has on disk, all
-default-parallel, none with `--test-threads`: **1 / 6** —
+Failure rate over the eight full-suite runs this lane has on disk, all
+default-parallel, none with `--test-threads`: **1 / 8** —
 
 | run | result | wall |
 |---|---|---|
@@ -1530,6 +1530,11 @@ default-parallel, none with `--test-threads`: **1 / 6** —
 | `coverage/2026-12/host2/before.log` | 2 401 ok | 471 s |
 | `coverage/2026-12/host2/flake/round1.log` | 2 407 ok | 888 s |
 | `coverage/2026-12/host2/after-run.log` | 2 415 **1 failed** | 596 s |
+| `coverage/2026-12/host2/gate-a.log` | 2 416 ok | 636 s |
+| `coverage/2026-12/host2/gate-b.log` | 2 416 ok | 549 s |
+
+The two gate runs are the ones §15.6 lists: default parallelism, no filter, run
+back to back on the same tree the numbers above were measured on.
 
 Mechanism: the test holds the process-wide `TEST_HOME_LOCK` (via `TestHome`) for
 its body and then waits **3 s of wall clock** for a run that has to connect to the
