@@ -840,7 +840,11 @@ mod tests {
     fn queued_run_commands_carry_only_the_fields_their_verb_names() {
         let cancel = cancel_queued_run_command("run-7".into(), "sess-1".into());
         assert_eq!(
-            (cancel.r#type.as_str(), cancel.session_id.as_str(), cancel.run_id.as_str()),
+            (
+                cancel.r#type.as_str(),
+                cancel.session_id.as_str(),
+                cancel.run_id.as_str()
+            ),
             ("cancel_queued_run", "sess-1", "run-7"),
             "cancel names the run and the session it waits in"
         );
@@ -852,7 +856,11 @@ mod tests {
 
         let release = release_queued_run_command("run-8".into(), "sess-2".into());
         assert_eq!(
-            (release.r#type.as_str(), release.session_id.as_str(), release.run_id.as_str()),
+            (
+                release.r#type.as_str(),
+                release.session_id.as_str(),
+                release.run_id.as_str()
+            ),
             ("release_queued_run", "sess-2", "run-8"),
             "release names the run it starts now"
         );
@@ -864,7 +872,11 @@ mod tests {
 
         let edit = edit_queued_run_command("run-9".into(), "  new words  ".into(), "sess-3".into());
         assert_eq!(
-            (edit.r#type.as_str(), edit.session_id.as_str(), edit.run_id.as_str()),
+            (
+                edit.r#type.as_str(),
+                edit.session_id.as_str(),
+                edit.run_id.as_str()
+            ),
             ("edit_queued_run", "sess-3", "run-9"),
             "the text-only edit names the run it corrects"
         );
@@ -903,7 +915,11 @@ mod tests {
             Some(choice),
         );
         assert_eq!(
-            (cmd.r#type.as_str(), cmd.run_id.as_str(), cmd.session_id.as_str()),
+            (
+                cmd.r#type.as_str(),
+                cmd.run_id.as_str(),
+                cmd.session_id.as_str()
+            ),
             ("edit_queued_run", "run-10", "sess-4"),
             "a choice-bearing edit is the same verb as the text-only one"
         );
