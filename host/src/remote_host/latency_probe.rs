@@ -645,6 +645,8 @@ fn a_content_request_is_lifted_from_the_largest_reference_or_named_as_missing() 
                         "content_refs": {"output": {"databaseId": "", "field": "output", "maxBytes": 9999}}
                     }).to_string()},
                     {"idx": 4, "kind": "delta"},
+                    {"idx": 5, "kind": "delta", "data": json!({"plain": true}).to_string()},
+                    {"idx": 6, "kind": "delta", "data": 42},
                 ],
                 "watermark": 4,
                 "hasMore": false
@@ -660,6 +662,18 @@ fn a_content_request_is_lifted_from_the_largest_reference_or_named_as_missing() 
             true,
             json!({
                 "events": [{"idx": 1, "kind": "delta", "data": "plain text"}],
+                "watermark": 1,
+                "hasMore": false
+            }),
+            "",
+        );
+        // (d) A page that does carry one, so the derived request is the command
+        // the probe times.
+        mock.script(
+            "get_events_since",
+            true,
+            json!({
+                "events": [body(5, 500)],
                 "watermark": 1,
                 "hasMore": false
             }),
@@ -725,6 +739,72 @@ fn a_content_request_is_lifted_from_the_largest_reference_or_named_as_missing() 
                     "an empty series has no percentile to invent"
                 );
                 assert_eq!(result.reply_bytes, 0, "no sample, no byte count");
+
+                // A page that does carry a reference: the derived request is what
+                // the timed command carries.
+                let deriving: ProbeSpec = serde_json::from_value(json!({
+                    "label": "get_event_content_range:derived",
+                    "iterations": 1,
+                    "spacingMs": 1,
+                    "deriveContentRequest": true,
+                    "command": {
+                        "type": "get_event_content_range",
+                        "sessionId": "sess-ref",
+                        "runId": "run-ref"
+                    }
+                }))
+                .expect("the deriving spec parses");
+                let derived = run_spec(deriving, false).await;
+                assert!(
+                    derived.parse_error.is_none(),
+                    "a usable page gives a request to time: {:?}",
+                    derived.parse_error
+                );
+                assert_eq!(derived.samples.len(), 1);
+            });
+    });
+}
+
+/// A page whose bodies simply have no references is a *negative* result the
+/// probe must name, not an empty request it can measure with: the request would
+/// be silent about the body it never fetched.
+#[test]
+fn a_page_whose_bodies_carry_no_reference_names_the_missing_reference() {
+    use crate::test_support::agent::{mock_agent, TestHome};
+
+    with_big_stack(|| {
+        let _home = TestHome::new("probe-no-reference");
+        let mock = mock_agent();
+        mock.script(
+            "get_events_since",
+            true,
+            json!({
+                "events": [
+                    {"idx": 1, "kind": "delta", "data": json!({"plain": true}).to_string()},
+                    {"idx": 2, "kind": "delta", "data": 42},
+                ],
+                "watermark": 2,
+                "hasMore": false
+            }),
+            "",
+        );
+
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a test runtime")
+            .block_on(async {
+                let error = derive_content_request(&json!({
+                    "type": "get_event_content_range",
+                    "sessionId": "sess-ref",
+                    "runId": "run-ref"
+                }))
+                .await
+                .expect_err("a page of plain bodies has no reference to lift");
+                assert_eq!(
+                    error, "no event in the page carried a content_refs body",
+                    "the negative result is named, not turned into a request"
+                );
             });
     });
 }
