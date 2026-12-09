@@ -162,4 +162,196 @@ mod tests {
             .message()
             .starts_with("CAPACITY_EXCEEDED: at most 8"));
     }
+
+    /// The trait is what a paired device talks to, so these drive `Manager`
+    /// through it rather than through its own methods: the mapping (fields,
+    /// status words, exit codes, stable refusal codes) is the product surface,
+    /// and `Manager`'s own tests never see it.
+    mod over_the_wire {
+        use super::super::{TerminalError, TerminalService};
+        use crate::terminal::manager::Manager;
+        use crate::terminal::test_support as fixture;
+        use std::time::Duration;
+
+        /// One idle shell on `thread`, spawned against an explicit program so
+        /// the test never depends on the machine's login shell.
+        fn shell_on(manager: &Manager, thread: &str, title: Option<&str>) -> String {
+            let (program, args) = fixture::idle_command();
+            manager
+                .create_with(
+                    thread.into(),
+                    title.map(str::to_string),
+                    program,
+                    args,
+                    fixture::working_dir(),
+                    100,
+                    40,
+                )
+                .expect("an idle shell")
+                .id
+        }
+
+        fn exited_on(manager: &Manager, thread: &str, code: i32) -> String {
+            let (program, args) = fixture::exit_command(code);
+            let info = manager
+                .create_with(
+                    thread.into(),
+                    None,
+                    program,
+                    args,
+                    fixture::working_dir(),
+                    80,
+                    24,
+                )
+                .expect("a shell that exits");
+            let session = manager.session_for_test(&info.id).expect("the session");
+            assert!(
+                session.wait_for_child_exit(Duration::from_secs(10)),
+                "the child must exit for this fixture to mean anything"
+            );
+            info.id
+        }
+
+        #[test]
+        fn the_wire_list_is_scoped_to_the_conversation_that_opened_the_shell() {
+            let _pty = fixture::pty_heavy_guard();
+            let manager = Manager::new();
+            let mine = shell_on(&manager, "thread-a", Some("build"));
+            let theirs = shell_on(&manager, "thread-b", None);
+
+            let listed = <Manager as TerminalService>::list(&manager, "thread-a");
+            assert_eq!(listed.len(), 1, "only thread-a's shell: {listed:?}");
+            assert_eq!(listed[0].id, mine);
+            assert_eq!(listed[0].thread_id, "thread-a");
+            assert_eq!(listed[0].title, "build");
+            assert_eq!(listed[0].status, "running");
+            assert_eq!((listed[0].cols, listed[0].rows), (100, 40));
+            assert_eq!(listed[0].exit_code, None);
+
+            let other = <Manager as TerminalService>::list(&manager, "thread-b");
+            assert_eq!(other.len(), 1);
+            assert_eq!(other[0].id, theirs);
+            assert_ne!(other[0].id, mine);
+
+            manager.close_thread("thread-a");
+            manager.close_thread("thread-b");
+        }
+
+        /// A paged read is the replay the client applies before live output: the
+        /// absolute offsets it reports are what the next poll resumes from, so a
+        /// second read at the returned cursor must not rewind.
+        #[test]
+        fn a_page_read_reports_absolute_offsets_the_next_poll_resumes_from() {
+            let _pty = fixture::pty_heavy_guard();
+            let manager = Manager::new();
+            let id = shell_on(&manager, "thread-page", Some("page"));
+
+            let first = <Manager as TerminalService>::read(&manager, &id, 0).expect("a page");
+            assert_eq!(first.status, "running");
+            assert_eq!(first.exit_code, None);
+            assert!(
+                first.start <= first.cursor,
+                "start {} end {}",
+                first.start,
+                first.cursor
+            );
+
+            let second = <Manager as TerminalService>::read(&manager, &id, first.cursor as i64)
+                .expect("a page");
+            assert!(
+                second.cursor >= first.cursor,
+                "a resumed read must not rewind: {} then {}",
+                first.cursor,
+                second.cursor
+            );
+            assert!(
+                second.start >= first.start,
+                "the retained window may slide forward, never back: {} then {}",
+                first.start,
+                second.start
+            );
+            manager.close_thread("thread-page");
+        }
+
+        /// Writing is for a live shell. A shell that has exited answers with the
+        /// code the client branches on, not with a sentence.
+        #[test]
+        fn a_write_reaches_a_running_shell_and_a_closed_one_refuses_with_its_code() {
+            let _pty = fixture::pty_heavy_guard();
+            let manager = Manager::new();
+            let live = shell_on(&manager, "thread-write", None);
+            <Manager as TerminalService>::write(&manager, &live, b"ignored\n")
+                .expect("a running shell takes input");
+
+            let dead = exited_on(&manager, "thread-dead", 0);
+            let refusal = <Manager as TerminalService>::write(&manager, &dead, b"x")
+                .expect_err("an exited shell takes nothing");
+            assert_eq!(refusal.code(), "TERMINAL_CLOSED");
+
+            manager.close_thread("thread-write");
+            manager.close_thread("thread-dead");
+        }
+
+        /// Update and delete answer with the loopback codes, and a delete really
+        /// empties the conversation's list — a tab the client removed must not
+        /// come back on the next poll.
+        #[test]
+        fn update_and_delete_keep_the_loopback_codes() {
+            let _pty = fixture::pty_heavy_guard();
+            let manager = Manager::new();
+            let id = shell_on(&manager, "thread-edit", Some("original"));
+
+            let renamed = <Manager as TerminalService>::update(
+                &manager,
+                &id,
+                Some("renamed"),
+                Some((132, 50)),
+            )
+            .expect("a live shell can be renamed and resized");
+            assert_eq!(renamed.title, "renamed");
+            assert_eq!(
+                (renamed.cols, renamed.rows),
+                (132, 50),
+                "the size the client set"
+            );
+
+            let missing =
+                <Manager as TerminalService>::update(&manager, "term_missing", None, None)
+                    .expect_err("an unknown id is not a shell");
+            assert_eq!(missing.code(), "TERMINAL_NOT_FOUND");
+
+            <Manager as TerminalService>::delete(&manager, &id).expect("the shell goes");
+            assert!(
+                <Manager as TerminalService>::list(&manager, "thread-edit").is_empty(),
+                "a deleted shell must not be listed again"
+            );
+            let gone = <Manager as TerminalService>::delete(&manager, &id)
+                .expect_err("deleting twice is not a success");
+            assert_eq!(gone.code(), "TERMINAL_NOT_FOUND");
+            manager.close_thread("thread-edit");
+        }
+
+        /// An exited shell still replays its last screen, and says how it ended.
+        #[test]
+        fn an_exited_shell_replays_its_last_screen_with_its_exit_code() {
+            let _pty = fixture::pty_heavy_guard();
+            let manager = Manager::new();
+            let id = exited_on(&manager, "thread-exited", 3);
+
+            let page =
+                <Manager as TerminalService>::read(&manager, &id, 0).expect("the last screen");
+            assert_eq!(page.status, "exited");
+            assert_eq!(page.exit_code, Some(3), "the code the client shows");
+
+            let unknown = <Manager as TerminalService>::read(&manager, "term_missing", 0)
+                .expect_err("an unknown id is not a shell");
+            assert_eq!(unknown.code(), "TERMINAL_NOT_FOUND");
+            assert_eq!(
+                TerminalError::NotFound.code(),
+                unknown.code(),
+                "the same word the loopback routes use"
+            );
+            manager.close_thread("thread-exited");
+        }
+    }
 }
