@@ -9204,4 +9204,343 @@ mod tests {
         assert!(text.contains("logo.png"), "{text}");
         std::fs::remove_dir_all(&dir).ok();
     }
+
+    // ─── The edges of a run's state, of a fold, and of a call's arguments ──
+
+    /// The whole transcript as plain text, one row per line.
+    fn frame(chat: &mut ChatArea) -> String {
+        chat.render_all(W)
+            .iter()
+            .map(|row| strip_ansi_codes(row))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// A prompt the agent has not started on is not part of the transcript.
+    ///
+    /// It waits above the composer (`workbench::screen::queue_band`), so a full
+    /// render draws no card for it and the one-message splice a state change
+    /// would have done has nothing to splice. Leaving the queue is the other
+    /// half: the card comes back, and the whole transcript is rebuilt for it,
+    /// because the separator above the prompt moves with the state.
+    #[test]
+    fn a_queued_prompt_is_not_a_card_until_its_run_starts() {
+        let mut chat = new_chat();
+        chat.render(W);
+        chat.add_message(ChatMessage::new(
+            "u".into(),
+            ChatRole::User,
+            "waiting prompt",
+        ));
+
+        // The state a queued submission takes: no rows of its own, even though
+        // the message is in the transcript. The one-message splice leaves the
+        // card it had already drawn alone, so the next full frame is what has to
+        // drop it — the band above the composer is where it is drawn now.
+        chat.set_message_run_state("u", RunState::Queued);
+        chat.rerender();
+        let queued = frame(&mut chat);
+        assert!(
+            !queued.contains("waiting prompt"),
+            "a queued prompt is drawn above the composer, not as a card: {queued}"
+        );
+        // …and it stays off the page on the next full render too.
+        chat.rerender();
+        let queued = frame(&mut chat);
+        assert!(!queued.contains("waiting prompt"), "{queued}");
+
+        // The run starts: the card is back, with the state that took it out of
+        // the queue gone.
+        chat.mark_message_run_state("u", RunState::Running);
+        let running = frame(&mut chat);
+        assert!(
+            running.contains("waiting prompt"),
+            "the prompt is a card once its run starts: {running}"
+        );
+
+        // A state the transcript does not hold changes nothing at all — the
+        // submission may name a card a switch has already taken off screen.
+        let before = frame(&mut chat);
+        chat.mark_message_run_state("not-in-the-transcript", RunState::Failed);
+        assert_eq!(frame(&mut chat), before);
+    }
+
+    /// `end_thinking` is called from three states, and each one has its own job.
+    #[test]
+    fn a_finished_thought_stops_the_stream_and_keeps_written_prose() {
+        let mut chat = detailed_chat();
+        chat.render(W);
+        chat.add_message(ChatMessage::new("a".into(), ChatRole::Assistant, "answer"));
+
+        // (1) A slice that has no thought: nothing to end.
+        chat.end_thinking();
+
+        // (2) A thought that finishes while the slice is still empty: the
+        // marker loses its `…` (the slice stopped streaming) and no answer
+        // appears — the reasoning was the whole of what the model wrote.
+        chat.start_thinking();
+        chat.append_thinking_delta("weighing the options");
+        let streaming = frame(&mut chat);
+        assert!(
+            streaming.contains("thinking…"),
+            "a slice still streaming says so: {streaming}"
+        );
+        chat.end_thinking();
+        let settled = frame(&mut chat);
+        assert!(!settled.contains("thinking…"), "{settled}");
+        assert!(settled.contains("thinking"), "{settled}");
+
+        // Ending it again changes nothing: the flag is already down, so the
+        // slice is only marked dirty.
+        let before = frame(&mut chat);
+        chat.end_thinking();
+        assert_eq!(frame(&mut chat), before);
+
+        // (3) A thought that ends after the slice wrote prose: the prose keeps
+        // its row under the marker.
+        chat.append_to_last_message("late answer");
+        chat.end_thinking();
+        let written = frame(&mut chat);
+        assert!(written.contains("late answer"), "{written}");
+        assert!(
+            written.contains("thinking"),
+            "the marker stays above the prose: {written}"
+        );
+    }
+
+    /// The compact view folds a run of rows that are on screen. A message the
+    /// reading level has already folded away is not one of them, and neither is
+    /// the slice a summary rides on: the run stops instead of swallowing rows
+    /// that only exist inside another fold.
+    #[test]
+    fn the_compact_view_never_runs_through_a_folded_row() {
+        let mut chat = new_chat();
+        chat.render(W);
+        chat.set_compact_activity(true);
+        // The default level folds a settled reply onto its answer, so the work
+        // above it draws one summary row and the compact view adds no row of
+        // its own to that.
+        set_messages(&mut chat, settled_turn_messages());
+        let lines = compact_lines(&mut chat);
+        assert_eq!(
+            lines.len(),
+            3,
+            "prompt, summary and answer, and nothing the compact view added: {lines:?}"
+        );
+        assert!(lines[1].contains("1 tool"), "{lines:?}");
+        assert!(lines[1].contains("1 thought"), "{lines:?}");
+        assert_eq!(lines[2], "Fixed the off-by-one.", "{lines:?}");
+        assert_matches_fresh_render(&mut chat);
+    }
+
+    /// An opened reply is a tree, and a compact run stops at its rows for the
+    /// same reason: the tree's own header counts them, and a run that swallowed
+    /// them would leave the count over rows that are no longer there. The
+    /// answer's reasoning is its own marker again (it is outside the tree), so
+    /// the header stops counting it.
+    #[test]
+    fn an_opened_reply_tree_is_not_part_of_a_compact_run() {
+        let mut chat = new_chat();
+        chat.render(W);
+        set_messages(
+            &mut chat,
+            vec![
+                ChatMessage::new("u1".into(), ChatRole::User, "go"),
+                read_of("/a.rs"),
+                // A paragraph break inside the tree: its blank row still carries
+                // the tree's rail, or the block reads as two.
+                ChatMessage::new(
+                    "a2".into(),
+                    ChatRole::Assistant,
+                    "first para\n\nsecond para",
+                ),
+                read_of("/b.rs"),
+                assistant_with_thinking("a4", "weighing", "the answer"),
+            ],
+        );
+        let head = chat.messages.iter().position(|msg| msg.id == "a4").unwrap();
+        let row = chat
+            .row_stops()
+            .into_iter()
+            .find(|stop| matches!(stop.action, RowAction::Process { msg } if msg == head))
+            .expect("the summary row opens the reply")
+            .row;
+        chat.toggle_row(row).expect("the summary is a row");
+        chat.set_compact_activity(true);
+
+        let lines = rail_stripped(&mut chat);
+        let joined = lines.join("\n");
+        assert!(
+            joined.contains("2 tool"),
+            "the header counts the calls the tree stands for: {joined}"
+        );
+        assert!(
+            !joined.contains("1 thought") && !joined.contains("thoughts"),
+            "the answer's reasoning is its own marker again: {joined}"
+        );
+        assert!(
+            joined.contains("thinking"),
+            "the answer's reasoning is drawn under the answer: {joined}"
+        );
+        assert_matches_fresh_render(&mut chat);
+    }
+
+    /// An `edit` call's arguments are a patch only when they say something was
+    /// replaced. The scanner that reads them off a streaming blob skips what is
+    /// not a JSON string (an escape the model mis-typed), the pairing keeps an
+    /// insertion to itself, and a call that replaced text with itself draws no
+    /// patch at all.
+    #[test]
+    fn an_edit_call_is_a_patch_only_when_something_changed() {
+        // Every other tool keeps its ordinary arguments.
+        assert!(edit_args_diff("read", Some(r#"{"path":"a.rs"}"#)).is_empty());
+        // An `edit` that arrived without arguments.
+        assert!(edit_args_diff("edit", None).is_empty());
+
+        // A mis-typed escape is not a string. It is skipped rather than ending
+        // the scan: the keys after it are still readable.
+        let chunks = json_string_chunks(r#""broken\q" "oldText": "one""#);
+        assert_eq!(
+            chunks,
+            vec![
+                JsonChunk::Key("oldText".into()),
+                JsonChunk::Value("one".into())
+            ],
+            "a bad literal is skipped, the rest of the blob is read: {chunks:?}"
+        );
+
+        // …and the whitespace after a literal is stepped over when it decides
+        // whether the literal was a key (a `:` follows) or a value.
+        let spaced = json_string_chunks(r#"{"newText":   "only new"}"#);
+        assert_eq!(
+            spaced,
+            vec![
+                JsonChunk::Key("newText".into()),
+                JsonChunk::Value("only new".into())
+            ],
+            "{spaced:?}"
+        );
+
+        // An insertion with no replacement above it is a patch of `+` rows; its
+        // missing old side is no text at all (not an empty line).
+        let insertion = edit_args_diff("edit", Some(r#"{"newText": "only new"}"#));
+        assert!(
+            insertion
+                .iter()
+                .any(|line| line.kind == diff::DiffLineKind::Add),
+            "an insertion is its own patch: {insertion:?}"
+        );
+
+        // A replacement whose old text ends in a newline does not draw the
+        // empty last line the trailing newline would otherwise make.
+        let trailing = edit_args_diff("edit", Some(r#"{"oldText": "a\n", "newText": "b"}"#));
+        assert!(
+            trailing.iter().all(|line| !line.text.is_empty()),
+            "the trailing newline does not become a row: {trailing:?}"
+        );
+
+        // The same text on both sides replaced nothing.
+        assert!(
+            edit_args_diff("edit", Some(r#"{"oldText": "same", "newText": "same"}"#)).is_empty(),
+            "a no-op edit is not a patch"
+        );
+    }
+
+    /// A badge and a body are drawn from the lines a patch has: a side that
+    /// changed nothing is left out (a deletion is `-1`, not `+0 -1`), and a
+    /// patch with nothing in it draws no rows.
+    #[test]
+    fn a_patch_badge_counts_only_the_side_that_changed() {
+        let removed = vec![diff_line(diff::DiffLineKind::Remove, "gone".into())];
+        let badge = diff_badge(&removed, &DARK_THEME).expect("a deletion is counted");
+        let badge = strip_ansi_codes(&badge);
+        assert_eq!(badge, "-1", "a pure deletion has no `+0`: {badge}");
+        assert!(
+            diff_badge(&[], &DARK_THEME).is_none(),
+            "nothing changed, nothing to count"
+        );
+        assert_eq!(
+            diff_body_rows(&[], W, &DARK_THEME).0.len(),
+            0,
+            "an empty patch draws no rows"
+        );
+    }
+
+    /// A `fusion` call's row names the question it asked, not the tool's own
+    /// name alone: the call is one prompt to a panel, and the question is what
+    /// tells two of them apart in a column of rows.
+    #[test]
+    fn a_fusion_call_names_the_question_it_asked() {
+        let mut chat = detailed_chat();
+        chat.render(W);
+        chat.add_message(completed_tool(
+            "fusion",
+            r#"{"question":"why is the sky blue"}"#,
+            "an answer\n",
+        ));
+        let joined = frame(&mut chat);
+        assert!(
+            joined.contains("fusion why is the sky blue"),
+            "the row names the question: {joined}"
+        );
+    }
+
+    /// A reasoning block the reader opened while it streams renders through the
+    /// streaming cache, so the text grows instead of being laid out again whole
+    /// per delta — and once it settles the same text comes from the settled
+    /// renderer.
+    #[test]
+    fn an_opened_reasoning_block_streams_its_text() {
+        let mut chat = detailed_chat();
+        chat.render(W);
+        chat.start_thinking();
+        chat.append_thinking_delta("first thought");
+        let id = chat.messages.last().unwrap().id.clone();
+        let row = thinking_stop(&mut chat, &id);
+        chat.toggle_row(row).expect("the marker is a row");
+
+        chat.append_thinking_delta(" and a second");
+        let streaming = frame(&mut chat);
+        assert!(
+            streaming.contains("first thought and a second"),
+            "the opened block streams: {streaming}"
+        );
+
+        chat.end_thinking();
+        let settled = frame(&mut chat);
+        assert!(
+            settled.contains("first thought and a second"),
+            "the settled block is the same text: {settled}"
+        );
+    }
+
+    /// A picture whose caption arrived empty falls back on the file's own name;
+    /// a path that ends in its separator has no name to fall back on, so the
+    /// path itself is the caption.
+    #[test]
+    fn a_picture_caption_falls_back_on_the_name_and_then_the_path() {
+        assert_eq!(file_name_of("/shots/one.png"), "one.png");
+        assert_eq!(file_name_of(r"C:\shots\one.png"), "one.png");
+        assert_eq!(file_name_of("/shots/"), "/shots/");
+    }
+
+    /// Below four columns a picture keeps the one-column gutter every other row
+    /// bottoms out at: the inset the caption would otherwise take does not fit,
+    /// and a row wider than the frame is a lost column.
+    #[test]
+    fn a_picture_in_a_narrow_frame_keeps_the_one_column_gutter() {
+        let mut chat = ChatArea::new(3, None);
+        let mut message = ChatMessage::new("a".into(), ChatRole::Assistant, "here");
+        message.pictures.push(ChatPicture {
+            path: "/tmp/a shot.png".into(),
+            name: "a shot.png".into(),
+        });
+        chat.add_message(message);
+        let rows = chat.render(3);
+        assert!(
+            rows.iter()
+                .all(|row| visible_width(&strip_ansi_codes(row)) <= 3),
+            "no row may outgrow the frame: {rows:?}"
+        );
+    }
 }
