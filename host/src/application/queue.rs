@@ -175,6 +175,128 @@ mod tests {
         assert!(error.contains("another conversation"), "{error}");
     }
 
+    /// A conversation that has no agent session yet (a draft) shows an empty
+    /// queue rather than an error: the window draws the same panel it draws for
+    /// a session that has sent nothing.
+    #[tokio::test]
+    async fn a_conversation_that_is_not_there_reads_as_an_empty_queue() {
+        let (_home, _thread) = seeded("queue-draft");
+        let queue = session_queue("thread_that_does_not_exist")
+            .await
+            .expect("a missing conversation is an empty queue, not a failure");
+        assert_eq!(queue["activeRunId"], serde_json::Value::Null);
+        assert_eq!(queue["queued"], serde_json::json!([]));
+        assert_eq!(queue["recentTerminalAcks"], serde_json::json!([]));
+    }
+
+    /// What the window draws comes from the Agent, normalised here: camelCase
+    /// from a current Agent, snake_case from an older one, and the rows that
+    /// merely say a finished turn settled are dropped — a client that announced
+    /// them would report a waiting message that never existed.
+    #[tokio::test]
+    async fn the_queue_read_normalises_what_the_agent_sent() {
+        let (_home, thread) = seeded("queue-read");
+        let mock = crate::agent_bridge::test_support::mock_agent();
+        mock.script(
+            "get_state",
+            true,
+            serde_json::json!({
+                "activeRun": { "runId": "run_live" },
+                "queuedRuns": [
+                    {
+                        "runId": "run_a",
+                        "queuePosition": 1,
+                        "acceptedAt": "2026-12-10T00:00:00Z",
+                        "displayText": "first",
+                        "attachments": [],
+                        "choice": null
+                    },
+                    {
+                        "run_id": "run_b",
+                        "queue_position": 2,
+                        "accepted_at": "2026-12-10T00:00:01Z",
+                        "display_text": "second"
+                    }
+                ],
+                "recentTerminalAcks": [
+                    { "runId": "run_merged", "reason": "merged" },
+                    { "runId": "run_settled", "reason": "settled" }
+                ]
+            }),
+            "",
+        );
+
+        let queue = session_queue(&thread.id).await.expect("queue");
+        assert_eq!(queue["activeRunId"], serde_json::json!("run_live"));
+        let queued = queue["queued"].as_array().expect("queued rows");
+        assert_eq!(queued.len(), 2, "{queue}");
+        assert_eq!(queued[0]["runId"], serde_json::json!("run_a"));
+        assert_eq!(queued[0]["position"], serde_json::json!(1));
+        assert_eq!(queued[0]["text"], serde_json::json!("first"));
+        assert_eq!(queued[0]["state"], serde_json::json!("queued"));
+        // The snake_case spelling of an older Agent lands in the same fields.
+        assert_eq!(queued[1]["runId"], serde_json::json!("run_b"));
+        assert_eq!(queued[1]["position"], serde_json::json!(2));
+        assert_eq!(queued[1]["text"], serde_json::json!("second"));
+        assert_eq!(
+            queued[1]["attachments"],
+            serde_json::json!([]),
+            "an Agent that sends no files reads as a message with none"
+        );
+        let acks = queue["recentTerminalAcks"].as_array().expect("acks");
+        let ids: Vec<&str> = acks
+            .iter()
+            .filter_map(|row| row["runId"].as_str())
+            .collect();
+        assert_eq!(
+            ids,
+            vec!["run_merged"],
+            "a settled turn is not an ack: {queue}"
+        );
+    }
+
+    /// The cancel button has to reach the Agent *and* settle the local row: the
+    /// run never starts, so no `agent_end` will arrive to settle it, and a row
+    /// left running keeps the composer blocked.
+    #[tokio::test]
+    async fn taking_a_waiting_message_back_reaches_the_agent_and_settles_its_row() {
+        let (_home, thread) = seeded("queue-cancel");
+        let mock = crate::agent_bridge::test_support::mock_agent();
+        store::create_run(store::CreateRunInput {
+            id: Some("run_waiting".into()),
+            thread_id: thread.id.clone(),
+            trigger_message_id: None,
+            model_provider: None,
+            model_id: None,
+        })
+        .expect("create run");
+
+        cancel_queued_run(&thread.id, "run_waiting")
+            .await
+            .expect("the queue entry is taken back");
+
+        let sent = mock.requests_of("cancel_queued_run");
+        assert_eq!(sent.len(), 1, "one cancel reached the Agent");
+        assert_eq!(
+            sent[0].run_id, "run_waiting",
+            "the Agent is asked about this row"
+        );
+        assert_eq!(
+            sent[0].session_id, "agent-session",
+            "and in the conversation's own session"
+        );
+
+        let settled = store::get_run("run_waiting")
+            .expect("read the row")
+            .expect("the row survives");
+        assert_eq!(settled.status, "cancelled", "{settled:?}");
+        assert_eq!(
+            settled.error_message.as_deref(),
+            Some("Removed from the send queue."),
+            "{settled:?}"
+        );
+    }
+
     /// Without the panel's conversation and without a row there is nothing to
     /// address: say so instead of guessing a session.
     #[test]
