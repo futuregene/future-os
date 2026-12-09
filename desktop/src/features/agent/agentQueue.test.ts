@@ -65,6 +65,33 @@ describe("fetchAgentQueue", () => {
     expect(rows[0]!.runId).toBe("run-1");
   });
 
+  it("ignores entries that are not objects instead of throwing on them", async () => {
+    // A host that answers with holes (a null in the array, a scalar where a row
+    // belongs) must not cost the reader the whole queue: the malformed entries
+    // are skipped and the rest is drawn.
+    mocks.invokeCommand.mockResolvedValue({
+      activeRunId: null,
+      queued: [
+        null,
+        "junk",
+        row({
+          attachments: [null, { name: "no path" }, { path: "/tmp/report.pdf" }],
+          choice: { mode: "single", options: [null, { id: "a" }, { id: "b", label: "B" }], title: "Pick one" },
+        }),
+      ],
+      recentTerminalAcks: [null, { runId: "run-9", reason: "cancelled" }],
+    });
+
+    const { acks, rows } = await fetchAgentQueue("thread-1");
+
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.attachments).toEqual([
+      { kind: "", name: "report.pdf", path: "/tmp/report.pdf", size: 0 },
+    ]);
+    expect(rows[0]!.choice?.options).toEqual([{ id: "b", label: "B" }]);
+    expect(acks.map(ack => ack.runId)).toEqual(["run-9"]);
+  });
+
   it("is empty for a conversation with no queue, not an error", async () => {
     mocks.invokeCommand.mockResolvedValue({});
 

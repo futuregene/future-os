@@ -1206,4 +1206,155 @@ mod tests {
         assert!(thinking.is_busy());
         assert_eq!(thinking.kind.label(), "thinking");
     }
+
+    // ─── references, labels and the repository walk ────────────────────────
+
+    /// A catalog id is provider-local even when it contains a slash: the
+    /// reference always prefixes the provider, and an empty one adds nothing.
+    #[test]
+    fn a_model_reference_prefixes_its_provider_and_nothing_else() {
+        assert_eq!(
+            model_reference("future", "deepseek-flash"),
+            "future/deepseek-flash",
+            "a catalogue id gets its provider prefix"
+        );
+        assert_eq!(
+            model_reference("", "gpt-4"),
+            "gpt-4",
+            "an id with no provider is sent as it is"
+        );
+    }
+
+    /// Every activity kind names itself, and each name is its own: the status
+    /// row is read, not decoded.
+    #[test]
+    fn every_activity_kind_names_itself() {
+        for kind in [
+            ActivityKind::Idle,
+            ActivityKind::Sending,
+            ActivityKind::Thinking,
+            ActivityKind::Tool,
+            ActivityKind::Streaming,
+            ActivityKind::Compacting,
+        ] {
+            let label = kind.label();
+            assert!(!label.is_empty(), "{kind:?} has no label");
+        }
+        assert_eq!(ActivityKind::Compacting.label(), "compacting");
+        assert_eq!(ActivityKind::Tool.label(), "tool");
+    }
+
+    /// The input view starts from an editor's own text and cursor, so the first
+    /// frame after a restore shows the draft rather than an empty box.
+    #[test]
+    fn an_input_view_starts_from_the_editors_text_and_cursor() {
+        let mut editor = crate::workbench::editor::EditorState::default();
+        editor.paste("draft");
+        let view = InputView::from_editor(editor, "say something".to_string());
+        assert_eq!(view.text, "draft", "the draft's text is carried over");
+        assert_eq!(view.cursor, 5, "the cursor lands after the text");
+        assert_eq!(view.placeholder, "say something");
+    }
+
+    /// The editor's width is the frame's, minus the box's own chrome, with a
+    /// floor and a ceiling so a tiny or huge window still gets a usable box.
+    #[test]
+    fn the_editor_width_is_the_frame_less_its_chrome() {
+        let view = InputView::default();
+        assert_eq!(
+            view.editor_width(120),
+            76,
+            "a wide frame caps the box at 76"
+        );
+        assert_eq!(view.editor_width(60), 16, "a mid frame takes the remainder");
+        assert_eq!(
+            view.editor_width(10),
+            8,
+            "a tiny frame keeps the 8-column floor"
+        );
+    }
+
+    /// Each panel tab has its own label, read in the box's language.
+    #[test]
+    fn every_panel_tab_has_its_own_label() {
+        let labels: Vec<&'static str> = PanelId::ALL
+            .iter()
+            .map(|panel| panel.label(Language::En))
+            .collect();
+        for (panel, label) in PanelId::ALL.iter().zip(&labels) {
+            assert!(!label.is_empty(), "{panel:?} has no label");
+        }
+        assert_eq!(
+            PanelId::Files.label(Language::En),
+            crate::workbench::i18n::t(Language::En, crate::workbench::i18n::Key::FilesTitle),
+            "the files tab is the file panel's own title"
+        );
+    }
+
+    /// A repository list is walked over its drawings: a graph continuation row
+    /// has no key, so `nearest` and `step` pass it by, and running off either
+    /// end lands on the last real row rather than nowhere.
+    #[test]
+    fn the_repository_walk_skips_rows_with_no_object() {
+        let row = |key: Option<&str>| GitRow {
+            key: key.map(str::to_string),
+            columns: Vec::new(),
+            prefix: String::new(),
+            pieces: vec!["row".to_string()],
+            kinds: Vec::new(),
+        };
+        let view = GitView {
+            repo: "repo".to_string(),
+            section: GitSection::default(),
+            rows: vec![
+                row(None),
+                row(Some("a")),
+                row(None),
+                row(None),
+                row(Some("b")),
+                row(None),
+            ],
+            selected: 0,
+            detail: Vec::new(),
+            filter: None,
+            more: false,
+            cursor: String::new(),
+            error: None,
+        };
+        assert_eq!(
+            view.nearest(0, true),
+            1,
+            "forward from a drawing lands on the first row"
+        );
+        assert_eq!(view.nearest(0, false), 1, "backwards wraps to the last row");
+        assert_eq!(
+            view.nearest(2, false),
+            1,
+            "backwards from a drawing skips to its neighbour"
+        );
+        assert_eq!(view.step(1, 1), 4, "one step forward skips the drawings");
+        assert_eq!(
+            view.step(2, 1),
+            4,
+            "a walk that starts on a drawing finds the next real row first"
+        );
+        assert_eq!(
+            view.step(2, -1),
+            1,
+            "and the previous one when it walks backwards"
+        );
+        assert_eq!(view.step(4, 1), 4, "the walk stops at the last real row");
+        assert_eq!(view.step(4, -1), 1, "and backwards at the first");
+
+        let empty = GitView {
+            rows: Vec::new(),
+            ..view
+        };
+        assert_eq!(
+            empty.nearest(3, true),
+            0,
+            "an empty list has no row to land on"
+        );
+        assert_eq!(empty.step(3, -1), 0, "an empty list cannot be stepped into");
+    }
 }

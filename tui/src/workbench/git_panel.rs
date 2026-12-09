@@ -1995,6 +1995,91 @@ mod tests {
         }
     }
 
+    /// A repository with no commit yet: every section reads as "nothing here",
+    /// never as git's fatal message — and the same holds for one page of it.
+    #[test]
+    fn an_empty_repository_reads_as_an_empty_panel() {
+        let dir = tempfile::tempdir().unwrap();
+        let run = |args: &[&str]| {
+            let out = Command::new(git_bin())
+                .arg("-C")
+                .arg(dir.path())
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            out
+        };
+        run(&["init", "-q", "-b", "main"]);
+        let view = read(dir.path(), GitSection::Commits, None, 0, Language::En);
+        let error = view.error.clone();
+        assert!(
+            error.is_none(),
+            "an empty repository is not an error: {error:?}"
+        );
+        let rows = view.rows.len();
+        assert_eq!(rows, 0, "there is nothing to list, got {rows} rows");
+
+        let (rows, more, cursor) =
+            page(dir.path(), None, "").expect("an empty log is not a read failure");
+        assert!(
+            rows.is_empty() && !more && cursor.is_empty(),
+            "a page of nothing is empty, not truncated: {} rows, more={more}, cursor={cursor:?}",
+            rows.len()
+        );
+    }
+
+    /// A local branch that tracks another one has an ahead/behind line naming
+    /// the walk from its upstream, above the tip it points at.
+    #[test]
+    fn a_tracking_branch_says_how_far_it_is_from_its_upstream() {
+        let dir = tempfile::tempdir().unwrap();
+        let run = |args: &[&str]| {
+            let out = Command::new(git_bin())
+                .arg("-C")
+                .arg(dir.path())
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            out
+        };
+        run(&["init", "-q", "-b", "main"]);
+        run(&["config", "user.email", "tui@example.invalid"]);
+        run(&["config", "user.name", "TUI test"]);
+        std::fs::write(dir.path().join("a.txt"), "one\n").unwrap();
+        run(&["add", "."]);
+        run(&["commit", "-qm", "first"]);
+        run(&["checkout", "-q", "-b", "feature"]);
+        std::fs::write(dir.path().join("b.txt"), "two\n").unwrap();
+        run(&["add", "."]);
+        run(&["commit", "-qm", "only on feature"]);
+        run(&["branch", "--set-upstream-to=main", "feature"]);
+
+        let lines = ref_detail(dir.path(), "feature", Language::En).expect("a branch detail");
+        let want = crate::workbench::i18n::render(Language::En, Key::GitAheadBehind, &[&"1", &"0"]);
+        assert!(
+            lines.contains(&want),
+            "feature is one commit ahead of main, so {want:?} belongs in the detail: {lines:?}"
+        );
+        assert!(
+            lines.iter().any(|line| line.contains("refs/heads/feature")),
+            "the detail names the full ref: {lines:?}"
+        );
+        assert!(
+            lines.iter().any(|line| line.contains("only on feature")),
+            "and the commit it points at: {lines:?}"
+        );
+    }
+
     /// The read the panel performs, against a real repository: all four
     /// sections list something, and each row's detail loads.
     #[test]

@@ -1,101 +1,235 @@
-# tui (rust, llvm-cov) — 2026-11 coverage waivers
+# tui lane — coverage ledger, round 1 (2026-12)
 
-**Metric A** — a line counts as uncovered iff its LCOV record is `DA:<line>,0`. The
-llvm-cov *summary* percentages (Lines/Functions) are not the acceptance number.
+Lane: crate `future-tui` (binary + lib + integration tests under `tui/tests/`).
+Metric: **A** — per-line `DA:<n>,0` in the lcov file. The `summary` `Lines`
+column and hit counts are not used for anything here.
 
-**Lane**: `cargo llvm-cov -p future-tui` (crate `future-tui`), rust **1.99.1** pinned by
-`rust-toolchain.toml`, with that toolchain's own `llvm-tools-preview`.
+| | value |
+|---|---|
+| result file | `/Users/geilige/future-os/coverage/2026-12/tui/final2.info` |
+| counting command | `python3 coverage/tools/lcov-missed.py final2.info --filter tui/src --json final2-missed.json` |
+| executable lines (tui/src) | 67 689 |
+| hit | 66 472 |
+| **DA:0** | **1 217** |
+| line coverage (metric A) | **98.202 %** |
+| files with a miss | 46 of 64 |
+| baseline (`before.info`, `8567e7414`) | 1 460 DA:0 / 97.816 % |
+| this round | **−243 lines** |
 
-**This file's status: 0 waived.** Every row below is marked *not waived*, with the reason it
-is not covered yet and the falsifier that would prove it reachable. A waiver that cannot name
-its own falsifier is not evidence (`docs/testing/waiver-ledger.md`).
+`--filter tui/src` is mandatory: the lcov file also carries dependency crates
+whose zero rows are not this lane's.
 
-**This file is re-read against the lcov every wave, and entries a later test covered are
-deleted** — a stale exemption is worse than a missing one: the next reader would start from a
-premise that is no longer true. The wave-10 pass removed two (below) and corrected three line
-numbers that had shifted.
-
-## How this lane is measured
+## How the lane is measured
 
 ```bash
-cd coverage/2026-11/after/tui        # this directory
-./run-cov-tui.sh                     # DA:0 without the meters
-METERS=1 ./run-cov-tui.sh            # DA:0 with the `#[ignore = "meter, not a check"]` meters run once
-python3 ../../../tools/lcov-missed.py tui-after.info --filter tui/src --json after-missed.json
-python3 per_file.py after-missed.json          # per file
-python3 missed_by_fn.py <source.rs> after-missed.json <path-suffix>   # per function
-python3 arms.py after-missed.json <source.rs> <lo>-<hi>               # which lines in a range
-python3 check_claims.py after-missed.json <path-suffix> <lo>-<hi>     # is this row still true?
+export PATH=/Users/geilige/.rustup/toolchains/1.99.1-aarch64-apple-darwin/bin:$PATH
+unset CARGO_TARGET_DIR CARGO_INCREMENTAL CARGO_ENCODED_RUSTFLAGS \
+      CARGO_BUILD_TARGET CARGO_PROFILE_DEV_DEBUG CARGO_PROFILE_TEST_DEBUG RUSTFLAGS
+export CARGO_HOME=/Users/geilige/.cargo           # temp HOME below would re-download the registry
+export HOME=<worktree>/target/test-home
+ulimit -n 8192
+cargo llvm-cov clean                              # never --workspace: it wipes other lanes
+cargo llvm-cov -p future-tui --no-report -- --skip a_blocked_cleanup_still_exits_on_sigterm
+cargo llvm-cov report --lcov --output-path .../final2.info
 ```
 
-`METERS=1` adds a second instrumented pass with `--include-ignored` and merges its profile:
-the crate's three cost meters (`session_rail_cost_meter`, `workspace_change_cost_meter`,
-`a_switched_conversations_first_frame_cost_meter`) and `git_panel::dump_real_log` are
-**instruments**, not checks — they assert nothing, so running them once at measurement time
-is how their lines stop counting as missed. They are *not* waived here, and no new
-`#[ignore]` was added anywhere.
+The `PATH`/`CARGO*` scrub is not cosmetic: with Homebrew's `cargo` first on
+`PATH` the instrumented build and the test binary disagree on their unit hash
+and every line reports `never executed`.
 
-Category names are the ones in `.future/memory/coverage-llvm-cov.md`: W1 cfg(windows),
-**W2 defensive dead arm**, W3 OS failure injection, W4 race window, W5 attribution artifact,
-W6 ghost line, W7 mock closure, W8 dead producer.
+### The single lane-only skip
 
-## Closed in an earlier wave (candidates, never waivers)
+`tui/tests/signal_shutdown.rs::a_blocked_cleanup_still_exits_on_sigterm`.
 
-| was | how it closed |
-|---|---|
-| `paste_clipboard`'s four answers (`live.rs:3974-4004`) | `ClipboardCapture::with_runner` is the paste module's own seam: a fake tool writes the 1x1 PNG a probe would write, a runner that errors carries the reason, and the text tool's answer reaches the draft. Probe: `the_clipboard_pastes_a_picture_or_says_why_it_cannot`. |
-| `open_external`'s accepted path (`live.rs:4417-4445`) | a stub `open` script **prepended** to `PATH` (under `test_env::lock` + `EnvVarGuard`) covers it. Prepending, not replacing: replacing `PATH` outright made every other test that spawns a tool fail with `NotFound` — see the row below and wave 13. Probe: `opening_a_link_spawns_the_opener_and_reports_a_missing_one` (`#[cfg(unix)]`). |
-| `poll_tree_read`'s two reachable arms, `toggle_folder` (`live.rs:705-725, 3830-3841`) | the fixture clears `local_reads` before `refresh_local()` (the scan only starts when the directory *changed*), so the tree lands rows. Probe: `the_file_panel_installs_a_scan_and_toggles_a_folder`. |
-| **`notify` (`run.rs:1870-1880`) — deleted in wave 10** | covered by the PTY harness: the reader's settings turn notifications on, the agent streams one approval, and the terminal receives the OSC 9 sequence. Probe: `an_approval_streamed_to_a_real_terminal_rings_the_desktop` (`tui/tests/driver_run.rs`). The row that stood here said it "needs a PTY child process"; that harness now exists, so the row was removed rather than reworded. |
-| **`run()`'s process wiring (`run.rs:106-246`) — deleted as a blanket row in wave 10** | 82 of its 101 lines now execute in `the_real_entry_point_paints_a_frame_and_leaves_a_settings_file` (`tui/tests/driver_run.rs`): the terminal start, the reader thread, the first frame, the key loop and the exit-time persistence of `settings.json`. The row used to claim the whole function needed a PTY; the 19 lines that still do are listed below, by branch. |
+Mechanism: the test forks itself and sends `SIGTERM` to the child, expecting the
+child to die by signal. `tui/build.rs` sets `cfg(coverage)` when
+`--cfg coverage` is in `RUSTFLAGS` (which `cargo llvm-cov` does), and
+`tui/src/terminal_posix.rs` then compiles a `#[cfg(any(test, coverage))]
+fn die_with_signal` that **panics instead of re-raising `SIGTERM`** — the
+instrumented binary is never killed, so the child never exits and the assertion
+fails by construction. Reproduced twice with identical 15.44 s runs. Without
+instrumentation the same test passes (`cargo test -p future-tui`, see below), so
+the skip is a property of the instrumented build, not of the code under test.
 
-## Reachable, but not yet taken — `run()`'s remaining branches (`run.rs`)
+## Per-file residual (46 files)
 
-Measured 2026-11-01 (`python3 check_claims.py after-missed.json workbench/run.rs 106-246` →
-19 lines). None of them needs a new harness: the PTY one already runs the process.
+`before` is the same filter on `before-missed.json`.
 
-| line | branch | what the harness has to be given |
-|---|---|---|
-| 118-122 | the settings file could not be read → notice | a *corrupt* `settings.json` in the child's home (one byte of junk) |
-| 137 | `--continue` → `attach_most_recent()` | `Options { continue_recent: true }` |
-| 153 | a first message on the command line | `Options { initial_prompt: Some("…") }` |
-| 162-166 | the startup update check | `Options { offline: false }` — this one reaches the **network**, so it needs an injectable manifest URL or a local stub before it is worth measuring |
-| 191-192 | the reader thread's resize callback | a `TIOCSWINSZ` on the pty from the parent, or `SIGWINCH` |
-| 200-201 | the reader thread's signal callback | a signal sent to the child (the `signal_shutdown` test already does this) |
-| 226 | an explicit theme carried over to the next start | a theme change before quitting (e.g. the `/theme` picker's row) |
-| 242-243 | `run()` returning `Err` | an agent that refuses the attach, or an unwritable settings path |
+| file | DA:0 before | DA:0 after | primary class |
+|---|---:|---:|---|
+| `workbench/live.rs` | 388 | 386 | B — 12 s poll loop / re-attach seams |
+| `workbench/run.rs` | 124 | 124 | B/C — PTY wiring, process lifetimes |
+| `workbench/screen.rs` | 84 | 84 | A/B — overlay arms |
+| `workbench/git_panel.rs` | 77 | 65 | A (+ E, see below) |
+| `components/chat_area.rs` | 84 | 63 | A — rendering arms |
+| `rpc/grpc_client.rs` | 48 | 48 | B — needs a fake agent on a socket |
+| `workbench/mod.rs` | 45 | 45 | A — key/action arms |
+| `index.rs` | 39 | 39 | A/B — index build arms |
+| `workbench/workflows.rs` | 30 | 30 | D/OPEN — dead `detail_lines` arms |
+| `workbench/panels.rs` | 29 | 29 | A |
+| `workbench/links.rs` | 28 | 28 | A/B |
+| `workbench/files.rs` | 26 | 26 | A — tree state arms |
+| `workbench/local.rs` | 24 | 24 | B |
+| `lib.rs` | 22 | 22 | B — entry wiring |
+| `terminal.rs` | 22 | 22 | B/C |
+| `workbench/i18n.rs` | 22 | 22 | A — one table row per key |
+| `workbench/diff_review.rs` | 21 | 21 | A |
+| `workbench/git.rs` | 13 | 13 | B — git error arms |
+| `subprocess.rs` | 12 | 12 | B/C — spawn failures |
+| `workbench/picker.rs` | 28 | 11 | A — row internals |
+| `terminal_posix.rs` | 10 | 10 | C — signals/termios |
+| `workbench/theme.rs` | 9 | 9 | A |
+| `stderr_log.rs` | 8 | 8 | B |
+| `workbench/image_view.rs` | 7 | 7 | A |
+| `workbench/layout.rs` | 7 | 7 | A |
+| `rpc/types.rs` | 6 | 6 | A |
+| `tui.rs` | 6 | 6 | A — `as_any` impls |
+| `settings.rs` | 5 | 5 | A — `path()` |
+| `workbench/ansi.rs` | 5 | 5 | A |
+| `clipboard.rs` | 4 | 4 | B — spawn failure |
+| `workbench/launchpad.rs` | 4 | 4 | A |
+| `workbench/preferences.rs` | 18 | 4 | C (see W3) |
+| `workbench/widgets.rs` | 4 | 4 | A |
+| `approval_mode.rs` | 3 | 3 | A — `Display` arms |
+| `terminal_image.rs` | 3 | 3 | C |
+| `utils.rs` | 3 | 3 | A |
+| `workbench/mouse.rs` | 3 | 3 | A — `is_left_press` |
+| `components/input.rs` | 2 | 2 | A |
+| `components/markdown.rs` | 2 | 2 | A |
+| `workbench/demo.rs` | 2 | 2 | A |
+| `agent_attach.rs` | 1 | 1 | D (see W4) |
+| `home.rs` | 24 | 1 | C (see W2) |
+| `notifications.rs` | 1 | 1 | A |
+| `theme.rs` | 1 | 1 | A |
+| `update.rs` | 1 | 1 | B — network manifest check |
+| `workbench/syntax.rs` | 46 | 1 | D (see W1) |
 
-## Rows that remain candidates (still **not waived**)
+Fully covered after this round (were 13–326 lines before, now 0 misses):
+`workbench/fusion.rs` (56), `workbench/editor.rs` (13), `workbench/state.rs`
+(16), `session_rows.rs` (24). 
 
-| # | file:line | category | the code that would have to be defeated | falsifier | status |
-|---|---|---|---|---|---|
-| 1 | `tui/src/workbench/live.rs:724-725` | **W2** | `poll_tree_read`'s `Err(std::sync::mpsc::TryRecvError::Disconnected)` arm: it runs only when the spawned reader thread ends **without** `tx.send(tree)`. Both producers — `refresh_tree` (`live.rs:4009`) and `toggle_folder` (`live.rs:3830`) — end with an unconditional `let _ = tx.send(tree);`, and their thread body is `tree.rescan()` / `tree.toggle(&path)`: pure in-memory operations that return `()`. | a panic inside `FileTree::rescan`/`toggle` (the thread dies before the send), or a seam that drops the sender | **not waived** — positive control is `the_file_panel_installs_a_scan_and_toggles_a_folder`; only the injection seam is missing |
-| 2 | `tui/src/workbench/live.rs:717` | **W3** | the same function's `self.notice = Some(error)` — a *directory read* failed (`FileTree.error`). | a directory under the workspace the process cannot read (mode 000, or a file where a directory is expected) | **not waived** — an ordinary `chmod` fixture on unix reaches it; Windows would need the equivalent ACL case |
-| 3 | `tui/src/workbench/live.rs:3998-4004` | **W3** | `paste_clipboard`'s `spawn_blocking(..).await` **join error**: the closure is `capture.capture(os, pid, now)`, which returns a value and does not panic, so nothing produces the failure. | a panic inside `ClipboardCapture::capture` (the seam would have to be a runner that panics rather than answers) | **not waived** |
-| 4 | `tui/src/workbench/live.rs:4426-4432` | **platform-unmeasured** | `open_external`'s two non-macOS branches: `Command::new("cmd").args(["/C","start","",target])` and `Command::new("xdg-open")`. On macOS `cfg!(windows)` is false at run time and `cfg!(target_os = "macos")` picks the first arm, so neither line executes here. | the same lane on Windows (the `cmd` branch) and on Linux (the `xdg-open` branch) | **not waived** — a measurement gap, not unreachability: run the lane on those platforms |
-| 5 | `tui/src/workbench/live.rs:3818-3822` (with `open_external`'s `spawn()?` at `4434-4438`) | **needs its own process** | `fn open_url`: `if let Err(error) = open_external(url) { self.notice = Some(i18n::render(..)) }`. The `Err` exists only when `command.spawn()` fails, i.e. when the opener does not resolve at all: `let mut child = command.stdin(..).spawn()?;`. | a process whose `PATH` holds no `open`/`xdg-open` | **not waived** — see the two measurements below |
+The class column is a **starting point for round 2, not an adjudication**: only
+the entries below (W1–W4, O1–O2) carry line-level evidence this round. Every
+other row is OPEN — "A" there means "the file's misses look like ordinary
+branch arms when read", not "an assertion is written".
 
-Row 5 was covered until wave 13, by emptying `PATH` for the length of one assertion. That is
-a process-global sabotage while the rest of this suite runs in the same process, and it was
-**the cause of the `run.rs` repository flake** that looked like a race: with `PATH` emptied,
-any test spawning `git` fails with `Os { code: 2, kind: NotFound }` — measured 2 full parallel
-runs in 3 failing (`run.rs:4397`, `run.rs:4431`), 1 in 3 with the then-new tests skipped
-(which is what wrongly cleared them), and **4 of 4 passing** once `PATH` was prepended
-instead. The arm is left open rather than paid for with a nondeterministic suite.
+## Waived — evidence attached
 
-The second measurement rules out the cheap way back: shadowing the opener with a
-non-executable file does **not** reach the arm — `execvp` skips a match it may not execute
-and finds the real `/usr/bin/open`, so the notice stayed `None`. Reaching it needs a child
-process with no opener on `PATH` (the PTY harness in `tui/tests/driver_run.rs` is the shape),
-which is a measurement task for whoever owns that file.
+Each row states the mechanism in the code's own terms, the case that executes
+the surrounding code (**positive control**), and what would falsify the waiver.
 
-Nothing in this file is W4 (race window), W5 (attribution artifact) or W6 (ghost line): the
-`cfg(test)` twins that produced attribution artifacts are gone from `DA:0`, and a line that
-reads 0 only because of a macro/brace attribution would be a bug in the report, not a waiver.
+### W1 — `tui/src/workbench/syntax.rs:1039` — `_ => {}` in `Family::hash`
 
-## What a waiver row must carry when it is filed
+- Mechanism: the arm exists because a `match self` over `Family` must be
+  exhaustive. `Family::Hash` is constructed at exactly four call sites —
+  `syntax.rs:704` (Python), `716` (Shell), `728` (Toml), `740` (Yaml) — and all
+  four are matched by explicit arms above the `_`, so no value reaches it.
+- Positive control: the four languages' own cases —
+  `a_python_docstring_and_decorator`, `shell_comments_parameters_and_commands`,
+  `toml_and_yaml_keys_are_keys` — all pass and all take the `Family::Hash`
+  path above the dead arm.
+- Falsifier: a fifth `Family::Hash` language added without its own arm; a
+  `refute!`-style `compile_error` cannot be written for a match arm, so the
+  falsifier is the constructor list itself (greppable: `Family::Hash`).
 
-Per the ledger: `file:line`, the category, **the mechanism quoted from the source** (not a
-paraphrase), the positive control — the probe test that pins the surrounding reachable code —
-and the falsifier, i.e. the input or host state that would make the line execute. A row
-missing the probe is a claim, not a measurement.
+### W2 — `tui/src/home.rs:53` — `ol => ol` / `""`, the `MAIN_SEPARATOR != '/'` side
+
+- Mechanism: `tilde_alternate` returns a leading `""` separator only when
+  `std::path::MAIN_SEPARATOR != '/'`; compiled for macOS/Linux the constant is
+  `'/'`, so the branch is unreachable in this build. The Windows side is what
+  the branch is for.
+- Positive control: `a_tilde_child_is_joined_onto_the_home_directory` asserts
+  the POSIX side (`~\child` under a `#[cfg(unix)]` gate at `home.rs:110`),
+  passes.
+- Falsifier: run the lane on Windows — the line must then read > 0. (This is
+  why it is a platform waiver, not a dead-code waiver.)
+
+### W3 — `tui/src/workbench/preferences.rs:380, 969-971` — `"alt+v"` (PasteImage)
+
+- Mechanism: `PasteImage` is bound to `alt+v` **only on Windows**
+  (`cfg!(windows)` in the default table) and the test that names the string is
+  likewise `cfg!(windows)`-gated; on this platform `PasteImage` takes the
+  `ctrl+v` path asserted at line 974's sibling.
+- Positive control: `the_clipboard_chord_is_not_the_one_the_console_owns`
+  (`preferences.rs:961`) asserts the non-Windows side (`ctrl+v`) and passes.
+- Falsifier: a Windows lane run.
+
+### W4 — `tui/src/agent_attach.rs:42` — `unreachable!("attaching succeeded")`
+
+- Mechanism: inside `map_err(|e| match e { … unreachable!(…) })` attached to an
+  `Ok` arm — the closure only runs on `Err`, and the `match` is on the error
+  enum's variants, all of which are listed; the `unreachable!` guards the
+  exhaustiveness of a `#[non_exhaustive]`-less enum, i.e. it is the compiler's
+  "I enumerated them all" marker, not a behaviour.
+- Positive control: `attach`'s `Ok` path is exercised by the TUI's attach tests
+  (`agent_attach::tests`), which never enter the closure.
+- Falsifier: delete one match arm and observe the `unreachable!` fire.
+
+### W5 — `tui/src/workbench/git_panel.rs:1984-1996` — `dump_real_log` body (13 lines)
+
+- Mechanism: the test carries a pre-existing `#[test] #[ignore]` (lines
+  1982-1983) and hardcodes `/Users/geilige/future-os`; it is a manual debugging
+  dump, not a behavioural test. `cargo test` reports `4 ignored`, this is one of
+  them, and an ignored test's body is not executed by the lane.
+- Positive control: `stashes_are_keyed_by_their_reference` (the same module's
+  real stash test) passes.
+- Falsifier: the `#[ignore]` disappears (then the line must be covered or the
+  test must be deleted).
+
+## OPEN — evidence incomplete, do not waive yet
+
+### O1 — `tui/src/workbench/workflows.rs:114-162` — `detail_lines` "diff", "worktree" and `_` arms (30 lines)
+
+The only caller is `workbench/screen.rs:1425` with `Overlay::Approval`. The
+Diff overlay paints `Vec::new()` at `screen.rs:1426` and the Worktree overlay is
+painted inline at `screen.rs:1427-1449` (its own `_ => Vec::new()` sits at
+1450), so the
+`"diff"`/`"worktree"` arms of `detail_lines` have **no producer**: they are
+either dead product code (delete) or an unfinished feature (wire up). Writing a
+test that calls `detail_lines(…, "diff")` directly would pin a path the UI
+never takes — that is the "test the dead branch" anti-pattern, so this stays
+OPEN as a product question. Same for the `_ => Vec::new()` fallback.
+
+### O2 — `tui/src/workbench/git_panel.rs:1282-1292` — `stash_detail`'s `.or_else` fallback
+
+The fallback shows raw `git show` output for an entry `git stash show` refuses.
+`git stash store` validates its argument ("is not a stash-like commit", measured
+against a plain commit), so no such entry can be created through git; the test
+written to reach it was deleted rather than weakening the code. Falsifier: a
+`git` version or a
+hand-written `refs/stash` entry that accepts a non-stash commit. Until then this
+is B (needs a seam over the git command) or D (delete the fallback) — a product
+decision, not a test.
+
+## Tests added this round — 58 new `#[test]` functions in 5 commits
+
+| file | cases | what they pin |
+|---|---:|---|
+| `workbench/syntax.rs` | 13 | family/comment/string detection per language, span invariants |
+| `workbench/fusion.rs` | 11 | step state machine, plan/merge projection, phase-loss marking |
+| `workbench/preferences.rs` | 8 | key map defaults, validation, save-into-directory |
+| `workbench/state.rs` | 6 | tab/section/selection data transitions, fold words |
+| `home.rs` | 4 | tilde expansion, absolute paths, base joins |
+| `session_rows.rs` | 4 | divider text, skipped rows, throwaway ids |
+| `components/chat_area.rs` | 4 | folded tool-call words, run↔card binding |
+| `workbench/picker.rs` | 3 | row internals, prefix/selection |
+| `workbench/editor.rs` | 3 | buffer edit/undo data paths |
+| `workbench/git_panel.rs` | 2 | graph row focus, stash detail |
+
+All fixtures build their own repositories/files in a temporary directory
+(`tempfile::tempdir()`); none reads the checkout, its branch name or its
+history depth. No `set_var`/`set_current_dir`/`HOME` mutation: `HOME` is only
+*read* by the code under test, and the platform-specific assertions are
+`#[cfg(unix)]`/`cfg!(windows)`-gated with a compiling twin on the other side.
+
+## Verification (this round)
+
+```
+cargo fmt -p future-tui --check                      # clean
+cargo clippy -p future-tui --all-targets -- -D warnings   # clean
+cargo test -p future-tui                             # 1907 passed / 0 failed / 4 ignored, twice in a row
+```
+
+Baseline `before.info` and checkpoints (`ck1` 1 346, `ck2` 1 306, `ck3` 1 267,
+`final` 1 224, `final2` 1 217) plus their `-missed.json` sit next to this file
+in `coverage/2026-12/tui/`.
