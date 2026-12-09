@@ -2419,7 +2419,7 @@ mod tests {
             tools: Vec::new(),
         };
         let events: Vec<_> = client
-            .stream_model(request)
+            .stream_model(request.clone())
             .await
             .expect("a deepseek thinking follow-up must replay the assistant's reasoning_content")
             .collect()
@@ -2428,6 +2428,29 @@ mod tests {
             event,
             schema::ModelStreamEvent::TextDelta { text, .. } if text == "ok"
         )));
+
+        // The other half the fixture enforces, and the reason the replay matters:
+        // the same turn with the reasoning block dropped is refused, and that
+        // refusal reaches the caller as an error rather than an empty stream.
+        let mut refused = request;
+        refused.messages[0]
+            .content
+            .retain(|block| !matches!(block, crate::types::ContentBlock::Reasoning { .. }));
+        let error = client
+            .stream_model(refused)
+            .await
+            .expect_err("a follow-up without its reasoning_content is refused by the API");
+        let text = error.to_string();
+        assert!(text.contains("HTTP 400"), "the status is surfaced: {text}");
+        assert!(
+            text.contains("reasoning_content"),
+            "the refusal names the missing field: {text}"
+        );
+        assert_eq!(
+            server.requests.lock().unwrap().len(),
+            2,
+            "one turn, one refusal"
+        );
     }
 
     #[tokio::test]
@@ -3303,5 +3326,143 @@ mod tests {
             body["reasoning_effort"], "low",
             "the frozen copy keeps the generation it was taken from"
         );
+    }
+    /// A 400 that names the effort is not about our level when the request
+    /// carried none: `default` sends no effort at all, so the "retry without
+    /// it" would repeat the identical body against a provider that is
+    /// objecting to something else entirely.
+    #[tokio::test]
+    async fn a_400_naming_the_effort_is_not_retried_when_none_was_sent() {
+        let server = mock_server(|_| {
+            (
+                400,
+                "application/json",
+                r#"{"error":{"message":"DeepSeek V4.1 reasoning_effort must be low, high, xhigh, max, or an integer within [1, 100] in chat_template_kwargs"}}"#.to_string(),
+            )
+        });
+        let mut target = chat_target(&server.base_url, "test-only-key", None, None);
+        target.generation.thinking_level = schema::DEFAULT_THINKING_LEVEL.to_string();
+        let client = Client::from_target(target);
+        let error = client
+            .stream_model(canonical_request())
+            .await
+            .expect_err("with no effort on the wire this 400 is the caller's error");
+        let text = error.to_string();
+        assert!(text.contains("HTTP 400"), "{text}");
+        assert!(!text.contains("[DEGRADED]"), "nothing was degraded: {text}");
+        let requests = server.requests.lock().unwrap();
+        assert_eq!(
+            requests.len(),
+            1,
+            "a request that carried no effort must not be retried"
+        );
+        let sent: Value = serde_json::from_str(&requests[0]).unwrap();
+        assert!(
+            sent.get("reasoning_effort").is_none(),
+            "the level `default` puts no effort on the wire: {sent}"
+        );
+    }
+
+    /// The retry is pointless when our level travels as nothing on this
+    /// provider's vocabulary: the degraded body is identical, so repeating it
+    /// asks the same question twice. A level outside the product scale (a typo,
+    /// or a spelling from another provider) puts us in exactly that state.
+    #[tokio::test]
+    async fn a_400_naming_the_effort_is_not_retried_when_the_level_sends_nothing() {
+        let server = mock_server(|_| {
+            (
+                400,
+                "application/json",
+                r#"{"error":{"message":"DeepSeek V4.1 reasoning_effort must be low, high, xhigh, max, or an integer within [1, 100] in chat_template_kwargs"}}"#.to_string(),
+            )
+        });
+        let mut target = chat_target(&server.base_url, "test-only-key", None, None);
+        match &mut target.protocol {
+            schema::ProtocolConfig::OpenAiChat(config) => {
+                config.reasoning_effort = Some(
+                    schema::ReasoningEffortVocabulary::parse(
+                        "mock",
+                        "mock",
+                        &serde_json::json!({"values": ["low", "high"]}),
+                    )
+                    .expect("a vocabulary listing two levels"),
+                );
+            }
+            other => panic!("the fixture must resolve to an openai-chat protocol: {other:?}"),
+        }
+        target.generation.thinking_level = "turbo".into();
+        let client = Client::from_target(target);
+        let error = client
+            .stream_model(canonical_request())
+            .await
+            .expect_err("the level travels as nothing, so the 400 stands");
+        let text = error.to_string();
+        assert!(text.contains("HTTP 400"), "{text}");
+        assert!(!text.contains("[DEGRADED]"), "nothing was degraded: {text}");
+        let requests = server.requests.lock().unwrap();
+        assert_eq!(
+            requests.len(),
+            1,
+            "a body the retry would not change must not be sent twice"
+        );
+        let sent: Value = serde_json::from_str(&requests[0]).unwrap();
+        assert!(
+            sent.get("reasoning_effort").is_none(),
+            "`turbo` has no rank on the product scale, so it maps onto nothing: {sent}"
+        );
+    }
+
+    /// A configured route may carry extra headers -- a proxy's tag, a tenant id.
+    /// It must not be able to restate the four the transport owns: the auth this
+    /// route's key produces, the content type the body needs, and the version the
+    /// adapter decided. A header map that could override `Authorization` would let
+    /// a route silently authenticate as something else.
+    #[tokio::test]
+    async fn a_route_header_cannot_restate_the_ones_the_transport_owns() {
+        let sse = concat!(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let server = mock_server(move |_| (200, "text/event-stream", sse.to_string()));
+        let mut target = protocol_target(
+            &server.base_url,
+            schema::ProtocolConfig::OpenAiChat(schema::OpenAiChatConfig::default()),
+        );
+        target.route.headers = [
+            ("Authorization", "Bearer from-route"),
+            ("x-api-key", "route-key"),
+            ("content-type", "text/plain"),
+            ("anthropic-version", "1999-01-01"),
+            ("x-tenant", "acme"),
+        ]
+        .into_iter()
+        .map(|(name, value)| (name.to_string(), value.to_string()))
+        .collect();
+        let client = Client::from_target(target);
+        let _: Vec<_> = client
+            .stream_model(canonical_request())
+            .await
+            .unwrap()
+            .collect()
+            .await;
+
+        let raw = {
+            let captured = server.raw_requests.lock().unwrap();
+            captured[0].to_ascii_lowercase()
+        };
+        assert!(
+            raw.contains("x-tenant: acme"),
+            "the route's own header still travels: {raw}"
+        );
+        assert!(
+            raw.contains("authorization: bearer secret"),
+            "auth is the route's key, not the header map: {raw}"
+        );
+        for replayed in ["from-route", "route-key", "text/plain", "1999-01-01"] {
+            assert!(
+                !raw.contains(replayed),
+                "a route header must not restate {replayed}: {raw}"
+            );
+        }
     }
 }
