@@ -1615,7 +1615,8 @@ describe("the choice card's two writes", () => {
  */
 describe("a waiting message whose command fails", () => {
   const waitingRow: AgentQueueRow = {
-    attachments: [{ kind: "file", name: "notes.md", path: "/work/notes.md" }],
+    acceptedAt: "2026-12-09T10:00:00Z",
+    attachments: [{ kind: "file", name: "notes.md", path: "/work/notes.md", size: 0 }],
     position: 1,
     runId: "run_7",
     state: "queued",
@@ -1757,7 +1758,13 @@ describe("the queue's controls with no conversation open", () => {
       forget: vi.fn(),
       notice: null,
       refresh: vi.fn(),
-      rows: [{ position: 1, runId: "run_7", state: "queued", text: "waiting" }],
+      rows: [{
+        acceptedAt: "2026-12-09T10:00:00Z",
+        position: 1,
+        runId: "run_7",
+        state: "queued",
+        text: "waiting",
+      }],
     };
     render({ thread: null });
     await act(async () => {
