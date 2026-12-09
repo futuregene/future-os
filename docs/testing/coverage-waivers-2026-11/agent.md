@@ -1248,6 +1248,44 @@ Two consequences the lane has to live with, both now recorded:
    else, or the number is a draw from a distribution. The honest target is the named-row ledger
    with every row either covered or exempted, which is what this file already is.
 
+## Wave 60: a route's headers cannot override its credential, measured on the wire
+
+`llm/mod.rs` 427–429, 431 and 433 — the header filter in `Client`'s request builder — had no
+covering test. It is a security rule: `route.headers` is forwarded verbatim (that is how a user
+pins an organisation id or a beta flag), **except** `authorization`, `x-api-key`, `content-type`
+and `anthropic-version`, which the client owns. A `headers` block copied from a doc snippet could
+otherwise replace the API key this Agent authenticates with, and the failure would read as "the
+provider rejected the key" rather than as a configuration override.
+
+`llm/route_headers_tests.rs` asserts it on the wire: a real `TcpListener` records the request head
+and the test checks what a provider would actually have received.
+
+| | value |
+|---|---:|
+| `agent/src` (`r20.info`) | **2 014 / 98 544 = 97.956 %** |
+| `llm/mod.rs` | 44 → **37** |
+| net vs `r19` | **−2** (−7 real, +5 ambient: `models/future` +1, `sandbox/rules` +4) |
+
+The isolated run names rows **178, 427–429, 431, 433**.
+
+What the assertions pin, and the two corrections they forced:
+
+- the credential is the route's (`bearer secret`), not the header block's (`Bearer override`) — the
+  first version compared against a lowercase literal and failed on `Some("Bearer secret")`, because
+  hyper emits lowercase *names* while keeping the value's case;
+- `x-api-key` and `anthropic-version` are **absent**, not merely outranked: a duplicated header lets
+  the provider pick either one;
+- exactly one `content-type`, the JSON one the client set;
+- an ordinary header (`x-organisation`) still travels — the filter must not become a whitelist.
+
+### Reproduce
+
+```
+python3 /tmp/agent2r5/agentonly.py /tmp/agent2r5/r20.info     # DA:0=2014 total=98544 (97.956 %)
+python3 /tmp/agent2r5/perfile.py  /tmp/agent2r5/r19.info /tmp/agent2r5/r20.info   # llm/mod −7
+cargo test -p future-agent --lib route_headers
+```
+
 ## Wave 59: a rewrite keeps a resumed run's start and drops its stale terminal
 
 `session_prompt.rs` 2 620–2 629 and 2 635–2 642 — the run-marker carry-over in

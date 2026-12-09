@@ -4,6 +4,8 @@
 
 pub(crate) mod adapters;
 pub mod probe;
+#[cfg(test)]
+mod route_headers_tests;
 pub mod schema;
 mod sse;
 #[cfg(test)]
