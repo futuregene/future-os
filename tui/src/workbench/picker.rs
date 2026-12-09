@@ -975,6 +975,164 @@ pub fn row_line(
 mod tests {
     use super::*;
 
+    /// The rows the happy-path fixtures never make: a provider-less model with
+    /// no display name, a search that excludes a whole group, a conversation
+    /// with no workspace, and a filter that matches no level or tier at all.
+    /// Each is a shape the agent can answer with, not a defensive arm.
+    #[test]
+    fn every_row_shape_survives_a_data_set_that_omits_its_parts() {
+        let data = WorkbenchData {
+            models: vec![
+                crate::workbench::state::ModelChoice {
+                    id: "bare-model".into(),
+                    label: "   ".into(),
+                    provider: String::new(),
+                    ..Default::default()
+                },
+                crate::workbench::state::ModelChoice {
+                    id: "other-model".into(),
+                    label: "Other".into(),
+                    provider: "p".into(),
+                    ..Default::default()
+                },
+            ],
+            sessions: vec![
+                crate::workbench::state::SessionRow {
+                    id: "s1".into(),
+                    title: "no workspace".into(),
+                    workspace: String::new(),
+                    age: "2h".into(),
+                    ..Default::default()
+                },
+                crate::workbench::state::SessionRow {
+                    id: "s2".into(),
+                    title: "filed".into(),
+                    workspace: "future-os".into(),
+                    age: "5m".into(),
+                    ..Default::default()
+                },
+            ],
+            workspaces: vec![crate::workbench::state::WorkspaceGroup {
+                name: "future-os".into(),
+                path: "/repo".into(),
+                age: "5m".into(),
+                session_ids: vec!["s2".into()],
+            }],
+            session: crate::workbench::state::SessionMeta {
+                cwd: "/repo".into(),
+                ..Default::default()
+            },
+            ..WorkbenchData::default()
+        };
+        let rows = |kind, query: &str| {
+            super::rows(
+                kind,
+                &data,
+                query,
+                0,
+                &["default".to_string()],
+                "dark",
+                Language::En,
+                LanguagePreference::System,
+            )
+        };
+
+        // A model the agent names neither by label nor by provider: the row is
+        // still there, headed by the catalogue's "ungrouped" sentence and
+        // labelled by its id.
+        let models = rows(PickerKind::Model, "");
+        let items: Vec<&PickerRow> = models
+            .rows
+            .iter()
+            .filter(|row| matches!(row, PickerRow::Item { .. }))
+            .collect();
+        assert_eq!(items.len(), 2, "{:?}", models.rows);
+        assert!(models.rows.iter().any(|row| matches!(
+            row,
+            PickerRow::Group { label, .. } if label == t(Language::En, Key::PickerUngrouped)
+        )));
+        assert!(models.rows.iter().any(
+            |row| matches!(row, PickerRow::Item { key, label, .. } if key == "bare-model" && label == "bare-model")
+        ));
+
+        // A search that excludes every other model leaves one group, and one
+        // that excludes everything leaves no headings at all.
+        let filtered = rows(PickerKind::Model, "other");
+        assert_eq!(
+            filtered
+                .rows
+                .iter()
+                .filter(|row| matches!(row, PickerRow::Group { .. }))
+                .count(),
+            1,
+            "{:?}",
+            filtered.rows
+        );
+        let nothing = rows(PickerKind::Model, "no-such-model");
+        assert!(
+            nothing.rows.iter().all(|row| !matches!(row, PickerRow::Group { .. })),
+            "a group with no match is dropped: {:?}",
+            nothing.rows
+        );
+
+        // Themes: the light palettes say so on the right, and a query that names
+        // only a dark palette filters them out.
+        let light = rows(PickerKind::Theme, "light");
+        assert!(!light.rows.is_empty(), "a light palette is selectable");
+        assert!(light.rows.iter().any(|row| matches!(
+            row,
+            PickerRow::Item { detail, .. } if detail == t(Language::En, Key::PickerCanvasLight)
+        )));
+        let dark = rows(PickerKind::Theme, "dark");
+        assert!(dark.rows.iter().all(|row| matches!(
+            row,
+            PickerRow::Item { detail, .. } if detail == t(Language::En, Key::PickerCanvasDark)
+        )));
+
+        // Sessions: the age keeps its column even for a conversation with no
+        // workspace — with a workspace column and without one.
+        let sessions = rows(PickerKind::Sessions, "");
+        assert_eq!(sessions.rows.len(), 2, "{:?}", sessions.rows);
+        let tails: Vec<String> = sessions
+            .rows
+            .iter()
+            .map(|row| match row {
+                PickerRow::Item { detail, .. } => detail.clone(),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert!(
+            tails[0].ends_with("2h") && !tails[0].contains(" · 2h"),
+            "a missing workspace leaves the age on its own: {:?}",
+            tails[0]
+        );
+        assert_eq!(tails[1].trim_end(), "future-os · 5m");
+
+        // A filter that matches no level, and one that matches no tier: the
+        // list has no items rather than one unlabelled row.
+        for (kind, query) in [
+            (PickerKind::Thinking, "no-such-level"),
+            (PickerKind::Approval, "no-such-tier"),
+            (PickerKind::Language, "no-such-language"),
+        ] {
+            let view = rows(kind, query);
+            assert!(
+                view.rows
+                    .iter()
+                    .all(|row| !matches!(row, PickerRow::Item { .. })),
+                "{kind:?} listed something for {query:?}: {:?}",
+                view.rows
+            );
+        }
+
+        // The workspace list marks the row whose path is the session's own.
+        let workspaces = rows(PickerKind::Workspace, "");
+        assert!(workspaces.rows.iter().any(|row| matches!(
+            row,
+            PickerRow::Item { key, current, .. } if key == "/repo" && *current
+        )));
+    }
+
     // ─── the chrome every kind carries ─────────────────────────────────────
 
     /// Seven kinds, seven empty-list sentences: a box that has nothing to show
