@@ -34,6 +34,7 @@ mod display_cache;
 mod encoding;
 mod equivalence;
 mod fork_validation;
+mod legacy_fork;
 mod legacy_state;
 mod message_page;
 mod metadata;
