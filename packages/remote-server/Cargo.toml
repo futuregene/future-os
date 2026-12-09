@@ -26,3 +26,5 @@ url = "2"
 [dev-dependencies]
 chrono = { workspace = true }
 tempfile = { workspace = true }
+# The broker fixture speaks the NATS protocol over loopback.
+tokio = { version = "1", features = ["net", "io-util", "rt-multi-thread"] }
