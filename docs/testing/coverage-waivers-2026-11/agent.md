@@ -1248,6 +1248,36 @@ Two consequences the lane has to live with, both now recorded:
    else, or the number is a draw from a distribution. The honest target is the named-row ledger
    with every row either covered or exempted, which is what this file already is.
 
+## Wave 54: the discussion read, paged by byte offset
+
+Head `9abc1d5ee` on `test/cov2-agent-fusion`, Rust 1.99.1, macOS arm64. **`DA:0` = 2081 of
+98220 executable lines (97.881 %), 210 files**, 12 test targets every one `rc=0`, lib suite
+**3267 passed / 0 failed / 7 ignored** in 152.19 s (lane) and 178.60 s (direct rerun); lcov
+`/tmp/agent2r5/r15.info`, driver `measure5.sh`, logs `r15.*.log`, wall **259 s**.
+
+`get_fusion`'s discussion branch was reachable but only its guards were tested. Four tests in
+`fusion_tests.rs` admit a consultation through the store (`prepare` with this Agent's database
+identity) and then read it back through the dispatcher:
+
+| read | answer |
+|---|---|
+| no `entryId` | the index: every step, each `input` cleared — a participant prompt can carry material the reader never sent |
+| `entryId` of another consultation | `Step does not belong to this consultation` |
+| `entryId` + child session | `transcript`, `next_offset`, `total_bytes`; a short transcript arrives whole |
+| `offset == total_bytes` | empty page, same `next_offset` |
+| `offset == total_bytes + 1` | `Invalid discussion byte offset` |
+| `offset < 0` | clamped to the start (the same full page) |
+| step with empty `session_id` | its record, and **no** `transcript` key at all |
+| run recorded on another database | `Fusion belongs to a different Agent database` |
+
+Isolated coverage run (`cargo llvm-cov -p future-agent --lib -- fusion_tests`) covers
+`fusion.rs` **571–625**; the full lane takes the file **94 → 49 (−45)**. Per-file delta r14 → r15
+is `fusion.rs` −45 and `llm/mod.rs` −9 (a file this wave did not touch — ambient), net −54.
+
+`fusion.rs` is down from **178** at wave 51 to **49**: what remains is `delivered`/`record_delivery`
+(508–531, needs a `CONTEXT` task-local and a completed run), the settings/panel readers (58, 85,
+263, 323), and the `query` family's error arms (331–342, 403–406).
+
 ## Wave 53: the fusion child-execution guard chain
 
 Head `4faae4745` on `test/cov2-agent-fusion` (rebased on `dev-huichen` @ `0ffa7656e`'s tip), Rust
