@@ -1263,6 +1263,14 @@ prints the same 2341).
 five files that dominate what is left: `fusion.rs` 178, `agent/run_loop.rs` 173,
 `rpc/session_prompt.rs` 169, `session/manager/fork.rs` 82, `session/compaction_ops.rs` 68.
 
+**Then `c250bfee7` added the `get_fusion` read guards** (`query_discussion` also had no caller):
+`r7` at that head, 12 targets `rc=0`, wall **248 s**, **`DA:0` = 2252 of 97 738 (97.696 %)**. The
+per-file delta against `r6` is `fusion.rs` **-8**, `sandbox/rules.rs` -2, `service/shutdown.rs`
+-2, `sandbox/mod.rs` -1, `sandbox/mcp_storage.rs` +1 and `rpc/commands/providers.rs` **+9** — the
+providers rows are the ambient class this ledger already calls noise (they were covered in `r6` and
+dark in `r7` on an unchanged file), so the honest reading of the round is **-11 real rows (-8
+fusion, -3 sandbox/shutdown) against +9 ambient**, i.e. a net -3.
+
 ### The flake was a shared home, not a slow suite
 
 `delete_session_reports_a_fusion_cleanup_storage_failure_as_delete_failed` drives the
