@@ -645,6 +645,38 @@ fn fit_messages_clips_a_message_larger_than_the_input_room() {
     );
 }
 
+/// An image block carries no text, so clipping it can only fail; and a message made
+/// entirely of such blocks has nothing to shrink, which is what stops `clip_to_budget`
+/// from spinning on a budget it can never meet. Both arms are the loop's only exit for
+/// a history that holds attachments but no prose.
+#[test]
+fn blocks_without_text_are_never_clipped_and_stop_the_shrink_loop() {
+    let mut image = ContentBlock::Image {
+        image_url: crate::types::ImageUrlData {
+            url: Some("data:image/png;base64,AAAA".into()),
+        },
+    };
+    assert!(
+        !shrink_block(&mut image),
+        "an image block has no text to shrink"
+    );
+
+    // Cost of an image-only message is the fixed image charge, so the budget below is
+    // exceeded and the loop runs — but finds no text block to touch.
+    let mut attached = message("a1", "assistant", vec![image]);
+    let before = projected_token_cost_message(&attached);
+    clip_to_budget(&mut attached, 1);
+    assert!(
+        projected_token_cost_message(&attached) == before,
+        "clipping an image does not change the message: {before} then {}",
+        projected_token_cost_message(&attached)
+    );
+    assert!(
+        matches!(attached.content[0], ContentBlock::Image { .. }),
+        "the image block is left intact"
+    );
+}
+
 /// A session that grew against a 1M window and is then switched to a 262K model: the
 /// handoff summary is asked for a history that no longer fits. The request must be fitted
 /// to the smaller window rather than sent over it — that silent failure is what made the
