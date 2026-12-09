@@ -169,20 +169,20 @@ pub async fn login(platform_url_override: Option<String>, out: &Output) -> Resul
         }
         let body: Value = match response.json().await {
             Ok(body) => body,
-            Err(error) if is_retryable_poll_error(&error) => {
-                next_poll_delay = take_transient_retry_delay(&mut transient_retry_delay);
-                continue;
-            }
             Err(error) if status.is_success() => {
-                // A successful HTTP response with invalid JSON can be a damaged
-                // transient response. Bound these retries so a persistent
-                // protocol mismatch still terminates instead of polling forever.
+                // Check successful responses before generic body/transport
+                // categories: classification can differ across reqwest
+                // versions, but every persistent malformed success is bounded.
                 malformed_response_count += 1;
                 if malformed_response_count < MALFORMED_RESPONSE_RETRY_LIMIT {
                     next_poll_delay = take_transient_retry_delay(&mut transient_retry_delay);
                     continue;
                 }
                 return Err(format!("Network error: {error}"));
+            }
+            Err(error) if is_retryable_poll_error(&error) => {
+                next_poll_delay = take_transient_retry_delay(&mut transient_retry_delay);
+                continue;
             }
             Err(error) => return Err(format!("Network error: {error}")),
         };
@@ -1290,6 +1290,52 @@ mod tests {
             .expect("the mock is still holding the body");
         server.await.expect("the mock must run to its own end");
         assert!(result.expect("request timeout must cover body").is_err());
+    }
+
+    #[cfg(not(windows))]
+    #[tokio::test]
+    async fn malformed_success_responses_stop_after_retry_limit() {
+        let requests = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let base = crate::test_server::spawn_http_recording(
+            vec![
+                crate::test_server::HttpRoute::json(
+                    "/client/v1/oauth/device/code",
+                    200,
+                    "{\"device_code\":\"dc-malformed\",\"user_code\":\"U\",\"verification_uri\":\"https://x\",\"expires_in\":15,\"interval\":0}",
+                ),
+                crate::test_server::HttpRoute::json(
+                    "/client/v1/oauth/device/token",
+                    200,
+                    "not json",
+                ),
+            ],
+            Some(requests.clone()),
+        )
+        .await;
+        let _guard = crate::test_env::lock_env().await;
+        let _home = EnvGuard::temp_home();
+        let opener = fake_opener_dir();
+        let _env = EnvGuard::set(&[("PATH", opener.path().as_os_str().to_os_string())]);
+
+        let started = std::time::Instant::now();
+        let (code, _, stderr) = run(&["auth", "login", "--url", &base]).await;
+        let elapsed = started.elapsed();
+        assert_eq!(code, 1);
+        let requests = requests.lock().unwrap();
+        let poll_count = requests
+            .iter()
+            .filter(|request| request.starts_with("POST /client/v1/oauth/device/token "))
+            .count();
+        assert_eq!(
+            poll_count, MALFORMED_RESPONSE_RETRY_LIMIT,
+            "persistent malformed responses must stop before expiry; elapsed: {elapsed:?}, stderr: {stderr}"
+        );
+        assert!(
+            elapsed < Duration::from_secs(12),
+            "the retry limit must win before the 15-second device expiry: {elapsed:?}"
+        );
+        assert!(stderr.contains("Network error"), "{stderr}");
+        assert!(!stderr.contains("expired"), "{stderr}");
     }
 
     #[cfg(not(windows))]
