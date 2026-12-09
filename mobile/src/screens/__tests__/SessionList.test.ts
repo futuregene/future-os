@@ -3289,3 +3289,239 @@ test("a finished reply that offered a choice marks its row", () => {
   // Nothing was offered, so the row carries no such mark.
   expect(choiceMarks("Prose")).toHaveLength(0);
 });
+
+// ── batch archiving and restore refusals ────────────────────────────────────
+async function renderChat(sessions: RemoteSession[], workspaces: RemoteWorkspace[] = []): Promise<void> {
+  mockRemote.sessions = sessions;
+  mockRemote.workspaces = workspaces;
+  act(() => {
+    tree.update(createElement(SessionList, {
+      tab: "chat",
+      empty: null,
+      onMenu,
+      onTabChange,
+      onExitArchived: onExitArchived,
+      commandsFor: testCommandsFor,
+      ref: listRef,
+    }));
+  });
+  await act(async () => { await Promise.resolve(); });
+}
+/** The workspace menu's archive entry, on the machine that answered it. */
+function renderWorkspace(sessions: RemoteSession[]): void {
+  mockRemote.workspaces = [{ id: "w1", name: "Project", path: "/tmp/project" }];
+  mockRemote.sessions = sessions;
+  act(() => {
+    tree.update(createElement(SessionList, {
+      tab: "workspace",
+      empty: null,
+      onMenu,
+      onTabChange,
+      onExitArchived: onExitArchived,
+      commandsFor: testCommandsFor,
+      ref: listRef,
+    }));
+  });
+}
+/** The app dialog's affirmative button, whatever its variant. */
+function confirmLastAlertButton(): void {
+  const modal = tree.root.findAllByType(Modal).find(node => node.props.visible)!;
+  act(() => modal.findAllByType(Button).at(-1)!.props.onPress());
+  act(() => modal.props.onDismiss());
+}
+
+test("a batch archive sends one archive per conversation and exits selection", async () => {
+  shelvingMachines = true;
+  await renderChat([
+    { sessionId: "s1", threadId: "t1", title: "First", streaming: false },
+    { sessionId: "s2", threadId: "t2", title: "Second", streaming: false },
+  ]);
+  enterSelection();
+  act(() => button("sessions.selectVisible").props.onPress());
+  expect(button("sessions.archiveSelected").props.disabled).toBe(false);
+
+  await act(async () => {
+    button("sessions.archiveSelected").props.onPress();
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+
+  expect(activeCommands.archiveSession.mock.calls).toEqual([["s1", "t1"], ["s2", "t2"]]);
+  expect(activeCommands.abortSession).not.toHaveBeenCalled();
+  expect(pageTabs()).toHaveLength(3);
+});
+
+test("a batch archive asks once about running conversations and keeps failures selected", async () => {
+  shelvingMachines = true;
+  await renderChat([
+    { sessionId: "s1", threadId: "t1", title: "First", streaming: true },
+    { sessionId: "s2", threadId: "t2", title: "Second", streaming: false },
+  ]);
+  activeCommands.archiveSession.mockImplementation(async (id: string) => {
+    if (id === "s2") throw new Error("still_running");
+  });
+  enterSelection();
+  act(() => button("sessions.selectVisible").props.onPress());
+
+  act(() => button("sessions.archiveSelected").props.onPress());
+  // Nothing is stopped before the reader answers, and the prompt counts only
+  // the conversations that actually run.
+  expect(activeCommands.abortSession).not.toHaveBeenCalled();
+  expect(dialogText()).toEqual(expect.arrayContaining([
+    "sessions.archiveSelectedRunningTitle",
+    "sessions.archiveSelectedRunningConfirm:1",
+  ]));
+
+  await act(async () => {
+    confirmLastAlertButton();
+    // The archive retries while the aborted run settles; this is that window.
+    await new Promise(resolve => setTimeout(resolve, 3_000));
+  });
+
+  expect(activeCommands.abortSession).toHaveBeenCalledWith("s1");
+  expect(activeCommands.archiveSession).toHaveBeenCalledWith("s1", "t1");
+  // The refused conversation stays ticked for a retry; the archived one leaves.
+  expect(button("First").props.accessibilityState.checked).toBe(false);
+  expect(button("Second").props.accessibilityState.checked).toBe(true);
+  expect(dialogText()).toEqual(expect.arrayContaining(["common.error", "sessions.archivePartialFailure:1"]));
+  expect(pageTabs()).toHaveLength(0);
+});
+
+test("a machine that cannot archive keeps its rows selected for retry", async () => {
+  shelvingMachines = true;
+  renderMerged([
+    mergedRow("desk-a", "a1", "Local plan"),
+    mergedRow("desk-b", "b1", "Remote review", { workspaceId: "w9", workspaceName: "Review" }),
+  ]);
+  enterSelection();
+  act(() => button("sessions.selectVisible").props.onPress());
+  unreachableMachines.add("desk-b");
+  renderMerged([
+    mergedRow("desk-a", "a1", "Local plan"),
+    mergedRow("desk-b", "b1", "Remote review", { workspaceId: "w9", workspaceName: "Review" }),
+  ]);
+
+  await act(async () => {
+    button("sessions.archiveSelected").props.onPress();
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+
+  expect(activeCommands.archiveSession).toHaveBeenCalledWith("a1", "t-a1");
+  expect(peerCommands.archiveSession).not.toHaveBeenCalled();
+  expect(tree.root.findAll(node => node.props.children === "sessions.selectedCount:1").length).toBeGreaterThan(0);
+  expect(dialogText()).toEqual(expect.arrayContaining(["common.error", "sessions.archivePartialFailure:1"]));
+  unreachableMachines.clear();
+});
+
+test("a refused restore of a shelved conversation says it is still on the shelf", async () => {
+  shelvingMachines = true;
+  activeCommands.restoreSession.mockRejectedValueOnce(new Error("tree_running"));
+  renderArchived([{
+    sessionId: "a1",
+    threadId: "ta1",
+    title: "Shelved",
+    streaming: false,
+    archived: true,
+  }], []);
+
+  act(() => button("sessions.restore").props.onPress());
+  await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+  expect(activeCommands.restoreSession).toHaveBeenCalledWith("a1", "ta1");
+  expect(dialogText()).toEqual(expect.arrayContaining(["common.error", "sessions.archiveFailed"]));
+});
+
+test("a refused restore of a shelved folder reports the same failure", async () => {
+  shelvingMachines = true;
+  activeCommands.restoreWorkspace.mockRejectedValueOnce(new Error("tree_running"));
+  // The folder itself was shelved, so its own restore control is the one on the
+  // heading (the sheet's restore is for a folder whose conversation was shelved).
+  renderArchived(
+    [{
+      sessionId: "a1",
+      threadId: "ta1",
+      title: "Inside",
+      mode: "workspace",
+      workspaceId: "w-fold",
+      workspaceName: "Shelved project",
+      streaming: false,
+      archived: true,
+    }],
+    [{ id: "w-fold", name: "Shelved project", path: "/tmp/fold", archived: true }],
+  );
+
+  act(() => button("sessions.restore").props.onPress());
+  await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+  expect(activeCommands.restoreWorkspace).toHaveBeenCalledWith("w-fold");
+  expect(activeCommands.restoreSession).not.toHaveBeenCalled();
+  expect(dialogText()).toEqual(expect.arrayContaining(["common.error", "sessions.archiveFailed"]));
+});
+
+test("a shelved conversation's folder reports a refused menu restore", async () => {
+  shelvingMachines = true;
+  activeCommands.restoreWorkspace.mockRejectedValueOnce(new Error("tree_running"));
+  // Only the conversation was shelved; the folder is still in use, so its
+  // restore lives in the heading's sheet.
+  renderArchived(
+    [{
+      sessionId: "a1",
+      threadId: "ta1",
+      title: "Shelved",
+      mode: "workspace",
+      workspaceId: "w-live",
+      workspaceName: "Live project",
+      streaming: false,
+      archived: true,
+    }],
+    [{ id: "w-live", name: "Live project", path: "/tmp/live", archived: false }],
+  );
+
+  act(() => button("sessions.workspaceActions:Live project").props.onPress());
+  const menu = tree.root.findByType(ActionMenu);
+  act(() => button("sessions.restore").props.onPress());
+  act(() => menu.findByType(Modal).props.onDismiss());
+  await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+  expect(activeCommands.restoreWorkspace).toHaveBeenCalledWith("w-live");
+  expect(dialogText()).toEqual(expect.arrayContaining(["common.error", "sessions.archiveFailed"]));
+});
+
+test("the workspace menu archives a quiet folder without a prompt", async () => {
+  shelvingMachines = true;
+  activeCommands.archiveWorkspace.mockRejectedValueOnce(new Error("offline"));
+  renderWorkspace([{ sessionId: "w1a", threadId: "tw1", title: "Plan", mode: "workspace", workspaceId: "w1", streaming: false }]);
+  act(() => button("sessions.workspaceActions:Project").props.onPress());
+  const menu = tree.root.findByType(ActionMenu);
+  expect(menu.props.actions.map((action: { label: string }) => action.label)).toContain("sessions.archive");
+  act(() => button("sessions.archive").props.onPress());
+  act(() => menu.findByType(Modal).props.onDismiss());
+  await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+  expect(activeCommands.archiveWorkspace).toHaveBeenCalledWith("w1");
+  // A refusal is reported: a quiet folder's archive runs without a prompt, so
+  // the dialog is the only thing that could say it did not happen.
+  expect(dialogText()).toEqual(expect.arrayContaining(["common.error", "sessions.archiveFailed"]));
+});
+
+test("the workspace menu counts the conversations an archive would stop", async () => {
+  shelvingMachines = true;
+  renderWorkspace([
+    { sessionId: "w1a", threadId: "tw1", title: "Plan", mode: "workspace", workspaceId: "w1", streaming: true },
+    { sessionId: "w1b", threadId: "tw2", title: "Follow-up", mode: "workspace", workspaceId: "w1", streaming: false },
+  ]);
+  act(() => button("sessions.workspaceActions:Project").props.onPress());
+  const menu = tree.root.findByType(ActionMenu);
+  act(() => button("sessions.archive").props.onPress());
+  act(() => menu.findByType(Modal).props.onDismiss());
+  expect(activeCommands.archiveWorkspace).not.toHaveBeenCalled();
+  expect(dialogText()).toEqual(expect.arrayContaining([
+    "sessions.archiveWorkspaceRunningTitle",
+    "sessions.archiveWorkspaceRunningConfirm:1",
+  ]));
+
+  await act(async () => {
+    confirmLastAlertButton();
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+  expect(activeCommands.abortSession).toHaveBeenCalledWith("w1a");
+  expect(activeCommands.archiveWorkspace).toHaveBeenCalledWith("w1");
+});

@@ -707,3 +707,49 @@ test("refuses a model carrying more thinking levels than the host accepts", asyn
   expect(rendered()).toContain("desktopSettings.modelThinkingLevelsMax");
   expect(mockRemote.upsertCustomProvider).not.toHaveBeenCalled();
 });
+
+async function openAcmeModel() {
+  await openProviders();
+  await act(async () => link("Acme Gateway").props.onPress());
+  await act(async () => pressable("Acme Large").props.onPress());
+}
+
+test("detection refuses to run without a model id, then without a usable base URL", async () => {
+  await openAcmeModel();
+  await type("desktopSettings.modelId", "");
+  await act(async () => { button("desktopSettings.probeThinkingLevels").props.onPress(); await Promise.resolve(); });
+  expect(rendered()).toContain("desktopSettings.probeNeedModelId");
+  expect(mockRemote.probeThinkingLevel).not.toHaveBeenCalled();
+
+  await type("desktopSettings.modelId", "acme-large");
+  await type("desktopSettings.baseUrl", "gateway.acme.example.com");
+  await act(async () => { button("desktopSettings.probeThinkingLevels").props.onPress(); await Promise.resolve(); });
+  expect(rendered()).toContain("desktopSettings.probeNeedBaseUrl");
+  expect(mockRemote.probeThinkingLevel).not.toHaveBeenCalled();
+});
+
+test("detection reports a refused calibration call and a refused calibration answer", async () => {
+  await openAcmeModel();
+  mockRemote.probeThinkingLevel.mockRejectedValueOnce(new Error("desktop_unreachable"));
+  await act(async () => { button("desktopSettings.probeThinkingLevels").props.onPress(); await Promise.resolve(); });
+  expect(rendered()).toContain("desktopSettings.probeFailed");
+
+  mockRemote.probeThinkingLevel.mockResolvedValueOnce({ level: "default", ok: false, error: "bad key" });
+  await act(async () => { button("desktopSettings.probeThinkingLevels").props.onPress(); await Promise.resolve(); });
+  expect(rendered()).toContain("desktopSettings.probeCalibrationFailed");
+});
+
+test("a level probe that fails mid-run keeps the levels already accepted", async () => {
+  await openAcmeModel();
+  mockRemote.probeThinkingLevel
+    .mockResolvedValueOnce({ level: "default", ok: true, error: undefined })
+    .mockResolvedValueOnce({ level: "off", ok: true, error: undefined })
+    .mockRejectedValueOnce(new Error("connection reset"));
+  await act(async () => { button("desktopSettings.probeThinkingLevels").props.onPress(); await Promise.resolve(); await Promise.resolve(); });
+
+  expect(rendered()).toContain("desktopSettings.probeFailed");
+  // Only the level proven before the failed call survives: `off` stays checked,
+  // the seeded `low`/`high` are replaced by the measured list.
+  expect(levelToggle("off").props.accessibilityState.checked).toBe(true);
+  expect(levelToggle("low").props.accessibilityState.checked).toBe(false);
+});
