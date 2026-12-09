@@ -1061,7 +1061,10 @@ mod tests {
             printed.contains("future workspace restore"),
             "the note names the command that brings it back: {printed}"
         );
-        assert!(pinned(&store, "workspaces", &workspace.id), "the flag is stored");
+        assert!(
+            pinned(&store, "workspaces", &workspace.id),
+            "the flag is stored"
+        );
         assert!(
             pinned_workspaces().unwrap().is_empty(),
             "but the rail does not draw it"
@@ -1091,7 +1094,10 @@ mod tests {
         session_pinned(&args(&["--format", "toon"]), &out).expect("toon");
         let printed = text(captured.out);
         assert!(printed.starts_with("pinned["), "{printed}");
-        assert!(printed.contains("session,title,updated,workspace"), "{printed}");
+        assert!(
+            printed.contains("session,title,updated,workspace"),
+            "{printed}"
+        );
         assert!(printed.contains("sess-1,Fix the parser,"), "{printed}");
         // Not the text renderer's prose.
         assert!(!printed.contains("pinned conversation"), "{printed}");

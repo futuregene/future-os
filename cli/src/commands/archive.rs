@@ -705,10 +705,7 @@ mod tests {
             r#"{"sessionIds":["sess-1"]}"#,
         );
         let addr = crate::test_server::spawn_mock(agent).await;
-        let _grpc = EnvGuard::set(&[(
-            "FUTURE_AGENT_GRPC_ADDR",
-            std::ffi::OsString::from(addr),
-        )]);
+        let _grpc = EnvGuard::set(&[("FUTURE_AGENT_GRPC_ADDR", std::ffi::OsString::from(addr))]);
 
         let (out, _) = Output::memory();
         let error = workspace_command(false, &args(&[&workspace.id]), &out)

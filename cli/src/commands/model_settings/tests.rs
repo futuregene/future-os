@@ -535,19 +535,22 @@ async fn every_unreadable_shape_is_refused_before_any_agent_call() {
         model(&["set".to_string()], &out).await.unwrap_err(),
         MODEL_USAGE
     );
-    assert_eq!(
-        model_remove(&[], &out).await.unwrap_err(),
-        MODEL_USAGE
-    );
+    assert_eq!(model_remove(&[], &out).await.unwrap_err(), MODEL_USAGE);
     for bad in ["acme", "/m1", "acme/"] {
         let error = model(&["set".to_string(), bad.to_string()], &out)
             .await
             .unwrap_err();
-        assert!(error.starts_with(&format!("expected <provider>/<model>, got `{bad}`")), "{error}");
+        assert!(
+            error.starts_with(&format!("expected <provider>/<model>, got `{bad}`")),
+            "{error}"
+        );
         assert!(error.ends_with(MODEL_USAGE), "{error}");
     }
     let error = model_remove(&["acme".to_string()], &out).await.unwrap_err();
-    assert!(error.starts_with("expected <provider>/<model>, got `acme`"), "{error}");
+    assert!(
+        error.starts_with("expected <provider>/<model>, got `acme`"),
+        "{error}"
+    );
     assert_eq!(
         model(
             &[
@@ -583,7 +586,10 @@ async fn every_unreadable_shape_is_refused_before_any_agent_call() {
     assert_eq!(probe(&[], &out).await.unwrap_err(), PROBE_USAGE);
     for bad in ["acme", "acme/"] {
         let error = probe(&[bad.to_string()], &out).await.unwrap_err();
-        assert!(error.starts_with(&format!("expected <provider>/<model>, got `{bad}`")), "{error}");
+        assert!(
+            error.starts_with(&format!("expected <provider>/<model>, got `{bad}`")),
+            "{error}"
+        );
         assert!(error.ends_with(PROBE_USAGE), "{error}");
     }
     assert_eq!(
@@ -603,11 +609,7 @@ async fn every_unreadable_shape_is_refused_before_any_agent_call() {
     );
     assert_eq!(
         probe(
-            &[
-                "acme/m1".to_string(),
-                "--level".to_string(),
-                String::new(),
-            ],
+            &["acme/m1".to_string(), "--level".to_string(), String::new(),],
             &out,
         )
         .await
@@ -793,7 +795,12 @@ async fn a_write_as_json_prints_the_whole_view_after_it() {
 async fn a_read_after_the_write_that_fails_is_still_a_failure() {
     let _guard = crate::test_env::lock_env().await;
 
-    for command in ["provider set", "provider remove", "model set", "model remove"] {
+    for command in [
+        "provider set",
+        "provider remove",
+        "model set",
+        "model remove",
+    ] {
         let mut agent = MockAgent::respond("list_providers", VIEW);
         agent.fail_after.insert("list_providers".to_string(), 1);
         let addr = spawn_mock(agent).await;
@@ -854,7 +861,9 @@ async fn a_model_write_names_the_command_that_creates_its_provider() {
         "{error}"
     );
     assert!(
-        error.contains("future models provider set nosuch --name <name> --api <api> --base-url <url>"),
+        error.contains(
+            "future models provider set nosuch --name <name> --api <api> --base-url <url>"
+        ),
         "{error}"
     );
 }
@@ -878,7 +887,10 @@ async fn a_model_line_without_optional_settings_prints_its_defaults() {
         printed.contains("\n  x1  ctx=0  max=0  input=text  thinking=none  price("),
         "{printed}"
     );
-    assert!(printed.contains("0 built-in providers, 1 custom providers"), "{printed}");
+    assert!(
+        printed.contains("0 built-in providers, 1 custom providers"),
+        "{printed}"
+    );
 }
 
 /// Editing a stored model starts from what the Agent already has and changes

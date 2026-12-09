@@ -3843,10 +3843,8 @@ mod tests {
         assert_eq!(error, "Fusion is disabled in settings");
         assert!(disabled.seen_of("prompt").is_empty(), "nothing was sent");
 
-        let unavailable = MockAgent::respond(
-            "get_fusion_status",
-            r#"{"enabled":true,"available":false}"#,
-        );
+        let unavailable =
+            MockAgent::respond("get_fusion_status", r#"{"enabled":true,"available":false}"#);
         let addr = spawn_mock(unavailable.clone()).await;
         let error = RunClient::new(&addr)
             .prompt("/fusion do the thing", "s", "enqueue_if_busy", &[])

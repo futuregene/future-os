@@ -1358,15 +1358,15 @@ mod tests {
         ] {
             let (code, _, stderr) = run(&args).await;
             assert_eq!(code, crate::axi::EXIT_USAGE, "{args:?}");
-            assert!(stderr.contains("unknown option: --bogus"), "{args:?}: {stderr}");
+            assert!(
+                stderr.contains("unknown option: --bogus"),
+                "{args:?}: {stderr}"
+            );
             assert!(stderr.contains(usage), "{args:?}: {stderr}");
         }
         for (args, usage) in [
             (vec!["auth", "status", "extra"], AUTH_STATUS_USAGE),
-            (
-                vec!["auth", "credential", "extra"],
-                AUTH_CREDENTIAL_USAGE,
-            ),
+            (vec!["auth", "credential", "extra"], AUTH_CREDENTIAL_USAGE),
         ] {
             let (code, _, stderr) = run(&args).await;
             assert_eq!(code, crate::axi::EXIT_USAGE, "{args:?}");
