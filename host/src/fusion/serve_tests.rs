@@ -289,9 +289,13 @@ impl Admission {
             .script_phase(super::fixture::FusionFixture::ANALYSIS_PROMPT, ANALYSIS);
         self.agent
             .script_phase(super::fixture::FusionFixture::MAPPING_PROMPT, &mapping);
-        // The deliberation packet lists one `support:*` objection per
-        // participant, so the moderator's final report is the audit JSON —
-        // plain prose is refused by `deliberation::validate`.
+        self.script_report(ANALYSIS);
+    }
+
+    /// The moderator's final report. The deliberation packet lists one
+    /// `support:*` objection per participant, so it must be the audit JSON —
+    /// plain prose is refused by `deliberation::validate`.
+    fn script_report(&self, analysis: &str) {
         let dispositions = (1..=3)
             .map(|index| {
                 json!({
@@ -299,7 +303,7 @@ impl Admission {
                     "decision": "accepted",
                     "reason": "The participant's reasoning matches the measured incident.",
                     "effect": "It supports keeping the cache on disk.",
-                    "basis": [{"source_id": format!("report:P{index}"), "quote": ANALYSIS}],
+                    "basis": [{"source_id": format!("report:P{index}"), "quote": analysis}],
                 })
             })
             .collect::<Vec<_>>();
@@ -315,6 +319,51 @@ impl Admission {
         .to_string();
         self.agent
             .script_phase(super::fixture::FusionFixture::SYNTHESIS_PROMPT, &synthesis);
+    }
+
+    /// The same run with a map that asks the panel for cross-review. A
+    /// non-empty `review_focus` is the only thing that turns `direct_synthesis`
+    /// off (`mapping::can_synthesize_directly` accepts an empty array only), so
+    /// every `review_focus: []` map in this module short-circuits past the
+    /// `reviewing` panel and leaves that branch unmeasured.
+    fn script_whole_run_with_reviews(&self) {
+        const ANALYSIS: &str = "Keep the report cache on disk; measure before changing it.";
+        let mapping = json!({
+            "consensus": [{
+                "point": "Keep the report cache on disk",
+                "sources": [
+                    {"participant": "P1", "quote": ANALYSIS},
+                    {"participant": "P2", "quote": ANALYSIS},
+                    {"participant": "P3", "quote": ANALYSIS},
+                ],
+            }],
+            "issues": [],
+            "excluded": [],
+            "review_focus": ["Which measurement would falsify keeping the cache on disk?"],
+        })
+        .to_string();
+        // `validate_review` checks the reviewer's identity against its own
+        // prompt, so one scripted document cannot answer for three
+        // participants: P1 reviews and the other two fall out of the panel,
+        // which is the `reviews_reduced` arm rather than a failed run.
+        let review = json!({
+            "participant": "P1",
+            "current_answer": ANALYSIS,
+            "recommendation": null,
+            "responses": [],
+            "self_review": [],
+            "mapping_corrections": [],
+            "additions": [],
+        })
+        .to_string();
+        self.agent
+            .script_phase(super::fixture::FusionFixture::PREFLIGHT_PROMPT, "READY");
+        self.agent
+            .script_phase(super::fixture::FusionFixture::ANALYSIS_PROMPT, ANALYSIS);
+        self.agent
+            .script_phase(super::fixture::FusionFixture::MAPPING_PROMPT, &mapping);
+        self.agent.script_phase("Review packet:", &review);
+        self.script_report(ANALYSIS);
     }
 
     fn status(&self, id: &str) -> String {
@@ -498,6 +547,60 @@ async fn an_admitted_row_that_refuses_at_preflight_is_marked_failed() {
         "{:?}",
         fx.agent.requests()
     );
+}
+
+/// A map that asks the panel for cross-review is the only way into the
+/// `reviewing` branch: `direct_synthesis` fires whenever `review_focus` is
+/// empty, which is every other map in this module.
+#[tokio::test]
+async fn a_map_that_asks_for_cross_review_runs_the_panel_and_records_it() {
+    let _lock = mock_agent_lock();
+    let fx = Admission::new("serve_cross_review");
+    let (stop, handle, _canary) = started(&fx).await;
+    let run = fx.prepare("call-review");
+    fx.capture_snapshot(&run);
+    fx.script_handshake(&run, "db-1");
+    fx.script_whole_run_with_reviews();
+    fx.ready(&run);
+
+    let deadline = Instant::now() + Duration::from_secs(120);
+    let mut last = String::new();
+    while Instant::now() < deadline {
+        let row = fx.store.get(&run.id).expect("the run row");
+        last = format!(
+            "status={} phase={} error={:?}",
+            row.status, row.phase, row.error
+        );
+        if row.status == "delivering" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(
+        fx.store.get(&run.id).expect("the run row").status,
+        "delivering",
+        "the reviewed run finished; last seen {last}; rpcs={:?}",
+        fx.agent.requests()
+    );
+
+    stop.store(true, Ordering::Release);
+    handle
+        .await
+        .expect("the loop returns")
+        .expect("admission stops cleanly");
+
+    // The panel really ran rather than being skipped: its phase has a completed
+    // step against the session the mock handed the reviewer.
+    let steps = fx.store.steps(&run.id).expect("steps");
+    assert!(
+        steps
+            .iter()
+            .any(|step| step.phase == "reviewing" && step.status == "completed"),
+        "the cross-review phase recorded a completed step: {steps:?}"
+    );
+    let row = fx.store.get(&run.id).expect("the run row");
+    let result = row.result.as_ref().expect("a conclusion");
+    assert_eq!(result.conclusion, "Keep the cache on disk.");
 }
 
 /// `answer_only` runs report the source checks against the preserved request
