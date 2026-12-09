@@ -347,7 +347,7 @@ describe("fusion settings participant list", () => {
   it("rebuilds the draft from the host's newer configuration", async () => {
     let revision = 3;
     const load = vi.fn(async () => ({ ...SETTINGS, revision: revision++ }));
-    const save = vi.fn(async (patch: FusionSettingsPatch) => ({
+    const save = vi.fn(async (patch: { configuration?: FusionSettings["configuration"]; enabled?: boolean }) => ({
       ...SETTINGS,
       revision: revision++,
       enabled: patch.enabled ?? SETTINGS.enabled,
@@ -468,7 +468,7 @@ describe("fusion settings under a conflict", () => {
       }
       return { ...SETTINGS, revision: revision++ };
     });
-    const save = vi.fn(async (patch: FusionSettingsPatch) => ({
+    const save = vi.fn(async (patch: { configuration?: FusionSettings["configuration"]; enabled?: boolean }) => ({
       ...SETTINGS,
       revision: revision++,
       enabled: patch.enabled ?? SETTINGS.enabled,

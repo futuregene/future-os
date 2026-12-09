@@ -367,7 +367,7 @@ describe("the polling link's own lifetime", () => {
       new Error("REQUEST_FAILED: 3"),
     ]);
     const { handlers: options, record } = handlers();
-    const link = await remoteTerminalTransport("desk-b").open("term-1", -1, options, new AbortController().signal);
+    await remoteTerminalTransport("desk-b").open("term-1", -1, options, new AbortController().signal);
 
     await vi.advanceTimersByTimeAsync(300);
     await vi.advanceTimersByTimeAsync(300);

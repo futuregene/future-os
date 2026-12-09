@@ -1,3 +1,4 @@
+import type { ComponentProps } from "react";
 import type { Root } from "react-dom/client";
 // @vitest-environment jsdom
 import type { StoredThread, StoredWorkspace } from "../../integrations/storage/threadStore";
@@ -12,13 +13,17 @@ import { AppShellDialogs } from "./AppShellDialogs";
 
 let root: Root;
 let container: HTMLDivElement;
+type Setter<K extends keyof ComponentProps<typeof AppShellDialogs>> = NonNullable<
+  ComponentProps<typeof AppShellDialogs>[K]
+>;
+
 let setters: {
-  archive: ReturnType<typeof vi.fn>;
-  archiveWorkspace: ReturnType<typeof vi.fn>;
-  batchArchive: ReturnType<typeof vi.fn>;
-  batchDelete: ReturnType<typeof vi.fn>;
-  delete: ReturnType<typeof vi.fn>;
-  rename: ReturnType<typeof vi.fn>;
+  archive: Setter<"setArchiveDialog">;
+  archiveWorkspace: Setter<"setArchiveWorkspaceDialog">;
+  batchArchive: Setter<"setBatchArchiveDialog">;
+  batchDelete: Setter<"setBatchDeleteDialog">;
+  delete: Setter<"setDeleteDialog">;
+  rename: Setter<"setRenameDialog">;
 };
 
 beforeEach(() => {
@@ -27,12 +32,12 @@ beforeEach(() => {
   document.body.append(container);
   root = createRoot(container);
   setters = {
-    archive: vi.fn(),
-    archiveWorkspace: vi.fn(),
-    batchArchive: vi.fn(),
-    batchDelete: vi.fn(),
-    delete: vi.fn(),
-    rename: vi.fn(),
+    archive: vi.fn<Setter<"setArchiveDialog">>(),
+    archiveWorkspace: vi.fn<Setter<"setArchiveWorkspaceDialog">>(),
+    batchArchive: vi.fn<Setter<"setBatchArchiveDialog">>(),
+    batchDelete: vi.fn<Setter<"setBatchDeleteDialog">>(),
+    delete: vi.fn<Setter<"setDeleteDialog">>(),
+    rename: vi.fn<Setter<"setRenameDialog">>(),
   };
 });
 

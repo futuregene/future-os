@@ -4347,7 +4347,10 @@ describe("app shell restore and shelf actions", () => {
     const view = mount(<AppShell />);
 
     act(() => rail().onOpenArchivedThread!(workThread));
-    expect(mocks.store.threadStore.selectThread, "the shelved conversation becomes the open one").toHaveBeenCalledWith(workThread);
+    expect(
+      (mocks.store.threadStore as { selectThread: unknown }).selectThread,
+      "the shelved conversation becomes the open one",
+    ).toHaveBeenCalledWith(workThread);
     expect(rail().active, "a workspace conversation opens the workspace section").toBe("workspace");
 
     act(() => rail().onOpenArchivedThread!(chatThread));
@@ -4372,13 +4375,16 @@ describe("app shell archive follow-ups", () => {
       dialogs().onConfirmArchiveThread();
       await Promise.resolve();
     });
-    expect(mocks.store.threadDialogs.confirmArchive, "the shell's own confirm is what the dialog runs").toHaveBeenCalled();
+    expect(
+      (mocks.store.threadDialogs as { confirmArchive: unknown }).confirmArchive,
+      "the shell's own confirm is what the dialog runs",
+    ).toHaveBeenCalled();
 
     await act(async () => {
       dialogs().onConfirmBatchArchive();
       await Promise.resolve();
     });
-    expect(mocks.store.threadDialogs.confirmBatchArchive).toHaveBeenCalled();
+    expect((mocks.store.threadDialogs as { confirmBatchArchive: unknown }).confirmBatchArchive).toHaveBeenCalled();
     view.unmount();
   });
 
@@ -4441,7 +4447,7 @@ describe("app shell archive follow-ups", () => {
 
   it("dismisses and accepts the archive guide from the rail", () => {
     const view = mount(<AppShell />);
-    const guide = () => rail().archiveGuide;
+    const guide = () => rail().archiveGuide!;
     expect(guide().visible, "the guide is not offered before anything was archived").toBe(false);
 
     act(() => rail().onShowArchiveGuide!());
