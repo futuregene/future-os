@@ -125,9 +125,54 @@ impl Admission {
         run
     }
 
+    /// A sealed follow-up of an earlier answer-only decision: same conversation
+    /// and workspace, a new parent run and a new user request. This is the only
+    /// shape that gives a run a `DecisionLineage` — `Store::prepare_with_revisit`
+    /// refuses a revisit without a completed, compatible decision.
+    fn prepare_sealed_followup(
+        &self,
+        call: &str,
+        request: &str,
+        previous_run: &str,
+    ) -> Consultation {
+        let (run, created) = self
+            .store
+            .prepare_with_revisit(
+                future_fusion::Parent {
+                    database_id: "db-1".into(),
+                    session_id: "sess-parent".into(),
+                    run_id: format!("run-parent-{call}"),
+                    tool_call_id: call.into(),
+                },
+                future_fusion::ConsultationInput {
+                    // A closed answer's scope *is* the preserved request, so the
+                    // two must be the same string (`ConsultationInput::validate`).
+                    question: request.into(),
+                    goal: "Pick one and name what would falsify it".into(),
+                    background: "Two candidates, one measured incident".into(),
+                    constraints: vec![],
+                    parent_request: Some(request.into()),
+                    answer_only: true,
+                    legacy_options: vec![],
+                    evidence: vec![],
+                    read_scope: vec![],
+                },
+                &self.workspace,
+                Some(future_fusion::Revisit {
+                    previous_run_id: previous_run.into(),
+                    kind: future_fusion::RevisitKind::NewEvidence,
+                    reason: "A second measurement arrived".into(),
+                    user_scope_quote: None,
+                }),
+            )
+            .expect("prepare the sealed follow-up");
+        assert!(created, "a fresh follow-up prepares its own row");
+        run
+    }
+
     /// Every phase as an answer document, because `answer_only` runs the report
     /// through `answer::validate_sources` before it may be delivered.
-    fn script_answer_only(&self) {
+    fn script_answer_only(&self, check_quote: &str, decision_update: Value) {
         const ANSWER: &str = "Keep the report cache on disk.";
         const SUPPORT: &str = "The measured incident was disk-backed, so the shape is settled.";
         let analysis = json!({
@@ -172,14 +217,14 @@ impl Admission {
             "unresolved": [],
             "checks": [{
                 "claim": "The cache is already disk-backed.",
-                "quote": "report cache",
+                "quote": check_quote,
                 "assessment": "supports",
                 "effect": "It fixes the storage shape as disk.",
             }],
             "decision_audit": {
                 "resolution": "settled",
                 "dispositions": dispositions,
-                "decision_update": null,
+                "decision_update": decision_update,
             },
         })
         .to_string();
@@ -966,7 +1011,7 @@ async fn an_answer_only_run_checks_its_sources_against_the_preserved_request() {
     let run = fx.prepare_answer_only("call-answer-only");
     fx.capture_snapshot(&run);
     fx.script_handshake(&run, "db-1");
-    fx.script_answer_only();
+    fx.script_answer_only("report cache", json!(null));
     fx.ready(&run);
 
     let deadline = Instant::now() + Duration::from_secs(120);
@@ -1008,5 +1053,82 @@ async fn an_answer_only_run_checks_its_sources_against_the_preserved_request() {
     assert!(
         result.decision_audit.is_some(),
         "the moderator's audit is durable: {result:?}"
+    );
+}
+
+/// A sealed follow-up may check its answer against the **previous** request:
+/// `execute` adds `lineage.previous_input.parent_request` as a second task
+/// (`fusion.rs:1213-1219`), so a quote from the earlier turn is a valid source.
+#[tokio::test]
+async fn a_sealed_follow_up_may_check_its_answer_against_the_previous_request() {
+    let _lock = mock_agent_lock();
+    let fx = Admission::new("serve_sealed_followup");
+    let (stop, handle, _canary) = started(&fx).await;
+
+    // The first decision must be *completed*: a revisit is refused until the
+    // conversation holds a completed, compatible result with a conclusion.
+    let first = fx.prepare_answer_only("call-first");
+    fx.capture_snapshot(&first);
+    fx.script_handshake(&first, "db-1");
+    fx.script_answer_only("report cache", json!(null));
+    fx.ready(&first);
+    let deadline = Instant::now() + Duration::from_secs(120);
+    while Instant::now() < deadline {
+        if fx.store.get(&first.id).expect("the first row").status == "delivering" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(
+        fx.store.get(&first.id).expect("the first row").status,
+        "delivering",
+        "the first decision has to be deliverable before it can be revisited"
+    );
+    fx.store
+        .delivered(&first.id)
+        .expect("the agent delivers the first decision");
+
+    // A new user turn. Its source check quotes a phrase only the *previous*
+    // request contains, so the run can only pass by treating that request as a
+    // supplied source.
+    let second = fx.prepare_sealed_followup(
+        "call-followup",
+        "Which storage shape should the report cache use, given the parity budget?",
+        &first.id,
+    );
+    assert!(
+        second.lineage.is_some(),
+        "a revisit carries the previous decision as a lineage"
+    );
+    fx.capture_snapshot(&second);
+    fx.script_handshake(&second, "db-1");
+    fx.script_answer_only(
+        "parity budget",
+        json!({"decision": "maintain", "reason": "The parity budget does not change the measured shape."}),
+    );
+    fx.ready(&second);
+
+    let mut last = String::new();
+    let deadline = Instant::now() + Duration::from_secs(120);
+    while Instant::now() < deadline {
+        let row = fx.store.get(&second.id).expect("the follow-up row");
+        last = format!(
+            "status={} phase={} error={:?}",
+            row.status, row.phase, row.error
+        );
+        if row.status == "delivering" || row.status == "failed" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let row = fx.store.get(&second.id).expect("the follow-up row");
+    stop.store(true, Ordering::Release);
+    handle
+        .await
+        .expect("the loop returns")
+        .expect("admission stops cleanly");
+    assert_eq!(
+        row.status, "delivering",
+        "the previous request is a source for the follow-up's checks; last seen {last}"
     );
 }
