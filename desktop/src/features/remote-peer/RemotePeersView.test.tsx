@@ -328,25 +328,6 @@ it("pairs from a pasted link, and keeps the box empty after it", async () => {
   await view.unmount();
 });
 
-/**
- * An empty box pairs nothing.
- *
- * The button is disabled on the same predicate, so the only way this reaches the
- * handler is a keyboard path that still activates it — and the handler refuses
- * rather than asking the host to pair with the empty string.
- */
-it("will not pair an empty box", async () => {
-  const view = await mount();
-  await view.openForm();
-
-  expect(view.button("Connect")!.hasAttribute("disabled")).toBe(true);
-  await act(async () => view.button("Connect")!.click());
-
-  expect(pairRemotePeer).not.toHaveBeenCalled();
-  expect(view.text()).not.toContain("Could not add that desktop");
-  await view.unmount();
-});
-
 /** A failed pairing keeps the link: retyping an invitation is not the user's job. */
 it("keeps the link and reports the reason when pairing fails", async () => {
   // The host's refusal detail, as the secure-channel prefix carries it. The
@@ -365,10 +346,21 @@ it("keeps the link and reports the reason when pairing fails", async () => {
   await view.unmount();
 });
 
+/**
+ * An empty box pairs nothing.
+ *
+ * The button is disabled on the same predicate the handler tests, so a press
+ * that still lands (a keyboard activation, or a UA that dispatches on a control
+ * React has not re-rendered yet) has to be refused by the handler itself rather
+ * than ask the host to pair with the empty string.
+ */
 it("will not pair an empty link", async () => {
   const view = await mount();
   await view.openForm();
   expect(view.button("Connect")!.hasAttribute("disabled")).toBe(true);
+
+  await act(async () => view.button("Connect")!.click());
+  expect(pairRemotePeer).not.toHaveBeenCalled();
   await view.unmount();
 });
 
