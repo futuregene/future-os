@@ -83,8 +83,13 @@ export function ModelsSettingsPage({ settings, disabled, onChange }: {
    * authority: a refused write falls back to what it holds.
    */
   const [pendingHidden, setPendingHidden] = useState<ReadonlySet<string> | null>(null);
-  const hidden = pendingHidden
-    ?? new Set<string>(settings?.hiddenModels ?? []);
+  // Memoised because they feed the `visibility` memo below: an inline
+  // `pending ?? new Set(...)` is a new object on every render, which would make
+  // that memo re-run for nothing (and `react-hooks/exhaustive-deps` refuses it).
+  const hidden = useMemo(
+    () => pendingHidden ?? new Set<string>(settings?.hiddenModels ?? []),
+    [pendingHidden, settings?.hiddenModels],
+  );
   /**
    * The other half of an "on": a platform model the user turned on is recorded
    * in `enabledModels`, because the picker lists one only when the platform
@@ -92,8 +97,10 @@ export function ModelsSettingsPage({ settings, disabled, onChange }: {
    * hidden list — the snapshot only moves after a round trip.
    */
   const [pendingEnabled, setPendingEnabled] = useState<ReadonlySet<string> | null>(null);
-  const enabled = pendingEnabled
-    ?? new Set<string>(settings?.enabledModels ?? []);
+  const enabled = useMemo(
+    () => pendingEnabled ?? new Set<string>(settings?.enabledModels ?? []),
+    [pendingEnabled, settings?.enabledModels],
+  );
   const visibility = useMemo(
     () => ({
       hiddenModels: [...hidden],
