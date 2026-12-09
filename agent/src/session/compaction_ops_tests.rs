@@ -167,3 +167,59 @@ fn input_change_prevents_checkpoint_commit_and_delete_cascades_receipts() {
         .unwrap();
     assert_eq!(count, 0);
 }
+
+/// A conversation imported before the segmented store (`format` 1) must never
+/// receive a receipt in the pre-segmented tables: `claim_compaction` asks
+/// `ensure_execution_allowed` first, and that call migrates the session, so the
+/// receipt branch below it always sees `FORMAT_VERSION`. This asserts the
+/// mechanism (the format flips across the claim) rather than the dead branch.
+#[test]
+fn claiming_a_legacy_session_converts_it_before_choosing_a_receipt_store() {
+    let dir = tempfile::tempdir().unwrap();
+    let manager = Manager::new(dir.path().to_owned());
+    let store = manager.storage().unwrap();
+    store.bind_legacy_events("legacy-compaction").unwrap();
+    store
+        .replace(
+            "legacy-compaction",
+            vec![
+                json!({"id":"u","type":"user","role":"user","timestamp":"2026-01-01T00:00:00Z","content":[{"type":"text","text":"requirement"}]}),
+                json!({"id":"a","type":"assistant","role":"assistant","timestamp":"2026-01-01T00:00:01Z","content":[{"type":"text","text":"answer"}]}),
+            ],
+        )
+        .unwrap();
+    store
+        .db
+        .call(|db| {
+            db.execute(
+                "DELETE FROM session_formats WHERE session_id=?1",
+                ["legacy-compaction"],
+            )?;
+            db.execute(
+                "DELETE FROM history_index_state WHERE session_id=?1",
+                ["legacy-compaction"],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(
+        store.storage_format("legacy-compaction").unwrap(),
+        1,
+        "the fixture must start on the imported layout"
+    );
+    assert!(matches!(
+        manager
+            .claim_compaction("legacy-compaction", json!({"model":"m"}), "op")
+            .unwrap(),
+        CompactionClaim::New { .. }
+    ));
+    assert_eq!(
+        manager
+            .storage()
+            .unwrap()
+            .storage_format("legacy-compaction")
+            .unwrap(),
+        2,
+        "claiming is also the migration point, so no receipt reached the old tables"
+    );
+}

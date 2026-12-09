@@ -366,6 +366,96 @@ The working copies (`ledger-gen.py`, `ledger.md`, the lcov files) live under the
 `coverage/2026-11/after/agent/`, which is why this file exists in `docs/`: the numbers above
 are reproducible from the commands shown, with nothing but the lcov file.
 
+## 2026-12 round 6: `compaction_ops.rs` is round 5's mechanism again, and the lane's noise band is enumerated
+
+`session/compaction_ops.rs` carried **68** `DA:0` rows and looked like the cheapest block left —
+three methods that tests already drive, a working fixture file, "add a legacy variant and the rows
+fall". They do not fall, and the reason is the one round 5 established for `fork.rs`: the receipt
+code below the format branch is the *pre-segmented* writer, and the only way in converts the
+conversation first.
+
+**The mechanism, in three steps.**
+
+1. `claim_compaction` (compaction_ops.rs:39) calls `ensure_execution_allowed(session)` before it
+   looks at the storage format. That helper is `prepare_session` →
+   `SqliteStore::prepare_canonical` (`session/content/legacy_migrate.rs:31`), which converts a
+   `format 1` conversation and returns only after `publish` has committed.
+2. The branch at compaction_ops.rs:40 — `if store.storage_format(session)? == FORMAT_VERSION` — is
+   therefore always true. `46-82`, the whole claim transaction (the `started` row, the cached-receipt
+   validation, the indeterminate-operation diagnosis), never runs. `input_hash` (`18-29`) has no
+   other caller: both of its call sites are inside that arm and inside `finish_compaction`'s arm.
+3. `finish_compaction` (`96-111`) and `fail_compaction` (`118-123`) do not call
+   `ensure_...` — they take `key`/`input` from the claim — and their only callers are
+   `session/persistence.rs:720` and `compaction/durable.rs:76`, both reached after
+   `claim_compaction` at `durable.rs:147` has already returned. A claim converts the conversation,
+   and nothing converts it back.
+
+**Measured, not read.** `session/compaction_ops_tests.rs::claiming_a_legacy_session_converts_it_before_choosing_a_receipt_store`
+seeds a real `format 1` row (`bind_legacy_events` plus a transcript with no `session_formats` row),
+asserts `storage_format == 1` *before* the claim, claims, and asserts `storage_format == 2` *after*
+it. The fixture asserts its own starting format, so a silent canonicalization cannot make the test
+pass for the wrong reason, and the post-claim assertion is this waiver's claim restated as an
+executable fact.
+
+**Falsifier.** Let the branch see `format 1`: drop `ensure_execution_allowed` from
+`claim_compaction`, or have `prepare_canonical` leave a session alone when the caller means to
+compact it. The test's own post-claim `== 2` assertion fails first, and the rows start recording
+hits.
+
+| # | file:line | DA rows | category | construct | falsifier |
+|---|---|---:|---|---|---|
+| 20 | `session/compaction_ops.rs:18-29` | 9 | **W2** (unreachable through the entry) | `input_hash` in full | both call sites sit inside the arms below — follows 21 |
+| 21 | `session/compaction_ops.rs:46-82` | 37 | **W2** | the pre-segmented claim transaction: `started` row, cached-receipt validation, indeterminate diagnosis | claim a `format 1` session: `prepare_canonical` must stop converting it |
+| 22 | `session/compaction_ops.rs:96-111,118-123` | 22 | **W2** | the pre-segmented `finish_compaction` and `fail_compaction` writers | follows 21: they only ever see a claim's `key`, and the claim converted the row |
+| | **total** | **68** | | of the file's 68 `DA:0` rows — the file is now fully accounted for | |
+
+**What this round did not do.** The test closes **zero** rows, measured rather than assumed:
+`compaction_ops.rs` reads 68 in both `final5` and `final6`. Its value is the invariant it pins; the
+waiver is the deliverable. After W16 the file has no dark rows left to chase, so the block that the
+round-5 handoff ranked first by count was the wrong block to rank first.
+
+### The noise band is nine rows on byte-identical bytes, and it is now enumerated
+
+`final6` reads **2267** against `final5`'s **2258** — nine rows *more*, with nothing to account for
+it. The two lcovs come from different worktrees (`cov2-agent5` → `cov2-agent6`) and the base moved
+`ed06281af` → `aa160e99a`, so the totals are only comparable after checking the sources. They are
+identical: `git diff --stat ed06281af aa160e99a` is empty for all six files involved
+(`llm/adapters/openai_chat.rs`, `llm/mod.rs`, `session/history/paging.rs`, `sandbox/rules.rs`,
+`sandbox/mcp_storage.rs`, `session/compaction_ops.rs`). All nine are *additions*, all in files this
+round did not touch:
+
+| file | rows dark in `final6` but covered in `final5` |
+|---|---|
+| `sandbox/mcp_storage.rs` | `458`, `460`, `462`, `656` |
+| `sandbox/rules.rs` | `713`, `714` |
+| `llm/adapters/openai_chat.rs` | `279` |
+| `llm/mod.rs` | `632` |
+| `session/history/paging.rs` | `661` |
+
+`mcp_storage`'s four are the rows round 4 already saw light up in a different run, so this is not a
+new phenomenon, it is the same one measured a second time. The consequence for the campaign: **a
+nine-row move between two runs of this lane is inside the noise**, so `2343 → 2258` is an 85-row
+change measured across a band of about nine, not an exact integer, and a claim that a block "closed
+N rows" is only sound when N is well outside that band or when the same file is compared across runs
+— which is what every per-file table in this file does.
+
+**Ledger arithmetic, re-derived.** `DA:0` for `agent/src` at `final6` is **2267** (executable 97808,
+hit 95541, 97.682 % — the executable count grew by 80, this round's own `#[cfg(test)]` code, which is
+why the percentage and the numerator move in opposite directions). `waiver-check.py` across W1–W16
+measures **202** waived rows and `arms-check.py` **7**, so 2267 − 209 = **2058 open**, against 2117
+open after round 5. The 68 rows above left the open count without leaving the lcov: that is a
+denominator change, not a numerator one. W15's `84-104` now lands on `85-104` because `fork.rs` gained
+a line at its top in a later commit; the range still captures 17 rows and the waiver still totals 71.
+
+**The local gate is green again, which is the round's other result.** After fifteen failed dispatches
+whose only cause was the environment, `cargo test -p future-agent --lib` exits 0 on `dev-huichen`
+itself — twice, back to back, **3243 passed / 0 failed / 7 ignored** in **239.15 s** and **222.25 s**
+— with `cargo fmt -p future-agent --check` and
+`cargo clippy -p future-agent --all-targets -- -D warnings` (Homebrew 1.96.0) green on the same tree.
+The earlier stalls (2176 / 2193 / 1361, variable position, `sample` showing only waiters and never the
+holder) did not reproduce once the machine recovered; they were never a property of the suite, and
+while they were happening CI ran 3293 / 3309 / 3272 tests green on Linux / macOS / Windows.
+
 ## 2026-12 round: re-measured at `8567e7414`, four tests, and one test that raced
 
 **The baseline moved because the tree did.** `agent/src` at this commit holds **2672** `DA:0` rows
@@ -474,13 +564,18 @@ is therefore always answered by the early `return repair_tool_pairs(messages)` t
 3. Re-derive `rpc/session_prompt.rs`'s rows before reusing the 2026-11 note ("mid-run transcript
    write"): the December sessions renumbered that file, so the old ranges cannot be quoted as is.
 
-## Waived (141 rows, re-derived from `final5.info`)
+## Waived (209 rows, re-derived from `final6.info`)
 
 The header number is no longer the sum of the `lines` column: it is what the two checkers read out of
-the lcov. `waiver-check.py` re-derives **134** dark rows across W1–W15 and `arms-check.py`
-re-derives **7** for the assertion-arm class (row 11), so 134 + 7 = **141** of 2258 `DA:0` rows are
-exempted on macOS and **2117** are open. Four rows were retired this round and one re-anchored; the
-round-5 section says why and with what evidence.
+the lcov. `waiver-check.py` re-derives **202** dark rows across W1–W16 and `arms-check.py`
+re-derives **7** for the assertion-arm class (row 11), so 202 + 7 = **209** of 2267 `DA:0` rows are
+exempted on macOS and **2058** are open. Round 5 retired four rows and re-anchored one; round 6 added
+one waiver (W16, `compaction_ops.rs`, 68 rows) and retired nothing — the round-5 and round-6 sections
+say why, each with what evidence.
+
+Rows 17–19 (`fork.rs`) are tabulated in the round-5 section and rows 20–22 (`compaction_ops.rs`) in
+the round-6 section, because each waiver's argument belongs next to the measurement that supports
+it; this table keeps the earlier entries and the category vocabulary.
 
 Category names follow `.future/memory/coverage-llvm-cov.md` (W1 cfg(windows) · W2 defensive
 dead arm · W3 OS failure injection · W4 race window · W5 attribution artifact · W6 ghost line
