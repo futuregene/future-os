@@ -1248,6 +1248,61 @@ Two consequences the lane has to live with, both now recorded:
    else, or the number is a draw from a distribution. The honest target is the named-row ledger
    with every row either covered or exempted, which is what this file already is.
 
+## Wave 58: the Fusion cascade on session delete, and a 20 ms wall-clock assertion
+
+Measured at `899e0b66d` + this wave's test, `r18.info` (12 targets, one clean profile set,
+wall 558 s, `lib_bins` green on the second attempt at **3275 passed / 0 failed / 7 ignored**).
+
+| | before (`r17`) | after (`r18`) |
+|---|---:|---:|
+| all `agent/src` rows | 2 060 / 98 500 | **2 034 / 98 544** |
+| product rows | 1 884 / 53 573 | **1 858 / 53 573** |
+| `rpc/commands/session_lifecycle.rs` | 46 | **30** |
+
+Net −26, of which **−16 is this wave's test** (`session_lifecycle.rs` 456–468, 470, 491, 493,
+named by the isolated run) and −10 is the ambient band (`observability.rs` −8, `shutdown.rs` −2,
+`llm/mod.rs` −1, `mcp_storage.rs` +1). Two independent parsers (`agentonly.py`,
+`recount5.py`) print `DA:0=2034 total=98544 coverage=97.936 % files=210`.
+
+### The test: a parent cannot be deleted while its consultation still has children
+
+`delete_refuses_a_parent_while_its_fusion_children_cannot_be_stopped`
+(`session_lifecycle_tests.rs`). A parent session has a Fusion run whose step names a live child;
+the child is held mid-compaction, the one state in which it cannot be stopped. The cascade
+(`delete_sessions` 455–470) cancels the run, recurses into the child, finds it busy, and refuses
+the **parent** — as `session_busy` with `retryable: true`, not as a hard failure — because nothing
+of the parent was destroyed and a retry finishes the job. The test asserts the code, the retry
+flag, the message (*"Fusion child runs are stopping; retry session deletion"*), that the parent and
+the child both survive, and that the child run was **cancelled on the way** (its status is no
+longer `running`, so the retry finds it settled). Clearing the compaction flag and repeating the
+call then succeeds, which covers the success arm and the retention purge at 491–493.
+
+Two wrong fixtures came before it, both caught by their own assertions:
+
+- a step naming a child session **that does not exist** — `delete_many` treats unknown ids as
+  already-deleted, so `all(deleted)` was true and the parent was deleted (`deleted: true`);
+- reading `runs_for_parent` as "runs in flight" — it returns every run for the parent, including
+  finished ones, so the cancelled-status assertion holds for a completed run too.
+
+### A load-sensitive assertion in the suite (not this lane's file, not fixed here)
+
+`r18`'s first `lib_bins` attempt failed `session::database::connection_tests::
+a_non_busy_transaction_failure_is_returned_instead_of_retried` at
+`connection_tests.rs:329`: `started.elapsed() < Duration::from_millis(20)`. The test proves "no
+retry ladder" by **wall clock**, so at load ≈12 with 3 274 other tests on the same disk it measures
+scheduler latency rather than the retry behaviour. It passed on the immediate retry (216.56 s).
+This is the same test that failed in round 9 at load 39. It belongs to the database lane's file and
+fixing it means replacing a clock with an attempt counter; recorded here, not changed.
+
+### Reproduce
+
+```
+bash /tmp/agent2r5/measure5.sh /tmp/agent2r5 r18          # 12 targets → r18.info (~560 s)
+python3 /tmp/agent2r5/agentonly.py /tmp/agent2r5/r18.info  # DA:0=2034 total=98544
+python3 /tmp/agent2r5/testrows.py  /tmp/agent2r5/r18.info agent/src   # product 1858 / 96.532 %
+cargo test -p future-agent --lib delete_refuses_a_parent_while   # the named test
+```
+
 ## Wave 57: the denominator was half test code
 
 Head `6aefaf0b8` on `test/cov2-agent-fusion`, Rust 1.99.1, macOS arm64. No source change this
