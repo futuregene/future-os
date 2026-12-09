@@ -240,6 +240,48 @@ describe("useContextData", () => {
     harness.unmount();
   });
 
+  it("asks the Agent for tool calls once when the panel opens, not once per refresh", async () => {
+    mocks.listRuns.mockResolvedValue([run("r1", "t1", "completed")]);
+    mocks.toolCallsBulk.mockResolvedValue([["r1", [toolCall("c1", "r1")]]]);
+
+    const { harness } = mount(inputs({ activeTab: "runs" }));
+    await flushAsync();
+
+    // Opening the panel starts several refreshes in one commit — the thread
+    // bootstrap, the tab change and the poll's first tick. One of them owns the
+    // batch and the rest join it, so a conversation with hundreds of runs is
+    // walked once rather than once per refresh.
+    expect(mocks.toolCallsBulk).toHaveBeenCalledTimes(1);
+    expect(harness.current.toolsByRun).toEqual({ r1: [toolCall("c1", "r1")] });
+    harness.unmount();
+  });
+
+  it("reads a conversation's artifacts once instead of once per tick", async () => {
+    mocks.artifacts.mockResolvedValue([artifact("a1")]);
+
+    const { harness, ref } = mount(inputs({ activeTab: "files" }));
+    await flushAsync();
+    const opened = mocks.artifacts.mock.calls.length;
+    expect(opened).toBeGreaterThan(0);
+    expect(harness.current.artifacts.map(item => item.id)).toEqual(["a1"]);
+
+    // Nothing but the hidden Artifacts tab draws this list (PRODUCT.md §4.8),
+    // so a tick's answer can only repeat the one already read.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(15_000);
+    });
+    expect(mocks.artifacts.mock.calls.length).toBe(opened);
+
+    // The tab that shows them asks again, and a new conversation is read fresh.
+    mocks.artifacts.mockResolvedValue([artifact("a2")]);
+    ref.current = inputs({ activeTab: "artifacts" });
+    harness.rerender();
+    await flushAsync();
+    expect(mocks.artifacts.mock.calls.length).toBeGreaterThan(opened);
+    expect(harness.current.artifacts.map(item => item.id)).toEqual(["a2"]);
+    harness.unmount();
+  });
+
   it("queries both git diffs only while the Review tab is open", async () => {
     mocks.gitReview.mockImplementation(async ({ base }: { base: string }) => gitReview(base));
 
