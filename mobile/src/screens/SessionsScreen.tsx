@@ -1078,15 +1078,14 @@ export function SessionsScreen({ onManageDesktops, active = true }: {
    * cannot offer a selection the list would refuse to make. It is the list's
    * *catalogue* rather than its drawn rows: a folded group's conversations are
    * still selectable, which is why the list answers this question the same way.
-   * The page matters as much as on the list: pinned conversations are shortcuts
-   * only on the tree pages, so a catalogue of nothing but pins can be selected
-   * from the recency page and not from the other two. The archived shelf has no
-   * batch at all — a batch is a delete, and the shelf offers restore instead —\n   * so the item goes away there.
+   * The page no longer changes the answer: a pinned conversation is drawn above
+   * the groups as a shortcut, but it is a row a batch may hold, everywhere.
+   * The archived shelf has no batch at all — a batch is a delete, and the shelf
+   * offers restore instead — so the item goes away there.
    */
   const canSelect = !archivedOpen && selectableTargets(
     listTargets(showMerged ? mergedRows : undefined, remote.sessions),
     commandsFor,
-    tab !== "recent",
   ).length > 0;
 
   return (
