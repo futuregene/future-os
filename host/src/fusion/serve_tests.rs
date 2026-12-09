@@ -953,6 +953,103 @@ async fn an_open_panel_circuit_is_skipped_before_any_prompt_is_dispatched() {
     );
 }
 
+/// A child whose session ends outside a normal completion — `failed`, `error`,
+/// `cancelled`, `interrupted`, `interrupted_by_restart`, `incomplete` — is a
+/// terminal condition of its own: the poll releases the run handle and reports
+/// the child's status. Each status is a separate alternative in the product's
+/// match, so all six are driven rather than one stranger standing in for five.
+#[tokio::test]
+async fn a_child_session_that_ends_outside_completion_degrades_the_mapping() {
+    let _lock = mock_agent_lock();
+    let fx = Admission::new("serve_child_failed");
+    let (stop, handle, _canary) = started(&fx).await;
+    let mut observed: Vec<(String, String, Option<String>)> = Vec::new();
+    for status in [
+        "failed",
+        "error",
+        "cancelled",
+        "interrupted",
+        "interrupted_by_restart",
+        "incomplete",
+    ] {
+        let run = fx.prepare(&format!("call-child-{status}"));
+        fx.capture_snapshot(&run);
+        fx.script_handshake(&run, "db-1");
+        fx.script_whole_run();
+        // The mapping prompt is accepted, but its session reports a terminal
+        // status: the reply is a success and only the polled state says otherwise.
+        fx.agent.script_phase_turns(
+            super::fixture::FusionFixture::MAPPING_PROMPT,
+            &[(status, "")],
+        );
+        fx.ready(&run);
+
+        let deadline = Instant::now() + Duration::from_secs(120);
+        let mut last = String::new();
+        while Instant::now() < deadline {
+            let row = fx.store.get(&run.id).expect("the run row");
+            last = format!(
+                "status={} phase={} error={:?}",
+                row.status, row.phase, row.error
+            );
+            if row.status != "queued" && row.status != "claimed" && row.status != "running" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let row = fx.store.get(&run.id).expect("the run row");
+        observed.push((status.to_string(), row.status.clone(), row.error.clone()));
+        assert!(
+            row.status == "delivering" || row.status == "failed",
+            "a {status} child leaves the run terminal: {last}"
+        );
+        let steps = fx.store.steps(&run.id).expect("steps");
+        let mapping: Vec<&_> = steps
+            .iter()
+            .filter(|step| step.phase == "issue_mapping")
+            .collect();
+        let expected = format!("Inner model {status}: null");
+        assert!(
+            mapping
+                .iter()
+                .any(|step| step.error.as_deref() == Some(expected.as_str())),
+            "the child's own status is recorded on the mapping step for \
+             {status}: {mapping:?}"
+        );
+    }
+
+    // Measured, not assumed: five of the six statuses cost the map and the run
+    // still delivers from the analyses; only a cancellation ends it. A future
+    // change that promoted any of the other five to a run-level failure would
+    // fail here, which is the point of driving all six.
+    let expected: Vec<(String, String, Option<String>)> = [
+        ("failed", "delivering", None),
+        ("error", "delivering", None),
+        ("cancelled", "failed", Some("Inner model cancelled: null")),
+        ("interrupted", "delivering", None),
+        ("interrupted_by_restart", "delivering", None),
+        ("incomplete", "delivering", None),
+    ]
+    .into_iter()
+    .map(|(status, run, error)| {
+        (
+            status.to_string(),
+            run.to_string(),
+            error.map(str::to_string),
+        )
+    })
+    .collect();
+    assert_eq!(
+        observed, expected,
+        "each terminal child status has its own run outcome"
+    );
+    stop.store(true, Ordering::Release);
+    handle
+        .await
+        .expect("the loop returns")
+        .expect("admission stops cleanly");
+}
+
 /// `deliberation::packet` decides which objections the moderator **must** answer.
 /// Its review half and its lineage half are `pub(super)` over plain values, so
 /// they are testable without a run — and no run reached them: a fixture review
