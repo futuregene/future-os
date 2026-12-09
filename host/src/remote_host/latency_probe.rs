@@ -568,6 +568,20 @@ fn a_parseable_command_is_dispatched_encoded_and_timed() {
                     "the refusal is encoded the way a phone receives it: {} bytes",
                     result.reply_bytes
                 );
+                // A spaced run sleeps between every call and still records each
+                // one: the spacing is a measurement parameter, not a filter.
+                let spaced: ProbeSpec = serde_json::from_value(json!({
+                    "label": "terminal_list:spaced",
+                    "command": {"type": "terminal_list", "sessionId": "session-that-is-not-here"},
+                    "warmup": 1,
+                    "iterations": 2,
+                    "spacingMs": 1
+                }))
+                .expect("the spaced spec parses");
+                let spaced = run_spec(spaced, false).await;
+                assert_eq!(spaced.samples.len(), 2);
+                assert_eq!(spaced.iterations, 2);
+
                 assert!(
                     result.min_ms <= result.p50_ms
                         && result.p50_ms <= result.max_ms
@@ -637,6 +651,9 @@ fn a_content_request_is_lifted_from_the_largest_reference_or_named_as_missing() 
             }),
             "",
         );
+        // (c) The discovery page itself failed: its error is the reason, not a
+        // generic "no reference", so a nightly run says which side broke.
+        mock.script("get_events_since", false, json!({}), "snapshot not ready");
         // (b) No usable reference anywhere in the page.
         mock.script(
             "get_events_since",
@@ -668,6 +685,14 @@ fn a_content_request_is_lifted_from_the_largest_reference_or_named_as_missing() 
                     "the largest body is the one worth reading: {request}"
                 );
                 assert_eq!(request["databaseId"], json!("db-1"));
+
+                let failure = derive_content_request(&command)
+                    .await
+                    .expect_err("a failed page cannot yield a reference");
+                assert!(
+                    failure.contains("snapshot not ready"),
+                    "the page's own error travels: {failure}"
+                );
 
                 let spec: ProbeSpec = serde_json::from_value(json!({
                     "label": "get_event_content_range:missing",
