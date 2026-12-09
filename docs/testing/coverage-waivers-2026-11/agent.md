@@ -1451,6 +1451,61 @@ Two consequences the lane has to live with, both now recorded:
    else, or the number is a draw from a distribution. The honest target is the named-row ledger
    with every row either covered or exempted, which is what this file already is.
 
+## Wave 67: the cutoff fallback arm — one reachable door, two rows proven shut
+
+`stage`'s boundary resolution (382–404) exists for a *restored* checkpoint: its `cutoff_entry_id`
+names the checkpoint's own journal entry, which the raw message view does not hold, so the
+boundary has to be recovered from the raw transcript instead of copied from the checkpoint.
+
+Reachability came first, because the comment above the arm describes a shape the projection can
+no longer produce. `project_prompt_context` lays the projection out as
+`[anchor texts..., checkpoint summary, raw tail...]`, and `has_compactable_content` excludes both
+anchors (`is_protected`) and the internal summary, so the summary can be the last *removed*
+message only when the raw tail is empty — and then nothing is compactable. Measured: with the
+checkpoint covering the whole transcript the projection is one message long and `prepare` returns
+`Unchanged` (`probe28b` run, "A => Ok(unchanged)"). The arm is reached through its other door
+instead: the last removed message is a raw message whose `journal_boundary_entry_id` is absent, so
+the cutoff derivation falls back to the checkpoint's entry id.
+
+`a_boundary_message_without_a_journal_id_refuses_instead_of_writing_an_unresolvable_cutoff` builds
+that shape. `mid` is a runtime-built user message carrying no journal id; `keep_recent_tokens`
+admits exactly the following turn, so the plan removes `[summary, mid]`; the cutoff therefore
+resolves to the checkpoint entry (`ck`), which is not in `raw`; the arm's `tail_start` lands on
+`mid`, and `journal_entry_id()` is `None`. The compaction **refuses** with `NoValidBoundary`
+rather than writing `ck`, which no reader could resolve — that refusal is the property the arm
+exists to protect, so the test asserts it. The control is the same fixture with the id stamped:
+the plan is unchanged, it compacts, and the boundary it writes is `"mid"`, which separates "the
+message has no id" from "the budget did not fit".
+
+Rows, named before the lane run (isolated `cargo llvm-cov`, `iso28.info`): **382–392, 396–399,
+401–402** — 17 rows, nothing else in the file.
+
+**Two rows stay dark, and neither is a missing test** (waived here with a falsifier, not in the
+table above, because the table's rows are blocks with a mechanism claim of the same kind):
+
+- **394** (`raw.len()`, the empty-retained arm): requires the summary to be the last removed
+  message with nothing retained, which is exactly the shape measured as `Unchanged`. Falsifier: a
+  projection whose summary is last and that still reports compactable content.
+- **404** (the final `else`): the cutoff is by construction the last non-empty source id among the
+  removed messages, and every such id is either a raw message's `journal_boundary_entry_id` (a raw
+  journal id, so the first branch) or the checkpoint entry id (carried by an internal summary, so
+  the `else if` is true). Falsifier: a projected message whose source id is neither.
+
+**Numbers.** Merge of the incoming commit was conflict-free (`39e257ff8`).
+
+| tree | `DA:0` | rows | product rows |
+| --- | ---: | ---: | ---: |
+| r27 | 1 867 | 99 168 | 1 689 |
+| **r28** | **1 845** | 99 168 | **1 667** |
+
+r27→r28: `compaction/semantic/evidence.rs` 37→**20** (**this wave: −17, the rows above**);
+`sandbox/mcp_storage.rs` 24→21 and `sandbox/rules.rs` 5→3 are the ambient band on files this wave
+never touched. **The claim is −17, the net −22.**
+
+**Verification**: 12 targets `rc=0` in 227 s; lib `3 290 passed / 0 failed / 7 ignored` in 132.43 s;
+`cargo fmt -p future-agent --check` rc=0; `cargo clippy -p future-agent --all-targets -- -D warnings`
+rc=0.
+
 ## Wave 66: step 7's second field — a tool call's arguments — was cold
 
 The sweep's block step (`compress_block_bodies`) walks **two** oversized fields per block, `text`
