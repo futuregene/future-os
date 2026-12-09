@@ -120,6 +120,109 @@ message events → `fusion_delivery` metadata → `after_tools` reset), which ne
 not another fixture. The full A/B/C/D split with the seam inventory is
 `coverage/2026-12/agent2/classification.md`.
 
+## 2026-12 round 4: three dead arms in `get_session_entries` (3 rows)
+
+`rpc/commands/session_lifecycle.rs` has kept **3** `DA:0` rows — `1123`, `1142`, `1144` — through
+every round so far. They are one claim, not three: the display-projection cache this handler reads
+and writes cannot hold an entry for the session that reaches it. This section adds them to the
+waived count above (67 → 70); the header's open/waived arithmetic is not re-derived here.
+
+| # | file:line | lines | category | construct | falsifier |
+|---|---|---:|---|---|---|
+| 14 | `rpc/commands/session_lifecycle.rs:1123` | 1 | **W2** (defensive dead arm) | `entries` — the cache-hit arm of `let entries = if let Some(entries) = cached` | make `Manager::load` stop moving the revision of a legacy session: the arm then runs, and `a_legacy_session_is_served_whole_once_and_materialized_by_that_read` fails first, on its own `after != revision` assertion |
+| 15 | `rpc/commands/session_lifecycle.rs:1142` | 1 | **W2** | `session_manager.cache_display_projection(session_id, after, projected.clone())` — the write that only happens when the read did **not** move the revision | same falsifier: any session that reaches line 1118 with `revision_before == revision_after` runs it |
+| 16 | `rpc/commands/session_lifecycle.rs:1144` | 1 | **W6** (ghost line) | the closing brace of `if let (Some(before), Some(after)) = (…)` | follows 15 by construction — it records a hit only on the path that enters the block, so it is falsified by 15's falsifier and by nothing else |
+
+**The mechanism, in three steps.**
+
+1. Lines 1110–1117 answer *before* the unbounded read: `storage_format` either reports
+   `FORMAT_VERSION` — `history_paging_required`, return — or fails, and returns. The `_ => {}` at
+   1116 is therefore a **legacy-format** session, the only kind that reaches 1118.
+2. Serving a legacy session is what materializes it. `session_manager.load` converts it through the
+   canonical writer, so the revision the read ends at is not the revision it started at. That is
+   measured, not assumed: `rpc/commands/session_lifecycle_tests.rs:3055`
+   (`a_legacy_session_is_served_whole_once_and_materialized_by_that_read`) asserts
+   `after != revision`, and that the *next* unbounded read is refused with
+   `history_paging_required` because the session is canonical by then. The same test asserts the
+   positive control for row 14: `cached_display_projection(session, revision_before)` is `None`
+   before the read.
+3. With both `Some`, `*before == after` is therefore false, and with either `None` the block is
+   skipped: 1142 never writes, and 1144 — the brace that closes it — never records a hit.
+   `cache_display_projection` has exactly one caller in the crate (`grep -rn cache_display_projection
+   agent/src` → this line plus `session/manager/display_cache.rs` and its own tests), so nothing
+   else can seed a projection for a revision that this handler would then hit: row 14 is the same
+   claim one step earlier.
+
+**Every branch into the block, closed** (walked this round, so the waiver rests on the code and not
+on one test): `Manager::load` reaches the revision through `content::legacy_migrate::capture`, which
+returns `None` in exactly two places — `legacy_migrate.rs:126`, an unknown or tombstoned identity
+(and such a session has no revision either, so `session_revision` is `None` and the `if let (Some,
+Some)` at 1140 never binds), and `legacy_migrate.rs:128`, a session already at `FORMAT_VERSION`
+without a pending receipt, which is the same condition `prepare_canonical`'s `ready` probe
+(`legacy_migrate.rs:33-41`) has already returned on, so it cannot be the call that lets a load
+through. A deleted conversation is that same first case — `delete_many` records a tombstone and then
+`DELETE FROM sessions` (`sqlite_store/mod.rs:201`), so its revision is gone and `session_revision`
+answers `None`. A session that does reach a conversion ends in `publish`, which either executes
+`UPDATE sessions SET revision=max(revision+1,0)` (`legacy_migrate.rs:191`) — the revision moves —
+or bails (`session_history_changed` / `ownership changed` / `deleted during migration`, and the
+empty-identity `ensure!` that opens `publish`), and `Manager::load` turns any of those into the
+`session_history_unreadable` answer that starts at 1128, never into the cache block. A busy legacy session
+(`legacy_migrate.rs:130`) bails the same way. The only remaining entrance is a `load` that returns
+entries without touching `sessions.revision`: that is the falsifier, now with its call sites
+enumerated.
+
+Re-running the caller check this round: `grep -rn cache_display_projection agent/src` prints 1142,
+the definition at `session/manager/display_cache.rs:44`, and `session/manager/tests/display_cache.rs`
+— tests, which write the cache directly. `grep -rn cached_display_projection agent/src` prints
+1119-1121, the same handler, and the same test file. So in production the cache has one writer that
+this section shows cannot fire, and one reader, three lines above it.
+
+**Not claimed:** that the branch is useless. It is the cache's only reader on the whole-transcript
+path, and it becomes reachable the day a non-canonical session can be served without being
+converted — which is why the waiver names that change as its falsifier rather than calling the arm
+unnecessary.
+
+Re-derive the three rows from any lcov:
+
+```bash
+python3 coverage/2026-12/agent2/waiver-check.py <lcov.info>   # W14 rows added for these three
+```
+
+**Measured on `9dbf89688`'s tree** (the two tests below plus this section — its doc commit has since
+been re-written as `e5bc58c21` with the same text, the code did not move; the lane's 11 targets, one
+clean profile set, 659 s wall):
+`DA:0 2373 → 2354`, line coverage `97.564 % → 97.584 %`, `agent/src` executable lines
+`97433 → 97448`. Per file: `session/journal_reclaim.rs 77 → 56` (−21),
+`sandbox/mcp_storage.rs 27 → 20` (−7, the guard's rows), `rpc/commands/session_lifecycle.rs
+46 → 46` — this section's three rows are still exactly the three that stay dark, which the checker
+re-derives as `missed=3 [1123, 1142, 1144]`, `covered=0`. One per-file regression offsets the net:
+`fusion.rs 252 → 263` (+11 missed on the same 1230 rows), unexplained and **not** written off as
+noise — it is the round-5 handoff's first question, not a rounding note. The eleven rows are
+`536-546`, the body of `fusion::query_status`: the file is byte-identical between the two trees
+(`git diff --stat e76b26150 HEAD -- agent/src/fusion.rs` prints nothing), the dispatcher arm is
+`rpc/commands/mod.rs:76`, and no test in the crate names `get_fusion_status`, so the covering path
+is indirect — a targeted instrumented run of whatever issues that command is the check that settles
+it.
+
+**And it did not reproduce on the delivered head.** A third run of the same two tests, on
+`d48762e86` (the tree this lane hands over, `measure-r4.sh final4`, 722 s wall), reads
+`DA:0 2343` / `97.596 %` / `97471` executable lines, and `fusion.rs` is back at **252**, row for row
+identical to `after2`'s set — `filediff.py after2.json final4.json` does not list the file at all.
+So the +11/+12 in the two earlier runs of the identical file is the run-to-run class, not a
+regression: the honest statement is "eleven rows in `fusion::query_status` flip between runs of the
+same binary", and the round-5 question is what makes them flip, not what broke. The delivered run
+also picked up four environment arms in `mcp_storage.rs` (`458,460,462` temp-file failures, `656`
+the `mcp/` mkdir race), which is why it reads 27 → 19 there and 27 → 20/23 in the other two.
+
+**Stale waivers found by re-running the checker on this lcov (not retired here).** Five windows
+now have every row *covered*: W4 `sandbox/mod.rs:1041` (1059 is no longer an executable row),
+W7 `rpc/session_prompt.rs:306-314`, W9 `rpc/commands/providers.rs:370-375,389-391`,
+W10 `llm/mod.rs:439`, W12 `console.rs:335-337,593-595`. They are still inside the waived count, so
+`67 → 70` overstates the exemption by about 20 rows. Retiring them means deleting their entries
+from `waiver-check.py`'s `WAIVERS`, deleting their rows from `## Waived`, and re-deriving the
+header's arithmetic from the table — left to round 5 on purpose, because that number has to come
+from the table and not from this paragraph.
+
 ## Reproducing
 
 ```bash

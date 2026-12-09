@@ -933,3 +933,214 @@ fn the_sweep_folds_a_settled_stream_into_the_range_the_writer_would_have_written
         "the fold is idempotent and leaves no candidate behind"
     );
 }
+
+/// The sweep's four "same bytes, fewer of them" steps each sit behind their own
+/// plan read, and each is the *only* caller of its helper: the helpers were
+/// covered one at a time (`content::compress::apply`, `compress_block_bodies`,
+/// `compress_entry_bodies`), which is exactly how the sweep's own arms stayed
+/// cold with the suite green. One fixture seeds all four pending shapes — a
+/// published fold still stored as plain JSON, a sealed content body, an
+/// oversized block and an oversized entry envelope — and one sweep encodes them
+/// all, so a step that stops being reached fails here by name.
+#[test]
+fn the_sweep_encodes_every_pending_body_it_finds() {
+    use crate::session::content::journal::Writer;
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = SqliteStore::open(&dir.path().join("agent.db")).unwrap();
+    store.reserve_segmented("s").unwrap();
+    store
+        .replace(
+            "s",
+            vec![
+                json!({"id":"info","type":"session_info","timestamp":"2026-10-26T00:00:00Z",
+                        "content":{"cwd":".","model":"mock"}}),
+            ],
+        )
+        .unwrap();
+
+    // A canonical stream whose sealed body is over `COMPRESS_MIN_BODY_BYTES`:
+    // step 6 (gzip of a sealed body) is pending, and nothing else may be needed
+    // to reach it.
+    let mut writer = Writer::default();
+    let mut offset = 0i64;
+    for (index, text) in ["abc".repeat(300), "def".repeat(300), "ghi".repeat(300)]
+        .iter()
+        .enumerate()
+    {
+        let event = json!({
+            "session_id":"s","run_id":"r","epoch":1,"idx":index as i64,"session_idx":-1,
+            "run_sequence":0,"event_id":format!("s:r:1:{index}"),
+            "timestamp":"2026-10-26T00:00:00Z","event_type":"text_chunk",
+            "data":json!({"entry_id":"m","content_key":"m:text:0","content_offset":offset,
+                          "content_bytes":text.len(),"text":text}).to_string(),
+        });
+        writer.persist(&store, "s", [&event]).unwrap();
+        offset += text.len() as i64;
+    }
+    let seal = json!({
+        "session_id":"s","run_id":"r","epoch":1,"idx":3,"session_idx":-1,"run_sequence":0,
+        "event_id":"s:r:1:3","timestamp":"2026-10-26T00:00:00Z","event_type":"text_end",
+        "data":json!({"entry_id":"m","content_key":"m:text:0","content_offset":offset,
+                      "content_bytes":0,"content_seal":true}).to_string(),
+    });
+    writer.persist(&store, "s", [&seal]).unwrap();
+    store
+        .db
+        .call(|db| {
+            db.execute(
+                "INSERT OR IGNORE INTO runs(session_id,run_id,status,completed_at_ms)
+                 VALUES ('s','r','completed',1)",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+    // A fold a previous build published as plain JSON: over
+    // `SNAPSHOT_BODY_MIN_BYTES` and without a body row, which is the one shape
+    // step 3 exists for.
+    let payload = format!(
+        "{{\"run_id\":\"big\",\"cursor\":9,\"events\":[],\"note\":\"{}\"}}",
+        "padding ".repeat(300)
+    );
+    assert!(
+        payload.len() >= crate::session::journal_compaction::SNAPSHOT_BODY_MIN_BYTES,
+        "precondition: the fold is above the body threshold ({} bytes)",
+        payload.len()
+    );
+    let stored = payload.clone();
+    store
+        .db
+        .call(move |db| {
+            db.execute(
+                "INSERT INTO run_snapshots(session_id,run_id,version,cursor,payload,pricing_payloads)
+                 VALUES('s','big',1,9,?1,'{}')",
+                [stored],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+    // An oversized block (step 7) and an oversized entry envelope (step 8), both
+    // compressible text so neither helper's "not worth it" arm can absorb them.
+    let block_text = "工具输出内容".repeat(120);
+    let block_seeded = block_text.clone();
+    let metadata = json!({"marker": "envelope-kept", "padding": "内容".repeat(400)}).to_string();
+    store
+        .db
+        .call(move |db| {
+            db.execute(
+                "INSERT INTO entries(session_id,position,entry_id,entry_type,role,run_id,
+                                     timestamp_ms,metadata_json,content_json)
+                 VALUES ('s',900,'e900','message','user','r',1,?1,'[]')",
+                [metadata],
+            )?;
+            db.execute(
+                "INSERT INTO message_blocks(session_id,entry_position,ordinal,kind,text,
+                                            arguments_json,metadata_json)
+                 VALUES ('s',900,0,'tool_result',?1,NULL,'{}')",
+                [block_seeded],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(
+        store.db.call(|db| plan_entry_bodies(db)).unwrap().0,
+        1,
+        "precondition: the envelope is pending"
+    );
+    assert_eq!(
+        store.db.call(|db| plan_block_bodies(db)).unwrap().0,
+        1,
+        "precondition: the block is pending"
+    );
+
+    let report = store
+        .reclaim_settled_journals(Duration::from_secs(30), false)
+        .unwrap();
+    assert_eq!(
+        report["snapshotBodies"]["encodedRuns"], 1,
+        "step 3 must encode the published fold it just found: {report}"
+    );
+    assert!(
+        report["snapshotBodies"]["bytesAfter"].as_i64().unwrap()
+            < report["snapshotBodies"]["bytesBefore"].as_i64().unwrap(),
+        "the body is smaller than the JSON it replaced: {report}"
+    );
+    assert_eq!(
+        report["bodyEncoding"]["compressedObjects"], 1,
+        "step 6 must encode the sealed body: {report}"
+    );
+    assert!(
+        report["bodyEncoding"]["bytesAfter"].as_i64().unwrap()
+            < report["bodyEncoding"]["bytesBefore"].as_i64().unwrap(),
+        "gzip is smaller than the plaintext it replaced: {report}"
+    );
+    assert_eq!(
+        report["blockEncoding"]["compressedBlocks"], 1,
+        "step 7 must move the block's text into a body: {report}"
+    );
+    assert_eq!(
+        report["entryEncoding"]["compressedEntries"], 1,
+        "step 8 must move the entry envelope into a body: {report}"
+    );
+
+    // Every step is idempotent: the next plan finds nothing, which is what keeps
+    // `hasMore` from looping on work already done.
+    assert_eq!(
+        store.db.call(|db| plan_snapshot_bodies(db)).unwrap().0,
+        0,
+        "the encoded fold is no longer pending"
+    );
+    assert_eq!(
+        store.db.call(|db| plan_block_bodies(db)).unwrap().0,
+        0,
+        "the moved block text is no longer pending"
+    );
+    assert_eq!(
+        store.db.call(|db| plan_entry_bodies(db)).unwrap().0,
+        0,
+        "the moved envelope is no longer pending"
+    );
+
+    // The bytes are the same bytes: the fold's payload is now a stub that names
+    // its body, and the body decodes back to exactly what was published.
+    let (stub, body): (String, Vec<u8>) = store
+        .db
+        .call(|db| {
+            Ok(db.query_row(
+                "SELECT s.payload,b.body FROM run_snapshots s
+                   JOIN run_snapshot_bodies b
+                     ON b.session_id=s.session_id AND b.run_id=s.run_id
+                  WHERE s.session_id='s' AND s.run_id='big'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?)
+        })
+        .unwrap();
+    assert!(
+        stub.contains("run_snapshot_bodies"),
+        "the row keeps only the stub: {stub}"
+    );
+    assert_eq!(
+        crate::session::content::compress::decompress(&body).unwrap(),
+        payload,
+        "the stored body is the fold, byte for byte"
+    );
+    // And the projection still serves the same text the block used to hold inline.
+    assert_eq!(
+        store
+            .db
+            .call(|db| {
+                Ok(db.query_row(
+                    "SELECT text FROM resolved_message_blocks WHERE session_id='s'",
+                    [],
+                    |row| row.get::<_, String>(0),
+                )?)
+            })
+            .unwrap(),
+        block_text,
+        "same text, one row"
+    );
+}
