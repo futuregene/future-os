@@ -1502,9 +1502,6 @@ mod tests {
 mod test_support;
 
 #[cfg(test)]
-mod fake_broker;
-
-#[cfg(test)]
 mod pairing_fixture;
 
 #[cfg(test)]

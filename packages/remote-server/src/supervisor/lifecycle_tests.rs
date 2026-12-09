@@ -113,9 +113,9 @@ async fn a_relay_that_cannot_be_reached_is_reported_as_reconnecting_and_retried(
 /// machine is asleep rather than gone.
 #[tokio::test]
 async fn sleeping_tells_the_device_and_waking_brings_the_bridge_back() {
-    use super::fake_broker::FakeBroker;
     use super::pairing_fixture::Phone;
     use super::test_support::paired_host;
+    use crate::fake_broker::FakeBroker;
     use crate::secure::PairingIdentity;
     use futures::StreamExt;
     use serde_json::json;

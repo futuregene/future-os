@@ -4,10 +4,10 @@
 //! These are the paths a user drives from a phone. Each one answers on the wire,
 //! so a test can read the decision the desktop actually made rather than a
 //! function's return value.
-use super::fake_broker::FakeBroker;
 use super::pairing_fixture::Phone;
 use super::test_support::MemoryHost;
 use super::*;
+use crate::fake_broker::FakeBroker;
 use crate::secure::PairingIdentity;
 use serde_json::{json, Value};
 use std::sync::atomic::Ordering;

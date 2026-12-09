@@ -5,9 +5,9 @@
 //! and each answer has its own consequence: a mint replaces the generation, a
 //! mint that comes back already expired must not be presented, and a refusal ends
 //! the device's bridge instead of retrying forever.
-use super::fake_broker::FakeBroker;
 use super::test_support::{MemoryHost, RenewingExecutor};
 use super::*;
+use crate::fake_broker::FakeBroker;
 use crate::secure::PairingIdentity;
 use crate::types::RemotePhase;
 use std::sync::atomic::Ordering;

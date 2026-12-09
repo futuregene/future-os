@@ -6,9 +6,9 @@
 //! nothing, recency rows for one that declared `catalog_activity_v1`. Both are
 //! asserted here — through the sealed channel, because that is the only form a
 //! device ever sees.
-use super::fake_broker::FakeBroker;
 use super::pairing_fixture::Phone;
 use super::*;
+use crate::fake_broker::FakeBroker;
 use crate::secure::PairingIdentity;
 use crate::types::RemotePhase;
 use serde_json::{json, Value};

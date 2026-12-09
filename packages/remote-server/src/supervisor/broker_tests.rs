@@ -6,10 +6,10 @@
 //! redeemed over the wire, the sealed declaration that activates the channel,
 //! the presence a connected device is sent, and the retirement of a generation
 //! when the bridge stops.
-use super::fake_broker::FakeBroker;
 use super::pairing_fixture::Phone;
 use super::test_support::paired_host;
 use super::*;
+use crate::fake_broker::FakeBroker;
 use crate::secure::PairingIdentity;
 use crate::types::RemotePhase;
 use serde_json::json;

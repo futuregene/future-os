@@ -6,9 +6,9 @@
 //! payloads are plain JSON until a channel exists — so the test speaks the wire
 //! form a client actually sends, not the sealed record a paired device uses
 //! later.
-use super::fake_broker::FakeBroker;
 use super::test_support::{paired_host, MemoryHost};
 use super::*;
+use crate::fake_broker::FakeBroker;
 use crate::secure::PairingIdentity;
 use crate::services::Invitation;
 use crate::types::RemotePhase;

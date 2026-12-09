@@ -16,7 +16,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use serde_json::{json, Value};
 
-use super::fake_broker::FakeBroker;
+use crate::fake_broker::FakeBroker;
 use crate::secure;
 
 /// A paired device talking to one desktop over the fixture broker.
