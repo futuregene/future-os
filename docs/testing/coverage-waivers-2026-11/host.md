@@ -2110,3 +2110,42 @@ The recipe change this time: the catalog leg's name is
 `remote::verify_e2e::measure_catalog_activity_lane` (not `remote::catalog::…`),
 and the script now counts `test result: ok. 1 passed` lines instead of trusting
 the leg's exit code — a leg that filters everything out exits 0.
+
+### 2026-12-10 — `auto_archive.rs` 16 → 11: the foreground conversation is skipped
+
+`set_foreground_thread` is the desktop's statement of which conversation a
+person is looking at, and it had **no caller in any test** — the sweep's
+"skip the one on screen" arm could not be exercised at all, because every
+fixture passed `None` for `foreground`. It is `pub` and process-global
+(`FOREGROUND_THREAD_ID: LazyLock<RwLock<Option<String>>>`), so the test sets it,
+runs the sweep, and clears it:
+
+- two idle conversations, the first announced as foreground →
+  `archived_trees == 1`, the announced one stays `active`, the other is
+  `archived`;
+- the slot is cleared afterwards and reads `None`, because a headless host
+  never announces one and a leaked id would silently pin a conversation.
+
+Product detail the fixture had to satisfy: `auto_archive_now` returns
+immediately unless `app_settings.auto_archive_enabled` is true — the opt-in is
+the product's, not a test switch, and forgetting it makes the test measure the
+early return (`archived_trees == 0`).
+
+Remaining 11 lines are single-line short-circuit arms in the selector
+(`53`, `56`, `68-69`, `73`: empty member list, duplicate tree key, a tree with
+an active run, activity in the future or inside the idle window) and in the
+per-candidate revalidation (`105`, `119`, `122`, `132`, `134`, `137`). They stay
+as measured misses rather than being claimed: each needs a tree shape the store
+does not make easy to build (a workspace whose members disagree about the
+candidate key, or a candidate that stops being one between the two selection
+passes). `remote_host/latency_probe.rs` (162) and the four `remote/*_network.rs`
+files remain class C: their harness needs the isolated real snapshot the perf
+runner produces.
+
+**Lane anchor at `e403338be`** (worktree reset to that commit before the pass):
+`host/src` **3 438 / 85 657**, from 3 444 / 85 616. Green instrumented pass:
+**2 522 passed / 0 failed / 15 ignored** in 497.13 s, both legs `1 passed`
+(0.83 s, 2.73 s), and one plain run on the same tree: **2 522 / 0** in 492.26 s.
+Artifacts `coverage/2026-12/host9b/{ledger6.info,ledger6.log}`,
+`coverage/2026-12/host4/{autoarch.info,p9-1.log}`; recompute with
+`python3 /tmp/tot2.py coverage/2026-12/host9b/ledger6.info`.
