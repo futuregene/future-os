@@ -5,7 +5,7 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ActivityRailAccountFooter } from "./ActivityRailAccountFooter";
-import { ChatSectionMenu, ThreadItemMenu, WorkspaceHeaderMenu } from "./ActivityRailMenus";
+import { ArchivedWorkspaceMenu, ChatSectionMenu, ThreadItemMenu, WorkspaceHeaderMenu } from "./ActivityRailMenus";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -246,6 +246,114 @@ describe("workspace header menu", () => {
     });
     expect(onOpenChange).toHaveBeenCalledWith(false);
     view.unmount();
+  });
+
+  it("offers Archive workspace only for a user workspace that wired the handler", () => {
+    const onArchive = vi.fn();
+    const view = mount(createElement(WorkspaceHeaderMenu, {
+      onArchive,
+      onDelete: vi.fn(),
+      onOpenChange: vi.fn(),
+      onRename: vi.fn(),
+      onTogglePin: vi.fn(),
+      open: true,
+      workspace: workspace({ kind: "user" }),
+    }));
+    act(() => item(view.container, "Archive workspace")!.click());
+    expect(onArchive).toHaveBeenCalledWith(workspace({ kind: "user" }));
+    view.unmount();
+
+    const project = mount(createElement(WorkspaceHeaderMenu, {
+      onArchive,
+      onDelete: vi.fn(),
+      onOpenChange: vi.fn(),
+      onRename: vi.fn(),
+      onTogglePin: vi.fn(),
+      open: true,
+      workspace: workspace({ kind: "temporary" }),
+    }));
+    expect(item(project.container, "Archive workspace")).toBeUndefined();
+    project.unmount();
+  });
+});
+
+describe("archived workspace menu", () => {
+  const alpha = workspace();
+
+  function mountMenu(overrides: Partial<Parameters<typeof ArchivedWorkspaceMenu>[0]> = {}) {
+    const handlers = {
+      onDelete: vi.fn(),
+      onOpenChange: vi.fn(),
+      onRename: vi.fn(),
+      onRestore: vi.fn(),
+      onReveal: vi.fn(),
+    };
+    const view = mount(createElement(ArchivedWorkspaceMenu, { ...handlers, open: true, workspace: alpha, ...overrides }));
+    return { ...view, handlers };
+  }
+
+  it("toggles from its trigger and stops the click from reaching the heading", () => {
+    const onOpenChange = vi.fn();
+    const parentClick = vi.fn();
+    const view = mount(createElement("div", { onClick: parentClick }, createElement(ArchivedWorkspaceMenu, {
+      onDelete: vi.fn(),
+      onOpenChange,
+      onRename: vi.fn(),
+      onRestore: vi.fn(),
+      onReveal: vi.fn(),
+      open: false,
+      workspace: alpha,
+    })));
+    const trigger = view.container.querySelector<HTMLButtonElement>("button")!;
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    expect(view.container.querySelector("[role=\"menu\"]")).toBeNull();
+
+    act(() => trigger.click());
+    expect(onOpenChange).toHaveBeenCalledWith(true);
+    expect(parentClick).not.toHaveBeenCalled();
+    view.unmount();
+  });
+
+  it("runs restore / rename / reveal / select / delete on the shelf heading", () => {
+    const onSelectConversations = vi.fn();
+    const { container, handlers, unmount } = mountMenu({ onSelectConversations });
+    act(() => item(container, "Unarchive")!.click());
+    expect(handlers.onRestore).toHaveBeenCalledWith(alpha);
+    act(() => item(container, "Rename")!.click());
+    expect(handlers.onRename).toHaveBeenCalledWith(alpha);
+    act(() => item(container, "Open Folder")!.click());
+    expect(handlers.onReveal).toHaveBeenCalledTimes(1);
+    act(() => item(container, "Select chats")!.click());
+    expect(onSelectConversations).toHaveBeenCalledTimes(1);
+    act(() => item(container, "Delete")!.click());
+    expect(handlers.onDelete).toHaveBeenCalledWith(alpha);
+    expect(handlers.onOpenChange).toHaveBeenCalledWith(false);
+    expect(mocks.openPath).not.toHaveBeenCalled();
+    unmount();
+  });
+
+  it("hides Select chats without a handler and closes on Escape, focus returning to the trigger", () => {
+    const onOpenChange = vi.fn();
+    const { container, unmount } = mountMenu({ onOpenChange });
+    expect(item(container, "Select chats")).toBeUndefined();
+    const trigger = container.querySelector<HTMLButtonElement>("button")!;
+
+    act(() => {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+    expect(document.activeElement).toBe(trigger);
+    unmount();
+  });
+
+  it("closes when the pointer lands outside its layer", () => {
+    const onOpenChange = vi.fn();
+    const { unmount } = mountMenu({ onOpenChange });
+    act(() => {
+      document.body.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    });
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+    unmount();
   });
 });
 
