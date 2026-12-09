@@ -1548,4 +1548,33 @@ describe("a push this hook does not model", () => {
     }
     hook.unmount();
   });
+
+  it("says why the machines could not be re-read, and keeps the rows it has", async () => {
+    const hook = renderHook(() => useRemotePeers(true));
+    await settle();
+    listRemotePeers.mockResolvedValue([peer({ name: "Old laptop" })]);
+    await act(async () => {
+      await hook.current.refreshPeers();
+    });
+    await settle();
+    expect(hook.current.peers[0]!.name).toBe("Old laptop");
+
+    listRemotePeers.mockRejectedValue(new Error("credential book is locked"));
+    await act(async () => {
+      await hook.current.refreshPeers();
+    });
+    await settle();
+
+    // A failed re-read is not an empty list: the rows stay, and the reason is
+    // what the caller can show. A non-Error rejection still reads as something.
+    expect(hook.current.error).toBe("credential book is locked");
+    expect(hook.current.peers[0]!.name).toBe("Old laptop");
+
+    listRemotePeers.mockRejectedValue("ipc closed");
+    await act(async () => {
+      await hook.current.refreshPeers();
+    });
+    await settle();
+    expect(hook.current.error).toBe("ipc closed");
+  });
 });

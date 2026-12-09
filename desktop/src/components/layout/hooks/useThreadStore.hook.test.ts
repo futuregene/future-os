@@ -961,4 +961,202 @@ describe("useThreadStore", () => {
     expect(h.current.activeThread?.id).toBe("old");
     h.unmount();
   });
+
+  /**
+   * The refusals and the bounds the store answers rather than hides.
+   *
+   * Each one is a way the outside world can fail a read — a directory that is
+   * gone, a page that rejects, a listing that arrives behind a newer one — and
+   * what the store must do about it: nothing borrowed, no cursor advanced over a
+   * failed page, and no page from a read the reader has already replaced.
+   */
+  it("hands down no workspace when reading the conversation's own workspace fails", async () => {
+    const h = await mountStore();
+    listThreadsPage.mockResolvedValue(pageOf([thread("t1", "w-chat")]));
+    listWorkspacesPage.mockResolvedValue(workspacesPageOf([workspace]));
+    getWorkspace.mockRejectedValue(new Error("no such directory"));
+    await act(async () => {
+      await h.current.refreshStore("t1");
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(getWorkspace).toHaveBeenCalledWith("w-chat");
+    expect(h.current.activeWorkspace).toBeNull();
+    h.unmount();
+  });
+
+  it("keeps the failed page's cursor so the next attempt asks for it again", async () => {
+    const h = await mountStore();
+    listThreadsPage.mockReset();
+    listThreadsPage.mockResolvedValueOnce(pageOf([thread("r0")], "cursor-1", 62));
+    act(() => {
+      h.current.ensureScope("recent");
+    });
+    await flushAsync();
+    await flushAsync();
+    const remaining = h.current.scopeRemaining("recent");
+
+    listThreadsPage.mockRejectedValueOnce(new Error("db locked"));
+    let failure: unknown = null;
+    await act(async () => {
+      try {
+        await h.current.loadRemaining("recent");
+      }
+      catch (error) {
+        failure = error;
+      }
+    });
+
+    // The failure is the caller's to report, and the page it failed on is not
+    // skipped: the cursor is where it was, and the scope is not left "loading".
+    expect((failure as Error).message).toBe("db locked");
+    expect(h.current.scopeRemaining("recent")).toBe(remaining);
+    expect(h.current.scopeHasMore("recent")).toBe(true);
+
+    listThreadsPage.mockResolvedValueOnce(pageOf([thread("r1")], null, 62));
+    await act(async () => {
+      await h.current.loadRemaining("recent");
+    });
+    expect(listThreadsPage.mock.calls[listThreadsPage.mock.calls.length - 1]![1]).toBe("cursor-1");
+    h.unmount();
+  });
+
+  it("pages nothing for a scope nobody started", async () => {
+    const h = await mountStore();
+    listThreadsPage.mockClear();
+
+    await act(async () => {
+      await h.current.loadRemaining("recent");
+    });
+
+    // A control for a view that was never opened asks the store for nothing.
+    expect(listThreadsPage).not.toHaveBeenCalled();
+    h.unmount();
+  });
+
+  it("stops when a page hands back the cursor it was asked with", async () => {
+    const h = await mountStore();
+    listThreadsPage.mockReset();
+    listThreadsPage.mockResolvedValue(pageOf([thread("r0")], "cursor-1", 62));
+    act(() => {
+      h.current.ensureScope("recent");
+    });
+    await flushAsync();
+    await flushAsync();
+
+    listThreadsPage.mockClear();
+    await act(async () => {
+      await h.current.loadRemaining("recent");
+    });
+
+    // The bound is the cursor refusing to move: one page, not five hundred.
+    expect(listThreadsPage).toHaveBeenCalledTimes(1);
+    h.unmount();
+  });
+
+  it("drops a refresh whose answer arrives after a newer one started", async () => {
+    const h = await mountStore();
+    let releaseFirst!: () => void;
+    listActiveThreads.mockImplementationOnce(() => new Promise((resolve) => {
+      releaseFirst = () => resolve([thread("stale")]);
+    }));
+
+    let first: Promise<void> = Promise.resolve();
+    act(() => {
+      first = h.current.refreshStore();
+    });
+    await flushAsync();
+    await act(async () => {
+      await h.current.refreshStore();
+    });
+    await act(async () => {
+      releaseFirst();
+      await first;
+      await Promise.resolve();
+    });
+
+    // The older read answered late; what it read is not what the reader is
+    // looking at any more.
+    expect(h.current.threads.some(t => t.id === "stale")).toBe(false);
+    h.unmount();
+  });
+
+  it("puts the restored conversation in the store when no page holds it", async () => {
+    const restored = thread("restored", "w1");
+    listThreadsPage.mockResolvedValue(pageOf([thread("t2")]));
+    getRecentOrCreateDefaultThread.mockResolvedValue(restored);
+
+    const h = await mountStore();
+
+    // The session being restored is the one the window is about, so it is on
+    // screen even though the page it would have come from did not list it.
+    expect(h.current.threads.map(t => t.id)).toContain("restored");
+    expect(h.current.activeThreadId).toBe("restored");
+    h.unmount();
+  });
+
+  it("rebuilds the recent stream on a refresh, not just the rows", async () => {
+    const h = await mountStore();
+    listThreadsPage.mockReset();
+    listThreadsPage.mockResolvedValue(pageOf([thread("r0")], null, 1));
+    act(() => {
+      h.current.ensureScope("recent");
+    });
+    await flushAsync();
+    await flushAsync();
+    expect(h.current.recentThreadIds?.has("r0")).toBe(true);
+
+    listThreadsPage.mockResolvedValue(pageOf([thread("t1"), thread("t2")], null, 2));
+    await act(async () => {
+      await h.current.refreshStore();
+    });
+
+    // The stream is what a page returns now: a row it no longer holds leaves the
+    // view with it, and the rows that came back are in it.
+    expect(h.current.recentThreadIds?.has("r0")).toBe(false);
+    expect(h.current.recentThreadIds?.has("t1")).toBe(true);
+    h.unmount();
+  });
+
+  it("closes the conversation when a refresh is told nothing is open", async () => {
+    const h = await mountStore();
+    expect(h.current.activeThreadId).toBe("t1");
+
+    await act(async () => {
+      await h.current.refreshStore(null);
+    });
+
+    // `null` is "nothing is open", which is not "keep what is on screen".
+    expect(h.current.activeThreadId).toBeNull();
+    h.unmount();
+  });
+
+  it("says so when a refresh cannot read the store", async () => {
+    const h = await mountStore();
+    listThreadsPage.mockRejectedValue(new Error("disk gone"));
+
+    await act(async () => {
+      await h.current.refreshStore();
+    });
+
+    expect(h.current.storeError).toBe("disk gone");
+    h.unmount();
+  });
+
+  it("keeps the open conversation a page omits while the store still holds it", async () => {
+    const h = await mountStore();
+    expect(h.current.activeThreadId).toBe("t1");
+
+    listThreadsPage.mockResolvedValue(pageOf([thread("t2")]));
+    await act(async () => {
+      await h.current.refreshStore();
+    });
+
+    // A page is not the whole store: the open row stays, and with it the
+    // selection — nothing was deleted, it is simply not on this page.
+    expect(h.current.threads.map(t => t.id)).toContain("t1");
+    expect(h.current.activeThreadId).toBe("t1");
+    h.unmount();
+  });
 });

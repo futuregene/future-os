@@ -91,3 +91,38 @@ describe("conversation tree", () => {
     expect(treeMemberIds(rows, "missing")).toEqual([]);
   });
 });
+
+/**
+ * The two shapes the fork relation can hold that have no row to hang on.
+ *
+ * A parent that is no longer in the list (archived, deleted on another machine)
+ * leaves its fork with nothing to attach to, and a ring (a parent chain that
+ * comes back to where it started, which a bad import can produce) would otherwise
+ * be walked forever. Both are the reason the walk is a bounded stack with a
+ * visited set rather than a recursion: the archive of such a row must still
+ * finish, and must still name exactly the rows it can reach.
+ */
+describe("treeMemberIds on a broken lineage", () => {
+  it("treats a thread whose parent is gone as the root of its own tree", () => {
+    const rows = [thread("orphan", "deleted-session"), thread("child", "orphan")];
+
+    // The parent is not in the list, so the orphan keeps no edge to it — and the
+    // archive of the orphan still takes its own child.
+    expect(threadParentIds(rows).has("orphan")).toBe(false);
+    expect(new Set(treeMemberIds(rows, "orphan"))).toEqual(new Set(["orphan", "child"]));
+    // Archiving the *child* takes only itself: its parent is not its descendant.
+    expect(treeMemberIds(rows, "child")).toEqual(["child"]);
+  });
+
+  it("terminates on a ring and names each member once", () => {
+    // "a" names "b" as its parent and "b" names "a": a cycle that only a malformed
+    // import (or a hand-edited journal) produces, and that must not hang the
+    // archive dialog.
+    const rows = [thread("a", "b"), thread("b", "a")];
+
+    const members = treeMemberIds(rows, "a");
+    expect(members).toEqual(["a", "b"]);
+    // No duplicates: the visited set is what ends the walk.
+    expect(new Set(members).size).toBe(members.length);
+  });
+});

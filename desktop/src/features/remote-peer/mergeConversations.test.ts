@@ -963,6 +963,75 @@ describe("mergeRemoteSessionDelta", () => {
     expect(merged[0]?.workspacePinned).toBe(true);
     expect(merged[0]?.workspaceOrderedAt).toBe(42);
   });
+
+  /**
+   * A row that arrives *with* its workspace's entry takes that entry, even when
+   * nothing about the row itself changed.
+   *
+   * This is the path a renamed or re-pinned workspace takes: the host sends the
+   * dictionary and the row in one packet, and the name on the row must come from
+   * the dictionary rather than from whatever the row itself omitted — otherwise a
+   * rename would need a second packet to be visible.
+   */
+  it("takes the workspace entry a packet carries with the row", () => {
+    const merged = mergeRemoteSessionDelta([], {
+      rows: [row("a", { workspaceId: "w1", lastMessageAt: 10 })],
+      removed: [],
+      full: true,
+      dictionary: [{ id: "w1", name: "新名字", pinned: true, orderedAt: 42 }],
+    });
+
+    expect(merged[0]).toMatchObject({
+      workspaceId: "w1",
+      workspaceName: "新名字",
+      workspaceOrderedAt: 42,
+      workspacePinned: true,
+    });
+  });
+
+  /**
+   * A malformed dictionary costs the dictionary, not the rows.
+   *
+   * The host builds it, and a host that sent a half-written one (an entry that is
+   * null, a number, or an entry without an id) must not take the conversation list
+   * down with it: entries that cannot be addressed are dropped and the rows keep
+   * the workspace fields they already had.
+   */
+  it("ignores dictionary entries that cannot be addressed", () => {
+    const merged = mergeRemoteSessionDelta(
+      [row("a", { workspaceId: "w1", workspaceName: "旧名字" })],
+      {
+        rows: [],
+        removed: [],
+        full: false,
+        dictionary: [null, 42, "w1", { name: "no id" }, { id: "" }, { id: "w1", name: "新名字" }] as never,
+      },
+    );
+
+    expect(merged).toHaveLength(1);
+    expect(merged[0]?.workspaceName).toBe("新名字");
+  });
+
+  /** A held row in a workspace the dictionary no longer lists keeps what it has. */
+  it("leaves a row whose workspace the dictionary does not list alone", () => {
+    const merged = mergeRemoteSessionDelta(
+      [
+        row("kept", { workspaceId: "w_gone", workspaceName: "还在" }),
+        row("moved", { workspaceId: "w1", workspaceName: "旧名字" }),
+      ],
+      {
+        rows: [],
+        removed: [],
+        full: false,
+        dictionary: [{ id: "w1", name: "新名字" }],
+      },
+    );
+
+    const byId = new Map(merged.map(item => [item.sessionId, item]));
+    // The workspace that left the dictionary is not an instruction to forget it.
+    expect(byId.get("kept")?.workspaceName).toBe("还在");
+    expect(byId.get("moved")?.workspaceName).toBe("新名字");
+  });
 });
 
 /**

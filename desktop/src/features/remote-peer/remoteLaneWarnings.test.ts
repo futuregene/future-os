@@ -90,3 +90,66 @@ describe("warnRemoteLane", () => {
     expect(lines()).toHaveLength(3);
   });
 });
+
+/**
+ * What a non-Error failure looks like in the line.
+ *
+ * The lane reports what it was handed, and what it is handed is whatever the
+ * transport threw: an `Error` (covered above), a plain string, a serialisable
+ * value, or something that cannot be serialised at all. Each must still produce a
+ * readable detail rather than "undefined" or a second throw inside the reporter.
+ */
+describe("describing a value that is not an Error", () => {
+  it("prints a string as it is", () => {
+    warnRemoteLane("desktop_a", "sess_1", "the event lane was reset", { error: "socket closed" });
+    expect(lines()[0]).toContain("(socket closed)");
+    expect(lines()[0]).not.toContain("[object");
+  });
+
+  it("serialises a structured value", () => {
+    warnRemoteLane("desktop_a", "sess_1", "the event lane was reset", { error: { code: 4401 } });
+    expect(lines()[0]).toContain("({\"code\":4401})");
+  });
+
+  /**
+   * A value `JSON.stringify` refuses (a cycle, a BigInt) is the one case the
+   * reporter cannot format — and the case where throwing would replace the
+   * warning the reader needs with a stack trace from the reporter itself.
+   */
+  it("falls back to String() for a value that cannot be serialised", () => {
+    const cyclic: Record<string, unknown> = {};
+    cyclic.self = cyclic;
+
+    expect(() => warnRemoteLane("desktop_a", "sess_1", "the event lane was reset", { error: cyclic })).not.toThrow();
+    expect(lines()).toHaveLength(1);
+    expect(lines()[0]).toContain("([object Object])");
+    expect(lines()[0]).toContain("the event lane was reset");
+
+    warnRemoteLane("desktop_a", "sess_1", "another reason", { error: 10n });
+    expect(lines()[1]).toContain("(10)");
+  });
+});
+
+/**
+ * The memory of what was already said is bounded.
+ *
+ * A session that leaves hundreds of conversations' runs failing would otherwise
+ * hold one key per run for the life of the window. Reaching the cap forgets
+ * everything, which costs at most one repeated line per reason still in play — and
+ * the alternative (never forgetting) is why this is asserted: the clearing is the
+ * only reason the map cannot grow without bound.
+ */
+it("forgets what was said rather than grow past its limit", () => {
+  for (let index = 0; index < 512; index++)
+    warnRemoteLane("desktop_a", "sess_1", `reason ${index}`);
+
+  expect(lines()).toHaveLength(512);
+
+  // The line that crosses the limit clears the map first, so it is said — and
+  // because the map is now empty, a reason said at the start is said again.
+  warnRemoteLane("desktop_a", "sess_1", "one more reason");
+  expect(lines()).toHaveLength(513);
+  warnRemoteLane("desktop_a", "sess_1", "reason 0");
+  expect(lines()).toHaveLength(514);
+  expect(lines()[513]).toContain("reason 0");
+});
