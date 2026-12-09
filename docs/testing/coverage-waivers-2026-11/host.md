@@ -1646,3 +1646,23 @@ measures the lock queue, not the code: thirteen consecutive validator runs
 failed with `timeout after 120000ms` and not one carried a test verdict. Use
 `lane-check.py` (seconds, deterministic, red on real drift) as the per-turn
 gate; run the full suite off the per-turn path.
+
+### Reconciliation with §14, and what stayed OPEN (verified 2026-12-09)
+
+- **The two 2026-12 numbers are on one scale.** `future-host` declares exactly one
+  target — `[lib] path = "src/lib.rs"` (`host/Cargo.toml:8`), with no `[[bin]]` and no
+  `host/tests/` — so `cargo llvm-cov -p future-host` and `--lib` compile the same target
+  set and differ only in filter. §14's **5 177** (`8567e7414`) and this section's
+  **4 837** (`d1fdf1bdd`) are therefore comparable: the campaign closed **340** lines
+  between them, and no part of that drop is a scope artefact.
+- **`serve`'s panic arm needs a seam, not a fixture.** `execute`'s only panics are mutex
+  `unwrap`s (`fusion.rs:269, 599, 642, 1190, 1218`); nothing a fixture writes can poison
+  them, so `fusion.rs:121` (`Err(_) => "Fusion executor panicked…"`) stays **OPEN**
+  until a deliberately panicking executor exists under `cfg(test)`. A test that
+  manufactured a poisoned lock would be measuring the harness, not the product.
+- **The duplicate fusion fixture is settled in code but not in git history.**
+  `host/src/fusion/{fixture.rs, execute_tests.rs}` are present on `test/cov2-host`
+  (`aef5105fa` … `380612c3c`) and **absent from `dev-huichen`**: the round's fixture
+  tests are written but unmerged, carried by three commits (`3df7b4679`, `bf46294b3`,
+  `380612c3c`) that need their author — or the PR sweep — to land before this lane's
+  numbers include them.
