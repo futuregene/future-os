@@ -591,7 +591,7 @@ it("toggles a multi answer and replaces a single one", () => {
     // Picking a second row adds it to the answer…
     act(() => chip.click());
     act(() => menuRow("补一张流程图")!.click());
-    expect(onUpdateChoice.mock.calls.at(-1)![1]).toEqual({ ...multi, selectedIds: ["forest", "flow"] });
+    expect(onUpdateChoice.mock.calls[onUpdateChoice.mock.calls.length - 1]![1]).toEqual({ ...multi, selectedIds: ["forest", "flow"] });
 
     // …and pressing a row that is already picked takes it out. The row's own
     // answer still lists only "forest" (a stub does not re-render), so the pick
@@ -599,7 +599,7 @@ it("toggles a multi answer and replaces a single one", () => {
     // second copy of it.
     act(() => chip.click());
     act(() => menuRow("重画森林图")!.click());
-    expect(onUpdateChoice.mock.calls.at(-1)![1]).toEqual({ ...multi, selectedIds: [] });
+    expect(onUpdateChoice.mock.calls[onUpdateChoice.mock.calls.length - 1]![1]).toEqual({ ...multi, selectedIds: [] });
   }
   finally {
     panel.cleanup();
@@ -618,7 +618,7 @@ it("replaces rather than adds on a single-select answer", () => {
     act(() => menuRow("补一张流程图")!.click());
     // One pick, not both: a single-select answer with two picks is a row the
     // host would refuse to read.
-    expect(onUpdateChoice.mock.calls.at(-1)![1]).toEqual({ ...ANSWER, selectedIds: ["flow"] });
+    expect(onUpdateChoice.mock.calls[onUpdateChoice.mock.calls.length - 1]![1]).toEqual({ ...ANSWER, selectedIds: ["flow"] });
   }
   finally {
     panel.cleanup();
