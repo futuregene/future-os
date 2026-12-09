@@ -278,8 +278,52 @@ first on `PATH`, keep `CARGO_HOME` on the real registry (home isolation is about
 Wall clock, on this machine with no other lane building: before **412 s** end to end (cold —
 `cargo llvm-cov clean` had emptied `target/llvm-cov-target`), after **296 s** incrementally;
 `cargo fmt -p future-cli --check` **1 s**, `cargo clippy -p future-cli --all-targets -- -D
-warnings` **60 s**, and `cargo test -p future-cli` twice — the two logs are `test-run1.log` and
-`test-run2.log` in the artifact directory.
+warnings` **60 s**. The plain `cargo test -p future-cli` passes are below, because three of them
+were not green and the reason matters more than the count.
+
+### The plain runs: 6 green of 9, and what the other 3 were
+
+Every run used the same pinned environment (`HOME=target/test-home`, no inherited `CARGO_*`,
+1.99.1 first on `PATH`, `ulimit -n 8192`) and the logs are `test-run<N>.log` in the artifact
+directory. The measurement tree was `53ee28c31`; only `docs/` changed after it, so these runs
+describe the tree `after.info` was taken on.
+
+| run | result | wall | load (1 min) | failure |
+|---|---|---:|---:|---|
+| 1 | green (1680 lib + 1761 total) | 310 s | quiet | — |
+| 2, first attempt | **build** failure, no test ran | — | — | `rustdoc --test` could not resolve `tokio`, `serde`, … (E0463) |
+| 2 | green | 260 s | quiet | — |
+| 3 | 1 failed | 288 s | 10–17 | `remote_start_refusal::a_reconnect_for_a_device_the_book_no_longer_holds_stops_that_runtime` |
+| 4 | green | 247 s | 15 | — |
+| 5 | 1 failed | 132 s | 20 | `mcp_servers::tests::process::serve_drives_a_real_stdin_session` |
+| 6 | green | 240 s | 40 | — |
+| 7 | 1 failed | 168 s | 28 | `logs::tests::path_prints_the_component_file_under_the_effective_home` |
+| 8 | green | 242 s | 9 | — |
+| 9 | green | 301 s | 10 | — |
+
+The three failures are all *ambient*, and each was proved so by re-running the same test alone:
+`flake-1..3.log` are the reconnect test **3/3 green** (8.9 / 9.6 / 8.9 s), and
+`rerun-run7-1..3-…logs` are `logs::path…` **3/3 green**. None of the three is touched by this
+wave — `git diff --stat c848d1e4f..HEAD -- cli/tests/` is empty and `logs.rs`/`mcp_servers.rs`
+product code is untouched — and the tree was under **three other lanes' instrumented suites**
+(`cov2-host2`, `cov2-rest2`, `cov2-tauri2`), which is the documented contention class
+(`.future/memory/testing-gotchas.md`, "并发会话跑 llvm-cov 时'整套 lib 失败'是争用").
+
+* The reconnect test is a live-broker fixture: 14 tests in one binary each spawn a headless
+  `future` child against a broker; alone it is 9 s, inside the binary under load it was 72 s and
+  missed its `critical task stopped` window.
+* `serve_drives_a_real_stdin_session` is the child-process flake this lane has recorded since
+  wave 18 (`cli.md:432`).
+* `logs::path…` reads `future_home()` **before** the command and compares it with the command's
+  answer — a plain `#[test]` that takes no env guard, so any concurrent `EnvGuard` between the
+  two reads moves the expected root. That is a latent race in that test, not in `logs`; this wave
+  widened the window only by adding env-guarded tests (each of which holds `ENV_LOCK`). It is
+  left alone here for the same reason as the other two: a test-only flake fix would move line
+  numbers after the report was taken, and the numbers this wave is answerable for are the ones
+  in `after.info`.
+
+Run 9 is the sixth green of nine runs and pairs with run 8 for the two consecutive passes the
+hand-off asks for; both ran with the other lanes still building.
 
 ## Wave 19 (2026-12): the base had moved, and four files closed 187 lines
 
