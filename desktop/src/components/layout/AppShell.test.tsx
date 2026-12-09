@@ -8,6 +8,7 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { hasCommandHandler, runCommand } from "../../features/keyboard/commands";
 import { resetAllCommandBindings, setCommandBinding } from "../../features/keyboard/shortcuts";
 import { forgetHostCatalogue, warmHostCatalogue } from "../../features/remote-peer/remoteHostCatalog";
+import i18n from "../../i18n";
 import { defaultAgentModelId } from "../../integrations/agent/agentClient";
 import { AppShell } from "./AppShell";
 
@@ -4461,6 +4462,61 @@ describe("app shell archive follow-ups", () => {
     act(() => guide().onView());
     expect(guide().visible, "accepting closes it too").toBe(false);
     expect(rail().active, "the guide's own call to action lands on the conversation list").toBe("chat");
+    view.unmount();
+  });
+});
+
+/**
+ * "There is no model to send with" is a choice, and the shell owns it.
+ *
+ * The dialog is where an install with no account and no provider is told what
+ * to do, so the wiring that raises it — the transcript's own answer, not a
+ * disabled send button — and the three routes out of it are the shell's.
+ */
+describe("the shell's no-model dialog", () => {
+  it("opens from the transcript's answer and routes every row out of it", () => {
+    const view = mount(<AppShell />);
+    const dialog = () => view.container.querySelector("[role=dialog]");
+    expect(dialog(), "nothing to answer before a send is attempted").toBeNull();
+
+    // The transcript is the one that learns a send has no model behind it.
+    act(() => (children.agentThread as { onNeedsModel: () => void }).onNeedsModel());
+    expect(dialog(), "the answer is a choice, not a held button").not.toBeNull();
+
+    act(() => railButton(view.container, i18n.t("common:cancel")).click());
+    expect(dialog(), "cancelling leaves the transaction where it was").toBeNull();
+
+    // The recommended row takes the reader to the model list it needs.
+    act(() => (children.agentThread as { onNeedsModel: () => void }).onNeedsModel());
+    act(() => railButton(view.container, i18n.t("agent:modelSetup.openModels")).click());
+    expect(children.settingsDialog).toMatchObject({ initialTab: "models", open: true });
+    expect(dialog(), "the dialog stands down once settings has the question").toBeNull();
+
+    // …and the other row takes them to their own provider keys.
+    act(() => (children.agentThread as { onNeedsModel: () => void }).onNeedsModel());
+    act(() => railButton(view.container, i18n.t("agent:modelSetup.configureOwn")).click());
+    expect(children.settingsDialog).toMatchObject({ initialTab: "providers", open: true });
+    view.unmount();
+  });
+
+  it("reopens the onboarding gate to sign in, from the dialog and the composer", () => {
+    const view = mount(<AppShell />);
+    act(() => (children.agentThread as { onNeedsModel: () => void }).onNeedsModel());
+    // Signing in is the account flow's own door: the gate is what holds it.
+    act(() => (children.agentThread as { onSignIn: () => void }).onSignIn());
+    expect(mocks.emit).toHaveBeenCalledWith("show-onboarding", undefined);
+    expect(view.container.querySelector("[role=dialog]"), "the question is answered elsewhere").toBeNull();
+    view.unmount();
+  });
+
+  it("raises the same dialog from the new-conversation composer", () => {
+    const view = mount(<AppShell />);
+    // The rail's own "new conversation" is what puts the composer on screen.
+    act(() => rail().onNewChat());
+    const composer = children.newConversation as { onNeedsModel: () => void } | null;
+    expect(composer, "the composer is on screen").not.toBeNull();
+    act(() => composer!.onNeedsModel());
+    expect(view.container.querySelector("[role=dialog]")).not.toBeNull();
     view.unmount();
   });
 });
