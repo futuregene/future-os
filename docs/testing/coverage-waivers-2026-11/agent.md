@@ -120,6 +120,50 @@ message events → `fusion_delivery` metadata → `after_tools` reset), which ne
 not another fixture. The full A/B/C/D split with the seam inventory is
 `coverage/2026-12/agent2/classification.md`.
 
+## 2026-12 round 4: three dead arms in `get_session_entries` (3 rows)
+
+`rpc/commands/session_lifecycle.rs` has kept **3** `DA:0` rows — `1123`, `1142`, `1144` — through
+every round so far. They are one claim, not three: the display-projection cache this handler reads
+and writes cannot hold an entry for the session that reaches it. This section adds them to the
+waived count above (67 → 70); the header's open/waived arithmetic is not re-derived here.
+
+| # | file:line | lines | category | construct | falsifier |
+|---|---|---:|---|---|---|
+| 14 | `rpc/commands/session_lifecycle.rs:1123` | 1 | **W2** (defensive dead arm) | `entries` — the cache-hit arm of `let entries = if let Some(entries) = cached` | make `Manager::load` stop moving the revision of a legacy session: the arm then runs, and `a_legacy_session_is_served_whole_once_and_materialized_by_that_read` fails first, on its own `after != revision` assertion |
+| 15 | `rpc/commands/session_lifecycle.rs:1142` | 1 | **W2** | `session_manager.cache_display_projection(session_id, after, projected.clone())` — the write that only happens when the read did **not** move the revision | same falsifier: any session that reaches line 1118 with `revision_before == revision_after` runs it |
+| 16 | `rpc/commands/session_lifecycle.rs:1144` | 1 | **W6** (ghost line) | the closing brace of `if let (Some(before), Some(after)) = (…)` | follows 15 by construction — it records a hit only on the path that enters the block, so it is falsified by 15's falsifier and by nothing else |
+
+**The mechanism, in three steps.**
+
+1. Lines 1110–1117 answer *before* the unbounded read: `storage_format` either reports
+   `FORMAT_VERSION` — `history_paging_required`, return — or fails, and returns. The `_ => {}` at
+   1116 is therefore a **legacy-format** session, the only kind that reaches 1118.
+2. Serving a legacy session is what materializes it. `session_manager.load` converts it through the
+   canonical writer, so the revision the read ends at is not the revision it started at. That is
+   measured, not assumed: `rpc/commands/session_lifecycle_tests.rs:3055`
+   (`a_legacy_session_is_served_whole_once_and_materialized_by_that_read`) asserts
+   `after != revision`, and that the *next* unbounded read is refused with
+   `history_paging_required` because the session is canonical by then. The same test asserts the
+   positive control for row 14: `cached_display_projection(session, revision_before)` is `None`
+   before the read.
+3. With both `Some`, `*before == after` is therefore false, and with either `None` the block is
+   skipped: 1142 never writes, and 1144 — the brace that closes it — never records a hit.
+   `cache_display_projection` has exactly one caller in the crate (`grep -rn cache_display_projection
+   agent/src` → this line plus `session/manager/display_cache.rs` and its own tests), so nothing
+   else can seed a projection for a revision that this handler would then hit: row 14 is the same
+   claim one step earlier.
+
+**Not claimed:** that the branch is useless. It is the cache's only reader on the whole-transcript
+path, and it becomes reachable the day a non-canonical session can be served without being
+converted — which is why the waiver names that change as its falsifier rather than calling the arm
+unnecessary.
+
+Re-derive the three rows from any lcov:
+
+```bash
+python3 coverage/2026-12/agent2/waiver-check.py <lcov.info>   # W14 rows added for these three
+```
+
 ## Reproducing
 
 ```bash
