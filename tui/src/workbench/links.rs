@@ -688,13 +688,10 @@ mod tests {
             Some(LinkTarget::Url("mailto:tui@example.invalid".into()))
         );
         // `~/` starts at the reader's home, not at the conversation's directory.
-        let home = std::env::var_os("HOME").expect("the lane runs with a home directory");
+        let home = home_dir().expect("the lane runs with a home directory");
         let path = local_path("~/notes/shot.png", &cwd).expect("a home path resolves");
         assert!(Path::new(&path).is_absolute(), "{path}");
-        assert_eq!(
-            Path::new(&path),
-            PathBuf::from(&home).join("notes/shot.png")
-        );
+        assert_eq!(Path::new(&path), home.join("notes/shot.png"));
         fs::remove_dir_all(&cwd).ok();
     }
 

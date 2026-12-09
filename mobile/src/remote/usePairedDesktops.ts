@@ -57,17 +57,6 @@ export interface PairedDesktops {
   unpair(): Promise<void>;
   removeDesktop(desktopId: string): Promise<void>;
   /**
-   * Drop a pairing the *desktop* ended.
-   *
-   * The same local result as `removeDesktop`, without asking the platform to
-   * revoke anything: there is nothing left to revoke, and queuing a revoke for
-   * a credential the desktop already killed would keep a retry alive for no
-   * one's benefit. Anything the phone staged for that machine — a pending
-   * prompt, a continuation, a queued revoke from an earlier local removal — goes
-   * with it.
-   */
-  forgetDesktop(desktopId: string): Promise<void>;
-  /**
    * Ask the platform whether a pairing still exists.
    *
    * Resolves while it does (with a fresh JWT the caller may ignore — the
@@ -191,6 +180,16 @@ export function usePairedDesktops({
     setClaimedCredentials(claimed);
     await refreshDesktops();
     setActiveDesktopId(claimed.expectedDesktopId);
+    // Pairing a machine that is *already* held remounts its runtime instead of
+    // leaving the old one in place. A runtime reads its credentials once, when
+    // it mounts, so the one from the previous pairing would keep the credential
+    // the desktop has just retired — and a machine whose pairing ended (kept in
+    // the list so its page can say so) would stay `revoked` after being paired
+    // again, with the new credential sitting unread in storage.
+    setGenerations((current) => ({
+      ...current,
+      [claimed.expectedDesktopId]: (current[claimed.expectedDesktopId] ?? 0) + 1,
+    }));
   }, [refreshDesktops]);
 
   const selectDesktop = useCallback(async (desktopId: string) => {
@@ -235,16 +234,6 @@ export function usePairedDesktops({
     await refreshCredentials(credentials);
   }, []);
 
-  const forgetDesktop = useCallback(async (desktopId: string) => {
-    const stored = await loadCredentials(desktopId);
-    if (!stored) return;
-    await clearCredentials(stored.pairId);
-    await discardPendingPrompt(stored.pairId);
-    await discardPendingContinuation(stored.pairId);
-    await clearPendingRevoke(stored.pairId);
-    await refreshDesktops();
-  }, [refreshDesktops]);
-
   const renameDesktop = useCallback(async (desktopId: string, name: string) => {
     await renameStoredDesktop(desktopId, name);
     await refreshDesktops();
@@ -270,7 +259,6 @@ export function usePairedDesktops({
     pair,
     unpair,
     removeDesktop,
-    forgetDesktop,
     verifyPairing,
     renameDesktop,
     labelDesktop,

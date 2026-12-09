@@ -6,7 +6,15 @@ pub mod content_capability;
 mod credentials;
 pub mod diagnostics;
 mod error;
+
 pub mod events;
+/// An in-process NATS server for end-to-end tests.
+///
+/// `future-remote-client`'s tests drive this crate's real bridge through it, so
+/// it is `pub` behind the feature rather than test-only: a test binary in
+/// another crate cannot see `#[cfg(test)]` code.
+#[cfg(any(test, feature = "test-support"))]
+pub mod fake_broker;
 pub mod health;
 pub mod lean;
 pub mod lifecycle;

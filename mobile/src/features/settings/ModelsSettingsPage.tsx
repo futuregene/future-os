@@ -3,7 +3,7 @@ import { ChevronDown, ChevronRight } from "lucide-react-native";
 import { Pressable, SectionList, StyleSheet, Switch, Text, TextInput, View } from "react-native";
 import { useTranslation } from "react-i18next";
 import { useRemoteControls } from "../../remote/RemoteContext";
-import { modelReference, type DesktopSettings, type RemoteModel } from "../../remote/types";
+import { modelReference, isModelPickerVisible, localizedModelDescription, type DesktopSettings, type RemoteModel } from "../../remote/types";
 import { spacing } from "../../theme/tokens";
 import { createThemedStyles, useTheme } from "../../theme/ThemeContext";
 import { ResourceStatus, SettingsSwitch, useSettingsStyles } from "./SettingsPrimitives";
@@ -61,7 +61,7 @@ export function ModelsSettingsPage({ settings, disabled, onChange }: {
   const settingsStyles = useSettingsStyles();
   const styles = useStyles();
   const { colors } = useTheme();
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const remote = useRemoteControls();
   const resource = useDesktopResource(remote.listSettingsModels, remote.desktopSettingsRevision, remote.desktopReadable);
   // The desktop's own view, read for provider display names only. Whether a
@@ -83,8 +83,33 @@ export function ModelsSettingsPage({ settings, disabled, onChange }: {
    * authority: a refused write falls back to what it holds.
    */
   const [pendingHidden, setPendingHidden] = useState<ReadonlySet<string> | null>(null);
-  const hidden = pendingHidden
-    ?? new Set<string>(settings?.hiddenModels ?? []);
+  // Memoised because they feed the `visibility` memo below: an inline
+  // `pending ?? new Set(...)` is a new object on every render, which would make
+  // that memo re-run for nothing (and `react-hooks/exhaustive-deps` refuses it).
+  const hidden = useMemo(
+    () => pendingHidden ?? new Set<string>(settings?.hiddenModels ?? []),
+    [pendingHidden, settings?.hiddenModels],
+  );
+  /**
+   * The other half of an "on": a platform model the user turned on is recorded
+   * in `enabledModels`, because the picker lists one only when the platform
+   * recommends it or the reader enabled it. Held here for the same reason as the
+   * hidden list — the snapshot only moves after a round trip.
+   */
+  const [pendingEnabled, setPendingEnabled] = useState<ReadonlySet<string> | null>(null);
+  const enabled = useMemo(
+    () => pendingEnabled ?? new Set<string>(settings?.enabledModels ?? []),
+    [pendingEnabled, settings?.enabledModels],
+  );
+  const visibility = useMemo(
+    () => ({
+      hiddenModels: [...hidden],
+      enabledModels: [...enabled],
+      entitledModels: settings?.entitledModels,
+    }),
+    [hidden, enabled, settings?.entitledModels],
+  );
+  const isVisible = (model: RemoteModel) => isModelPickerVisible(model, visibility);
   // Adjust during render rather than in an effect: the overlay exists only
   // until a snapshot that already carries the write arrives, and re-syncing it
   // in an effect would paint one frame of the old value first.
@@ -92,6 +117,7 @@ export function ModelsSettingsPage({ settings, disabled, onChange }: {
   if (seenSnapshot !== settings?.hiddenModels) {
     setSeenSnapshot(settings?.hiddenModels);
     if (pendingHidden !== null) setPendingHidden(null);
+    if (pendingEnabled !== null) setPendingEnabled(null);
   }
 
   const needle = query.trim().toLowerCase();
@@ -117,15 +143,37 @@ export function ModelsSettingsPage({ settings, disabled, onChange }: {
     }).sort((left, right) => left.title.localeCompare(right.title));
   }, [folded, needle, providerNames, resource.data, searching]);
 
+  /**
+   * Turn one model on or off.
+   *
+   * Off is always recorded in `hiddenModels` (an explicit off beats a
+   * recommendation) and drops any `enabledModels` entry it had. On removes it
+   * from `hiddenModels` and — for a platform model the platform does not
+   * recommend — records it in `enabledModels`, which is what makes it appear in
+   * the picker. A model the reader connected themselves needs no entry: it is
+   * visible unless turned off.
+   */
   const setVisibility = (models: RemoteModel[], visible: boolean) => {
     if (!settings || disabled) return;
-    const next = new Set(hidden);
-    for (const model of models) {
-      if (visible) next.delete(modelReference(model));
-      else next.add(modelReference(model));
+    const keys = models.map(modelReference);
+    const keySet = new Set(keys);
+    if (!visible) {
+      const nextHidden = new Set(hidden);
+      for (const key of keys) nextHidden.add(key);
+      const nextEnabled = new Set([...enabled].filter(key => !keySet.has(key)));
+      setPendingHidden(nextHidden);
+      setPendingEnabled(nextEnabled);
+      onChange({ hiddenModels: [...nextHidden], enabledModels: [...nextEnabled] });
+      return;
     }
-    setPendingHidden(next);
-    onChange({ hiddenModels: [...next] });
+    const nextHidden = new Set([...hidden].filter(key => !keySet.has(key)));
+    const toEnable = models
+      .filter(model => model.provider === "future" && !model.recommended)
+      .map(modelReference);
+    const nextEnabled = new Set([...enabled, ...toEnable]);
+    setPendingHidden(nextHidden);
+    setPendingEnabled(nextEnabled);
+    onChange({ hiddenModels: [...nextHidden], enabledModels: [...nextEnabled] });
   };
   const toggleFolded = (id: string) => setFolded(current => {
     const next = new Set(current);
@@ -150,7 +198,7 @@ export function ModelsSettingsPage({ settings, disabled, onChange }: {
       <ResourceStatus loading={resource.loading} failed={resource.failed} onReload={() => void resource.reload()} />
     </View>}
     renderSectionHeader={({ section }) => {
-      const hiddenCount = section.models.filter(model => hidden.has(modelReference(model))).length;
+      const hiddenCount = section.models.filter(model => !isVisible(model)).length;
       const description = hiddenCount > 0
         ? `${t("desktopSettings.providerModelCount", { count: section.models.length })} · ${t("desktopSettings.hiddenModelCount", { count: hiddenCount })}`
         : t("desktopSettings.providerModelCount", { count: section.models.length });
@@ -158,11 +206,14 @@ export function ModelsSettingsPage({ settings, disabled, onChange }: {
         foldDisabled={searching} onFold={() => toggleFolded(section.id)}
         onChange={visible => setVisibility(section.models, visible)}
         title={section.title || t("desktopSettings.models")}
-        value={section.models.every(model => !hidden.has(modelReference(model)))} />;
+        value={section.models.every(model => isVisible(model))} />;
     }}
     renderItem={({ item }) => <View style={styles.model}>
-      <SettingsSwitch label={item.label || item.id} description={item.id}
-        value={!hidden.has(modelReference(item))} disabled={rowsDisabled}
+      <SettingsSwitch
+        label={item.label || item.id}
+        description={localizedModelDescription(item, i18n.language) ?? item.id}
+        value={isVisible(item)}
+        disabled={rowsDisabled}
         onChange={visible => setVisibility([item], visible)} />
     </View>}
     ListEmptyComponent={!resource.loading

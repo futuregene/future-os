@@ -6,8 +6,8 @@ column and hit counts are not used for anything here.
 
 | | value |
 |---|---|
-| result file | `/Users/geilige/future-os/coverage/2026-12/tui3/final2.info` |
-| counting command | `python3 coverage/tools/lcov-missed.py final2.info --filter tui/src --json final2-missed.json` |
+| result file | `/Users/geilige/future-os/coverage/2026-12/tui3/final.info` (the run that printed 1 031; round 4 supersedes it with `coverage/2026-12/tui4/final2.info`, see the last section) |
+| counting command | `python3 coverage/tools/lcov-missed.py final.info --filter tui/src --json final-missed.json` |
 | executable lines (tui/src) | 68 446 |
 | hit | 67 415 |
 | **DA:0** | **1 031** |
@@ -506,3 +506,276 @@ is recorded here rather than "fixed" by deleting benchmarks.
 28 lines added to its test module, so the old anchors (1282-1295, 1984-1996)
 now read at 1327-1340 and 2007-2042. Both are why the numbers above are quoted
 per-file and the instruction "compare line sets, not totals" stays in force.
+
+## Round 4 — the 73 lines `seams.md` said needed only tests, and O1/O2 re-verified
+
+Round 4 took `coverage/2026-12/tui3/seams.md` §2 at its word: of the 510 lines
+left in `live.rs`/`run.rs`, **73 needed no product surface at all** (36 in
+`run.rs`, 37 in `live.rs`), and 149 were `#[ignore]` meters whose zero belongs to
+the metric, not to the code. Nothing was carried over: `before.info` was measured
+on this round's own start tree (`4c3aadb58`), in this round's worktree.
+
+| | value |
+|---|---|
+| result file | `/Users/geilige/future-os/coverage/2026-12/tui4/final2.info` |
+| counting command | `python3 coverage/tools/lcov-missed.py final2.info --filter tui/src --json final2-missed.json` |
+| executable lines (tui/src) | 68 880 |
+| hit | 67 952 |
+| **DA:0** | **928** |
+| line coverage (metric A) | **98.653 %** |
+| files with a miss | 41 of 64 |
+| baseline (`tui4/before.info`, `4c3aadb58`) | 1 032 DA:0 / 98.492 % |
+| this round | **−104 lines** |
+
+Only five files moved (`coverage/2026-12/tui4/table4.py` prints the exact line
+sets that left each one):
+
+| file | before | final2 | delta | what |
+|---|---:|---:|---:|---|
+| `workbench/live.rs` | 390 | **340** | −50 | the three `/fusion` verbs — **all 37 of theirs, 0 left** |
+| `workbench/run.rs` | 124 | **92** | −32 | the no-driver git reads — **35 of 36** |
+| `workbench/screen.rs` | 84 | **75** | −9 | the repository box's failed-read arm (10 lines) |
+| `rpc/grpc_client.rs` | 48 | **36** | −12 | incidental: `prompt`'s `/fusion` capability gate |
+| `workbench/local.rs` | 24 | **23** | −1 | incidental |
+
+### `live.rs` — the three `/fusion` verbs (37/37, no product change)
+
+| verb | what the tests pin |
+|---|---|
+| `/fusion` | the switch is read **before** anything is staged: off is `Key::FusionDisabled` and no draft; on with no subject stages `/fusion ` with the cursor at 8 and sends nothing; on with a subject submits it, which the **client** then gates on `get_fusion_status` (`available: true`) before `prompt` leaves. |
+| `/fusion-settings` | no arguments prints what the agent holds (`"enabled": true`, `"revision"`) and adopts the switch; `--disable` is one `update_fusion_settings` whose *answer* is what prints; `--toppings cheese` is `settings_patch_from_args`' own error, reported with no round trip; an agent that refuses is the notice, not a settings page. |
+| `/fusion-log` | a two-page walk (`next_offset` from page 1 is the offset of page 2), a stuck cursor that is read once more and then left alone, a page that fails **after** one that worked (reported inside the log the reader has), a page with no `transcript` at all, a JSON transcript that is pretty-printed, and a run the agent does not have. |
+
+`/fusion-log`'s three formerly-open arms (2484-2485, 2496-2497, 2499-2501) were
+not code problems: **the mock's answer tables are keyed by command type**, so
+every read of a walk returned the same page and neither "the page advanced" nor
+"a later page failed" could be expressed. `ApiMock` now also answers by
+`(type, offset)` (`grpc_client::tests::api_mock_per_page`, `data_by_page` /
+`fail_by_page`), which is what closed them — a test-harness seam, not a product
+one.
+
+### `run.rs` — 35 of 36, and the one line that is defensive
+
+The `GitMore` arm (1336-1362) and `open_git_panel`'s `!started` read
+(1799-1808) are the path the comments call "never in the running app". They are
+reached by building the driver **without** the load channel
+(`Driver::attach_at_with(addr, false)`, `attach_conversation_in_without_a_driver`),
+not by changing the product: a surface that cannot hand a read over takes it
+itself. The fixture is a 250-commit repository written by one `git fast-import`
+stream (`COMMIT_LIMIT` is 200, so the panel has a second page to ask for) — a few
+hundred `git commit` spawns would have been the reason not to write the test.
+
+`run.rs:1361` is the one line of the 36 still DA:0, and it is the `None` side of
+`if let Some(git) = live.git().cloned()`: every producer of `WbAction::GitMore`
+(`Workbench::move_git`, the page keys) reads `data.git` first, so no surface can
+hand the loop a `GitMore` with no panel installed. **Defensive**; falsifier: any
+producer of `GitMore` that does not consult `git.more`.
+
+### The round's cost, stated against itself
+
+15 of the lines that appear in `final2.info` are **assert-message arguments
+inside the new tests** (`run.rs` 4906, 4940, 4991, 7031, 7036; `live.rs` 11662,
+11675, 12175; `screen.rs` 4647-4648, 4805, 4817, 4842-4843, 4878) — the class the
+mechanism table above already counts as "evaluated only when the assertion
+fails". So the product-side closure is **119 lines**, of which 104 show as the
+net delta.
+
+`screen.rs`'s diff box (`2248-2249` too-short box, `2256-2258` failed read) is
+the cheap A-class residue this round did **not** write: the repository box's
+failed-read arm was written first because it shares the fixture.
+
+### O1 and O2 — adjudicated on a tree they were not written on
+
+Round 3 closed both by test. Round 4 re-measured them, because "closed" is a
+claim about the tree it was closed on, and this tree is two merges later:
+
+| entry | verdict | evidence in `final2.info` |
+|---|---|---|
+| **O1** `workbench/workflows.rs::detail_lines` (30 lines) | **closed, final — reachable and covered, no waiver** | `workflows.rs` is **absent from the miss list**: 0 DA:0 |
+| **O2** `git_panel::stash_detail`'s `.or_else` fallback (12 lines) | **closed, final — reachable and covered, no waiver** | the fallback's lines do not appear; `git_panel.rs`'s 54 residuals are the `#[ignore]` meter (2007, 2030-2042), assert-message arguments and unrelated arms (1327-1329 is `read()`'s failed-git arm, W10's shape) |
+
+Neither entry needs a waiver and neither is re-opened. The falsifiers given in
+the round-3 entries stand unchanged: a *private* `detail_lines` whose only
+caller cannot pass `"diff"`, and a git that refuses `update-ref --create-reflog`
+on `refs/stash`. Both are still false here.
+
+**Corrected:** the round-3 table on this page cited `tui3/final2.info` as the
+result file while quoting 1 031; the run that printed 1 031 is `tui3/final.info`
+(round 3's own report said so). The row now names it.
+
+### Tests added this round — 5 new functions, 4 commits, no product code
+
+- `workbench/run.rs` — `a_surface_with_no_driver_reads_the_log_and_its_next_page_itself`
+  (+ `repo_with_a_long_log`, `Driver::attach_at_with`, `attach_conversation_in_without_a_driver`).
+- `workbench/live.rs` — `the_fusion_verb_reads_the_switch_before_it_opens_the_composer`,
+  `the_fusion_settings_verb_prints_the_settings_and_sends_a_patch`,
+  `the_fusion_log_verb_pages_the_discussion_and_reports_a_refusal` (+ `fusion_settings`, `live_and_seen`).
+- `workbench/screen.rs` — `the_repository_box_names_a_missing_repository_and_a_failed_read`.
+- `rpc/grpc_client.rs` — `api_mock_per_page` and the `(type, offset)` answer
+  tables (test harness only; the plain tables are unchanged and every existing
+  test still uses them).
+
+`git diff --stat 4c3aadb58 <round-4 tip>` is four test modules and nothing else.
+
+### Verification
+
+```
+cargo fmt -p future-tui --check                            # clean
+cargo clippy -p future-tui --all-targets -- -D warnings    # clean
+cargo test -p future-tui                                   # twice, consecutively, 0 failed
+```
+
+`final2.info` is the run **after** the last commit; `final.info` (the previous
+attempt, 934) is kept because it measured the tree before the screen.rs test was
+replaced — it is not a number for this round's result.
+
+### Still open in this lane, by mechanism
+
+| item | lines | why it is not closed |
+|---|---:|---|
+| `#[ignore]` meters (`live.rs` 9679-9854, `git_panel.rs` 2007-2042) | ~185 | the metric counts functions `cargo test` never runs |
+| `run.rs:1361` | 1 | defensive: no producer of `GitMore` without a view |
+| `screen.rs` diff box 2248-2249, 2256-2258 | 5 | cheap A-class, not written this round |
+| `seams.md` S1-S4 (clock, PTY exit, git runner, …) | ~120 | product surface; waiting on the supervisor's decision |
+| the rest | — | single-line event/action arms, platform branches, assert-message arguments |
+
+## Round 5 — the residue round 4's table called "cheap A-class", and what is left
+
+Round 5 worked the three rows the round-4 table named as *cheap A-class, not
+written this round* (`screen.rs` review box, `chat_area.rs`'s fold and stream
+edges, `workbench/mod.rs`'s cursor) plus everything else in those three files
+that a key press, or an API call a live run already makes, can reach. No product
+code was touched: `git diff --stat 1da54ce14 <round-5 tip>` is three test
+modules.
+
+| | value |
+|---|---|
+| result file | `/Users/geilige/future-os/coverage/2026-12/tui5/finalA.info` |
+| counting command | `python3 coverage/tools/lcov-missed.py finalA.info --filter tui/src --json finalA-missed.json` |
+| executable lines (tui/src) | 69 165 |
+| hit | 68 293 |
+| **DA:0** | **872** |
+| line coverage (metric A) | **98.739 %** |
+| files with a miss | 41 of 64 |
+| baseline (`tui4/final2.info`, tree `a37eea767`) | 928 DA:0 / 98.653 % / 68 880 executable |
+| this round | **−56 lines** |
+
+The baseline is round 4's run, not a fresh one, and that is checked rather than
+assumed: between `a37eea767` and this round's start tree `1da54ce14` the only
+change under `tui/` is `links.rs` (−5/+2), and `links.rs` misses **the same
+eight lines** in both runs (171, 433, 441, 463-466, 496 — waivers W6/W7). No
+baseline line moved for a reason other than this round. `workflows.rs` is still
+absent from the miss list (O1 stays closed).
+
+| file | before | finalA | delta | what |
+|---|---:|---:|---:|---|
+| `components/chat_area.rs` | 63 | **21** | −42 | the transcript's state edges: queue, thought, compact run, opened tree, patch helpers |
+| `workbench/mod.rs` | 45 | **37** | −8 | the conversation cursor's two ends, the delete box with no target, `/fusion` in the draft, the rail's page keys without a rail |
+| `workbench/screen.rs` | 75 | **69** | −6 | the review box's two empty states, plus `sidebar_rows`' zero-row band |
+
+No other file moved: `live.rs` reads 340 in both runs. (Round 5's aborted
+instrumented pass read 334 there — the run-to-run noise this page already
+documents. The green run is the one quoted.)
+
+### What the 56 were, and the test that reaches each
+
+| lines | mechanism |
+|---|---|
+| `chat_area.rs` 2545-2547, 2586-2587, 2593-2594, 2601-2602 | the compact view's run never starts on a row that is not on screen: a message the reading level already folded (`heads[i] != i`), the slice a summary rides on (`folds`), a row under an opened fold's header (`trees`). Two renders at the default level with `ctrl+d` on: one as it settles, one with the reply's process row opened first. |
+| `chat_area.rs` 2008, 2021-2025 | `end_thinking` from its three states: no thought at all, a slice still empty (pending flag moved / did not move), prose already written. |
+| `chat_area.rs` 1750, 1757, 2812 | a run state naming a card the transcript does not hold, a card leaving the queue (rebuild, not splice), and the splice a queued card refuses. |
+| `chat_area.rs` 818, 826, 923-924, 928-929, 962, 973, 980, 1064, 1091 | an `edit` call's arguments: a bad escape skipped rather than fatal, whitespace stepped over before the `:` decides key-or-value, an insertion with no old side, a trailing newline that must not become an empty row, a replacement that replaced itself, and a badge that counts only the side that changed. |
+| `chat_area.rs` 3003, 3598-3603, 3289, 3855-3859, 4045 | an opened tree's blank row carries the rail; an opened reasoning block streams through the cache and settles to the same text; a picture in a three-column frame; a `fusion` call names its question; a caption with no file name falls back on the path. |
+| `workbench/mod.rs` 1940-1941, 1945 | the conversation cursor dropped when its rows are gone, pulled back when the list got shorter. |
+| `workbench/mod.rs` 2502 | `enter` on a delete box whose target is gone: the box closes, nothing is deleted. |
+| `workbench/mod.rs` 2293, 2302 | the rail's page keys with the rail not drawn. |
+| `workbench/mod.rs` 4322, 4330 | `/fusion <question>` typed into the draft, gated by the switch the agent reported (refusal with the reason / submission). |
+| `screen.rs` 2248-2249, 2256-2258 | the review box on a three-row frame (it still closes over its hint) and on a read that failed (git's words are the body). |
+| `screen.rs` 1566 | `sidebar_rows`' `area.h == 0`: a three-row frame leaves the rail no rows. Reached by the same test, not aimed at. |
+
+Cost, stated against itself: the round added 285 executable lines (68 880 →
+69 165) and **none of them is DA:0** — every new test line runs, so this round
+pays no "assert-message argument" tax, unlike rounds 3 and 4. The 56 is
+therefore all product-side closure.
+
+### What is left in these three files, and why it is not A-class
+
+`chat_area.rs` 21 and `workbench/mod.rs` 37 remain. Read line by line after this
+round they are five kinds, none of them reachable from a keystroke or an API call
+the surface already has:
+
+| kind | lines | why not a test |
+|---|---|---|
+| **defensive duplicates** | `chat_area.rs:3206`, `mod.rs:1479` | two guards for one state, and the outer one always answers first: `rerender_message` refuses a queued card at 2812 (which this round covered), so the guard inside `render_user_message` never runs; the first `Action::Quit` dispatch at 1470 returns before the second at 1479. |
+| **no producer** | `chat_area.rs:3696`, `3729`, `3124`, `3153-3154`, `3317-3320`, `3800` | the state cannot be built: `open_tree` has one caller and it passes `RowKind::Process` (never `Burst`); `fold_reply_segment` returns before a fold with no counts, so the empty summary label is unreachable; the surface draws exactly one chip, so the second-chip `position > 0` arm never runs; a markdown link never renders as an empty line; and a tool body drops its blank line, so the empty-row arm (3800) is dead — measured this round, not assumed. |
+| **`checked_sub` / index guards** | `chat_area.rs:3071`, `3172`, `mod.rs:1075`, `1386`, `1810`, `1886`, `2049`, `2089`, `2099`, `2116`, `2128`, `2515`, `2844`, `3099`, `3108`, `3156`, `3431`, `3494`, `3508`, `3559`, `3612`, `3822-3823`, `3890`, `4064`, `4072-4073` | each is the "the row / span / region this came from is not there" side of an index whose producer always supplies it. |
+| **line-mapping artifact** | `mod.rs:1569` | `match key {` carries no counter of its own; the match runs on every unclaimed chord, which `a_refusal_hands_back_no_edit_no_draft_and_no_switch` sends. Not a code path. |
+| **test code** | `chat_area.rs` 4401, 4404, 5467, 5578, 6995, 9165; `mod.rs` 4826, 6153, 6191, 6567, 8368, 9635, 12466, 14802 | assert-message arguments and helper arms inside the tests module. |
+
+`index.rs` (53 DA:0) is still the process entry point — argument parsing, dial,
+the `future agent` hand-off — i.e. **B class**, untouched, as round 5 was told to
+do.
+
+Not touched either, by instruction: the `#[ignore]` meters (`live.rs`
+9679-9854, `git_panel.rs` 2007-2042) and `seams.md` S1-S4.
+
+### Verification
+
+```
+cargo fmt -p future-tui --check                            # clean
+cargo clippy -p future-tui --all-targets -- -D warnings    # clean, 23.9 s
+cargo test -p future-tui                                   # twice, consecutively:
+                                                           #   1 974 lib + 24 integration, 0 failed, 4 ignored
+                                                           #   18:45:53-18:47:13, 18:47:13-18:49:08
+```
+
+Instrumented pass `coverage/2026-12/tui5/run-lane.sh finalA`: tree `b6153c9a9`,
+18:39:23 → 18:42:43 (**3 min 20 s** wall clock, `cargo llvm-cov -p future-tui
+--no-report -- --skip a_blocked_cleanup_still_exits_on_sigterm`), rc=0,
+`1974 lib passed / 0 failed / 4 ignored` and every integration target green.
+
+**One attempt was discarded, not counted.** The first instrumented pass
+(`after.log`, 18:26-18:27) died in
+`crash::tests::dropping_the_guard_restores_the_hook_that_was_installed_before`
+— the pre-existing flake this page already records from round 2 — and because a
+failing lib target stops the rest, `cargo test` never ran `driver_run`,
+`cli_smoke`, `perf_loop_probe` or `signal_shutdown`. The report it produced read
+**1 029** DA:0, and those 101 extra lines are exactly the driver/git fixtures
+that never ran (`run.rs` 92 → 182, `live.rs` 340 → 366). It is kept as
+`after.info` for the record and is **not** a number for this round; `after2.info`
+(18:29-18:31, green) and `finalA.info` (18:39-18:42, green) are.
+
+### Artifacts
+
+`coverage/2026-12/tui5/` — `before-src/` (the three files at `1da54ce14`, so a
+before-line list stays readable after this worktree is gone), `run-lane.sh`,
+`compare5.py` (compares miss sets by line *content*, so a file whose numbering
+shifted by an insertion is not mistaken for a changed one), `table5.py`,
+`lines5.py`, `finalA.info` + `-missed.json` + `finalA.log`, `after.info` (the
+discarded run), `after2.info`, `final.info`, `REPORT.md`.
+
+### Tests added this round — 17 functions, 5 commits, no product code
+
+- `chat_area.rs` (12): `a_queued_prompt_is_not_a_card_until_its_run_starts`,
+  `a_finished_thought_stops_the_stream_and_keeps_written_prose`,
+  `the_compact_view_never_runs_through_a_folded_row`,
+  `an_opened_reply_tree_is_not_part_of_a_compact_run`,
+  `an_edit_call_is_a_patch_only_when_something_changed`,
+  `a_patch_badge_counts_only_the_side_that_changed`,
+  `a_fusion_call_names_the_question_it_asked`,
+  `an_opened_reasoning_block_streams_its_text`,
+  `a_tool_body_keeps_the_lines_after_a_paragraph_break`,
+  `a_spliced_message_asks_for_a_frame_once`,
+  `a_picture_caption_falls_back_on_the_name_and_then_the_path`,
+  `a_picture_in_a_narrow_frame_keeps_the_one_column_gutter`.
+- `screen.rs` (1): `the_review_box_closes_on_a_short_frame_and_names_a_failed_read`.
+- `mod.rs` (4): `the_conversation_cursor_is_pulled_back_or_dropped_when_its_rows_move`,
+  `the_delete_box_closes_when_its_target_is_gone`,
+  `the_rail_page_keys_answer_nothing_without_a_rail`,
+  `a_fusion_prompt_in_the_draft_is_gated_by_the_switch`.
+
+**One test's title was corrected against the measurement.** The body test was
+first named "keeps its blank rows blank"; `chat_area.rs:3800` (the empty-row arm)
+stayed DA:0, i.e. the body renderer drops the blank line rather than drawing it,
+so the name and the comment now say what the renderer does. The line stays open
+and is listed above with the other dead arms.

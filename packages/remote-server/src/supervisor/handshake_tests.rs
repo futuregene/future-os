@@ -1,0 +1,372 @@
+//! The signed pairing handshake, end to end over a real broker.
+//!
+//! This is the *proving* lane: a device presents its NKey, the desktop answers
+//! with a transcript signature it can be held to, and the device's own signature
+//! over the same transcript is what confirms it. Nothing here is sealed — the
+//! payloads are plain JSON until a channel exists — so the test speaks the wire
+//! form a client actually sends, not the sealed record a paired device uses
+//! later.
+use super::test_support::{paired_host, MemoryHost};
+use super::*;
+use crate::fake_broker::FakeBroker;
+use crate::secure::PairingIdentity;
+use crate::services::Invitation;
+use crate::types::RemotePhase;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine as _;
+use future_remote_protocol::handshake::{handshake_transcript, HandshakeTranscript};
+use serde_json::{json, Value};
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+
+fn now_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs() as i64)
+        .unwrap_or_default()
+}
+
+/// A pairing whose record predates the signed mutual handshake: no Noise
+/// identity, so the NKey proof below is the only lane this bridge offers.
+fn legacy_pairing(broker: &FakeBroker, pair_id: &str) -> PairingCreds {
+    PairingCreds {
+        handshake_version: 0,
+        secure: None,
+        pair_id: pair_id.to_string(),
+        desktop_id: "desktop_legacy".to_string(),
+        nkey_seed: nkeys::KeyPair::new_user().seed().expect("a user seed"),
+        user_jwt: "fixture.jwt".to_string(),
+        nats_url: broker.url().to_string(),
+        nats_ws_url: "ws://127.0.0.1:1".to_string(),
+        jwt_expires_at: now_secs() + 3600,
+        control_url: None,
+    }
+}
+
+/// A current pairing record, and the invitation that mints it.
+fn invitation(broker: &FakeBroker, pair_id: &str) -> Invitation {
+    let identity = PairingIdentity::new(now_secs() + 600).expect("a pairing identity");
+    Invitation {
+        creds: PairingCreds {
+            handshake_version: 2,
+            secure: Some(identity),
+            pair_id: pair_id.to_string(),
+            desktop_id: "desktop_minted".to_string(),
+            nkey_seed: nkeys::KeyPair::new_user().seed().expect("a user seed"),
+            user_jwt: "minted.jwt".to_string(),
+            nats_url: broker.url().to_string(),
+            nats_ws_url: "ws://127.0.0.1:1".to_string(),
+            jwt_expires_at: now_secs() + 3600,
+            control_url: None,
+        },
+        code: format!("futureos://remote/pair?pairId={pair_id}&secret=fixture"),
+        expires_at: Some(now_secs() + 600),
+        cleared: Vec::new(),
+    }
+}
+
+/// The device's half of the signed handshake.
+struct Device {
+    key: nkeys::KeyPair,
+    device_id: String,
+    nonce: String,
+}
+
+impl Device {
+    fn new(device_id: &str) -> Self {
+        Device {
+            key: nkeys::KeyPair::new_user(),
+            device_id: device_id.to_string(),
+            nonce: URL_SAFE_NO_PAD.encode(b"fixture-client-nonce"),
+        }
+    }
+
+    fn public_key(&self) -> String {
+        self.key.public_key()
+    }
+}
+
+fn desktop_public_key(creds: &PairingCreds) -> String {
+    nkeys::KeyPair::from_seed(&creds.nkey_seed)
+        .expect("the pairing's own key")
+        .public_key()
+}
+
+/// The transcript both sides sign, from the values a device has.
+fn transcript(creds: &PairingCreds, bridge: &str, device: &Device, desktop_nonce: &str) -> String {
+    handshake_transcript(&HandshakeTranscript {
+        pair_id: &creds.pair_id,
+        desktop_id: &creds.desktop_id,
+        desktop_public_key: &desktop_public_key(creds),
+        bridge_instance_id: bridge,
+        device_id: &device.device_id,
+        client_public_key: &device.public_key(),
+        client_nonce: &device.nonce,
+        desktop_nonce,
+    })
+}
+
+fn handshake_command(creds: &PairingCreds, device: &Device) -> Value {
+    json!({
+        "type": "pair_handshake",
+        "protocolVersion": future_remote_protocol::handshake::HANDSHAKE_PROTOCOL_VERSION,
+        "pairId": creds.pair_id,
+        "expectedDesktopId": creds.desktop_id,
+        "expectedDesktopPublicKey": desktop_public_key(creds),
+        "deviceId": device.device_id,
+        "clientPublicKey": device.public_key(),
+        "clientNonce": device.nonce,
+    })
+}
+
+/// Serve `creds` on a live bridge.
+///
+/// `start` is not used: production replaces a legacy record at start (it cannot
+/// be upgraded in place), which is exactly why the handler behind it needs its
+/// own driver. This starts the generation the way `start` would once the record
+/// has been accepted — the bridge, its command loop and its handshake state are
+/// the production ones.
+async fn serve(_broker: &FakeBroker, creds: PairingCreds) -> Arc<Supervisor> {
+    let (_host, server) = paired_host(creds.clone());
+    server.start_requested.store(true, Ordering::Release);
+    let epoch = server.access.current();
+    server
+        .start_slot(
+            SlotPlan {
+                creds,
+                pairing_code: None,
+                pairing_code_expires_at: None,
+            },
+            epoch,
+            true,
+            false,
+        )
+        .await
+        .expect("the bridge is served");
+    server
+}
+
+async fn request(client: &async_nats::Client, pair_id: &str, command: Value) -> Value {
+    let reply = client
+        .request(
+            format!("p.{pair_id}.cmd.handshake"),
+            serde_json::to_vec(&command).unwrap().into(),
+        )
+        .await
+        .expect("the desktop answers");
+    serde_json::from_slice(&reply.payload).expect("a JSON reply")
+}
+
+/// A device that signs its half is confirmed, and the machine's own key is what
+/// signed the challenge.
+#[tokio::test]
+async fn a_device_that_proves_its_key_is_confirmed() {
+    let broker = FakeBroker::start().await;
+    let creds = legacy_pairing(&broker, "pair_legacy");
+    let server = serve(&broker, creds.clone()).await;
+    broker
+        .wait_for_sub("p.pair_legacy.cmd.>", Duration::from_secs(10))
+        .await;
+    let client = async_nats::connect(broker.url()).await.unwrap();
+    let device = Device::new("dev_fixture");
+
+    let answer = request(&client, &creds.pair_id, handshake_command(&creds, &device)).await;
+    assert_eq!(answer["success"], true, "challenge refused: {answer}");
+    let data = &answer["data"];
+    assert_eq!(data["pairId"], creds.pair_id);
+    assert_eq!(data["desktopId"], creds.desktop_id);
+    assert_eq!(data["deviceId"], device.device_id);
+    assert_eq!(data["clientPublicKey"], device.public_key());
+    let bridge = data["bridgeInstanceId"]
+        .as_str()
+        .expect("the challenge names the generation");
+    assert!(!bridge.is_empty(), "a bridge instance id is a real id");
+
+    // The signature the desktop gave must verify against the key the pairing
+    // pinned. This is the whole point of the lane: a relay that minted its own
+    // answer cannot produce it.
+    let desktop_nonce = data["desktopNonce"].as_str().expect("a desktop nonce");
+    let signed = transcript(&creds, bridge, &device, desktop_nonce);
+    let signature = URL_SAFE_NO_PAD
+        .decode(data["desktopSignature"].as_str().expect("a signature"))
+        .expect("the signature decodes");
+    nkeys::KeyPair::from_public_key(&desktop_public_key(&creds))
+        .expect("the desktop key parses")
+        .verify(signed.as_bytes(), &signature)
+        .expect("the desktop's answer carries its own signature");
+
+    let confirmed = request(
+        &client,
+        &creds.pair_id,
+        json!({
+            "type": "pair_handshake_confirm",
+            "pairId": creds.pair_id,
+            "deviceId": device.device_id,
+            "desktopNonce": desktop_nonce,
+            "clientSignature": URL_SAFE_NO_PAD.encode(
+                device.key.sign(signed.as_bytes()).expect("a seed-derived key signs")
+            ),
+        }),
+    )
+    .await;
+    assert_eq!(confirmed["success"], true, "confirm refused: {confirmed}");
+    assert_eq!(confirmed["data"]["confirmed"], true);
+    assert_eq!(confirmed["data"]["deviceId"], device.device_id);
+    assert!(
+        confirmed["data"]["features"]
+            .as_array()
+            .is_some_and(|features| !features.is_empty()),
+        "a confirmed device is told what this host speaks: {confirmed}"
+    );
+    assert!(
+        confirmed["data"]["presence"].is_object(),
+        "the confirmation carries presence: {confirmed}"
+    );
+    assert!(
+        confirmed["data"].get("sessions").is_none(),
+        "the catalogue never travels in a handshake answer"
+    );
+    server.stop();
+}
+
+/// Every refusal names what disagreed, and none of them makes the device present.
+#[tokio::test]
+async fn a_challenge_that_disagrees_is_refused_by_name() {
+    let broker = FakeBroker::start().await;
+    let creds = legacy_pairing(&broker, "pair_refuse");
+    let server = serve(&broker, creds.clone()).await;
+    broker
+        .wait_for_sub("p.pair_refuse.cmd.>", Duration::from_secs(10))
+        .await;
+    let client = async_nats::connect(broker.url()).await.unwrap();
+    let device = Device::new("dev_refuse");
+
+    let mut other_pair = handshake_command(&creds, &device);
+    other_pair["pairId"] = json!("someone_else");
+    let refused = request(&client, &creds.pair_id, other_pair).await;
+    assert_eq!(refused["success"], false);
+    assert_eq!(refused["error"], "pairing_identity_mismatch");
+
+    let mut wrong_key = handshake_command(&creds, &device);
+    wrong_key["expectedDesktopPublicKey"] = json!(nkeys::KeyPair::new_user().public_key());
+    let refused = request(&client, &creds.pair_id, wrong_key).await;
+    assert_eq!(refused["success"], false);
+    assert_eq!(refused["error"], "pairing_identity_mismatch");
+
+    let mut bad_nonce = handshake_command(&creds, &device);
+    bad_nonce["clientNonce"] = json!("short");
+    let refused = request(&client, &creds.pair_id, bad_nonce).await;
+    assert_eq!(refused["success"], false);
+
+    // A confirmation for a challenge this bridge never issued.
+    let refused = request(
+        &client,
+        &creds.pair_id,
+        json!({
+            "type": "pair_handshake_confirm",
+            "pairId": creds.pair_id,
+            "deviceId": device.device_id,
+            "desktopNonce": "no-such-challenge",
+            "clientSignature": URL_SAFE_NO_PAD.encode(b"whatever"),
+        }),
+    )
+    .await;
+    assert_eq!(refused["success"], false);
+    assert_eq!(refused["error"], "pairing_challenge_expired");
+
+    // A genuine challenge, confirmed by a key that is not the one it named.
+    let answer = request(&client, &creds.pair_id, handshake_command(&creds, &device)).await;
+    assert_eq!(answer["success"], true);
+    let desktop_nonce = answer["data"]["desktopNonce"].as_str().unwrap();
+    let bridge = answer["data"]["bridgeInstanceId"].as_str().unwrap();
+    let signed = transcript(&creds, bridge, &device, desktop_nonce);
+    let impostor = nkeys::KeyPair::new_user();
+    let refused = request(
+        &client,
+        &creds.pair_id,
+        json!({
+            "type": "pair_handshake_confirm",
+            "pairId": creds.pair_id,
+            "deviceId": device.device_id,
+            "desktopNonce": desktop_nonce,
+            "clientSignature": URL_SAFE_NO_PAD.encode(impostor.sign(signed.as_bytes()).unwrap()),
+        }),
+    )
+    .await;
+    assert_eq!(refused["success"], false);
+    assert_eq!(refused["error"], "pairing_signature_invalid");
+
+    // A confirmation that names another device than the challenge did.
+    let answer = request(&client, &creds.pair_id, handshake_command(&creds, &device)).await;
+    assert_eq!(answer["success"], true);
+    let desktop_nonce = answer["data"]["desktopNonce"].as_str().unwrap();
+    let bridge = answer["data"]["bridgeInstanceId"].as_str().unwrap();
+    let signed = transcript(&creds, bridge, &device, desktop_nonce);
+    let refused = request(
+        &client,
+        &creds.pair_id,
+        json!({
+            "type": "pair_handshake_confirm",
+            "pairId": creds.pair_id,
+            "deviceId": "dev_someone_else",
+            "desktopNonce": desktop_nonce,
+            "clientSignature": URL_SAFE_NO_PAD.encode(device.key.sign(signed.as_bytes()).unwrap()),
+        }),
+    )
+    .await;
+    assert_eq!(refused["success"], false);
+    assert_eq!(refused["error"], "pairing_identity_mismatch");
+
+    // A refused proof is still a *command*, and the crate treats every command
+    // as a liveness proof — so the device shows as present. What a refusal must
+    // not do is take the machine or bind the pairing.
+    assert!(
+        server.active_pair().is_none(),
+        "a refused handshake must not take control"
+    );
+    server.stop();
+}
+
+/// A record that predates the signed handshake cannot be upgraded, so a start
+/// forgets it and mints the invitation an empty book gets.
+#[tokio::test]
+async fn a_legacy_pairing_is_forgotten_and_an_invitation_takes_its_place() {
+    let broker = FakeBroker::start().await;
+    let legacy = legacy_pairing(&broker, "pair_old");
+    let host = Arc::new(MemoryHost::default());
+    host.slots.lock().unwrap().push(legacy.clone());
+    // What the platform answers when the empty book is served: a fresh device.
+    let (entered, _) = tokio::sync::oneshot::channel();
+    let (answer, accepted) = tokio::sync::oneshot::channel();
+    answer
+        .send(invitation(&broker, "pair_new"))
+        .expect("the fixture answers its own invitation");
+    *host.invitation.lock().unwrap() = Some((entered, accepted));
+    let server = Supervisor::new(host.clone(), Arc::new(super::test_support::BridgeExecutor));
+
+    let status = server
+        .start()
+        .await
+        .expect("the start answers an empty book");
+    assert_eq!(status.phase, RemotePhase::Ready, "{status:?}");
+    assert_eq!(
+        host.invites.load(Ordering::Acquire),
+        1,
+        "exactly one invitation is minted for the emptied book"
+    );
+    assert!(
+        host.slots
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|slot| slot.pair_id != legacy.pair_id),
+        "a record the handshake cannot upgrade is forgotten, not served forever"
+    );
+    assert_eq!(status.pair_id, "pair_new");
+    assert!(
+        status.pairing_code.is_some(),
+        "the invitation's code is what the UI shows"
+    );
+    server.stop();
+    server.shutdown(Duration::from_secs(2)).await.unwrap();
+}

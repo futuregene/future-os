@@ -3,12 +3,11 @@ import type { FusionSelection } from "../../features/fusion/types";
 import type {
   StoredRun,
   StoredThread,
-  StoredToolCall,
   StoredWorkspace,
 } from "../../integrations/storage/threadStore";
 import type { ContextTab } from "./hooks/useContextData";
 import { PanelRightClose, PanelRightOpen } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ArtifactDetailPanel } from "../../features/artifacts/ArtifactDetailPanel";
 import { ArtifactsPanel } from "../../features/artifacts/ArtifactsPanel";
@@ -145,6 +144,21 @@ export function ContextPanel({
   const activeWorkspacePath = workspaceScopeReady
     ? (activeWorkspace?.path ?? null)
     : null;
+  /**
+   * Whether the Review tab is drawing the working tree, rather than the
+   * conversation's history.
+   *
+   * The history view reads `git log` and paints lanes; the branch delta and the
+   * uncommitted diff are two whole-tree diffs that it never shows. The panel
+   * reports which view it put on screen, and the context pipeline stops reading
+   * them while it is the history — see `useContextData`'s `reviewDiffWanted`.
+   *
+   * Starts `false` because that is how a Git workspace opens: the panel seeds
+   * its opening view after mount (it needs the thread's path for the log), and
+   * this is what keeps the opening from reading two diffs the reader never asked
+   * for. From the second frame on the panel's own report is what decides.
+   */
+  const [workingTreeShown, setWorkingTreeShown] = useState(false);
 
   const {
     runs,
@@ -163,6 +177,7 @@ export function ContextPanel({
     workspaceScopeReady,
     activeTab,
     expanded,
+    reviewDiffWanted: workingTreeShown,
   });
 
   // Workspace-mode threads (git or not) show Review (§14.6); chat keeps Artifacts.
@@ -192,20 +207,20 @@ export function ContextPanel({
     : null;
   // The Runs panel drills into a single tool call; find it (and its owning run)
   // across the per-run tool map so the inspector reuses the run detail view.
-  const selectedTool = selectedToolId
-    ? Object.entries(toolsByRun).reduce<{
-      run: StoredRun;
-      tool: StoredToolCall;
-    } | null>((found, [runId, tools]) => {
-        if (found)
-          return found;
-        const tool = tools.find(entry => entry.id === selectedToolId);
-        if (!tool)
-          return null;
-        const run = runs.find(entry => entry.id === runId);
-        return run ? { run, tool } : null;
-      }, null)
-    : null;
+  // Memoized on what it scans: the panel re-renders on every poll, and walking a
+  // long conversation's whole tool map per render is work nobody asked for.
+  const selectedTool = useMemo(() => {
+    if (!selectedToolId)
+      return null;
+    for (const [runId, tools] of Object.entries(toolsByRun)) {
+      const tool = tools.find(entry => entry.id === selectedToolId);
+      if (!tool)
+        continue;
+      const run = runs.find(entry => entry.id === runId);
+      return run ? { run, tool } : null;
+    }
+    return null;
+  }, [runs, selectedToolId, toolsByRun]);
 
   useEffect(() => {
     if (!tabs.some(tab => tab.value === activeTab)) {
@@ -561,6 +576,7 @@ export function ContextPanel({
                 uncommittedReview={gitReviews.uncommitted}
                 threadId={activeThread.id}
                 workspacePath={activeWorkspacePath}
+                onWorkingTreeShownChange={setWorkingTreeShown}
               />
             )
           : null}

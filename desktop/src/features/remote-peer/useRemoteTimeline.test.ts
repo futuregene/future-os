@@ -985,6 +985,42 @@ describe("useRemoteTimeline compaction state", () => {
     return hook;
   }
 
+  /**
+   * A frame is only this timeline's if it names this conversation.
+   *
+   * One host pushes every conversation it runs over the same lane, so a
+   * settlement for `sess_2` arriving while `sess_1` is open must leave this
+   * conversation's streaming state alone — otherwise a run the user is not
+   * looking at stops the composer, or starts it.
+   */
+  it("ignores a frame addressed to another conversation", async () => {
+    const hook = await openTimeline();
+    push({ ...event("run_started"), sessionId: "sess_2" });
+    expect(hook.current.streaming).toBe(false);
+
+    push({ ...event("run_started"), sessionId: "sess_1" });
+    expect(hook.current.streaming).toBe(true);
+
+    push({ ...event("run_completed"), sessionId: "sess_2" });
+    expect(hook.current.streaming).toBe(true);
+    hook.unmount();
+  });
+
+  /**
+   * A frame with no `type` is not a lifecycle event.
+   *
+   * The lean host trims envelopes, and a frame that carries only a body would
+   * otherwise be read as "an unrecognized family", which is the reading that
+   * leaves `streaming` stuck true — so the type is required, not guessed.
+   */
+  it("ignores a frame that names no event type", async () => {
+    const hook = await openTimeline();
+    const { type: _dropped, ...untyped } = event("run_started");
+    push(untyped);
+    expect(hook.current.streaming).toBe(false);
+    hook.unmount();
+  });
+
   it("tracks a compaction from its start to its commit", async () => {
     const hook = await openTimeline();
     expect(hook.current.compacting).toBe(false);

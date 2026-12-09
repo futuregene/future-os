@@ -386,6 +386,19 @@ pub async fn query_tools(
     offset: i64,
 ) -> Result<serde_json::Value, crate::Error> {
     let mut client = connect_agent().await?;
+    query_tools_with_client(&mut client, session_id, run_id, tool_call_id, offset).await
+}
+
+/// [`query_tools`] over a connection the caller already holds — for the batch
+/// readers, where re-connecting per run means a channel hand-off plus a
+/// readiness round trip before every single page.
+pub async fn query_tools_with_client(
+    client: &mut super::client::AgentClient,
+    session_id: String,
+    run_id: String,
+    tool_call_id: Option<String>,
+    offset: i64,
+) -> Result<serde_json::Value, crate::Error> {
     let command = if tool_call_id.is_some() {
         "get_tool_output"
     } else {

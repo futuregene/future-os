@@ -14,12 +14,20 @@ pub(super) struct MemoryHost {
     /// How many invitations were asked for. A retry that reaches the platform
     /// again instead of retrying what it already minted shows up here.
     pub invites: std::sync::atomic::AtomicU64,
+    /// How many business commands reached the host. Single-flight deduplication
+    /// is only observable here: a cached reply means the host was never asked.
+    pub business_calls: std::sync::atomic::AtomicU64,
     pub active: Mutex<Option<String>>,
     /// Pair ids whose invitation was queued for deletion, in order. An
     /// invitation nobody claimed has no credential, so this is the only record
     /// that "cancelling" reached the platform at all.
     pub revoked_invitations: Mutex<Vec<String>>,
     pub catalog_reads: Mutex<Vec<String>>,
+    /// Answers the next `refresh` calls hand back, oldest first.
+    pub refresh_answers: Mutex<std::collections::VecDeque<Result<PairingCreds, crate::Error>>>,
+    /// Whether the host's catalogue has changed since the last read. A fixture
+    /// that never raises this describes a machine whose list never moves.
+    pub dirty: std::sync::atomic::AtomicBool,
     /// What this host reports as its catalogue, when a check is about what
     /// travels in a presence rather than about the read path. `None` is the
     /// default (a machine that reports nothing) and keeps every other fixture
@@ -38,6 +46,7 @@ impl BusinessHost for MemoryHost {
         _: future_remote_protocol::IncomingCmd,
         reply: &'a dyn ReplySink,
     ) -> BoxFuture<'a, ()> {
+        self.business_calls.fetch_add(1, Ordering::AcqRel);
         Box::pin(async move {
             reply
                 .send(false, Value::Null, Some("unused fixture business".into()))
@@ -87,7 +96,17 @@ impl PairingHost for MemoryHost {
         })
     }
     fn refresh(&self, creds: PairingCreds) -> BoxFuture<'_, Result<PairingCreds, crate::Error>> {
-        Box::pin(async { Ok(creds) })
+        // A queued answer is how a test drives the renewal policy: a mint that
+        // comes back renewed, one that comes back expired, one the platform
+        // refuses. An empty queue is the ordinary host, which hands back what it
+        // was given.
+        let queued = self.refresh_answers.lock().unwrap().pop_front();
+        Box::pin(async move {
+            match queued {
+                Some(answer) => answer,
+                None => Ok(creds),
+            }
+        })
     }
     fn queue_revoke(&self, _: &PairingCreds) -> Result<(), crate::Error> {
         Ok(())
@@ -118,7 +137,11 @@ impl StateHost for MemoryHost {
             let _ = entered.send(());
             let _ = release.recv();
         }
-        None
+        // The publisher reads this, not `sessions`: a host that answers `None`
+        // here describes a machine with no catalogue to publish.
+        let directory = self.directory.lock().unwrap();
+        let (sessions, _) = directory.as_ref()?;
+        Some(catalog_of(sessions))
     }
     fn workspaces(&self) -> Option<(Value, String)> {
         let directory = self.directory.lock().unwrap();
@@ -129,7 +152,7 @@ impl StateHost for MemoryHost {
         ("fixture_epoch".into(), 0, 0)
     }
     fn catalog_dirty(&self) -> bool {
-        false
+        self.dirty.load(std::sync::atomic::Ordering::Acquire)
     }
     fn agent_available(&self) -> bool {
         false
@@ -149,6 +172,76 @@ impl FileHost for MemoryHost {
     fn clear_transfers(&self) {}
     fn clear_preview_cache(&self) {}
 }
+/// One catalogue, derived from the rows a fixture reports.
+///
+/// `payload` is what a client receives whole; `structural` is the same rows with
+/// their recency removed, so a change here is content a recency packet cannot
+/// patch; `activity` is every row's absolute recency, which the publisher filters
+/// against what it already told this connection.
+fn catalog_of(sessions: &Value) -> SessionsCatalog {
+    let rows = sessions
+        .get("sessions")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let stripped: Vec<Value> = rows
+        .iter()
+        .map(|row| {
+            let mut row = row.clone();
+            if let Some(object) = row.as_object_mut() {
+                object.remove("lastMessageAt");
+            }
+            row
+        })
+        .collect();
+    let activity = rows
+        .iter()
+        .filter_map(|row| {
+            Some((
+                row.get("sessionId")?.as_str()?.to_string(),
+                row.get("lastMessageAt")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0),
+            ))
+        })
+        .collect();
+    SessionsCatalog {
+        payload: sessions.clone(),
+        structural: serde_json::to_string(&stripped).unwrap_or_default(),
+        signature: serde_json::to_string(&rows).unwrap_or_default(),
+        activity,
+    }
+}
+
+/// An executor whose cadence wakes the renewal lane in a test's lifetime.
+pub(super) struct RenewingExecutor;
+impl TaskExecutor for RenewingExecutor {
+    fn spawn(&self, future: BoxFuture<'static, ()>) {
+        tokio::spawn(future);
+    }
+    fn spawn_native(&self, job: Box<dyn FnOnce() + Send + 'static>) {
+        std::thread::spawn(job);
+    }
+    fn options(&self) -> RuntimeOptions {
+        RuntimeOptions {
+            publisher: PublisherTiming::new(
+                std::time::Duration::from_millis(50),
+                std::time::Duration::from_millis(50),
+            )
+            .expect("a nonzero fixture cadence"),
+            refresh_tick: std::time::Duration::from_millis(20),
+            expired_retry: std::time::Duration::from_millis(20),
+            transfer_cleanup: std::time::Duration::from_secs(30),
+            reply_ttl: std::time::Duration::from_secs(30),
+            automatic_recovery: false,
+            revoke_cleanup: false,
+        }
+    }
+    fn connection_options(&self) -> crate::connection::ConnectionOptions {
+        crate::connection::ConnectionOptions::default().for_loopback_fixture()
+    }
+}
+
 pub(super) struct TokioExecutor;
 impl TaskExecutor for TokioExecutor {
     fn spawn(&self, future: BoxFuture<'static, ()>) {
@@ -160,4 +253,46 @@ impl TaskExecutor for TokioExecutor {
 }
 pub(super) fn isolated() -> Arc<Supervisor> {
     Supervisor::new(Arc::new(MemoryHost::default()), Arc::new(TokioExecutor))
+}
+
+/// An executor whose cadence is fast enough for a test to watch, and whose
+/// automatic recovery is off so nothing rebuilds a generation behind the test's
+/// back. The publisher's intervals are the only clock a bridge has here.
+pub(super) struct BridgeExecutor;
+impl TaskExecutor for BridgeExecutor {
+    fn spawn(&self, future: BoxFuture<'static, ()>) {
+        tokio::spawn(future);
+    }
+    fn spawn_native(&self, job: Box<dyn FnOnce() + Send + 'static>) {
+        std::thread::spawn(job);
+    }
+    fn options(&self) -> RuntimeOptions {
+        RuntimeOptions {
+            publisher: PublisherTiming::new(
+                std::time::Duration::from_millis(20),
+                std::time::Duration::from_millis(20),
+            )
+            .expect("a nonzero fixture cadence"),
+            refresh_tick: std::time::Duration::from_secs(30),
+            expired_retry: std::time::Duration::from_secs(30),
+            transfer_cleanup: std::time::Duration::from_secs(30),
+            reply_ttl: std::time::Duration::from_secs(30),
+            automatic_recovery: false,
+            revoke_cleanup: false,
+        }
+    }
+    /// The broker fixture listens in plaintext on loopback, which production
+    /// refuses: a pairing's endpoint must be TLS unless the relay declared
+    /// plaintext for a self-hosted control plane.
+    fn connection_options(&self) -> crate::connection::ConnectionOptions {
+        crate::connection::ConnectionOptions::default().for_loopback_fixture()
+    }
+}
+
+/// A supervisor that owns one saved pairing pointing at `nats_url`.
+pub(super) fn paired_host(creds: PairingCreds) -> (Arc<MemoryHost>, Arc<Supervisor>) {
+    let host = Arc::new(MemoryHost::default());
+    host.slots.lock().unwrap().push(creds);
+    let server = Supervisor::new(host.clone(), Arc::new(BridgeExecutor));
+    (host, server)
 }

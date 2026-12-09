@@ -4436,6 +4436,98 @@ mod tests {
         }
     }
 
+    /// The repository box's two empty states, which are different sentences: no
+    /// repository behind the session (a workspace that is not a checkout), and a
+    /// read that failed — git's own words, wrapped inside the pane rather than
+    /// one clipped line of them.
+    ///
+    /// Both are painted before any row exists, so no cursor test reaches them:
+    /// the pane has to be drawn against the state that has no data.
+    #[test]
+    fn the_repository_box_names_a_missing_repository_and_a_failed_read() {
+        use crate::workbench::state::GitView;
+
+        let mut workbench = Workbench::new();
+        let lang = workbench.lang;
+        workbench.overlay = Some(Overlay::Git);
+        let mut data = crate::workbench::demo::chat();
+        let paint = |workbench: &mut Workbench, data: &WorkbenchData| {
+            plain(&workbench.render(data, 120, 38).join("\n"))
+        };
+
+        // No repository: the panel says which one it needs instead of drawing an
+        // empty list that reads as "no commits".
+        data.git = None;
+        let joined = paint(&mut workbench, &data);
+        assert!(
+            joined.contains(t(lang, Key::GitNoRepo)),
+            "a session with no repository is not named:\n{joined}"
+        );
+
+        // A read that failed: the error is the pane's body, wrapped to its width.
+        let error = "fatal: not a git repository (or any of the parent directories): .git";
+        data.git = Some(GitView {
+            error: Some(error.into()),
+            ..GitView::default()
+        });
+        let joined = paint(&mut workbench, &data);
+        assert!(
+            joined.contains("fatal: not a git repository"),
+            "the read's failure is not in the pane:\n{joined}"
+        );
+        // Wrapped, not clipped: the tail of the sentence is on the pane as well.
+        assert!(
+            joined.contains(".git"),
+            "the failure was cut off mid-sentence:\n{joined}"
+        );
+    }
+
+    /// The review box's two empty states. Neither has a row to stand on, so no
+    /// cursor test reaches them: one is a frame too short to hold a patch at all
+    /// (the box closes over its own hint), the other is a read that failed (git's
+    /// words are the patch's body).
+    ///
+    /// The box is drawn in both cases — a surface that vanishes on a bad read
+    /// reads as "the key did nothing", and the reader presses it again.
+    #[test]
+    fn the_review_box_closes_on_a_short_frame_and_names_a_failed_read() {
+        use crate::workbench::state::DiffView;
+
+        let mut workbench = Workbench::new();
+        let lang = workbench.lang;
+        workbench.overlay = Some(Overlay::Diff);
+        let mut data = crate::workbench::demo::chat();
+
+        // Three rows are the box's frame and its hint: there is nothing left to
+        // draw a file in, and the box still closes rather than leaving half a
+        // frame on the page.
+        data.diff = Some(DiffView::default());
+        let rows = workbench.render(&data, 120, 3);
+        assert_eq!(rows.len(), 3, "a three-row frame is three rows: {rows:?}");
+        let joined = plain(&rows.join("\n"));
+        assert!(
+            joined.contains(t(lang, Key::DiffTitle)),
+            "the box still names itself:\n{joined}"
+        );
+        assert!(
+            joined.contains(t(lang, Key::DiffHint)),
+            "and still says what its keys do:\n{joined}"
+        );
+
+        // A read that failed: git's words are the pane's body, not a blank box.
+        let error = "fatal: ambiguous argument 'origin/main..HEAD'";
+        data.diff = Some(DiffView {
+            error: Some(error.into()),
+            ..DiffView::default()
+        });
+        let rows = workbench.render(&data, 120, 38);
+        let joined = plain(&rows.join("\n"));
+        assert!(
+            joined.contains("ambiguous argument"),
+            "the read's failure is in the box:\n{joined}"
+        );
+    }
+
     /// While a compaction holds the session the frame says so twice: the
     /// activity row names it (with the clock in the label — a compaction makes
     /// no tool calls to count), and the composer's title is the answer to "why

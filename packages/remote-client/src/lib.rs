@@ -14,3 +14,6 @@ pub use runtime::{Client, Emitter, PeerEvent, PeerSummary};
 pub use tasks::TaskHandle;
 
 pub mod transfer;
+
+#[cfg(all(test, not(miri)))]
+mod broker_tests;

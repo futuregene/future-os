@@ -3,7 +3,7 @@ import type {
   LastRunReviewData,
 } from "../../integrations/storage/types";
 import type { GitHistorySource } from "../git-history/gitHistorySource";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   getLastRunReview,
@@ -25,6 +25,7 @@ export function ReviewPanel({
   uncommittedReview,
   isGitWorkspace,
   workspacePath,
+  onWorkingTreeShownChange,
 }: {
   branchReview: GitReview | null;
   changePreview?: "ready" | "unsupported_too_large";
@@ -39,6 +40,16 @@ export function ReviewPanel({
    * (issue #1541 is the same mistake on the Files tab).
    */
   workspacePath: string | null;
+  /**
+   * Told which kind of view is on screen: the working tree (`branch`,
+   * `uncommitted`) or the conversation's history.
+   *
+   * The two working-tree views are whole-tree diffs; the history view is a page
+   * of `git log` lanes and shows neither. The panel's host reads those diffs on
+   * a poll while the Review tab is open, and this is what lets it stop while the
+   * reader is looking at the lanes.
+   */
+  onWorkingTreeShownChange?: (shown: boolean) => void;
 }) {
   const { t } = useTranslation("review");
   const review = uncommittedReview ?? branchReview;
@@ -60,8 +71,15 @@ export function ReviewPanel({
   // own workspace path is known: the read is rooted at that path, and offering
   // the tab before it resolves would open onto another workspace's log (see the
   // `workspacePath` prop).
-  const historySource: GitHistorySource | null
-    = isGit && workspacePath ? { kind: "local", path: workspacePath } : null;
+  //
+  // Memoized on the *path*, not rebuilt per render: this panel re-renders on
+  // every context poll, and a fresh source object each time is a new identity
+  // to the history view — which would read a page of `git log` again for it
+  // (and re-decode and re-paint every lane row) every second and a half.
+  const historySource: GitHistorySource | null = useMemo(
+    () => (isGit && workspacePath ? { kind: "local", path: workspacePath } : null),
+    [isGit, workspacePath],
+  );
   const [activeView, setActiveView] = useState<ReviewView>("branch");
   /**
    * The thread whose view the reader has chosen by hand.
@@ -74,6 +92,22 @@ export function ReviewPanel({
   const chosenForRef = useRef<string | null>(null);
   const [retrying, setRetrying] = useState(false);
   const [retryError, setRetryError] = useState<string | null>(null);
+
+  /**
+   * Put a view on screen, and tell the host what kind of view it is.
+   *
+   * The working-tree views are two whole-tree diffs; the history view is a page
+   * of `git log` lanes and the last-run view is a finished run's own changeset,
+   * and neither shows them. Announcing the view here — where it is *decided* —
+   * rather than from an effect on `activeView` matters: the panel's initial
+   * `"branch"` is only the placeholder a Git workspace sits in for the frames
+   * before its thread's path arrives, and reporting it as a view someone chose
+   * would send the host off reading two whole-tree diffs nobody is looking at.
+   */
+  const showView = useCallback((view: ReviewView) => {
+    setActiveView(view);
+    onWorkingTreeShownChange?.(view === "branch" || view === "uncommitted");
+  }, [onWorkingTreeShownChange]);
 
   // Cancellation-safe per-thread load: a slow getLastRunReview for a previous
   // thread can no longer land under the thread we've since switched to.
@@ -101,17 +135,17 @@ export function ReviewPanel({
   useEffect(() => {
     if (reviewKind === "git") {
       if (chosenForRef.current !== threadId)
-        setActiveView(workspacePath ? "history" : "branch");
+        showView(workspacePath ? "history" : "branch");
     }
     else if (reviewKind === "non_git") {
-      setActiveView("last_run");
+      showView("last_run");
     }
-  }, [threadId, reviewKind, workspacePath]);
+  }, [threadId, reviewKind, workspacePath, showView]);
 
   /** Record a view the reader picked, so a late workspace path cannot override it. */
   function choose(view: ReviewView) {
     chosenForRef.current = threadId;
-    setActiveView(view);
+    showView(view);
   }
 
   // Refresh when a Run on this thread finishes (its changeset just landed).

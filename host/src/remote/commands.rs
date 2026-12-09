@@ -2457,17 +2457,33 @@ mod bridge_tests {
         // can no longer notice the reply dropping. `choiceCards` is written
         // against its shipped on default, so the round trip proves a stored
         // `false` — the value a machine that turned cards off keeps — survives.
+        // `enabledModels` is the picker's other half (`hiddenModels` is the off
+        // list); `entitledModels` is account state the reply carries but no patch
+        // may write, so it is asserted separately below.
         let patch = json!({ "autoTitleFirstTurn": false, "autoUpgradeSkills": false,
             "autoConnectRemote": true, "skillRecommend": false,
             "choiceCards": false,
             "hiddenModels": ["p1/shared"],
+            "enabledModels": ["future/enabled-by-hand"],
             "archiveRunLogCleanup": false, "archiveRunLogNoticeSeen": true,
             "autoArchiveEnabled": true, "autoArchiveIdleDays": 45 });
         let updated = bridge
             .call(json!({ "type": "update_desktop_settings", "settings": patch }))
             .await;
         assert_eq!(updated["success"], true, "{updated}");
-        assert_eq!(updated["data"], patch);
+        assert_eq!(
+            updated["data"],
+            patch
+                .as_object()
+                .map(|patch| {
+                    let mut echoed = patch.clone();
+                    // The plan's models are read from the platform, not stored: with no
+                    // active plan this is the empty list a fresh account sees.
+                    echoed.insert("entitledModels".into(), json!([]));
+                    serde_json::Value::Object(echoed)
+                })
+                .unwrap()
+        );
         let stored = crate::store::get_app_settings().unwrap();
         assert!(!stored.auto_title_first_turn);
         assert!(!stored.auto_upgrade_skills);
@@ -2475,6 +2491,7 @@ mod bridge_tests {
         assert!(!stored.skill_recommend);
         assert!(!stored.choice_cards);
         assert_eq!(stored.hidden_models, ["p1/shared"]);
+        assert_eq!(stored.enabled_models, ["future/enabled-by-hand"]);
         assert!(!stored.archive_run_log_cleanup);
         assert!(stored.archive_run_log_notice_seen);
         assert!(stored.auto_archive_enabled);

@@ -113,6 +113,39 @@ describe("runs panel", () => {
     container.remove();
   });
 
+  /**
+   * Nothing has finished, so there is nothing to archive.
+   *
+   * The toolbar's count and the button's enablement come from the same number:
+   * a list of runs still in flight must not offer an action that would write an
+   * empty archive marker on the conversation.
+   */
+  it("offers no archive while no run has finished", () => {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const base = props(3);
+    const onArchiveFinished = vi.fn(async () => {});
+    act(() => root.render(
+      <RunsPanel
+        {...base}
+        onArchiveFinished={onArchiveFinished}
+        runs={base.runs.map(entry => ({ ...entry, status: "running" }))}
+        toolsByRun={Object.fromEntries(Object.entries(base.toolsByRun)
+          .map(([id, tools]) => [id, tools.map(entry => ({ ...entry, status: "running" }))]))}
+      />,
+    ));
+
+    const archive = [...container.querySelectorAll<HTMLButtonElement>("button")]
+      .find(node => (node.textContent ?? "").trim() === "Archive finished")!;
+    expect(archive.disabled).toBe(true);
+    act(() => archive.click());
+    expect(onArchiveFinished).not.toHaveBeenCalled();
+
+    act(() => root.unmount());
+    container.remove();
+  });
+
   it("wraps full file targets and clamps only shell commands to ten lines", () => {
     const fileRun = run(1);
     const shellRun = run(2);

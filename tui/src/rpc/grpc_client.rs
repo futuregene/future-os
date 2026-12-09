@@ -2293,6 +2293,13 @@ pub(crate) mod tests {
         requests: Arc<std::sync::Mutex<Vec<RpcCommand>>>,
         /// Answer success=false with this error string for these types.
         fail_with: StdHashMap<String, String>,
+        /// Answers keyed by `(type, offset)` as well: a command the caller reads
+        /// **page by page** (`get_fusion`) answers differently at each offset,
+        /// which a table keyed by type alone cannot express.
+        pub(crate) data_by_page: Arc<std::sync::Mutex<StdHashMap<(String, i64), String>>>,
+        /// The same key answered as a failure: the page that fails *after* a
+        /// page that worked.
+        fail_by_page: Arc<std::sync::Mutex<StdHashMap<(String, i64), String>>>,
         /// stream_events returns a tonic error immediately.
         stream_fails: bool,
         /// The stream ends right after the first event.
@@ -2336,21 +2343,29 @@ pub(crate) mod tests {
             if self.unary_delay_ms > 0 {
                 tokio::time::sleep(Duration::from_millis(self.unary_delay_ms)).await;
             }
-            let data = self
-                .data_by_type
-                .lock()
-                .unwrap()
-                .get(&cmd.r#type)
-                .cloned()
-                .unwrap_or_else(|| "{}".to_string());
-            let fail = self.fail_with.get(&cmd.r#type);
+            let page = cmd.offset.map(|offset| (cmd.r#type.clone(), offset));
+            let page_body = page
+                .as_ref()
+                .and_then(|key| self.data_by_page.lock().unwrap().get(key).cloned());
+            let data = page_body.unwrap_or_else(|| {
+                self.data_by_type
+                    .lock()
+                    .unwrap()
+                    .get(&cmd.r#type)
+                    .cloned()
+                    .unwrap_or_else(|| "{}".to_string())
+            });
+            let fail = page
+                .as_ref()
+                .and_then(|key| self.fail_by_page.lock().unwrap().get(key).cloned())
+                .or_else(|| self.fail_with.get(&cmd.r#type).cloned());
             Ok(tonic::Response::new(RpcResponse {
                 id: cmd.id,
                 r#type: "response".into(),
                 command: cmd.r#type.clone(),
                 success: fail.is_none(),
                 data,
-                error: fail.cloned().unwrap_or_default(),
+                error: fail.unwrap_or_default(),
                 error_code: String::new(),
                 error_data: String::new(),
                 payload: self.payload_by_type.get(&cmd.r#type).cloned(),
@@ -2984,6 +2999,38 @@ pub(crate) mod tests {
             ..Default::default()
         };
         (mock, seen)
+    }
+
+    /// A mock whose answers depend on the request's `offset` as well as its type.
+    ///
+    /// The plain tables are keyed by command type alone, so a **walk** could not
+    /// be tested at all: `/fusion-log` reads the same command at a new offset
+    /// until the log ends, and every call came back the same page — which made
+    /// "the page advanced" and "a later page failed" arms unreachable rather
+    /// than untested. `pages` is the body each offset answers with; `fail_at` is
+    /// the offset that answers as a failure instead.
+    pub(crate) fn api_mock_per_page(
+        pairs: &[(&str, &str)],
+        pages: &[(&str, i64, &str)],
+        fail_at: &[(&str, i64, &str)],
+    ) -> (ApiMock, Arc<std::sync::Mutex<Vec<String>>>) {
+        let (mock, seen) = api_mock_answering(pairs);
+        let answers: StdHashMap<(String, i64), String> = pages
+            .iter()
+            .map(|(kind, offset, body)| ((kind.to_string(), *offset), body.to_string()))
+            .collect();
+        let failures: StdHashMap<(String, i64), String> = fail_at
+            .iter()
+            .map(|(kind, offset, error)| ((kind.to_string(), *offset), error.to_string()))
+            .collect();
+        (
+            ApiMock {
+                data_by_page: Arc::new(std::sync::Mutex::new(answers)),
+                fail_by_page: Arc::new(std::sync::Mutex::new(failures)),
+                ..mock
+            },
+            seen,
+        )
     }
 
     /// A mock whose answer table the caller keeps, so one command can answer
