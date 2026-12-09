@@ -9301,6 +9301,99 @@ mod tests {
         );
     }
 
+    /// Past routing, a closed fusion run may not restart its discussion with tool calls.
+    ///
+    /// The moderator answers; it does not get new tool results. A provider that asks
+    /// for one anyway must be refused, because executing it would start a conversation
+    /// the closed answer already settled — and the refusal still has to answer every
+    /// call id, or the next request would be rejected for having none.
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn a_closed_run_refuses_to_restart_its_discussion_with_tool_calls() {
+        fn unfinished_answer(
+            _args: serde_json::Value,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = anyhow::Result<String>> + Send>>
+        {
+            Box::pin(async move {
+                Ok(serde_json::json!({
+                    "status": "running",
+                    "has_conclusion": false,
+                    "fusion_run_id": "disc-1",
+                })
+                .to_string())
+            })
+        }
+
+        let provider = ScriptedProvider::new(vec![
+            // Routing: the one required discovery call, with no conclusion yet.
+            Script::Events(vec![
+                ev_toolcall_start(0, "c1", "fusion", "{}"),
+                ev_toolcall_end(),
+                ev_stop(),
+            ]),
+            // Delivery: the moderator asks for another tool result instead of answering.
+            Script::Events(vec![
+                ev_toolcall_start(1, "c2", "fusion", "{}"),
+                ev_toolcall_end(),
+                ev_stop(),
+            ]),
+        ]);
+        let (loop_, _home, _work) = fusion_parent_loop(provider, unfinished_answer);
+        let events = std::sync::Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let saved = std::sync::Arc::new(parking_lot::Mutex::new(Vec::new()));
+
+        let result = loop_
+            .run_streaming_with_messages(
+                user_messages("hi"),
+                &StreamContext {
+                    save_callback: Some({
+                        let saved = saved.clone();
+                        std::sync::Arc::new(move |message: &mut AgentMessage| {
+                            saved.lock().push(message.clone())
+                        })
+                    }),
+                    ..Default::default()
+                },
+                noop_on_text,
+                {
+                    let events = events.clone();
+                    move |event| events.lock().push(event)
+                },
+                None,
+            )
+            .await;
+
+        let err = result.expect_err("a closed discussion cannot be restarted");
+        assert!(
+            err.to_string().contains("[FUSION_REPEAT_BLOCKED]"),
+            "the refusal names its own cause so an operator can tell it from a \
+             routing failure: {err}"
+        );
+
+        // The refused call is still answered, and the answer says it was skipped
+        // rather than judged - the arguments were never evaluated.
+        let note = "[Tool execution skipped — fusion was not executed because \
+                    a closed answer discussion cannot be automatically restarted]";
+        let saved = saved.lock();
+        let placeholder = saved
+            .iter()
+            .find(|m| m.role == "tool" && m.name == "fusion")
+            .expect("every tool_call_id gets a result, or the next request is rejected");
+        let ContentBlock::ToolResult {
+            tool_call_id,
+            content,
+            is_error,
+        } = &placeholder.content[0]
+        else {
+            panic!("the placeholder is a tool result");
+        };
+        assert_eq!(tool_call_id, "c2", "the refused call is the delivery one");
+        assert_eq!(content, note);
+        assert!(
+            !is_error,
+            "the placeholder is not an error result: nothing was judged"
+        );
+    }
+
     /// A fusion stage whose stream goes silent without a terminal frame fails as a
     /// *stage* timeout, not as a generic disconnect.
     ///
