@@ -1656,6 +1656,39 @@ mod settled_run_tests {
         );
     }
 
+    /// An ack whose state this build does not know is not folded into any of the
+    /// four it does: a newer Agent naming a fifth outcome must leave the row
+    /// where it is, to be settled once both ends agree on what it means.
+    #[tokio::test]
+    async fn an_ack_state_this_build_does_not_know_leaves_the_row_alone() {
+        let home = TestHome::new("settle-queued-runs-unknown-ack");
+        let workspace = seed_workspace(home.path(), "ws");
+        let thread = seed_thread(&workspace.id, Some("sess-unknown"));
+        let run = seed_run(&thread.id);
+        let mock = mock_agent();
+        mock.push_data(
+            "get_state",
+            serde_json::json!({
+                "queuedRuns": [],
+                "recentTerminalAcks": [
+                    {"runId": run.id, "state": "superseded", "reason": "a state from a newer Agent"}
+                ]
+            }),
+        );
+
+        settle_queued_runs("sess-unknown", &thread.id).await;
+
+        let row = store::get_run(&run.id).expect("get").expect("exists");
+        assert_eq!(
+            row.status, "running",
+            "an unrecognised ack settles nothing: {row:?}"
+        );
+        assert!(
+            row.error_type.is_none(),
+            "and it writes no reason a client would render: {row:?}"
+        );
+    }
+
     /// The sweep never invents a state: a row the Agent has no ack for is left
     /// alone, because "not in the queue any more" cannot tell a folded run from
     /// one the Agent simply has not started.
