@@ -12,6 +12,12 @@ use crate::utils::platform::get_platform_url;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use std::path::PathBuf;
+use std::time::Duration;
+
+const TRANSIENT_RETRY_START: Duration = Duration::from_secs(2);
+const TRANSIENT_RETRY_MAX: Duration = Duration::from_secs(15);
+const SLOW_DOWN_STEP: Duration = Duration::from_secs(5);
+const MALFORMED_RESPONSE_RETRY_LIMIT: usize = 3;
 
 /// `DeviceCodeResponse` from auth.ts.
 #[derive(Debug, Deserialize)]
@@ -129,30 +135,62 @@ pub async fn login(platform_url_override: Option<String>, out: &Output) -> Resul
 
     // Monotonic elapsed time cannot underflow when the wall clock changes.
     let started_at = std::time::Instant::now();
-    let expires_after = std::time::Duration::from_secs(device.expires_in);
+    let expires_after = Duration::from_secs(device.expires_in);
     started_at
         .checked_add(expires_after)
         .ok_or("Device authorization expiry is too large")?;
+    let mut poll_interval = Duration::from_secs(device.interval);
+    let mut next_poll_delay = poll_interval;
+    let mut transient_retry_delay = TRANSIENT_RETRY_START;
+    let mut malformed_response_count = 0;
     while started_at.elapsed() < expires_after {
         let remaining = expires_after.saturating_sub(started_at.elapsed());
-        tokio::time::sleep(std::time::Duration::from_secs(device.interval).min(remaining)).await;
+        tokio::time::sleep(next_poll_delay.min(remaining)).await;
         if started_at.elapsed() >= expires_after {
             break;
         }
-        let response = try_fetch_post(
+        let response = match try_fetch_post(
             &client,
             &format!("{platform_url}/client/v1/oauth/device/token"),
             &json!({ "device_code": device.device_code }),
         )
-        .await?;
+        .await
+        {
+            Ok(response) => response,
+            Err(_) => {
+                next_poll_delay = take_transient_retry_delay(&mut transient_retry_delay);
+                continue;
+            }
+        };
         let status = response.status();
-        let body: Value = response
-            .json()
-            .await
-            .map_err(|e| format!("Network error: {e}"))?;
+        if is_retryable_poll_status(status) {
+            next_poll_delay = take_transient_retry_delay(&mut transient_retry_delay);
+            continue;
+        }
+        let body: Value = match response.json().await {
+            Ok(body) => body,
+            Err(error) if is_retryable_poll_error(&error) => {
+                next_poll_delay = take_transient_retry_delay(&mut transient_retry_delay);
+                continue;
+            }
+            Err(error) if status.is_success() => {
+                // A successful HTTP response with invalid JSON can be a damaged
+                // transient response. Bound these retries so a persistent
+                // protocol mismatch still terminates instead of polling forever.
+                malformed_response_count += 1;
+                if malformed_response_count < MALFORMED_RESPONSE_RETRY_LIMIT {
+                    next_poll_delay = take_transient_retry_delay(&mut transient_retry_delay);
+                    continue;
+                }
+                return Err(format!("Network error: {error}"));
+            }
+            Err(error) => return Err(format!("Network error: {error}")),
+        };
 
         if status.is_success() {
-            // `response.ok` — token granted.
+            // `response.ok` — token granted. A valid JSON body with the wrong
+            // schema remains terminal: unlike malformed JSON, there is no safe
+            // way to distinguish a temporary body from a permanent API change.
             let token: DeviceTokenResponse =
                 serde_json::from_value(body).map_err(|e| format!("Network error: {e}"))?;
             if token.api_key.is_empty() {
@@ -175,6 +213,12 @@ pub async fn login(platform_url_override: Option<String>, out: &Output) -> Resul
         if error.error == "authorization_pending" || error.error == "slow_down" {
             // `process.stdout.write(".")` — no trailing newline.
             out.write_out(".");
+            transient_retry_delay = TRANSIENT_RETRY_START;
+            malformed_response_count = 0;
+            if error.error == "slow_down" {
+                poll_interval = poll_interval.saturating_add(SLOW_DOWN_STEP);
+            }
+            next_poll_delay = poll_interval;
             continue;
         }
         return Err(error.message);
@@ -400,6 +444,26 @@ pub fn strip_api_suffix(base_url: &str) -> String {
 }
 
 // ── HTTP helpers ──────────────────────────────────────────────────────────
+
+fn is_retryable_poll_status(status: reqwest::StatusCode) -> bool {
+    status == reqwest::StatusCode::REQUEST_TIMEOUT
+        || status == reqwest::StatusCode::TOO_MANY_REQUESTS
+        || status.is_server_error()
+}
+
+fn is_retryable_poll_error(error: &reqwest::Error) -> bool {
+    error.is_connect()
+        || error.is_timeout()
+        || error.is_request()
+        || error.is_body()
+        || error.is_redirect()
+}
+
+fn take_transient_retry_delay(delay: &mut Duration) -> Duration {
+    let current = *delay;
+    *delay = (*delay * 2).min(TRANSIENT_RETRY_MAX);
+    current
+}
 
 /// Requests set an explicit timeout covering both headers and body.
 fn http_client() -> reqwest::Client {
@@ -858,10 +922,20 @@ mod tests {
             );
             let _ = socket.write_all(response.as_bytes()).await;
             let _ = socket.shutdown().await;
-            // The poll connection is dropped unread; login ends in a network
-            // error, which is all this test needs.
+            // The first poll connection is dropped unread; the retry receives
+            // a permanent denial so this test still ends after exercising the
+            // initial transport failure.
             let (socket, _) = listener.accept().await.expect("poll connection");
             drop(socket);
+            let (mut socket, _) = listener.accept().await.expect("retried poll connection");
+            let _ = read_http_request(&mut socket).await;
+            let body = "{\"error\":\"access_denied\",\"message\":\"stop test\"}";
+            let response = format!(
+                "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(), body
+            );
+            let _ = socket.write_all(response.as_bytes()).await;
+            let _ = socket.shutdown().await;
         });
 
         let _guard = crate::test_env::lock_env().await;
@@ -870,7 +944,7 @@ mod tests {
         let _env = EnvGuard::set(&[("PATH", opener.path().as_os_str().to_os_string())]);
         let (code, _, _) = run(&["auth", "login", "--url", &format!("http://{addr}")]).await;
         assert_eq!(code, 1);
-        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), server).await;
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(4), server).await;
 
         let request = captured.lock().await.clone();
         assert!(
@@ -938,15 +1012,23 @@ mod tests {
             );
             let _ = socket.write_all(resp.as_bytes()).await;
             let _ = socket.shutdown().await;
-            // The token poll connection is dropped unread. Bounded so the
-            // task completes in-test (exactly one poll happens: the network
-            // error propagates immediately).
+            // The first token poll is dropped unread. Its retry receives a
+            // permanent denial, keeping this failure-path test bounded.
             let (socket, _) = listener.accept().await.expect("poll connection");
             drop(socket);
+            let (mut socket, _) = listener.accept().await.expect("retried poll connection");
+            let _ = socket.read(&mut buf).await;
+            let body = "{\"error\":\"access_denied\",\"message\":\"stop test\"}";
+            let response = format!(
+                "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(), body
+            );
+            let _ = socket.write_all(response.as_bytes()).await;
+            let _ = socket.shutdown().await;
         });
         let (code, _, _) = run(&["auth", "login", "--url", &format!("http://{addr}")]).await;
         assert_eq!(code, 1);
-        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), server).await;
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(4), server).await;
     }
 
     #[tokio::test]
@@ -1022,6 +1104,47 @@ mod tests {
         let (code, stdout, _) = run(&["auth", "status"]).await;
         assert_eq!(code, 0);
         assert_eq!(stdout, "Not logged in.\n");
+    }
+
+    #[test]
+    fn retryable_poll_statuses_exclude_permanent_oauth_errors() {
+        for status in [408, 429, 500, 502, 503] {
+            assert!(
+                is_retryable_poll_status(reqwest::StatusCode::from_u16(status).unwrap()),
+                "HTTP {status} should be retryable"
+            );
+        }
+        for status in [400, 401, 403, 404] {
+            assert!(
+                !is_retryable_poll_status(reqwest::StatusCode::from_u16(status).unwrap()),
+                "HTTP {status} must remain terminal"
+            );
+        }
+    }
+
+    #[test]
+    fn transient_poll_backoff_is_bounded() {
+        let mut delay = TRANSIENT_RETRY_START;
+        assert_eq!(
+            take_transient_retry_delay(&mut delay),
+            Duration::from_secs(2)
+        );
+        assert_eq!(
+            take_transient_retry_delay(&mut delay),
+            Duration::from_secs(4)
+        );
+        assert_eq!(
+            take_transient_retry_delay(&mut delay),
+            Duration::from_secs(8)
+        );
+        assert_eq!(
+            take_transient_retry_delay(&mut delay),
+            Duration::from_secs(15)
+        );
+        assert_eq!(
+            take_transient_retry_delay(&mut delay),
+            Duration::from_secs(15)
+        );
     }
 
     #[tokio::test]
@@ -1171,6 +1294,99 @@ mod tests {
 
     #[cfg(not(windows))]
     #[tokio::test]
+    async fn transient_poll_errors_retry_until_authorized() {
+        use tokio::io::AsyncWriteExt;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let polls = std::sync::Arc::new(tokio::sync::Mutex::new(Vec::new()));
+        let seen = polls.clone();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let _ = read_http_request(&mut socket).await;
+            let body = "{\"device_code\":\"dc-retry\",\"user_code\":\"U\",\"verification_uri\":\"https://x\",\"expires_in\":60,\"interval\":0}";
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(), body
+            );
+            socket.write_all(response.as_bytes()).await.unwrap();
+            socket.shutdown().await.unwrap();
+
+            // A response lost at the transport layer must not consume the
+            // device code or terminate the login attempt.
+            let (mut socket, _) = listener.accept().await.unwrap();
+            seen.lock().await.push(read_http_request(&mut socket).await);
+            drop(socket);
+
+            for (status, body) in [
+                (200, "not json"),
+                (400, "{\"error\":\"authorization_pending\"}"),
+                (200, "{\"api_key\":\"sk-after-retry\"}"),
+            ] {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                seen.lock().await.push(read_http_request(&mut socket).await);
+                let response = format!(
+                    "HTTP/1.1 {status} Status\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(), body
+                );
+                socket.write_all(response.as_bytes()).await.unwrap();
+                socket.shutdown().await.unwrap();
+            }
+        });
+
+        let _guard = crate::test_env::lock_env().await;
+        let _home = EnvGuard::temp_home();
+        let opener = fake_opener_dir();
+        let _env = EnvGuard::set(&[("PATH", opener.path().as_os_str().to_os_string())]);
+        let (code, _, stderr) = run(&["auth", "login", "--url", &format!("http://{addr}")]).await;
+        assert_eq!(code, 0, "stderr: {stderr}");
+        server.await.unwrap();
+
+        let polls = polls.lock().await;
+        assert_eq!(polls.len(), 4);
+        assert!(
+            polls
+                .iter()
+                .all(|request| request.contains("\"device_code\":\"dc-retry\"")),
+            "every retry must reuse the original device code: {polls:?}"
+        );
+    }
+
+    #[cfg(not(windows))]
+    #[tokio::test]
+    async fn slow_down_increases_poll_delay() {
+        let base = crate::test_server::spawn_http(vec![
+            crate::test_server::HttpRoute::json(
+                "/client/v1/oauth/device/code",
+                200,
+                "{\"device_code\":\"dc-slow\",\"user_code\":\"U\",\"verification_uri\":\"https://x\",\"expires_in\":30,\"interval\":0}",
+            ),
+            crate::test_server::HttpRoute::sequence(
+                "/client/v1/oauth/device/token",
+                vec![
+                    (400, "{\"error\":\"slow_down\"}"),
+                    (200, "{\"api_key\":\"sk-after-slow-down\"}"),
+                ],
+            ),
+        ])
+        .await;
+        let _guard = crate::test_env::lock_env().await;
+        let _home = EnvGuard::temp_home();
+        let opener = fake_opener_dir();
+        let _env = EnvGuard::set(&[("PATH", opener.path().as_os_str().to_os_string())]);
+
+        let started = std::time::Instant::now();
+        let (code, _, stderr) = run(&["auth", "login", "--url", &base]).await;
+        let elapsed = started.elapsed();
+        assert_eq!(code, 0, "stderr: {stderr}");
+        assert!(
+            elapsed >= std::time::Duration::from_millis(4_900),
+            "slow_down must add five seconds before the next poll, elapsed: {elapsed:?}"
+        );
+    }
+
+    #[cfg(not(windows))]
+    #[tokio::test]
     async fn login_success_after_pending_poll() {
         let _guard = crate::test_env::lock_env().await;
         let _home = EnvGuard::temp_home();
@@ -1196,7 +1412,7 @@ mod tests {
                 "/client/v1/oauth/device/token",
                 vec![
                     (400, "{\"error\":\"authorization_pending\"}"),
-                    (400, "{\"error\":\"slow_down\"}"),
+                    (400, "{\"error\":\"authorization_pending\"}"),
                     (200, "{\"api_key\":\"sk-new\",\"api_key_id\":\"id1\",\"token_type\":\"bearer\"}"),
                 ],
             ),
@@ -1450,7 +1666,7 @@ mod tests {
                     "/client/v1/oauth/device/token",
                     vec![
                         (400, r#"{"error":"authorization_pending"}"#),
-                        (400, r#"{"error":"slow_down"}"#),
+                        (400, r#"{"error":"authorization_pending"}"#),
                         (
                             200,
                             r#"{"api_key":"sk-new","api_key_id":"id1","token_type":"bearer"}"#,
