@@ -1508,6 +1508,46 @@ mod tests {
         assert!(retry_for_kind(FailureKind::IdleTimeout).is_none());
     }
 
+    /// The one failure a fresh attempt can still fix, and the only one whose
+    /// retry reason is not `transient`: an unparsable reply is resubmitted as
+    /// `invalid_output` so the Agent's own diagnostics name what happened.
+    #[test]
+    fn an_unparsable_reply_is_the_failure_worth_repeating_as_invalid_output() {
+        let retry = retry_for_kind(FailureKind::InvalidOutput).expect("invalid output is retried");
+        assert_eq!(retry.code(), "invalid_output");
+        let config = Configuration::default();
+        let settings =
+            attempt_settings(&config, &config.panel[0], Some(retry), 0).expect("settings");
+        assert_eq!(settings.retry_reason.as_deref(), Some("invalid_output"));
+    }
+
+    /// A policy saved before the idle-timer generation carries no inactivity
+    /// timeout, so each attempt keeps a wall deadline instead — clamped to what
+    /// is left of the run budget, and refused once that budget is gone.
+    #[test]
+    fn a_pre_change_policy_bounds_an_attempt_by_its_step_deadline_and_the_run_budget() {
+        let config = Configuration {
+            version: 2,
+            step_timeout_secs: 300,
+            run_timeout_secs: 2700,
+            idle_timeout_secs: None,
+            ..Default::default()
+        };
+        let first = attempt_settings(&config, &config.panel[0], None, 60_000).expect("settings");
+        assert_eq!(first.idle_timeout_ms, None);
+        assert_eq!(first.timeout_ms, 300_000, "the step deadline, not the run's");
+
+        // Two-thirds through the run budget is not enough left for a whole step.
+        let late = attempt_settings(&config, &config.panel[0], None, 2_600_000).expect("settings");
+        assert_eq!(late.timeout_ms, 100_000, "clamped to what the run has left");
+
+        let exhausted = attempt_settings(&config, &config.panel[0], None, 2_700_000);
+        assert!(
+            exhausted.is_err(),
+            "a spent run budget refuses the attempt instead of shortening it to zero"
+        );
+    }
+
     #[test]
     fn rejects_invalid_moderator_output_before_recording_completion() {
         assert!(validate_step_output(

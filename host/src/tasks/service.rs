@@ -1119,4 +1119,51 @@ mod tests {
             .expect("runs")
             .is_empty());
     }
+
+    /// A `command` task stores its line and deadline as written, reports both
+    /// back through the same two helpers the list and detail views read, and a
+    /// line that is only spaces is refused instead of stored as a run that
+    /// would look like a no-op success. Zero seconds means "the kernel's
+    /// default", not a deadline of zero.
+    #[test]
+    fn a_command_task_keeps_its_line_and_refuses_a_blank_one() {
+        let _home = init("cmd_tasks_command");
+
+        let mut command = input("nightly");
+        command.action = Some("command".into());
+        command.command = Some("  cargo test -p future-host  ".into());
+        command.command_timeout_secs = Some(900);
+        let created = create_task(command).expect("create a command task");
+        assert_eq!(created.action, "command");
+        assert_eq!(created.command.as_deref(), Some("cargo test -p future-host"));
+        assert_eq!(created.command_timeout_secs, Some(900));
+
+        // An explicit `prompt` turns a command task back into a prompt task;
+        // the line and its deadline go with it.
+        let mut revert = input("nightly");
+        revert.action = Some("prompt".into());
+        let reverted = update_task(created.id.clone(), revert).expect("revert to a prompt");
+        assert_eq!(reverted.action, "prompt");
+        assert_eq!(reverted.command, None);
+        assert_eq!(reverted.command_timeout_secs, None);
+
+        let mut zero = input("zero");
+        zero.action = Some("command".into());
+        zero.command = Some("true".into());
+        zero.command_timeout_secs = Some(0);
+        let stored = create_task(zero).expect("create with a zero deadline");
+        assert_eq!(
+            stored.command_timeout_secs, None,
+            "zero selects the kernel's default rather than an immediate deadline"
+        );
+
+        let mut blank = input("blank");
+        blank.action = Some("command".into());
+        blank.command = Some("   ".into());
+        let error = create_task(blank).expect_err("a blank command line is refused");
+        assert!(
+            error.to_string().contains("a command task needs a command line"),
+            "{error}"
+        );
+    }
 }
