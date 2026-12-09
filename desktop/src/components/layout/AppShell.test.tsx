@@ -76,6 +76,7 @@ const children = vi.hoisted(() => ({
 }));
 
 const mocks = vi.hoisted(() => ({
+  agentConnectionArgs: undefined as Record<string, unknown> | undefined,
   changeSettings: vi.fn(async () => {}),
   currentSection: "chat" as string,
   decideApproval: vi.fn(async () => {}),
@@ -358,14 +359,17 @@ vi.mock("./hooks/useRightPanelWidth", () => ({
   }),
 }));
 vi.mock("./hooks/useAgentConnection", () => ({
-  useAgentConnection: () => ({
-    agentConnection: (mocks.store.agentConnection as unknown) ?? { status: "connected" },
-    modelOptions: (mocks.store.modelOptions as unknown[]) ?? [],
-    refreshAgentModels: mocks.hooks.refreshAgentModels,
-    selectedModelId: (mocks.store.selectedModelId as string) ?? "future/m1",
-    setSelectedModelId: mocks.hooks.setSelectedModelId,
-    visibleModelOptions: (mocks.store.visibleModelOptions as unknown[]) ?? [],
-  }),
+  useAgentConnection: (args: Record<string, unknown>) => {
+    mocks.agentConnectionArgs = args;
+    return {
+      agentConnection: (mocks.store.agentConnection as unknown) ?? { status: "connected" },
+      modelOptions: (mocks.store.modelOptions as unknown[]) ?? [],
+      refreshAgentModels: mocks.hooks.refreshAgentModels,
+      selectedModelId: (mocks.store.selectedModelId as string) ?? "future/m1",
+      setSelectedModelId: mocks.hooks.setSelectedModelId,
+      visibleModelOptions: (mocks.store.visibleModelOptions as unknown[]) ?? [],
+    };
+  },
 }));
 vi.mock("./hooks/useApprovals", () => ({
   useApprovals: (threadId: string | null = null) => {
@@ -714,6 +718,7 @@ function installPerTestState() {
   // are cleared.
   forgetHostCatalogue("desktop_a");
   mocks.approvalsThreadIds = [];
+  mocks.agentConnectionArgs = undefined;
   mocks.changeSettings.mockClear();
   mocks.decideApproval.mockClear();
   mocks.emit.mockClear();
@@ -2277,6 +2282,26 @@ describe("app shell workspace handlers", () => {
     };
     const view = mount(<AppShell />);
     expect(rail().futureSubscription).toBeNull();
+    view.unmount();
+  });
+
+  it("keeps a signed-in community edition's plan models in the picker", () => {
+    // Community edition hides the balance and plan surfaces, but a signed-in
+    // account's plan still decides which catalogue models the picker offers
+    // (`future-free` is not recommended). Skipping the read here is what made
+    // the free model vanish for a subscribed community-edition account.
+    (mocks.store.appSettings as Record<string, unknown>).communityEdition = true;
+    mocks.store.futureTokenPlan = {
+      active: true,
+      planCode: "plus",
+      name: "Plus",
+      grantedCredits: 8,
+      usedCredits: 2.58,
+      remainingCredits: 5.42,
+      eligibleModels: ["future-free"],
+    };
+    const view = mount(<AppShell />);
+    expect(mocks.agentConnectionArgs?.entitledModels).toEqual(["future-free"]);
     view.unmount();
   });
 

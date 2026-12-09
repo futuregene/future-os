@@ -242,6 +242,7 @@ export const resources = {
           preparing: "Preparing",
           connecting: "Connecting",
           offline: "Offline",
+          revoked: "Pairing ended",
         },
         /** Appended to a machine's own row when another device holds it. */
         machineStandby: "connected, in standby",
@@ -1618,6 +1619,7 @@ export const resources = {
           preparing: "准备中",
           connecting: "连接中",
           offline: "未连接",
+          revoked: "配对已失效",
         },
         machineStandby: "已连接 · 待命",
         machineStandbyHint: "已被其他设备接管",

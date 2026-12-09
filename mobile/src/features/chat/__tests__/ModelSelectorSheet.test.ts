@@ -75,6 +75,27 @@ test("an intentionally empty model catalogue removes stale choices and explains 
   expect(tree.root.findAll(node => node.props.children === "connection.noModels").length).toBeGreaterThan(0);
 });
 
+test("a model row carries the catalogue's own reason, in the reader's language", () => {
+  // What tells two similar names apart is the platform's one-line blurb, not the
+  // provider id both rows share. A model no catalogue describes keeps the
+  // provider as its sub-line rather than an empty one.
+  const withBlurb = [
+    { id: "kimi-k3.1-pro", provider: "future", label: "Kimi", description: "能力最强，价格稍贵", descriptionEn: "The most capable model; costs a bit more" },
+    { id: "model-b", provider: "local-vllm" },
+  ];
+  const render = (language?: string) => act(() => tree.update(createElement(ModelSelectorSheet, {
+    ...props,
+    remote: { ...props.remote, models: withBlurb },
+    language,
+  })));
+  render("zh");
+  expect(tree.root.findAll(node => node.props.children === "能力最强，价格稍贵").length).toBeGreaterThan(0);
+  render("en");
+  expect(tree.root.findAll(node => node.props.children === "The most capable model; costs a bit more").length).toBeGreaterThan(0);
+  // The undescribed model still says where it comes from.
+  expect(tree.root.findAll(node => node.props.children === "local-vllm").length).toBeGreaterThan(0);
+});
+
 test("thinking choices remain selectable after redesign", () => {
   act(() => tree.update(createElement(ModelSelectorSheet, { ...props, selector: "thinking" })));
   expect(options()).toHaveLength(6);

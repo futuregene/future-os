@@ -194,26 +194,21 @@ test("the header's selection item enters a batch on the catalogued rows", () => 
     .toBeGreaterThan(0);
 });
 
-test("a pin is a shortcut on the tree pages and an ordinary row on the recency page", () => {
-  // A catalogue of nothing but pinned conversations: the two tree pages lift
-  // every one of them above the groups, so no batch may hold any — while the
-  // recency page, which ignores pinning for its order, may hold them all.
+test("a pinned catalogue can be selected from every page", () => {
+  // A pin lifts a row above the groups, and out of its workspace's contents; it
+  // does not take the row out of the list, so a catalogue of nothing but pins is
+  // a catalogue a batch may hold — on the tree pages exactly as on the recency
+  // page. Read from the catalogue rather than from the rows on screen, as the
+  // list's own entry is.
   mockRemote.sessions = mockRemote.sessions.map(session => ({ ...session, pinned: true }));
   act(() => tree.update(createElement(SessionsScreen, { onManageDesktops })));
 
-  // The list opens on the recency page, where they are rows like any other.
-  act(() => tree.root.findByType(SessionList).props.onTabChange("recent"));
-  openHeaderMenu();
-  expect(item("sessions.select").props.disabled).toBe(false);
-  act(() => headerMenu().findByType(Modal).props.onDismiss());
-
-  // Moving the list to a tree page takes that away: the same catalogue, a page
-  // whose only rows are shortcuts. Read from the catalogue rather than from the
-  // rows on screen, as the list's own entry is.
-  act(() => tree.root.findByType(SessionList).props.onTabChange("chat"));
-  openHeaderMenu();
-  expect(item("sessions.select").props.disabled).toBe(true);
-  act(() => headerMenu().findByType(Modal).props.onDismiss());
+  for (const page of ["recent", "workspace", "chat"] as const) {
+    act(() => tree.root.findByType(SessionList).props.onTabChange(page));
+    openHeaderMenu();
+    expect(item("sessions.select").props.disabled).toBe(false);
+    act(() => headerMenu().findByType(Modal).props.onDismiss());
+  }
 
   // The tab is remembered for the life of the app, so put back the one this
   // screen opens on rather than leave the rest of the file on another page.
