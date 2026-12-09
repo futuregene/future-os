@@ -91,6 +91,196 @@ lane's** rewrite of the two launch tests (`0900e710c`, merged into the base this
 finally measured on); those three are that lane's test-side arms, and this file lists them
 only so the total is not read as this wave's doing.
 
+## Wave 20 (2026-12-09): a fresh worktree reproduces 704, and six files close 251 lines
+
+Wave 20 was cut from `c848d1e4f` in a **new worktree** (`.worktrees/cov2-cli2`) because the
+previous session's context was exhausted rather than because the tree was suspect, so the first
+take was a re-measurement and nothing else: **704 `DA:0` of 60 119 executable lines**, the same
+two numbers wave 19's `final.info` reports. Nothing in `cli/` changed between wave 19's base
+(`8567e7414`) and this one (`git diff --stat 8b116d360..c848d1e4f -- cli/` is empty), so the
+reproduction is a statement about the *method* — two worktrees, two toolchain invocations,
+identical per-line result — not about the code.
+
+| | `DA:0` | of |
+|---|---:|---:|
+| wave 19 final (`coverage/2026-12/cli/final.info`) | 704 | 60 119 |
+| wave 20 before, re-measured here (`cli2/before.info`) | **704** | 60 119 |
+| wave 20 after (`cli2/after.info`) | **453** | 60 360 |
+
+Line coverage 98.829 % → **99.250 %**; 267 lines closed and 16 opened (12 of the 16 are
+`test_server.rs` line numbers shifted by the helper this wave added, one is `test_env.rs`'s
+shifted closing brace, and three are test-side race arms discussed below).
+
+```
+file                                    closed opened
+relay/server.rs                              0      2   (test-side clock arm, run-dependent)
+browser/chromium/cdp_connection.rs           0      1   (test-side race arm, run-dependent)
+test_server.rs                              12     12   (renumbered by the new `fail_after` helper)
+commands/mcp_servers.rs                     3       0
+commands/pin.rs                            18       0
+commands/archive.rs                        19       0
+test_env.rs                                 25      1   (renumbered closing brace)
+lib.rs                                      28       0
+rpc.rs                                      40       0
+commands/model_settings.rs                 122       0
+lines closed in total: 267, opened: 16
+```
+
+### What closed, and the input that reaches it
+
+`commands/model_settings.rs` was the lane's largest single file and had **no failure-path test
+at all** — 139 of its 901 lines, every refusal and every read-back. Eleven tests close 122 of
+them, and the interesting part is what they needed from the fixture: a command that reads,
+writes and reads again could not express "the *second* read fails" (`fail_types` refuses every
+call), so [`MockAgent`](../../../cli/src/test_server.rs) gained `fail_after`
+(command type → the call number from which it answers `success=false`). That is one field and
+six lines of test infrastructure, and it is what closes the four read-back arms.
+
+* `a_view_the_agent_refuses_is_reported_in_both_renderings`, `a_write_the_agent_refuses_names_the_operation_it_was_doing`,
+  `a_read_after_the_write_that_fails_is_still_a_failure` — the `fail` path in both renderings,
+  and the four verbs (update / update / create / save / remove) that name what was being done.
+* `every_unreadable_shape_is_refused_before_any_agent_call` — 22 refusal arms over the four
+  subcommands (no subcommand, an unknown one, a missing id, a reference that is not
+  `provider/model`, and the four "both flags at once" pairs). None of them needs an Agent.
+* `a_model_line_without_optional_settings_prints_its_defaults`,
+  `editing_a_stored_model_changes_only_the_named_fields`,
+  `a_write_the_saved_view_does_not_show_is_reported`,
+  `a_probe_report_is_one_document_and_a_refused_probe_says_what_to_supply` — the three
+  `print_model_line` defaults (no name, no levels, no modality), the edit-in-place path, the
+  "the Agent accepted it but the view does not show it" arm, and the probe's JSON document plus
+  its "needs `--api` and `--base-url`" refusal.
+
+`lib.rs` (32 → 0) is one test, `bare_groups_and_auth_usage_arms_answer_without_side_effects`: five
+bare group names print their page, `future mcp` with no subcommand lists what is configured,
+`future logs` reads the status, the fusion group refuses an unmodelled subcommand itself, and
+the three `auth` subcommands' parse-error and stray-positional arms exit `EXIT_USAGE` with
+their own usage line — before anything is signed out.
+
+`commands/pin.rs` (25 → 18) and `commands/archive.rs` (21 → 19) were both about the *second*
+store shape: a workspace whose `archived_at` is set while its pin is stored (the rail filters
+`archived_at IS NULL`, so flag and row are different facts), the same list in `--format toon`,
+a session archive as `--json`, a store `future workspace add` created **before** the app ever
+ran (no `threads` table, so the row rule is the whole rule), and a conversation the **Agent**
+reports as streaming — the one source the local `runs` table cannot see.
+
+`rpc.rs` (46 → 6) closed through the clients the new command tests drive (`delete_provider`),
+plus three tests of its own: a history cursor that does not advance, a `/fusion` prompt
+refused before a model turn (empty task, switch off, host unavailable), and image arguments
+travelling as attachments (an absolute path that canonicalizes, and one that does not).
+
+`test_env.rs` (25 → 1) was a test that had stopped testing: `the_descriptor_ceiling_is_raised_and_never_lowered`
+guarded its body with `if before.rlim_cur <= want`, and the lane's own measurement command runs
+`ulimit -n 8192` — so on exactly the invocation the file documents, `cur > want` held and the
+assertions never ran. The guard is now `!=`: it lowers the ceiling to one below the target and
+raises it, which is what it did on CI, and the restore at the end puts the process back where it
+was.
+
+### The subprocess question, answered with a count
+
+`cli/tests/*` spawn the real `future` binary, and the question this wave was handed was whether
+those children's profiles land where the report merges them — or whether `main()` and the relay
+subprocess arms would need an in-process rewrite. They land: the before take left **202**
+`*.profraw` files under `target/llvm-cov-target` after deleting every one of them first, the
+after take **148**, against **37** freshly built test binaries — so most of the profiles come
+from child processes, and `main()`'s dispatch and the relay subprocess arms are measured. No
+rewrite was written, and none is needed.
+
+### The eight lines that awaited a product decision — adjudicated
+
+Wave 18 left `headless/mod.rs`'s `PhaseAction::NeedsAccount` body outside both tables ("neither
+registered nor written off") and asked for a product decision: either `future remote enable`
+stops refusing when signed out (the arm becomes reachable) or the arm is dead and should be
+deleted. It is **neither**, and the measurement that settles it is where the *reason* comes from.
+
+The code is at `headless/mod.rs:555-562` on this base (`if !said_signed_out { … }`, eight lines),
+not at 488-495 — wave 18's numbering. `phase_action` answers `NeedsAccount` for
+`Failed` + `reason == AccountAuthorization` + `!serving`, and `serving = relay.is_some() ||
+account.is_some()`. `AccountAuthorization` is **not** produced by the CLI: `grep -rn
+AccountAuthorization cli/src` outside `headless/` is empty. It is produced by the **host's**
+remote supervisor from a start failure with `NotSignedIn`
+(`host/src/future_platform.rs:144` → `start_failure`'s `account_authorization` arm,
+`packages/remote-server/src/supervisor/start.rs:1151`; `host/src/remote/pairing.rs:55` and
+`host/src/remote/supervisor/re_pair.rs:32,72` are the test-side twins of the same mapping).
+
+Where the *phase* is read matters, and wave 20 read it again: the loop's `status` is
+`remote::status()` → `SUPERVISOR.status()` — **this process's own** supervisor, projected over
+its in-memory runtimes (`packages/remote-server/src/supervisor/status.rs:235-246`; with no
+runtime it answers `stopped_status`, and `last_error_code` is annotated there as "deliberately
+process-lifetime"). No phase is persisted, so neither a window Desktop nor a `future host` in
+another process can hand this loop `Failed(AccountAuthorization)`; the `Observed::reported`
+answer at `commands/remote.rs:1029-1053` belongs to `future remote status`, which asks the
+running Desktop over the control channel — a different reader of a different object.
+
+So the arm has no producer **today**, and the reason is the standing product decision rather than
+a process precondition: every start this loop makes is gated on an account or a relay (448-463,
+515-519), and both make `serving` true — the same phase then answers `Stop`. The two commands
+that could ask a *signed-out* host to start refuse in their own terminal first (`future remote
+enable`'s `if on && !signed_in()`, `future remote devices add`'s `if !signed_in()`,
+`commands/remote.rs:1511` and `add`), which is the contract `docs/guide/desktop-host.md` states
+under **Signing in comes first**. Registered as **row 27** with that decision named, not as a
+plain W2 "the input cannot exist".
+
+Falsifier: `future remote enable` storing the switch while signed out — then this loop's own
+`start` reaches `account_authorization` with `serving == false`, the notice becomes the
+user-visible answer, and a `cli/tests/headless_cli.rs` case (the existing `FakePlatform` +
+`second_terminal` + switch-pause harness) has to assert it. Nothing else overturns this: the
+second-process shape was tried and is closed by `project_status`'s process-lifetime read.
+
+The sequence a person actually hits — sign in, `future remote enable`, `future auth logout`,
+start the host — is *not* this arm: with no account and no server the phase is `Stopped`, which
+`PhaseAction::Keep` passes over.
+
+### Two dead shapes found while trying to cover them
+
+**`rpc.rs:1468-1472` is dead, and the comment above it says the opposite.** `terminal_outcome`
+reads `event["data"]["type"] == "agent_end"`, but `stream_events` merges the event's parsed
+`data` into the **top level** of the object it pushes (`parse_stream_event`, 1685-1731), so no
+event the client itself produces has a `data` key. Measured, not inferred: a run whose
+`agent_end` carries `{"state":"error","error":"the model refused"}` returns `Ok(RunResult)`
+with `text: "partial"` and the caller exits 0 — the exact bug the comment says the block fixes.
+Its unit test (`terminal_outcome_reports_only_failures`) passes the *nested* shape, which is why
+the unit test is green and the product path is not. The five lines are registered as **row 28**;
+the fix is one line (`event.get("data").unwrap_or(event)`), and this lane does not make product
+changes for a counter.
+
+**Two test-side arms vary by run, which is why the same tree reads 452 and 453.** The first
+after take of this wave printed 452; the second, on a one-line test change, printed 453. The
+difference is `relay/server.rs:1109-1110` — `wait_for_a_fresh_second`'s sleep, which only runs
+when the test lands late in a wall-clock second — plus `browser/chromium/cdp_connection.rs:229`,
+the `CdpSendError::Closed` arm that needs a send racing a disconnect. Both are test code, both
+are attribution effects (W5), and neither is a product line.
+
+### What is left in `commands/model_settings.rs` (17 lines)
+
+`402-407` (a provider that is not configured), `409-414` (the Agent refusing the delete),
+`416-420` (the successful delete's read-back), `444` (a model with no `supportsImages`), `739`
+and `749` (the two numeric refusals), and five closing tokens (`253`, `768`, `894`, and the two
+braces of `420`). All eight statements are one-line tests away — a `provider_remove` of an
+unknown id, a refused `delete_provider`, a successful delete, and `--context-window abc` /
+`--input-cost -1` — and they are named here rather than closed because this wave's numbers were
+already taken when they were found.
+
+### How this wave was measured
+
+```bash
+cd /Users/geilige/future-os/coverage/2026-12/cli2
+sh ./measure-before.sh      # profraw reset → full suite → before.info → before-missed.json
+sh ./measure-after.sh       # the same on the final tree (after fmt)
+python3 ctx.py after-missed.json commands/model_settings.rs     # DA:0 lines with their source
+python3 delta.py before-missed.json after-missed.json           # the table above
+python3 opened.py                                               # the 16 opened lines, per file
+```
+
+Both scripts pin `HOME` to `target/test-home`, unset every `CARGO_*`, put the 1.99.1 toolchain
+first on `PATH`, keep `CARGO_HOME` on the real registry (home isolation is about
+`~/.future/auth.json`, not about re-downloading 1.8 GB), and raise `ulimit -n 8192`.
+
+Wall clock, on this machine with no other lane building: before **412 s** end to end (cold —
+`cargo llvm-cov clean` had emptied `target/llvm-cov-target`), after **296 s** incrementally;
+`cargo fmt -p future-cli --check` **1 s**, `cargo clippy -p future-cli --all-targets -- -D
+warnings` **60 s**, and `cargo test -p future-cli` twice — the two logs are `test-run1.log` and
+`test-run2.log` in the artifact directory.
+
 ## Wave 19 (2026-12): the base had moved, and four files closed 187 lines
 
 **The first fact of this wave is that the lane's last number was not comparable to it.** Wave 18
@@ -426,6 +616,8 @@ line, W7 mock closure, W8 dead producer.
 | 24 | `commands/doctor.rs:140, 173, 183, 186, 189, 197-201, 387, 419` | **W1 + W2** | Two groups. **W1** — the OS-sandbox probe, 9 lines. `future_agent::sandbox::platform_sandbox_probe_product()` (`agent/src/sandbox/mod.rs:1082`) has a per-target arm, and on macOS that arm is a literal: `available = Path::new("/usr/bin/sandbox-exec").exists()`, `code` is `"available"` or `"binary_missing"` and nothing else, `version: None`, and it **cannot** return `Err`. So on this host `version={version}` (183) has no value to print, `available_write_only` (186) is not one of macOS's two codes, `cfg!(target_os = "linux")` is compile-time false in front of `sandbox_remedy` (189), and `Err` (197-201) has no producer — the only `?` in the function is in the **Windows** arm. `Status::Warn` (173) is the exception: it needs the probe to be unavailable, i.e. a macOS host where `/usr/bin/sandbox-exec` is absent. **W2** — 3 defensive lines: the empty-key guard (140) after an accessor that already normalises `""` to `None` (`auth.rs:525-544`, the `.filter(..)` that drops an empty key), the `Stdio::piped` pair (387) of a child spawned with `.stdout(piped()).stderr(piped())` and `take()`n once, and the drain tasks' `JoinError` (419) for tasks whose body is `tokio::io::copy(..)` with the result discarded and no abort handle kept. | **W1**: the same lane on Linux (185-189, 197-201) or Windows (197-201); for 173, a macOS host without `/usr/bin/sandbox-exec` — SIP protects it on a normal install, so removing it is not a test's move. **W2**: an accessor that stops filtering empty keys (140), a spawn that omits `.stdout(piped())` (387), or a drain task that can panic (419). | 140: `login_with_an_empty_key_reads_as_not_logged_in` asserts `key == None` for `""` **and** `""`-is-not-the-boundary by then logging in with `"k"` — the guard is unreachable *because* that assertion holds. 173: `doctor_all_checks_passed` already carries the else-branch for a host whose probe is unavailable — it expects `OS sandbox`/`code=` and **no** all-clear, which is what 173 produces. 183/186/189/197-201: the same test takes the `Ok` + `available` path and prints the `backend=/code=/available=` row (175-178). 387/419: `a_probe_that_cannot_be_started_is_reported_as_such`, `doctor_captures_partial_version_from_hanging_binary` and `binary_version_kills_a_probe_that_never_exits` all reach the drain tasks and their completed joins |
 | 25 | `commands/configure.rs:660, 804, 1068-1072` | **W5 + W2** | Two groups, both of which were *explained* here for two waves while the table still counted them as work items — the same gap row 24 closed for `doctor.rs`. **W5, the two braces** — `ask_non_negative_f64` and `ask_positive_i32` end their refusal in `if let Ok(number) = … { out.log_err(..) }`-shaped arms, and llvm-cov gives each closing brace no counter: measured on `cli-lcov-18.info`, `:659` and `:661` both read nonzero around `:660` while `:660` reads 0, and `:803`/`:805` do the same around `:804`. The fall-through input is not hypothetical — `unusable_answers_are_refused_and_the_next_one_is_taken` feeds `-1` and `0` — so this is not "no test takes the path", it is "the path is taken and the brace still reads zero". **W2, the five test-side lines** (1068-1072) — the `seeded.len()` / `serde_json::from_str(..)` / `auth_json_path() == auth_path` arguments of `existing_future_token_can_keep_current_login`'s message: an assertion's arguments are evaluated only when the assertion fails, and `:1066`/`:1074` read nonzero on every run because it passes. | an unanswered prompt (the two braces) or an assertion that fails on purpose (the five arguments) — both worse than the measurement they would buy. A *third* prompt shape whose body is a tail expression rather than a statement would also move 660, which is a product change made for coverage. | `unusable_answers_are_refused_and_the_next_one_is_taken` (`configure.rs:2066`) asserts both refusal sentences, and the line after each brace is what reads nonzero; the seed-survival value the message protects is asserted by the same test's file contents right below |
 | 26 | `commands/session_transcript.rs:337, 560, 279, 853` | **W5 + W2** | **W5, the two braces**, measured rather than inferred on `cli-lcov-18.info`: `:337` is the `}` of `block_arguments`' `if !value.is_null() { return … }` (`:335-336` read nonzero, `:337` reads 0), and `:560` is the `}` of the `createdAtMs` window (`:557-559` all read nonzero — `tally` *is* exercised with a timestamp and the brace still reads 0, which is the honest correction to the old work-item entry: its input was never missing). **W2, the two dead arms** — `:279`'s `_ => unreachable!("flag list checked above")` and `:853`'s `_ => unreachable!("allowed kinds enumerated above")`. Both are catch-alls behind an explicit list: the flag one is guarded by the `matches!(flag, "--session" | … | "--truncate")` refusal at 183-197 (anything else returns "unknown option" there), and the block one by the *first* match (740-787) answering `allowed = false` for every kind the projection does not model, with `if !allowed { continue; }` at 789 running before the second match. Each catch-all exists so a newly added kind fails loudly instead of silently projecting nothing. | a flag added to the value-taking list at 183 but not to the `match` at 204, or a block kind added to the first match and not the second — i.e. the two lists drifting apart, which is exactly what the `unreachable!` is there to catch; for the two braces, an input that gives the line a counter, which the measurements above say does not exist. | the four modelled block kinds are asserted by the `--paths`/`--output`/`--counts` tests, and every value-taking flag is driven by at least one parse test (`parse_basic_message` and its siblings); `counts_tally_entries_blocks_tools_and_errors` drives `tally` with the `entry()` fixture, which carries `createdAtMs` |
+| 27 | `headless/mod.rs:555-562` | **W8 (dead guard) + a standing product decision** | The `PhaseAction::NeedsAccount` notice — "The remote desktop needs a FutureOS account … sign in with `future auth login` …". `phase_action` answers `NeedsAccount` only for `Failed(AccountAuthorization)` with no account and no relay (769-772), and nothing produces that pair. Every producer of the reason sits behind a **start attempt**: `future_api_key()`'s `NotSignedIn` (`host/src/future_platform.rs:144`) classified by `start_failure`'s `account_authorization` arm (`packages/remote-server/src/supervisor/start.rs:1151`). This loop only starts a desktop when an account or a relay exists (448-463, 515-519), and both make `serving` true — so the same phase from this process answers `Stop`, never `NeedsAccount`. A second process cannot supply it either: the phase read at 588 is this process's own `SUPERVISOR.status()` (`host/src/remote/supervisor/status.rs:3-5` → `project_status` over in-memory state; no phase is persisted, so a fresh process always starts from `empty()`), and the two commands that could ask a signed-out host to start refuse in their own terminal first — `future remote enable` (`commands/remote.rs:1511`, `if on && !signed_in() { return Err(login_advice()) }`) and `future remote devices add` (`add`'s `if !signed_in() { return Err(login_advice()) }`). The *window* Desktop can switch on while signed out and sit on this phase, which is what the comment at 542-547 describes — but its status is answered over the control channel to `future remote status` (`Observed::reported`, `commands/remote.rs:1029-1053`), never to this loop. | the product decision named in *A product decision, not a waiver* above, taken the other way: `future remote enable` storing the switch while signed out. Then this loop's own `start` reaches `account_authorization` with `serving == false`, the notice becomes the user-visible answer, and it must be asserted by a `cli/tests/headless_cli.rs` case built on the existing `FakePlatform` + `second_terminal` harness. The alternative — deleting the arm and the comment — is settled by the same decision. | not a claim that "the input does not exist": what is measured is that no **CLI** input exists today, and both refusals that make it so are pinned (`enable_without_a_login_points_at_auth_login_and_stores_nothing`; `add`'s signed-out refusal). The branch's own meaning is pinned by `account_authorization_is_fatal_only_when_an_account_is_serving` (1584-1603), which calls `phase_action` with exactly this phase/reason pair on both sides of `serving`. `docs/guide/desktop-host.md`'s **Signing in comes first** paragraph (line 268) documents the refusal, so the comment above the match is the statement that disagrees with the product. |
+| 28 | `rpc.rs:1468-1472` | **W8 (dead producer) + a product defect** | The `the run ended {state} ({reason}); the answer above is incomplete` return. It needs `terminal_outcome` to answer `Some((_, Some(reason)))`, and `terminal_outcome` (47-72) looks for `event["data"]["type"] == "agent_end"` while the events it is handed are built by `parse_stream_event` (1685-1731), which spreads the parsed `data` over the envelope — a real `agent_end` therefore arrives flat, as `{"type":"agent_end","state":…,"error":…}`, and `get("data")` never matches. The nested shape the unit test feeds (`end()` at 2426, `json!({"type":"agent_end","data":{…}})`) is the shape this function was written against, not the shape the stream produces. Measured on a mock run whose `agent_end` is `{"state":"error","error":"the model refused"}`: `Ok(RunResult)`, exit 0 — the exact bug the comment above it (1460-1466) says this block fixed. | a `terminal_outcome` that reads the shape `stream_events` actually produces — one line, `event.get("data").unwrap_or(event)` in the `filter_map` — which is a **product change** (failed runs start exiting non-zero, and every caller that treats a streamed partial answer as success must be re-read) and therefore not this lane's to make. A test cannot supply the input: the guard and the arm fail for the same reason, and a test written against the flat shape went red, which is how the defect was found. | `terminal_outcome_reports_only_failures` (2425-2470) exercises the function itself, including the nested shape it expects; `stream_events_filtered_skips_other_runs_and_breaks_on_target_end` (2712) shows the flattened events the function is actually handed. Both pass, which *is* the finding: the function is right for a shape nobody sends, so the exit-status signal it exists for has never fired. |
 
 > A line whose text is nothing but a closing token (`}`, `})`, `});`, `))`, `));`, `)?;`,
 > `}),`, `],`) reads `DA:0` whenever the *construct it closes* is not re-entered on the last
@@ -935,6 +1127,21 @@ Chromium-manager report paths), and `headless/agent.rs`'s 14 stay named in `supe
 
 ### A product decision, not a waiver: `headless/mod.rs:488-495`
 
+> **Settled in wave 20 — the answer is "neither arm nor test", and these eight lines are now
+> row 27.** They sit at `headless/mod.rs:555-562` on the 2026-12 base (the surrounding comment,
+> 542-554, is what the heading's old line range named). Wave 20 re-measured the producer chain
+> instead of repeating the question: `AccountAuthorization` needs a **start attempt** on a run
+> with no account (`host/src/future_platform.rs:144` → `start_failure`,
+> `packages/remote-server/src/supervisor/start.rs:1151`); every start this loop makes is gated on
+> an account or a relay, which sets `serving` and turns the same phase into `Stop`; the loop's
+> `status` is **its own** supervisor's in-memory projection (`host/src/remote/supervisor/status.rs`,
+> no phase persisted), so a window Desktop's `Failed(AccountAuthorization)` never arrives here;
+> and both CLI commands that could drive a signed-out start refuse in their own terminal
+> (`future remote enable`, `future remote devices add`). The *window*'s switch-while-signed-out
+> is the only producer, and it is in another process — which is why row 27 records the decision
+> rather than a W2 "the input cannot exist". The text below is kept as the record of the
+> question; row 27 is the measured answer, including the falsifier that would overturn it.
+
 Eight lines that are **neither registered as unreachable nor written off as a work item**,
 because they are only unreachable while a product decision stands as it does:
 
@@ -963,9 +1170,12 @@ PhaseAction::NeedsAccount => {            // Failed(AccountAuthorization) && !se
      **Signing in comes first** (line 268): "a switch that is on but unsigned-in serves
      nobody" — which is *why* `enable` refuses.
 3. **What does produce it.** A **window** Desktop, which can switch the remote desktop on
-   while signed out and then sits on `Failed(AccountAuthorization)`; its status is the one
-   this loop prints only when that window's process owns the data directory, which is not
-   the headless entry's own run.
+   while signed out and then sits on `Failed(AccountAuthorization)`. **Corrected in wave 20:**
+   that phase never arrives at this loop — its `status` is its own process's
+   `project_status` over in-memory runtimes (`packages/remote-server/src/supervisor/status.rs:235-246`),
+   and no phase is persisted, so the window's read is not this loop's read. The wave-18
+   statement ("its status is the one this loop prints") was a claim about
+   `future remote status`, which asks the Desktop over the control channel.
 4. **The decision, and who settles it.** Two of these three statements must be wrong, and
    which one is a product question this lane does not get to answer:
    * if the comment at 476-479 is the intended model, `future remote enable` should *not*
@@ -986,9 +1196,11 @@ PhaseAction::NeedsAccount => {            // Failed(AccountAuthorization) && !se
    a W2 row: a W2 row would claim "the input does not exist", and what is measured is
    narrower — "no CLI input exists *today*".
 
-For the arithmetic: these 8 lines are neither in the 94 registered nor in the 127 work items
-above; they are the third category (**94 registered + 8 decision-pending + 127 work items =
-229**), and two of them (`494`, `495`) are closing tokens.
+For the arithmetic: on wave 18's base these 8 lines were neither in the 94 registered nor in
+the 127 work items — a third category (**94 registered + 8 decision-pending + 127 work items =
+229**), two of them (`494`, `495`) closing tokens. **Wave 20 closed that category**: the eight
+lines are now the registered **row 27**, on a base where the lane's own total is 453 `DA:0`, so
+the 229 is a historical count and the 94/127 split does not describe the current tree.
 
 ### `supervise` — the wave-3 plan, executed in wave 10
 
