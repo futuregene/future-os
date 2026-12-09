@@ -2149,3 +2149,41 @@ runner produces.
 Artifacts `coverage/2026-12/host9b/{ledger6.info,ledger6.log}`,
 `coverage/2026-12/host4/{autoarch.info,p9-1.log}`; recompute with
 `python3 /tmp/tot2.py coverage/2026-12/host9b/ledger6.info`.
+
+### 2026-12-10 — `shadow_review/process.rs` 25 → 18: the guard, the poisoned lock, the early cancel
+
+Three arms of the shadow-review command runner had no test, and all three are
+deterministic once the fixture is in place:
+
+- **`ReapedChild`'s `Deref`/`DerefMut` (22-24)** — nothing derefed the guard, so
+  the two impls that let callers keep using `Child` methods were unmeasured. The
+  test reads `id()` through `Deref`, takes `stdin` through `DerefMut`, and waits
+  for the fixture child.
+- **`with_lock`'s poisoned branch (52-54)** — the lock only serialises work, it
+  protects nothing, so a poisoned mutex must still run the job. The test poisons
+  it from a panicking thread and asserts the job's own result comes back.
+- **`run_with_policy`'s "cancelled before it starts" return (82)** — a stop
+  request that arrives first must leave **no** child behind; the test passes a
+  predicate that is already true and asserts the fixture's marker file was never
+  written, which is the observable difference from the existing
+  "cancellation after the child starts" test.
+
+Still uncovered, with the reason each needs something that is not a test:
+
+- `34-35` (`Drop` kills a still-running child) — proving the child is gone needs
+  a liveness probe: `kill(pid, 0)` on macOS/Linux (`terminal/pty.rs:274` uses it)
+  has no Windows equivalent, and a timing assertion would measure the machine.
+- `48` (`with_lock` sees a stop request) and `58` (its 30 s timeout) — the first
+  needs the process-global stop flag set, which no fixture may do while other
+  tests run; the second costs `COMMAND_TIMEOUT` = 30 s of suite time for one line.
+- `123-126` (`try_wait` itself failing) — `waitpid` errors on a pid the kernel
+  still owns are not something a test can provoke.
+- `179-185` is the **test fixture's** own re-exec branch, not product code.
+
+**Lane anchor at `936b60900`** (worktree reset to that commit before the pass):
+`host/src` **3 414 / 85 756**, from 3 438 / 85 657. Green instrumented pass:
+**2 530 passed / 0 failed / 15 ignored** in 517.34 s, both legs `1 passed`, and a
+plain run on the same tree: **2 530 / 0** in 490.47 s. Artifacts
+`coverage/2026-12/host9b/{ledger7.info,ledger7.log}`,
+`coverage/2026-12/host4/{shadowproc.info,p10-1.log}`; recompute with
+`python3 /tmp/tot2.py coverage/2026-12/host9b/ledger7.info`.
