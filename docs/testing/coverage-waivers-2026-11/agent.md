@@ -1285,6 +1285,17 @@ reports its own reason and a receipt whose history moved (`compaction_input_chan
 round is **-23 real rows against +5 ambient**, net -18. Two independent recounts
 (`coverage/tools/lcov-missed.py` and `delta78.py`) agree on 2234.
 
+`r9` re-takes that after the branch was rebased onto `dev-huichen` (`fe8392dc4`): **`DA:0` = 2228 of
+97 808 (97.722 %)** — the extra 70 executable lines are other lanes' code, and the three rows that
+moved are ambient (`sandbox/mcp_storage.rs` -4, `sandbox/rules.rs` -2, `llm/mod.rs` -1, `openai_chat`
++1), not this lane's. **Caveat worth recording**: `r9`'s lib target failed twice (1 then 2 tests) on
+three different I/O-timing tests — `historical_upgrade_tests::released_migrations_survive_process_kill_and_sqlite_full`,
+`connection_tests::a_non_busy_transaction_failure_is_returned_instead_of_retried`,
+`util_tests::is_future_managed_dir_detects_future_root` — at load average **39** with four coverage
+lanes running; each passes immediately in isolation, and `r8`'s lib target was green (3249 passed,
+0 failed, 186.88 s) at load ~12. Treat a red full-suite run on this box as a load artifact only
+after re-running the named tests alone, never as a code result.
+
 ### The flake was a shared home, not a slow suite
 
 `delete_session_reports_a_fusion_cleanup_storage_failure_as_delete_failed` drives the
