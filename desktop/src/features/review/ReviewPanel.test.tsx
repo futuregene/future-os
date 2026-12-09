@@ -24,6 +24,12 @@ class ResizeObserverStub {
 
 const getLastRunReview = vi.fn<(threadId: string) => Promise<LastRunReviewData | null>>();
 const retryRunReview = vi.fn<(runId: string) => Promise<LastRunReviewData | null>>();
+/** Every `src-tauri` command the panel reaches, so the history reads are countable. */
+const invokeCommand = vi.fn<(command: string, args?: Record<string, unknown>) => Promise<unknown>>();
+
+vi.mock("../../integrations/tauri/invoke", () => ({
+  invokeCommand: (command: string, args?: Record<string, unknown>) => invokeCommand(command, args),
+}));
 
 vi.mock("../../integrations/storage/threadStore", () => ({
   getLastRunReview: (threadId: string) => getLastRunReview(threadId),
@@ -182,6 +188,7 @@ beforeEach(() => {
   retryRunReview.mockReset();
   getLastRunReview.mockResolvedValue(null);
   retryRunReview.mockResolvedValue(null);
+  invokeCommand.mockReset().mockRejectedValue(new Error("no backend in this test"));
   container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
@@ -294,6 +301,32 @@ describe("reviewPanel view selection", () => {
     await mount({ workspacePath: "/Users/reader/repo" });
     expect(activeTab()).toBe("History");
     expect(container.querySelector("[data-git-history]")).not.toBeNull();
+  });
+
+  it("reads the history once, however often the context poll re-renders the panel", async () => {
+    invokeCommand.mockResolvedValue({
+      commits: [{ decorations: "", graph: "o  ", short: "aaa111", subject: "trunk", when: "now", who: "Rin" }],
+      cursor: "",
+      isRepo: true,
+      path: "/Users/reader/repo",
+      repoName: "repo",
+      truncated: false,
+    });
+    const props = await mount({ workspacePath: "/Users/reader/repo" });
+    expect(invokeCommand.mock.calls.filter(([command]) => command === "get_git_history")).toHaveLength(1);
+
+    // What the context poll does: the same conversation, the same workspace, new
+    // objects each time. A page of `git log` per poll is what made this view
+    // cost the whole app (every re-render also re-decoded and re-painted 200
+    // lane rows).
+    for (let index = 0; index < 3; index++) {
+      await rerender({
+        ...props,
+        branchReview: gitReview(),
+        uncommittedReview: gitReview({ files: [gitFile()] }),
+      });
+    }
+    expect(invokeCommand.mock.calls.filter(([command]) => command === "get_git_history")).toHaveLength(1);
   });
 
   it("opens on the branch delta while the thread's path is still unknown", async () => {

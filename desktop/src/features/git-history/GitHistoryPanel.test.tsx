@@ -116,6 +116,35 @@ it("reads a local workspace's history through the local command", async () => {
   expect(container.textContent).toContain("HEAD -> main");
 });
 
+it("does not read the history again when a parent re-renders with an equal source", async () => {
+  await mount({ kind: "local", path: "/Users/reader/repo" });
+  expect(listLocal).toHaveBeenCalledTimes(1);
+  // The review panel is re-rendered on every context poll (every 1.5 s while a
+  // run is live, every 5 s once it settles), and what it hands down describes
+  // the same workspace each time — but in a fresh object. A read is keyed by the
+  // description, so replaying it must not buy another page of `git log`.
+  for (let index = 0; index < 3; index++) {
+    await act(async () => {
+      root.render(<GitHistoryPanel source={{ kind: "local", path: "/Users/reader/repo" }} />);
+    });
+    await flush();
+  }
+  expect(listLocal).toHaveBeenCalledTimes(1);
+  expect(rows()).toHaveLength(COMMITS.length);
+});
+
+it("does not redraw its rows when a parent re-renders with the same page", async () => {
+  await mount({ kind: "local", path: "/Users/reader/repo" });
+  const before = rows()[0]!;
+  await act(async () => {
+    root.render(<GitHistoryPanel source={{ kind: "local", path: "/Users/reader/repo" }} />);
+  });
+  await flush();
+  // The same DOM nodes survived: the rows are memoized on their own commit, its
+  // geometry and the panel's stable open handler.
+  expect(rows()[0]).toBe(before);
+});
+
 it("reads a remote conversation's history from the peer it belongs to", async () => {
   await mount({ desktopId: "desktop_a", kind: "remote", sessionId: "sess_1" });
   expect(listRemote).toHaveBeenCalledWith("desktop_a", "sess_1", "");

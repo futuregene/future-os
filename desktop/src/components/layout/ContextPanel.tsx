@@ -145,6 +145,21 @@ export function ContextPanel({
   const activeWorkspacePath = workspaceScopeReady
     ? (activeWorkspace?.path ?? null)
     : null;
+  /**
+   * Whether the Review tab is drawing the working tree, rather than the
+   * conversation's history.
+   *
+   * The history view reads `git log` and paints lanes; the branch delta and the
+   * uncommitted diff are two whole-tree diffs that it never shows. The panel
+   * reports which view it put on screen, and the context pipeline stops reading
+   * them while it is the history — see `useContextData`'s `reviewDiffWanted`.
+   *
+   * Starts `false` because that is how a Git workspace opens: the panel seeds
+   * its opening view after mount (it needs the thread's path for the log), and
+   * this is what keeps the opening from reading two diffs the reader never asked
+   * for. From the second frame on the panel's own report is what decides.
+   */
+  const [workingTreeShown, setWorkingTreeShown] = useState(false);
 
   const {
     runs,
@@ -163,6 +178,7 @@ export function ContextPanel({
     workspaceScopeReady,
     activeTab,
     expanded,
+    reviewDiffWanted: workingTreeShown,
   });
 
   // Workspace-mode threads (git or not) show Review (§14.6); chat keeps Artifacts.
@@ -561,6 +577,7 @@ export function ContextPanel({
                 uncommittedReview={gitReviews.uncommitted}
                 threadId={activeThread.id}
                 workspacePath={activeWorkspacePath}
+                onWorkingTreeShownChange={setWorkingTreeShown}
               />
             )
           : null}
