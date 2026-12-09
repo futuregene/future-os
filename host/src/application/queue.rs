@@ -175,6 +175,84 @@ mod tests {
         assert!(error.contains("another conversation"), "{error}");
     }
 
+    /// A correction changes the words where the row waits: it is not a removal
+    /// and a re-send, which would enter at the back of the queue, after messages
+    /// the reader wrote later. The answer the row already carries is left alone
+    /// when the caller restates only the words.
+    #[tokio::test]
+    async fn a_correction_reaches_the_agent_in_place_and_keeps_the_accepted_answer() {
+        let (_home, thread) = seeded("queue-edit");
+        let mock = crate::agent_bridge::test_support::mock_agent();
+
+        edit_queued_run(&thread.id, "run_waiting", "the corrected words")
+            .await
+            .expect("the waiting row takes the new words");
+
+        let sent = mock.requests_of("edit_queued_run");
+        assert_eq!(sent.len(), 1, "one edit reached the Agent");
+        assert_eq!(sent[0].run_id, "run_waiting");
+        assert_eq!(sent[0].session_id, "agent-session");
+        assert_eq!(
+            sent[0].message, "the corrected words",
+            "the words travel unchanged"
+        );
+        assert!(
+            sent[0].choice.is_none(),
+            "a words-only correction does not touch the answer: {:?}",
+            sent[0].choice
+        );
+    }
+
+    /// Changing the pick on a waiting row sends the answer the new words state —
+    /// and only the answer is news, so a message carrying nothing but a choice
+    /// is a legitimate edit rather than an empty one.
+    #[tokio::test]
+    async fn restating_the_answer_on_a_waiting_row_sends_the_new_choice() {
+        let (_home, thread) = seeded("queue-edit-choice");
+        let mock = crate::agent_bridge::test_support::mock_agent();
+
+        edit_queued_run_with_choice(
+            &thread.id,
+            "run_waiting",
+            "picked b",
+            Some(future_rpc::payloads::QueuedRunChoice {
+                mode: "single".into(),
+                title: "Which one?".into(),
+                options: vec![
+                    future_rpc::payloads::QueuedRunChoiceOption {
+                        id: "a".into(),
+                        label: "Option A".into(),
+                    },
+                    future_rpc::payloads::QueuedRunChoiceOption {
+                        id: "b".into(),
+                        label: "Option B".into(),
+                    },
+                ],
+                selected_ids: vec!["b".into()],
+            }),
+        )
+        .await
+        .expect("the waiting row takes the new answer");
+
+        let sent = mock.requests_of("edit_queued_run");
+        assert_eq!(sent.len(), 1, "one edit reached the Agent");
+        assert_eq!(sent[0].run_id, "run_waiting");
+        assert_eq!(sent[0].message, "picked b");
+        let choice = sent[0].choice.as_ref().expect("the new answer travels");
+        assert_eq!(choice.mode, "single");
+        assert_eq!(choice.title, "Which one?");
+        assert_eq!(
+            choice.options.len(),
+            2,
+            "the whole card travels, so the row can still switch again"
+        );
+        assert_eq!(
+            choice.selected_ids,
+            vec!["b".to_string()],
+            "and the pick is the one the new words state"
+        );
+    }
+
     /// A conversation that has no agent session yet (a draft) shows an empty
     /// queue rather than an error: the window draws the same panel it draws for
     /// a session that has sent nothing.
