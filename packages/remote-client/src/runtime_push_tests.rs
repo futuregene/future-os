@@ -7,8 +7,6 @@
 //! (`PeerSession::subscribe`) against the fixture desktop and publish what the
 //! host publishes — sealed by the same transport the bridge seals with.
 use crate::broker_fixture::{connected, wait_for, Fixture, DESKTOP, PAIR};
-use crate::runtime::PeerEvent;
-use futures::StreamExt;
 use serde_json::json;
 use std::time::Duration;
 

@@ -14,7 +14,6 @@ use crate::fake_broker::FakeBroker;
 use crate::secure::PairingIdentity;
 use crate::types::RemotePhase;
 use serde_json::{json, Value};
-use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 fn now_secs() -> i64 {

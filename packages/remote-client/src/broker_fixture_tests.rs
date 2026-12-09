@@ -70,10 +70,8 @@ impl HandshakeHost for FixtureHost {
     }
 }
 
-/// Answers one sealed command. `None` means "acknowledge nothing new" — the
-/// fixture still replies, with `{"served": true}`.
-pub(crate) type Handler =
-    Arc<dyn Fn(&Desktop, &str, &Value) -> Option<Value> + Send + Sync + 'static>;
+/// One command's answer, as the label a test records it under.
+type Labelled = (String, Option<String>, Option<String>);
 
 /// The host's own side of the link: what a test publishes *to* the phone.
 pub(crate) struct Desktop {
@@ -328,7 +326,6 @@ impl Fixture {
 
         let (private, public) =
             future_remote_crypto::generate_identity().expect("a device identity");
-        let phone_key = URL_SAFE_NO_PAD.encode(&public);
         let phone = PeerCreds {
             pair_id: PAIR.to_string(),
             desktop_id: DESKTOP.to_string(),
@@ -375,7 +372,7 @@ pub(crate) struct BrokerHost {
     pub removes: AtomicUsize,
     pub revokes: AtomicUsize,
     pub refreshes: AtomicUsize,
-    pub labels: StdMutex<Vec<(String, Option<String>, Option<String>)>>,
+    pub labels: StdMutex<Vec<Labelled>>,
     /// The grant a refresh answers with, so a renewal test can watch it land.
     pub refreshed: StdMutex<Option<Refreshed>>,
     /// A refresh answer a test chose instead of the ordinary renewal — a grant
@@ -415,11 +412,6 @@ impl BrokerHost {
             refuse_updates: std::sync::atomic::AtomicBool::new(false),
             nats_url: StdMutex::new(creds_url),
         })
-    }
-
-    /// The pairing as the book holds it now (after a refresh, say).
-    pub(crate) fn creds(&self) -> PeerCreds {
-        self.book.lock().unwrap().peers[0].creds.clone()
     }
 
     /// One host's stored credential, wherever it sits in the book.
