@@ -1987,3 +1987,45 @@ as `participant_unavailable` rather than dropped, and the durable report carries
 | `862` | the `?` on `ctx.skip(...)` needs `Store::save_report` to fail mid-run |
 | `872-881`, `885-895` | the loop's defensive circuit re-checks can only fire if a circuit opens between the entry guard and the first iteration — with the provider fixed and `COOLDOWN` driven by the run's own failures, a test would measure a race |
 | `367-375`, `423-430`, `491-496` | the budget arms need `available == 0`, but `summary_reserve_ms ≤ run/3`, so it is unreachable at elapsed 0; closing them needs an aged `created_at` (SQL) or a mock delay knob |
+
+### `application/threads.rs` 33 → 13 — the batch archive's cleanup loop
+
+`application::threads::batch_archive_threads` is the only caller of the store's
+batch archive that reads the **skip set** afterwards: it hands every selection
+that was *not* held back to `archive_cleanup::thread_tree_if_enabled`. Nothing
+tested that loop, so an off-by-one there would have cleaned up a live tree with
+no test noticing.
+
+A mock Agent reporting one session as streaming (`MockScript.streaming_ids`,
+mapped to a thread id by `reconcile_streaming_observers` →
+`find_thread_by_agent_session`) drives both branches: the streaming conversation
+stays `active` and is named in `skipped`, the idle one becomes `archived`, and
+`list_active_threads` shows the same reading from the other side.
+`application/threads.rs` **33 → 13** (−20); `242-258` and `280-283` all run.
+
+Lane at that tree: **`host/src` 3 546 / 85 225**, from 3 567 / 85 194 — DA:0 down
+21 while the denominator rose 31 from the new test code.
+
+**Anchor base matters here.** That figure describes `f32b670d7` + this test.
+Verified: the agent-lane merge after it (`fd8b74611`) touches no file under
+`host/src`, so the number describes the tip as of that moment. Two merges then
+landed the terminal family (`terminal/{manager,service,session}`, +109/−16) and
+`agent_bridge/reconciliation.rs` (+33), so the *current* tip's `host/src` DA:0 is
+higher and must be re-measured rather than carried.
+
+### A `DatabaseBusy` failure in `remote_host::pairing`, and what caused it
+
+One full run in five (with the new test present) failed in
+`remote_host::pairing::http_tests::response_error_defaults_and_filters`:
+`expected Remote, got Database(SqliteFailure(DatabaseBusy, "database is locked"))`
+at `pairing.rs:1825`. The module is green alone (37 passed, twice, 0.30 s), so it
+needs full-suite parallelism.
+
+The only delta between the all-green pair before the new test and the failing run
+after it was that test, and one of its lines took a write lock for nothing —
+`restore_thread_tree(...)` "for the next fixture", where the fixture's
+`HomeGuard` deletes the home immediately afterwards. Removed; the following pair
+was green twice (**2 495 passed / 0 failed / 15 ignored**, 490.22 s and 492.78 s).
+The pairing test's own weakness stands unfixed and belongs to its owner: it
+asserts an error classification that a busy database can produce, so it reports
+contention as a mapping bug.

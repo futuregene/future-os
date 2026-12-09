@@ -923,6 +923,73 @@ one-row overhead round 12 accepted after reducing it from twelve.
 `--lib` behind `final13.info`: **3259 passed, 0 failed, 7 ignored, 162.93 s, rc=0** -- round 12's
 3258 plus this test.
 
+## 2026-12 round 14: the consultation's own file tools, and a header that had drifted
+
+**Closed: `fusion.rs` 398-449 (45 rows).**
+`the_inner_file_tools_serve_the_committed_snapshot` and
+`the_inner_file_tools_are_refused_outside_a_child_consultation`.
+
+The four tools a consultation hands its child model -- `read`, `ls`, `glob`, `grep` -- are the whole
+of `query`/`read`/`ls`/`glob`/`grep`/`inner_tools()` and they had **no test at all**. That is not a
+harness gap: every existing fusion test asks the `Snapshot` directly
+(`snapshot.query("read", ...)`, as in `the_snapshot_copy_asks_the_parent_sandbox_for_each_path_it_takes`),
+so the layer that *the model actually calls* -- the task-local lookup, the scope check, the
+`spawn_blocking` hop, the registry entries -- was never entered. `inner_tools()`'s single caller is
+`session_prompt.rs:1286`, inside the class-B `fusion_inner` block, so the registry is dark for the
+same reason.
+
+The fixture needs no new seam. `Snapshot::capture(workspace, root, scopes, cancelled, permitted)` is
+`pub`, `with_context(Some(ContextScope::Inner(..)))` is how production installs the scope, and
+`AgentTool::handler` is a plain fn pointer, so the test takes the handler **out of the registry** and
+calls it.
+
+What the assertions pin, rather than "it returned something":
+
+- the snapshot is the authoritative copy -- the workspace file is **rewritten to `port 9999` after
+  the capture**, and the child still reads `port 8080`, with the digest it served;
+- `read` honours `offset`/`limit` while keeping the **real** line number (offset 2 returns line 2);
+- `ls` distinguishes `src` as `directory` from `notes.txt` as `file`;
+- `glob **/*.rs` returns exactly `src/lib.rs` -- it selects by path, so `notes.txt` cannot slip in;
+- `grep 42` returns one hit in `src/lib.rs` -- it searches **contents, not names**, which is the
+  property that separates it from `glob` and the one a "returns a match" assertion would not catch.
+
+The control test refuses both non-consultation shapes, and refuses them for **different stated
+reasons**: a task with no scope fails `Read-only Fusion context missing`; a `Parent` scope (which
+owns no snapshot, only the queue) fails `only available inside a child consultation`. Without it the
+first test passes against an always-open implementation.
+
+**A header that had drifted, found while updating it.** The `## Waived` paragraph still said
+"212 of **2239** `DA:0` rows ... **2027** are open" -- 2239 is `final8`. Waivers have been 212 since
+round 8, so only the second number was wrong, and it had been wrong for six rounds because each round
+updated the header *title* and its own section but not this sentence. Both numbers now read from
+`final14.info`.
+
+**Numbers.** `DA:0` for `agent/src` at `final14` is **2057** (executable 98709, hit 96652,
+**97.916 %**), against `final13`'s 2099. Row-set difference, agent files only: **closed 45,
+opened 3**:
+
+| file | closed | opened | attribution |
+|---|---:|---:|---|
+| `agent/fusion.rs` | 45 | 0 | this round's two tests, 398-449 |
+| `agent/sandbox/mcp_storage.rs` | 0 | 1 | band (`655`) |
+| `agent/sandbox/rules.rs` | 0 | 2 | band (`713`, `714`) |
+
+The 45 were attributed two ways that have to agree: a single-filter instrumented run against the
+`final13` dark set (`closed=45 [398-404 406-420 422-428 430-434 436-440 442-446 449]`), and the
+full-suite delta (45 closed / 0 opened in that file). A targeted run also prints ~1291 "opened" rows
+elsewhere -- those are the tests it did *not* run, not regressions.
+
+**Waivers unchanged: 212.** Open is 2057 - 212 = **1845**, against 1887 after round 13.
+
+**Gate.** `cargo fmt -p future-agent --check` and
+`cargo clippy -p future-agent --all-targets -- -D warnings` green (Homebrew 1.96.0); plain
+`--lib` **3261 passed, 0 failed, 7 ignored, 194.45 s, rc=0** (round 13's 3259 plus these two);
+instrumented `--lib` behind `final14.info`: **3261 passed / 179.38 s, rc=0**.
+
+One measurement note worth keeping: `cargo fmt --check | tail` reports `tail`'s exit status, so a
+pipe hides a formatting failure. This round the first check "passed" that way while printing a diff;
+the un-piped check returned rc=1 and the fix was real.
+
 ## 2026-12 round: re-measured at `8567e7414`, four tests, and one test that raced
 
 **The baseline moved because the tree did.** `agent/src` at this commit holds **2672** `DA:0` rows
@@ -1031,12 +1098,14 @@ is therefore always answered by the early `return repair_tool_pairs(messages)` t
 3. Re-derive `rpc/session_prompt.rs`'s rows before reusing the 2026-11 note ("mid-run transcript
    write"): the December sessions renumbered that file, so the old ranges cannot be quoted as is.
 
-## Waived (212 rows, re-derived from `final13.info`)
+## Waived (212 rows, re-derived from `final14.info`)
 
 The header number is no longer the sum of the `lines` column: it is what the two checkers read out of
 the lcov. `waiver-check.py` re-derives **205** dark rows across W1–W17 and `arms-check.py`
-re-derives **7** for the assertion-arm class (row 11), so 205 + 7 = **212** of 2239 `DA:0` rows are
-exempted on macOS and **2027** are open. Round 5 retired four rows and re-anchored one; round 6 added
+re-derives **7** for the assertion-arm class (row 11), so 205 + 7 = **212** of 2057 `DA:0` rows are
+exempted on macOS and **1845** are open. (The sentence had said "of 2239 ... 2027 are open" from
+round 8 through round 13: each round updated this heading and its own section but not these two
+numbers, so the second one silently described `final8`. Round 14 re-read both from the lcov.) Round 5 retired four rows and re-anchored one; round 6 added
 one waiver (W16, `compaction_ops.rs`, 68 rows) and retired nothing — the round-5 and round-6 sections
 say why, each with what evidence.
 

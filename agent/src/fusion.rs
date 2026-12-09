@@ -2784,3 +2784,205 @@ mod delivery_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod inner_tool_tests {
+    use super::*;
+
+    /// A committed snapshot of a workspace with a text file at the root and one
+    /// nested source file.
+    fn snapshot() -> (tempfile::TempDir, Snapshot) {
+        let tmp = tempfile::tempdir().expect("temp snapshot root");
+        let workspace = tmp.path().join("workspace");
+        std::fs::create_dir_all(workspace.join("src")).expect("nested directory");
+        std::fs::write(workspace.join("notes.txt"), "port 8080\nsecond line\n").expect("notes");
+        std::fs::write(workspace.join("src/lib.rs"), "fn answer() -> u32 { 42 }\n").expect("lib");
+        let cancelled = AtomicBool::new(false);
+        let snapshot = Snapshot::capture(
+            &workspace,
+            &tmp.path().join("snapshot"),
+            &[".".to_string()],
+            &cancelled,
+            |_| true,
+        )
+        .expect("capture the snapshot");
+        (tmp, snapshot)
+    }
+
+    /// The handler the model would call for `name`, taken from the same registry
+    /// the run assembles tools from.
+    fn handler(tools: &[AgentTool], name: &str) -> crate::types::ToolHandler {
+        tools
+            .iter()
+            .find(|tool| tool.def.function.name == name)
+            .unwrap_or_else(|| panic!("the registry must expose {name}"))
+            .handler
+    }
+
+    /// A parent scope: the shape the file tools must refuse, since the parent
+    /// talks to the model and has no immutable snapshot of its own.
+    fn parent_scope() -> ContextScope {
+        let home = tempfile::tempdir().expect("temp fusion home");
+        let workspace = tempfile::tempdir().expect("temp workspace");
+        let path = workspace.path().to_string_lossy().to_string();
+        ContextScope::Parent {
+            parent: Parent {
+                database_id: "db-1".into(),
+                session_id: "sess-1".into(),
+                run_id: "run-1".into(),
+                tool_call_id: "call-1".into(),
+            },
+            parent_request: None,
+            user_images: Arc::new(future_fusion::UserImages::default()),
+            answer_only: false,
+            workspace: workspace.path().to_path_buf(),
+            store: Store::open(home.path()).expect("open a fusion store"),
+            sandbox: Arc::new(crate::sandbox::ResolvedSandbox::disabled(&path)),
+            cancelled: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    /// The consultation's file tools answer from the *copied* snapshot, not from
+    /// the workspace: a child cannot read a file the parent changed after the
+    /// capture, and it cannot read one the scope never covered.
+    #[tokio::test]
+    async fn the_inner_file_tools_serve_the_committed_snapshot() {
+        let (_tmp, snapshot) = snapshot();
+        let workspace = Path::new(&snapshot.workspace);
+        let tools = inner_tools();
+        let mut names = tools
+            .iter()
+            .map(|tool| tool.def.function.name.as_str())
+            .collect::<Vec<_>>();
+        names.sort_unstable();
+        assert_eq!(
+            names,
+            vec!["glob", "grep", "ls", "read"],
+            "the consultation registry is a fixed four-tool surface"
+        );
+
+        // Rewriting the workspace after the capture must not change what the
+        // child sees; the snapshot is the authoritative copy.
+        std::fs::write(workspace.join("notes.txt"), "port 9999\n").expect("rewrite");
+
+        let scope = ContextScope::Inner(Arc::new(snapshot));
+        let (read, ls, glob, grep) = (
+            handler(&tools, "read"),
+            handler(&tools, "ls"),
+            handler(&tools, "glob"),
+            handler(&tools, "grep"),
+        );
+        let (read_all, read_slice, listed, matched, found) =
+            with_context(Some(scope), async move {
+                let read_all = read(json!({"path": "notes.txt"})).await.expect("read");
+                let read_slice = read(json!({"path": "notes.txt", "offset": 2, "limit": 1}))
+                    .await
+                    .expect("read a slice");
+                let listed = ls(json!({"path": "."})).await.expect("ls");
+                let matched = glob(json!({"pattern": "**/*.rs"})).await.expect("glob");
+                let found = grep(json!({"pattern": "42"})).await.expect("grep");
+                (read_all, read_slice, listed, matched, found)
+            })
+            .await;
+
+        let read_all: Value = serde_json::from_str(&read_all).expect("read output is JSON");
+        assert_eq!(
+            read_all["lines"],
+            json!([
+                {"line": 1, "text": "port 8080"},
+                {"line": 2, "text": "second line"},
+            ]),
+            "the child must read the captured bytes, not the workspace's later edit: {read_all}"
+        );
+        assert_eq!(read_all["truncated"], false, "two lines fit the window");
+        assert!(
+            read_all["sha256"].as_str().is_some_and(|s| s.len() == 64),
+            "a read names the digest it served: {read_all}"
+        );
+
+        let read_slice: Value = serde_json::from_str(&read_slice).expect("slice is JSON");
+        assert_eq!(
+            read_slice["lines"],
+            json!([{"line": 2, "text": "second line"}]),
+            "offset/limit select one line and keep its real line number: {read_slice}"
+        );
+
+        let listed: Value = serde_json::from_str(&listed).expect("ls output is JSON");
+        let entries = listed["entries"]
+            .as_array()
+            .expect("ls returns entries")
+            .iter()
+            .map(|entry| {
+                (
+                    entry["path"].as_str().unwrap_or_default().to_string(),
+                    entry["kind"].as_str().unwrap_or_default().to_string(),
+                )
+            })
+            .collect::<Vec<_>>();
+        assert!(
+            entries.contains(&("src".to_string(), "directory".to_string())),
+            "a nested directory is listed as one: {listed}"
+        );
+        assert!(
+            entries.contains(&("notes.txt".to_string(), "file".to_string())),
+            "a root file is listed as a file: {listed}"
+        );
+
+        let matched: Value = serde_json::from_str(&matched).expect("glob output is JSON");
+        let paths = matched["matches"]
+            .as_array()
+            .expect("glob returns matches")
+            .iter()
+            .map(|m| m["path"].as_str().unwrap_or_default().to_string())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            paths,
+            vec!["src/lib.rs".to_string()],
+            "the pattern selects by path: {matched}"
+        );
+
+        let found: Value = serde_json::from_str(&found).expect("grep output is JSON");
+        let hits = found["matches"].as_array().expect("grep returns matches");
+        assert_eq!(hits.len(), 1, "one line of one file holds 42: {found}");
+        assert_eq!(
+            hits[0]["path"], "src/lib.rs",
+            "grep searches contents, not names: {found}"
+        );
+        assert_eq!(hits[0]["line"], 1, "the hit keeps its line number");
+        assert!(
+            hits[0]["text"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("answer"),
+            "the hit carries the matching line: {found}"
+        );
+    }
+
+    /// The same handlers are gated twice over: a task with no consultation at
+    /// all, and a parent run, which owns no immutable snapshot. Without this
+    /// control the test above would pass against an always-open implementation.
+    #[tokio::test]
+    async fn the_inner_file_tools_are_refused_outside_a_child_consultation() {
+        let tools = inner_tools();
+        let read = handler(&tools, "read");
+
+        let unbound = read(json!({"path": "notes.txt"}))
+            .await
+            .expect_err("a task with no fusion context has no snapshot to read");
+        assert!(
+            format!("{unbound:#}").contains("Read-only Fusion context missing"),
+            "the failure must name the missing context, got {unbound:#}"
+        );
+
+        let parent = with_context(Some(parent_scope()), async move {
+            read(json!({"path": "notes.txt"})).await
+        })
+        .await
+        .expect_err("the parent scope owns no snapshot, so the file tools must refuse");
+        assert!(
+            format!("{parent:#}")
+                .contains("Fusion file tools are only available inside a consultation"),
+            "the failure must say why the parent cannot use them, got {parent:#}"
+        );
+    }
+}
