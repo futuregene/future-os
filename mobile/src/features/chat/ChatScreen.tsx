@@ -1287,6 +1287,7 @@ export function ChatScreen() {
               setSelector={setSelector}
               remote={remote}
               t={t}
+              language={i18n.language}
             />
 
             <SessionUsageSheet

@@ -112,17 +112,20 @@ pub(super) async fn execute(cmd: &IncomingCmd, sink: &dyn ReplySink) {
             match crate::agent_bridge::get_available_models().await {
                 Ok(mut data) => match crate::store::get_app_settings() {
                     Ok(settings) => {
+                        // The same rule the desktop's picker applies
+                        // (`agentClient.isModelVisible`): a paired device must not
+                        // be the one place that still offers every platform model
+                        // the catalogue merely lists.
+                        let entitled = entitled_model_ids().await;
                         if let Some(models) = data.get_mut("models").and_then(Value::as_array_mut) {
                             let had_models = !models.is_empty();
                             models.retain(|model| {
-                                let id = model["id"].as_str().unwrap_or_default();
-                                let provider = model["provider"].as_str().unwrap_or_default();
-                                let key = if provider.is_empty() {
-                                    id.to_string()
-                                } else {
-                                    format!("{provider}/{id}")
-                                };
-                                !settings.hidden_models.contains(&key)
+                                picker_visible(
+                                    model,
+                                    &settings.hidden_models,
+                                    &settings.enabled_models,
+                                    &entitled,
+                                )
                             });
                             data["allModelsHidden"] = json!(had_models && models.is_empty());
                         }
@@ -237,19 +240,106 @@ struct SettingsPatch {
     skill_recommend: Option<bool>,
     choice_cards: Option<bool>,
     hidden_models: Option<Vec<String>>,
+    enabled_models: Option<Vec<String>>,
     archive_run_log_cleanup: Option<bool>,
     archive_run_log_notice_seen: Option<bool>,
     auto_archive_enabled: Option<bool>,
     auto_archive_idle_days: Option<u32>,
 }
 
+/// `provider/id` for a catalogue model, the key every visibility list stores.
+///
+/// A provider-less id stays bare, exactly as the desktop keys it, so a list
+/// written by one client is read the same way by the other.
+fn model_key(model: &Value) -> String {
+    let id = model["id"].as_str().unwrap_or_default();
+    let provider = model["provider"].as_str().unwrap_or_default();
+    if provider.is_empty() {
+        id.to_string()
+    } else {
+        format!("{provider}/{id}")
+    }
+}
+
+/// Whether a catalogue model belongs in the picker a paired device shows.
+///
+/// Mirrors the desktop's `isModelVisible`: an explicit "off" wins; a model the
+/// user configured themselves is listed unless turned off; a platform model is
+/// listed when it is the account's default, when the catalogue recommends it,
+/// when the user turned it on, or when their plan pays for it.
+///
+/// Without the platform branch a paired phone would be the one surface still
+/// offering every model the catalogue merely lists — the case this rule exists
+/// to end.
+fn picker_visible(
+    model: &Value,
+    hidden_models: &[String],
+    enabled_models: &[String],
+    entitled_models: &[String],
+) -> bool {
+    let key = model_key(model);
+    if hidden_models.iter().any(|hidden| hidden == &key) {
+        return false;
+    }
+    // Only the Future platform's catalogue is curated; a model the user
+    // connected themselves is theirs to see.
+    if model["provider"].as_str() != Some("future") {
+        return true;
+    }
+    let id = model["id"].as_str().unwrap_or_default();
+    model["isDefault"].as_bool().unwrap_or(false)
+        || model["recommended"].as_bool().unwrap_or(false)
+        || enabled_models.iter().any(|enabled| enabled == &key)
+        // The platform sends bare ids (`future-free`); a qualified key is
+        // accepted too, so a change on either side of that contract does not
+        // silently hide a paid model.
+        || entitled_models
+            .iter()
+            .any(|entitled| entitled == id || entitled == &key)
+}
+
+/// How long a token-plan answer is reused. The plan moves with billing, not
+/// with a picker opening: re-reading it on every model list would put a platform
+/// round trip in front of each refresh, and the desktop already treats this as
+/// session-scoped data.
+const ENTITLED_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// A cached plan answer: when it was read, and the models it paid for then.
+type EntitledCache =
+    std::sync::OnceLock<tokio::sync::Mutex<Option<(std::time::Instant, Vec<String>)>>>;
+
+/// The models the signed-in account's plan pays for (bare ids).
+///
+/// Empty when signed out, when there is no active plan, or when the platform
+/// cannot be asked — every one of those adds nothing to the picker, and none of
+/// them may hide a model, so a failure is not an error here.
+async fn entitled_model_ids() -> Vec<String> {
+    static CACHE: EntitledCache = std::sync::OnceLock::new();
+    let cache = CACHE.get_or_init(|| tokio::sync::Mutex::new(None));
+    let mut guard = cache.lock().await;
+    if let Some((read_at, ids)) = guard.as_ref() {
+        if read_at.elapsed() < ENTITLED_CACHE_TTL {
+            return ids.clone();
+        }
+    }
+    let ids = match crate::future_login::fetch_token_plan().await {
+        Ok(plan) if plan.active => plan.eligible_models,
+        _ => Vec::new(),
+    };
+    *guard = Some((std::time::Instant::now(), ids.clone()));
+    ids
+}
+
 fn parse_settings_patch(
     value: Value,
 ) -> Result<crate::store::UpdateAppSettingsInput, crate::Error> {
     let patch: SettingsPatch = serde_json::from_value(value)?;
-    if patch.hidden_models.as_ref().is_some_and(|models| {
+    let invalid_list = |models: &Vec<String>| {
         models.len() > 10_000 || models.iter().any(|id| id.is_empty() || id.len() > 1024)
-    }) {
+    };
+    if patch.hidden_models.as_ref().is_some_and(invalid_list)
+        || patch.enabled_models.as_ref().is_some_and(invalid_list)
+    {
         return Err("Invalid model visibility list".into());
     }
     // The desktop refuses an idle period outside 1-365 as well; rejecting it
@@ -267,6 +357,7 @@ fn parse_settings_patch(
         skill_recommend: patch.skill_recommend,
         choice_cards: patch.choice_cards,
         hidden_models: patch.hidden_models,
+        enabled_models: patch.enabled_models,
         archive_run_log_cleanup: patch.archive_run_log_cleanup,
         archive_run_log_notice_seen: patch.archive_run_log_notice_seen,
         auto_archive_enabled: patch.auto_archive_enabled,
@@ -311,6 +402,11 @@ async fn reply_settings(
 ) {
     match result {
         Ok(settings) => {
+            // The plan's models belong in the picker whatever the catalogue
+            // recommends, so the phone's switches have to read them as on. An
+            // unknown or expired plan adds nothing (`entitled_model_ids` answers
+            // empty rather than failing).
+            let entitled = entitled_model_ids().await;
             // Every field `SettingsPatch` accepts must be echoed back here: the
             // phone renders the snapshot this reply returns, so a writable field
             // left out of the reply reads as absent and the phone's toggle
@@ -326,6 +422,10 @@ async fn reply_settings(
                     "skillRecommend": settings.skill_recommend,
                     "choiceCards": settings.choice_cards,
                     "hiddenModels": settings.hidden_models,
+                    "enabledModels": settings.enabled_models,
+                    // Account state, not a setting: the plan's models stay in the
+                    // picker, so the phone's switches must read them as on.
+                    "entitledModels": entitled,
                     "archiveRunLogCleanup": settings.archive_run_log_cleanup,
                     "archiveRunLogNoticeSeen": settings.archive_run_log_notice_seen,
                     "autoArchiveEnabled": settings.auto_archive_enabled,
@@ -367,8 +467,109 @@ mod tests {
     // The mock agent is process-global: the tests that script it hold its lock
     // across the awaits that consume the script, exactly as the bridge tests do.
     #![allow(clippy::await_holding_lock)]
-    use super::{parse_candidates, parse_settings_patch};
+    use super::{parse_candidates, parse_settings_patch, picker_visible};
     use serde_json::json;
+
+    /// The rule the picker applies, per model shape. A paired device used to see
+    /// every platform model the catalogue listed; this is the matrix that keeps
+    /// it in step with the desktop's `isModelVisible`.
+    #[test]
+    fn picker_visibility_matches_the_desktop_rule() {
+        let hidden: Vec<String> = vec!["future/turned-off".into()];
+        let enabled: Vec<String> = vec!["future/enabled-by-hand".into()];
+        let entitled: Vec<String> = vec!["future-free".into()];
+        let visible =
+            |model: serde_json::Value| picker_visible(&model, &hidden, &enabled, &entitled);
+
+        // The account's default and a recommended model are listed as they are.
+        assert!(visible(
+            json!({ "id": "kimi-k3.1-pro", "provider": "future", "isDefault": true })
+        ));
+        assert!(visible(
+            json!({ "id": "deepseek-flash", "provider": "future", "recommended": true })
+        ));
+        // A platform model nobody vouched for waits in Settings.
+        assert!(!visible(json!({ "id": "qwen4-max", "provider": "future" })));
+        // Turning it on is what lists it.
+        assert!(visible(
+            json!({ "id": "enabled-by-hand", "provider": "future" })
+        ));
+        // The plan's models stay listed under the bare id the platform sends.
+        assert!(visible(
+            json!({ "id": "future-free", "provider": "future" })
+        ));
+        // A model the reader connected themselves is theirs to see.
+        assert!(visible(json!({ "id": "llama", "provider": "local-vllm" })));
+        // An explicit off beats every reason to list a model.
+        assert!(!visible(
+            json!({ "id": "turned-off", "provider": "future", "recommended": true })
+        ));
+        assert!(!visible(
+            json!({ "id": "turned-off", "provider": "future", "isDefault": true })
+        ));
+        // ... and the key is provider-qualified, so the same bare id on another
+        // provider is a different model, not the hidden one.
+        assert!(visible(
+            json!({ "id": "turned-off", "provider": "local-vllm" })
+        ));
+        // A provider-less id is keyed bare and is not a platform model, so the
+        // platform policy does not reach it — matching how the desktop keys and
+        // classifies the same shape.
+        assert!(visible(json!({ "id": "turned-off" })));
+        assert!(!picker_visible(
+            &json!({ "id": "turned-off" }),
+            &["turned-off".to_string()],
+            &[],
+            &[],
+        ));
+    }
+
+    /// `enabledModels` is half of the write the settings page makes, so it must
+    /// round-trip through the phone's narrow patch surface and come back in the
+    /// snapshot the page renders.
+    #[tokio::test]
+    async fn the_enabled_model_list_round_trips_through_the_phone_patch() {
+        use crate::remote::test_support::{
+            ensure_mock_agent, init_store, mock_agent_lock, HomeGuard, RecordingSink,
+        };
+        use future_remote_protocol::IncomingCmd;
+        let _lock = mock_agent_lock();
+        let _home = HomeGuard::new("business-settings-enabled-models");
+        init_store();
+        ensure_mock_agent();
+
+        let sink = RecordingSink::default();
+        super::execute(
+            &IncomingCmd {
+                cmd_type: "update_desktop_settings".into(),
+                settings: json!({ "enabledModels": ["future/future-free"] }),
+                ..Default::default()
+            },
+            &sink,
+        )
+        .await;
+        let (success, data, error) = sink.last();
+        assert!(success, "{error:?}");
+        assert_eq!(data["enabledModels"], json!(["future/future-free"]));
+
+        // A list the desktop would refuse is refused here too, rather than stored
+        // and then silently dropped on the next read.
+        let sink = RecordingSink::default();
+        super::execute(
+            &IncomingCmd {
+                cmd_type: "update_desktop_settings".into(),
+                settings: json!({ "enabledModels": [""] }),
+                ..Default::default()
+            },
+            &sink,
+        )
+        .await;
+        let (success, _data, error) = sink.last();
+        assert!(!success);
+        assert!(error
+            .unwrap_or_default()
+            .contains("Invalid model visibility list"));
+    }
 
     #[cfg(any(target_os = "linux", target_os = "windows"))]
     #[tokio::test]
