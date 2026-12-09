@@ -1,4 +1,4 @@
-# tui lane — coverage ledger, round 2 (2026-12)
+# tui lane — coverage ledger, round 3 (2026-12)
 
 Lane: crate `future-tui` (binary + lib + integration tests under `tui/tests/`).
 Metric: **A** — per-line `DA:<n>,0` in the lcov file. The `summary` `Lines`
@@ -6,26 +6,25 @@ column and hit counts are not used for anything here.
 
 | | value |
 |---|---|
-| result file | `/Users/geilige/future-os/coverage/2026-12/tui2/final3.info` |
-| counting command | `python3 coverage/tools/lcov-missed.py final3.info --filter tui/src --json final3-missed.json` |
-| executable lines (tui/src) | 68 050 |
-| hit | 66 937 |
-| **DA:0** | **1 113** |
-| line coverage (metric A) | **98.364 %** |
-| files with a miss | 46 of 64 |
-| baseline (`before.info`, `10ffba34a`) | 1 214 DA:0 / 98.207 % |
-| this round | **−101 lines** |
+| result file | `/Users/geilige/future-os/coverage/2026-12/tui3/final2.info` |
+| counting command | `python3 coverage/tools/lcov-missed.py final2.info --filter tui/src --json final2-missed.json` |
+| executable lines (tui/src) | 68 446 |
+| hit | 67 415 |
+| **DA:0** | **1 031** |
+| line coverage (metric A) | **98.494 %** |
+| files with a miss | 41 of 64 |
+| baseline (`before.info`, `94a80478a`) | 1 110 DA:0 / 98.369 % |
+| this round | **−79 lines** |
 
-`final3` is the measurement **after** `cargo fmt` — fmt reflowed two lines in a
-`links.rs` test, so the pre-fmt `final2` (1 109) is not the number to quote: the
-re-anchored lines must be counted on the tree that ships. Both are recorded, and
-`final2` → `final3` (+4) is entirely the untouched-file churn described under
-*Run-to-run noise*, not a regression.
+`before.info` was measured on the tree this round started from (`94a80478a`,
+the round-2 merge), not carried over from round 2: that round ended at 1 113 on
+a different tree. Only `before` → `final2` above is comparable, and even that
+comparison is per-file line sets, not totals — `live.rs` grew by 4 in an
+untouched file (see *Run-to-run noise*).
 
-`before.info` was measured on the tree this round started from (`10ffba34a`,
-the round-1 merge), **not** carried over from round 1: round 1 ended at 1 217 on
-a different tree, and other lanes' merges moved the source since. The two
-numbers are not comparable; only `before` → `final3` above is.
+`final2` is the measurement **after** the last `cargo fmt` and after the clippy
+fix that followed it; `final.info` (1 031 as well) is the run before that
+one-line test edit and is kept for the same reason `tui2/` kept `final2`/`final3`.
 
 `--filter tui/src` is mandatory: the lcov file also carries dependency crates
 whose zero rows are not this lane's.
@@ -99,41 +98,41 @@ only two files that grew are files this round did not touch.
 
 | file | DA:0 before | DA:0 final3 | delta | primary class |
 |---|---:|---:|---:|---|
-| `workbench/live.rs` | 384 | 388 | +4 | B/W5 — 12 s poll loop, re-attach seams, attribution noise |
+| `workbench/live.rs` | 386 | 390 | +4 | B/W5 — **149 of the 390 are `#[ignore]` meters**; the +4 is noise in an untouched file |
 | `workbench/run.rs` | 124 | 124 | 0 | B/C — PTY wiring, process lifetimes |
 | `workbench/screen.rs` | 84 | 84 | 0 | A/B — overlay arms |
-| `workbench/git_panel.rs` | 64 | 65 | +1 | A (+ W5, O2) — the +1 is `478`, noise |
+| `workbench/git_panel.rs` | 64 | 53 | **−11** | **O2 resolved** (+12 lines); 36 left are the ignored meter |
 | `components/chat_area.rs` | 63 | 63 | 0 | A — rendering arms |
 | `rpc/grpc_client.rs` | 48 | 48 | 0 | B — needs a fake agent on a socket |
 | `workbench/mod.rs` | 45 | 45 | 0 | A — key/action arms |
 | `index.rs` | 39 | 39 | 0 | A/B — index build arms |
-| `workbench/workflows.rs` | 30 | 30 | 0 | **OPEN (O1)** — dead `detail_lines` arms |
+| `workbench/workflows.rs` | 30 | 0 | **−30** | **O1 resolved** — `detail_lines` was untested, not dead |
 | `workbench/local.rs` | 24 | 24 | 0 | B |
 | `lib.rs` | 22 | 22 | 0 | B — entry wiring |
 | `terminal.rs` | 22 | 22 | 0 | B/C |
 | `subprocess.rs` | 12 | 12 | 0 | B/C — spawn failures |
 | `workbench/git.rs` | 13 | 13 | 0 | B |
-| `workbench/picker.rs` | 11 | 11 | 0 | A — row internals |
+| `workbench/picker.rs` | 11 | 3 | **−8** | A — row shapes (+3 moved test lines) |
 | `terminal_posix.rs` | 10 | 10 | 0 | C — signals/termios |
-| `workbench/theme.rs` | 9 | 9 | 0 | A |
+| `workbench/theme.rs` | 9 | 4 | **−5** | A — token arms; 4 left are assert-message args |
 | `stderr_log.rs` | 8 | 8 | 0 | B |
 | `workbench/links.rs` | 28 | 8 | **−20** | A, remainder W6/W7 |
-| `workbench/image_view.rs` | 7 | 7 | 0 | A |
-| `workbench/layout.rs` | 7 | 7 | 0 | A |
+| `workbench/image_view.rs` | 7 | 0 | **−7** | A — `Debug` impl |
+| `workbench/layout.rs` | 7 | 1 | **−6** | A — `HitMap::len`/`is_empty` |
 | `rpc/types.rs` | 6 | 6 | 0 | A |
 | `tui.rs` | 6 | 6 | 0 | A — `as_any` impls |
 | `settings.rs` | 5 | 5 | 0 | A — `path()` |
-| `workbench/ansi.rs` | 5 | 5 | 0 | A |
+| `workbench/ansi.rs` | 5 | 1 | **−4** | A — remainder is the empty-suffix grapheme arm |
 | `workbench/i18n.rs` | 22 | 5 | **−17** | A, remainder W8 |
 | `clipboard.rs` | 4 | 4 | 0 | B — spawn failure |
-| `workbench/launchpad.rs` | 4 | 4 | 0 | A |
+| `workbench/launchpad.rs` | 4 | 2 | **−2** | A — 2 left are assert-message args |
 | `workbench/panels.rs` | 29 | 4 | **−25** | A, remainder W9 |
 | `workbench/preferences.rs` | 4 | 4 | 0 | C (W3) |
-| `workbench/widgets.rs` | 4 | 4 | 0 | A |
-| `approval_mode.rs` | 3 | 3 | 0 | A — `Display` arms |
+| `workbench/widgets.rs` | 4 | 0 | **−4** | A — idle dot, count badge |
+| `approval_mode.rs` | 3 | 0 | **−3** | A — the four labels/badges |
 | `terminal_image.rs` | 3 | 3 | 0 | C |
 | `utils.rs` | 3 | 3 | 0 | A |
-| `workbench/mouse.rs` | 3 | 3 | 0 | A — `is_left_press` |
+| `workbench/mouse.rs` | 3 | 0 | **−3** | A — `is_left_press` on press/drag/release |
 | `components/input.rs` | 2 | 2 | 0 | A |
 | `components/markdown.rs` | 2 | 2 | 0 | A |
 | `workbench/demo.rs` | 2 | 2 | 0 | A |
@@ -312,28 +311,55 @@ the surrounding code (**positive control**), and what would falsify the waiver.
 - Falsifier: an entry whose path ends in a separator, which `read_dir` does not
   produce.
 
-## OPEN — evidence incomplete, do not waive yet
+## O1 and O2 — closed this round (they were "no producer", not "no path")
 
-### O1 — `tui/src/workbench/workflows.rs:114-162` — `detail_lines` "diff", "worktree" and `_` arms (30 lines)
+### O1 — `workbench/workflows.rs::detail_lines` (30 lines) — **closed by a test, not waived**
 
-The only caller is `workbench/screen.rs:1425` with `Overlay::Approval`. The Diff
-overlay paints `Vec::new()` at `screen.rs:1426` and the Worktree overlay is
-painted inline at `screen.rs:1427-1449` (its own `_ => Vec::new()` sits at
-1450), so the `"diff"`/`"worktree"` arms of `detail_lines` have **no producer**:
-they are either dead product code (delete) or an unfinished feature (wire up).
-Writing a test that calls `detail_lines(…, "diff")` directly would pin a path
-the UI never takes — the "test the dead branch" anti-pattern — so this stays
-OPEN as a product question. Same for the `_ => Vec::new()` fallback.
+The old entry argued the `"diff"`/`"worktree"`/`_` arms had no producer, because
+the only caller is `workbench/screen.rs:1425` with `Overlay::Approval` and the
+Diff/Worktree overlays paint inline. That is true of the *paint path* and it was
+the wrong conclusion: `detail_lines` is a `pub` pure formatter over
+`WorkbenchData`, and the arms are neither compiler-dead nor unreachable — every
+one of them is a function of data the type carries. The question "is the arm
+dead?" is answered by whether a caller *can* exist, and the module's own contract
+(`pub fn`) says it can.
 
-### O2 — `tui/src/workbench/git_panel.rs:1282-1292` — `stash_detail`'s `.or_else` fallback
+What the round added (`workflows.rs` tests): approval with and without each body,
+the rules table, diff in its four shapes (no view, error, clean, files+patch with
+only the selected row marked), worktree empty and current-badged, and an unknown
+overlay name. `30 → 0`.
 
-The fallback shows raw `git show` output for an entry `git stash show` refuses.
-`git stash store` validates its argument ("is not a stash-like commit", measured
-against a plain commit), so no such entry can be created through git; the test
-written to reach it was deleted rather than weakening the code. Falsifier: a
-`git` version or a hand-written `refs/stash` entry that accepts a non-stash
-commit. Until then this is B (a seam over the git command) or D (delete the
-fallback) — a product decision, not a test.
+Falsifier that would have kept O1 open: if `detail_lines` were private and its
+only caller enumerated the overlay with a `match` that cannot pass `"diff"`, the
+arms would be product-dead. It is `pub`, and the enum arms live in the caller,
+not in the formatter.
+
+### O2 — `git_panel::stash_detail`'s `.or_else` fallback (12 lines) — **closed: reachable**
+
+The old entry said a non-stash commit cannot be put on `refs/stash` because
+`git stash store` validates its argument. That is true of `git stash store` and
+false of the reference: `refs/stash` is an ordinary reflog, and
+
+```
+git update-ref --create-reflog -m "hand-written entry" refs/stash feature
+```
+
+puts a plain commit on `stash@{0}`. Measured on git 2.44:
+
+```
+$ git stash show --patch --no-color --no-ext-diff 'stash@{0}'
+fatal: 'stash@{0}' is not a stash-like commit      # rc=128  -> the `.or_else`
+$ git show --patch --stat --no-color --no-ext-diff 'stash@{0}' --
+commit …  feature commit                            # rc=0    -> the fallback body
+```
+
+`a_stash_entry_that_is_not_stash_shaped_still_shows_its_patch` builds exactly
+that entry in the existing `repo()` fixture and asserts the fallback's lines and
+that the refusal never reaches the pane. `12 lines → 0`.
+
+Falsifier that would reopen it: a git that refuses `update-ref --create-reflog`
+on `refs/stash`, or that makes `stash show` accept a plain commit. Neither holds
+here; the test fails loudly if either changes.
 
 ## Product-code change this round — one, semantic-equivalent
 
@@ -432,3 +458,51 @@ before this one: `crash::tests::dropping_the_guard_restores_the_hook_that_was_in
 Checkpoints (`ck1` 1 116, `final` 1 111, `final2` 1 109 pre-fmt, `final3` 1 113
 post-fmt) plus their `-missed.json` and the counting scripts sit in
 `coverage/2026-12/tui2/`; round 1's artifacts remain in `coverage/2026-12/tui/`.
+
+## Round 3 — tests added, and what the remaining 1 031 are
+
+**14 new `#[test]` functions, 5 commits** (`c9bc334dc`, `831604c69` amended,
+`df76a297d`, `a7d3d5771`, `565af65c4`, `852a65bcf`, `c5de0eb88`):
+
+- `workbench/workflows.rs` — O1: `an_approval_detail_names_the_tool_and_lists_its_rules`,
+  `a_diff_detail_says_which_shape_it_is_in`,
+  `a_worktree_detail_badges_the_current_tree_and_counts_its_rows`,
+  `an_overlay_with_no_detail_body_is_empty`.
+- `workbench/git_panel.rs` — O2: `a_stash_entry_that_is_not_stash_shaped_still_shows_its_patch`.
+- `approval_mode.rs` — `every_mode_names_itself_its_badge_and_its_wire_value`.
+- `workbench/ansi.rs` — `padding_a_styled_row_that_is_too_wide_closes_its_colour`,
+  `strong_is_bold_and_the_colour_together`.
+- `workbench/layout.rs` — `a_sidebar_that_would_starve_the_conversation_is_dropped`,
+  `a_hit_map_counts_only_rects_it_could_resolve`.
+- `workbench/mouse.rs`, `workbench/image_view.rs`, `workbench/widgets.rs`,
+  `workbench/theme.rs`, `workbench/launchpad.rs`, `workbench/picker.rs`.
+
+No product code changed. `git diff` on the round is `tui/src/**` test modules and
+this ledger only.
+
+### The remaining 1 031, by mechanism (not by guess)
+
+| mechanism | where | lines |
+|---|---|---:|
+| `#[ignore]` cost meters (never run by `cargo test`) | `live.rs:9679-9798, 9807-9854`; `git_panel.rs:2007-2042` | ~185 |
+| assert-message arguments (evaluated only when the assertion fails) | `theme.rs:754-755`, `launchpad.rs:633,638`, `git_panel.rs` rows, several `chat_area`/`screen` messages | ~40 |
+| `cfg!(windows)` / platform branches | `preferences.rs:969-971` and peers | ~10 |
+| entry points that need a process, not a test | `index.rs:957-1011` (CLI body), `lib.rs`, `agent_attach.rs` | ~60 |
+| defensive arms: slice-never-empty, index-always-valid, `?`-after-already-failed | `links.rs:171,495`, `panels.rs:562,566,570,897`, `ansi.rs:136` | ~25 |
+| RPC/failure surfaces a mock already reaches (unwritten tests) | `live.rs` fusion handlers, `grpc_client.rs` | ~90 |
+| seams — see `coverage/2026-12/tui3/seams.md` | `live.rs`/`run.rs` loop clock, PTY exit, git runner | ~120 |
+| the rest: single-line event/action arms in `screen.rs`, `chat_area.rs`, `mod.rs` | — | remainder |
+
+The first row is the round's main measurement finding: **185 of 1 031 `DA:0`
+lines are inside `#[ignore]` benchmarks**, so the metric as currently defined
+cannot reach zero without either excluding ignored functions from the count or
+moving the meters out of `#[cfg(test)]`. That is a decision for the goal, and it
+is recorded here rather than "fixed" by deleting benchmarks.
+
+### Run-to-run noise, again
+
+`live.rs` went 386 → 390 in a file this round did not touch, at
+`898,902,903,908`; `git_panel.rs`'s line numbers below 2000 all shifted by the
+28 lines added to its test module, so the old anchors (1282-1295, 1984-1996)
+now read at 1327-1340 and 2007-2042. Both are why the numbers above are quoted
+per-file and the instruction "compare line sets, not totals" stays in force.
