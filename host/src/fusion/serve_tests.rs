@@ -85,6 +85,107 @@ impl Admission {
         run
     }
 
+    /// The same preparation with `answer_only` set: `execute` then validates the
+    /// synthesis' source checks against the preserved request before delivering,
+    /// which is a path no other fixture in this crate reaches.
+    fn prepare_answer_only(&self, call: &str) -> Consultation {
+        let (run, created) = self
+            .store
+            .prepare(
+                future_fusion::Parent {
+                    database_id: "db-1".into(),
+                    session_id: "sess-parent".into(),
+                    run_id: "run-parent".into(),
+                    tool_call_id: call.into(),
+                },
+                future_fusion::ConsultationInput {
+                    question: "Which storage shape should the report cache use?".into(),
+                    goal: "Pick one and name what would falsify it".into(),
+                    background: "Two candidates, one measured incident".into(),
+                    constraints: vec![],
+                    // `answer_only` is refused unless the preserved parent
+                    // request is exactly the question (`ConsultationInput::validate`).
+                    parent_request: Some("Which storage shape should the report cache use?".into()),
+                    answer_only: true,
+                    legacy_options: vec![],
+                    evidence: vec![],
+                    read_scope: vec![],
+                },
+                &self.workspace,
+            )
+            .expect("prepare the consultation");
+        assert!(created, "a fresh fixture prepares a consultation");
+        run
+    }
+
+    /// Every phase as an answer document, because `answer_only` runs the report
+    /// through `answer::validate_sources` before it may be delivered.
+    fn script_answer_only(&self) {
+        const ANSWER: &str = "Keep the report cache on disk.";
+        const SUPPORT: &str = "The measured incident was disk-backed, so the shape is settled.";
+        let analysis = json!({
+            "answer": ANSWER,
+            "support": SUPPORT,
+            "unresolved": [],
+            "checks": [],
+        })
+        .to_string();
+        let mapping = json!({
+            "consensus": [{
+                "point": "Keep the report cache on disk",
+                "sources": [
+                    {"participant": "P1", "quote": ANSWER},
+                    {"participant": "P2", "quote": ANSWER},
+                    {"participant": "P3", "quote": ANSWER},
+                ],
+            }],
+            "issues": [],
+            "excluded": [],
+            "review_focus": [],
+        })
+        .to_string();
+        let dispositions = (1..=3)
+            .map(|index| {
+                json!({
+                    "id": format!("support:P{index}"),
+                    "decision": "accepted",
+                    "reason": "The participant's reasoning matches the measured incident.",
+                    "effect": "It supports keeping the cache on disk.",
+                    "basis": [{"source_id": format!("report:P{index}"), "quote": ANSWER}],
+                })
+            })
+            .collect::<Vec<_>>();
+        // One document serves both validators: `deliberation` reads
+        // `conclusion`/`decision_audit`, `answer::validate_sources` reads
+        // `answer`/`support`/`checks`, and the check's quote must be a span of
+        // the preserved request.
+        let synthesis = json!({
+            "answer": ANSWER,
+            "support": SUPPORT,
+            "unresolved": [],
+            "checks": [{
+                "claim": "The cache is already disk-backed.",
+                "quote": "report cache",
+                "assessment": "supports",
+                "effect": "It fixes the storage shape as disk.",
+            }],
+            "decision_audit": {
+                "resolution": "settled",
+                "dispositions": dispositions,
+                "decision_update": null,
+            },
+        })
+        .to_string();
+        self.agent
+            .script_phase(super::fixture::FusionFixture::PREFLIGHT_PROMPT, "READY");
+        self.agent
+            .script_phase(super::fixture::FusionFixture::ANALYSIS_PROMPT, &analysis);
+        self.agent
+            .script_phase(super::fixture::FusionFixture::MAPPING_PROMPT, &mapping);
+        self.agent
+            .script_phase(super::fixture::FusionFixture::SYNTHESIS_PROMPT, &synthesis);
+    }
+
     /// Admit a prepared row to the queue the loop reads.
     fn ready(&self, run: &Consultation) {
         self.store.ready(&run.id).expect("admit the consultation");
@@ -396,5 +497,61 @@ async fn an_admitted_row_that_refuses_at_preflight_is_marked_failed() {
             .any(|(command, _)| command == "new_session"),
         "{:?}",
         fx.agent.requests()
+    );
+}
+
+/// `answer_only` runs report the source checks against the preserved request
+/// before the row may be delivered — the arm at `fusion.rs`'s `validate_sources`
+/// call, which no other fixture reaches.
+#[tokio::test]
+async fn an_answer_only_run_checks_its_sources_against_the_preserved_request() {
+    let _lock = mock_agent_lock();
+    let fx = Admission::new("serve_answer_only");
+    let (stop, handle, _canary) = started(&fx).await;
+    let run = fx.prepare_answer_only("call-answer-only");
+    fx.capture_snapshot(&run);
+    fx.script_handshake(&run, "db-1");
+    fx.script_answer_only();
+    fx.ready(&run);
+
+    let deadline = Instant::now() + Duration::from_secs(120);
+    let mut last = String::new();
+    while Instant::now() < deadline {
+        let row = fx.store.get(&run.id).expect("the run row");
+        last = format!(
+            "status={} phase={} error={:?}",
+            row.status, row.phase, row.error
+        );
+        if row.status == "delivering" || row.status == "failed" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let row = fx.store.get(&run.id).expect("the run row");
+    assert_eq!(row.status, "delivering", "last seen {last}");
+
+    stop.store(true, Ordering::Release);
+    handle
+        .await
+        .expect("the loop returns")
+        .expect("admission stops cleanly");
+
+    // The source check really was carried into the durable report, which is what
+    // makes this a test of the validated path rather than of the loop. An
+    // answer-only report splits the two fields: `conclusion` is the public
+    // justification and `final_answer` the user-facing answer
+    // (`fusion.rs:618`, `Conclusion { conclusion: parsed.support, … }`).
+    let result = row.result.as_ref().expect("a conclusion");
+    assert_eq!(
+        result.conclusion,
+        "The measured incident was disk-backed, so the shape is settled."
+    );
+    assert_eq!(
+        result.final_answer.as_deref(),
+        Some("Keep the report cache on disk.")
+    );
+    assert!(
+        result.decision_audit.is_some(),
+        "the moderator's audit is durable: {result:?}"
     );
 }
