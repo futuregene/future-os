@@ -146,9 +146,9 @@ pub(super) fn packet(
             if !initial {
                 let reviewed_position = report["source_phase"] == "reviewing"
                     && report["forwarded_truncated"] != true
-                    && !report["validation_errors"]
+                    && report["validation_errors"]
                         .as_array()
-                        .is_some_and(|errors| !errors.is_empty());
+                        .is_none_or(|errors| errors.is_empty());
                 let reviewed = if reviewed_position {
                     parse_json::<Value>(text).ok()
                 } else {
