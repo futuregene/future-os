@@ -208,6 +208,63 @@ mod tests {
         }
     }
     #[tokio::test]
+    async fn a_failed_repair_keeps_the_original_report_and_says_why() {
+        // The first report fails validation, then the single repair attempt dies with
+        // InvalidOutput: the host must keep the original text (so the work is not lost)
+        // and record the reason on the report rather than failing the step.
+        struct RepairDies {
+            calls: usize,
+        }
+        impl ReportSession for RepairDies {
+            async fn generate(&mut self, _: String, report_only: bool) -> Result<String> {
+                self.calls += 1;
+                if report_only {
+                    Err(failure(
+                        FailureKind::InvalidOutput,
+                        "repair returned nothing",
+                    ))
+                } else {
+                    Ok("draft without the required field".into())
+                }
+            }
+        }
+        for phase in ["analyzing", "reviewing"] {
+            let mut session = RepairDies { calls: 0 };
+            let report = collect(&mut session, "Task".into(), phase, 100, |text| {
+                ensure!(
+                    text.contains("COMPLETE"),
+                    "the report is missing its required marker"
+                );
+                Ok(text.to_owned())
+            })
+            .await
+            .unwrap();
+            assert_eq!(session.calls, 2, "one generation plus one repair attempt");
+            assert_eq!(report.text, "draft without the required field");
+            assert_eq!(report.generation, 0);
+            assert_eq!(
+                report.validation_errors.len(),
+                1,
+                "{:?}",
+                report.validation_errors
+            );
+            let recorded = &report.validation_errors[0];
+            assert!(
+                recorded.contains("the report is missing its required marker"),
+                "the first failure must stay visible: {recorded}"
+            );
+            assert!(
+                recorded.contains("Report repair did not complete"),
+                "the repair failure must be named: {recorded}"
+            );
+            assert!(
+                recorded.contains("repair returned nothing"),
+                "the underlying error must be quoted: {recorded}"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn output_limit_ends_step_without_a_second_host_submission() {
         for phase in ["analyzing", "issue_mapping", "reviewing", "synthesizing"] {
             let mut session = ExhaustedSession { requests: 0 };
