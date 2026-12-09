@@ -3886,11 +3886,8 @@ mod tests {
         assert_eq!(attachments.len(), 2);
         assert_eq!(attachments[0].name, "shot.png");
         assert_eq!(attachments[0].kind, "image");
-        assert!(
-            std::path::Path::new(&attachments[0].path).is_absolute(),
-            "{}",
-            attachments[0].path
-        );
+        let path = std::path::Path::new(&attachments[0].path);
+        assert!(path.is_absolute());
         assert!(attachments[0].thumbnail.is_empty());
         // The unreadable path is carried as the caller wrote it, not dropped.
         assert_eq!(attachments[1].name, "gone.png");
