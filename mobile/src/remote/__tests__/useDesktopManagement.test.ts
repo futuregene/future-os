@@ -175,18 +175,20 @@ test("the fusion editor reads and writes on the settings lane", async () => {
   try {
     await h.api.getFusionSettings();
     expect(h.requestRetry).toHaveBeenCalledWith({ type: "get_fusion_settings" }, "settings");
-    await h.api.updateFusionSettings({ enabled: true });
+    // The write carries the revision it expects, so a stale editor is refused
+    // rather than overwriting a change another surface made.
+    await h.api.updateFusionSettings({ expected_revision: 3, enabled: true });
     expect(h.request).toHaveBeenCalledWith(
-      { type: "update_fusion_settings", fusionSettings: { enabled: true } },
+      { type: "update_fusion_settings", fusionSettings: { expected_revision: 3, enabled: true } },
       "settings",
       60_000,
     );
     const outcome = { ok: false, level: "max", detail: "unsupported" };
     h.request.mockResolvedValueOnce({ data: outcome });
-    await expect(h.api.probeThinkingLevel({ provider: "custom", model: "m", level: "max", baseUrl: "", apiKey: "" }))
-      .resolves.toEqual(outcome);
+    const probe = { api: "openai", providerId: "custom", modelId: "m", level: "max", baseUrl: "", apiKey: "" };
+    await expect(h.api.probeThinkingLevel(probe)).resolves.toEqual(outcome);
     expect(h.request).toHaveBeenCalledWith(
-      { type: "probe_thinking_level", probe: { provider: "custom", model: "m", level: "max", baseUrl: "", apiKey: "" } },
+      { type: "probe_thinking_level", probe },
       "settings",
       60_000,
     );

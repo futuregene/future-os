@@ -585,7 +585,7 @@ test("opens a stored interval in the unit it was saved with", async () => {
     taskRow({ id: "junk", name: "junk cadence", trigger: { mode: "interval", every_minutes: "later" } }),
   ];
   // Each row opens its own task: the desktop answers `get_task` by id.
-  mockRemote.getTask.mockImplementation(async (id: string) => ({
+  mockRemote.getTask.mockImplementation(async (id?: string) => ({
     ...taskDetail(),
     ...rows.find(row => row.id === id)!,
   }));

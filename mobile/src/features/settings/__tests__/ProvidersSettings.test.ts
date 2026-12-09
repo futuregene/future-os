@@ -750,6 +750,6 @@ test("a level probe that fails mid-run keeps the levels already accepted", async
   expect(rendered()).toContain("desktopSettings.probeFailed");
   // Only the level proven before the failed call survives: `off` stays checked,
   // the seeded `low`/`high` are replaced by the measured list.
-  expect(levelToggle("off").props.accessibilityState.checked).toBe(true);
-  expect(levelToggle("low").props.accessibilityState.checked).toBe(false);
+  expect(levelToggle("off")!.props.accessibilityState.checked).toBe(true);
+  expect(levelToggle("low")!.props.accessibilityState.checked).toBe(false);
 });

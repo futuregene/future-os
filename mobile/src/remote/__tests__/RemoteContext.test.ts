@@ -1069,10 +1069,10 @@ describe("RemoteProvider over several desktops", () => {
     await expect(remote.createWorkspace("/tmp/w", "w")).rejects.toThrow("not_connected");
     // The send queue has nothing to read without a desktop, and every verb on it
     // refuses rather than pretending a run was cancelled or released.
-    await expect(remote.getQueue()).resolves.toEqual({ acks: [], rows: [] });
-    await expect(remote.cancelQueuedRun("q1")).rejects.toThrow("not_connected");
-    await expect(remote.releaseQueuedRun("q1")).rejects.toThrow("not_connected");
-    await expect(remote.editQueuedRun("q1", "text")).rejects.toThrow("not_connected");
+    await expect(remote.getQueue("s1")).resolves.toEqual({ acks: [], rows: [] });
+    await expect(remote.cancelQueuedRun("s1", "q1")).rejects.toThrow("not_connected");
+    await expect(remote.releaseQueuedRun("s1", "q1")).rejects.toThrow("not_connected");
+    await expect(remote.editQueuedRun("s1", "q1", "text")).rejects.toThrow("not_connected");
     // The commit sheet's reads and the fusion/reasoning fetches are the same:
     // a screen that showed an empty history here would read as "no commits".
     await expect(remote.listGitCommits()).rejects.toThrow("not_connected");

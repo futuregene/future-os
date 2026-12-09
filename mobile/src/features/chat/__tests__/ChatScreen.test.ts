@@ -2343,7 +2343,7 @@ test("the shelf banner restores the conversation it is reading, and reports a re
 test("a conversation without a thread, or a host without archiving, has no banner restore", () => {
   const originalCapabilities = mockRemote.capabilities;
   mockRemote.capabilities = new Set(["archive_v1"]);
-  mockRemote.sessions = [{ sessionId: "history", title: "History", archived: true, streaming: false }];
+  mockRemote.sessions = [{ sessionId: "history", threadId: "", title: "History", archived: true, streaming: false }];
   try {
     act(() => tree.update(createElement(ChatScreen)));
     expect(tree.root.findByType(ComposerDock).props.onRestore).toBeUndefined();
