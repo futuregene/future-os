@@ -1248,6 +1248,41 @@ Two consequences the lane has to live with, both now recorded:
    else, or the number is a draw from a distribution. The honest target is the named-row ledger
    with every row either covered or exempted, which is what this file already is.
 
+## Wave 55: the delivery context, and the two delete tests that still raced
+
+Head `8d940221e` on `test/cov2-agent-fusion`, Rust 1.99.1, macOS arm64. **`DA:0` = 2053 of
+98365 executable lines (97.913 %), 210 files** measured at `d1d26f0df`; 12 test targets, lcov
+`/tmp/agent2r5/r16.info`, wall **631 s** (the lib target needed three attempts: see below).
+
+`record_delivery` and the read-only tool surface both read the `CONTEXT` task-local and neither
+had a covering test. Two tests in `fusion::delivery_tests`:
+
+| case | answer |
+|---|---|
+| result that is not a `Conclusion` | `Ok(())`, run stays `running` |
+| conclusion naming an unknown run | `Fusion run not found` |
+| the right run, delivered from another session's context | `Fusion delivery source mismatch`, run stays `running` |
+| the right run, matching context | run becomes `completed` |
+| `query("ls")` inside a snapshot scope | the captured listing (`notes.txt`) |
+| `query("ls")` from a parent scope | `Fusion file tools are only available inside a consultation` |
+| a conclusion surfaced inside a child scope | `Invalid Fusion delivery context` |
+
+Isolated coverage run covers `fusion.rs` **403–406, 508–531** and (after the inner-scope arm)
+**516**; the full lane takes the file **49 → 29 (−20)**. `fusion.rs` has gone **178 → 29** across
+waves 51–55. Per-file delta r15 → r16 is `fusion.rs` −20, `rpc/commands/session_lifecycle.rs` −4,
+`sandbox/mcp_storage.rs` −1, `sandbox/rules.rs` −2, `llm/mod.rs` −1 (net −28).
+
+**A red window, recorded rather than smoothed over.** `r16`'s lib target failed twice at load
+19–21 before passing on the third attempt (3269 passed, 161.19 s). The named failures were
+`delete_idle_session_removes_the_live_runtime` and
+`delete_reclaims_taskless_persistence_degraded_session` — the **last two** delete tests that read
+the process-wide home without taking `home_env_lock`, i.e. exactly the hazard wave 51 fixed for
+their seven siblings. Both now take `TestHome` (commit `8d940221e`), and ten delete tests pass
+together in 0.20 s. A separate, isolated full-suite run after that change was green
+(**3269 passed / 0 failed / 7 ignored**, 157.49 s), and one earlier run of the same tree reported a
+single failure of `get_fusion_refuses_reads_that_cannot_name_their_parent` which passes alone
+(0.06 s) and in the green run — recorded here as ambient, not as a fix.
+
 ## Wave 54: the discussion read, paged by byte offset
 
 Head `9abc1d5ee` on `test/cov2-agent-fusion`, Rust 1.99.1, macOS arm64. **`DA:0` = 2081 of
