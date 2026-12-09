@@ -165,25 +165,34 @@ mod tests {
         assert!(bounded.contains("truncated"));
     }
 
+    fn git_in(dir: &Path, args: &[&str]) {
+        let output = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert!(output.status.success(), "{stderr}");
+    }
+
+    /// A repository with one commit holding `base.txt`, so a test can start from
+    /// a clean tree without inventing its own fixture.
+    fn committed_repo() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        git_in(dir.path(), &["init", "-q"]);
+        git_in(dir.path(), &["config", "user.email", "tui@example.invalid"]);
+        git_in(dir.path(), &["config", "user.name", "TUI test"]);
+        std::fs::write(dir.path().join("base.txt"), "base\n").unwrap();
+        git_in(dir.path(), &["add", "."]);
+        git_in(dir.path(), &["commit", "-qm", "base"]);
+        dir
+    }
+
     #[test]
     fn real_git_lists_edits_and_untracked_files_and_selects_their_patches() {
-        let dir = tempfile::tempdir().unwrap();
-        let git = |args: &[&str]| {
-            let output = Command::new("git")
-                .arg("-C")
-                .arg(dir.path())
-                .args(args)
-                .output()
-                .unwrap();
-            assert!(
-                output.status.success(),
-                "{}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-        };
-        git(&["init", "-q"]);
-        git(&["config", "user.email", "tui@example.invalid"]);
-        git(&["config", "user.name", "TUI test"]);
+        let dir = committed_repo();
+        let git = |args: &[&str]| git_in(dir.path(), args);
         std::fs::write(dir.path().join("tracked file.txt"), "old\n").unwrap();
         git(&["add", "."]);
         git(&["commit", "-qm", "base"]);
@@ -207,5 +216,73 @@ mod tests {
         let combined = load(dir.path(), "tracked file.txt").unwrap();
         assert!(combined.patch.contains("-old"));
         assert!(combined.patch.contains("+staged then unstaged"));
+    }
+
+    /// `-z` porcelain puts the destination first and the source in a second NUL
+    /// field: a rename is one reviewable row, named by where the file went.
+    #[test]
+    fn a_rename_is_one_row_named_by_its_destination() {
+        let dir = committed_repo();
+        git_in(dir.path(), &["mv", "base.txt", "moved.txt"]);
+
+        let review = load(dir.path(), "moved.txt").unwrap();
+        let rows: Vec<(String, String)> = review
+            .files
+            .iter()
+            .map(|file| (file.path.clone(), file.status.clone()))
+            .collect();
+        assert_eq!(
+            rows,
+            vec![("moved.txt".to_string(), "R".to_string())],
+            "the source is part of this row, not a row of its own"
+        );
+        assert!(review.patch.contains("moved.txt"), "{}", review.patch);
+    }
+
+    /// A binary that git has never tracked is named, never printed: a NUL byte
+    /// in the payload is what makes it binary, not an extension.
+    #[test]
+    fn an_untracked_binary_is_named_instead_of_printed() {
+        let dir = committed_repo();
+        std::fs::write(dir.path().join("blob.bin"), [0u8, 1, 2, 3]).unwrap();
+
+        let review = load(dir.path(), "blob.bin").unwrap();
+        assert_eq!(review.patch, "Binary file blob.bin (untracked)\n");
+    }
+
+    /// Before the first commit there is no `HEAD` to diff against, so the review
+    /// is the index plus the working tree — not an empty "first commit".
+    #[test]
+    fn an_unborn_head_reviews_the_index_and_then_the_worktree() {
+        let dir = tempfile::tempdir().unwrap();
+        git_in(dir.path(), &["init", "-q"]);
+        std::fs::write(dir.path().join("first.txt"), "one\n").unwrap();
+        git_in(dir.path(), &["add", "first.txt"]);
+
+        let staged = load(dir.path(), "first.txt").unwrap();
+        assert!(staged.patch.contains("+one"), "{}", staged.patch);
+
+        std::fs::write(dir.path().join("first.txt"), "one\ntwo\n").unwrap();
+        let both = load(dir.path(), "first.txt").unwrap();
+        assert!(
+            both.patch.contains("+one") && both.patch.contains("+two"),
+            "{}",
+            both.patch
+        );
+    }
+
+    /// A clean tree has no patch at all, and a selection that matches no row
+    /// falls back to the first one instead of an empty preview.
+    #[test]
+    fn a_clean_tree_is_empty_and_an_unknown_selection_falls_back_to_the_first() {
+        let dir = committed_repo();
+        let quiet = load(dir.path(), "whatever.txt").unwrap();
+        assert!(quiet.files.is_empty());
+        assert_eq!(quiet.patch, "");
+
+        std::fs::write(dir.path().join("changed.txt"), "x\n").unwrap();
+        let fallback = load(dir.path(), "not-there.txt").unwrap();
+        assert_eq!(fallback.files.len(), 1);
+        assert!(fallback.patch.contains("changed.txt"), "{}", fallback.patch);
     }
 }

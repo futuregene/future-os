@@ -549,6 +549,15 @@ mod tests {
         format!("\x1b]8;;{href}\x1b\\{text}\x1b]8;;\x1b\\")
     }
 
+    /// A 1×1 PNG: the smallest payload the sniffer accepts as a picture.
+    fn png() -> Vec<u8> {
+        const B64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==";
+        use base64::Engine;
+        base64::engine::general_purpose::STANDARD
+            .decode(B64)
+            .expect("fixture")
+    }
+
     fn found(rows: &[String], cwd: &Path) -> Vec<LinkSpan> {
         scan(rows, &cwd.to_string_lossy(), &mut HashMap::new())
     }
@@ -607,6 +616,126 @@ mod tests {
         fs::remove_dir_all(&cwd).ok();
     }
 
+    /// A span owns the columns it was written on: the first column is in, the
+    /// column past the last is not.
+    #[test]
+    fn a_span_covers_its_own_columns_and_not_the_one_after_them() {
+        let span = LinkSpan {
+            row: 0,
+            start: 4,
+            end: 12,
+            href: "https://example.com".into(),
+            target: LinkTarget::Url("https://example.com".into()),
+        };
+        assert!(!span.covers(3));
+        assert!(span.covers(4));
+        assert!(span.covers(11));
+        assert!(!span.covers(12));
+    }
+
+    /// The path-existence answers are kept across rescans, but not without end:
+    /// once the map is past its bound the next rescan starts from nothing.
+    #[test]
+    fn the_cache_forgets_its_path_answers_once_it_outgrows_its_bound() {
+        let cwd = temp_dir("cache");
+        let mut cache = Cache::default();
+        for index in 0..513 {
+            cache.exists.insert(format!("/gone/{index}.png"), true);
+        }
+        let rows = vec![link("https://example.com", "x")];
+        let spans = cache.spans(&rows, &cwd.to_string_lossy(), 0, 80).to_vec();
+        assert_eq!(spans.len(), 1);
+        assert!(
+            cache.exists.len() <= 1,
+            "cleared, not appended to: {}",
+            cache.exists.len()
+        );
+    }
+
+    /// An escape sequence that is not a hyperlink is skipped as a sequence, and
+    /// a hyperlink the renderer never closed still ends where the row ends.
+    #[test]
+    fn a_row_skips_sequences_it_does_not_own_and_closes_an_unterminated_link() {
+        let cwd = temp_dir("unterminated");
+        let rows = vec![format!(
+            "\x1b]0;a title\x07see \x1b]8;;https://example.com\x1b\\the site"
+        )];
+        let spans = found(&rows, &cwd);
+        assert_eq!(spans.len(), 1, "{spans:?}");
+        assert_eq!((spans[0].start, spans[0].end), (4, 12));
+        fs::remove_dir_all(&cwd).ok();
+    }
+
+    /// A link with no text between its open and close is not a place to stand:
+    /// a zero-width span would make `tab` stop on nothing.
+    #[test]
+    fn a_link_with_no_text_is_not_a_span() {
+        let cwd = temp_dir("empty");
+        let rows = vec![format!(
+            "{}tail",
+            "\x1b]8;;https://example.com\x1b\\\x1b]8;;\x1b\\"
+        )];
+        assert!(found(&rows, &cwd).is_empty());
+        fs::remove_dir_all(&cwd).ok();
+    }
+
+    /// What a destination means: a fragment is not a target, `mailto:` is a URL,
+    /// a `file:` with nothing after it names nothing, and `~/` starts at home.
+    #[test]
+    fn classification_refuses_fragments_and_opens_mail_and_home_paths() {
+        let cwd = temp_dir("classify");
+        assert!(classify("#the-heading", &cwd, &mut HashMap::new()).is_none());
+        assert!(classify("   ", &cwd, &mut HashMap::new()).is_none());
+        assert!(classify("file:", &cwd, &mut HashMap::new()).is_none());
+        assert_eq!(
+            classify("mailto:tui@example.invalid", &cwd, &mut HashMap::new()),
+            Some(LinkTarget::Url("mailto:tui@example.invalid".into()))
+        );
+        // `~/` starts at the reader's home, not at the conversation's directory.
+        let home = std::env::var_os("HOME").expect("the lane runs with a home directory");
+        let path = local_path("~/notes/shot.png", &cwd).expect("a home path resolves");
+        assert!(Path::new(&path).is_absolute(), "{path}");
+        assert_eq!(
+            Path::new(&path),
+            PathBuf::from(&home).join("notes/shot.png")
+        );
+        fs::remove_dir_all(&cwd).ok();
+    }
+
+    /// A percent-encoded name is decoded before it is looked for, and a `%` that
+    /// does not start a pair is left as written.
+    #[test]
+    fn a_percent_encoded_name_finds_the_file_with_the_space_in_it() {
+        let cwd = temp_dir("percent");
+        fs::create_dir_all(cwd.join("docs")).unwrap();
+        fs::write(cwd.join("docs/a b.png"), png()).unwrap();
+        let rows = vec![
+            link("docs/a%20b.png", "the picture"),
+            "100% sure".to_string(),
+        ];
+        let spans = found(&rows, &cwd);
+        assert_eq!(spans.len(), 1, "{spans:?}");
+        assert!(
+            matches!(&spans[0].target, LinkTarget::File(path) if path.ends_with("docs/a b.png"))
+        );
+        fs::remove_dir_all(&cwd).ok();
+    }
+
+    /// In prose, a token that carries an address or a query is not a path — and
+    /// neither is one whose `file:` prefix leaves nothing behind.
+    #[test]
+    fn prose_tokens_with_an_address_a_query_or_no_path_are_not_pictures() {
+        let cwd = temp_dir("prose");
+        fs::write(cwd.join("shot.png"), png()).unwrap();
+        let rows = vec![
+            "mail a@shot.png now".to_string(),
+            "see width=shot.png".to_string(),
+            "see file:#shot.png now".to_string(),
+        ];
+        assert!(found(&rows, &cwd).is_empty());
+        fs::remove_dir_all(&cwd).ok();
+    }
+
     #[test]
     fn a_relative_link_opens_the_file_beside_the_conversation() {
         let cwd = temp_dir("relative");
@@ -615,10 +744,11 @@ mod tests {
         let rows = vec![link("docs/shot.png", "the shot")];
         let spans = found(&rows, &cwd);
         assert_eq!(spans.len(), 1);
-        match &spans[0].target {
-            LinkTarget::File(path) => assert!(path.ends_with("docs/shot.png"), "{path}"),
-            other => panic!("{other:?}"),
-        }
+        let target = format!("{:?}", spans[0].target);
+        assert!(
+            matches!(&spans[0].target, LinkTarget::File(path) if path.ends_with("docs/shot.png")),
+            "{target}"
+        );
         // A link to something that is not there is not a target at all: `tab`
         // must not stop on a dead one.
         let missing = vec![link("docs/gone.png", "gone")];
