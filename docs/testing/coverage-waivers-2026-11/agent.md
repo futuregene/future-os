@@ -1451,6 +1451,43 @@ Two consequences the lane has to live with, both now recorded:
    else, or the number is a draw from a distribution. The honest target is the named-row ledger
    with every row either covered or exempted, which is what this file already is.
 
+## Wave 66: step 7's second field — a tool call's arguments — was cold
+
+The sweep's block step (`compress_block_bodies`) walks **two** oversized fields per block, `text`
+and `arguments_json`, and clears each column only after its bytes move into a body. The one
+fixture that reaches this step (`the_sweep_encodes_every_pending_body_it_finds`, wave 4) seeds a
+`tool_result` whose oversized field is *text*, so the `arguments.is_some()` arm — the `UPDATE
+message_blocks SET arguments_json=NULL` at 455–459 — had **never executed**, on a suite that was
+green. A tool call could stop being encoded and every existing assertion would still pass: the
+text arm alone satisfies `compressedBlocks == 1`.
+
+`the_sweep_moves_a_tool_calls_arguments_into_a_body` seeds the other shape: a `tool_use` block
+with `text = NULL` and a compressible ~1 KB `arguments_json`, then asserts the plan finds it, the
+sweep reports `compressedBlocks == 1`, the column is **cleared**, the body is filed under
+`field='args'`, the body decompresses **byte for byte** to the seeded arguments, and the next plan
+is empty. Measured with an isolated `cargo llvm-cov` first (`iso27.info`): rows **453, 455, 456,
+457, 458, 459** flip, nothing else in the file does.
+
+**Numbers.** Merge of the 11 incoming commits was conflict-free this time (`db2edd3e5`).
+
+| tree | `DA:0` | rows | product rows |
+| --- | ---: | ---: | ---: |
+| r26 | 1 903 | 99 168 | 1 725 |
+| **r27** | **1 867** | 99 168 | **1 689** |
+
+r26→r27 per file: `session/journal_reclaim.rs` 56→**50** (**this wave: −6, the rows above**);
+the rest is the merge — `rpc/commands/run_control.rs` 37→**11**, `runtime/scheduler_queue.rs`
+28→24, `rpc/session.rs` 37→36, `llm/mod.rs` 37→36 (upstream's own coverage work arriving), and
+`sandbox/rules.rs` 3→5 (ambient). **The claim is −6; the −36 is not this wave's.**
+
+`journal_reclaim.rs`'s residual is now **50 rows and entirely the tracing/fallback class**:
+918–920, 979–981, 1001–1003, 1025–1027, 1047–1049, 1068–1071 — each a `tracing::warn!` inside an
+`unwrap_or_else`/`?` arm of a fold or compress pass, reachable only by inducing a write failure.
+
+**Verification**: 12 targets `rc=0`; lib `3 289 passed / 0 failed / 7 ignored` in 139.19 s (lane)
+and again standalone; `cargo fmt -p future-agent --check` rc=0; `cargo clippy -p future-agent
+--all-targets -- -D warnings` rc=0.
+
 ## Wave 65: the stall has a mechanism (the global HOME lock), and the merge dropped two refusals
 
 **The two unattributed standalone failures.** At the wave-64 tip the branch kept *both* delivery
