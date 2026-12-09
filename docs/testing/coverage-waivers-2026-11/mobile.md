@@ -14,6 +14,12 @@ started with is now covered by the tests committed on `test/cov2-mobile`.
 |---|---|---|---|---|
 | baseline (`raw/`) | **342** | 33 | 175 / 3361 | 64 s |
 | this re-measurement (`final/`) | **20** | 8 | 177 / 3458 | 67 s |
+| confirmation re-run, 2026-12-09T06:45Z (`final/`, overwritten) | **20** | 8 | 177 / 3458 | 40 s |
+
+The two `final/` runs produced **identical** `DA:0` line sets (`diff` of the
+`file:line` lists is empty), so the 20 is a property of the tree, not of one run.
+`raw/` is kept; the previous `final/lcov.info` and its log are preserved as
+`final-prev-lcov.info` / `final-prev.log`.
 
 ```bash
 export PATH=/opt/homebrew/opt/node@22/bin:$PATH      # v22.22.3
@@ -31,7 +37,15 @@ python3 coverage/2026-12/mobile/remaining2.py coverage/2026-12/mobile/final/lcov
 The second command prints `file count lines` per file and `TOTAL 20 FILES 8`, which is the
 number accepted below. The first is the portable form: mobile's jest writes `SF:src/...`
 (relative to `mobile/`), so a `--filter mobile/src` over the lcov matches nothing — a trap
-that cost one measurement in this campaign.
+that cost one measurement in this campaign. `coverage/2026-12/mobile/before.json` was first
+written through that trap and read `0`; it has been re-derived with `--filter src/` and now
+reads `total_missed_lines: 342`, matching `raw/lcov.info` under both counters.
+
+Two ledger controls were re-run on this tree on 2026-12-09 rather than trusted from the
+2026-11 record, and both reproduced: row 9 (`DA:140,8` / `DA:141,7` with the hoist narrowed,
+named test failing) and row 10 (`DA:11,3` / `DA:12,3` with the effect cleanup removed, named
+test failing). Each was a one-line edit restored from a copy; `git status --porcelain` was
+empty after both.
 
 Category names (`W1`–`W8`) are the ones defined in `.future/memory/coverage-llvm-cov.md`:
 W1 cfg(windows) · **W2 defensive dead arm** · W3 OS failure injection · W4 race window ·
@@ -200,17 +214,20 @@ sees an image with neither a remote nor a local src, which `return label` at 139
 ## 10. `useMinimumVisible.ts:11-12` — W2
 
 The effect body re-checks for a stale timer before doing anything. The only assignment to
-`timerRef.current` outside the timer callback is the armed path's `setTimeout` (26-33), and that
-path returns its cleanup (34-37), which React runs before the next body whenever
-`[active, key, minimumMs, visible]` changes; the timer callback nulls the ref itself (28). At
-the top of every body the ref is therefore already `null`.
+`timerRef.current` outside the timer callback is the armed path's `setTimeout` (33-38), and that
+path returns its cleanup (40-43), which React runs before the next body whenever
+`[active, key, minimumMs, visible]` changes; the timer callback nulls the ref itself (34). At
+the top of every body the ref is therefore already `null`. (The 2026-11 record cited 26-33 /
+34-37 / 28; those three references drifted with the file and are corrected here.)
 
 - Counter across the full suite: the `if` at 10 evaluates whenever the effect re-runs, and has
   never been observed true.
 - **Pinned by** `useMinimumVisible.test.ts` :: *an armed hide is dropped by a new notice, a
   changed floor, and an unmount* — a new notice, a changed floor, and unmounting while armed.
-- **Control (measured, 2026-11 wave)**: delete the cleanup at 34-37 → both lines become covered
-  and that test fails.
+- **Control (re-measured 2026-12-09)**: replace the cleanup at 40-43 with `() => {}` and run
+  that suite with `--collectCoverageFrom='src/features/chat/useMinimumVisible.ts'` →
+  `DA:11,3` / `DA:12,3` (both covered) and the named test fails
+  (`1 failed, 2 passed`). Source restored from a copy; `git status --porcelain` empty.
 - **Falsifier**: a React effect re-run that skips its own cleanup.
 
 ## 11. `useTimelineController.ts:149` — W2
@@ -294,8 +311,13 @@ git checkout -- src/components/MarkdownText.tsx  # restore
 
 ## Gate state at the measurement commit
 
-`npx tsc --noEmit` → 0 · `npm run lint` (`npx eslint . --max-warnings=0`) → 0 ·
-`npx jest --coverage --runInBand` → 177 suites / 3458 tests green, 67 s wall.
+Verified on this tree 2026-12-09 (`HEAD` = the commit carrying this file's previous revision):
+
+- `npx tsc --noEmit` → exit 0
+- `npm run lint` (the package script is plain `eslint .`) → exit 0
+- `npx jest --runInBand` → 177 suites / 3458 tests green, exit 0
+- `npx jest --coverage --runInBand` → 177 / 3458 green, 40 s wall, `DA:0` = 20
+- `git status --porcelain` → empty
 
 ## Known limit of this ledger
 
