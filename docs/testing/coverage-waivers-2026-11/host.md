@@ -2063,3 +2063,50 @@ own helper: the `"chat"` arm of a mode choice whose every caller passes a
 workspace. Removed rather than covered, so the file measures **0** (verified on a
 module-scoped instrumented pass, `archive_cleanup.rs: DA:0 = 0`). That removes
 one executable line, so the lane reads 3 523 on a pass taken after it.
+
+### 2026-12-10 — `terminal/mod.rs` 11 → 6, and why `install_service` is OPEN
+
+`terminal::shutdown(grace)` had **no caller in any test**: it is the path an
+entry point takes on the way out, and `MANAGER.get()` made it look unreachable
+from a fixture. It is not — every terminal test builds its **own**
+`Manager::new()` (`manager.rs:451,474,479`, `service.rs:226…420`), so the
+process's one registry holds no shells, and `shutdown(Duration::ZERO)` is the
+idle case an entry point runs when nobody ever opened a tab.
+
+New test: `terminal::tests::shutting_down_an_idle_registry_leaves_it_installed`
+— it initialises the registry, tears it down, and pins that the shutdown takes
+shells down **without replacing** the registry (`Arc::ptr_eq` before/after).
+Lines `76-80` now execute; the file reads **6**.
+
+**`install_service()` (61-63, 67-69) is OPEN, on measured evidence, not
+suspicion.** `terminal_service::install` is a process-global `OnceLock`
+(`host/src/terminal_service.rs:148`: `SERVICE.set(service).is_ok()`), and
+`remote_host::business::terminal`'s nine tests claim it first through their own
+`registry()` helper (`terminal.rs:377-385`, which asserts the install succeeds
+and caches its recording service). A test that calls `install_service()`
+installs the **real** registry, wins that race, and makes all nine fail at
+`assert!(terminal_service::install(dynamic))`.
+
+Reproduction, run both ways:
+- with the test: `cargo test -p future-host --lib -- terminal::tests` →
+  `4 passed; 9 failed`, every failure `terminal.rs:381`;
+- without it: `terminal::tests` **12 passed**, and
+  `remote_host::business::terminal::tests` **10 passed**.
+
+So the arm needs a seam, and the seam is in test support, not product code:
+`terminal_service` would need a `#[cfg(test)]` reset (or a `install_for_test`
+that replaces the service), which every one of those nine tests would then have
+to cooperate with. Until that exists the six lines stay OPEN with this note; a
+commented-out test was rejected as padding, and so was a test that installs a
+*dummy* service — that measures the dummy.
+
+**Lane anchor at `170ea3176`** (this tree, verified: the worktree was reset to
+that commit before the pass): `host/src` **3 444 / 85 616**, down from
+3 524 / 85 360. Green instrumented pass: **2 519 passed / 0 failed / 15
+ignored** in 523.88 s, both `#[ignore]` legs `1 passed` each (broker 0.91 s,
+catalog 6.77 s). Artifacts `coverage/2026-12/host9b/{ledger5.info,ledger5.log}`;
+recompute with `python3 /tmp/tot2.py coverage/2026-12/host9b/ledger5.info`.
+The recipe change this time: the catalog leg's name is
+`remote::verify_e2e::measure_catalog_activity_lane` (not `remote::catalog::…`),
+and the script now counts `test result: ok. 1 passed` lines instead of trusting
+the leg's exit code — a leg that filters everything out exits 0.
