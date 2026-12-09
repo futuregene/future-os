@@ -324,7 +324,14 @@ async fn the_loop_claims_a_row_that_arrives_after_startup_and_runs_it() {
     fx.script_handshake(&run, "db-1");
     fx.script_whole_run();
     fx.ready(&run);
-    let deadline = Instant::now() + Duration::from_secs(30);
+    // A whole consultation — reconcile, snapshot, twelve scripted verbs, the
+    // report — through a mock Agent on a loaded machine. Measured 2026-12-09:
+    // it finishes in well under a second alone, and this same assertion failed
+    // in two full-suite runs at load 13-15 while the budget was 30 s, which is
+    // the rule the stop barrier above already follows: a slow-but-passing run
+    // under load must not fail the assertion that governs the outcome. The
+    // assertion itself is unchanged.
+    let deadline = Instant::now() + Duration::from_secs(120);
     let mut last = String::new();
     while Instant::now() < deadline {
         let row = fx.store.get(&run.id).expect("the run row");
