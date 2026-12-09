@@ -1286,6 +1286,11 @@ round closes it with a test rather than an exemption.
   `session_lifecycle` run is now information, not scheduling noise.
 - The lane's full measurement is 402 s and its lib suite 165-250 s, so the 120 s verify ceiling on
   this lane remains unsatisfiable — unchanged from wave 50.
+- **Measure in a target dir of its own.** `cargo llvm-cov` here runs the *other* toolchain (1.99.1)
+  with `cfg(coverage)`, so it evicts the ordinary 1.96 artifacts from `target/`. After a measurement
+the next plain `cargo test` is a full cold rebuild of `future-agent` — measured at **19+ minutes and
+still running** under the other lanes' load, versus 44 s when the cache is warm. Give the
+measurement `CARGO_TARGET_DIR=target/cov` before it costs a wave.
 
 ## Wave 50: the gate splits into build + run, and two replay arms get a falsifier
 
