@@ -2665,6 +2665,60 @@ mod delivery_tests {
         );
     }
 
+    /// The fusion tool refuses to run twice over: a consultation cannot start
+    /// another consultation (only a parent run may), and a parent run without
+    /// the explicit scope cannot reach it at all.
+    #[tokio::test]
+    async fn the_fusion_tool_refuses_recursion_and_an_unscoped_parent() {
+        let _home = TestHome::new();
+        let home = crate::utils::future_home();
+        let store = Store::open(&home).unwrap();
+        let run = running_run(&store, &home);
+
+        // With a real store on disk the answer is the stored setting, not the
+        // "no fusion.db means enabled" shortcut.
+        assert!(
+            crate::fusion::settings_enabled().unwrap(),
+            "an enabled store reports enabled"
+        );
+
+        let refusal = invoke(serde_json::json!({})).await.unwrap_err();
+        assert!(
+            format!("{refusal:#}").contains("Fusion unavailable outside an explicitly enabled"),
+            "an unscoped parent cannot invoke fusion: {refusal:#}"
+        );
+
+        let recorded = store.get(&run).unwrap();
+        let root = std::path::PathBuf::from(&recorded.snapshot_root);
+        std::fs::create_dir_all(&root).unwrap();
+        let canonical = root.canonicalize().unwrap();
+        std::fs::write(
+            root.join("manifest.json"),
+            serde_json::json!({
+                "workspace": recorded.workspace,
+                "root": canonical.to_str().unwrap(),
+                "files": [],
+                "directories": [""],
+                "excluded": [],
+                "capture_started_at": 0,
+                "capture_finished_at": 1,
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let snapshot = Arc::new(future_fusion::Snapshot::load(&root).unwrap());
+        let refusal = CONTEXT
+            .scope(ContextScope::Inner(snapshot), async {
+                invoke(serde_json::json!({"question": "another consultation?"})).await
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            format!("{refusal:#}").contains("Recursive Fusion is prohibited"),
+            "a consultation must not start one: {refusal:#}"
+        );
+    }
+
     /// The read-only tool surface lives in two scopes: a child run sees the
     /// snapshot, and a parent run is refused rather than handed the workspace.
     #[tokio::test]
