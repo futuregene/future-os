@@ -1256,6 +1256,16 @@ mod tests {
         assert_eq!(view.placeholder, "say something");
     }
 
+    /// The editor's width is the frame's, minus the box's own chrome, with a
+    /// floor and a ceiling so a tiny or huge window still gets a usable box.
+    #[test]
+    fn the_editor_width_is_the_frame_less_its_chrome() {
+        let view = InputView::default();
+        assert_eq!(view.editor_width(120), 76, "a wide frame caps the box at 76");
+        assert_eq!(view.editor_width(60), 16, "a mid frame takes the remainder");
+        assert_eq!(view.editor_width(10), 8, "a tiny frame keeps the 8-column floor");
+    }
+
     /// Each panel tab has its own label, read in the box's language.
     #[test]
     fn every_panel_tab_has_its_own_label() {
@@ -1307,6 +1317,16 @@ mod tests {
         assert_eq!(view.nearest(0, false), 1, "backwards wraps to the last row");
         assert_eq!(view.nearest(2, false), 1, "backwards from a drawing skips to its neighbour");
         assert_eq!(view.step(1, 1), 4, "one step forward skips the drawings");
+        assert_eq!(
+            view.step(2, 1),
+            4,
+            "a walk that starts on a drawing finds the next real row first"
+        );
+        assert_eq!(
+            view.step(2, -1),
+            1,
+            "and the previous one when it walks backwards"
+        );
         assert_eq!(view.step(4, 1), 4, "the walk stops at the last real row");
         assert_eq!(view.step(4, -1), 1, "and backwards at the first");
 

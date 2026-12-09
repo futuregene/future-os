@@ -516,21 +516,32 @@ mod tests {
         let want = "Participant 1 · GLM 5.3 Flash · Partially complete";
         assert!(text.contains(want), "a lost phase should read {want:?}, got {text:?}");
 
-        // A phase that was stopped rather than failed is the same loss: the
-        // row must not read as a clean thought either.
-        let stopped = json!({
-            "run": {
-                "status": "completed",
-                "phase": "analyzing",
-                "configuration": configuration(&["future/glm-5.3-flash"]),
-            },
-            "steps": [
-                step("analyzing", "P1", "completed", 1),
-                step("reviewing", "P1", "cancelled", 0),
-            ],
-        });
-        let text = progress(&stopped, Language::En);
-        assert!(text.contains(want), "a stopped phase should read {want:?}, got {text:?}");
+        // Any of the four bad states loses the phase, not only `failed`: the
+        // row must not read as a clean thought for any of them.
+        for (status, error) in [
+            ("failed", None),
+            ("failed", Some("upstream timed out")),
+            ("cancelled", None),
+            ("interrupted", None),
+        ] {
+            let mut lost = step("reviewing", "P1", status, 0);
+            if let Some(error) = error {
+                lost["error"] = json!(error);
+            }
+            let data = json!({
+                "run": {
+                    "status": "completed",
+                    "phase": "analyzing",
+                    "configuration": configuration(&["future/glm-5.3-flash"]),
+                },
+                "steps": [step("analyzing", "P1", "completed", 1), lost],
+            });
+            let text = progress(&data, Language::En);
+            assert!(
+                text.contains(want),
+                "a {status} phase ({error:?}) should read {want:?}, got {text:?}"
+            );
+        }
     }
 
     /// Every degradation code the report can carry has a sentence of its own;

@@ -4298,6 +4298,71 @@ mod tests {
         assert_eq!(lines.len(), chat.rendered_lines.len().min(5));
     }
 
+    /// The two view toggles keep their state and re-render only on a real
+    /// change; the fold words and the auto-scroll flag read back what was set.
+    #[test]
+    fn the_view_toggles_keep_their_state() {
+        let mut chat = new_chat();
+        chat.set_auto_scroll(false);
+        assert!(!chat.auto_scroll(), "the flag reads back what was set");
+        chat.set_auto_scroll(true);
+        assert!(chat.auto_scroll(), "and back again");
+
+        assert!(!chat.compact_activity(), "the compact view starts off");
+        assert!(chat.toggle_compact_activity(), "the first flip turns it on");
+        assert!(
+            chat.auto_scroll(),
+            "a toggle jumps to the tail: the folded height invalidates the offset"
+        );
+        assert!(!chat.toggle_compact_activity(), "the second flip turns it off");
+
+        let words = FoldWords::default();
+        assert_eq!(chat.fold_words().tool_call, words.tool_call, "the default words");
+        let mut other = FoldWords::default();
+        other.tool_call = "{} call";
+        chat.set_fold_words(other);
+        assert_eq!(chat.fold_words().tool_call, "{} call", "a new word is kept");
+        chat.set_fold_words(other);
+        assert_eq!(chat.fold_words().tool_call, "{} call", "setting it again is a no-op");
+    }
+
+    /// A run belongs to this chat once a card is bound to it, and only then.
+    #[test]
+    fn a_run_belongs_to_the_chat_once_a_card_is_bound_to_it() {
+        let mut chat = new_chat();
+        chat.add_message(ChatMessage::new("m1".into(), ChatRole::User, "hi"));
+        assert!(!chat.has_run("run-1"), "nothing is bound yet");
+        chat.bind_user_run("m1", "run-1", RunState::Running, None);
+        assert!(chat.has_run("run-1"), "the card names its run now");
+        assert!(!chat.has_run("run-2"), "and only its own");
+    }
+
+    /// Holding a card that is not in the transcript, or one already held, is a
+    /// no-op; a card that is there takes the queued state.
+    #[test]
+    fn holding_a_card_in_the_queue_is_idempotent() {
+        let mut chat = new_chat();
+        chat.add_message(ChatMessage::new("m1".into(), ChatRole::User, "hi"));
+        chat.hold_in_queue("not-there");
+        assert!(
+            !chat.awaits_queue("not-there"),
+            "a card that is not in the transcript cannot be held"
+        );
+        chat.hold_in_queue("m1");
+        assert!(chat.awaits_queue("m1"), "the card is queued");
+        chat.hold_in_queue("m1");
+        assert!(chat.awaits_queue("m1"), "holding it again changes nothing");
+    }
+
+    /// The viewport's own height is what the paging keys use, not the rendered
+    /// one: it is the surface's last set value.
+    #[test]
+    fn the_viewport_reports_the_height_it_was_given() {
+        let mut chat = new_chat();
+        chat.set_viewport_height(17);
+        assert_eq!(chat.viewport_height(), 17, "the height is the one set");
+    }
+
     fn set_messages(chat: &mut ChatArea, messages: Vec<ChatMessage>) {
         chat.messages = messages;
         chat.rerender();
