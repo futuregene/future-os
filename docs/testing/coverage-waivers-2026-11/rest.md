@@ -11,18 +11,18 @@ llvm-cov summary percentages are not the acceptance number.
 `future-relay-endpoint`. Platform: **macOS arm64**, rust **1.99.1** (pinned by
 `rust-toolchain.toml`), `cargo-llvm-cov 0.8.7`.
 
-**Status: not complete, and this file claims no completion.** After three waves
-the lane measures **2849** `DA:0` lines of 90 142 executable lines (96.839 %),
-down from **6678** at the start (**3829 lines closed**). Of the remainder, the
+**Status: not complete, and this file claims no completion.** After four waves
+the lane measures **2496** `DA:0` lines of 90 179 executable lines (97.232 %),
+down from **6678** at the start (**4182 lines closed**). Of the remainder, the
 round-1 classification puts **173** in `error-edge` (§4.1) and **8** in the
 `future-fd` platform/assertion rows (§4.2, §4.3); the rest is **OPEN** —
 coverable work with no waiver. An OPEN row is not a waiver: it is work, and the
 count is the size of it.
 
-The two package crates that dominated the lane have come down by 83 %:
-`packages/remote-client` 2144 → **438**, `packages/remote-server` 3669 →
-**1546**. What is left there is no longer "no harness at all" — it is specific
-decision arms inside files that now have one (§3.2, §3.3, §4.4).
+The two package crates that dominated the lane have come down by 88 %:
+`packages/remote-client` 2144 → **389**, `packages/remote-server` 3669 →
+**1242**. What is left there is no longer "no harness at all" — it is specific
+decision arms inside files that now have one (§3.2, §3.3, §3.4, §4.4).
 
 ## 1. How this lane is measured
 
@@ -35,10 +35,19 @@ two lcov files itself instead of trusting a quoted number, and
 
 ```bash
 cd /Users/geilige/future-os
-bash coverage/2026-12/rest3/run.sh after     # -> coverage/2026-12/rest3/after.info
+bash coverage/2026-12/rest3/run.sh after     # r3 -> coverage/2026-12/rest3/after.info
 bash coverage/2026-12/rest3/recheck.sh       # independent recomputation
 python3 coverage/2026-12/rest3/table.py      # base / r1 / r2 / r3, per crate
 ```
+
+Round 4's runner and its independent recount live **inside the task worktree**
+(`.worktrees/cov2-rest4/target/cov4/`, gitignored) because that round's declared
+write set was the worktree: `lane.sh lane-after` writes
+`target/cov4/lane-after.info`, `recheck4.py` recomputes per-file and per-crate
+deltas from it plus the round-3 baseline, and `prefixes.py` prints the
+`packages/` versus `orchestration/` split. Copying `lane-after.info` into
+`coverage/2026-12/rest4/` needs the write set revised; the numbers below are
+reproducible from the worktree as it stands.
 
 Both scripts sanitize the environment first (`PATH` pinned to the 1.99.1
 toolchain, every `CARGO*` variable unset, `HOME` under the worktree,
@@ -57,37 +66,40 @@ invoked, which is the documented rule for this campaign
 
 ## 2. Numbers
 
-Four snapshots, each a full 16-crate `cargo llvm-cov` run. `base` is the
-campaign's starting measurement (`rest3/before.info`, taken from round 2's
-worktree before any of that round's edits); `r1`, `r2`, `r3` are the three
+Four snapshots, each a full 16-crate `cargo llvm-cov` run, plus round 4. `base`
+is the campaign's starting measurement (`rest3/before.info`, taken from round 2's
+worktree before any of that round's edits); `r1`, `r2`, `r3`, `r4` are the four
 waves' results.
 
-| crate | base | r1 | r2 | r3 | closed (base→r3) |
-|---|---:|---:|---:|---:|---:|
-| `channels` | 26 | 26 | 26 | 26 | 0 |
-| `orchestration/fusion` | 130 | 131 | 130 | 130 | 0 |
-| `orchestration/goal` | 175 | 175 | 175 | 175 | 0 |
-| `orchestration/tasks` | 6 | 6 | 6 | 6 | 0 |
-| `packages/app-settings` | 13 | 13 | 13 | 13 | 0 |
-| `packages/app-workspaces` | 25 | 25 | 25 | 25 | 0 |
-| `packages/config` | 0 | 0 | 0 | 0 | 0 |
-| `packages/fd` | 8 | 8 | 8 | 8 | 0 |
-| `packages/http` | 58 | 58 | 58 | 58 | 0 |
-| `packages/logging` | 38 | 38 | 38 | 38 | 0 |
-| `packages/relay-endpoint` | 66 | 66 | 66 | 66 | 0 |
-| `packages/remote-client` | 2144 | 2144 | 1777 | **438** | 1706 |
-| `packages/remote-protocol` | 1 | 1 | 1 | 1 | 0 |
-| `packages/remote-server` | 3669 | 3669 | 1756 | **1546** | 2123 |
-| `packages/rpc` | 319 | 319 | 319 | 319 | 0 |
-| **total** | **6678** | **6679** | **4398** | **2849** | **3829** |
+| crate | base | r1 | r2 | r3 | r4 | closed (base→r4) |
+|---|---:|---:|---:|---:|---:|---:|
+| `channels` | 26 | 26 | 26 | 26 | 26 | 0 |
+| `orchestration/fusion` | 130 | 131 | 130 | 130 | 130 | 0 |
+| `orchestration/goal` | 175 | 175 | 175 | 175 | 175 | 0 |
+| `orchestration/tasks` | 6 | 6 | 6 | 6 | 6 | 0 |
+| `packages/app-settings` | 13 | 13 | 13 | 13 | 13 | 0 |
+| `packages/app-workspaces` | 25 | 25 | 25 | 25 | 25 | 0 |
+| `packages/config` | 0 | 0 | 0 | 0 | 0 | 0 |
+| `packages/fd` | 8 | 8 | 8 | 8 | 8 | 0 |
+| `packages/http` | 58 | 58 | 58 | 58 | 58 | 0 |
+| `packages/logging` | 38 | 38 | 38 | 38 | 38 | 0 |
+| `packages/relay-endpoint` | 66 | 66 | 66 | 66 | 66 | 0 |
+| `packages/remote-client` | 2144 | 2144 | 1777 | **438** | **389** | 1755 |
+| `packages/remote-protocol` | 1 | 1 | 1 | 1 | 1 | 0 |
+| `packages/remote-server` | 3669 | 3669 | 1756 | **1546** | **1242** | 2427 |
+| `packages/rpc` | 319 | 319 | 319 | 319 | 319 | 0 |
+| **total** | **6678** | **6679** | **4398** | **2849** | **2496** | **4182** |
 
-Executable lines 89 432 → 90 142; line coverage **92.533 % → 96.839 %**. Files
+Executable lines 89 432 → 90 179; line coverage **92.533 % → 97.232 %**. Files
 with any miss 94 → **93**.
 
 Per wave: round 1 closed 176 (6855 → 6679, measured on a slightly different
-executable total), round 2 closed 2280, round 3 closed **1549**.
+executable total), round 2 closed 2280, round 3 closed **1549**, round 4 closed
+**353**.
 
-Round 3's own files, `DA:0` before → after:
+The `packages/` subtree on its own: 6341 at the start, **2512** after round 3,
+**2159** after round 4 (`prefixes.py`). Round 3's own files, `DA:0` before →
+after:
 
 | file | r2 | r3 | closed |
 |---|---:|---:|---:|
@@ -190,6 +202,65 @@ covered: `inject`, `revoke_jwt` and `subjects` on the broker fixture, which
 nothing drove. A blanket `#[allow(dead_code)]` would have been the cheaper edit
 and the wrong one.
 
+### 3.4 Round 4 — the four named blocks (353 lines)
+
+| file | r3 | r4 | closed |
+|---|---:|---:|---:|
+| `remote-server/src/supervisor/start.rs` | 384 | **211** | 173 |
+| `remote-server/src/supervisor/publisher.rs` | 148 | **70** | 78 |
+| `remote-client/src/runtime.rs` | 305 | **261** | 44 |
+| `remote-server/src/commands/test_support.rs` | 98 | **87** | 11 |
+| `remote-server/src/commands.rs` | 229 | 225 | 4 |
+| `remote-server/src/supervisor/transport.rs` | 97 | 95 | 2 |
+| `remote-client/src/session.rs` | 73 | 71 | 2 |
+| `remote-server/src/supervisor/status.rs` | 93 | 92 | 1 |
+| `remote-server/src/secure.rs` | 29 | 20 | 1 |
+
+What unlocked them: **`FakeBroker` gained a lifetime.** Its accept loop became
+`Arc<JoinHandle<()>>` with `close_connections()` (drop every live connection, keep
+the listener), `shutdown()` (abort the accept loop and the connections) and
+`restart_at(url)` (rebind the same address). That is the relay an outage really
+is, and it made three things testable that were not: a bridge whose command lane
+dies, a client whose push lane dies, and a generation that has to replace its
+bridge. `supervisor/test_support.rs` gained `RecoveringExecutor` — the production
+executor with `automatic_recovery: true`, which no fixture had ever set and which
+is the *only* way `restart_slot`'s retirement fence (`start.rs` 725–816) runs.
+
+New suites:
+
+| test file | crate | what it pins |
+|---|---|---|
+| `supervisor/recovery_tests.rs` (4) | `remote-server` | The dead command lane is replaced under a new generation id (`host.refreshes >= 1`); a device missing from the book is stopped rather than rebuilt; an invitation still on screen survives the rebuild (`Transport::pending_invitation()` needs invitation creds carrying `PairingIdentity`); an unreachable relay is retried on the machine's own ladder until `stop()`. |
+| `supervisor/lane_heal_tests.rs` (1) | `remote-server` | The listener goes away and comes back; a device is answered again **inside the same generation** — no rebuild. |
+| `supervisor/publish_arms_tests.rs` (2) | `remote-server` | `publish_event`'s gates, read off the sealed `p.evt.>` lane: a legacy peer gets exactly one `client_upgrade_required` for the run and nothing after it; a lean peer loses streamed reasoning and the envelope fields no subscriber reads, keeping `sessionId`/`runId`/`idx`. |
+| `runtime_lane_death_tests.rs` (3) | `remote-client` | A relay gone for good: `live_count() == 0`, `list()` reports `connected: false` with the transport's own error, a retry loop is installed and spending attempts, the relay returning at the same URL is picked up, and a command to a departed host fails fast instead of waiting out the deadline. |
+
+Two fixture facts worth carrying forward: `in_control` treats a control pointer
+naming a device this machine has no credential for as *stale*, so a standby test
+needs a second real device; and the client's `Phone`-equivalent channel keeps its
+sealed session across a broker restart (the phone reconnects and re-uses it), so
+a *second* handshake after healing is refused with
+`invitation_already_used` — that refusal is the correct behaviour and the fixture
+asserts the first channel instead.
+
+**Deleted, not covered:** twelve one-line forwarders in
+`remote-server/src/commands/test_support.rs` (`set_business`, `pending_count`,
+`insert_pending`, `insert_reply_slot`, `reply_ttl`, `handle_command`,
+`handle_command_singleflight`, `handle_pair_handshake`,
+`handle_pair_handshake_confirm`, `publish_reply_payload`,
+`finish_phone_unpair`, `reply_gzip_allowed`, `encode_reply_payload`). Only
+`with_gzip` and `record_client_identity` have a caller left; the rest had been
+unused since the broker fixtures began driving the real dispatchers, so they were
+removed rather than kept behind a `#[allow(dead_code)]`. That is 101 lines of
+seam down to 30 and `DA:0` 98 → 87 for the file.
+
+**Attempted and rejected:** `supervisor/command_loop_tests.rs` — restarting the
+broker and watching `command_loop_with_ready` re-subscribe. Measured, it closed
+**zero** lines: `async-nats` replays a client's subscriptions on its own
+reconnect, so the subscription never ends and this crate's resubscribe arm never
+runs. The behaviour it asserted (a lane that heals) is what
+`lane_heal_tests.rs` keeps, with the claim narrowed to what it actually proves.
+
 ## 4. Residual rows, by class
 
 ### 4.1 `error-edge` — 173 lines (round-1 classification, not re-run since)
@@ -255,8 +326,8 @@ No waiver is claimed for any of these; each is coverable work. Counts are the
 
 | crate | open | state and next step |
 |---|---:|---|
-| `packages/remote-server` | 1546 | `supervisor/start.rs` (**384**: the generation-replacement path — `restart_slot` and the retirement fence at 725–816 — is only reachable when `TaskExecutor::options().automatic_recovery` is true, which no fixture sets; `start_slot`'s early returns are otherwise cheap), `commands.rs` (229: the `retire`/resubscribe arms of `command_loop_with_ready`, `send_binary`/`encode_page_frame`), `publisher.rs` (148: the undelivered-packet retract arms and `compact_catalogue`'s edges), `supervisor/transport.rs` (97), `transfer.rs` (93), `supervisor/status.rs` (93), `fake_broker.rs` (50, test-only code inside a measured crate), `events.rs` (37), `lean.rs` (32), `secure.rs` (29), `services.rs` (26). |
-| `packages/remote-client` | 438 | `runtime.rs` (305): the `*_for_test` seams (`spawn_fixture_stream` 29, `register_chunk` 19, `stream_attaches_for_test` 11), `generation_ended` (26 — needs the broker to drop a subscription, which `FakeBroker` cannot do yet: it exposes no shutdown handle), `on_transport_failure` (19), `visibility_change` (14), `send_request_bound`/`request_at` (20); `session.rs` (73): `Session::for_test` (16), `exchange`/`exchange_for_test` (17); `transfer.rs` (36): the three `*_for_test` seams. |
+| `packages/remote-server` | 1242 | `commands.rs` (**225**: `handle_command_inner` 38, `handle_pair_handshake_confirm` 25, the singleflight path 21, `send_binary`/`encode_page_frame` 30, and the retire/resubscribe arms of `command_loop_with_ready` 53 — see §4.5 for why the last group is class A), `supervisor/start.rs` (**211**: `spawn_web_reconnect` 44 needs `executor.validation_enabled()` and a failing `bind_validation`; the rest is `start_slot`/`watch_generation` cooldown and early-return arms), `supervisor/transport.rs` (95), `transfer.rs` (93), `supervisor/status.rs` (92), `commands/test_support.rs` (87 — two forwarders, both called; the rest of the file was deleted in round 4), `supervisor/publisher.rs` (70: `catalog_loop`'s paged/cooldown arms 36, and `publish_event`'s queue-full arm, which needs a saturated `event_tx`), `fake_broker.rs` (50, test-only code inside a measured crate), `supervisor/shutdown.rs` (38), `lean.rs` (32), `services.rs` (26). |
+| `packages/remote-client` | 389 | `runtime.rs` (**261**): the `*_for_test` seams (~90 one-line forwarders whose only caller is a test — class C in §4.5), `on_transport_failure` 19, `handle_push` 17, `apply_visible_lane` 16, `renew_lapsed_offline_grants` 16, `send_request_bound`/`request_at` 20; `session.rs` (71: `Session::for_test` 16, `exchange`/`exchange_for_test` 17); `transfer.rs` (36: the three `*_for_test` seams); `host.rs` (15/15). |
 | `packages/rpc` | 319 | 16 files, each with one or two untested helpers (`supervision.rs` 55, `transport.rs` 42, `storage.rs` 40, `shell_result.rs` 26, `history.rs` 26, …). Mechanical: one test per file. This is now the largest untouched block in the lane. |
 | `orchestration/goal` | 175 | `console.rs` (93) plus 15 integration suites' worth of edge arms; the crate has 70 test files already, so this is thin per-file work. |
 | `orchestration/fusion` | 130 | `files.rs` (52: snapshot write/read edges), `store.rs` (32), `resilience.rs` (38), `config.rs`/`types.rs` (12/13). |
@@ -270,6 +341,26 @@ No waiver is claimed for any of these; each is coverable work. Counts are the
 | `orchestration/tasks` | 6 | `kernel.rs:501`: `local_slot`'s `None` after `MAX_GAP_DAYS`. A civil DST gap is one day by construction; no `chrono-tz` zone has a multi-day gap, so the loop bound is defensive. Evidence is a property of the data, not a measurement — recorded as OPEN, not waived. |
 | `packages/remote-protocol` | 1 | one artifact row. |
 
+### 4.5 The two package crates, by what blocks them (round-4 classification)
+
+Round 4 was asked whether the largest remaining blocks need a real NATS server.
+They do not: the fixture broker already is a real broker on loopback, and the
+only gap was its *lifetime* (§3.4). What remains divides as follows — counts are
+from `target/cov4/lane-after.info`.
+
+| class | meaning | rows | minimum harness |
+|---|---|---|---|
+| **A** | reachable, but blocked on one fixture capability that does not exist yet | `commands.rs` resubscribe/give-up arms (53), `publisher.rs` queue-full arm (`event_tx.try_send` refused) | **One** capability each: a broker that can stay down long enough for the bridge's own client to exceed `NATS_RECONNECT_BUDGET` (1) and end its subscription — `FakeBroker::hold_down(d)` beside the existing `restart_at` — and a publisher whose drain is paused long enough to saturate a bounded `event_tx` (already have `catalog_pause` for the catalogue side; this needs the same for the event queue). |
+| **B** | reachable today with the fixtures as they are, not yet written | `commands.rs` `handle_command_inner` 38 / `handle_pair_handshake_confirm` 25 / singleflight 21 / binary pages 30, `transport.rs` 95, `status.rs` 92, server `transfer.rs` 93, `start.rs` `spawn_web_reconnect` 44 (needs `validation_enabled()` + `bind_validation` failing), `runtime.rs` `on_transport_failure` 19 / `apply_visible_lane` 16 / `renew_lapsed_offline_grants` 16 / `handle_push` 17 / `send_request_bound`+`request_at` 20 | none |
+| **C** | test seams: one-line forwarders whose only caller is a test | `runtime.rs` `spawn_fixture_stream` 29, `register_chunk` 19, `stream_attaches_for_test` 11, `close_socket_for_test` 10, `stamp_live_for_test` 7, `forget_chunk` 7, `abort_supervisors_for_test` 6, `stop_stream_for_test` 6, `inject_connection_loss_for_test` 5; `session.rs`/`transfer.rs` `*_for_test`; `host.rs` 15/15 | deleting them, or a caller that drives the production path they bypass |
+| **D** | needs a fixture that does not exist and would measure test-only or unreachable code | `fake_broker.rs` 50 (fixture code inside a measured crate — the metric counts it, the lane cannot drive it from outside), `services.rs` 26, `lean.rs` edges 32 | a `test-support` feature split so fixture code stops being counted, or per-arm test binaries |
+
+The C rows are 90 of the client crate's 389 and the round explicitly did **not**
+chase them: calling a forwarder once moves the number without measuring a
+behaviour. They are listed as work, not as closed, and the two honest ways out
+are deleting them (as round 3 and round 4 each did for three and twelve) or
+occasionally replacing one with a test of the production path it short-circuits.
+
 ## 5. What was deliberately not done
 
 - **No `assert!(true)`, no `#[ignore]`, no `--test-threads=1`, no relaxed
@@ -280,9 +371,10 @@ No waiver is claimed for any of these; each is coverable work. Counts are the
 - The `future-fd` child-process pattern (`reexec_test`) was reused rather than
   inventing a new isolation scheme: the limits are process-global and a lowered
   hard limit cannot be raised again.
-- Nothing was edited in the main worktree; every change is on `test/cov2-rest`
+- Nothing was edited in the main worktree; every change is on a task branch
   in a task worktree (`.worktrees/cov2-rest` for round 1, `.worktrees/cov2-rest2`
-  for rounds 2 and 3), merged into `dev-huichen` and not pushed from a task.
+  for rounds 2 and 3, `.worktrees/cov2-rest4` for round 4), merged into
+  `dev-huichen` by the supervisor and not pushed from a task.
 - Round 3 did **not** chase the cheapest remaining rows. The `*_for_test` seams in
   `remote-client` (`runtime.rs` alone 305) are one-line forwarders whose only
   caller is a test; calling each once would move the number without measuring a
@@ -290,3 +382,8 @@ No waiver is claimed for any of these; each is coverable work. Counts are the
   What was written instead is behaviour a device can observe: what it is told when
   its catalogue moves, when it is superseded, disconnected or removed, and what a
   client does when its grant rotates or lapses.
+- Round 4 rejected one test after measuring it: a restart-and-watch resubscribe
+test that closed zero lines because `async-nats` replays subscriptions on
+  reconnect (§3.4). The behaviour survived in `lane_heal_tests.rs` with the claim
+  narrowed to what is actually proved — the relay returns and a device is
+  answered inside the same generation.
