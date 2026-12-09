@@ -12,16 +12,16 @@ llvm-cov summary percentages are not the acceptance number.
 `rust-toolchain.toml`), `cargo-llvm-cov 0.8.7`.
 
 **Status: not complete, and this file claims no completion.** After four waves
-the lane measures **2496** `DA:0` lines of 90 179 executable lines (97.232 %),
-down from **6678** at the start (**4182 lines closed**). Of the remainder, the
+the lane measures **2480** `DA:0` lines of 90 179 executable lines (97.250 %),
+down from **6678** at the start (**4198 lines closed**). Of the remainder, the
 round-1 classification puts **173** in `error-edge` (§4.1) and **8** in the
 `future-fd` platform/assertion rows (§4.2, §4.3); the rest is **OPEN** —
 coverable work with no waiver. An OPEN row is not a waiver: it is work, and the
 count is the size of it.
 
 The two package crates that dominated the lane have come down by 88 %:
-`packages/remote-client` 2144 → **389**, `packages/remote-server` 3669 →
-**1242**. What is left there is no longer "no harness at all" — it is specific
+`packages/remote-client` 2144 → **385**, `packages/remote-server` 3669 →
+**1230**. What is left there is no longer "no harness at all" — it is specific
 decision arms inside files that now have one (§3.2, §3.3, §3.4, §4.4).
 
 ## 1. How this lane is measured
@@ -42,10 +42,10 @@ python3 coverage/2026-12/rest3/table.py      # base / r1 / r2 / r3, per crate
 
 Round 4's runner and its independent recount live **inside the task worktree**
 (`.worktrees/cov2-rest4/target/cov4/`, gitignored) because that round's declared
-write set was the worktree: `lane.sh lane-after` writes
-`target/cov4/lane-after.info`, `recheck4.py` recomputes per-file and per-crate
+write set was the worktree: `lane.sh lane-final2` writes
+`target/cov4/lane-final2.info`, `recheck4.py` recomputes per-file and per-crate
 deltas from it plus the round-3 baseline, and `prefixes.py` prints the
-`packages/` versus `orchestration/` split. Copying `lane-after.info` into
+`packages/` versus `orchestration/` split. Copying `lane-final2.info` into
 `coverage/2026-12/rest4/` needs the write set revised; the numbers below are
 reproducible from the worktree as it stands.
 
@@ -63,6 +63,13 @@ in isolation immediately after: **16 passed, 0 failed**. The assertion was not
 touched and no `#[ignore]` was added — the fix is in how the measurement is
 invoked, which is the documented rule for this campaign
 (`docs/testing/module-goal.md` §1).
+
+Round 4 hit the same class of flake once: the first lane run exited **101** with
+no failure line captured (the runner's `head` truncates its own grep), and the
+immediate re-run of the identical command — `lane.sh lane-final2` — was
+**tests exit 0** in 142 s with the report written. Both crates touched by the
+round were green in scoped runs before and after (server 247 passed / 5
+ignored, client 125 passed). The lcov quoted below is the green run's.
 
 ## 2. Numbers
 
@@ -84,21 +91,21 @@ waves' results.
 | `packages/http` | 58 | 58 | 58 | 58 | 58 | 0 |
 | `packages/logging` | 38 | 38 | 38 | 38 | 38 | 0 |
 | `packages/relay-endpoint` | 66 | 66 | 66 | 66 | 66 | 0 |
-| `packages/remote-client` | 2144 | 2144 | 1777 | **438** | **389** | 1755 |
+| `packages/remote-client` | 2144 | 2144 | 1777 | **438** | **385** | 1759 |
 | `packages/remote-protocol` | 1 | 1 | 1 | 1 | 1 | 0 |
-| `packages/remote-server` | 3669 | 3669 | 1756 | **1546** | **1242** | 2427 |
+| `packages/remote-server` | 3669 | 3669 | 1756 | **1546** | **1230** | 2439 |
 | `packages/rpc` | 319 | 319 | 319 | 319 | 319 | 0 |
-| **total** | **6678** | **6679** | **4398** | **2849** | **2496** | **4182** |
+| **total** | **6678** | **6679** | **4398** | **2849** | **2480** | **4198** |
 
-Executable lines 89 432 → 90 179; line coverage **92.533 % → 97.232 %**. Files
+Executable lines 89 432 → 90 179; line coverage **92.533 % → 97.250 %**. Files
 with any miss 94 → **93**.
 
 Per wave: round 1 closed 176 (6855 → 6679, measured on a slightly different
 executable total), round 2 closed 2280, round 3 closed **1549**, round 4 closed
-**353**.
+**369**.
 
 The `packages/` subtree on its own: 6341 at the start, **2512** after round 3,
-**2159** after round 4 (`prefixes.py`). Round 3's own files, `DA:0` before →
+**2143** after round 4 (`prefixes.py`). Round 3's own files, `DA:0` before →
 after:
 
 | file | r2 | r3 | closed |
@@ -202,15 +209,15 @@ covered: `inject`, `revoke_jwt` and `subjects` on the broker fixture, which
 nothing drove. A blanket `#[allow(dead_code)]` would have been the cheaper edit
 and the wrong one.
 
-### 3.4 Round 4 — the four named blocks (353 lines)
+### 3.4 Round 4 — the four named blocks (369 lines)
 
 | file | r3 | r4 | closed |
 |---|---:|---:|---:|
 | `remote-server/src/supervisor/start.rs` | 384 | **211** | 173 |
-| `remote-server/src/supervisor/publisher.rs` | 148 | **70** | 78 |
-| `remote-client/src/runtime.rs` | 305 | **261** | 44 |
+| `remote-server/src/supervisor/publisher.rs` | 148 | **69** | 79 |
+| `remote-client/src/runtime.rs` | 305 | **257** | 48 |
+| `remote-server/src/commands.rs` | 229 | **216** | 13 |
 | `remote-server/src/commands/test_support.rs` | 98 | **87** | 11 |
-| `remote-server/src/commands.rs` | 229 | 225 | 4 |
 | `remote-server/src/supervisor/transport.rs` | 97 | 95 | 2 |
 | `remote-client/src/session.rs` | 73 | 71 | 2 |
 | `remote-server/src/supervisor/status.rs` | 93 | 92 | 1 |
@@ -234,6 +241,7 @@ New suites:
 | `supervisor/lane_heal_tests.rs` (1) | `remote-server` | The listener goes away and comes back; a device is answered again **inside the same generation** — no rebuild. |
 | `supervisor/publish_arms_tests.rs` (2) | `remote-server` | `publish_event`'s gates, read off the sealed `p.evt.>` lane: a legacy peer gets exactly one `client_upgrade_required` for the run and nothing after it; a lean peer loses streamed reasoning and the envelope fields no subscriber reads, keeping `sessionId`/`runId`/`idx`. |
 | `runtime_lane_death_tests.rs` (3) | `remote-client` | A relay gone for good: `live_count() == 0`, `list()` reports `connected: false` with the transport's own error, a retry loop is installed and spending attempts, the relay returning at the same URL is picked up, and a command to a departed host fails fast instead of waiting out the deadline. |
+| `supervisor/singleflight_tests.rs` (2) | `remote-server` | The reply cache, on the live lane: one command sent twice executes the business host **once** and answers the retry byte-for-byte from the cache; the same id carrying a different request is refused with `command_id_conflict` and never reaches the business host. |
 
 Two fixture facts worth carrying forward: `in_control` treats a control pointer
 naming a device this machine has no credential for as *stale*, so a standby test
@@ -326,8 +334,8 @@ No waiver is claimed for any of these; each is coverable work. Counts are the
 
 | crate | open | state and next step |
 |---|---:|---|
-| `packages/remote-server` | 1242 | `commands.rs` (**225**: `handle_command_inner` 38, `handle_pair_handshake_confirm` 25, the singleflight path 21, `send_binary`/`encode_page_frame` 30, and the retire/resubscribe arms of `command_loop_with_ready` 53 — see §4.5 for why the last group is class A), `supervisor/start.rs` (**211**: `spawn_web_reconnect` 44 needs `executor.validation_enabled()` and a failing `bind_validation`; the rest is `start_slot`/`watch_generation` cooldown and early-return arms), `supervisor/transport.rs` (95), `transfer.rs` (93), `supervisor/status.rs` (92), `commands/test_support.rs` (87 — two forwarders, both called; the rest of the file was deleted in round 4), `supervisor/publisher.rs` (70: `catalog_loop`'s paged/cooldown arms 36, and `publish_event`'s queue-full arm, which needs a saturated `event_tx`), `fake_broker.rs` (50, test-only code inside a measured crate), `supervisor/shutdown.rs` (38), `lean.rs` (32), `services.rs` (26). |
-| `packages/remote-client` | 389 | `runtime.rs` (**261**): the `*_for_test` seams (~90 one-line forwarders whose only caller is a test — class C in §4.5), `on_transport_failure` 19, `handle_push` 17, `apply_visible_lane` 16, `renew_lapsed_offline_grants` 16, `send_request_bound`/`request_at` 20; `session.rs` (71: `Session::for_test` 16, `exchange`/`exchange_for_test` 17); `transfer.rs` (36: the three `*_for_test` seams); `host.rs` (15/15). |
+| `packages/remote-server` | 1230 | `commands.rs` (**216**: `handle_command_inner` 38, `handle_pair_handshake_confirm` 25, `send_binary`/`encode_page_frame` 30, and the retire/resubscribe arms of `command_loop_with_ready` 53 — see §4.5 for why the last group is class A), `supervisor/start.rs` (**211**: `spawn_web_reconnect` 44 needs `executor.validation_enabled()` and a failing `bind_validation`; the rest is `start_slot`/`watch_generation` cooldown and early-return arms), `supervisor/transport.rs` (95), `transfer.rs` (93), `supervisor/status.rs` (92), `commands/test_support.rs` (87 — two forwarders, both called; the rest of the file was deleted in round 4), `supervisor/publisher.rs` (69: `catalog_loop`'s paged/cooldown arms, and `publish_event`'s queue-full arm, which needs a saturated `event_tx`), `fake_broker.rs` (50, test-only code inside a measured crate), `supervisor/shutdown.rs` (38), `lean.rs` (32), `services.rs` (26). |
+| `packages/remote-client` | 385 | `runtime.rs` (**257**): the `*_for_test` seams (~90 one-line forwarders whose only caller is a test — class C in §4.5), `on_transport_failure` 19, `handle_push` 17, `apply_visible_lane` 16, `renew_lapsed_offline_grants` 16, `send_request_bound`/`request_at` 20; `session.rs` (71: `Session::for_test` 16, `exchange`/`exchange_for_test` 17); `transfer.rs` (36: the three `*_for_test` seams); `host.rs` (15/15). |
 | `packages/rpc` | 319 | 16 files, each with one or two untested helpers (`supervision.rs` 55, `transport.rs` 42, `storage.rs` 40, `shell_result.rs` 26, `history.rs` 26, …). Mechanical: one test per file. This is now the largest untouched block in the lane. |
 | `orchestration/goal` | 175 | `console.rs` (93) plus 15 integration suites' worth of edge arms; the crate has 70 test files already, so this is thin per-file work. |
 | `orchestration/fusion` | 130 | `files.rs` (52: snapshot write/read edges), `store.rs` (32), `resilience.rs` (38), `config.rs`/`types.rs` (12/13). |
