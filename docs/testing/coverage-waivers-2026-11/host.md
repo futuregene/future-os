@@ -1571,3 +1571,78 @@ in `net/` with `net/results.tsv`, `fusion-classification.md`,
 `fusion-buckets.py`, `flake/` (six rounds), `gate.sh` / `gate-*.log` and
 `report.md`. The commits are `fe5c73e12`, `e320e33cb`, `a532aeb17` — tests only,
 no product line changed.
+
+---
+
+## 2026-12 campaign — current raw measurement (supersedes the *count* above)
+
+The classification in §1–§4 was measured on a tree a month older than the one
+this section describes. What follows is the 2026-12 campaign's raw `DA:0` count
+for the same scope (`/host/src/`), anchored to artifacts that exist on this
+machine. **The bucket split above (switch 2016 / waived 97 / open 257 = 2370) has
+not been re-derived for this tree**, and is deliberately *not* scaled or
+estimated here: the record in `host-lane.json` is unchanged, so
+`python3 scripts/coverage/lane-check.py docs/testing/coverage-waivers-2026-11/host-lane.json`
+still passes, and re-deriving the split from the per-line inventory is the next
+task for this lane.
+
+| pass | commit | `host/src` DA:0 | artifact |
+|---|---|---:|---|
+| before | `4c3aadb58` | 4 976 | `coverage/2026-12/host3/before.info` |
+| after round 3 | `09cc668ce` | 4 831 | `coverage/2026-12/host3/after.info` |
+| after3 (merged tip, +2 other lanes) | `d1fdf1bdd` | **4 837** | `coverage/2026-12/host3/after3.info` |
+| `fusion.rs` only, round 4 before → after | `45a21f8f9` | 1 029 → **459** | `coverage/2026-12/host4/fusion-{before,after}.info` |
+
+Recompute, per-line, metric A:
+
+```bash
+python3 coverage/2026-12/host3/da0.py coverage/2026-12/host3/after3.info
+#   -> ... host/src   4837/ 83936 DA:0
+python3 coverage/2026-12/host4/one_file.py \
+  coverage/2026-12/host4/fusion-before.info "host/src/fusion.rs" \
+  coverage/2026-12/host4/fusion-after.info  "host/src/fusion.rs"
+```
+
+Whole-scope totals: **47 482 → 47 696** lines (the crate grew by other lanes
+while `DA:0` fell). Rounds 3 and 4 changed **no product line** except a 4-line
+extraction (`serve()` now delegates to `serve_until(&STOPPING)`), so every
+closed line above came from a test.
+
+### What closed (rounds 3–4, tests only)
+
+`fusion.rs` −73 → then −570 under a `fusion::` filter (the admit loop drags
+`execute` end to end); `store/paging.rs` 24 → 4; `workspaces.rs` 14 → 1;
+`store/runs.rs` 14 → 3; `tasks/service.rs` 11 → 1; `agent_bridge/models.rs`
+8 → **0**; `files.rs` 8 → 2. Round 2's claim that `rpc`/`settings`/`query`/`abort`
+needed a live Agent was wrong: `remote::test_support`'s mock answers any verb, and
+68 of those lines fell with no seam.
+
+### OPEN — with reasons, not waivers
+
+- `fusion::serve` panic arm (`Err(_) => "Fusion executor panicked; inspect diagnostics"`,
+  `fusion.rs:121`) — reachable in principle, but needs an executor that panics;
+  no existing fixture provokes one, and inventing a panicking production path to
+  cover one line is not acceptable. **OPEN**, next candidate for a test seam.
+- `execute`/`with_retry`/`step_inner`/`ChildSession` deliberation arms — reachable;
+  partially covered by round 4's admit fixture. The remainder needs the
+  failure-arm scripts the seam proposal prices.
+- Race arms (`agent_bridge/global_loop.rs:65`, `agent_host.rs:717`,
+  `scheduler.rs:227`) — **measured hit in one pass and missed in another on the
+  same code**. That is ±3 lines of measurement jitter, not coverable state:
+  never waive them, and never chase a 1–3 line delta between two passes.
+- `remote::verify_e2e` / `relay_e2e` / `download_tiers_network` `#[ignore]`d
+  legs — 2 green, 6 red at their own first fixture assertion; class C (needs
+  real broker captures this machine cannot produce).
+
+### Why this lane's gate is `lane-check.py`, not `cargo test`
+
+`cargo test -p future-host` is 2 460 tests **serialized** on `TEST_HOME_LOCK`
+(`host/src/lib.rs:44`; the contract at `agent_bridge/review.rs:334` holds it for
+a test's whole body, because product code reads `HOME`/`PATH` from the shared
+process environment). A plain, uninstrumented pass takes **564 s** — 4.7× the
+goal kernel's 120 s `DEFAULT_TIMEOUT` — while one test alone runs in 0.03 s and
+all 84 `bridge_tests` run in 17 s with a fresh `HOME`. The clock therefore
+measures the lock queue, not the code: thirteen consecutive validator runs
+failed with `timeout after 120000ms` and not one carried a test verdict. Use
+`lane-check.py` (seconds, deterministic, red on real drift) as the per-turn
+gate; run the full suite off the per-turn path.
