@@ -51,6 +51,7 @@ import { ImageViewer } from "./components/ImageViewer";
 import { SessionUsageSheet } from "./components/SessionUsageSheet";
 import { NativeFileActionSheet } from "./components/NativeFileActionSheet";
 import { newestFirst } from "./timelineListModel";
+import { newestReplyId } from "./newestReply";
 import { isParkedSessionQueueRow, sessionQueueNoticeReason, useSessionQueue, type SessionQueueAttachment, type SessionQueueRow } from "../../remote/sessionQueue";
 import { showToast } from "./utils";
 
@@ -728,14 +729,17 @@ export function ChatScreen() {
     () => newestFirst(transcriptItems),
     [transcriptItems],
   );
-  const latestAssistantId = useMemo(() => {
-    for (let index = transcriptItems.length - 1; index >= 0; index -= 1) {
-      const item = transcriptItems[index];
-      if (item?.kind === "message")
-        return item.role === "assistant" ? item.id : null;
-    }
-    return null;
-  }, [transcriptItems]);
+  /**
+   * The thread's newest *reply* — the one row that may answer a `futureos-choice`
+   * card with the draft, and the only one offering retry/continue.
+   *
+   * Not "the last message row": a compaction divider and the live lane's empty
+   * shells are assistant-role rows that answered nothing, and while one of them
+   * sat at the tail the reply above it wore a read-only card with nothing
+   * visible underneath (`newestReply`). A trailing prompt ends the search: the
+   * reader has already moved past whatever card is up there.
+   */
+  const latestAssistantId = useMemo(() => newestReplyId(transcriptItems), [transcriptItems]);
   const pendingApprovals = useMemo(
     () =>
       timelineItems.filter(
