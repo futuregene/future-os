@@ -1302,16 +1302,16 @@ mod read_handler_tests {
     use tokio::sync::mpsc;
     use tokio_stream::wrappers::ReceiverStream;
 
+    /// Nothing in these tests streams from a model: the provider exists because a
+    /// `Loop` cannot be built without one.
+    type SilentStream = ReceiverStream<ModelStreamEvent>;
+
     struct SilentProvider;
 
     #[async_trait::async_trait]
     impl LLMProvider for SilentProvider {
-        async fn stream_model(
-            &self,
-            _request: ModelRequest,
-        ) -> anyhow::Result<ReceiverStream<ModelStreamEvent>> {
-            let (_tx, rx) = mpsc::channel(1);
-            Ok(ReceiverStream::new(rx))
+        async fn stream_model(&self, _request: ModelRequest) -> anyhow::Result<SilentStream> {
+            Ok(ReceiverStream::new(mpsc::channel(1).1))
         }
     }
 
@@ -1430,6 +1430,77 @@ mod read_handler_tests {
         assert!(
             !reply.contains("\"replay_window_changed\""),
             "the cursor was never wrong, so it must not be blamed: {reply}"
+        );
+    }
+
+    /// A live run that crossed its fold budget must be told the fold is too large —
+    /// not "not known", not "incomplete", and not the journal gate's answer. The
+    /// three refusals share one token, so this pins the one thing a client cannot
+    /// tell apart on its own: which budget actually refused.
+    #[test]
+    fn a_live_run_over_its_fold_budget_is_refused_as_too_large_to_fold() {
+        let session = test_session("budget-session");
+        let cmd: RpcCommand = serde_json::from_value(json!({
+            "type": "get_run_snapshot",
+            "runId": "run-1",
+        }))
+        .expect("a snapshot command");
+
+        {
+            let session = session.read();
+            // A stored journal stages every data field above 4 KiB as a content
+            // body, so the fold would only ever see the references. Ephemeral
+            // delivery is the mode where the fold itself holds the text — and it
+            // must be chosen before the run starts.
+            session.broadcaster.use_memory_journal().expect("ephemeral");
+            session.broadcaster.start_run("run-1".to_string(), 0);
+            session.broadcaster.broadcast(SseEvent {
+                run_id: "run-1".into(),
+                idx: 0,
+                ..SseEvent::new("agent_start", json!({}))
+            });
+        }
+        let small = handle_get_run_snapshot(&session, &cmd, "req-small");
+        assert!(
+            small.contains("\"success\":true"),
+            "a live run that fits is served, so the refusal below cannot be a broken fixture: {small}"
+        );
+
+        {
+            let session = session.read();
+            // Each event is charged its own data plus wire overhead against an
+            // 8 MiB fold budget; ten 1 MiB results cross it without being deltas,
+            // so they are not split into live pieces on the way in.
+            for idx in 1..=10 {
+                let payload = "x".repeat(1024 * 1024);
+                session.broadcaster.broadcast(SseEvent {
+                    run_id: "run-1".into(),
+                    idx,
+                    ..SseEvent::new("tool_result", json!({ "output": payload }))
+                });
+            }
+        }
+
+        let refused = handle_get_run_snapshot(&session, &cmd, "req-large");
+        assert!(
+            refused.contains("\"success\":false"),
+            "a run whose fold cannot be held must be refused: {refused}"
+        );
+        assert!(
+            refused.contains("run_snapshot_too_large"),
+            "the client learns to page instead of folding: {refused}"
+        );
+        assert!(
+            refused.contains("run snapshot exceeds memory budget"),
+            "the refusal names the fold budget, not the journal gate or the bootstrap cap: {refused}"
+        );
+        assert!(
+            !refused.contains("run replay exceeds memory budget"),
+            "the journal gate never ran: this run is the one the process is writing: {refused}"
+        );
+        assert!(
+            !refused.contains("not known") && !refused.contains("prefix is incomplete"),
+            "the run is known and complete; only its size refuses it: {refused}"
         );
     }
 
