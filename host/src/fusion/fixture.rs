@@ -166,6 +166,12 @@ impl FusionFixture {
         self.agent.script_phase(needle, text);
     }
 
+    /// The same, one answer per attempt: the first `prompt` gets the first
+    /// answer, a retry the next, and the last answer repeats.
+    pub fn script_phase_turns(&self, needle: &str, answers: &[(&str, &str)]) {
+        self.agent.script_phase_turns(needle, answers);
+    }
+
     /// Run the executor exactly the way `serve` does, and return its result.
     pub async fn execute(&self) -> Result<()> {
         super::execute(&self.store, OWNER, &self.run).await
