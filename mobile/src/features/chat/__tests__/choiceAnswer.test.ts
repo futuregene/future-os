@@ -66,3 +66,16 @@ describe("the answer a choice card produces", () => {
     expect(parseChoiceAnswer("{}")).toBeNull();
   });
 });
+
+describe("reading an answer back out of a stored draft", () => {
+  test("a pick list holding something that is not an id is not an answer", () => {
+    // The stored shape comes from an older build or a hand-edited record: an id
+    // that is not a string cannot name one of the card's options.
+    expect(parseChoiceAnswer({
+      mode: "single",
+      options: [{ id: "forest", label: "重画森林图" }],
+      selectedIds: ["forest", 7 as unknown as string],
+      title: "接下来做哪一件？",
+    })).toBeNull();
+  });
+});

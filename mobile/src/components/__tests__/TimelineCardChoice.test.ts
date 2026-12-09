@@ -93,4 +93,18 @@ describe("the answer surface a reply offers its closing card", () => {
     expect(options).toHaveLength(2);
     for (const row of options) expect(row.props.disabled).toBe(true);
   });
+
+  test("a reply that ended on its work offers no card: there is no closing prose", () => {
+    // The card answers the reply's last prose block. A settled reply made only of
+    // thinking has no such block, so `lastProseKey` finds nothing and no card can
+    // claim the pick.
+    render({
+      id: "a",
+      kind: "message",
+      role: "assistant",
+      segments: [{ id: "r1", kind: "thinking", text: "琢磨" }],
+      text: "",
+    }, { choiceAnswer: answer, isLatestAssistant: true });
+    expect(rows()).toHaveLength(0);
+  });
 });
