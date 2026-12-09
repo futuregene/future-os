@@ -1248,6 +1248,42 @@ Two consequences the lane has to live with, both now recorded:
    else, or the number is a draw from a distribution. The honest target is the named-row ledger
    with every row either covered or exempted, which is what this file already is.
 
+## Wave 61: the branch rebased onto a merged tip, re-measured — the fall is upstream's, not this lane's
+
+No test was added this wave. After sixteen commits landed on `dev-huichen`, the branch was
+rebased (33 commits, clean) and measured again, because a number quoted from a 16-commit-stale
+tree is not a statement about the campaign's current state.
+
+```
+r20 @ 20eb3dcde  (pre-rebase):  agent/src DA:0 = 2014 / 98 544  (97.956 %)
+r21 @ 3b35eb60b  (rebased):      agent/src DA:0 = 1909 / 98 992  (98.072 %)
+per file, r20 → r21:  agent/run_loop.rs 160 → 66 (−94)   agent/mod.rs 15 → 6 (−9)
+                      sandbox/rules.rs 5 → 3 (−2)         net −105
+```
+
+**Attribution.** The −105 is not this lane's work. `run_loop.rs`'s −94 and `agent/mod.rs`'s −9
+arrive with `dev-huichen`'s own commits (the suite grew 3277 → 3282 tests); this branch changed
+neither file in the interval. The honest reading is "the merged tree is 1909", and the only rows
+this lane can claim are still the ones named wave by wave below.
+
+| target | result |
+| --- | --- |
+| `cargo test -p future-agent --lib` | **3 282 passed, 0 failed, 7 ignored** — 145.78 s (lane), 150.32 s (standalone) |
+| `cargo fmt -p future-agent --check` | rc=0 |
+| `cargo clippy -p future-agent --all-targets -- -D warnings` | rc=0 |
+| lane measurement (`measure5.sh`, 12 targets) | rc=0, wall 262 s |
+
+A third standalone run was killed by the tool's 600 s cap at load ≈30 while rebuilding — an
+environment failure, not a red suite.
+
+**Product rows at this tip** (wave 57's split): 1 733 / 53 573 = 96.75 %, the rest being
+`#[cfg(test)]` bodies. The two numbers answer different questions and both are reported.
+
+**Where the remaining product rows are** (`r21.info`): `rpc/session_prompt.rs` 151,
+`session/manager/fork.rs` 82 (60 waived as unreachable, wave 52), `agent/run_loop.rs` 66,
+`session/journal_reclaim.rs` 56, `session/compaction_ops.rs` 54 (41 waived, wave 54),
+`tools/shell/execution.rs` 44 (Linux-only waiver), `rpc/commands/settings.rs` 42.
+
 ## Wave 60: a route's headers cannot override its credential, measured on the wire
 
 `llm/mod.rs` 427–429, 431 and 433 — the header filter in `Client`'s request builder — had no
