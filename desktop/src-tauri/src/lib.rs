@@ -896,6 +896,85 @@ mod gui {
     /// `Wry`-only API (the builders, the plugins and every handle the bodies touch
     /// are `R`-generic), the chain is the one `run_with` used, and `run_with` is
     /// the only production caller.
+    /// What the main window's close request must do, given the quit policy.
+    ///
+    /// Split out of `Builder::on_window_event` because the listener itself cannot run in a
+    /// test process: the mock runtime discards the per-window listener
+    /// (`MockWindowDispatcher::on_window_event` returns a fresh id without storing the
+    /// closure, `tauri-2.12.7/src/test/mock_runtime.rs:722-723`) and
+    /// `WindowEvent::CloseRequested` cannot be constructed outside tauri
+    /// (`CloseRequestApi(Sender<bool>)` has a private field, `app.rs:96-108`). The policy is
+    /// the part with a decision to get wrong, so it is the part that is a pure function.
+    #[derive(Debug, PartialEq, Eq)]
+    enum CloseAction {
+        /// Let the window close.
+        Nothing,
+        /// Hold the window open with nothing else to do.
+        Prevent,
+        /// Hold it open while the ordinary quit cleanup starts.
+        PreventAndQuit,
+        /// Hold it open and ask the user, once.
+        PreventAndConfirm,
+    }
+
+    fn close_action(
+        decision: agent_supervisor::QuitDecision,
+        exit_authorized: bool,
+    ) -> CloseAction {
+        match decision {
+            // A quit already authorized is not held open a second time.
+            agent_supervisor::QuitDecision::Proceed if exit_authorized => CloseAction::Nothing,
+            agent_supervisor::QuitDecision::Proceed => CloseAction::PreventAndQuit,
+            // The question is open: hold the window, do not ask it twice.
+            agent_supervisor::QuitDecision::Confirm { open_dialog: false } => CloseAction::Prevent,
+            agent_supervisor::QuitDecision::Confirm { open_dialog: true } => {
+                CloseAction::PreventAndConfirm
+            }
+        }
+    }
+
+    /// The macOS menu's routing, split out of `Builder::on_menu_event`.
+    ///
+    /// `muda` posts a menu event through the event-loop proxy, and the mock runtime's
+    /// `EventProxy::send_event` returns `Ok(())` and **drops** the event
+    /// (`tauri-2.12.7/src/test/mock_runtime.rs:1158-1165`), so no menu event can reach the
+    /// listener `gui_builder` registers — measured, not inferred. The listener below is the
+    /// only caller and adds nothing but `event.id()`.
+    #[cfg(target_os = "macos")]
+    fn dispatch_menu_event<R: tauri::Runtime>(app: &tauri::AppHandle<R>, id: &str) {
+        use tauri::{Emitter, Manager};
+        match id {
+            menu::MENU_ABOUT => {
+                // No native About dialog — open the in-app Settings page.
+                let _ = app.emit("open-settings", ());
+            }
+            menu::MENU_NEW_CONVERSATION | menu::MENU_SETTINGS => {
+                // The window runs the *command*, by id — the same command the palette,
+                // the rail's button and a keystroke reach, through the same `useCommand`
+                // handler. The menu names no key (see `menu.rs`), so a rebinding cannot
+                // leave a stale label behind, and the item works on whatever key the
+                // command has today.
+                //
+                // A window that is not up yet has no handler registered, and `runCommand`
+                // on the other side is then a no-op.
+                let command = if id == menu::MENU_NEW_CONVERSATION {
+                    "chat.new"
+                } else {
+                    "settings.open"
+                };
+                let _ = app.emit("menu-command", command);
+            }
+            menu::MENU_RESTART_WEBVIEW => {
+                // Reload a hung/crashed webview in place (native reload, so it recovers
+                // even when the JS context is dead) instead of relaunching the app.
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.reload();
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn gui_builder<R: tauri::Runtime>() -> tauri::Builder<R> {
         tauri::Builder::<R>::new()
             .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
@@ -910,41 +989,7 @@ mod gui {
             .plugin(tauri_plugin_updater::Builder::new().build())
             .on_menu_event(|app, event| {
                 #[cfg(target_os = "macos")]
-                {
-                    use tauri::{Emitter, Manager};
-                    match event.id().as_ref() {
-                        menu::MENU_ABOUT => {
-                            // No native About dialog — open the in-app Settings page.
-                            let _ = app.emit("open-settings", ());
-                        }
-                        menu::MENU_NEW_CONVERSATION | menu::MENU_SETTINGS => {
-                            // The window runs the *command*, by id — the same command
-                            // the palette, the rail's button and a keystroke reach,
-                            // through the same `useCommand` handler. The menu names no
-                            // key (see `menu.rs`), so a rebinding cannot leave a stale
-                            // label behind, and the item works on whatever key the
-                            // command has today.
-                            //
-                            // A window that is not up yet has no handler registered,
-                            // and `runCommand` on the other side is then a no-op.
-                            let command = if event.id().as_ref() == menu::MENU_NEW_CONVERSATION {
-                                "chat.new"
-                            } else {
-                                "settings.open"
-                            };
-                            let _ = app.emit("menu-command", command);
-                        }
-                        menu::MENU_RESTART_WEBVIEW => {
-                            // Reload a hung/crashed webview in place (native reload,
-                            // so it recovers even when the JS context is dead)
-                            // instead of relaunching the app.
-                            if let Some(window) = app.get_webview_window("main") {
-                                let _ = window.reload();
-                            }
-                        }
-                        _ => {}
-                    }
-                }
+                dispatch_menu_event(app, event.id().as_ref());
                 #[cfg(not(target_os = "macos"))]
                 let _ = (app, event);
             })
@@ -957,18 +1002,20 @@ mod gui {
                 }
                 if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                     use tauri::Manager;
-                    match agent_supervisor::on_close_requested() {
-                        agent_supervisor::QuitDecision::Proceed => {
-                            if !agent_supervisor::exit_authorized() {
-                                api.prevent_close();
-                                agent_supervisor::request_quit(window.app_handle().clone(), false);
-                            }
-                        }
-                        agent_supervisor::QuitDecision::Confirm { open_dialog } => {
+                    let action = close_action(
+                        agent_supervisor::on_close_requested(),
+                        agent_supervisor::exit_authorized(),
+                    );
+                    match action {
+                        CloseAction::Nothing => {}
+                        CloseAction::Prevent => api.prevent_close(),
+                        CloseAction::PreventAndQuit => {
                             api.prevent_close();
-                            if open_dialog {
-                                agent_supervisor::confirm_quit(window.app_handle().clone());
-                            }
+                            agent_supervisor::request_quit(window.app_handle().clone(), false);
+                        }
+                        CloseAction::PreventAndConfirm => {
+                            api.prevent_close();
+                            agent_supervisor::confirm_quit(window.app_handle().clone());
                         }
                     }
                 }
@@ -1987,6 +2034,167 @@ mod gui {
             emit_tasks_updated();
             emit_thread_activity("thread-a", 11);
             emit_approvals_updated("thread-a", "req-1");
+        }
+    }
+
+    /// The two shell event seams, and the quit policy behind the second one.
+    ///
+    /// `gui_builder` registers an `on_menu_event` and an `on_window_event` listener; neither
+    /// listener body can run in a test process (mock runtime drops the menu event and never
+    /// stores the window listener — see the doc comments on `dispatch_menu_event` and
+    /// `close_action`), so both were carried in the lane's waiver table as "needs the real
+    /// `Wry` event loop". They are now 1:1 splits of those bodies, and these cases drive the
+    /// split halves with the same inputs the production listeners pass.
+    #[cfg(test)]
+    mod shell_event_tests {
+        use super::*;
+
+        /// A mock app with the window `gui_builder`'s listeners expect to find, plus a
+        /// recorder on one event name. Returns the recorder so a case can assert both what
+        /// the routing emitted and what it did not.
+        #[cfg(target_os = "macos")]
+        fn mock_app_with_main_window() -> tauri::App<tauri::test::MockRuntime> {
+            let app = tauri::test::mock_app();
+            tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+                .build()
+                .expect("the mock app builds a `main` webview window");
+            app
+        }
+
+        #[cfg(target_os = "macos")]
+        fn record(
+            app: &tauri::App<tauri::test::MockRuntime>,
+            event: &str,
+        ) -> std::sync::Arc<std::sync::Mutex<Vec<serde_json::Value>>> {
+            use tauri::Listener;
+            let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let sink = seen.clone();
+            app.listen(event, move |event| {
+                let payload: serde_json::Value = serde_json::from_str(event.payload())
+                    .expect("the shell's emit payloads are JSON");
+                sink.lock().expect("the recorder's lock").push(payload);
+            });
+            seen
+        }
+
+        /// About opens the in-app Settings page (`open-settings`) and names no command.
+        #[cfg(target_os = "macos")]
+        #[test]
+        fn the_about_item_opens_settings_instead_of_a_native_dialog() {
+            let app = mock_app_with_main_window();
+            let settings = record(&app, "open-settings");
+            let commands = record(&app, "menu-command");
+
+            dispatch_menu_event(app.handle(), menu::MENU_ABOUT);
+
+            assert_eq!(
+                settings.lock().expect("the recorder's lock").len(),
+                1,
+                "MENU_ABOUT should emit `open-settings` once, saw none or several"
+            );
+            assert!(
+                commands.lock().expect("the recorder's lock").is_empty(),
+                "MENU_ABOUT must not emit `menu-command`; the window opens Settings directly"
+            );
+        }
+
+        /// New Conversation and Settings travel as command ids, which is what the window's
+        /// `useCommand` handler consumes — and the id has to be the right one for each item.
+        #[cfg(target_os = "macos")]
+        #[test]
+        fn the_new_conversation_and_settings_items_name_their_own_commands() {
+            let app = mock_app_with_main_window();
+            let commands = record(&app, "menu-command");
+
+            dispatch_menu_event(app.handle(), menu::MENU_NEW_CONVERSATION);
+            dispatch_menu_event(app.handle(), menu::MENU_SETTINGS);
+
+            assert_eq!(
+                *commands.lock().expect("the recorder's lock"),
+                vec![
+                    serde_json::json!("chat.new"),
+                    serde_json::json!("settings.open"),
+                ],
+                "the two items must emit `chat.new` then `settings.open`, in that order"
+            );
+        }
+
+        /// Restart Webview reloads the window in place and emits nothing: a reload with no
+        /// window up has nothing to reload, which is the `None` half of the same arm.
+        #[cfg(target_os = "macos")]
+        #[test]
+        fn restarting_the_webview_emits_nothing_and_tolerates_a_missing_window() {
+            let app = mock_app_with_main_window();
+            let commands = record(&app, "menu-command");
+            let settings = record(&app, "open-settings");
+
+            dispatch_menu_event(app.handle(), menu::MENU_RESTART_WEBVIEW);
+            {
+                use tauri::Manager;
+                assert!(
+                    app.get_webview_window("main").is_some(),
+                    "the fixture's `main` window must still exist; a missing one would make \
+                     the reload arm a no-op and this case vacuous"
+                );
+            }
+
+            // The same arm with no window to reload: the app without `main`.
+            let bare = tauri::test::mock_app();
+            dispatch_menu_event(bare.handle(), menu::MENU_RESTART_WEBVIEW);
+
+            assert!(
+                commands.lock().expect("the recorder's lock").is_empty()
+                    && settings.lock().expect("the recorder's lock").is_empty(),
+                "MENU_RESTART_WEBVIEW must not emit a command or open Settings"
+            );
+        }
+
+        /// An id this build does not know is ignored, not an error — the match's `_` arm.
+        #[cfg(target_os = "macos")]
+        #[test]
+        fn an_unknown_menu_id_is_ignored() {
+            let app = mock_app_with_main_window();
+            let commands = record(&app, "menu-command");
+            let settings = record(&app, "open-settings");
+
+            dispatch_menu_event(app.handle(), "help-search-the-web");
+
+            assert!(
+                commands.lock().expect("the recorder's lock").is_empty()
+                    && settings.lock().expect("the recorder's lock").is_empty(),
+                "an unknown menu id must not emit anything"
+            );
+        }
+
+        /// The close policy, every combination the listener can hand it.
+        ///
+        /// `exit_authorized` and the `QuitDecision` are the two inputs `on_close_requested`
+        /// and `exit_authorized` produce; taking them as arguments is what keeps this case
+        /// off the process-global quit flags (`QUIT_CONFIRMED`, `QUIT_DIALOG_OPEN`) that
+        /// `agent_supervisor`'s own cases move.
+        #[test]
+        fn a_close_request_is_held_open_exactly_when_the_quit_policy_says_so() {
+            use agent_supervisor::QuitDecision;
+            assert_eq!(
+                close_action(QuitDecision::Proceed, true),
+                CloseAction::Nothing,
+                "an authorized quit must let the window close"
+            );
+            assert_eq!(
+                close_action(QuitDecision::Proceed, false),
+                CloseAction::PreventAndQuit,
+                "an unauthorized exit must hold the window open and start the quit cleanup"
+            );
+            assert_eq!(
+                close_action(QuitDecision::Confirm { open_dialog: false }, false),
+                CloseAction::Prevent,
+                "a question that is already open must hold the window without asking twice"
+            );
+            assert_eq!(
+                close_action(QuitDecision::Confirm { open_dialog: true }, false),
+                CloseAction::PreventAndConfirm,
+                "work in flight must hold the window open and ask once"
+            );
         }
     }
 

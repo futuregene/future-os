@@ -9,12 +9,14 @@ main-thread driver `cargo llvm-cov -p futureos --test gui_main_thread_drive`. Th
 single target, so this is the whole crate's unit-test surface — there are no integration
 binaries beyond the driver.
 
-**Last measurement**: `test/tauri-cov2` (waves 6-11), rustc **1.99.1** (`rust-toolchain.toml`),
-`ulimit -n 8192`, raw profiles deleted first (`--no-report` accumulates). Artifacts
-(gitignored) in `coverage/2026-11/tauri/`: `wave14-lcov.info` (the numbers quoted below; wave 13
-re-measures wave 11's tests on the base that landed under them, `d3b2c58fd`, and wave 14 is the
-same run repeated after the rebase onto `9f6722e22` — identical per file and for the lane, and no
-`desktop/src-tauri` source changed between the two bases),
+**Last measurement**: round 10 (2026-12-09) on branch `test/cov2-tauri` at `8567e7414` — see
+§6, which also corrects the command below. The wave 6-11 numbers in §1-§5 came from
+`test/tauri-cov2`, rustc **1.99.1** (`rust-toolchain.toml`), `ulimit -n 8192`, raw profiles
+deleted first (`--no-report` accumulates). Artifacts (gitignored) in `coverage/2026-11/tauri/`:
+`wave14-lcov.info` (the numbers quoted below; wave 13 re-measures wave 11's tests on the base
+that landed under them, `d3b2c58fd`, and wave 14 is the same run repeated after the rebase onto
+`9f6722e22` — identical per file and for the lane, and no `desktop/src-tauri` source changed
+between the two bases),
 `wave14-lib.log` / `wave14-driver.log` / `wave14-report.log`, the run script `wave14.sh`, the
 per-wave records `wave6.md` (waves 6-7), `wave9.md` (waves 8-9) and `wave11.md` (waves 10-11), the
 classification `classification.md`, and the diff tools `diff_lane.py` / `da0_lane.py` /
@@ -132,6 +134,12 @@ lines in the file:
 | 933, 937, 939-948 (the window handler's body) | the `main`-label guard and the two `QuitDecision` arms | `T1` | `Builder::on_window_event` handlers live in the window manager and are invoked from the per-window `on_window_event` closure (`tauri-2.12.5/src/manager/window.rs:98-110`); the mock runtime **discards** that closure — `MockWindowDispatcher::on_window_event` returns a fresh id without storing `f` (`src/test/mock_runtime.rs:722-723`). The mock's `close()` delivers `RunEvent::WindowEvent { CloseRequested }` to the `app.run` callback instead (`mock_runtime.rs:1360-1382`), which is a different seam than the builder's handler | `agent_supervisor::on_close_requested` and both arms it answers are covered by their own cases; only the routing from a window event is not |
 | 972-1000, 1249, 1260, 1293-1294 | `run_with()`'s host-environment, menu-setup, host-log, terminal-bind and Agent-start failure arms | `T1` | each needs the real `Wry` event loop *and* an induced failure inside it (an unwritable host log, a terminal port already bound, an Agent that cannot start); `run_with` also writes the process-global `APP_HANDLE`, so it cannot be re-entered in one process to try a second flavour | — (the `Ok` halves of all five are covered by the driver leg) |
 | 1751, 2827 | test bodies | `T5` | their own `return` / `panic!` arms | — |
+
+> **Superseded by §6.3 (round 10)**: the two rows above about `Builder::on_menu_event` (892-948)
+> and `Builder::on_window_event` (933-948) were right that the *listeners* cannot run in a test
+> process, and wrong to conclude the bodies are unreachable — both bodies are now split out
+> (`dispatch_menu_event`, `close_action`) and covered. The citations in those rows are still the
+> mechanism for why the listeners stay out.
 
 **No longer in this table (round 9): `863-865`, `run()` itself.** It was listed as "needs the real
 `Wry` event loop" while the driver called its inner `run_with`, i.e. the leg that already starts the
@@ -356,3 +364,106 @@ scenario first failed on a *missing record*, not on the directory permission (wa
 Wave 9's "another window cannot read it" case was the same shape — both mock windows were labelled
 `main`, so the ownership assertion could never fail — and went red as soon as the second window
 was given its own label (wave9.md §4).
+
+## 6. Round 10 (2026-12-09) — the lane's second leg did not compile, and the shell's event seams
+
+Branch `test/cov2-tauri`, base `8567e7414` (rustc 1.99.1, `ulimit -n 8192`, `HOME` isolated to
+`<worktree>/target/test-home`). Artifacts (gitignored) in `coverage/2026-12/tauri/`:
+`before.info` / `after.info` (the two quoted runs), `measure.sh` (the whole measurement, tagged
+`before` or `after`), `before-run.log` / `after-run.log` plus the per-leg and per-report logs and
+`*-da0.txt` / `*-da0.json` from `coverage/tools/lcov-missed.py`.
+
+### 6.1 The command, corrected: `--features test-support` on both legs, all targets
+
+The command in the header of this file is right about the feature and wrong about the targets in
+the shape it is usually re-run, and round 10 found both halves of that the hard way:
+
+```bash
+coverage/2026-12/tauri/measure.sh before      # or `after`
+# = cargo llvm-cov clean --manifest-path desktop/src-tauri/Cargo.toml   (no --workspace)
+#   cargo llvm-cov --no-report --manifest-path desktop/src-tauri/Cargo.toml --features test-support
+#   cargo llvm-cov --no-report --manifest-path desktop/src-tauri/Cargo.toml \
+#                   --no-default-features --features test-support
+#   cargo llvm-cov report --lcov --manifest-path desktop/src-tauri/Cargo.toml --output-path …
+#   python3 coverage/tools/lcov-missed.py … --filter desktop/src-tauri
+```
+
+* **Without `--features test-support` the number is 1071, not 865** (measured: the same script
+  with the flag removed, `before-da0.txt` of that run read 1071 with `leg2` failing). The
+  `--no-default-features` leg is what makes the difference — that leg's lib tests are only 23 of
+  them, and the driver target in the *first* leg reaches the `#[cfg(any(test, feature =
+  "test-support"))]` facades in `commands::update` only when the feature is on, because a test
+  target links the lib built **without** `cfg(test)`. Quote the feature in the run, not just in
+  the table.
+* **`--filter desktop/src-tauri` is not optional** for the same reason it always was: the merged
+  lcov carries `host/`, `agent/` and `packages/*`, and the lane's own record is the `src-tauri`
+  subtree (58 files here).
+
+### 6.2 Two pre-existing defects the second leg exposed — fixed in this round
+
+The GUI-disabled leg had been failing to **compile** on this base, so its profile never merged
+and §1's numbers silently came from one leg. Both are test-only code that only the
+`--no-default-features` lib test target compiles (CI runs `--test desktop_entry`, which does
+not), which is why nothing caught them:
+
+| file | defect | fix |
+|---|---|---|
+| `src/commands/files.rs:452` | `use std::fs;` was `#[cfg(feature = "gui")]`, but `reveal_path_validates_before_reaching_the_os` and `reveal_falls_back_to_the_nearest_existing_folder` (not gui-gated) call `fs::write` / `fs::create_dir` → `E0433: cannot find module or crate fs` | the import is unconditional; the two cases are not UI paths |
+| `src/host_environment.rs:57` (test) | `future_logging::prepare(…, crate::build_info::VERSION, …)`, and `mod build_info` is `#[cfg(feature = "gui")]` (`lib.rs:12-13`) → `E0433: cannot find build_info in the crate root` | the case now reads `future_host::build_info::VERSION` — the same constant, from the module that exists in both flavours |
+
+`cargo test --no-default-features --features test-support` then reads `23 passed` (lib) +
+`2 passed` (`tests/desktop_entry.rs`) + `1 passed` (`tests/windows_stack.rs`), 0 failed.
+
+### 6.3 What the round covered: the shell's two event seams
+
+Both listener bodies in `gui_builder` were registered in §2.6 as "needs the real `Wry` event
+loop". They cannot be reached that way (the citations below are the mechanism, re-read at
+tauri 2.12.7 in this round), but the *bodies* never needed the event loop — only the two
+listeners did, and each listener is now a one-line call into the body:
+
+| seam | split | why the listener itself stays out |
+|---|---|---|
+| menu routing | `dispatch_menu_event<R: Runtime>(app, id)` (`lib.rs`), called as `dispatch_menu_event(app, event.id().as_ref())` | `muda` posts through the event-loop proxy; `EventProxy::send_event` returns `Ok(())` and drops the event (`tauri-2.12.7/src/test/mock_runtime.rs:1158-1165`) |
+| quit policy behind a window close | `close_action(QuitDecision, exit_authorized) -> CloseAction`, a pure function; the listener keeps only the `prevent_close` / `request_quit` / `confirm_quit` calls | the per-window listener closure is never stored (`MockWindowDispatcher::on_window_event` returns a fresh id, `mock_runtime.rs:722-723`), and `WindowEvent::CloseRequested` cannot be constructed outside tauri (`CloseRequestApi(Sender<bool>)`, private field, `app.rs:96-108`) |
+
+Five cases in `gui::shell_event_tests` (`src/lib.rs`), each asserting the routing and the
+*absence* of the other route:
+
+| case | asserts |
+|---|---|
+| `the_about_item_opens_settings_instead_of_a_native_dialog` | `MENU_ABOUT` emits `open-settings` exactly once and no `menu-command` |
+| `the_new_conversation_and_settings_items_name_their_own_commands` | the two items emit `chat.new` then `settings.open`, in that order |
+| `restarting_the_webview_emits_nothing_and_tolerates_a_missing_window` | the arm emits nothing, reloads the fixture's `main` window, and survives an app with no window |
+| `an_unknown_menu_id_is_ignored` | an id this build does not know emits nothing |
+| `a_close_request_is_held_open_exactly_when_the_quit_policy_says_so` | all four `(decision, exit_authorized)` pairs of `close_action` |
+
+`exit_authorized` and the decision are **arguments** of `close_action`, not reads of
+`QUIT_CONFIRMED` / `QUIT_DIALOG_OPEN`: a case that moved those would change what every other
+`agent_supervisor` case observes (they are process globals with no reset), and the policy is the
+part with a decision to get wrong. The three side-effect calls stay in the listener, which is
+why 992-1019 below remains `DA:0`.
+
+Falsified before it was trusted (`measure.sh` re-run, then the mutation reverted):
+
+| mutation | result |
+|---|---|
+| `"chat.new"` / `"settings.open"` swapped | `left: [String("settings.open"), String("chat.new")] right: [String("chat.new"), String("settings.open")]` |
+| `Proceed if exit_authorized => CloseAction::Nothing` → `Prevent` | `an authorized quit must let the window close — left: Prevent, right: Nothing` |
+
+### 6.4 The number, before → after (both legs merged, same script, same host)
+
+| | `DA:0` | executable lines | line coverage | wall clock |
+|---|---:|---:|---:|---:|
+| `before.info` | **865** | 13 682 | 93.678 % | 5 m 22 s |
+| `after.info` | **855** | 13 772 | 93.792 % | 5 m 57 s |
+
+`desktop/src-tauri/src/lib.rs` **53 → 43** (−10: the 19-line menu match and the 16-line close
+match became 4 covered functions/cases plus a 10-line listener), `update_macos.rs` 6 → 5 and
+`terminal/server.rs` 65 → 66 (the ±1 interleaving of §2.5 — no test in this round touches either
+file). The lane is **not** at per-line 0 and this round does not claim it is.
+
+Not comparable with §1's 604-624: that run was `--lib` + `--test gui_main_thread_drive` with
+`FUTUREOS_DRIVE_SETTLE_SECS` at 12 s / 70 s on `72d870b14`. This one is every target in both
+legs at the driver's default 2 s settle on `8567e7414`, three weeks of unrelated work later —
+`agent_supervisor.rs` reads 150 here against 63 there, and §2.9.1 is the record of what the knob
+buys. **Next measurement should re-run with the knob before comparing the two rounds.**
