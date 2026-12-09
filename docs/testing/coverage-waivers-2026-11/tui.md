@@ -6,8 +6,8 @@ column and hit counts are not used for anything here.
 
 | | value |
 |---|---|
-| result file | `/Users/geilige/future-os/coverage/2026-12/tui3/final2.info` |
-| counting command | `python3 coverage/tools/lcov-missed.py final2.info --filter tui/src --json final2-missed.json` |
+| result file | `/Users/geilige/future-os/coverage/2026-12/tui3/final.info` (the run that printed 1 031; round 4 supersedes it with `coverage/2026-12/tui4/final2.info`, see the last section) |
+| counting command | `python3 coverage/tools/lcov-missed.py final.info --filter tui/src --json final-missed.json` |
 | executable lines (tui/src) | 68 446 |
 | hit | 67 415 |
 | **DA:0** | **1 031** |
@@ -506,3 +506,135 @@ is recorded here rather than "fixed" by deleting benchmarks.
 28 lines added to its test module, so the old anchors (1282-1295, 1984-1996)
 now read at 1327-1340 and 2007-2042. Both are why the numbers above are quoted
 per-file and the instruction "compare line sets, not totals" stays in force.
+
+## Round 4 — the 73 lines `seams.md` said needed only tests, and O1/O2 re-verified
+
+Round 4 took `coverage/2026-12/tui3/seams.md` §2 at its word: of the 510 lines
+left in `live.rs`/`run.rs`, **73 needed no product surface at all** (36 in
+`run.rs`, 37 in `live.rs`), and 149 were `#[ignore]` meters whose zero belongs to
+the metric, not to the code. Nothing was carried over: `before.info` was measured
+on this round's own start tree (`4c3aadb58`), in this round's worktree.
+
+| | value |
+|---|---|
+| result file | `/Users/geilige/future-os/coverage/2026-12/tui4/final2.info` |
+| counting command | `python3 coverage/tools/lcov-missed.py final2.info --filter tui/src --json final2-missed.json` |
+| executable lines (tui/src) | 68 880 |
+| hit | 67 952 |
+| **DA:0** | **928** |
+| line coverage (metric A) | **98.653 %** |
+| files with a miss | 41 of 64 |
+| baseline (`tui4/before.info`, `4c3aadb58`) | 1 032 DA:0 / 98.492 % |
+| this round | **−104 lines** |
+
+Only five files moved (`coverage/2026-12/tui4/table4.py` prints the exact line
+sets that left each one):
+
+| file | before | final2 | delta | what |
+|---|---:|---:|---:|---|
+| `workbench/live.rs` | 390 | **340** | −50 | the three `/fusion` verbs — **all 37 of theirs, 0 left** |
+| `workbench/run.rs` | 124 | **92** | −32 | the no-driver git reads — **35 of 36** |
+| `workbench/screen.rs` | 84 | **75** | −9 | the repository box's failed-read arm (10 lines) |
+| `rpc/grpc_client.rs` | 48 | **36** | −12 | incidental: `prompt`'s `/fusion` capability gate |
+| `workbench/local.rs` | 24 | **23** | −1 | incidental |
+
+### `live.rs` — the three `/fusion` verbs (37/37, no product change)
+
+| verb | what the tests pin |
+|---|---|
+| `/fusion` | the switch is read **before** anything is staged: off is `Key::FusionDisabled` and no draft; on with no subject stages `/fusion ` with the cursor at 8 and sends nothing; on with a subject submits it, which the **client** then gates on `get_fusion_status` (`available: true`) before `prompt` leaves. |
+| `/fusion-settings` | no arguments prints what the agent holds (`"enabled": true`, `"revision"`) and adopts the switch; `--disable` is one `update_fusion_settings` whose *answer* is what prints; `--toppings cheese` is `settings_patch_from_args`' own error, reported with no round trip; an agent that refuses is the notice, not a settings page. |
+| `/fusion-log` | a two-page walk (`next_offset` from page 1 is the offset of page 2), a stuck cursor that is read once more and then left alone, a page that fails **after** one that worked (reported inside the log the reader has), a page with no `transcript` at all, a JSON transcript that is pretty-printed, and a run the agent does not have. |
+
+`/fusion-log`'s three formerly-open arms (2484-2485, 2496-2497, 2499-2501) were
+not code problems: **the mock's answer tables are keyed by command type**, so
+every read of a walk returned the same page and neither "the page advanced" nor
+"a later page failed" could be expressed. `ApiMock` now also answers by
+`(type, offset)` (`grpc_client::tests::api_mock_per_page`, `data_by_page` /
+`fail_by_page`), which is what closed them — a test-harness seam, not a product
+one.
+
+### `run.rs` — 35 of 36, and the one line that is defensive
+
+The `GitMore` arm (1336-1362) and `open_git_panel`'s `!started` read
+(1799-1808) are the path the comments call "never in the running app". They are
+reached by building the driver **without** the load channel
+(`Driver::attach_at_with(addr, false)`, `attach_conversation_in_without_a_driver`),
+not by changing the product: a surface that cannot hand a read over takes it
+itself. The fixture is a 250-commit repository written by one `git fast-import`
+stream (`COMMIT_LIMIT` is 200, so the panel has a second page to ask for) — a few
+hundred `git commit` spawns would have been the reason not to write the test.
+
+`run.rs:1361` is the one line of the 36 still DA:0, and it is the `None` side of
+`if let Some(git) = live.git().cloned()`: every producer of `WbAction::GitMore`
+(`Workbench::move_git`, the page keys) reads `data.git` first, so no surface can
+hand the loop a `GitMore` with no panel installed. **Defensive**; falsifier: any
+producer of `GitMore` that does not consult `git.more`.
+
+### The round's cost, stated against itself
+
+15 of the lines that appear in `final2.info` are **assert-message arguments
+inside the new tests** (`run.rs` 4906, 4940, 4991, 7031, 7036; `live.rs` 11662,
+11675, 12175; `screen.rs` 4647-4648, 4805, 4817, 4842-4843, 4878) — the class the
+mechanism table above already counts as "evaluated only when the assertion
+fails". So the product-side closure is **119 lines**, of which 104 show as the
+net delta.
+
+`screen.rs`'s diff box (`2248-2249` too-short box, `2256-2258` failed read) is
+the cheap A-class residue this round did **not** write: the repository box's
+failed-read arm was written first because it shares the fixture.
+
+### O1 and O2 — adjudicated on a tree they were not written on
+
+Round 3 closed both by test. Round 4 re-measured them, because "closed" is a
+claim about the tree it was closed on, and this tree is two merges later:
+
+| entry | verdict | evidence in `final2.info` |
+|---|---|---|
+| **O1** `workbench/workflows.rs::detail_lines` (30 lines) | **closed, final — reachable and covered, no waiver** | `workflows.rs` is **absent from the miss list**: 0 DA:0 |
+| **O2** `git_panel::stash_detail`'s `.or_else` fallback (12 lines) | **closed, final — reachable and covered, no waiver** | the fallback's lines do not appear; `git_panel.rs`'s 54 residuals are the `#[ignore]` meter (2007, 2030-2042), assert-message arguments and unrelated arms (1327-1329 is `read()`'s failed-git arm, W10's shape) |
+
+Neither entry needs a waiver and neither is re-opened. The falsifiers given in
+the round-3 entries stand unchanged: a *private* `detail_lines` whose only
+caller cannot pass `"diff"`, and a git that refuses `update-ref --create-reflog`
+on `refs/stash`. Both are still false here.
+
+**Corrected:** the round-3 table on this page cited `tui3/final2.info` as the
+result file while quoting 1 031; the run that printed 1 031 is `tui3/final.info`
+(round 3's own report said so). The row now names it.
+
+### Tests added this round — 5 new functions, 4 commits, no product code
+
+- `workbench/run.rs` — `a_surface_with_no_driver_reads_the_log_and_its_next_page_itself`
+  (+ `repo_with_a_long_log`, `Driver::attach_at_with`, `attach_conversation_in_without_a_driver`).
+- `workbench/live.rs` — `the_fusion_verb_reads_the_switch_before_it_opens_the_composer`,
+  `the_fusion_settings_verb_prints_the_settings_and_sends_a_patch`,
+  `the_fusion_log_verb_pages_the_discussion_and_reports_a_refusal` (+ `fusion_settings`, `live_and_seen`).
+- `workbench/screen.rs` — `the_repository_box_names_a_missing_repository_and_a_failed_read`.
+- `rpc/grpc_client.rs` — `api_mock_per_page` and the `(type, offset)` answer
+  tables (test harness only; the plain tables are unchanged and every existing
+  test still uses them).
+
+`git diff --stat 4c3aadb58 <round-4 tip>` is four test modules and nothing else.
+
+### Verification
+
+```
+cargo fmt -p future-tui --check                            # clean
+cargo clippy -p future-tui --all-targets -- -D warnings    # clean
+cargo test -p future-tui                                   # twice, consecutively, 0 failed
+```
+
+`final2.info` is the run **after** the last commit; `final.info` (the previous
+attempt, 934) is kept because it measured the tree before the screen.rs test was
+replaced — it is not a number for this round's result.
+
+### Still open in this lane, by mechanism
+
+| item | lines | why it is not closed |
+|---|---:|---|
+| `#[ignore]` meters (`live.rs` 9679-9854, `git_panel.rs` 2007-2042) | ~185 | the metric counts functions `cargo test` never runs |
+| `run.rs:1361` | 1 | defensive: no producer of `GitMore` without a view |
+| `screen.rs` diff box 2248-2249, 2256-2258 | 5 | cheap A-class, not written this round |
+| `seams.md` S1-S4 (clock, PTY exit, git runner, …) | ~120 | product surface; waiting on the supervisor's decision |
+| the rest | — | single-line event/action arms, platform branches, assert-message arguments |

@@ -10965,6 +10965,405 @@ mod tests {
         live.client.disconnect();
     }
 
+    /// The Fusion settings the agent would answer with, built from the crate's
+    /// own type: a field added to Fusion must not make this fixture a lie.
+    fn fusion_settings(enabled: bool) -> String {
+        serde_json::to_string(&future_fusion::Settings {
+            enabled,
+            ..Default::default()
+        })
+        .expect("Fusion settings are JSON")
+    }
+
+    /// Attach to a mock that answers `pairs`, keeping its command log: the
+    /// Fusion verbs are assertions about *what the agent was asked*.
+    async fn live_and_seen(
+        pairs: &[(&str, &str)],
+    ) -> (Live, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        // Attaching reads the transcript, so every mock here answers it even
+        // when the verb under test does not.
+        let mut pairs = pairs.to_vec();
+        pairs.push(("get_session_entries", r#"{"entries":[]}"#));
+        let (mock, seen) = crate::rpc::grpc_client::tests::api_mock_answering(&pairs);
+        let addr = crate::rpc::grpc_client::tests::spawn_api_mock(mock).await;
+        let (live, _events) = Live::attach(&addr, Some("s1"), false, None)
+            .await
+            .expect("attach to the mock agent");
+        (live, seen)
+    }
+
+    /// `/fusion` asks the agent for the switch **before** it says anything, and
+    /// its three answers differ: off is the notice and no draft, on with no
+    /// subject opens the composer, on with a subject is a prompt like any other.
+    #[tokio::test]
+    async fn the_fusion_verb_reads_the_switch_before_it_opens_the_composer() {
+        // Off: refused in words, and nothing staged — a draft the reader fills
+        // before finding out is the failure this arm exists to avoid.
+        let off = fusion_settings(false);
+        let (mut live, _seen) = live_and_seen(&[
+            ("get_state", r#"{"sessionId":"s1"}"#),
+            ("get_fusion_settings", off.as_str()),
+        ])
+        .await;
+        assert!(matches!(live.command("/fusion").await, Outcome::Continue));
+        assert_eq!(live.fusion_enabled, Some(false));
+        assert_eq!(
+            live.notice.as_deref(),
+            Some(t(live.language(), Key::FusionDisabled))
+        );
+        assert_eq!(
+            live.draft.editor.text(),
+            "",
+            "a refused /fusion staged a draft"
+        );
+        live.client.disconnect();
+
+        // On, no subject: the composer is opened for one and no prompt is sent.
+        let on = fusion_settings(true);
+        let (mut live, seen) = live_and_seen(&[
+            ("get_state", r#"{"sessionId":"s1"}"#),
+            ("get_fusion_settings", on.as_str()),
+        ])
+        .await;
+        live.command("/fusion").await;
+        assert_eq!(live.fusion_enabled, Some(true));
+        assert!(live.notice.is_none(), "{:?}", live.notice);
+        assert_eq!(live.draft.editor.text(), "/fusion ");
+        assert_eq!(
+            live.draft.cursor, 8,
+            "the cursor is not where the subject goes"
+        );
+        assert!(
+            !seen.lock().unwrap().iter().any(|kind| kind == "prompt"),
+            "a bare /fusion sent something"
+        );
+        live.client.disconnect();
+
+        // On, with a subject: it leaves as the prompt it is, `/fusion` and all —
+        // the agent's own verb is the one that reads it.
+        let (mut live, seen) = live_and_seen(&[
+            ("get_state", r#"{"sessionId":"s1"}"#),
+            ("get_fusion_settings", on.as_str()),
+            // The client gates a `/fusion` prompt on the host's own capability
+            // answer, so a subject only leaves when the agent says it can run
+            // one (`grpc_client::prompt`).
+            ("get_fusion_status", r#"{"enabled":true,"available":true}"#),
+            (
+                "prompt",
+                r#"{"run_id":"r-1","run_epoch":1,"accepted_state":"running"}"#,
+            ),
+        ])
+        .await;
+        live.command("/fusion why did the release build fail").await;
+        let sent = seen.lock().unwrap().clone();
+        assert!(
+            sent.iter().any(|kind| kind == "prompt"),
+            "the subject never left: {sent:?}"
+        );
+        assert_eq!(
+            live.draft.editor.text(),
+            "",
+            "the sent subject stayed in the composer"
+        );
+        live.client.disconnect();
+    }
+
+    /// `/fusion-settings` is the terminal face of the page the desktop edits: no
+    /// arguments prints what the agent holds, a flag is one
+    /// `update_fusion_settings` carrying it, and a flag the rule refuses is
+    /// reported instead of sent.
+    #[tokio::test]
+    async fn the_fusion_settings_verb_prints_the_settings_and_sends_a_patch() {
+        let current = fusion_settings(true);
+        let (mut live, seen) = live_and_seen(&[
+            ("get_state", r#"{"sessionId":"s1"}"#),
+            ("get_fusion_settings", current.as_str()),
+        ])
+        .await;
+        live.command("/fusion-settings").await;
+        assert!(live.notice.is_none(), "{:?}", live.notice);
+        let printed = live
+            .chat
+            .last_message()
+            .map(|message| message.content.clone())
+            .unwrap_or_default();
+        assert!(
+            printed.contains("\"revision\""),
+            "the settings printed as nothing: {printed:?}"
+        );
+        assert!(printed.contains("\"enabled\": true"), "{printed:?}");
+        assert_eq!(
+            live.fusion_enabled,
+            Some(true),
+            "the switch the settings name was not adopted"
+        );
+        assert!(
+            !seen
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|kind| kind == "update_fusion_settings"),
+            "a read wrote the settings back"
+        );
+        live.client.disconnect();
+
+        // `--disable` is a patch, and the answer to the patch is what prints.
+        let patched = fusion_settings(false);
+        let (mut live, seen) = live_and_seen(&[
+            ("get_state", r#"{"sessionId":"s1"}"#),
+            ("get_fusion_settings", current.as_str()),
+            ("update_fusion_settings", patched.as_str()),
+        ])
+        .await;
+        live.command("/fusion-settings --disable").await;
+        assert!(live.notice.is_none(), "{:?}", live.notice);
+        assert!(
+            seen.lock()
+                .unwrap()
+                .iter()
+                .any(|kind| kind == "update_fusion_settings"),
+            "the patch never left"
+        );
+        assert_eq!(live.fusion_enabled, Some(false));
+        let printed = live
+            .chat
+            .last_message()
+            .map(|message| message.content.clone())
+            .unwrap_or_default();
+        assert!(printed.contains("\"enabled\": false"), "{printed:?}");
+        live.client.disconnect();
+
+        // A flag the rule does not know costs no round trip: the error is the
+        // notice, and nothing is written.
+        let (mut live, seen) = live_and_seen(&[
+            ("get_state", r#"{"sessionId":"s1"}"#),
+            ("get_fusion_settings", current.as_str()),
+        ])
+        .await;
+        live.command("/fusion-settings --toppings cheese").await;
+        let notice = live.notice.clone().unwrap_or_default();
+        assert!(
+            notice.contains("Unknown Fusion settings option"),
+            "an unknown flag was not named: {notice:?}"
+        );
+        assert!(
+            !seen
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|kind| kind == "update_fusion_settings"),
+            "a refused patch still reached the agent"
+        );
+        live.client.disconnect();
+
+        // An agent that will not answer is the error the reader needs, not a
+        // settings page drawn from assumptions.
+        let (mock, _seen) = crate::rpc::grpc_client::tests::api_mock_failing(
+            &[
+                ("get_state", r#"{"sessionId":"s1"}"#),
+                ("get_session_entries", r#"{"entries":[]}"#),
+            ],
+            "get_fusion_settings",
+            "fusion settings are unavailable",
+        );
+        let addr = crate::rpc::grpc_client::tests::spawn_api_mock(mock).await;
+        let (mut live, _events) = Live::attach(&addr, Some("s1"), false, None)
+            .await
+            .expect("attach to the mock agent");
+        live.command("/fusion-settings").await;
+        let notice = live.notice.clone().unwrap_or_default();
+        assert!(
+            notice.contains("fusion settings are unavailable"),
+            "{notice:?}"
+        );
+        live.client.disconnect();
+    }
+
+    /// `/fusion-log` walks the pages the agent hands out and prints them as one
+    /// message: the walk is the loop, a page that does not advance ends it, and a
+    /// refusal is the notice.
+    #[tokio::test]
+    async fn the_fusion_log_verb_pages_the_discussion_and_reports_a_refusal() {
+        // Two pages, the second starting where the first said it would: the walk
+        // is the loop and the cursor it carries is the agent's own. This mock
+        // answers per offset — a table keyed by command type alone hands every
+        // page of a walk the same body, which is why the advancing arm and the
+        // failing-page arm had no fixture.
+        let (mock, seen) = crate::rpc::grpc_client::tests::api_mock_per_page(
+            &[
+                ("get_state", r#"{"sessionId":"s1"}"#),
+                ("get_session_entries", r#"{"entries":[]}"#),
+            ],
+            &[
+                (
+                    "get_fusion",
+                    0,
+                    r#"{"transcript":"line one\n","next_offset":9,"total_bytes":40}"#,
+                ),
+                (
+                    "get_fusion",
+                    9,
+                    r#"{"transcript":"line two\n","next_offset":40,"total_bytes":40}"#,
+                ),
+            ],
+            &[],
+        );
+        let addr = crate::rpc::grpc_client::tests::spawn_api_mock(mock).await;
+        let (mut live, _events) = Live::attach(&addr, Some("s1"), false, None)
+            .await
+            .expect("attach to the mock agent");
+        live.command("/fusion-log run-7").await;
+        assert!(live.notice.is_none(), "{:?}", live.notice);
+        let printed = live
+            .chat
+            .last_message()
+            .map(|message| message.content.clone())
+            .unwrap_or_default();
+        assert!(
+            printed.contains("line one") && printed.contains("line two"),
+            "the log is one message and both pages are in it: {printed:?}"
+        );
+        let reads = seen
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|kind| *kind == "get_fusion")
+            .count();
+        assert_eq!(reads, 2, "the walk costs one read per page ({reads})");
+        live.client.disconnect();
+
+        // A cursor that comes back where it was is the agent saying "that is
+        // it": the walk stops instead of reading the same page for ever.
+        let page = r#"{"transcript":"line one\n","next_offset":9,"total_bytes":40}"#;
+        let (mut live, seen) =
+            live_and_seen(&[("get_state", r#"{"sessionId":"s1"}"#), ("get_fusion", page)]).await;
+        live.command("/fusion-log run-7").await;
+        assert!(live.notice.is_none(), "{:?}", live.notice);
+        let reads = seen
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|kind| *kind == "get_fusion")
+            .count();
+        assert_eq!(
+            reads, 2,
+            "a stuck cursor is read once more, then left alone"
+        );
+        live.client.disconnect();
+
+        // A page *after* the first that fails is reported inside the log the
+        // reader already has: half a discussion is still the discussion, and the
+        // sentence says which half is missing.
+        let (mock, _seen) = crate::rpc::grpc_client::tests::api_mock_per_page(
+            &[
+                ("get_state", r#"{"sessionId":"s1"}"#),
+                ("get_session_entries", r#"{"entries":[]}"#),
+            ],
+            &[(
+                "get_fusion",
+                0,
+                r#"{"transcript":"line one\n","next_offset":9,"total_bytes":40}"#,
+            )],
+            &[("get_fusion", 9, "the discussion was rotated away")],
+        );
+        let addr = crate::rpc::grpc_client::tests::spawn_api_mock(mock).await;
+        let (mut live, _events) = Live::attach(&addr, Some("s1"), false, None)
+            .await
+            .expect("attach to the mock agent");
+        live.command("/fusion-log run-7").await;
+        let printed = live
+            .chat
+            .last_message()
+            .map(|message| message.content.clone())
+            .unwrap_or_default();
+        assert!(
+            printed.contains("line one") && printed.contains("the discussion was rotated away"),
+            "the page that worked and the page that failed are both in the log: {printed:?}"
+        );
+        live.client.disconnect();
+
+        // A page with no transcript at all is still an answer: the verb prints
+        // what it got rather than an empty message with a silent gap.
+        let (mut live, _seen) = live_and_seen(&[
+            ("get_state", r#"{"sessionId":"s1"}"#),
+            ("get_fusion", r#"{"next_offset":4,"total_bytes":4}"#),
+        ])
+        .await;
+        live.command("/fusion-log run-7").await;
+        assert!(live.notice.is_none(), "{:?}", live.notice);
+        let printed = live
+            .chat
+            .last_message()
+            .map(|message| message.content.clone())
+            .unwrap_or_default();
+        assert!(
+            printed.contains("next_offset"),
+            "a page with no transcript printed nothing of it: {printed:?}"
+        );
+        live.client.disconnect();
+
+        // No argument is the discussion's own progress, not a transcript: the
+        // verb asks for the whole thing and lets the panel word it.
+        let (mut live, _seen) = live_and_seen(&[
+            ("get_state", r#"{"sessionId":"s1"}"#),
+            (
+                "get_fusion",
+                r#"{"transcript":"line one\n","next_offset":9,"total_bytes":9}"#,
+            ),
+        ])
+        .await;
+        live.command("/fusion-log").await;
+        assert!(live.notice.is_none(), "{:?}", live.notice);
+        let printed = live
+            .chat
+            .last_message()
+            .map(|message| message.content.clone())
+            .unwrap_or_default();
+        assert!(!printed.is_empty(), "an empty log printed nothing at all");
+        live.client.disconnect();
+
+        // A transcript that is itself JSON is pretty-printed rather than dumped
+        // on one line, which is what a `--json` discussion answers.
+        let (mut live, _seen) = live_and_seen(&[
+            ("get_state", r#"{"sessionId":"s1"}"#),
+            (
+                "get_fusion",
+                r#"{"transcript":"{\"a\":1}","next_offset":7,"total_bytes":7}"#,
+            ),
+        ])
+        .await;
+        live.command("/fusion-log run-7").await;
+        assert!(live.notice.is_none(), "{:?}", live.notice);
+        let printed = live
+            .chat
+            .last_message()
+            .map(|message| message.content.clone())
+            .unwrap_or_default();
+        assert!(
+            printed.contains("\"a\": 1"),
+            "the JSON transcript was not laid out: {printed:?}"
+        );
+        live.client.disconnect();
+
+        // An agent that has no such run is the notice, with its own words.
+        let (mock, _seen) = crate::rpc::grpc_client::tests::api_mock_failing(
+            &[
+                ("get_state", r#"{"sessionId":"s1"}"#),
+                ("get_session_entries", r#"{"entries":[]}"#),
+            ],
+            "get_fusion",
+            "no discussion for run-7",
+        );
+        let addr = crate::rpc::grpc_client::tests::spawn_api_mock(mock).await;
+        let (mut live, _events) = Live::attach(&addr, Some("s1"), false, None)
+            .await
+            .expect("attach to the mock agent");
+        live.command("/fusion-log run-7").await;
+        let notice = live.notice.clone().unwrap_or_default();
+        assert!(notice.contains("no discussion for run-7"), "{notice:?}");
+        live.client.disconnect();
+    }
+
     /// The stream events the transcript reads, one row per kind: what each does
     /// to the activity row, the tool count, the queue or the transcript.
     #[tokio::test]
