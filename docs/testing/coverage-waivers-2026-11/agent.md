@@ -1341,6 +1341,23 @@ incomplete. Measured in isolation: exactly rows 1909-1923 flip. `r13` at `2b31c8
 of 97 883 (97.763 %)**, lib green (3256 passed, 148.35 s), wall 242 s, `run_loop.rs` **-13** with no
 ambient drift on the touched file.
 
+### Both "legacy branch" blocks are unreachable the same way (`fork.rs` 343-402, `compaction_ops.rs` 53-123)
+
+Two files keep a legacy source/receipt branch for old databases, and neither can be entered through
+its public entry point. Measured, not assumed:
+
+- `fork.rs`: a parent whose `session_formats` row is deleted (`storage_format == 1`, asserted) is
+  **format 2 by the time the source is chosen** — `before=1 after=2` around `create_fork`.
+- `compaction_ops.rs`: the same fixture shape (`storage_format == 1` asserted right before the call)
+  leaves rows 53-81 and 101-123 dark; the isolated run covers 44-52 and 82-100 and **nothing** in the
+  legacy body.
+
+The common cause is that the entry point (`ensure_execution_allowed` → session load) migrates a legacy
+session before the branch is reached, and each of these functions has exactly one caller. ~41 + 60
+rows are waived on that measurement; the fork case is pinned by
+`a_legacy_parent_forks_once_and_replays_its_own_request`, which asserts the migration so it cannot
+silently change.
+
 ### The flake was a shared home, not a slow suite
 
 `delete_session_reports_a_fusion_cleanup_storage_failure_as_delete_failed` drives the

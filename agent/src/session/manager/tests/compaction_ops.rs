@@ -159,3 +159,22 @@ fn claiming_an_unknown_session_and_finishing_nothing_are_refused() {
         "{message}"
     );
 }
+
+/// The receipt key is content-addressed: the same value hashes the same whatever
+/// order its keys arrived in, and any change to the value changes the key. That
+/// is what makes a replayed claim recognisable without storing the input.
+#[test]
+fn compaction_hashes_are_canonical_and_change_with_the_value() {
+    let ordered = serde_json::json!({"a": 1, "b": {"c": [1, 2]}});
+    let shuffled = serde_json::json!({"b": {"c": [1, 2]}, "a": 1});
+    let first = crate::session::compaction_ops::canonical_hash(&ordered).expect("a digest");
+    let second = crate::session::compaction_ops::canonical_hash(&shuffled).expect("a digest");
+    assert_eq!(first, second, "key order must not change the key");
+    assert_eq!(first.len(), 64, "sha256 in hex: {first}");
+
+    let changed = crate::session::compaction_ops::canonical_hash(
+        &serde_json::json!({"a": 1, "b": {"c": [1, 3]}}),
+    )
+    .expect("a digest");
+    assert_ne!(first, changed, "a changed value must change the key");
+}
