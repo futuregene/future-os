@@ -1299,12 +1299,72 @@ DeepSeek refusal test next to an extended one (duplicate behaviour); waiving `17
 the "cannot fail" claim, which the `.expect()` above disproves; reporting the raw row diff (it would
 have claimed `2603` as closed and `2626` as a new hole).
 
-## Waived (218 rows, re-derived from `final17.info`)
+## 2026-12 round 18: four refusals the request never reached, and a total that rose on purpose
+
+`DA:0` for `agent/src` went **1985 → 1994** (`final17` → `final18`, 98 997 executable rows,
+**97.986 %**). Four rows are this round's; the number **rose** because the band (below) happened to
+land on its red side, so the headline is not the work. Per file: `llm/mod.rs` closed 5 / opened 0
+(`258`, `290`, `442`, `535`, and `632` — a known flipper), and 14 rows opened in three files this
+round never touched (`providers.rs` 9, `mcp_storage.rs` 3, `rules.rs` 2). So the row arithmetic is
+closed 5 (four mine, plus flipper `632`) and opened 14, net **+9** — 1985 + 9 = 1994.
+
+**`llm/mod.rs:535` (1 row) — a provider that accepts the connection and then says nothing.**
+`[RESPONSE_TIMEOUT] … before response headers` is what a user sees when the model "hangs", and no
+test had produced it. The fixture (`stream_wait_tests.rs`) accepts, reads the request headers, pulls
+a oneshot, and then never writes; the test pauses tokio time only **after** the request arrived,
+advances `llm_idle_timeout_secs() + 1`, and polls with `futures::poll!` under a bounded yield count
+to reach the `Err`. It asserts the marker, the "before response headers" phase, and the `"{N}
+seconds"` budget — then joins the server thread, which only returns once the client has closed the
+connection, so "the client really gave up" is observed rather than assumed.
+
+**`llm/mod.rs:442` (1 row) — the documented Anthropic version.** A compatible endpoint reached with
+`AnthropicApiKey` auth has no protocol block to read the version from, so the adapter defaults it.
+The test sets that auth on a non-Anthropic target, plants a conflicting `anthropic-version` route
+header, and asserts the **bytes on the socket**: `anthropic-version: 2023-06-01`, `x-api-key` is the
+route's key, and neither `1999-01-01` nor `authorization:` appears.
+
+**`llm/mod.rs:290` (1 row) — a model that advertises no output ceiling.** `capped` is
+`min(budget, model_limit)` when the capability is positive and the budget unchanged otherwise;
+clamping against `0` would send `max_tokens: 0`, which providers reject — a run dying for a
+capability the model simply did not advertise. The test drives it on the wire (`max_tokens: 512`) and
+carries its own control in the same case: the next call, against a model that declares 2 000, is
+still clamped from 4 000 to 2 000. Without that control the assertion would pass on an implementation
+that ignores capabilities entirely.
+
+**`llm/mod.rs:258` (1 row) — a live model whose protocol cannot be built.** The `?` on
+`ResolvedModelTarget::from_model` in `target_for_request` had never returned `Err`. A registry model
+with `api: "carrier-pigeon"` resolves fine and fails at build time; the test asserts the message
+names the provider, the model and the unsupported protocol. The control rewrites the same client's
+registry to a buildable model and streams successfully — so the refusal is attributable to the
+model, not to the client, and the server sees exactly one request.
+
+**Fixture cost: 0.** 246 added rows across two files, none dark — measured by intersecting the new
+`git diff -U0` ranges with `final18`'s dark set, because **appended rows never show up as "opened"**
+in a round-to-round diff. That is the r17 lesson applied in the other direction: a raw diff cannot
+see a self-inflicted cost either.
+
+**The band, this round, on its red side.** `providers.rs` 9 (`418-423`, `437-439`), `mcp_storage.rs`
+3 (`458`, `460`, `462`), `rules.rs` 2 (`705`, `706`), `llm/mod.rs` 1 closed (`632`) — the same rows
+that closed or opened in the preceding rounds, in files this round did not touch. Nothing was
+subtracted for them, which is why the headline DA:0 rose while four real refusals were closed.
+
+**Gate.** `cargo fmt -p future-agent --check` rc=0, `cargo clippy -p future-agent --all-targets --
+-D warnings` rc=0 on Homebrew cargo **1.96.0**; plain `cargo test -p future-agent --lib` with `HOME`
+pinned to the worktree's `target/test-home` and `ulimit -n 8192`. Instrumented `lib_bins` in the
+measurement: 3274 passed, 7 ignored, rc=0 (the 4 new tests are in that count).
+
+**Rejected.** Asserting `max_tokens` on a clamped-only path (it cannot distinguish "capability
+respected" from "capability ignored" — hence the in-test control); asserting the built header map for
+`442` instead of the socket bytes; waiting on real wall-clock for `535` (tokio time is paused after
+the request arrives, so the test finishes in 0.01 s instead of 300 s); and reporting the round as
+"DA:0 improved" — it did not, and the section says so.
+
+## Waived (218 rows, re-derived from `final18.info`)
 
 The header number is no longer the sum of the `lines` column: it is what the two checkers read out of
 the lcov. `waiver-check.py` re-derives **211** dark rows across W1–W18 and `arms-check.py`
-re-derives **7** for the assertion-arm class (row 11), so 211 + 7 = **218** of 1985 `DA:0` rows are
-exempted on macOS and **1767** are open. (The sentence had said "of 2239 ... 2027 are open" from
+re-derives **7** for the assertion-arm class (row 11), so 211 + 7 = **218** of 1994 `DA:0` rows are
+exempted on macOS and **1776** are open. (The sentence had said "of 2239 ... 2027 are open" from
 round 8 through round 13: each round updated this heading and its own section but not these two
 numbers, so the second one silently described `final8`. Round 14 re-read both from the lcov.) Round 5 retired four rows and re-anchored one; round 6 added
 one waiver (W16, `compaction_ops.rs`, 68 rows) and retired nothing — the round-5 and round-6 sections

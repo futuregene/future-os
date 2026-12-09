@@ -2187,3 +2187,41 @@ plain run on the same tree: **2 530 / 0** in 490.47 s. Artifacts
 `coverage/2026-12/host9b/{ledger7.info,ledger7.log}`,
 `coverage/2026-12/host4/{shadowproc.info,p10-1.log}`; recompute with
 `python3 /tmp/tot2.py coverage/2026-12/host9b/ledger7.info`.
+
+### 2026-12-10 — `fusion/review.rs` 28 → 11: every refusal names the field it objects to
+
+The validator's error text is what a model is asked to repair from, and the
+existing tests only asserted `is_err()` — so all nine messages were unmeasured.
+One test drives them and asserts the *field*, not just the failure:
+
+| mutation | message pinned |
+|---|---|
+| `responses[0].reason = "   "` | `responses[0].reason is empty` |
+| an objection quoting a sentence nobody wrote | `objections[0] requires a visible attributed quote` |
+| `self_review[0].original_quote = "I never wrote this"` | `… does not match` |
+| `updated_position = ""` | `needs updated_position and reason` |
+| expanded `summary_quote` not in the moderator map | `must identify a visible moderator statement` |
+| expanded `source_quote` not in any visible excerpt | `lacks a visible original source` |
+| a correction with blank text | `needs correction and reason` |
+| `additions[0].content = "   "` | `content is empty` |
+
+One incident worth recording for the next reader: the ledger's line numbers
+pointed at arms that had **already moved** — `305-311` was not the
+`original_quote` message but the `source_quote` one — so the first run of the
+test read 22 rather than the 11 it now reads. Line numbers in a ledger describe
+a commit, not a file; re-reading the source before writing the assertion is what
+caught it.
+
+The six ranges still dark are `strings`'s numeric-leaf arm (`122`) and
+`select_text`'s unproduced path forms (`180-184`, `187-188`, `191`, `206`,
+`209`) — each needs a packet shape the prompt builder never emits today.
+
+**Lane anchor at `6b777adc5`** (worktree reset to that commit before the pass):
+`host/src` **3 295 / 85 952**, from 3 414 / 85 756 — the denominator grew 196
+lines from other lanes landing in the same window, so the two anchors are not a
+like-for-like delta. Green instrumented pass: **2 534 passed / 0 failed / 15
+ignored** in 491.43 s, both legs `1 passed`; plain run on the same tree:
+**2 534 / 0** in 511.35 s. Artifacts
+`coverage/2026-12/host9b/{ledger8.info,ledger8.log}`,
+`coverage/2026-12/host4/{rev4.info,p11-1.log}`; recompute with
+`python3 /tmp/tot2.py coverage/2026-12/host9b/ledger8.info`.
