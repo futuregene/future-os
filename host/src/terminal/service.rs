@@ -209,7 +209,15 @@ mod tests {
                 session.wait_for_child_exit(Duration::from_secs(10)),
                 "the child must exit for this fixture to mean anything"
             );
-            info.id
+            // The reader thread records the exit a moment after the process is
+            // reaped; wait for the status the client will actually read.
+            for _ in 0..200 {
+                if session.info().status == super::super::super::session::Status::Exited {
+                    return info.id;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            panic!("the session never recorded its exit")
         }
 
         #[test]
@@ -352,6 +360,92 @@ mod tests {
                 "the same word the loopback routes use"
             );
             manager.close_thread("thread-exited");
+        }
+
+        /// The one entry point the other five tests cannot reach: `create`
+        /// resolves its directory and shell through the store, so a fixture has
+        /// to seed a conversation to drive it. Two things matter to a client: a
+        /// poll-only one that never resized still gets a usable shell (`0` means
+        /// "not stated"), and a stated size is kept.
+        #[test]
+        fn a_create_without_a_stated_size_falls_back_to_the_size_clients_have_always_seen() {
+            use crate::store::test_support::{seed_thread, seed_workspace};
+            use crate::test_support::agent::TestHome;
+
+            let _pty = fixture::pty_heavy_guard();
+            let home = TestHome::new("terminal-create-size");
+            let workspace = seed_workspace(home.path(), "term-size");
+            let thread = seed_thread(&workspace.id, Some("sess-create-size"));
+            let manager = Manager::new();
+
+            let poll_only =
+                <Manager as TerminalService>::create(&manager, &thread.id, Some("poll-only"), 0, 0)
+                    .expect("a shell at the default size");
+            assert_eq!(
+                (poll_only.cols, poll_only.rows),
+                (80, 24),
+                "0 means the client never stated a size"
+            );
+            assert_eq!(poll_only.title, "poll-only");
+            assert_eq!(poll_only.thread_id, thread.id);
+            assert_eq!(poll_only.status, "running");
+            assert!(
+                !poll_only.cwd.is_empty(),
+                "the directory the shell started in travels back"
+            );
+
+            let stated = <Manager as TerminalService>::create(&manager, &thread.id, None, 132, 43)
+                .expect("a shell at the stated size");
+            assert_eq!(
+                (stated.cols, stated.rows),
+                (132, 43),
+                "a stated size is kept verbatim"
+            );
+
+            manager.close_thread(&thread.id);
+        }
+
+        /// A conversation that cannot host a shell answers with the loopback
+        /// code, and an unknown conversation keeps its sentence — the client
+        /// branches on the first and shows the second.
+        #[test]
+        fn a_create_answers_the_loopback_code_for_a_conversation_that_cannot_host_a_shell() {
+            use crate::store::test_support::{seed_thread, seed_workspace};
+            use crate::test_support::agent::TestHome;
+
+            let _pty = fixture::pty_heavy_guard();
+            let home = TestHome::new("terminal-create-refused");
+            let workspace = seed_workspace(home.path(), "term-refused");
+            let thread = seed_thread(&workspace.id, Some("sess-create-refused"));
+            let manager = Manager::new();
+
+            // `readonly` is an ordinary column and the store offers no
+            // transition for it, so the fixture flags it over a raw connection —
+            // the same way `terminal::cwd`'s own read-only fixture does.
+            let db = future_app_settings::app_db_path().expect("db path");
+            let conn = rusqlite::Connection::open(db).expect("open db");
+            let flagged = conn
+                .execute(
+                    "UPDATE threads SET readonly = 1 WHERE id = ?1",
+                    [&thread.id],
+                )
+                .expect("mark read-only");
+            assert_eq!(flagged, 1, "the thread row must actually be flagged");
+            drop(conn);
+
+            let refusal = <Manager as TerminalService>::create(&manager, &thread.id, None, 80, 24)
+                .expect_err("a read-only conversation accepts no shells");
+            assert_eq!(refusal.code(), "THREAD_READONLY");
+
+            let unknown =
+                <Manager as TerminalService>::create(&manager, "thread_missing", None, 80, 24)
+                    .expect_err("an unknown conversation is not a shell host");
+            assert_eq!(unknown.code(), "TERMINAL_UNAVAILABLE");
+            assert!(
+                unknown.message().starts_with("THREAD_NOT_FOUND: "),
+                "the loopback sentence travels with the refusal: {}",
+                unknown.message()
+            );
         }
     }
 }
