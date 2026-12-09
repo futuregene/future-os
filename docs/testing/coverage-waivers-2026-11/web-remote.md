@@ -841,8 +841,9 @@ rows 82  closed 0  missed 82  drifted 0
 ```bash
 python3 coverage/2026-12/web/waiver-audit.py \
   coverage/2026-12/web6/final/lcov.info --docs docs/testing/coverage-waivers-2026-11
-# rows 81  closed 0  missed 81  drifted 0
+# rows 80  closed 0  missed 80  drifted 0
 ```
 
-`closed 0` 现在是**真的**：唯一"该行已有命中"的条目（`useThreadCompaction.ts:31`）本轮
-已从表里退役，剩下的 81 条每一条的行号都在当前源码里存在且仍是 `DA:0`。
+`closed 0` 现在是**真的**：两条"该行已有命中"的条目（`useThreadCompaction.ts:31`、
+`useRemoteTimeline.ts:1085`）本轮已从表里退役，两份台账合计剩 80 条，每一条的行号都在
+当前源码里存在且仍是 `DA:0`。
