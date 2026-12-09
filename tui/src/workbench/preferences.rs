@@ -670,11 +670,11 @@ mod tests {
         unique.dedup();
         assert_eq!(unique.len(), ids.len(), "two actions share an id: {ids:?}");
         for action in ACTIONS {
+            let id = action.id();
             assert_eq!(
-                Action::from_id(action.id()),
+                Action::from_id(id),
                 Some(action),
-                "the id {:?} should read back as the action it names",
-                action.id()
+                "the id {id:?} should read back as the action it names"
             );
         }
     }
@@ -736,6 +736,45 @@ mod tests {
             restored.key(Action::Palette),
             Action::Palette.default_key(),
             "a JSON array is not a bindings object"
+        );
+    }
+
+    /// An entry that names no action, or names one with a non-string chord, is
+    /// skipped: a hand-edited file must not lose the rest of its bindings.
+    #[test]
+    fn an_entry_that_names_nothing_is_skipped() {
+        let dir = tempfile::tempdir().expect("a scratch directory");
+        let path = dir.path().join("keys.json");
+        std::fs::write(
+            &path,
+            br#"{"noSuchAction": "ctrl+j", "help": 3, "commandPalette": "ctrl+j"}"#,
+        )
+        .expect("write the bindings file");
+        let restored = Keybindings::load(&path);
+        assert_eq!(
+            restored.key(Action::Palette),
+            "ctrl+j",
+            "the one valid entry still lands"
+        );
+        assert_eq!(
+            restored.overrides.len(),
+            1,
+            "the two unusable entries are skipped: {:?}",
+            restored.overrides
+        );
+    }
+
+    /// A path with no parent has no directory to create; the save reports the
+    /// write failure instead of panicking on the missing parent.
+    #[test]
+    fn a_save_to_a_path_with_no_parent_reports_the_failure() {
+        let keys = Keybindings::default();
+        let error = keys
+            .save(Path::new("/"))
+            .expect_err("a directory is not a bindings file");
+        assert!(
+            !error.is_empty(),
+            "the failure should carry the platform's own sentence: {error:?}"
         );
     }
 
@@ -949,12 +988,12 @@ mod tests {
             if action.default_key().is_empty() {
                 continue;
             }
+            let chord = action.default_key();
             for other in &ACTIONS[index + 1..] {
                 assert_ne!(
-                    action.default_key(),
+                    chord,
                     other.default_key(),
-                    "{action:?} and {other:?} both default to {}",
-                    action.default_key()
+                    "{action:?} and {other:?} both default to {chord}"
                 );
             }
         }
