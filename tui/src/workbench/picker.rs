@@ -1096,20 +1096,27 @@ mod tests {
         // workspace — with a workspace column and without one.
         let sessions = rows(PickerKind::Sessions, "");
         assert_eq!(sessions.rows.len(), 2, "{:?}", sessions.rows);
-        let tails: Vec<String> = sessions
-            .rows
-            .iter()
-            .map(|row| match row {
-                PickerRow::Item { detail, .. } => detail.clone(),
-                other => panic!("{other:?}"),
-            })
-            .collect();
+        let mut tails: Vec<String> = Vec::new();
+        for row in &sessions.rows {
+            if let PickerRow::Item { detail, .. } = row {
+                tails.push(detail.clone());
+            }
+        }
+        let first = format!("{:?}", tails[0]);
         assert!(
             tails[0].ends_with("2h") && !tails[0].contains(" · 2h"),
-            "a missing workspace leaves the age on its own: {:?}",
-            tails[0]
+            "a missing workspace leaves the age on its own: {first}"
         );
         assert_eq!(tails[1].trim_end(), "future-os · 5m");
+        // Every listed row without a workspace: the column is zero wide, so the
+        // age stands alone with no padding at all.
+        let bare = rows(PickerKind::Sessions, "no workspace");
+        assert_eq!(bare.rows.len(), 1, "{:?}", bare.rows);
+        assert!(
+            matches!(&bare.rows[0], PickerRow::Item { detail, .. } if detail == "2h"),
+            "a zero-width workspace column spends no separator: {:?}",
+            bare.rows
+        );
 
         // A filter that matches no level, and one that matches no tier: the
         // list has no items rather than one unlabelled row.
