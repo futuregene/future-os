@@ -277,6 +277,86 @@ mod tests {
         );
     }
 
+    /// The other half of every line above: an Agent that answers, a task that is
+    /// scheduled, and a skill that is installed. Without it the whole view was
+    /// only ever measured on a machine where nothing exists, so every "there is
+    /// something" branch was a claim rather than a measurement.
+    #[tokio::test]
+    async fn the_view_reads_a_running_agent_a_scheduled_task_and_an_installed_skill() {
+        let _guard = lock_env().await;
+        let _home = EnvGuard::temp_home();
+
+        // A skill is a directory with a `SKILL.md`; the count does not read the
+        // catalogue, so nothing here needs the platform.
+        let skills = crate::commands::skills::skills_dir();
+        std::fs::create_dir_all(skills.join("a-skill")).expect("skill directory");
+        std::fs::write(skills.join("a-skill").join("SKILL.md"), "# a skill\n").expect("SKILL.md");
+
+        // A real scheduled task, written by the command that writes them.
+        let (task_out, _task_captured) = Output::memory();
+        crate::commands::task::task(
+            Some("add"),
+            &[
+                "--name",
+                "nightly",
+                "--command",
+                "true",
+                "--cwd",
+                "/tmp",
+                "--daily",
+            ]
+            .iter()
+            .map(|value| (*value).to_string())
+            .collect::<Vec<_>>(),
+            &task_out,
+        )
+        .await
+        .expect("a daily command task is a valid task");
+
+        let mut agent = crate::test_server::MockAgent::default();
+        agent.responses.insert(
+            "list_sessions".into(),
+            serde_json::json!({"sessions": [{"id": "s1", "updatedAtMs": now_ms() - 120_000}]})
+                .to_string(),
+        );
+        let address = crate::test_server::spawn_mock(agent).await;
+        let _addr = EnvGuard::set(&[(
+            "FUTURE_AGENT_GRPC_ADDR",
+            std::ffi::OsString::from(address.clone()),
+        )]);
+
+        let (out, captured) = Output::memory();
+        home(&out).await;
+        let text = String::from_utf8(captured.out.lock().unwrap().clone()).unwrap();
+
+        assert!(
+            text.contains(&format!("agent:       running ({address})")),
+            "a reachable Agent is named by the endpoint that answered ({address}), got:\n{text}"
+        );
+        assert!(
+            text.contains("sessions:    1 total, newest 2m ago"),
+            "the newest conversation's age should be spelled out, got:\n{text}"
+        );
+        assert!(
+            text.contains("tasks:       1 enabled, next \"nightly\" in "),
+            "a scheduled task should name itself and its next run, got:\n{text}"
+        );
+        assert!(
+            text.contains("skills:      1 installed ("),
+            "an installed skill should be counted, got:\n{text}"
+        );
+        // Nothing is broken, so the "start the agent" hint is gone and the
+        // count says so.
+        assert!(
+            !text.contains("Run `future agent` to start the agent."),
+            "a running Agent must not be reported as one to start, got:\n{text}"
+        );
+        assert!(
+            text.contains("help[4]:"),
+            "four hints remain once the Agent runs, got:\n{text}"
+        );
+    }
+
     /// An empty home is a definitive state, not a blank line: the two lines a
     /// fresh install could otherwise render as empty say what to run.
     #[tokio::test]
