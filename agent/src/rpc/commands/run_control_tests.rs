@@ -1034,3 +1034,155 @@ fn prompt_reports_busy_configuration_error() {
         .unwrap()
         .contains("run configuration is busy"));
 }
+
+#[test]
+fn release_queued_run_requires_a_run_id() {
+    let state = make_app_state();
+    let resp = parse_response(&handle_command_internal(
+        &state,
+        make_cmd("release_queued_run"),
+    ));
+    assert_eq!(resp["success"], false);
+    assert_eq!(resp["error_code"], "run_not_held");
+    assert_eq!(resp["error"], "run_id is required");
+    assert_eq!(resp["error_data"], serde_json::json!({}));
+}
+
+/// Releasing names one parked prompt. A run the queue is not holding must be
+/// reported as such — and the run it *is* holding must still be releasable, so
+/// the answer is about which id was asked for, not about the shape of any id.
+#[test]
+fn release_queued_run_reports_a_run_it_is_not_holding() {
+    let state = make_app_state();
+    let session = state.get_session("default").unwrap();
+    session
+        .read()
+        .runtime
+        .begin(Some("run-active"), Some("request-active"))
+        .unwrap();
+
+    let mut prompt = make_cmd("prompt");
+    prompt.message = "left behind".to_string();
+    prompt.busy_policy = "enqueue_if_busy".to_string();
+    prompt.requested_run_id = "run-held".to_string();
+    assert_eq!(
+        parse_response(&handle_command_internal(&state, prompt))["success"],
+        true
+    );
+
+    // Park it the way the idle boundary does, without waiting an hour.
+    session
+        .read()
+        .scheduler
+        .test_backdate("run-held", std::time::Duration::from_secs(3_600));
+    assert_eq!(
+        session
+            .read()
+            .scheduler
+            .park_stale(crate::runtime::QueueBoundary::Idle)
+            .len(),
+        1
+    );
+    assert!(session.read().scheduler.is_held("run-held"));
+
+    let mut ghost = make_cmd("release_queued_run");
+    ghost.run_id = "run-ghost".to_string();
+    let resp = parse_response(&handle_command_internal(&state, ghost));
+    assert_eq!(resp["success"], false);
+    assert_eq!(resp["error_code"], "run_not_held");
+    assert_eq!(resp["error_data"]["run_id"], "run-ghost");
+    assert!(
+        resp["error"].as_str().unwrap().contains("is not queued"),
+        "the error names the id it could not find: {resp}"
+    );
+    assert!(
+        session.read().scheduler.is_held("run-held"),
+        "a refused release leaves the parked prompt parked"
+    );
+
+    let mut real = make_cmd("release_queued_run");
+    real.run_id = "run-held".to_string();
+    let resp = parse_response(&handle_command_internal(&state, real));
+    assert_eq!(resp["success"], true, "{resp}");
+    assert_eq!(resp["data"]["state"], "released");
+    assert_eq!(resp["data"]["run_id"], "run-held");
+    assert!(!session.read().scheduler.is_held("run-held"));
+}
+
+/// Correcting a waiting prompt must respect the same size ceilings as sending
+/// one: an edit that would push the request (or the queue) past its budget is
+/// refused, and the words already queued are left exactly as they were.
+#[test]
+fn edit_queued_run_refuses_a_message_past_the_request_limit() {
+    let state = make_app_state();
+    let session = state.get_session("default").unwrap();
+    session
+        .read()
+        .runtime
+        .begin(Some("run-active"), Some("request-active"))
+        .unwrap();
+    let mut prompt = make_cmd("prompt");
+    prompt.message = "queued 1".to_string();
+    prompt.busy_policy = "enqueue_if_busy".to_string();
+    prompt.requested_run_id = "run-1".to_string();
+    assert_eq!(
+        parse_response(&handle_command_internal(&state, prompt))["success"],
+        true
+    );
+
+    let mut edit = make_cmd("edit_queued_run");
+    edit.run_id = "run-1".to_string();
+    edit.message = "x".repeat(crate::runtime::DEFAULT_REQUEST_BYTES + 1);
+    let resp = parse_response(&handle_command_internal(&state, edit));
+    assert_eq!(resp["success"], false);
+    assert_eq!(resp["error_code"], "request_too_large");
+    assert!(
+        resp["error_data"]["actual_bytes"].as_u64().unwrap()
+            > crate::runtime::DEFAULT_REQUEST_BYTES as u64
+    );
+    assert_eq!(
+        resp["error_data"]["limit_bytes"],
+        crate::runtime::DEFAULT_REQUEST_BYTES as u64
+    );
+    assert_eq!(
+        session.read().scheduler.queued()[0].payload["message"],
+        "queued 1",
+        "a refused edit leaves the queued words alone"
+    );
+}
+
+#[test]
+fn edit_queued_run_refuses_text_past_the_queue_byte_budget() {
+    // Small enough to admit the three-byte prompt, far too small for a rewrite.
+    let state = make_app_state_with(
+        test_session_dir(),
+        Arc::new(crate::runtime::GlobalQueueBudget::new(usize::MAX, 4_096)),
+    );
+    let session = state.get_session("default").unwrap();
+    session
+        .read()
+        .runtime
+        .begin(Some("run-active"), Some("request-active"))
+        .unwrap();
+    let mut prompt = make_cmd("prompt");
+    prompt.message = "abc".to_string();
+    prompt.busy_policy = "enqueue_if_busy".to_string();
+    prompt.requested_run_id = "run-1".to_string();
+    assert_eq!(
+        parse_response(&handle_command_internal(&state, prompt))["success"],
+        true
+    );
+
+    let mut edit = make_cmd("edit_queued_run");
+    edit.run_id = "run-1".to_string();
+    edit.message = "y".repeat(8_192);
+    let resp = parse_response(&handle_command_internal(&state, edit));
+    assert_eq!(resp["success"], false);
+    assert_eq!(resp["error_code"], "queue_memory_limit");
+    assert_eq!(resp["error_data"]["limit_bytes"], 4_096);
+    assert_eq!(
+        session.read().scheduler.queued()[0].payload["message"],
+        "abc",
+        "a refused edit leaves the queued words alone"
+    );
+}
