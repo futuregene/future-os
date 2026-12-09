@@ -217,7 +217,6 @@ filesystem, or a race that cannot be scheduled from a test.
 | 15 | `features/remote-peer/useRemoteTimeline.ts:810` | **W2** | session gate in `processEvent`: `if (readString(payload, "sessionId") !== sessionId)` then `return` | `useRemoteTimeline.test.ts` :: *ignores a pushed event that names another conversation* |
 | 16 | `features/remote-peer/useRemoteTimeline.ts:917` | **W5** | `() => !cancelled` passed as the read's `isCurrent` | `useRemoteTimeline.test.ts` :: *re-reads the record when a referenced body cannot be fetched* |
 | 17 | `features/remote-peer/useRemoteTimeline.ts:1075` | **W2** | `readRaw`'s `if (typeof value !== "object") return null` | `useRemoteTimeline.test.ts` :: *re-encodes a decoded body and ignores an absent one* |
-| 18 | `features/remote-peer/useRemoteTimeline.ts:1085` | **W8** | `readRaw`'s `catch { return null }` | `useRemoteTimeline.test.ts` :: *re-encodes a decoded body and ignores an absent one* |
 | 19 | `features/remote-peer/useRemoteTimeline.ts:1188` | **W2** | `readJson`'s non-object `return null` | `useRemoteTimeline.test.ts` :: *drops a frame whose payload or fields are the wrong shape* |
 | 20 | `features/remote-peer/useRemoteTimeline.ts:1191` | **W2** | `readJson`'s `if (typeof field !== "string") return field ?? null` | `useRemoteTimeline.test.ts` :: *re-encodes a decoded body and ignores an absent one* |
 | 21 | `features/remote-peer/useRemoteTimeline.ts:1196` | **W8** | `readJson`'s `catch { return null }` | `useRemoteTimeline.test.ts` :: *re-encodes a decoded body and ignores an absent one* |
@@ -228,7 +227,6 @@ filesystem, or a race that cannot be scheduled from a test.
 | 26 | `components/layout/OnboardingGate.tsx:209` | **W2** | `handleStart`'s `if (starting) return` — the start control is disabled while a login is in flight | `src/components/layout/OnboardingGate.test.tsx` :: *locks the gate and offers Cancel while a login is in flight* |
 | 27 | `features/agent/ApprovalPrompt.tsx:97` | **W2** | `decide`'s `if (deciding) return` — both answers carry `disabled={deciding}` | `src/features/agent/ApprovalPrompt.test.tsx` :: *approves and rejects once, showing the in-flight label* |
 | 28 | `features/agent/ApprovalPrompt.tsx:143` | **W2** | `confirmCapabilityRules`' `if (deciding \|\| !saveSuggestion?.rules) return` — the confirm control renders only with rules, and is disabled while deciding | `src/features/agent/ApprovalPrompt.test.tsx` :: *saves an edited workspace rule and then approves once* |
-| 29 | `features/agent/runtime/useThreadCompaction.ts:31` | **W2** | `compact`'s `if (!thread) return` — the compact action is offered only for a live thread | `src/features/agent/runtime/useThreadCompaction.test.ts` :: *settles cancellation while the request is still pending and handles a late rejection* |
 | 30 | `features/agent/useQuestionNav.ts:200` | **W2** | `landingOffset`'s `if (!container) return null` — the nav control is rendered with the scrolling container it measures | `src/features/agent/useQuestionNav.test.ts` (the container is a mount precondition of every case) |
 | 31 | `features/artifacts/ArtifactsPanel.tsx:58` | **W2** | `handleUpload`'s `if (uploading) return` — the upload control is disabled while an upload is outstanding | `src/features/artifacts/ArtifactsPanel.test.tsx` (the picker is only reachable while idle) |
 | 32 | `features/artifacts/ArtifactsPanel.tsx:166` | **W2** | `handleAttach`'s `if (!artifact.path) return` — the *Attach* menu row is built only when `artifact.path` is set | `src/features/artifacts/ArtifactsPanel.test.tsx` (the row does not exist without a path) |
@@ -791,3 +789,60 @@ rows 82  closed 0  missed 82  drifted 0
 `closed 0` 在这一轮是**真的**：开工时脚本报的 10 条"已命中"里，9 条是同一守卫上移一两行后
 旧行号落在签名上（`RemoteComposer.tsx:778→1289`、`CustomProviderDialog.tsx:303→316`、
 `UpdatePage.tsx:82→91`…），只有 `useRemoteTimeline.ts:834` 是真退役。判据与证据见 `web.md`。
+
+## 2026-12-09 第 6 轮复核（`test/cov2-web`，第 6 轮）
+
+本文件在开工时有 41 条台账行。第 6 轮改的账都在下面，每一处都能用命令复核：
+
+- **退役 2 条**，都是"行已经有了命中"：`features/agent/runtime/useThreadCompaction.ts:31`
+  和 `features/remote-peer/useRemoteTimeline.ts:1085`（`readRaw` 的 catch）。后者是本轮新用例
+  *"drops a body it cannot re-encode instead of throwing in the listener"* 走到的（一个带
+  BigInt 的 body 让 `JSON.stringify` 抛），所以台账里的豁免已不成立、按规矩退役。
+  前一条（`useThreadCompaction.ts:31`，`compact` 的 `if (!thread) return`）的收口用例是
+  `useThreadCompaction.test.ts` :: *"asks the agent for nothing when no thread is open"*，
+  第 5 轮就写了；本轮只是把它从表里销账，因为台账里"该行仍是 `DA:0`"的说法已不成立。
+- **12 条改判为 measured 豁免**（下表的 `DA` 是"把 gate 打开后的实测值"，不是估算）：
+
+| 构造 | 被哪个 gate 关掉 | 开 gate 后 `DA` | 行自带用例 |
+|---|---|---|---|
+| `RemoteComposer.tsx:578` | `disabled={uploading \|\| locked}` | **1** | **红**（*closes attachment staging while another device holds the machine*） |
+| `RemoteComposer.tsx:1231` | 文本框恒挂载（`:1637` 的 ref） | **202** | 绿 |
+| `DeviceChoiceDialog.tsx:104` | `listRef` 恒挂载（`:165`） | **28** | 绿 |
+| `DeviceChoiceDialog.tsx:107` | 本机那一行恒可用，`rows.length === 0` 画不出来 | **1** | 绿 |
+| `DeviceChoiceDialog.tsx:198` | `chosenRows` 只在非空 list 上调用 | **9** | 绿 |
+| `RemoteWorkspaceCreateDialog.tsx:42` | `disabled={busy \|\| !path.trim()}` | **1** | **红**（*refuses to submit without a path*） |
+| `useRemoteTimeline.ts:1075` | 监听器的 desktop/session/type 三重过滤（`:936`、`:815-818`） | **6** | — |
+| `useRemoteTimeline.ts:1188` | 同上 | **79** | — |
+| `useRemoteTimeline.ts:1196` | `eventPayload` 自己 catch 了 `JSON.parse`（`eventPayload.ts:22-23`） | **1** | — |
+| `CustomProviderDialog.tsx:316` | 探测循环自己的过期检查（`:297`）先生效 | **3** | **红** |
+| `UpdatePage.tsx:91` | `{status.hasUpdate ? … }`（`:236`） | **1** | 绿 |
+| `UpdatePage.tsx:154` | `{presentation.repair && !downloading ? … }`（`:211`） | **1** | 绿 |
+
+实验脚本、每条的行号与补丁、每次运行的 lcov：
+`coverage/2026-12/web6/{gate,gate2,gate3,gate4}.py` 与 `coverage/2026-12/web6/control/row<N>[bcd]/`；
+裁决全文 `coverage/2026-12/web6/adjudication.md`。
+
+### 仍 OPEN 的本文件 9 条
+
+| 构造 | 下一步要跑的实验 |
+|---|---|
+| `RemoteStandbyNotice.tsx:50` | 这个文件**没有测试文件**。第 5 轮用临时用例量到了缺陷（同一 tick 两次按压会两次到达宿主，`expected 1, got 2`），但守卫的 `return` 仍不可达：需要提交那个用例，并加一个 `useRef` 栅栏（产品改动）。 |
+| `useRemoteTimeline.ts:453` | 让 `fetchRunReplay` 在 `epochRef`/`streamsRef` 变化**之后**才 resolve（延迟 promise + 切会话）。 |
+| `useRemoteTimeline.ts:810` | 把另一会话的帧送进 `processEvent`：监听器（`:936`）会先丢掉它，而 content lane 是异步投递的，`settle()` 窗口内到不了——需要直接调 lane 的 `deliver`（本轮 `gate5.py` 试过，`DA:810 = 0`，日志 `control/row56.log`）。 |
+| `useRemoteTimeline.ts:917` | 让 content lane 真正完成一次读：一帧需要 hydration，且 `get_event_content_range` 返回。 |
+| `useRemoteTimeline.ts:1191` | 让 body 以对象形态走到 `readJson`：即打开 `:940` 的重编码，且该帧其余部分仍能存活（本轮 `gate4.py --only 61` 打开后该帧被丢掉，`DA:1191 = 0`）。 |
+| `RemoteComposer.tsx:1289` | 打开 `referenceMenuOpen` 对 query 的依赖（`:1215`），不输入 `#` 直接点一行引用。 |
+| `RemoteConversationView.tsx:760` | 把 fork 控件强行画到用户行上再点（现在只在回复上画，`RemoteConversationView.test.tsx :: offers no fork on a user entry` 钉着这一点）。 |
+| `streamingMarkdownBlocks.ts:104` | 一棵没有 `position` 的表格节点树——需要 parser 替身，真解析器恒给 position。 |
+| `CustomProviderDialog.tsx:242` | 把 `{onProbe ? … }`（`:639`）打开成 `{true ? … }` 后，在没传 `onProbe` 的对话框里点探测控件。 |
+
+### 审计
+
+```bash
+python3 coverage/2026-12/web/waiver-audit.py \
+  coverage/2026-12/web6/final/lcov.info --docs docs/testing/coverage-waivers-2026-11
+# rows 81  closed 0  missed 81  drifted 0
+```
+
+`closed 0` 现在是**真的**：唯一"该行已有命中"的条目（`useThreadCompaction.ts:31`）本轮
+已从表里退役，剩下的 81 条每一条的行号都在当前源码里存在且仍是 `DA:0`。
