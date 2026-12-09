@@ -1745,3 +1745,52 @@ Two later commits (`d96ee9661`, citation rule for `deliberation.rs:377-386`,
 command's 5 s sleep outlives it: observed 5.36 s, run 1 red. It passes alone in
 1.02 s and passed in the two neighbouring runs. Recorded here because a lane that
 reports only its own diff's verdict would have called that run "unexplained red".
+
+### Anchor at `1327e48ea` — the service lifecycle is measured too
+
+| | tip | suite | `host/src` DA:0 |
+|---|---|---|---:|
+| previous anchor | `1c8265f69` | 2 464 passed / 0 failed / 15 ignored | 3 794 |
+| **current** | **`1327e48ea`** | **2 462 passed / 0 failed / 15 ignored** (475.09 s) | **3 783** |
+
+The two commits the previous section said were *not* folded in are in this one:
+`d96ee9661` (citation rule) and `1327e48ea` (service start). Artifact
+`coverage/2026-12/host9b/ledger-final.info` with `final-suite.log`
+(`suite exit=0`) and `final-progress.log`. Recompute:
+`python3 /tmp/tot2.py coverage/2026-12/host9b/ledger-final.info` → `host/src 3783/84353`.
+
+Plain runs at the same tree, two consecutive greens (the discipline's closing
+check): 2 462 passed / 0 failed / 15 ignored in 502.54 s and 517.57 s
+(`run4.log`, `run5.log`). Run 1 earlier in the same session was red on the
+`tasks.rs:1639` load flake — see below.
+
+#### `fusion.rs:30-44` — the last product seam, now closed
+
+`start()` looped on the process-global `STARTED`/`STOPPING`, so its body could
+not run in a test. It now delegates to `start_until(started, stop)`, which takes
+both flags; production passes the same two statics and `serve()` — which existed
+only to bind `STOPPING` — is gone (it became dead code the moment `start_until`
+spawned `serve_until(stop)` directly).
+
+The test drives the whole lifecycle: a second start is refused **without
+clearing the stop flag** (that clear is the first thing a real start does, so
+leaving it set proves the guard returned early), a start spawns a loop that ends
+when `stop_admission()` sets the switch, and the loop's own exit clears
+`STARTED` so a later start is accepted. It may only do this while holding
+`mock_agent_lock()` — that lock is what guarantees no other loop is running to
+inherit either switch, and the module header now says so.
+
+`fusion.rs` **214 → 197** under `-- 'fusion::'` (201 → 197 on the full suite,
+because `execute_tests` already reached part of that region). **Line 47 is the
+only line left dark in it**: the `tracing::error!` on a `serve_until` that
+returns `Err`, which needs `Store::open` to fail at `future_home_root()` — the
+fixture's `HomeGuard` is what prevents that. OPEN with that reason.
+
+#### Remaining in `fusion.rs` (197 lines, largest ranges)
+
+`885-895` (11), `872-881` (10), `367-375` (9), `423-430` (8), `856-863` (8),
+`1386-1393` (8), `139-145`, `186-192`, `739-745`, `1213-1219`, `1357-1363` (7
+each). All are inside the retry/consultation machinery (`866-895`: provider and
+budget failure *inside* the retry loop; `1213-1219`: the answer-only lineage
+sub-branch), except `121` (the panicking-executor arm), which stays OPEN until a
+`cfg(test)` seam exists.
