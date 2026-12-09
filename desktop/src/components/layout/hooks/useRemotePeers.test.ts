@@ -1577,5 +1577,4 @@ describe("a push this hook does not model", () => {
     await settle();
     expect(hook.current.error).toBe("ipc closed");
   });
-
 });

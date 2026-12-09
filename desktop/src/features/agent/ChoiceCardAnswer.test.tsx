@@ -334,26 +334,26 @@ describe("the choice card's answer, from the card to the draft", () => {
     expect(loadComposerDraft(DRAFT_KEY)).toBeNull();
   });
 
-/**
- * A locked conversation takes no pick.
- *
- * The card is still drawn in a conversation another device drives — its history
- * is there to read — but the answer has nowhere to go: no pill, no draft, no
- * marked row. `AgentThread` stops passing the surface there, and the composer
- * refuses on its own as well, so the card cannot write into a box whose message
- * could never be sent.
- */
-it("takes no pick at all in a locked conversation", async () => {
-  const view = await mount(() => {}, undefined, true);
+  /**
+   * A locked conversation takes no pick.
+   *
+   * The card is still drawn in a conversation another device drives — its history
+   * is there to read — but the answer has nowhere to go: no pill, no draft, no
+   * marked row. `AgentThread` stops passing the surface there, and the composer
+   * refuses on its own as well, so the card cannot write into a box whose message
+   * could never be sent.
+   */
+  it("takes no pick at all in a locked conversation", async () => {
+    const view = await mount(() => {}, undefined, true);
 
-  await view.click(view.row("forest"));
-  await act(async () => {
-    await Promise.resolve();
+    await view.click(view.row("forest"));
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(view.pill()).toBeNull();
+    expect(view.editor().textContent).toBe("");
+    expect(markedRow(view.card())).toEqual([]);
+    expect(view.sendButton().disabled).toBe(true);
   });
-
-  expect(view.pill()).toBeNull();
-  expect(view.editor().textContent).toBe("");
-  expect(markedRow(view.card())).toEqual([]);
-  expect(view.sendButton().disabled).toBe(true);
-});
 });

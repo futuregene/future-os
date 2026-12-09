@@ -89,51 +89,51 @@ vi.mock("./Composer", () => ({
       api.current = { clearChoice: h.state.clearChoice, selectChoice: h.state.selectChoice };
     return (
       <div
-      data-composer=""
-      data-compaction={typeof props.onCompactContext === "function" ? "yes" : "no"}
-      data-compacting={String(props.compactionInProgress)}
-      data-disabled={String(props.disabled)}
-      data-empty-reason={String(props.modelsEmptyReason)}
-      data-queue-count={String(props.queueCount)}
-      data-send-blocked={String(Boolean(props.sendBlocked))}
-      data-sending={String(props.sending)}
-    >
-      <button data-abort="" onClick={() => (props.onAbort as () => void)()} type="button" />
-      <button
-        data-install=""
-        onClick={() => (props.skillRecommendation as { onInstall: (card: { description: string; name: string }) => void }).onInstall({ description: "web", name: "future-web" })}
-        type="button"
-      />
-      <button data-compact="" onClick={() => void (props.onCompactContext as (() => Promise<void>) | undefined)?.()} type="button" />
-      <button
-        data-enqueue=""
-        onClick={() => {
+        data-composer=""
+        data-compaction={typeof props.onCompactContext === "function" ? "yes" : "no"}
+        data-compacting={String(props.compactionInProgress)}
+        data-disabled={String(props.disabled)}
+        data-empty-reason={String(props.modelsEmptyReason)}
+        data-queue-count={String(props.queueCount)}
+        data-send-blocked={String(Boolean(props.sendBlocked))}
+        data-sending={String(props.sending)}
+      >
+        <button data-abort="" onClick={() => (props.onAbort as () => void)()} type="button" />
+        <button
+          data-install=""
+          onClick={() => (props.skillRecommendation as { onInstall: (card: { description: string; name: string }) => void }).onInstall({ description: "web", name: "future-web" })}
+          type="button"
+        />
+        <button data-compact="" onClick={() => void (props.onCompactContext as (() => Promise<void>) | undefined)?.()} type="button" />
+        <button
+          data-enqueue=""
+          onClick={() => {
           // The real composer's "add to the send queue" choice, as AgentThread
           // hands it over: same payload shape, same one-way return.
-          (props.onEnqueue as (p: unknown) => boolean)({ attachments: [], content: "hi" });
-        }}
-        type="button"
-      />
-      <button
-        data-blocked-send=""
-        onClick={() => (props.onSendBlocked as (() => void) | undefined)?.()}
-        type="button"
-      />
-      <button
-        data-send=""
-        onClick={() => {
-          (props.onSend as (p: unknown) => Promise<void>)({ attachments: [], content: "hi" }).then(
-            () => {
-              h.sendProbe.settled = true;
-            },
-            () => {
-              h.sendProbe.rejected = true;
-            },
-          );
-        }}
-        type="button"
-      />
-    </div>
+            (props.onEnqueue as (p: unknown) => boolean)({ attachments: [], content: "hi" });
+          }}
+          type="button"
+        />
+        <button
+          data-blocked-send=""
+          onClick={() => (props.onSendBlocked as (() => void) | undefined)?.()}
+          type="button"
+        />
+        <button
+          data-send=""
+          onClick={() => {
+            (props.onSend as (p: unknown) => Promise<void>)({ attachments: [], content: "hi" }).then(
+              () => {
+                h.sendProbe.settled = true;
+              },
+              () => {
+                h.sendProbe.rejected = true;
+              },
+            );
+          }}
+          type="button"
+        />
+      </div>
     );
   },
 }));

@@ -1,7 +1,7 @@
+import type { SendQueueChoiceItem } from "./SendQueuePanel";
 // @vitest-environment jsdom
 import { act } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { SendQueueChoiceItem } from "./SendQueuePanel";
 import { renderHook } from "../../test/renderHook";
 import {
   agentQueueNoticeReason,
@@ -384,68 +384,67 @@ describe("useAgentQueue", () => {
     harness.unmount();
   });
 
-/**
- * Changing the answer on a waiting message, and the sentence that states it.
- *
- * The row's text is what the run sends, so a new pick has to rewrite the
- * `[question → answer]` prefix the message opens with — and only that prefix:
- * whatever the reader typed after it is theirs. A pick with nothing selected
- * says so by leaving no prefix at all, rather than a claim nobody made.
- */
-describe("a waiting message's answer", () => {
-  const answer = (selectedIds: string[]): SendQueueChoiceItem => ({
-    mode: "single",
-    options: [{ id: "forest", label: "重画森林图" }, { id: "flow", label: "补一张实验流程图" }],
-    selectedIds,
-    title: "接下来做哪一件？",
-  });
+  /**
+   * Changing the answer on a waiting message, and the sentence that states it.
+   *
+   * The row's text is what the run sends, so a new pick has to rewrite the
+   * `[question → answer]` prefix the message opens with — and only that prefix:
+   * whatever the reader typed after it is theirs. A pick with nothing selected
+   * says so by leaving no prefix at all, rather than a claim nobody made.
+   */
+  describe("a waiting message's answer", () => {
+    const answer = (selectedIds: string[]): SendQueueChoiceItem => ({
+      mode: "single",
+      options: [{ id: "forest", label: "重画森林图" }, { id: "flow", label: "补一张实验流程图" }],
+      selectedIds,
+      title: "接下来做哪一件？",
+    });
 
-  it("is stated together with the words it names in one in-place edit", async () => {
-    const choice = answer(["flow"]);
+    it("is stated together with the words it names in one in-place edit", async () => {
+      const choice = answer(["flow"]);
 
-    await editAgentQueuedRunChoice("thread-1", "run-9", "[接下来做哪一件？ → 补一张实验流程图]", choice);
+      await editAgentQueuedRunChoice("thread-1", "run-9", "[接下来做哪一件？ → 补一张实验流程图]", choice);
 
-    // One command: the answer and the words are one statement, so they cannot
-    // land apart — and the row keeps its place in the queue.
-    expect(mocks.invokeCommand.mock.calls).toEqual([[
-      "edit_queued_run",
-      {
-        choice,
-        message: "[接下来做哪一件？ → 补一张实验流程图]",
-        runId: "run-9",
-        threadId: "thread-1",
-      },
-    ]]);
-  });
+      // One command: the answer and the words are one statement, so they cannot
+      // land apart — and the row keeps its place in the queue.
+      expect(mocks.invokeCommand.mock.calls).toEqual([[
+        "edit_queued_run",
+        {
+          choice,
+          message: "[接下来做哪一件？ → 补一张实验流程图]",
+          runId: "run-9",
+          threadId: "thread-1",
+        },
+      ]]);
+    });
 
-  it("replaces the prefix in place and keeps what the reader typed after it", () => {
-    expect(rewriteQueuedChoiceText(
-      "[接下来做哪一件？ → 重画森林图] 顺便把图注也改成中文",
-      answer(["flow"]),
-    )).toBe("[接下来做哪一件？ → 补一张实验流程图] 顺便把图注也改成中文");
+    it("replaces the prefix in place and keeps what the reader typed after it", () => {
+      expect(rewriteQueuedChoiceText(
+        "[接下来做哪一件？ → 重画森林图] 顺便把图注也改成中文",
+        answer(["flow"]),
+      )).toBe("[接下来做哪一件？ → 补一张实验流程图] 顺便把图注也改成中文");
 
-    // A message with no prefix yet gains one, with no stray space.
-    expect(rewriteQueuedChoiceText("顺便把图注也改成中文", answer(["flow"])))
-      .toBe("[接下来做哪一件？ → 补一张实验流程图] 顺便把图注也改成中文");
-  });
+      // A message with no prefix yet gains one, with no stray space.
+      expect(rewriteQueuedChoiceText("顺便把图注也改成中文", answer(["flow"])))
+        .toBe("[接下来做哪一件？ → 补一张实验流程图] 顺便把图注也改成中文");
+    });
 
-  it("leaves the words alone when the pick is empty", () => {
+    it("leaves the words alone when the pick is empty", () => {
     // Nothing selected is not an answer: the message keeps its words, and no
     // prefix survives claiming a pick that is gone.
-    expect(rewriteQueuedChoiceText(
-      "[接下来做哪一件？ → 重画森林图] 顺便把图注也改成中文",
-      answer([]),
-    )).toBe("顺便把图注也改成中文");
-    // A prefix that opens and never closes is not stripped by guesswork either:
-    // there is no answer recorded inside it, so the words stay as they are.
-    expect(rewriteQueuedChoiceText("[接下来做哪一件？ → 重画森林图", answer([])))
-      .toBe("[接下来做哪一件？ → 重画森林图");
-    // And a message that never had a prefix keeps exactly the words it had.
-    expect(rewriteQueuedChoiceText("  顺便把图注也改成中文  ", answer([])))
-      .toBe("顺便把图注也改成中文");
+      expect(rewriteQueuedChoiceText(
+        "[接下来做哪一件？ → 重画森林图] 顺便把图注也改成中文",
+        answer([]),
+      )).toBe("顺便把图注也改成中文");
+      // A prefix that opens and never closes is not stripped by guesswork either:
+      // there is no answer recorded inside it, so the words stay as they are.
+      expect(rewriteQueuedChoiceText("[接下来做哪一件？ → 重画森林图", answer([])))
+        .toBe("[接下来做哪一件？ → 重画森林图");
+      // And a message that never had a prefix keeps exactly the words it had.
+      expect(rewriteQueuedChoiceText("  顺便把图注也改成中文  ", answer([])))
+        .toBe("顺便把图注也改成中文");
+    });
   });
-});
-
 
   it("holds nothing and asks nothing when no conversation is open", async () => {
     mocks.invokeCommand.mockImplementation(() => new Promise(() => {}));
@@ -462,5 +461,4 @@ describe("a waiting message's answer", () => {
     expect(mocks.invokeCommand).not.toHaveBeenCalled();
     harness.unmount();
   });
-
 });
