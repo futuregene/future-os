@@ -233,6 +233,106 @@ from `waiver-check.py`'s `WAIVERS`, deleting their rows from `## Waived`, and re
 header's arithmetic from the table — left to round 5 on purpose, because that number has to come
 from the table and not from this paragraph.
 
+## 2026-12 round 5: `2343` → `2258`, and the legacy fork source is unreachable (71 of 82 rows)
+
+`session/manager/fork.rs` has carried **82** `DA:0` rows since the lane started, and they are not
+scattered: **71 of the 82** are `84-104` (the legacy branch of the source selection), `206` and
+`331` (the two `ForkSource::Legacy` arms), and `343-402` (all of `LegacyForkSource`). One claim
+explains all 71, and it is a *reachability* claim rather than a fixture gap. The other 11 rows are
+named, and deliberately left open, under *What this waiver does not cover* — this section waives
+71 rows, not 82, and the arithmetic below is the measured one (`waiver-check.py`'s `W15`).
+
+**The mechanism, in three steps.**
+
+1. `create_fork_identity` (fork.rs:40) calls `ensure_execution_allowed(&request.parent_session_id)`
+   before anything else touches the parent. That helper is `prepare_session` →
+   `SqliteStore::prepare_canonical` (`session/content/legacy_migrate.rs:31`), whose first act is to
+   ask whether the session is at `FORMAT_VERSION` **and then to convert it if it is not**. On return
+   the parent is canonical either way.
+2. `create_segmented_fork` then branches at fork.rs:80 on
+   `store.storage_format(&parent_id)? == FORMAT_VERSION`. After step 1 that is always true, so the
+   `else` arm at 84 — `LegacyForkSource::capture`, the paged copy loop, `ForkSource::Legacy` — never
+   runs. `create_segmented_fork` has exactly one caller (`fork.rs:43`), so no other entrance exists.
+3. The three arms follow: `LegacyForkSource::check` (331) and `page` (382-402) are only reached from
+   84-104, and `ForkSource::Legacy(_) => Default::default()` (206) is only reached from the same
+   place.
+
+**Measured, not read.** `session/manager/tests/fork_validation.rs`
+(`a_legacy_parent_is_copied_intact_and_materialized_by_the_fork_entry`) seeds a real `format 1`
+session through `tests/legacy_state.rs::legacy_session` — the fixture itself asserts
+`content::format == 1` first, so it cannot silently become a canonical session — then forks it and
+asserts the parent is `format 2` **afterwards**. The materialization happens before the source
+branch can observe a legacy parent. The same test proves the copy still works across that
+conversion (all 70 messages, in order, into a compact child) and that the fork receipt stays
+idempotent.
+
+**Falsifier.** Make the branch reachable — call `create_segmented_fork` without
+`ensure_execution_allowed`, or have `prepare_canonical` leave a read-only fork's parent alone. The
+first assertion to fail is the test's own `read_format(parent) == 2`, which is exactly the claim
+this waiver rests on; the rows would then start recording hits.
+
+| # | file:line | DA rows | category | construct | falsifier |
+|---|---|---:|---|---|---|
+| 17 | `session/manager/fork.rs:84-104` | 17 | **W2** (unreachable through the entry) | the `else` arm selecting `LegacyForkSource` and its paged copy loop | reach `create_segmented_fork` with a legacy parent: `prepare_canonical` must stop converting it |
+| 18 | `session/manager/fork.rs:206,331` | 2 | **W2** | the two `ForkSource::Legacy` match arms | follows 17 by construction — both are only reachable from its body |
+| 19 | `session/manager/fork.rs:343-402` | 52 | **W2** | `LegacyForkSource::{capture,check,page}` in full | follows 17: nothing else calls them |
+| | **total** | **71** | | of the file's 82 `DA:0` rows | |
+
+The `DA rows` column counts *executable* rows, not source lines in the range: `84-104` is 21 source
+lines but 17 of them are executable.
+
+**What this waiver does not cover** — 11 rows, all reachable in principle, none of them waived:
+
+- `68`/`71` (stale receipt that discards a hidden staging session) and `240-244` (the cleanup arm
+after a failed publication transaction) need a *failing write*: the first needs a process that died
+between staging and publication, the second needs the `ensure!` at 235 or the commit to fail. Both
+are harness-level injection (category **B**), not a branch no code path takes.
+- `299` is the narrowed-field hydration in `fork_source_entries` — the canonical path, reachable
+whenever a locator resolves a `protected_entry_ids`/`summary` field; unexercised, not unreachable.
+- `213`/`223` are publication-state assertions that need a concurrent writer to falsify.
+- `443` is `fork_lock`'s reuse arm, taken only by a second caller in the same process.
+
+**Numbers for this round.** `DA:0 2343 → 2258`, line coverage `97.596 % → 97.690 %` (executable
+lines `97471 → 97728` — the growth is this round's own test code inside `#[cfg(test)]` modules, so
+the percentage moves for two reasons and only the numerator is the campaign's number). Per file,
+from `final5.info` against `final4.info` with `perfile5d.py` (agent/src only, worktree-relative):
+`fusion.rs 252 → 178` (−74), `rpc/session_prompt.rs 179 → 169` (−10), `llm/mod.rs 54 → 53` (−1,
+noise). **Closed 85, opened 0, net 85** — no file gained a dark row. The two commits bracket `fusion.rs` at `252 → 179 → 178` (`final4` → `base5` → `final5`), and the
+row-level picture is below.
+
+**What closed the 85.** Fourteen tests in two batches (the commit list is in `ROUND5.md`): the
+parent-stage decision (`after_tools` 190-216 and `timeout_description` 174-181), the image guidance
+branch, the queue failure arms through a `Fixture::{answer_only,sandboxed,workspace_path}` seam
+(closed task, missing request, missing read scope, sandbox per-path gate, vanished host, host-side
+cancel), `get_fusion_status`/`update_settings` through `dispatcher_tests.rs`, the four `/fusion`
+guards in `enqueue_prompt`, and the legacy-parent fork test that the waiver rests on.
+
+**The 73 rows in `fusion.rs`, attributed rather than asserted.** A row-level diff of the first step
+reads *81 closed, 8 opened*, and the 8 are this round's own insertions shifting lines rather than new
+dark code: `1055/1057/1083/1111/1113/1359/1361` are the +13-line shift of the hunk at 974, and
+`1627 → 1828` is +13 + 158 + 30, the three insertions above it. Every "opened" row therefore has a
+shifted twin in "closed", so the net 73 is the real gain. Those 73 are exactly `64-94`, `174-216`,
+`275-320`, `359-376`, `642`, `761-762`: the parent-stage decision, `timeout_description`, the image
+guidance branch, the input-contract hand-over and the queue fixture.
+
+**A round-4 claim that re-measures as correct, and one that does not.** Round 4 called the eleven
+flipping rows `536-546` (the body of `fusion::query_status`) and handed the "why do they flip"
+question here. Measured: `after4` 264 → `final4` 252 closes **exactly `536-546` plus `56`**, so the
+line range was right — those rows are dark in `after4` and covered in `final4`. What does *not*
+survive is the implication that they were dark on the delivered head: they read covered in all three
+lcovs of this round (`final4`, `base5`, `final5`), so the flip did not recur, and the dispatcher test
+that reaches `query_status` is **not** what changed them. Its fusion-internal contribution is zero
+by this measurement; its value is the command path it exercises (the settings rejection arms and the
+status fields), which is measured in `rpc/commands/mod.rs`, not in `fusion.rs`.
+
+**Ledger arithmetic, re-derived rather than carried.** Four stale waivers were retired and one
+re-anchored, all on three independent lcovs (`final4`, `base5`, `final5`): W4 `sandbox/mod.rs:1041`
+(covered 3/3; `1059` gone), W7 `session_prompt.rs:306-314` (covered 3/3, `309` gone), W9
+`providers.rs:370-373,389-391` (covered 3/3, `374/375` gone — the W6 attribution artifact is over),
+W10 (the arm is at `llm/mod.rs:631` and covered 3/3), and W12 `console.rs` re-anchored from the
+stale `335-337,593-595` to `414-416,783-785`, where all six rows are genuinely dark 3/3. That is
+`145 → 141` (134 from `waiver-check.py` + 7 from `arms-check.py`), with **2117** open.
+
 ## Reproducing
 
 ```bash
@@ -374,7 +474,13 @@ is therefore always answered by the early `return repair_tool_pairs(messages)` t
 3. Re-derive `rpc/session_prompt.rs`'s rows before reusing the 2026-11 note ("mid-run transcript
    write"): the December sessions renumbered that file, so the old ranges cannot be quoted as is.
 
-## Waived (145 lines)
+## Waived (141 rows, re-derived from `final5.info`)
+
+The header number is no longer the sum of the `lines` column: it is what the two checkers read out of
+the lcov. `waiver-check.py` re-derives **134** dark rows across W1–W15 and `arms-check.py`
+re-derives **7** for the assertion-arm class (row 11), so 134 + 7 = **141** of 2258 `DA:0` rows are
+exempted on macOS and **2117** are open. Four rows were retired this round and one re-anchored; the
+round-5 section says why and with what evidence.
 
 Category names follow `.future/memory/coverage-llvm-cov.md` (W1 cfg(windows) · W2 defensive
 dead arm · W3 OS failure injection · W4 race window · W5 attribution artifact · W6 ghost line
@@ -387,15 +493,15 @@ it needs.
 | 1 | `tools/shell/execution.rs:716-745` | 24 | **lane (Linux runtime)** | the `if expects_report { … }` block that parses the bubblewrap helper report | run this suite on Linux — CI's `Rust tests (Linux)` job does, and these lines are covered there |
 | 2 | `sandbox/linux/glob_scan.rs:613-639` | 24 | **lane (ignored acceptance)** | body of `large_workspace_exceeds_old_node_limit_without_failing` | remove `#[ignore = "creates over 100000 entries …"]` and run it: it needs ~100 k files and minutes, which is why it is a lane rather than a test |
 | 3 | `session/content/transport.rs:212` | 1 | **W2** | `Encoding::ToolArgumentsStringV1 => bail!("entry-only encoding cannot be used by a stream content request")` | none possible: see below |
-| 4 | `sandbox/mod.rs:1041,1059` | 2 | **W1** (candidate) | close brace / `SandboxBackendReceipt::Unavailable` under a Windows-only path | run the suite on Windows; **not yet verified line by line** — see "what is not claimed" |
+| 4 | — (0) | **retired in round 5**: `sandbox/mod.rs:1041` measures covered in three independent runs (`final4`, `base5`, `final5`) and `1059` is no longer an executable row |
 | 5 | `rpc/commands/settings.rs:12-14,17-19` | 6 | **W2** | the `serde_json::to_value(...).unwrap_or_else(&vert;» json!({"available": false, "code": "serialization_failed"}))` fallbacks in the two probe handlers | none reachable: `SandboxProbeResult` is `bool`, two `String`s and three `Option`s of `PathBuf`/`String`/`LinuxSandboxCapabilities`, whose fields are all `bool` or `String` (`sandbox/mod.rs:1067-1077`, `sandbox/linux/probe.rs:148-160`); `to_value` fails only on non-string map keys and non-finite floats, which that shape cannot produce |
 | 6 | `rpc/commands/settings.rs:28-31,48-51,58-61,553-557,560-567,575-576` | 27 | **W3** (host capability) | the probe **error** arms, the Windows-only reset arm, and the "sandbox tier unavailable → Manual" fallback | the macOS probe body always returns `Ok` (`sandbox/mod.rs:1082-1100`: `available` is `/usr/bin/sandbox-exec`'s existence), so the error arms need a host whose probe fails and the fallback needs a host without that binary; falsify by running these settings tests on either. Ranges re-derived from `lcov-wave48.info`: the previous ones were five lines stale after the settings refactor in `6d8994349` |
-| 7 | `rpc/session_prompt.rs:306-314` | 9 | **W2** (candidate) | the non-segmented transcript scan for a duplicate `run_id` | only reachable when a session is **not** ephemeral yet its broadcaster is **not** segmented, which the constructor cannot produce unless `configure_journal` failed (`rpc/session.rs:288` swallows that error); the same store then answers `ensure_execution_allowed` first (`session_prompt.rs:260-266`) with `PersistenceUnavailable`, so the scan is never reached. Falsified by a fixture that makes `configure_journal` fail while the store still accepts execution |
+| 7 | — (0) | **retired in round 5**: `session_prompt.rs:306-314` measure covered in all three runs (8 executable rows; 309 is not executable), so the round-2 "candidate" mechanism is settled by measurement rather than by the argument |
 | 8 | `session/content/reader_recall.rs:51-59` | 9 | **W2** (candidate) | `Field::page`'s `Source::Inline` arm (slice straight from the `message_blocks` column) | reachable only for a **format-2** entry whose block text stayed inline, i.e. whose reference did not resolve when it was written (`entry_records.rs:302-315` sets `text = NULL` exactly when the reference resolves). A pre-canonical conversation does keep inline text, but the canonical reader refuses it outright — measured: `Snapshot::recall` on a `bind_legacy_events` session answers `wrong transcript reader format`. Falsified by finding a writer path that stores inline text in a format-2 session while staging is skipped |
-| 9 | `rpc/commands/providers.rs:370-375,389-391` | 9 | **W6** (attribution) | the `.map(|levels| …collect())` that stringifies a provider's or model's declared thinking-level list | the value it produces is asserted by `list_models_sends_each_models_thinking_levels_and_starting_level`, and that test **passes** while these rows record `DA=0` when it runs alone; a second identical run of the same binary records `DA=2`. A record that disagrees with a passing assertion about its own output is wrong about the line. Falsified by an instrumented build in which the closure body's region lands on the source line in every run |
-| 10 | `llm/mod.rs:439` | 1 | **W4** (race window) | `return;` after `if tx.is_closed()` — the stream stops when the receiver has gone | whether the receiver is observed closed at that instant is a timing property: `stability.py` shows the row flipping between runs of the same binary. Covered whenever the consumer disconnects before the next frame, which no ordering guarantee forces |
+| 9 | — (0) | **retired in round 5**: `providers.rs:370-373,389-391` measure covered in all three runs (374/375 are not executable rows). This was the ambient-`thinkingLevels` attribution artifact (W6) — the closure's region now lands on the source lines in every run, so the honest end of it is deletion, not a continued waiver |
+| 10 | — (0) | **retired in round 5**: the arm moved to `llm/mod.rs:631` (round 2's note) and that row is covered in all three runs; `439` no longer exists |
 | 11 | 26 rows, listed below | 26 | **W2** (assertion-failure arms) | the `panic!` / `unreachable!` arm of an assertion inside `#[cfg(test)]`: it runs only when the test is *already failing* | none possible by design: a green suite never executes them. `testside.py --rows <lcov>` re-derives the list from any measurement; every row spot-checked on this tree reads `panic!(…)` / `unreachable!()` |
-| 12 | `console.rs:335-337,593-595` | 6 | **W7** (mock trait body) | the `flush` bodies of the two test-local `Write` mocks (`Broken`, `Written`) | not removable: `std::io::Write::flush` is a **required** trait item with no default body, so deleting either impl stops the crate compiling — measured 2026-11-02 on this tree: `error[E0046]: not all trait items implemented, missing: flush`, twice, in `wave48-fast-console.log`. No product path can call them either: `write_line` writes and never flushes, and the `tracing` writer's flush belongs to the subscriber |
+| 12 | `console.rs:414-416,783-785` | 6 | **W7** (mock trait body) | the `flush` bodies of the two test-local `Write` mocks (`Broken`, `Written`) | not removable: `std::io::Write::flush` is a **required** trait item with no default body, so deleting either impl stops the crate compiling — measured 2026-11-02 on this tree: `error[E0046]: not all trait items implemented, missing: flush`, twice, in `wave48-fast-console.log`. No product path can call them either: `write_line` writes and never flushes, and the `tracing` writer's flush belongs to the subscriber. **Re-anchored in round 5** from the stale `335-337,593-595`; all six measure dark in three independent runs |
 | 13 | `compaction/semantic/evidence.rs:753` | 1 | **W2** | the `else { return messages; }` arm of `let Some(newest_index) = messages.len().checked_sub(1)` in `fit_messages` (positive control: `compaction::semantic::evidence::tests::blocks_without_text_are_never_clipped_and_stop_the_shrink_loop` executes the `messages.len() < 2` and `cost > budget` guards immediately above it, so the exemption sits on the right line and not on a stale one) | none possible: the arm is reached only when `cost(&messages) > budget`, `cost` is a sum over the messages (so an empty history costs 0), and `summary_input_budget` is a chain of `saturating_sub` on `u64` (so the budget can never go below 0) — an empty history is therefore always answered by the early `return repair_tool_pairs(messages)`. Falsified by any input with `cost(&[]) > budget`, i.e. `0 > budget >= 0` |
 
 ### 11. The 26 assertion-failure arms
