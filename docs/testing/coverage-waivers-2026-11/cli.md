@@ -284,7 +284,8 @@ were not green and the reason matters more than the count.
 ### The plain runs: 6 green of 9, and what the other 3 were
 
 Every run used the same pinned environment (`HOME=target/test-home`, no inherited `CARGO_*`,
-1.99.1 first on `PATH`, `ulimit -n 8192`) and the logs are `test-run<N>.log` in the artifact
+1.99.1 first on `PATH`, `ulimit -n 8192`) and the logs are `test-run<N>.log` — `test-run3-failed.log` for the third
+run, `test-run2-attempt1.log` for the attempt that never reached a test — in the artifact
 directory. The measurement tree was `53ee28c31`; only `docs/` changed after it, so these runs
 describe the tree `after.info` was taken on.
 
