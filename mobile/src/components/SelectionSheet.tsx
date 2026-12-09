@@ -10,6 +10,12 @@ export interface SelectionSheetOption {
   label: string;
   description?: string;
   searchText?: string;
+  /**
+   * Heading this row sits under. A sheet whose rows carry no group renders
+   * exactly as before, so the shared sheet stays usable for flat lists
+   * (thinking levels, Fusion roles).
+   */
+  group?: string;
 }
 interface SelectionSheetProps {
   visible: boolean;
@@ -65,26 +71,33 @@ function SelectionSheetContent({ title, closeLabel, emptyLabel, options, selecte
         {searchPlaceholder ? <TextInput accessibilityLabel={searchPlaceholder} placeholder={searchPlaceholder} placeholderTextColor={colors.inkMuted} value={query} onChangeText={setQuery} style={styles.search} /> : null}
         <ScrollView bounces={false} keyboardShouldPersistTaps="handled" contentContainerStyle={styles.options}>
           {matches.length === 0 ? <Text style={styles.selectorOptionLabel}>{emptyLabel}</Text> : null}
-          {matches.map(option => {
+          {matches.map((option, index) => {
             const selected = option.value === selectedValue;
-            return <Pressable
-              key={option.value}
-              accessibilityRole="radio"
-              accessibilityState={{ checked: selected, disabled }}
-              disabled={disabled}
-              onPress={() => {
-                if (disabled) return;
-                onClose();
-                onSelect(option.value);
-              }}
-              style={({ pressed }) => [styles.selectorOption, selected && styles.selectorOptionSelected, pressed && styles.selectorOptionPressed, disabled && styles.selectorOptionDisabled]}
-            >
-              <View style={styles.selectorOptionCopy}>
-                <Text style={styles.selectorOptionLabel}>{option.label}</Text>
-                {option.description ? <Text numberOfLines={1} style={styles.selectorOptionMeta}>{option.description}</Text> : null}
-              </View>
-              {selected ? <Check color={colors.accent} size={18} /> : null}
-            </Pressable>;
+            // Draw a heading only where the group changes: the list is already
+            // ordered, so one pass over it is enough.
+            const heading = option.group && option.group !== matches[index - 1]?.group
+              ? option.group
+              : null;
+            return <View key={option.value}>
+              {heading ? <Text accessibilityRole="header" style={styles.selectorGroup}>{heading}</Text> : null}
+              <Pressable
+                accessibilityRole="radio"
+                accessibilityState={{ checked: selected, disabled }}
+                disabled={disabled}
+                onPress={() => {
+                  if (disabled) return;
+                  onClose();
+                  onSelect(option.value);
+                }}
+                style={({ pressed }) => [styles.selectorOption, selected && styles.selectorOptionSelected, pressed && styles.selectorOptionPressed, disabled && styles.selectorOptionDisabled]}
+              >
+                <View style={styles.selectorOptionCopy}>
+                  <Text style={styles.selectorOptionLabel}>{option.label}</Text>
+                  {option.description ? <Text numberOfLines={1} style={styles.selectorOptionMeta}>{option.description}</Text> : null}
+                </View>
+                {selected ? <Check color={colors.accent} size={18} /> : null}
+              </Pressable>
+            </View>;
           })}
         </ScrollView>
       </View>
@@ -136,4 +149,12 @@ const useStyles = createThemedStyles(theme => StyleSheet.create({
   selectorOptionCopy: { minWidth: 0, flex: 1 },
   selectorOptionLabel: { flexShrink: 1, color: theme.colors.ink, fontSize: theme.font(15), fontWeight: "600" },
   selectorOptionMeta: { marginTop: 2, color: theme.colors.inkMuted, fontSize: theme.font(12) },
+  selectorGroup: {
+    paddingHorizontal: spacing.md,
+    paddingTop: spacing.sm,
+    paddingBottom: spacing.xs,
+    color: theme.colors.inkMuted,
+    fontSize: theme.font(12),
+    fontWeight: "700",
+  },
 }));
