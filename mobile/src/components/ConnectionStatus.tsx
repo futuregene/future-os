@@ -12,7 +12,10 @@ import { Button } from "./Button";
 /** The dot a machine's own row carries, in the same palette as the header's. */
 export function machineStatusColor(status: MachineStatus, colors: Palette): string {
   if (status === "connected") return colors.success;
-  return status === "offline" ? colors.danger : colors.warningDot;
+  // Red for the two states nothing is going to change on its own: a machine
+  // that is not there, and one whose pairing is over. Yellow stays for the ones
+  // that are still being worked on.
+  return status === "offline" || status === "revoked" ? colors.danger : colors.warningDot;
 }
 
 /**

@@ -507,10 +507,14 @@ const MACHINE_BACKSTOP_MS = 60_000;
 function machineStatusOf(entry: RuntimeEntry): MachineStatus {
   const { phase, desktopOnline, presence } = entry.connection;
   return peerMachineStatus({
-    failed: phase === "failed" || phase === "revoked" || phase === "stopped",
+    failed: phase === "failed" || phase === "stopped",
     ready: phase === "ready",
     online: desktopOnline,
     agentAvailable: presence?.agentAvailable !== false,
+    // A pairing the desktop ended (or the platform revoked) is its own state:
+    // the machine is listed so its page can say why and remove it, and calling
+    // it offline would promise a computer that is not coming back.
+    revoked: phase === "revoked",
   });
 }
 
@@ -826,18 +830,6 @@ export function RemoteProvider({ children }: PropsWithChildren) {
   }, []);
 
   /**
-   * A desktop ended this phone's pairing.
-   *
-   * The desktop is the authority on its own pairings: once it says the device
-   * was unpaired — by its own notice, or by refusing to renew the credentials —
-   * there is nothing left for the phone to retry. Keeping the record produced a
-   * "已断开 / 重试" screen against a pairing that could never come back, so the
-   * record is dropped and the user is told why; the picker (or the pairing
-   * screen, if it was the only one) is what is left, which is the one honest
-   * answer.
-   */
-  const { forgetDesktop } = pairing;
-  /**
    * The pairing list, read when it is needed rather than closed over.
    *
    * This callback is handed to every machine's runtime as `onUnpaired`, and the
@@ -853,13 +845,31 @@ export function RemoteProvider({ children }: PropsWithChildren) {
   useEffect(() => {
     desktopsLatest.current = { desktops: pairing.desktops };
   }, [pairing.desktops]);
-  const forgetUnpaired = useCallback((desktopId: string) => {
+  /**
+   * A desktop ended this phone's pairing.
+   *
+   * The desktop is the authority on its own pairings: once it says the device
+   * was unpaired — by its own notice, or by refusing to renew the credentials —
+   * there is nothing left for the phone to retry. What must not happen is the
+   * phone losing its own pages over it: dropping the registration here sent a
+   * user who was reading a conversation to the QR screen (or a bare picker)
+   * with no way back, because the entry screen is decided from the pairing the
+   * app holds. So the machine stays, its connection's `revoked` phase says the
+   * pairing is over — 配对已失效, with 解除配对 as the one action that cleans it
+   * up, and no retry offered, since none could work — and the user is told once,
+   * by name.
+   *
+   * A pairing that was already dead when the app opened is not news: the page
+   * says it, and repeating the dialog on every launch would be a notice the
+   * user cannot dismiss for good. Only one that was *answering* in this app run
+   * gets the dialog.
+   */
+  const pairingEnded = useCallback((desktopId: string) => {
+    if (registryRef.current.get(desktopId)?.connection.hasConnectedContent !== true) return;
     const name = desktopsLatest.current.desktops.find(desktop => desktop.desktopId === desktopId)?.name
       || desktopId;
-    void forgetDesktop(desktopId).then(() => {
-      AppAlert.alert(i18n.t("desktops.unpairedTitle"), i18n.t("desktops.unpaired", { name }));
-    });
-  }, [forgetDesktop]);
+    AppAlert.alert(i18n.t("desktops.unpairedTitle"), i18n.t("desktops.unpaired", { name }));
+  }, []);
 
   const { selectDesktop } = pairing;
   const switchDesktop = useCallback(
@@ -1389,7 +1399,7 @@ export function RemoteProvider({ children }: PropsWithChildren) {
               icon={desktop.icon}
               active={desktop.desktopId === activeDesktopId}
               foreground={foreground}
-              onUnpaired={forgetUnpaired}
+              onUnpaired={pairingEnded}
               verifyPairing={pairing.verifyPairing}
               publish={publish}
             />

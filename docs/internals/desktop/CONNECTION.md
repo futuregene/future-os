@@ -1667,7 +1667,7 @@ connection-readiness threshold.
 | Invitation creation or pairing claim result uncertain | end the attempt and let the user regenerate the QR code and re-scan; no automatic re-consuming of the invitation |
 | Credential expiry | only one refresh at a time; network failures follow the backoff policy |
 | Newly issued and still-valid credentials rejected by NATS | the generation ends and the replacement is built from another mint, bounded by the three-per-ten-minutes generation budget; the status names `service_authorization` while that holds, and there is no unbounded loop of issuing and connecting |
-| Pairing revoked, credentials invalid or corrupt | terminal `revoked`/pairing invalid; stop all connections and retries, clear mirrored business state, and **delete that Desktop's local registration** (the desktop unpaired this device, or the platform refused to renew its credentials: neither is recoverable, and keeping the registration only leaves a "Reconnect" page that can never succeed), telling the user once which machine needs a new pairing code. Only a connection failure without revocation evidence keeps the registration and offers a reconnect |
+| Pairing revoked, credentials invalid or corrupt | terminal `revoked`/pairing invalid; stop all connections and retries, clear the mirrored business state, and **keep that Desktop's local registration**, marked as an ended pairing (a registration means the paired page, whatever the credential says — see the launch rule above): the pages read 配对已失效 with 解除配对 as the way out, and offer no reconnect, since none could succeed. The user is told once, by name, and only when the pairing was answering in this app run; re-pairing the same machine replaces the registration and remounts its runtime, and an explicit unpair deletes it. Only a connection failure without revocation evidence keeps a *live* registration and offers a reconnect |
 | Protocol errors or key subscription/task failures after readiness | at most three full-generation recoveries in ten minutes; beyond that enter `generation_unhealthy`; 60 continuous healthy seconds or a user manual reconnect resets the budget |
 | Build failures before readiness | attributed to this connection attempt; cleaning candidate subscriptions must not re-consume the critical-task recovery budget |
 | Receiving a Desktop active-disconnect, sleep, exit, or shutdown notice | the phone stops auto-recovery immediately, clears the list/timeline mirror, and enters a red standalone status page; after wake or reopen the user reconnects manually |
@@ -2005,11 +2005,14 @@ substitute for those results.
   asynchronously reads active credentials and connects. The desktop's `unpaired`
   notice, a platform refusal to renew the credentials (`revoked`), and a
   revocation confirmed by asking the platform after a terminal connection failure
-  all delete **that one** Desktop's registration and tell the user to pair again;
-  a connection that merely failed (timeout, sleep, no network) keeps the
-  registration and offers a reconnect. The first screen after a revocation is
-  therefore the picker or the pairing screen, not a "Disconnected" page whose
-  retry can never succeed.
+  all settle that one connection on `revoked` and **keep that one** Desktop's
+  registration, marked as an ended pairing: the pages read 配对已失效 with 解除配对
+  as the way out, and offer no reconnect, since none could succeed. The user is
+  told once, by name, and only when the pairing was answering in this app run.
+  The first screen after a revocation is therefore the paired page (never the QR
+  screen a phone with a registration must not fall back to), and the machine can
+  be removed or paired again. A connection that merely failed (timeout, sleep,
+  no network) keeps a live registration and offers a reconnect.
 - New regressions verify notification merging, follow-up recovery during an
   in-progress reconnect, old-client exit, the new client not blocked, recovery
   possible again after failure, and no duplicate refresh after foreground

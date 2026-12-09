@@ -6,12 +6,15 @@ import type { PairedDesktop, Presence } from "./types";
  * How one paired machine stands, as the desktop picker and the connection
  * popover show it.
  *
- * Four states, because they are the four questions a reader asks of a machine
+ * Five states, because they are the five questions a reader asks of a machine
  * that is listed but not talking: is it answering at all (`connected`), is its
- * agent up (`preparing`), is it still being reached (`connecting`), or is it
- * simply not there (`offline`).
+ * agent up (`preparing`), is it still being reached (`connecting`), is it
+ * simply not there (`offline`), or is its pairing over (`revoked`) — a machine
+ * the desktop unpaired keeps its row so the reason can be read and the pairing
+ * removed, and calling that "offline" invited the reader to wait for a computer
+ * that is never coming back.
  */
-export type MachineStatus = "connected" | "preparing" | "connecting" | "offline";
+export type MachineStatus = "connected" | "preparing" | "connecting" | "offline" | "revoked";
 
 export interface MachineSummary {
   desktopId: string;
@@ -57,12 +60,19 @@ export function peerMachineStatus({
   ready,
   online,
   agentAvailable,
+  revoked = false,
 }: {
   failed: boolean;
   ready: boolean;
   online: boolean;
   agentAvailable: boolean;
+  /** The machine ended this pairing (or the platform refused its credential). */
+  revoked?: boolean;
 }): MachineStatus {
+  // Before `failed`: a revoked connection is terminal too, and "offline" is the
+  // one wrong reading of it — nothing on the desktop's side is waiting to come
+  // back.
+  if (revoked) return "revoked";
   if (failed) return "offline";
   if (!ready) return "connecting";
   if (!online) return "offline";
@@ -77,6 +87,7 @@ export function peerMachineStatus({
 export function activeMachineStatus(
   presentation: ConnectionPresentation,
 ): MachineStatus {
+  if (presentation.customerState === "pairingExpired") return "revoked";
   if (presentation.level === "connected") return "connected";
   if (presentation.level === "connecting")
     return presentation.customerState === "devicePreparing" ? "preparing" : "connecting";
@@ -132,9 +143,10 @@ export function pairedMachines({
  * Whether a machine answers the settings its own page reads and writes.
  *
  * Two facts, not one: a machine that is not answering (`offline`, `connecting`,
- * still `preparing`) has nothing behind those rows, and one that answers while
- * another device holds it refuses every read and write of theirs. Both leave
- * the page a notice, so the control that opens it is offered in neither case —
+ * still `preparing`) has nothing behind those rows, one whose pairing is over
+ * (`revoked`) has no credential to read them with, and one that answers while
+ * another device holds it refuses every read and write of theirs. Each leaves
+ * the page a notice, so the control that opens it is offered in no case —
  * a disabled control with the reason beside it instead.
  *
  * A machine this list knows nothing about (no runtime has reported yet) is not
