@@ -88,6 +88,10 @@ const mockRemote = {
   // reads the history through the same two calls.
   listGitCommits: jest.fn(async () => ({ isRepo: false, repoName: "", path: "", commits: [], truncated: false })),
   getGitCommit: jest.fn(async () => ({ short: "", patch: "", truncated: false })),
+  // A reasoning row's withheld body, and the shelf's restore, both answered by
+  // the paired machine; the tests that reach them replace these answers.
+  resolveReasoning: jest.fn<Promise<string | null>, [string, number, boolean?]>(async () => null),
+  restoreSession: jest.fn<Promise<void>, [string, string]>(async () => {}),
   desktopOnline: true,
   // The model's own generation state, separate from the lane's sync status.
   streaming: false,
@@ -306,6 +310,8 @@ beforeEach(async () => {
     isRepo: false, repoName: "", path: "", commits: [], truncated: false,
   }));
   mockRemote.getGitCommit = jest.fn(async () => ({ short: "", patch: "", truncated: false }));
+  mockRemote.resolveReasoning.mockReset().mockResolvedValue(null);
+  mockRemote.restoreSession.mockReset().mockResolvedValue(undefined);
   mockRemote.models = [];
   mockRemote.modelId = undefined;
   mockRemote.decideApproval = jest.fn<Promise<void>, [string, string]>();
@@ -2285,4 +2291,246 @@ test("a dismissal the desktop refuses is reported instead of looking done", asyn
   } finally {
     toast.mockRestore();
   }
+});
+
+// ── menu probe, shelf restore and the queue's defensive edges ───────────────
+test("a repository probe that fails leaves the Git row off", async () => {
+  const original = mockRemote.capabilities;
+  mockRemote.capabilities = new Set(["git_graph_v1"]);
+  mockRemote.listGitCommits.mockRejectedValueOnce(new Error("desktop unavailable"));
+  try {
+    act(() => tree.update(createElement(ChatScreen)));
+    await act(async () => { tree.root.findByType(ChatTopBar).props.onMenu(); await Promise.resolve(); });
+    // A probe that could not answer is not evidence of a repository: the row
+    // stays away rather than offering a history the sheet could not read.
+    expect(menuActions(tree.root).map(action => action.label))
+      .toEqual(["files.title", "chat.usageOpen"]);
+  } finally {
+    mockRemote.capabilities = original;
+  }
+  expect(mockRemote.listGitCommits).toHaveBeenCalledTimes(1);
+});
+
+test("the shelf banner restores the conversation it is reading, and reports a refusal", async () => {
+  const toast = jest.spyOn(chatUtils, "showToast").mockImplementation(() => {});
+  const originalCapabilities = mockRemote.capabilities;
+  mockRemote.capabilities = new Set(["archive_v1"]);
+  mockRemote.sessions = [{
+    sessionId: "history",
+    threadId: "t-history",
+    title: "History",
+    archived: true,
+    streaming: false,
+  }];
+  try {
+    act(() => tree.update(createElement(ChatScreen)));
+    const dock = () => tree.root.findByType(ComposerDock).props;
+    expect(typeof dock().onRestore).toBe("function");
+
+    await act(async () => { dock().onRestore(); await Promise.resolve(); });
+    expect(mockRemote.restoreSession).toHaveBeenCalledWith("history", "t-history");
+
+    mockRemote.restoreSession.mockRejectedValueOnce(new Error("tree_running"));
+    await act(async () => { dock().onRestore(); await Promise.resolve(); });
+    expect(toast).toHaveBeenCalledWith("sessions.archiveFailed");
+  } finally {
+    mockRemote.capabilities = originalCapabilities;
+    mockRemote.sessions = [];
+    toast.mockRestore();
+  }
+});
+
+test("a conversation without a thread, or a host without archiving, has no banner restore", () => {
+  const originalCapabilities = mockRemote.capabilities;
+  mockRemote.capabilities = new Set(["archive_v1"]);
+  mockRemote.sessions = [{ sessionId: "history", title: "History", archived: true, streaming: false }];
+  try {
+    act(() => tree.update(createElement(ChatScreen)));
+    expect(tree.root.findByType(ComposerDock).props.onRestore).toBeUndefined();
+  } finally {
+    mockRemote.capabilities = originalCapabilities;
+    mockRemote.sessions = [];
+  }
+});
+
+test("queue edits address this session's own rows and ignore unknown ones", async () => {
+  await mountWithQueue([queueRow({ runId: "run_a", text: "words" })]);
+  const dock = () => tree.root.findByType(ComposerDock).props;
+  mockRemote.editQueuedRun.mockClear();
+  mockRemote.cancelQueuedRun.mockClear();
+  mockRemote.sendMessage.mockClear();
+
+  // A row that is not in the queue, a picker for it, and files for a row that
+  // reports none: none of these address anything the session holds.
+  await act(async () => { dock().onQueueUpdate("run_unknown", "fixed"); });
+  await act(async () => { dock().onQueueUpdateChoice("run_unknown", queuedAnswer); });
+  await act(async () => { dock().onQueueUpdateChoice("run_a", queuedAnswer); });
+  await act(async () => { dock().onQueueRemoveAttachment("run_unknown", "file:///x.png"); });
+  await act(async () => { dock().onQueueRemoveAttachment("run_a", "file:///x.png"); });
+  await act(async () => { dock().onQueueAddAttachments("run_unknown"); });
+  await settleQueue();
+
+  expect(mockRemote.editQueuedRun).not.toHaveBeenCalled();
+  expect(mockRemote.cancelQueuedRun).not.toHaveBeenCalled();
+  expect(mockRemote.sendMessage).not.toHaveBeenCalled();
+  expect(tree.root.findAllByType(AttachmentSourceMenu)).toHaveLength(0);
+});
+
+test("an edit refused for any other reason keeps the row and says send failed", async () => {
+  const toast = jest.spyOn(chatUtils, "showToast").mockImplementation(() => {});
+  await mountWithQueue([queueRow({ runId: "run_a", text: "typo" })]);
+  mockRemote.editQueuedRun.mockRejectedValueOnce(new Error("desktop_unavailable"));
+
+  await act(async () => {
+    tree.root.findByType(ComposerDock).props.onQueueUpdate("run_a", "fixed");
+    await Promise.resolve();
+  });
+  await settleQueue();
+
+  // Only an unsupported command falls back to cancelling and re-sending: a
+  // transport failure must not take the waiting message away.
+  expect(mockRemote.cancelQueuedRun).not.toHaveBeenCalled();
+  expect(mockRemote.sendMessage).not.toHaveBeenCalled();
+  expect(toast).toHaveBeenCalled();
+});
+
+test("an older desktop edits a waiting answer by cancelling and re-sending it", async () => {
+  mockRemote.editQueuedRun.mockRejectedValueOnce(new Error("Unsupported command: edit_queued_run"));
+  await mountWithQueue([
+    queueRow({ choice: queuedAnswer, runId: "run_a", text: "[接下来做哪一件？ → 重画森林图]" }),
+  ]);
+  const next = { ...queuedAnswer, selectedIds: ["redraw"] };
+
+  await act(async () => {
+    tree.root.findByType(ComposerDock).props.onQueueUpdateChoice("run_a", next);
+    await Promise.resolve();
+  });
+  await settleQueue();
+
+  expect(mockRemote.cancelQueuedRun).toHaveBeenCalledWith("history", "run_a");
+  // The row's sentence is rewritten from the new pick, and it travels with the
+  // re-send so the message still says which answer it carries.
+  expect(mockRemote.sendMessage).toHaveBeenCalledWith(
+    expect.stringContaining("接下来做哪一件"),
+    [],
+    undefined,
+    expect.objectContaining({ busyPolicy: QUEUED_SEND_POLICY }),
+  );
+});
+
+test("a waiting row's chip previews its file through the same opener as the transcript", async () => {
+  await mountWithQueue([queueRow({ attachments: [queuedPhoto], runId: "run_a", text: "look" })]);
+
+  act(() => { tree.root.findByType(ComposerDock).props.onQueuePreviewAttachment(queuedPhoto); });
+  expect(mockFileDownload.openAttachment).toHaveBeenCalledWith({
+    kind: "image",
+    name: queuedPhoto.name,
+    path: queuedPhoto.path,
+  });
+});
+
+test("a picker that brings back nothing new leaves the waiting row as it was", async () => {
+  const remoteFiles = jest.requireMock("../../../remote/files") as { pickFromAlbum: jest.Mock };
+  // The album answers with the row's own file only: the reader backed out.
+  remoteFiles.pickFromAlbum.mockResolvedValueOnce([
+    { kind: "image", localUri: queuedPhoto.path, mimeType: "image/png", name: queuedPhoto.name, originalSize: 2048, transferSize: 2048 },
+  ]);
+  await mountWithQueue([queueRow({ attachments: [queuedPhoto], runId: "run_a", text: "look" })]);
+
+  await act(async () => { tree.root.findByType(ComposerDock).props.onQueueAddAttachments("run_a"); });
+  const menu = tree.root.findByType(AttachmentSourceMenu);
+  await act(async () => { menu.props.onPick("album"); });
+  await settleQueue();
+
+  expect(mockRemote.cancelQueuedRun).not.toHaveBeenCalled();
+  expect(mockRemote.sendMessage).not.toHaveBeenCalled();
+});
+
+test("the waiting row's add-files menu closes without choosing a source", async () => {
+  await mountWithQueue([queueRow({ attachments: [], runId: "run_a", text: "look" })]);
+  await act(async () => { tree.root.findByType(ComposerDock).props.onQueueAddAttachments("run_a"); });
+  const menu = tree.root.findByType(AttachmentSourceMenu);
+  act(() => menu.props.onClose());
+  expect(tree.root.findAllByType(AttachmentSourceMenu)).toHaveLength(0);
+});
+
+test("a reasoning row reads its withheld body through the machine that owns it", () => {
+  const original = mockRemote.capabilities;
+  mockRemote.capabilities = new Set(["reasoning_fetch_v1"]);
+  try {
+    act(() => tree.update(createElement(ChatScreen)));
+    const card = tree.root.findAllByType("TimelineCard" as never)[0]!;
+    act(() => { card.props.onResolveReasoning("run_1", 2, true); });
+    expect(mockRemote.resolveReasoning).toHaveBeenCalledWith("run_1", 2, true);
+  } finally {
+    mockRemote.capabilities = original;
+  }
+});
+
+test("closing the Git graph returns to the conversation", async () => {
+  const original = mockRemote.capabilities;
+  mockRemote.capabilities = new Set(["git_graph_v1"]);
+  mockRemote.listGitCommits = jest.fn(async () => ({
+    isRepo: true, repoName: "repo", path: "/repo", commits: [], truncated: false,
+  }));
+  try {
+    act(() => tree.update(createElement(ChatScreen)));
+    await act(async () => { tree.root.findByType(ChatTopBar).props.onMenu(); await Promise.resolve(); });
+    act(() => menuActions(tree.root).find(row => row.label === "git.open")!.onPress!());
+    expect(tree.root.findAllByType(GitGraphPanel)).toHaveLength(1);
+    act(() => tree.root.findByType(GitGraphPanel).props.onClose());
+    expect(tree.root.findAllByType(GitGraphPanel)).toHaveLength(0);
+  } finally {
+    mockRemote.capabilities = original;
+  }
+});
+
+test("a file already on this phone is re-sent without a transfer", async () => {
+  // An optimistic row from this phone carries its own local URI; the bytes are
+  // already here, so re-sending it must not ask the desktop to download them.
+  mockRemote.editQueuedRun.mockRejectedValueOnce(new Error("Unsupported command: edit_queued_run"));
+  await mountWithQueue([
+    queueRow({
+      attachments: [{ kind: "image", name: "local.png", path: "file:///cache/local.png", size: 512 }] as never,
+      runId: "run_a",
+      text: "look",
+    }),
+  ]);
+  mockRemote.prepareAttachment.mockClear();
+
+  await act(async () => {
+    tree.root.findByType(ComposerDock).props.onQueueUpdate("run_a", "look again");
+    await Promise.resolve();
+  });
+  await settleQueue();
+
+  expect(mockRemote.prepareAttachment).not.toHaveBeenCalled();
+  expect(mockRemote.sendMessage).toHaveBeenCalledWith(
+    "look again",
+    [expect.objectContaining({ localUri: "file:///cache/local.png", name: "local.png" })],
+    undefined,
+    expect.objectContaining({ busyPolicy: QUEUED_SEND_POLICY }),
+  );
+});
+
+test("an answer edit refused for any other reason is reported and keeps the row", async () => {
+  const toast = jest.spyOn(chatUtils, "showToast").mockImplementation(() => {});
+  await mountWithQueue([
+    queueRow({ choice: queuedAnswer, runId: "run_a", text: "[接下来做哪一件？ → 重画森林图]" }),
+  ]);
+  mockRemote.editQueuedRun.mockRejectedValueOnce(new Error("desktop_unavailable"));
+
+  await act(async () => {
+    tree.root.findByType(ComposerDock).props.onQueueUpdateChoice("run_a", {
+      ...queuedAnswer,
+      selectedIds: ["redraw"],
+    });
+    await Promise.resolve();
+  });
+  await settleQueue();
+
+  expect(mockRemote.cancelQueuedRun).not.toHaveBeenCalled();
+  expect(mockRemote.sendMessage).not.toHaveBeenCalled();
+  expect(toast).toHaveBeenCalled();
+  toast.mockRestore();
 });
