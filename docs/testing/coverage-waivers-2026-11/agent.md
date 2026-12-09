@@ -802,6 +802,74 @@ W8 7, W12 6, W13 1, W14 3, W15 71, W16 68, W17 3 = **205**, plus `arms-check.py`
 rc=0** — the 3253 of round 10 plus these two tests. (The `0 passed` line at the end of the same log is
 the `--bins` target, `src/main.rs`.)
 
+## 2026-12 round 12: a cut still closes its tool calls, and a silent stage names its budget
+
+Round 11 showed that the biggest block in `run_loop.rs` was "a branch nobody had ever driven". Two
+more of those turned out to be class C once looked at, and both are about what happens when a stream
+stops early.
+
+**Closed: `run_loop.rs` 1909-1923 (15 rows).**
+`a_tool_call_cut_by_the_output_limit_is_closed_out_unexecuted`: the output budget is spent *while tool
+calls are being streamed*, so the run continues with another request -- but those calls were never
+executed and their arguments may be partial. Two things must still happen. Every `tool_call_id` needs a
+result or the continuation request is rejected outright (HTTP 400), so `append_skipped_tool_placeholders`
+answers each with a note; and the client needs a `ToolExecutionFinished` carrying that same note, with
+`error: Some(note)` and `is_soft_fail: None` -- a skipped call is not a soft failure, because soft failure
+invites a retry of something that never ran. The test asserts the note on both surfaces, that exactly one
+finish is emitted (an executed call would emit its handler's output with `error: None` instead, and
+emitting both would resolve a client's spinner twice), and that the continuation really completes the
+cut answer (`"prefix"` + `" suffix"`).
+
+**Closed: `run_loop.rs` 1066-1086 (14 rows), with its control.**
+`a_silent_fusion_stage_fails_as_a_stage_timeout`: a closed fusion run whose provider falls silent without
+a terminal frame must fail as a *stage budget* problem, not as a transport one. The client's error names
+`[FUSION_STAGE_TIMEOUT]` **and** routing's own wording (`routing stage deadline expired`) -- the two are
+the operator's only way to tell "the provider stopped" from "our budget ran out"; the run is marked
+`stream_incomplete`; and the partial reply is **not** presented as the answer (`""`) while it stays in the
+message history, because losing it would lose work.
+
+`silence_after_a_terminal_frame_still_completes_the_answer` is the control, and it is not decoration:
+the same silence, but after a terminal frame and with the required routing call made, must not fail at
+all -- the turn is complete and the consultation's answer is delivered. Without it, the assertions above
+would also hold for a loop that failed every stalled stream regardless of whether the answer was already
+complete.
+
+A detail worth recording, because the first version of this test asserted the wrong thing: a stage
+timeout does **not** return `Err` from `run_streaming_with_messages`. It returns `Ok("")` with
+`stream_incomplete` set and the partial text kept in the history. The run is "reported, not thrown" --
+so the test had to be written against that shape, and the doc comment on the truncation arm
+("rather than presenting a cut-off reply as `complete`") is literally what happens.
+
+**Fixture cost, measured and then reduced.** The first measurement of this round showed the two tests
+closing 29 rows but *opening 12 of the lane's own*: a `counting_handler` whose whole purpose was to
+never run (7 rows), an `unused_fusion_tool` for a test where no tool call exists (5 rows), and the
+`panic!` arm of a `let … else`. The counter was redundant -- `error: Some(note)` is already exclusive
+with the execute path, so the skip shape is proof by itself -- and the unused handler was replaced by
+the answering one the control test already uses, with a comment saying why it is irrelevant there. That
+took the fixture cost from 12 rows to **1** (the `let … else` arm, which has no non-executable form).
+Recorded because "reduce your own fixture" is a rule this lane had not yet had to apply to itself.
+
+**Numbers.** `DA:0` for `agent/src` at `final12` is **2107** (executable 98505, hit 96398,
+**97.861 %**), against `final11`'s 2136. Row-set difference: **closed 31, opened 2**:
+
+| file | closed | opened | attribution |
+|---|---:|---:|---|
+| `agent/run_loop.rs` | 29 | 1 | this round's three tests (1909-1923, 1066-1086); the opened row is the fixture's `let … else` arm |
+| `llm/mod.rs` | 0 | 1 | band (`632`, which has flipped in rounds 6, 8, 9, 10 and 11) |
+| `sandbox/rules.rs` | 2 | 0 | band (`713-714` — the pair flips every round) |
+
+So 29 of the 31 closes are this round's work, both opens are band, and the lane's own fixture overhead
+for the whole round is one row.
+
+**Waivers unchanged: 212.** `waiver-check.py final12.info` re-derives 205 (W1-W17), plus
+`arms-check.py`'s 7. Open is 2107 − 212 = **1895**, against 1924 after round 11.
+
+**Gate.** `cargo fmt -p future-agent --check` and
+`cargo clippy -p future-agent --all-targets -- -D warnings` green (Homebrew 1.96.0; clippy caught two
+`.clone()` calls on `Option<i32>`/`Option<bool>` in this round's new test, which is the kind of thing
+only `--all-targets` finds). The instrumented `--lib` behind `final12.info` is a clean full pass:
+**3258 passed, 0 failed, 7 ignored, 162.11 s, rc=0** — round 11's 3255 plus these three tests.
+
 ## 2026-12 round: re-measured at `8567e7414`, four tests, and one test that raced
 
 **The baseline moved because the tree did.** `agent/src` at this commit holds **2672** `DA:0` rows
@@ -910,7 +978,7 @@ is therefore always answered by the early `return repair_tool_pairs(messages)` t
 3. Re-derive `rpc/session_prompt.rs`'s rows before reusing the 2026-11 note ("mid-run transcript
    write"): the December sessions renumbered that file, so the old ranges cannot be quoted as is.
 
-## Waived (212 rows, re-derived from `final11.info`)
+## Waived (212 rows, re-derived from `final12.info`)
 
 The header number is no longer the sum of the `lines` column: it is what the two checkers read out of
 the lcov. `waiver-check.py` re-derives **205** dark rows across W1–W17 and `arms-check.py`
