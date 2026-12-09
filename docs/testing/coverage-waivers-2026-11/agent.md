@@ -1303,6 +1303,33 @@ python3 /tmp/agent2r5/testrows.py  /tmp/agent2r5/r18.info agent/src   # product 
 cargo test -p future-agent --lib delete_refuses_a_parent_while   # the named test
 ```
 
+### A flake this wave met head-on: an empty `fusion.db` appears in another test's home
+
+The second standalone full-suite run failed one test — and it is the one that asserts a *fresh* home
+has no Fusion store yet: `rpc::commands::fusion_tests::get_fusion_refuses_reads_that_cannot_name_their_parent`
+(`fusion_tests.rs:173`, the "Fusion is unavailable" step). The answer was
+`{"success":true,"data":{"pending":true}}`.
+
+That response is diagnostic rather than vague: `query_discussion` (`fusion.rs:555-575`) reaches
+`pending` only when `Store::existing(future_home())` **succeeds** and `latest_for_session` finds no
+run. `Store::existing` (`orchestration/fusion/src/store.rs:56-65`) requires
+`<home>/fusion/fusion.db` to be a file. So a `fusion.db` **existed** in that test's own `TestHome`
+directory at that moment, while `TestHome` holds the process-wide home lock — i.e. it was created by
+a thread that read `future_home()` *after* this test's home became current: a background task
+belonging to a test that had already returned.
+
+What the wave established about it:
+
+- the pair (`get_fusion_refuses…` + the new delete test) is green **12/12** iterations;
+- the neighbourhood (`get_fusion_refuses…` + all ten `session_lifecycle_tests`) is green **6/6**;
+- the failure needs the wide suite's interleaving, and it predates this wave (round 9 and wave 55
+  both recorded the same single-test failure without a cause).
+
+So it is a **pre-existing ambient race**, now with a named mechanism and a one-command falsifier
+above. It is not the new test's interference, and it is not fixed here: the fix needs a
+create-time `Store::open` to be attributable to the home it was asked for, which is a fixture or
+product seam rather than an assertion.
+
 ## Wave 57: the denominator was half test code
 
 Head `6aefaf0b8` on `test/cov2-agent-fusion`, Rust 1.99.1, macOS arm64. No source change this
