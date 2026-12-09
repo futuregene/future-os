@@ -4436,6 +4436,52 @@ mod tests {
         }
     }
 
+    /// The repository box's two empty states, which are different sentences: no
+    /// repository behind the session (a workspace that is not a checkout), and a
+    /// read that failed — git's own words, wrapped inside the pane rather than
+    /// one clipped line of them.
+    ///
+    /// Both are painted before any row exists, so no cursor test reaches them:
+    /// the pane has to be drawn against the state that has no data.
+    #[test]
+    fn the_repository_box_names_a_missing_repository_and_a_failed_read() {
+        use crate::workbench::state::GitView;
+
+        let mut workbench = Workbench::new();
+        let lang = workbench.lang;
+        workbench.overlay = Some(Overlay::Git);
+        let mut data = crate::workbench::demo::chat();
+        let paint = |workbench: &mut Workbench, data: &WorkbenchData| {
+            plain(&workbench.render(data, 120, 38).join("\n"))
+        };
+
+        // No repository: the panel says which one it needs instead of drawing an
+        // empty list that reads as "no commits".
+        data.git = None;
+        let joined = paint(&mut workbench, &data);
+        assert!(
+            joined.contains(t(lang, Key::GitNoRepo)),
+            "a session with no repository is not named:\n{joined}"
+        );
+
+        // A read that failed: the error is the pane's body, wrapped to its width.
+        let error = "fatal: not a git repository (or any of the parent directories): .git";
+        data.git = Some(GitView {
+            error: Some(error.into()),
+            ..GitView::default()
+        });
+        let joined = paint(&mut workbench, &data);
+        assert!(
+            joined.contains("fatal: not a git repository"),
+            "the read's failure is not in the pane:\n{joined}"
+        );
+        // Wrapped, not clipped: the tail of the sentence is on the pane as well.
+        assert!(
+            joined.contains(".git"),
+            "the failure was cut off mid-sentence:\n{joined}"
+        );
+    }
+
     /// While a compaction holds the session the frame says so twice: the
     /// activity row names it (with the clock in the label — a compaction makes
     /// no tool calls to count), and the composer's title is the answer to "why
