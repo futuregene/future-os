@@ -99,6 +99,14 @@ mod tests {
     /// key that is not a commit id).
     #[tokio::test]
     async fn the_history_commands_read_the_repository_the_caller_named() {
+        // Both wrappers admit their read through the host's command gate, and
+        // the desktop's own stop path closes that gate for the rest of the
+        // process. The fixture that exercises the stop holds the same
+        // environment lock this guard takes (`HomeGuard`) while it does, so
+        // reopening the gate here is serialized against it rather than racing
+        // it — without this the case fails whenever that fixture ran first.
+        let _home = crate::auth_store::test_support::HomeGuard::new("cmd_git_history");
+        future_host::request_scope::reset_for_test();
         let (dir, sha) = repo("history");
         let path = dir.display().to_string();
 
