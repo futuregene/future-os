@@ -1551,38 +1551,51 @@ mod tests {
         );
     }
 
-    /// The settings verbs are two `rpc()` calls: the in-process mock Agent
-    /// answers them, so the envelope, the patch the desktop sends and the
-    /// Agent's own refusal are all asserted here rather than against a live
-    /// process.
+    /// The settings verbs are two `rpc()` calls: the crate's in-process mock
+    /// Agent answers them, so the envelope, the patch the desktop sends and the
+    /// Agent's own refusal are all asserted without a live process. The mock is
+    /// process-global, so `mock_agent_lock` is taken first — before any
+    /// `HomeGuard`, the order the suite enforces.
     #[tokio::test]
     async fn the_settings_verbs_reach_the_agent_and_carry_the_patch() {
-        use crate::test_support::agent::{mock_agent, Reply};
+        use crate::remote::test_support::{
+            ensure_mock_agent, init_store, mock_agent_lock, HomeGuard,
+        };
 
-        let mock = mock_agent();
-        mock.push_data(
+        let _lock = mock_agent_lock();
+        let _home = HomeGuard::new("fusion_settings_verbs");
+        init_store();
+        let agent = ensure_mock_agent();
+        agent.clear_scripts();
+
+        agent.script(
             "get_fusion_settings",
+            true,
             json!({"version": 3, "stepTimeoutSecs": 0}),
+            "",
         );
         let read = settings().await.expect("read the settings");
         assert_eq!(read["version"], 3);
 
-        mock.push_data(
+        agent.script(
             "update_fusion_settings",
+            true,
             json!({"version": 3, "stepTimeoutSecs": 600}),
+            "",
         );
         let written = update_settings(json!({"stepTimeoutSecs": 600}))
             .await
             .expect("write the settings");
         assert_eq!(written["stepTimeoutSecs"], 600);
-        let sent = mock.requests_of("update_fusion_settings");
-        assert_eq!(sent.len(), 1, "one patch, one command");
+        let sent = agent
+            .last_full_request("update_fusion_settings")
+            .expect("the patch reached the Agent");
         assert_eq!(
-            sent[0].fusion_settings_json, r#"{"stepTimeoutSecs":600}"#,
+            sent.fusion_settings_json, r#"{"stepTimeoutSecs":600}"#,
             "the patch travels as the Agent reads it"
         );
 
-        mock.push("get_fusion_settings", Reply::Reject("no settings".into()));
+        agent.script("get_fusion_settings", false, json!(null), "no settings");
         let error = settings()
             .await
             .expect_err("a rejected read fails the call");
@@ -1594,14 +1607,22 @@ mod tests {
     /// Agent's refusal comes back as the message the UI shows.
     #[tokio::test]
     async fn a_fusion_query_carries_the_run_and_step_to_the_agent() {
-        use crate::test_support::agent::{mock_agent, Reply};
-        let _home = crate::auth_store::test_support::HomeGuard::new("fusion_query");
-        crate::store::initialize_app_store().expect("store");
+        use crate::remote::test_support::{
+            ensure_mock_agent, init_store, mock_agent_lock, HomeGuard,
+        };
 
-        let mock = mock_agent();
-        mock.push_data(
+        let _lock = mock_agent_lock();
+        let _home = HomeGuard::new("fusion_query");
+        init_store();
+        let agent = ensure_mock_agent();
+        agent.clear_scripts();
+
+        agent.script_for(
             "get_fusion",
+            "sess-1",
+            true,
             json!({"run": {"id": "fus_1"}, "steps": [{"id": "step-1"}]}),
+            "",
         );
         let answer = query(
             "sess-1".into(),
@@ -1614,14 +1635,16 @@ mod tests {
         .expect("query the discussion");
         assert_eq!(answer["run"]["id"], "fus_1");
 
-        let sent = mock.requests_of("get_fusion");
-        assert_eq!(sent.len(), 1);
-        assert_eq!(sent[0].session_id, "sess-1");
-        assert_eq!(sent[0].run_id, "run-1");
-        assert_eq!(sent[0].entry_id, "step-1", "the step the viewer opened");
-        assert_eq!(sent[0].offset, Some(2));
+        let sent = agent
+            .last_full_request("get_fusion")
+            .expect("the query reached the Agent");
+        assert_eq!(sent.session_id, "sess-1");
+        assert_eq!(sent.run_id, "run-1");
+        assert_eq!(sent.tool_call_id.as_deref(), Some("call-1"));
+        assert_eq!(sent.entry_id, "step-1", "the step the viewer opened");
+        assert_eq!(sent.offset, Some(2));
 
-        mock.push("get_fusion", Reply::Reject("no such run".into()));
+        agent.script_for("get_fusion", "sess-1", false, json!(null), "no such run");
         let error = query("sess-1".into(), "run-9".into(), "call-1".into(), None, None)
             .await
             .expect_err("a refused query fails");
@@ -1633,10 +1656,13 @@ mod tests {
     /// session — and an unknown run is named as such rather than asked about.
     #[tokio::test]
     async fn a_run_addressed_query_resolves_its_session_first() {
-        use crate::test_support::agent::mock_agent;
-        let _home = crate::auth_store::test_support::HomeGuard::new("fusion_query_run");
-        crate::store::initialize_app_store().expect("store");
+        use crate::remote::test_support::{
+            ensure_mock_agent, init_store, mock_agent_lock, HomeGuard,
+        };
 
+        let _lock = mock_agent_lock();
+        let _home = HomeGuard::new("fusion_query_run");
+        init_store();
         let thread = crate::store::create_thread(crate::store::CreateThreadInput {
             mode: "chat".into(),
             title: Some("Fusion parent".into()),
@@ -1655,15 +1681,24 @@ mod tests {
         })
         .expect("run");
 
-        let mock = mock_agent();
-        mock.push_data("get_fusion", json!({"run": {"id": "fus_2"}, "steps": []}));
+        let agent = ensure_mock_agent();
+        agent.clear_scripts();
+        agent.script_for(
+            "get_fusion",
+            "sess-parent",
+            true,
+            json!({"run": {"id": "fus_2"}, "steps": []}),
+            "",
+        );
         let answer = query_for_run(run.id.clone(), "call-1".into(), None, None)
             .await
             .expect("query by run");
         assert_eq!(answer["run"]["id"], "fus_2");
-        let sent = mock.requests_of("get_fusion");
+        let sent = agent
+            .last_full_request("get_fusion")
+            .expect("the query reached the Agent");
         assert_eq!(
-            sent[0].session_id, "sess-parent",
+            sent.session_id, "sess-parent",
             "the run's own agent session, not the local thread id"
         );
 
@@ -1680,7 +1715,7 @@ mod tests {
     /// the Agent stops the attempt the Host started rather than the session.
     #[tokio::test]
     async fn aborting_a_step_names_the_child_run_it_started() {
-        use crate::test_support::agent::mock_agent;
+        use crate::remote::test_support::{ensure_mock_agent, mock_agent_lock};
 
         let step: Step = serde_json::from_value(json!({
             "id": "step-1",
@@ -1699,14 +1734,17 @@ mod tests {
         }))
         .expect("a step record");
 
-        let mock = mock_agent();
-        mock.push_data("abort", json!({"aborted": true}));
+        let _lock = mock_agent_lock();
+        let agent = ensure_mock_agent();
+        agent.clear_scripts();
+        agent.script("abort", true, json!({"aborted": true}), "");
         abort(&step).await.expect("abort the child");
-        let sent = mock.requests_of("abort");
-        assert_eq!(sent.len(), 1);
-        assert_eq!(sent[0].session_id, "child-1");
+        let sent = agent
+            .last_full_request("abort")
+            .expect("the abort reached the Agent");
+        assert_eq!(sent.session_id, "child-1");
         assert_eq!(
-            sent[0].run_id, "run-child-1",
+            sent.run_id, "run-child-1",
             "the exact child run, not the session"
         );
     }
