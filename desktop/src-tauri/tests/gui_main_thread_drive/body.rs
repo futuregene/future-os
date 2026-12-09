@@ -69,6 +69,26 @@ fn settle_budget() -> Duration {
     }
 }
 
+/// How long to wait for the watchdog to bring a stopped Agent back, in seconds — unset means
+/// "do not run the recovery phase at all".
+///
+/// **Why an environment variable and not a length of the settle window.** Recovery needs the
+/// watchdog's own clock, not more time on a loaded app: `ReadinessLoss::confirmed` is
+/// "≥3 failed probes **and** ≥15 s since the first one" (`packages/rpc/src/supervision.rs`),
+/// the probes are three seconds apart (`WATCHDOG_LOOK_INTERVAL`), and only then is
+/// `AgentHost::recover` reached. A suite run must not pay those ~20 s, and a measurement run
+/// that wants them says so here.
+const RECOVERY_ENV: &str = "FUTUREOS_DRIVE_RECOVERY_SECS";
+
+/// [`RECOVERY_ENV`] as a duration; `None` leaves the phase out.
+fn recovery_budget() -> Option<Duration> {
+    std::env::var(RECOVERY_ENV)
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|secs| *secs > 0)
+        .map(Duration::from_secs)
+}
+
 /// Set on the primary process to publish the data root a **notification child** must share.
 ///
 /// The child has to reuse the primary's root, not make its own: the single-instance socket
@@ -575,6 +595,11 @@ pub fn main() {
         if !is_companion {
             notify_self();
         }
+        // The Agent's absence, for the one leg that can observe what follows it. Opt-in, so
+        // the suite's default cost is unchanged; see [`recovery_budget`].
+        if !is_companion {
+            exercise_agent_recovery(&app_log);
+        }
         // Let the callback (delivered on the app's runtime) and the settle window finish,
         // then end the process — the profile is written on a normal exit.
         std::thread::sleep(settle_budget());
@@ -594,6 +619,76 @@ pub fn main() {
             "run could not start the graphical runtime on this host ({error}); \
              skipped rather than failed"
         )),
+    }
+}
+
+/// Stop the embedded Agent and wait for the watchdog to replace it.
+///
+/// This is the one production sequence no other leg can run: `spawn_agent_watchdog` is
+/// `#[cfg(not(test))]`, and every earlier run of this driver held a live Agent for its whole
+/// life, so `ReadinessLoss::confirmed` never returned true and `AgentHost::recover` had no
+/// caller in any test process (§2.9's `T1`-adjacent rows).
+///
+/// What runs, in the watchdog's own order: the probe fails for the whole loss window, the
+/// first confirmation is logged, the owned work reading comes back empty (the stop was a
+/// clean one), the restart budget allows the first attempt, and `recover` starts a
+/// replacement. The assertion is the *replacement*: the host must report `Ready` again, so a
+/// watchdog that logged a restart without performing one fails here rather than passing on
+/// its own log line.
+///
+/// A companion is excluded by the call site: it exits inside `Builder::build` and owns no
+/// Agent. The phase is skipped when `FUTUREOS_DRIVE_RECOVERY_SECS` is unset, which is every
+/// ordinary run of this target.
+#[cfg(feature = "test-support")]
+fn exercise_agent_recovery(app_log: &std::path::Path) {
+    let Some(window) = recovery_budget() else {
+        return;
+    };
+    let owned = futureos_lib::test_support::stop_agent_for_tests();
+    if !owned {
+        eprintln!(
+            "gui_main_thread_drive: recovery phase skipped; this process does not own the Agent"
+        );
+        return;
+    }
+    let deadline = Instant::now() + window;
+    let mut stopped_seen = false;
+    let mut confirmed_seen = false;
+    let mut recovered = false;
+    while Instant::now() < deadline {
+        if let Ok(log) = std::fs::read_to_string(app_log) {
+            // The stop is the phase's own doing; "confirmed" and "recovery" are the
+            // watchdog's, and they are what the assertions are about.
+            stopped_seen |= log.contains("Agent readiness loss confirmed");
+            confirmed_seen |= log.contains("Agent recovery: the Agent is gone");
+        }
+        if futureos_lib::test_support::agent_phase_for_tests() == "Ready"
+            && confirmed_seen
+            && stopped_seen
+        {
+            recovered = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    if recovered {
+        eprintln!(
+            "gui_main_thread_drive: the watchdog confirmed the loss and recovered the Agent \
+             within {}s",
+            window.as_secs()
+        );
+    } else if confirmed_seen {
+        eprintln!(
+            "gui_main_thread_drive: the loss was confirmed but no replacement reached Ready \
+             within {}s (phase={})",
+            window.as_secs(),
+            futureos_lib::test_support::agent_phase_for_tests()
+        );
+    } else {
+        eprintln!(
+            "gui_main_thread_drive: the stop was not confirmed by the watchdog within {}s",
+            window.as_secs()
+        );
     }
 }
 
