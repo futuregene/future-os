@@ -387,6 +387,70 @@ mod tests {
     }
 
     #[test]
+    fn stance_quotes_are_resolved_and_checked_against_the_participants_report() {
+        // A stance is where a disagreement is argued, so its quote carries more
+        // weight than a consensus source: it must come from that participant's
+        // frozen report, never from wording the moderator retyped.
+        let input = serde_json::json!({
+            "discussion_task":{"question":"Choose a storage engine","goal":"Keep existing data"},
+            "history_summary":"Context",
+        });
+        let analyses = serde_json::json!([
+            {"participant":"P1","response":serde_json::json!({"answer":"Choose SQLite for the store."}).to_string()},
+            {"participant":"P2","response":serde_json::json!({"answer":"Choose files for the store."}).to_string()}
+        ]);
+        let prompt = format!("\nDecision input:\n{input}\nIndependent analyses:\n{analyses}");
+        let mut map = serde_json::json!({
+            "consensus":[{"point":"Keep existing data","sources":[
+                {"participant":"P1","quote_path":"/answer"},
+                {"participant":"P2","quote_path":"/answer"}
+            ]}],
+            "issues":[{"topic":"Storage engine","stances":[
+                {"participant":"P1","status":"stated","position":"SQLite","quote_path":"/answer"},
+                {"participant":"P2","status":"stated","position":"Files","quote_path":"/answer"}
+            ]}],
+            "excluded":[]
+        });
+        let expanded: Value =
+            parse_json(&expand_citations(&map.to_string(), &prompt).unwrap()).unwrap();
+        assert_eq!(
+            expanded["issues"][0]["stances"][0]["quote"],
+            "Choose SQLite for the store."
+        );
+        assert_eq!(
+            expanded["issues"][0]["stances"][1]["quote"],
+            "Choose files for the store."
+        );
+        // The path is consumed, so nothing downstream re-resolves a stale pointer.
+        assert!(expanded["issues"][0]["stances"][0]
+            .get("quote_path")
+            .is_none());
+
+        // A quote copied from the wrong participant is refused even when the path
+        // itself resolves: P2 never wrote P1's sentence.
+        map["issues"][0]["stances"][1]["quote_path"] = serde_json::json!("/answer");
+        map["issues"][0]["stances"][1]["quote"] = serde_json::json!("Choose SQLite for the store.");
+        let error = expand_citations(&map.to_string(), &prompt)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("quote does not match"), "{error}");
+
+        // An absent path is refused rather than silently left as a path.
+        map["issues"][0]["stances"][1]
+            .as_object_mut()
+            .unwrap()
+            .remove("quote");
+        map["issues"][0]["stances"][1]["quote_path"] = serde_json::json!("/absent");
+        let error = expand_citations(&map.to_string(), &prompt)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("does not select visible source text"),
+            "{error}"
+        );
+    }
+
+    #[test]
     fn sourced_mapping_supports_nonconsecutive_actual_participants_and_explicit_silence() {
         let (mapping, prompt) = fixture();
         validate_shape(&mapping.to_string(), 5).unwrap();
