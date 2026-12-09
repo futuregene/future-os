@@ -1,5 +1,10 @@
 //! A real desktop on a real (in-process) broker, for this crate's tests.
 //!
+//! The file name follows the lane's convention for test-only code (`*_tests.rs`,
+//! which the coverage report excludes): none of it ships, and counting it toward
+//! the shipping lines would penalise the harness the lane needs. The module is
+//! still `broker_fixture` at every call site.
+//!
 //! The phone half of Remote only runs against a host that answers: the handshake,
 //! the sealed command lane, the pushed lanes and the transfer pulls are all
 //! protocol the desktop drives. `FutureOS`'s own host end

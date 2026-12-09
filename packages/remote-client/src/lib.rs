@@ -16,10 +16,14 @@ pub use tasks::TaskHandle;
 pub mod transfer;
 
 #[cfg(all(test, not(miri)))]
+#[path = "broker_fixture_tests.rs"]
 mod broker_fixture;
 
 #[cfg(all(test, not(miri)))]
 mod broker_tests;
+
+#[cfg(all(test, not(miri)))]
+mod read_page_tests;
 
 #[cfg(all(test, not(miri)))]
 mod runtime_broker_tests;
