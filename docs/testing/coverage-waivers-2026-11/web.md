@@ -66,8 +66,8 @@ exists), and the falsifier. The ledger convention (`docs/testing/waiver-ledger.m
 | 20 | `desktop/src/features/settings/CommunityEditionSection.tsx:27` | **W2** | `handleSwitch`'s `if (selected === communityEdition) return` | *(static: the save button is disabled on that same comparison)* |
 | 21 | `desktop/src/features/runs/RunsPanel.tsx:167` | **W2** | `archiveFinished`'s `if (archiving \|\| finishedCount === 0) return` | `src/features/runs/RunsPanel.test.tsx` :: *renders the first page and appends another page near the bottom* |
 | 22 | `desktop/src/features/terminal/TerminalPanel.tsx:469` | **W2** | `ErrorBar`'s `if (!error) return null` | `src/features/terminal/TerminalPanel.test.tsx` :: *shows a create failure with a retry and no home-fallback shortcut* |
-| 23 | `desktop/src/components/layout/AppShell.tsx:1608` | **W2** | `handlePreviewLeftPanel`'s `if (showLeftPanel) return` | `src/components/layout/AppShell.test.tsx` :: *previews the collapsed rail on hover and drops it again on leave* |
-| 24 | `desktop/src/components/layout/AppShell.tsx:1829` | **W2** | `openRemoteConversation`'s `if (conversation.desktopId === null) return` | `src/components/layout/AppShell.test.tsx` :: *opens a remote conversation on the machine that owns it* |
+| 23 | `desktop/src/components/layout/AppShell.tsx:1612` | **W2** | `handlePreviewLeftPanel`'s `if (showLeftPanel) return` | `src/components/layout/AppShell.test.tsx` :: *previews the collapsed rail on hover and drops it again on leave* |
+| 24 | `desktop/src/components/layout/AppShell.tsx:1833` | **W2** | `openRemoteConversation`'s `if (conversation.desktopId === null) return` | `src/components/layout/AppShell.test.tsx` :: *opens a remote conversation on the machine that owns it* |
 | 25 | `desktop/src/components/layout/ActivityRail.tsx:1826` | **W2** | `stepConversation`'s `if (walkableRows.length === 0) return` | `src/components/layout/ActivityRail.nav.test.tsx` :: *leaves the keys unclaimed on a section with no list* |
 | 26 | `desktop/src/components/layout/ActivityRail.tsx:1844` | **W2** | `stepGroup`'s `if (groupStops.length === 0) return` | `src/components/layout/ActivityRail.nav.test.tsx` :: *walks to the next and previous conversation in the drawn order* |
 | 27 | `desktop/src/components/layout/ActivityRail.tsx:1884` | **W2** | `stepDevice`'s `if (!onChangeDeviceFilter) return` | `src/components/layout/ActivityRail.remote.test.tsx` :: *shows only the chosen machine's conversations when one is filtered* |
@@ -385,7 +385,10 @@ examined closely and is recorded here as **reachable**, because the difference m
   a state a test can build by changing the store between opening the dialog and pressing Delete,
   which is exactly why it is a work item and not a W2 arm.
 
-## 23. `AppShell.tsx:1608` — W2
+## 23. `AppShell.tsx:1612` — W2
+
+（重锚：合并 `dev-huichen@573f2eb27` 后该文件在上方多出 4 行，守卫现在在 **1612**；
+下文引用的行号是采集时的。）
 
 The left panel's hover-preview is armed by two elements, and **both are rendered only
 while the panel is collapsed**:
@@ -410,7 +413,9 @@ a guard written for a third caller that does not exist yet.
   `!showLeftPanel &&` on line 1664) → with the panel shown, a hover reaches line 1058.
 - **Falsifier**: any call site outside a `!showLeftPanel` branch.
 
-## 24. `AppShell.tsx:1829` — W2
+## 24. `AppShell.tsx:1833` — W2
+
+（重锚：同上 +4，守卫现在在 **1833**。）
 
 The rail's merged-row opener splits the two kinds before it calls this shell handler:
 
@@ -900,13 +905,20 @@ OPEN 还有 **29** 条。本轮把这 29 条逐条裁决完：**16 条成为 mea
 
 ### 测量（口径 A）
 
-| | 开工 | 收工 |
-|---|---|---|
-| `DA:0` | **233** 行 / 85 文件 | **232** 行 / 85 文件 |
-| 可执行行 | 20 125 | 20 125 |
-| 命中 | 19 892 | 19 893 |
-| 套件 | 460 文件 / 6 650 例 | 460 文件 / **6 652** 例 |
-| 墙钟 | 44.4 s | 31.7 s |
+| | 开工（`1da54ce14`） | 收工（`1da54ce14`） | 合并前重测（`573f2eb27`） |
+|---|---|---|---|
+| `DA:0` | **233** 行 / 85 文件 | **232** 行 / 85 文件 | **232** 行 / 85 文件 |
+| 可执行行 | 20 125 | 20 125 | 20 149 |
+| 命中 | 19 892 | 19 893 | 19 917 |
+| 行覆盖（口径 A） | 98.842 % | 98.847 % | 98.849 % |
+| 套件 | 460 文件 / 6 650 例 | 460 文件 / **6 652** 例 | 460 文件 / 6 655 例 |
+| 墙钟 | 42.87 s | 30.67 s | 38.85 s |
+
+第三列是合并前在 `origin/dev-huichen@573f2eb27` 上重测的：这期间另一条 lane 改了
+`desktop/src`（`AppShell.tsx`、`ContextPanel.tsx`、`useContextData.ts`、`useFutureSubscription.ts`，
++172/−47），所以分母从 20 125 涨到 20 149、用例从 6 652 涨到 6 655，而 `DA:0` 仍是 **232**。
+代价是 `AppShell.tsx` 上方多出 4 行：本文件第 23、24 行已重锚（1608→1612、1829→1833），
+重锚后审计回到 `drifted 0`。
 
 分母两次相同，所以 −1 是一行：`useRemoteTimeline.ts:1085`（`readRaw` 的 catch），由新加的
 用例钉住。**另外 15 条裁决一行都不动**，而这正是结论：它们背后的行不是"暂时没人写"，

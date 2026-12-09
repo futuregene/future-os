@@ -840,9 +840,14 @@ rows 82  closed 0  missed 82  drifted 0
 
 ```bash
 python3 coverage/2026-12/web/waiver-audit.py \
-  coverage/2026-12/web6/final/lcov.info --docs docs/testing/coverage-waivers-2026-11
+  coverage/2026-12/web6/rebased/lcov.info --docs docs/testing/coverage-waivers-2026-11
 # rows 80  closed 0  missed 80  drifted 0
 ```
+
+审计要在**要合并的那棵树**上跑：`rebased/lcov.info` 采自
+`origin/dev-huichen@573f2eb27`（另一条 lane 已改了 `desktop/src`）。对本轮早些时候的
+`final/lcov.info`（旧基线 `1da54ce14`）跑同一命令会飘 2 行（`AppShell.tsx:1608`、`:1829`），
+因为该文件上方多了 4 行 —— 已重锚到 1612/1833，重锚后才回到 `drifted 0`。
 
 `closed 0` 现在是**真的**：两条"该行已有命中"的条目（`useThreadCompaction.ts:31`、
 `useRemoteTimeline.ts:1085`）本轮已从表里退役，两份台账合计剩 80 条，每一条的行号都在
