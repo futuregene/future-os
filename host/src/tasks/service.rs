@@ -1135,7 +1135,10 @@ mod tests {
         command.command_timeout_secs = Some(900);
         let created = create_task(command).expect("create a command task");
         assert_eq!(created.action, "command");
-        assert_eq!(created.command.as_deref(), Some("cargo test -p future-host"));
+        assert_eq!(
+            created.command.as_deref(),
+            Some("cargo test -p future-host")
+        );
         assert_eq!(created.command_timeout_secs, Some(900));
 
         // An explicit `prompt` turns a command task back into a prompt task;
@@ -1162,7 +1165,9 @@ mod tests {
         blank.command = Some("   ".into());
         let error = create_task(blank).expect_err("a blank command line is refused");
         assert!(
-            error.to_string().contains("a command task needs a command line"),
+            error
+                .to_string()
+                .contains("a command task needs a command line"),
             "{error}"
         );
     }

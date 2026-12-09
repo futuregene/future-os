@@ -1209,7 +1209,11 @@ mod tests {
         assert_eq!(whole, b"ab");
         let mut invalid = vec![b'a', 0xFF];
         trim_incomplete_utf8_tail(&mut invalid);
-        assert_eq!(invalid, vec![b'a', 0xFF], "an invalid lead is reported, not trimmed");
+        assert_eq!(
+            invalid,
+            vec![b'a', 0xFF],
+            "an invalid lead is reported, not trimmed"
+        );
     }
 
     /// The asset version is the attachment stamp plus the size, so registering a

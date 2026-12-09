@@ -1544,7 +1544,11 @@ mod tests {
         assert_eq!(marked("r-failed"), Some(42));
         assert_eq!(marked("r-cancelled"), Some(42));
         assert_eq!(marked("r-live"), None, "a generating run owes more output");
-        assert_eq!(marked("r-other"), None, "another conversation is not this one");
+        assert_eq!(
+            marked("r-other"),
+            None,
+            "another conversation is not this one"
+        );
         assert_eq!(
             super::mark_run_logs_purged("t-empty", 99).expect("mark"),
             0,

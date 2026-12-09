@@ -1535,7 +1535,10 @@ mod tests {
         };
         let first = attempt_settings(&config, &config.panel[0], None, 60_000).expect("settings");
         assert_eq!(first.idle_timeout_ms, None);
-        assert_eq!(first.timeout_ms, 300_000, "the step deadline, not the run's");
+        assert_eq!(
+            first.timeout_ms, 300_000,
+            "the step deadline, not the run's"
+        );
 
         // Two-thirds through the run budget is not enough left for a whole step.
         let late = attempt_settings(&config, &config.panel[0], None, 2_600_000).expect("settings");

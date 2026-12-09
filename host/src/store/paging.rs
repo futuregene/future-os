@@ -908,4 +908,71 @@ mod tests {
         let page = list_threads_page(&ThreadScope::Chat, Some("garbage"), 50).expect("page");
         assert_eq!(page.threads.len(), 1);
     }
+
+    /// The archived-workspace scope names one shelved workspace before the
+    /// restore, and the spelling is trimmed on the way in. An empty id is not a
+    /// scope — it names nothing to browse, so the reader is told the value is
+    /// unknown rather than handed an empty page.
+    #[test]
+    fn the_archived_workspace_scope_parses_its_spelling_and_refuses_an_empty_id() {
+        assert_eq!(
+            ThreadScope::parse(" workspace-archived: ws-1 ").unwrap(),
+            ThreadScope::ArchivedWorkspace("ws-1".into())
+        );
+        for value in [
+            "workspace-archived:",
+            "workspace-archived:   ",
+            "workspace-archivedx:1",
+        ] {
+            assert!(
+                ThreadScope::parse(value).is_err(),
+                "{value:?} names no workspace"
+            );
+        }
+    }
+
+    /// The workspace rail pages with its own cursor over the shelf's ordering,
+    /// and "does this group hold anything live" is read from the rows: an
+    /// archived conversation is not live, and a workspace with none is not
+    /// either.
+    #[test]
+    fn a_workspace_page_walks_with_its_cursor_and_reports_live_rows() {
+        let (_home, conn) = guarded_conn("page_workspaces");
+        for id in ["w1", "w2", "w3"] {
+            workspace(&conn, id, false);
+        }
+        seed(&conn, "w1", "t-live", 10, None);
+        seed(&conn, "w2", "t-shelved", 10, None);
+        conn.execute(
+            "UPDATE threads SET status = 'archived' WHERE id = 't-shelved'",
+            [],
+        )
+        .expect("shelve one conversation");
+        drop(conn);
+
+        let first = list_workspaces_page(false, None, 2).expect("first page");
+        assert_eq!(first.workspaces.len(), 2);
+        let cursor = first.next_cursor.expect("a full page carries a cursor");
+        let second = list_workspaces_page(false, Some(&cursor), 2).expect("second page");
+        assert_eq!(second.workspaces.len(), 1);
+        assert!(second.next_cursor.is_none(), "the last page has no cursor");
+        let seen: Vec<&str> = first
+            .workspaces
+            .iter()
+            .chain(second.workspaces.iter())
+            .map(|workspace| workspace.id.as_str())
+            .collect();
+        assert_eq!(
+            seen,
+            vec!["w3", "w2", "w1"],
+            "the page continues where it stopped"
+        );
+
+        assert!(workspace_has_live_threads("w1").expect("read w1"));
+        assert!(
+            !workspace_has_live_threads("w2").expect("read w2"),
+            "a shelved conversation leaves the group nothing to browse"
+        );
+        assert!(!workspace_has_live_threads("w-none").expect("read missing"));
+    }
 }
