@@ -715,6 +715,43 @@ mod tests {
     }
 
     #[test]
+    fn rejecting_a_reviewed_recommendation_requires_citing_the_review_it_overrides() {
+        let (mut value, mut packet) = fixture();
+        // A participant whose report passed review: overriding it is only
+        // defensible by citing that review, not by citing the task again.
+        packet["objections"]["support:P1"] =
+            json!({"reviewed_position":true,"report_source":"report:P1"});
+        packet["sources"]["report:P1"] =
+            json!({"response":json!({"current_answer":"Keep the cache on disk"}).to_string()});
+        value["decision_audit"]["dispositions"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "id":"support:P1","decision":"rejected",
+                "reason":"The measurement says otherwise","effect":"Use memory",
+                "basis":[{"source_id":"request","quote":"If the premise holds"}]
+            }));
+        let error = validate(&value.to_string(), &packet, false)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("Cite the current review"),
+            "rejecting a reviewed position must name the review it overrides: {error}"
+        );
+        // Citing the review itself satisfies it — the objection is addressed,
+        // not merely ignored.
+        value["decision_audit"]["dispositions"][1]["basis"] =
+            json!([{"source_id":"report:P1","source_path":"/current_answer"}]);
+        validate(&value.to_string(), &packet, false).unwrap();
+        // A participant whose report never passed review carries no such
+        // requirement: the task's own sources remain sufficient.
+        packet["objections"]["support:P1"]["reviewed_position"] = json!(false);
+        value["decision_audit"]["dispositions"][1]["basis"] =
+            json!([{"source_id":"request","quote":"If the premise holds"}]);
+        validate(&value.to_string(), &packet, false).unwrap();
+    }
+
+    #[test]
     fn omitted_duplicate_or_unattributed_dispositions_cannot_finalize() {
         let (value, prompt) = fixture();
         validate(&value.to_string(), &prompt, false).unwrap();
