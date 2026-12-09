@@ -101,6 +101,9 @@ const config: ExpoConfig = {
         },
       },
     ],
+    // CI restores keystore.properties after prebuild. Wire that file to the
+    // generated release variant instead of Expo's default debug identity.
+    "./plugins/withAndroidReleaseSigning",
     // The chat UI changes its content ~12 times a second at most, so ask the
     // display for 60 Hz instead of letting a 120 Hz panel double the render and
     // composition work. Injected into the prebuilt `MainActivity.kt` — see the
