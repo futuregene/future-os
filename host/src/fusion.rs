@@ -1434,6 +1434,9 @@ pub async fn query_for_run(
 
 #[cfg(test)]
 mod tests {
+    // The mock Agent is process-global: the tests that script it hold its lock
+    // across the awaits that consume the script, exactly as the bridge tests do.
+    #![allow(clippy::await_holding_lock)]
     use super::*;
     #[test]
     fn output_caps_and_lifecycle_failures_do_not_restart_the_same_investigation() {
