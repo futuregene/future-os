@@ -614,6 +614,85 @@ mod image_prep_tests {
 }
 
 #[cfg(test)]
+mod image_url_tests {
+    use super::*;
+
+    /// A real PNG produced by the encoder the product code already depends on,
+    /// so the fixture cannot be a magic string with a broken stream.
+    fn png_data_url(width: u32, height: u32) -> String {
+        use base64::Engine as _;
+        use image::ImageEncoder as _;
+        let mut png = Vec::new();
+        image::codecs::png::PngEncoder::new(&mut png)
+            .write_image(
+                &vec![0x40u8; (width * height * 4) as usize],
+                width,
+                height,
+                image::ExtendedColorType::Rgba8,
+            )
+            .expect("the PNG encoder must accept a solid RGBA bitmap");
+        format!(
+            "data:image/png;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(&png)
+        )
+    }
+
+    #[test]
+    fn an_embedded_png_is_accepted_and_forwarded_unchanged() {
+        let source = png_data_url(4, 4);
+        let normalized =
+            normalize_inline_model_image(&source).expect("a 4x4 PNG data URL must be accepted");
+        assert_eq!(
+            normalized, source,
+            "an image under the dimension and payload caps must be forwarded byte-for-byte \
+             rather than re-encoded, but it came back as {normalized}"
+        );
+    }
+
+    #[test]
+    fn anything_that_is_not_an_embedded_base64_image_is_refused() {
+        for (input, why) in [
+            (
+                "https://example.test/cat.png",
+                "a remote URL may change after the parent turn",
+            ),
+            (
+                "data:text/plain;base64,aGVsbG8=",
+                "only image media types may be embedded",
+            ),
+            (
+                "data:image/png,aGVsbG8=",
+                "the payload must be base64-encoded",
+            ),
+            (
+                "data:image/png;base64,!!!not base64!!!",
+                "the payload must decode with the standard alphabet",
+            ),
+            (
+                "data:image/png;base64,aGVsbG8=",
+                "the decoded bytes must be a decodable image",
+            ),
+        ] {
+            assert!(
+                normalize_inline_model_image(input).is_none(),
+                "{input:?} should be refused because {why}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_source_larger_than_the_cap_is_refused_before_any_decoding() {
+        let oversized = vec![0u8; MAX_IMAGE_SOURCE_BYTES + 1];
+        assert!(
+            model_image_data_url(&oversized).is_none(),
+            "{} bytes is above the {} byte source cap and must be refused",
+            oversized.len(),
+            MAX_IMAGE_SOURCE_BYTES
+        );
+    }
+}
+
+#[cfg(test)]
 mod util_tests {
     use super::*;
 
