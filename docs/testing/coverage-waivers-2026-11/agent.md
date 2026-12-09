@@ -153,6 +153,30 @@ waived count above (67 → 70); the header's open/waived arithmetic is not re-de
    else can seed a projection for a revision that this handler would then hit: row 14 is the same
    claim one step earlier.
 
+**Every branch into the block, closed** (walked this round, so the waiver rests on the code and not
+on one test): `Manager::load` reaches the revision through `content::legacy_migrate::capture`, which
+returns `None` in exactly two places — `legacy_migrate.rs:126`, an unknown or tombstoned identity
+(and such a session has no revision either, so `session_revision` is `None` and the `if let (Some,
+Some)` at 1140 never binds), and `legacy_migrate.rs:128`, a session already at `FORMAT_VERSION`
+without a pending receipt, which is the same condition `prepare_canonical`'s `ready` probe
+(`legacy_migrate.rs:33-41`) has already returned on, so it cannot be the call that lets a load
+through. A deleted conversation is that same first case — `delete_many` records a tombstone and then
+`DELETE FROM sessions` (`sqlite_store/mod.rs:201`), so its revision is gone and `session_revision`
+answers `None`. A session that does reach a conversion ends in `publish`, which either executes
+`UPDATE sessions SET revision=max(revision+1,0)` (`legacy_migrate.rs:191`) — the revision moves —
+or bails (`session_history_changed` / `ownership changed` / `deleted during migration`, and the
+empty-identity `ensure!` that opens `publish`), and `Manager::load` turns any of those into the
+`session_history_unreadable` answer that starts at 1128, never into the cache block. A busy legacy session
+(`legacy_migrate.rs:130`) bails the same way. The only remaining entrance is a `load` that returns
+entries without touching `sessions.revision`: that is the falsifier, now with its call sites
+enumerated.
+
+Re-running the caller check this round: `grep -rn cache_display_projection agent/src` prints 1142,
+the definition at `session/manager/display_cache.rs:44`, and `session/manager/tests/display_cache.rs`
+— tests, which write the cache directly. `grep -rn cached_display_projection agent/src` prints
+1119-1121, the same handler, and the same test file. So in production the cache has one writer that
+this section shows cannot fire, and one reader, three lines above it.
+
 **Not claimed:** that the branch is useless. It is the cache's only reader on the whole-transcript
 path, and it becomes reachable the day a non-canonical session can be served without being
 converted — which is why the waiver names that change as its falsifier rather than calling the arm
