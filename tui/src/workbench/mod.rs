@@ -14949,4 +14949,68 @@ mod tests {
             preferences::PreferenceRow::Theme.index()
         );
     }
+
+    /// The conversation cursor is a position in a list the transcript rebuilds
+    /// under it, so both ends of that are answered here: a cursor past the end of
+    /// a list that got shorter is pulled back onto the last row that still
+    /// exists, and a cursor whose rows are gone altogether is dropped — the
+    /// reader's next `enter` then submits the draft instead of opening a row that
+    /// is not on screen.
+    #[test]
+    fn the_conversation_cursor_is_pulled_back_or_dropped_when_its_rows_move() {
+        let mut data = demo::chat();
+        data.messages = vec![md_link("https://example.com/a", "the site")].into();
+        let mut workbench = workbench();
+        workbench.render(&data, 150, 38);
+
+        // A cursor the list no longer has the row for lands on its last row.
+        workbench.chat_index = Some(4);
+        let stop = workbench.selected_stop(&data);
+        assert!(
+            matches!(stop, Some(ChatStop::Link(0))),
+            "the last row still answers: {stop:?}"
+        );
+        assert_eq!(
+            workbench.chat_index,
+            Some(0),
+            "the cursor is pulled back onto it"
+        );
+
+        // Nothing left to stand on: the transcript is empty, so the cursor goes
+        // and the surface has no conversation stop at all.
+        data.messages = Vec::new().into();
+        data.row_stops.clear();
+        workbench.render(&data, 150, 38);
+        assert!(workbench.selected_stop(&data).is_none());
+        assert_eq!(
+            workbench.chat_index, None,
+            "a cursor with no row is no cursor"
+        );
+    }
+
+    /// The delete box answers `enter` from a target it no longer has: a
+    /// conversation switched away from under the question leaves the box open for
+    /// a delete that would name nothing, so the box closes and nothing is
+    /// deleted. A confirmation whose subject is gone is not a confirmation.
+    #[test]
+    fn the_delete_box_closes_when_its_target_is_gone() {
+        let data = demo::chat();
+        let mut workbench = workbench();
+        workbench.overlay = Some(Overlay::DeleteSession);
+        workbench.delete_target = None;
+
+        let actions = workbench.handle(WbEvent::Key("enter".into()), &data);
+        assert_eq!(
+            actions,
+            vec![WbAction::Redraw],
+            "the box closes and asks for a repaint: {actions:?}"
+        );
+        assert!(
+            !actions
+                .iter()
+                .any(|action| matches!(action, WbAction::DeleteSession(_))),
+            "nothing is deleted when the box names nothing"
+        );
+        assert_eq!(workbench.overlay, None, "the box is closed");
+    }
 }
