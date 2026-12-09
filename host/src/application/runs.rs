@@ -256,22 +256,50 @@ pub async fn list_tool_calls(run_id: String) -> Result<Vec<store::ToolCallRecord
 /// round trip even when the channel is cached, and every run of a thread maps
 /// to the same session — paying either per run made this query the most
 /// expensive thing the panel polled, serially, on hundreds of runs.
+///
+/// The reads themselves overlap, a chunk at a time ([`TOOL_BATCH_CONCURRENCY`]):
+/// each is one `list_tool_calls` round trip, and a conversation's first look at
+/// this list asks for every run it has. The session lookups happen before any
+/// of them start, so the store is never hit from several readings at once.
 pub async fn list_tool_calls_bulk(
     run_ids: Vec<String>,
 ) -> Result<Vec<(String, Vec<store::ToolCallRecord>)>, crate::Error> {
     if run_ids.is_empty() {
         return Ok(Vec::new());
     }
-    let mut client = agent_bridge::connect_agent().await?;
+    let client = agent_bridge::connect_agent().await?;
     let mut sessions: HashMap<String, String> = HashMap::new();
-    let mut result = Vec::with_capacity(run_ids.len());
+    let mut targets = Vec::with_capacity(run_ids.len());
     for run_id in run_ids {
         let session_id = tool_session_cached(&run_id, &mut sessions)?;
-        let tools = fetch_agent_tools(&mut client, &session_id, &run_id).await?;
-        result.push((run_id, tools));
+        targets.push((run_id, session_id));
+    }
+
+    let mut result = Vec::with_capacity(targets.len());
+    for chunk in targets.chunks(TOOL_BATCH_CONCURRENCY) {
+        let reads = chunk.iter().map(|(run_id, session_id)| {
+            // A tonic client is a handle to the channel, not the connection
+            // itself, so a clone per reading shares the one `connect_agent`
+            // opened.
+            let mut client = client.clone();
+            let run_id = run_id.clone();
+            let session_id = session_id.clone();
+            async move {
+                let tools = fetch_agent_tools(&mut client, &session_id, &run_id).await?;
+                Ok::<_, crate::Error>((run_id, tools))
+            }
+        });
+        for read in futures::future::join_all(reads).await {
+            result.push(read?);
+        }
     }
     Ok(result)
 }
+
+/// How many `list_tool_calls` a batch keeps in flight. Wide enough to overlap
+/// the per-run round trips, narrow enough that one poll cannot flood the Agent
+/// with a conversation's whole run history at once.
+const TOOL_BATCH_CONCURRENCY: usize = 8;
 
 fn tool_session(run_id: &str) -> Result<String, crate::Error> {
     let run = store::get_run(run_id)?.ok_or_else(|| format!("Unknown run {run_id}"))?;
@@ -1139,6 +1167,46 @@ mod tests {
         assert_eq!(bulk[0].1.len(), 1);
         assert_eq!(bulk[0].1[0].run_id, "run_bulk_a");
         assert_eq!(bulk[1].1.len(), 1);
+        script_mock_agent(MockScript::default());
+    }
+
+    /// The batch reads its runs a chunk at a time, so the order the caller
+    /// asked in has to survive the overlap — and each run's rows must still be
+    /// its own. One chunk plus a short one, so both arms are walked.
+    #[tokio::test]
+    async fn tool_bulk_preserves_order_and_ownership_across_chunks() {
+        use crate::test_support::command_agent::{mock_agent_lock, script_mock_agent, MockScript};
+        use std::collections::HashMap;
+
+        let _lock = mock_agent_lock();
+        let (_home, thread) = seeded("cmd_tools_bulk_chunks");
+        let ids: Vec<String> = (0..TOOL_BATCH_CONCURRENCY + 3)
+            .map(|index| format!("run_chunk_{index}"))
+            .collect();
+        for id in &ids {
+            create_run(run_input(&thread.id, id)).expect("create run");
+        }
+        crate::test_support::command_agent::ensure_mock_agent();
+        script_mock_agent(MockScript {
+            data: HashMap::from([(
+                "list_tool_calls".to_string(),
+                "{\"tools\":[{\"toolCallId\":\"tc-1\",\"name\":\"Read\",\"status\":\"completed\",\"startedAtMs\":3}],\"hasMore\":false,\"nextOffset\":0}".to_string(),
+            )]),
+            ..Default::default()
+        });
+
+        let bulk = list_tool_calls_bulk(ids.clone()).await.expect("bulk tools");
+        assert_eq!(
+            bulk.iter()
+                .map(|(run_id, _)| run_id.clone())
+                .collect::<Vec<_>>(),
+            ids,
+            "the caller's order is what comes back"
+        );
+        for (run_id, tools) in &bulk {
+            assert_eq!(tools.len(), 1);
+            assert_eq!(&tools[0].run_id, run_id, "a run's rows belong to it");
+        }
         script_mock_agent(MockScript::default());
     }
 

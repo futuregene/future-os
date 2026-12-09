@@ -246,6 +246,33 @@ mod tests {
         assert!(!matches!(stopped.phase, remote::RemotePhase::Ready));
     }
 
+    /// The two per-device supervisor actions, driven from this machine's own UI.
+    ///
+    /// Neither wrapper has a body beyond the delegation, so what is asserted is
+    /// that the *supervisor* produced the answer: a device this machine is not
+    /// serving is refused with the supervisor's own vocabulary
+    /// (`device_offline`), which nothing in this layer can invent.
+    #[tokio::test]
+    async fn the_per_device_actions_are_the_supervisors_answers() {
+        let _home = HomeGuard::new("remote_device_actions");
+
+        let disconnect = remote_disconnect_device("pair_nobody".into())
+            .await
+            .expect_err("a device this machine does not serve cannot be disconnected");
+        assert!(
+            disconnect.to_string().contains("device_offline"),
+            "the supervisor's refusal, not the command's: {disconnect}"
+        );
+
+        let takeover = remote_takeover("pair_nobody".into())
+            .await
+            .expect_err("a device with no bridge here cannot take control");
+        assert!(
+            takeover.to_string().contains("device_offline"),
+            "the supervisor's refusal, not the command's: {takeover}"
+        );
+    }
+
     /// The switch *is* the preference: turning the remote desktop on stores it,
     /// so the next launch serves the same devices without being asked again.
     #[tokio::test]

@@ -33,6 +33,15 @@ pub(super) struct MemoryHost {
     /// default (a machine that reports nothing) and keeps every other fixture
     /// behaving exactly as before.
     pub directory: Mutex<Option<(Value, Value)>>,
+    /// What a *windowed* catalogue read answers, when a check is about the window
+    /// rather than about paging: the rows the newest page holds, where that page
+    /// ends, and how many roots there are in total. `None` pages the whole list,
+    /// which is what a host that keeps no cursor does.
+    pub window_page: Mutex<Option<(Value, Option<String>, i64)>>,
+    /// Conversations this host still has. The delta lane asks only about rows
+    /// that left a windowed packet, and the answer decides between "the reader
+    /// still has it" and "it is gone, say so".
+    pub still_exists: Mutex<Vec<String>>,
     pub catalog_pause: Mutex<
         Option<(
             tokio::sync::oneshot::Sender<()>,
@@ -142,6 +151,48 @@ impl StateHost for MemoryHost {
         let directory = self.directory.lock().unwrap();
         let (sessions, _) = directory.as_ref()?;
         Some(catalog_of(sessions))
+    }
+    fn sessions_catalog_page(
+        &self,
+        pair: &str,
+        _cursor: Option<&str>,
+        limit: i64,
+    ) -> Option<SessionsCatalog> {
+        if limit <= 0 {
+            return self.sessions_catalog(pair);
+        }
+        let page = self.window_page.lock().unwrap().clone();
+        let (rows, next, total) = match page {
+            Some(page) => page,
+            None => {
+                let whole = self.sessions_catalog(pair)?;
+                let rows = whole
+                    .payload
+                    .get("sessions")
+                    .cloned()
+                    .unwrap_or_else(|| Value::Array(Vec::new()));
+                let total = rows.as_array().map(Vec::len).unwrap_or_default() as i64;
+                (rows, None, total)
+            }
+        };
+        let mut payload = serde_json::json!({
+            "pairId": pair,
+            "sessions": rows,
+            "version": "v1",
+            "windowed": true,
+            "totalRoots": total,
+        });
+        if let Some(cursor) = next {
+            payload["nextCursor"] = Value::String(cursor);
+        }
+        Some(catalog_of(&payload))
+    }
+    fn session_still_exists(&self, session_id: &str) -> bool {
+        self.still_exists
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|known| known == session_id)
     }
     fn workspaces(&self) -> Option<(Value, String)> {
         let directory = self.directory.lock().unwrap();

@@ -2308,6 +2308,59 @@ describe("useRemoteTimeline lane warnings", () => {
     hook.unmount();
   });
 
+  /**
+   * A body that already arrived decoded is re-encoded, not dropped.
+   *
+   * The wire spells an event's body as a JSON *string* — that is what the
+   * projector parses — but a host is free to push the decoded value instead.
+   * The lane re-encodes it (`readRaw`) so a shape change does not silently stop
+   * the live reply, and this is the read that proves the whole path: an object
+   * body lands as a message with its own text.
+   */
+  it("reads a body that arrived decoded rather than as a string", async () => {
+    const hook = await openTimeline();
+
+    push({
+      sessionId: "sess_1",
+      type: "agent_text",
+      eventId: "e_decoded",
+      data: { entry_id: "e_decoded", text: "already an object" },
+    });
+    await settle();
+
+    expect(hook.current.entries.map(item => item.id)).toEqual(["e_decoded"]);
+    expect(hook.current.entries[0]!.blocks[0]).toEqual({ kind: "text", text: "already an object" });
+    hook.unmount();
+  });
+
+  /**
+   * A body the client cannot re-encode is one frame, not a dead listener.
+   *
+   * `JSON.stringify` refuses a body holding a value it has no spelling for (a
+   * cycle, a BigInt). That refusal happens inside the listener that feeds every
+   * later frame, so it has to be answered here: the frame carries no body, and
+   * the conversation keeps reading.
+   */
+  it("drops a body it cannot re-encode instead of throwing in the listener", async () => {
+    const hook = await openTimeline();
+
+    push({
+      sessionId: "sess_1",
+      type: "agent_text",
+      eventId: "e_unserialisable",
+      data: { text: BigInt(10) },
+    });
+    await settle();
+
+    expect(hook.current.entries).toEqual([]);
+    // The listener is still installed and still reading: a frame that *can* be
+    // read after the refused one is read.
+    push({ sessionId: "sess_1", type: "user_message", eventId: "e_after", data: JSON.stringify({ text: "still here" }) });
+    await settle();
+    expect(hook.current.entries.map(item => item.id)).toEqual(["e_after"]);
+    hook.unmount();
+  });
+
   it("says when a push-only reply is dropped at its terminal frame", async () => {
     const hook = await openTimeline();
 
