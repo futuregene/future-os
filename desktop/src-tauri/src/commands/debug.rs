@@ -130,8 +130,49 @@ fn set_future_environment_with<R: tauri::Runtime>(
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::await_holding_lock)]
     use super::*;
     use crate::auth_store::test_support::HomeGuard;
+
+    /// The database organizer is the Settings ▸ Debug button: its phase is the
+    /// only thing the caller decides, so a phase the Agent's vocabulary does
+    /// not hold is refused here and a known one reaches the scripted Agent.
+    #[tokio::test]
+    async fn organizing_the_agent_database_names_its_phase() {
+        let _lock = crate::commands::agent_mock::mock_agent_lock();
+        let _home = HomeGuard::new("cmd-organize");
+        crate::store::initialize_app_store().expect("init store");
+        crate::commands::agent_mock::ensure_mock_agent();
+        crate::commands::agent_mock::script_mock_agent(crate::commands::agent_mock::MockScript {
+            data: std::collections::HashMap::from([(
+                "organize_database".to_string(),
+                serde_json::json!({ "phase": "plan", "done": false }).to_string(),
+            )]),
+            ..Default::default()
+        });
+
+        let plan = organize_agent_database("plan".into(), None)
+            .await
+            .expect("plan the organization");
+        assert_eq!(plan["phase"], serde_json::json!("plan"));
+        let scoped = organize_agent_database("session".into(), Some("sess-1".into()))
+            .await
+            .expect("organize one session");
+        assert_eq!(scoped["phase"], serde_json::json!("plan"));
+
+        let unknown = organize_agent_database("everything".into(), None)
+            .await
+            .expect_err("the phase vocabulary is the service's, not the caller's");
+        assert!(
+            unknown
+                .to_string()
+                .contains("Unknown database organization phase"),
+            "{unknown}"
+        );
+        crate::commands::agent_mock::script_mock_agent(
+            crate::commands::agent_mock::MockScript::default(),
+        );
+    }
 
     #[test]
     fn get_future_environment_classifies_the_resolved_platform() {
