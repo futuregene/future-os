@@ -1,9 +1,12 @@
-//! The admission loop (`serve_until`) driven directly.
+//! The admission loop (`serve_until`) and the service start (`start_until`)
+//! driven directly.
 //!
-//! Production calls it with the process-global `STOPPING`, which no test can
-//! reach: flipping it would end admission for every other test in the binary.
-//! The extraction exists so a test can pass its own flag and stop the loop
-//! without touching the service's switch.
+//! Production calls both with the process-global `STOPPING` / `STARTED`. The
+//! extractions let a test pass its own pair and stop a loop without ending
+//! admission for every other test in the binary. One test does drive the
+//! production pair through `start()` + `stop_admission()`, and may only do so
+//! while holding `mock_agent_lock()` — the lock is what guarantees no other
+//! loop is running to inherit those switches.
 //!
 //! Starting the loop has a side effect the tests have to respect: before its
 //! first tick it calls `Store::reconcile`, which marks *every* unfinished row
