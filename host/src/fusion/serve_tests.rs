@@ -485,6 +485,80 @@ async fn a_stopped_loop_still_reconciles_what_a_dead_host_left() {
     assert!(fx.agent.requests().is_empty(), "{:?}", fx.agent.requests());
 }
 
+// `start_until` takes `&'static` flags, so this test's own pair are statics.
+static SERVICE_STARTED: AtomicBool = AtomicBool::new(false);
+static SERVICE_STOP: AtomicBool = AtomicBool::new(true);
+
+#[tokio::test]
+async fn the_service_refuses_a_second_start_and_can_start_again_once_its_loop_ends() {
+    let _lock = mock_agent_lock();
+    let _fx = Admission::new("serve_start_lifecycle");
+
+    // A service that is already running does not start a second loop, and does
+    // not clear the stop flag on its way out — that clear is the first thing a
+    // real start does, so leaving it set proves the guard returned early.
+    SERVICE_STARTED.store(true, Ordering::Release);
+    SERVICE_STOP.store(true, Ordering::Release);
+    super::start_until(&SERVICE_STARTED, &SERVICE_STOP);
+    assert!(
+        SERVICE_STOP.load(Ordering::Acquire),
+        "a refused start must not touch the stop flag"
+    );
+    assert!(
+        SERVICE_STARTED.load(Ordering::Acquire),
+        "the running service stays marked started"
+    );
+
+    // With the service marked stopped, a start clears the flag and spawns the
+    // loop; stopping it then makes the spawned task clear `STARTED`, which is
+    // what lets a later start be accepted again.
+    SERVICE_STARTED.store(false, Ordering::Release);
+    super::start_until(&SERVICE_STARTED, &SERVICE_STOP);
+    assert!(
+        !SERVICE_STOP.load(Ordering::Acquire),
+        "a start clears the stop flag it is handed"
+    );
+    SERVICE_STOP.store(true, Ordering::Release);
+    wait_for(
+        "the spawned loop to stop and clear its started flag",
+        || (!SERVICE_STARTED.load(Ordering::Acquire)).then_some(()),
+    );
+
+    // `stop_admission` sets the process-global switch production reads. No test
+    // runs the production loop, and this flag is restored so one that did would
+    // not inherit it.
+    super::stop_admission();
+    assert!(
+        super::STOPPING.load(Ordering::Acquire),
+        "stop_admission is what ends production admission"
+    );
+    super::STOPPING.store(false, Ordering::Release);
+
+    // The production entry point itself, end to end: `start()` marks the service
+    // started, `stop_admission()` ends the loop it spawned, and the loop's own
+    // exit clears the flag so a later start is accepted. Holding the mock lock
+    // means no other loop is running to inherit either switch.
+    super::start();
+    assert!(
+        super::STARTED.load(Ordering::Acquire),
+        "start marks the service started before it spawns"
+    );
+    super::stop_admission();
+    wait_for(
+        "the production loop to stop and clear its started flag",
+        || (!super::STARTED.load(Ordering::Acquire)).then_some(()),
+    );
+    super::start();
+    assert!(
+        super::STARTED.load(Ordering::Acquire),
+        "a service whose loop ended can be started again"
+    );
+    super::stop_admission();
+    wait_for("the second production loop to stop", || {
+        (!super::STARTED.load(Ordering::Acquire)).then_some(())
+    });
+}
+
 #[tokio::test]
 async fn the_loop_claims_a_row_that_arrives_after_startup_and_runs_it() {
     let _lock = mock_agent_lock();
