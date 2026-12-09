@@ -1248,6 +1248,55 @@ Two consequences the lane has to live with, both now recorded:
    else, or the number is a draw from a distribution. The honest target is the named-row ledger
    with every row either covered or exempted, which is what this file already is.
 
+## Wave 57: the denominator was half test code
+
+Head `6aefaf0b8` on `test/cov2-agent-fusion`, Rust 1.99.1, macOS arm64. No source change this
+wave: it re-reads `r17.info` (the r17 measurement, `DA:0` = 2060 of 98 500, 97.909 %) and splits
+it by **code class**.
+
+`#[cfg(test)] mod` bodies are compiled into the lib *test* target, so llvm-cov instruments them
+and every one of their rows counts against "per-line 100 %" on `agent/src` — even though no
+product path reaches them. The split, from
+`python3 coverage/2026-12/agent2r5/testrows.py <lcov> 'agent/src/'`:
+
+| class | executable rows | `DA:0` | coverage |
+|---|---:|---:|---:|
+| all | 98 500 | 2 060 | 97.909 % |
+| **product** | **53 573** | **1 884** | **96.483 %** |
+| test-only (`#[cfg(test)]`) | 44 927 | 176 | 99.608 % |
+
+Two consequences, and both change how the campaign's headline should be read:
+
+1. **46 % of the measured surface is test scaffolding.** Every "97.9 %" this lane has reported
+   (waves 51–56) is a mixture; the product-code figure is **96.483 %**, ~1.4 points lower, and
+   the target that matters is 1 884 rows, not 2 060.
+2. **The 176 test-only dark rows are mostly guard arms inside test doubles** — the
+   `panic!("over-capacity request reached provider")` arm, the refused-branch of an assertion
+   helper, the unfired `Err` of a mock. They can be covered only by firing the assertion they
+   exist to protect; covering them is testing the tests. They are **not** product gaps and this
+   ledger does not count them as such.
+
+Largest test-only blocks, with the dark rows:
+
+| file | dark | test-only | rows |
+|---|---:|---:|---|
+| `sandbox/linux/glob_scan.rs` | 28 | 24 | 613–634, 636, 639 (the waived ignored-acceptance body) |
+| `agent/run_loop.rs` | 160 | 12 | 2676, 2686–2692, 4974, 4981, 6637, 6670 |
+| `lib.rs` | 11 | 11 | 144, 148–153, 197, 224, 226, 390 |
+| `fusion.rs` | 28 | 10 | 1068, 1070, 1096, 1124, 1126, 1372, 1374, 1828, 2360, 2361 |
+| `llm/mod.rs` | 44 | 10 | 1754, 1918, 2010, 2363–2368, 2603 |
+| `console.rs` | 10 | 9 | 414–416, 512, 516, 517, 783–785 |
+| `llm/adapters/openai_chat.rs` | 9 | 6 | 854, 938, 1001, 1066, 1084, 1099 |
+| `rpc/mod.rs` | 15 | 6 | 1609, 1614, 1618, 1655, 1660, 1664 |
+| `rpc/session.rs` | 37 | 6 | 2414, 2417, 3291, 4236, 4452, 7469 |
+
+This also revises an earlier wave's reading: `fusion.rs`'s "→ 28" includes **10 test-only** rows,
+so its product gap is 18, and the file has gone 178 → 18 in product rows (waves 51–56).
+
+The script is `coverage/2026-12/agent2r5/testrows.py`; it reads the lcov and the sources, so it
+re-derives against any future run. **Measurement recipe unchanged**: `measure5.sh` (12 targets,
+refuses to report on a truncated run) with `PATH` carrying the 1.99.1 toolchain.
+
 ## Wave 56: the recursion guard, and a measurement that did not move
 
 Head `20fc501aa` on `test/cov2-agent-fusion`, Rust 1.99.1, macOS arm64. **`DA:0` = 2060 of
