@@ -1265,3 +1265,106 @@ pub(crate) fn cmd_clone(
         }),
     )
 }
+
+#[cfg(test)]
+mod failure_reporting_tests {
+    //! The two places below are private to this module, and each one turns an
+    //! error the storage layer raised into the answer a client reads: the
+    //! deletion failure a Fusion cleanup produces, and the display text of a
+    //! persisted entry. Both are asserted by their output, not by being called.
+    use super::*;
+
+    /// Child runs still stopping are the one cleanup outcome a retry can fix, so
+    /// it must not be reported as a failed deletion.
+    #[test]
+    fn fusion_children_still_stopping_report_a_retryable_busy_session() {
+        let result = fusion_cleanup_failure("child-1", &anyhow::Error::new(FusionChildrenStopping));
+        assert!(!result.deleted);
+        assert_eq!(result.session_id, "child-1");
+        assert_eq!(result.error_code, "session_busy");
+        assert_eq!(result.error_data["retryable"], true);
+        assert!(
+            result.error.contains("Fusion child runs are stopping"),
+            "the client has to be told to retry: {}",
+            result.error
+        );
+        assert_eq!(
+            FusionChildrenStopping.to_string(),
+            "Fusion child runs are stopping; retry session deletion"
+        );
+    }
+
+    /// A cleanup that failed for a reason no retry can clear keeps the storage
+    /// layer's own identity, plus the numbers the layer reported — a client
+    /// cannot reconstruct `errno 24` from "delete failed".
+    #[test]
+    fn a_cleanup_failure_carries_the_errno_and_the_sqlite_code() {
+        let io =
+            anyhow::anyhow!(std::io::Error::from_raw_os_error(24)).context("opening fusion.db");
+        let result = fusion_cleanup_failure("child-2", &io);
+        assert!(!result.deleted);
+        assert_eq!(result.error_code, "delete_failed");
+        assert!(result.error.contains("(errno 24)"), "{}", result.error);
+        assert_eq!(result.error_data["session_id"], "child-2");
+        assert_eq!(result.error_data["retryable"], true);
+        assert_eq!(result.error_data["errno"], 24);
+        assert!(
+            result.error_data.get("sqlite_code").is_none(),
+            "an error with no SQLite failure must not invent a code: {}",
+            result.error_data
+        );
+
+        // SQLITE_CANTOPEN hides a descriptor ceiling behind a code with no errno
+        // of its own, which is why the code travels beside the message.
+        let sqlite = anyhow::Error::new(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(14),
+            None,
+        ));
+        let result = fusion_cleanup_failure("child-3", &sqlite);
+        assert!(
+            result.error.contains("(sqlite code 14)"),
+            "{}",
+            result.error
+        );
+        assert_eq!(result.error_data["sqlite_code"], 14);
+        assert!(
+            result.error_data.get("errno").is_none(),
+            "a SQLite failure carries no errno: {}",
+            result.error_data
+        );
+    }
+
+    /// The display text is what a reader typed or the model wrote: the first text
+    /// block, because later ones are the agent's injected attachment list. A
+    /// pre-block-array journal stored the content as a bare string, and both
+    /// other shapes read as empty rather than as debug output.
+    #[test]
+    fn entry_text_prefers_the_first_text_block_and_falls_back_to_a_bare_string() {
+        let bare_string = crate::session::SessionEntry {
+            content: Some(serde_json::json!("plain legacy text")),
+            ..crate::session::SessionEntry::new_user("user", serde_json::json!("unused"))
+        };
+        assert_eq!(entry_text(&bare_string), "plain legacy text");
+
+        let blocks = crate::session::SessionEntry::new_user(
+            "user",
+            serde_json::json!([
+                {"type": "text", "text": "what the reader typed"},
+                {"type": "text", "text": "agent-injected attachment list"}
+            ]),
+        );
+        assert_eq!(entry_text(&blocks), "what the reader typed");
+
+        let no_text = crate::session::SessionEntry::new_user(
+            "user",
+            serde_json::json!([{"type": "tool_result", "toolCallId": "call-1"}]),
+        );
+        assert_eq!(entry_text(&no_text), "");
+
+        let no_content = crate::session::SessionEntry {
+            content: None,
+            ..crate::session::SessionEntry::new_user("user", serde_json::json!("unused"))
+        };
+        assert_eq!(entry_text(&no_content), "");
+    }
+}

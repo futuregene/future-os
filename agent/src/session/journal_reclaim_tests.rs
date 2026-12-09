@@ -839,3 +839,97 @@ fn an_interrupted_conversion_is_finished_by_recovery() {
     assert_eq!(entries, 1, "the entries came back");
     assert_eq!(pending, 0, "the record is cleared");
 }
+
+/// A canonical stream is written as deltas. Once its run has settled, the sweep
+/// coalesces them into the range the writer would have produced had every
+/// fragment arrived in one batch: the same bytes at the same offsets, in fewer
+/// rows. The fixture publishes the snapshot first, which is what a previous
+/// build's sweep left behind: the raw journal is gone, the fragments are not.
+#[test]
+fn the_sweep_folds_a_settled_stream_into_the_range_the_writer_would_have_written() {
+    use crate::session::content::journal::Writer;
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = SqliteStore::open(&dir.path().join("agent.db")).unwrap();
+    store.reserve_segmented("s").unwrap();
+    store
+        .replace(
+            "s",
+            vec![
+                json!({"id":"info","type":"session_info","timestamp":"2026-10-26T00:00:00Z",
+                        "content":{"cwd":".","model":"mock"}}),
+            ],
+        )
+        .unwrap();
+    store
+        .db
+        .call(|db| {
+            db.execute(
+                "INSERT OR IGNORE INTO runs(session_id,run_id,status,completed_at_ms)
+                 VALUES ('s','r','completed',1)",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+    // Three fragments, each its own batch, so the writer cannot fold them itself.
+    let mut writer = Writer::default();
+    let mut offset = 0;
+    for (index, text) in ["one ", "two ", "three"].into_iter().enumerate() {
+        let event = json!({
+            "session_id":"s","run_id":"r","epoch":1,"idx":index as i64,"session_idx":-1,
+            "run_sequence":0,"event_id":format!("s:r:1:{index}"),
+            "timestamp":"2026-10-26T00:00:00Z","event_type":"text_chunk",
+            "data":json!({"entry_id":"m","content_key":"m:text:0","content_offset":offset,
+                          "content_bytes":text.len(),"text":text}).to_string(),
+        });
+        writer.persist(&store, "s", [&event]).unwrap();
+        offset += text.len();
+    }
+    let seal = json!({
+        "session_id":"s","run_id":"r","epoch":1,"idx":3,"session_idx":-1,"run_sequence":0,
+        "event_id":"s:r:1:3","timestamp":"2026-10-26T00:00:00Z","event_type":"text_end",
+        "data":json!({"entry_id":"m","content_key":"m:text:0","content_offset":offset,
+                      "content_bytes":0,"content_seal":true}).to_string(),
+    });
+    writer.persist(&store, "s", [&seal]).unwrap();
+
+    // A previous sweep published this run: the raw journal is gone, so step 1 and
+    // step 2 have nothing of this run to do.
+    store
+        .db
+        .call(|db| {
+            db.execute(
+                "INSERT INTO run_snapshots(session_id,run_id,version,cursor,payload,pricing_payloads)
+                 VALUES('s','r',1,0,'{\"messages\":[]}','{}')",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+    let pending = store.db.call(|db| plan_settled_folds(db)).unwrap();
+    assert!(
+        pending.0 >= 1,
+        "precondition: the fragments are a fold candidate ({pending:?})"
+    );
+
+    let report = store
+        .reclaim_settled_journals(Duration::from_secs(30), false)
+        .unwrap();
+    assert_eq!(
+        report["settledFolds"]["foldedRuns"], 1,
+        "the sweep must fold the settled stream: {report}"
+    );
+    assert!(
+        report["settledFolds"]["rowsAfter"].as_i64().unwrap()
+            < report["settledFolds"]["rowsBefore"].as_i64().unwrap(),
+        "folding replaces several deltas with one range: {report}"
+    );
+    assert_eq!(
+        store.db.call(|db| plan_settled_folds(db)).unwrap().0,
+        0,
+        "the fold is idempotent and leaves no candidate behind"
+    );
+}
