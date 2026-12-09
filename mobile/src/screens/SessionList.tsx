@@ -525,18 +525,6 @@ export function SessionList({
     [archived, merged, remote.sessions],
   );
   /**
-   * Whether a pinned conversation is a shortcut on this page rather than an
-   * ordinary row.
-   *
-   * True on the two tree pages, where a pin lifts the row above the groups (and,
-   * on the workspace page, out of its own workspace) — so it keeps no checkbox
-   * and a group's "select all" never sweeps it up. False on the recency page,
-   * which ignores pinning for its order and only draws the marker: there a
-   * pinned conversation is a row like any other, and leaving it unselectable put
-   * one row of that list beyond the batch for no reason the reader could see.
-   */
-  const pinnedAreShortcuts = tab !== "recent";
-  /**
    * Whether rows are drawn in the recency page's two-line shape.
    *
    * The shelf borrows the workspace pages' one-line row even when the reader
@@ -546,7 +534,10 @@ export function SessionList({
   const recentLayout = tab === "recent" && !archived;
   // What a batch may hold: the rows above, on a machine that can take the
   // command. A machine that cannot answer is left out because a checkbox would
-  // promise a delete it would refuse.
+  // promise a delete it would refuse. A pinned row is an ordinary member — it is
+  // drawn above the groups as a shortcut, but it is still one of the list's
+  // conversations, and leaving it out made the rows a reader cares most about
+  // the only ones the batch could not address (reported 2026-12-09).
   //
   // Computed every render rather than memoized: it reads the machines through
   // `commandsFor`, whose answer can change while that callback's identity stays
@@ -557,7 +548,6 @@ export function SessionList({
     : rows.filter(
       (row): row is SessionRow =>
         row.kind === "session"
-        && (!pinnedAreShortcuts || !row.session.pinned)
         && commandsFor(row.desktopId ?? null) !== null,
     );
   /**
@@ -568,15 +558,13 @@ export function SessionList({
    * visible ones. This one decides whether entering a batch is offered at all,
    * and a folded group's conversations are still in the list: they are
    * reachable by expanding the group, and by the group's own sheet. Read off the
-   * drawn rows, a list of nothing but folded groups and pinned shortcuts — the
-   * shape a list takes after a while, and one no batch may hold — drew nothing
-   * selectable at all and switched the entry off on a list of hundreds of
-   * conversations; the desktop rail's own "select conversations" is offered
-   * throughout.
+   * drawn rows, a list of nothing but folded groups drew nothing selectable at
+   * all and switched the entry off on a list of hundreds of conversations; the
+   * desktop rail's own "select conversations" is offered throughout.
    */
   const batchTargets = archived
     ? []
-    : selectableTargets(allSessions, commandsFor, pinnedAreShortcuts);
+    : selectableTargets(allSessions, commandsFor);
   /** The conversations the batch holds, folded away or not. */
   const targets = allSessions.filter(target => selected.has(target.key));
   const allSelected =
@@ -795,15 +783,17 @@ export function SessionList({
    *
    * Read from the catalogue rather than from the drawn list, so a fold cannot
    * hide rows from a "select all in this workspace" — the point of the action is
-   * the ones the reader cannot see. Pinned sessions belong to the shortcuts
-   * above the groups instead, and a machine that cannot delete a row does not
-   * get it: the batch is addressed to the group's own machine, so rows it would
-   * refuse are left out here rather than failing later.
+   * the ones the reader cannot see. A conversation pinned inside the group is
+   * one of its conversations, drawn above it as a shortcut: the heading's own
+   * count already includes it, and leaving it out here would leave the group's
+   * most deliberate rows as the only ones the action skipped. A machine that
+   * cannot delete a row does not get it either: the batch is addressed to the
+   * group's own machine, so rows it would refuse are left out here rather than
+   * failing later.
    */
   const sessionsInWorkspace = (workspace: WorkspaceRow): SessionTarget[] =>
     allSessions.filter(target =>
       target.session.mode === "workspace"
-      && !target.session.pinned
       && (target.session.workspaceId ?? "") === workspace.workspaceId
       && onSameMachine(target.desktopId, workspace.desktopId, activeDesktopId)
       && commandsFor(target.desktopId) !== null);
@@ -1126,12 +1116,11 @@ export function SessionList({
     }
     const session = item.session;
     const checked = selected.has(item.key);
-    // A pinned session is a shortcut on the tree pages — no checkbox, no place
-    // in a batch — but an ordinary row on the recency page (see
-    // `pinnedAreShortcuts`). Nor can a conversation on a machine that cannot
-    // answer the delete: a checkbox would promise a removal that machine would
-    // refuse.
-    const selectable = (!pinnedAreShortcuts || !session.pinned) && commands !== null;
+    // A pinned conversation is drawn above the groups, but it is still one of
+    // the list's rows and a batch may hold it (see `selectableTargets`). A
+    // conversation on a machine that cannot answer the delete cannot join one:
+    // a checkbox would promise a removal that machine would refuse.
+    const selectable = commands !== null;
     const status = effectiveRunStatus(session.status, session.streaming);
     const running = status === "running" || status === "queued";
     const unread = remote.unreadSessions.has(session.sessionId);
@@ -1186,8 +1175,9 @@ export function SessionList({
                   </View>
                 </Pressable>
               )
-            // A pinned shortcut keeps the checkbox column's width (no box) so
-            // its title stays on the column the group rows beside it use.
+            // A conversation whose machine cannot take the command keeps the
+            // checkbox column's width (no box) so its title stays on the column
+            // the group rows beside it use.
             : <View style={styles.iconButton} />
           : null}
         {item.hasChildren ? (

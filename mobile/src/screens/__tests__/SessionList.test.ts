@@ -435,11 +435,10 @@ test("explicit row action opens rename/pin/delete menu; offline management is di
 /**
  * Entering a batch answers for the list, not for the page.
  *
- * A folded group's conversations leave the page and stay in the list, and a
- * pinned conversation is a shortcut no batch may hold. Read off the drawn rows,
- * a page holding nothing but a folded group and a pinned shortcut switched the
- * control off — drawn at 40% opacity, which reads as gone, not as unavailable —
- * on a list whose conversations were all still there, one fold away. The desktop
+ * A folded group's conversations leave the page and stay in the list. Read off
+ * the drawn rows, a page holding nothing but a folded group switched the control
+ * off — drawn at 40% opacity, which reads as gone, not as unavailable — on a
+ * list whose conversations were all still there, one fold away. The desktop
  * rail's own "select conversations" is offered throughout; this is the same
  * answer, and the one the list gave before the control learned to disable itself.
  * The header asks `selectableTargets` the same question of the same catalogue.
@@ -479,22 +478,26 @@ test("a batch opens while a folded group holds the only conversations", () => {
   })));
 
   // Fold the only group that holds an ordinary conversation: what is left on the
-  // page is the pinned shortcut, which no batch may hold.
+  // page is the pinned shortcut drawn above the groups.
   act(() => button("Folded project").props.onPress());
   expect(mergedTitles()).toEqual(["Pinned plan"]);
 
   // Entering a batch reads the catalogue, not the page: the folded conversation
-  // is still one fold away, and the entry opens on a list whose drawn rows hold
-  // nothing a batch may carry — the pinned shortcut keeps no checkbox, as it
-  // never did.
+  // is still one fold away, so the entry opens even though the drawn rows hold
+  // exactly one conversation — and that one is a pinned shortcut, which a batch
+  // holds like any other row.
   enterSelection();
   expect(button("sessions.selectVisible")).toBeDefined();
-  expect(tree.root.findAll(node => node.props.accessibilityRole === "checkbox")).toHaveLength(0);
-  // And it is still reachable: unfolding puts the checkbox back.
-  act(() => button("Folded project").props.onPress());
   act(() => button("sessions.selectVisible").props.onPress());
   expect(
     tree.root.findAll(node => node.props.children === "sessions.selectedCount:1").length,
+  ).toBeGreaterThan(0);
+  // And the folded conversation is still reachable: unfolding puts its
+  // checkbox, and "select visible", back.
+  act(() => button("Folded project").props.onPress());
+  act(() => button("sessions.selectVisible").props.onPress());
+  expect(
+    tree.root.findAll(node => node.props.children === "sessions.selectedCount:2").length,
   ).toBeGreaterThan(0);
 
   // This test replaced the catalogue every other test in this file starts from,
@@ -502,11 +505,12 @@ test("a batch opens while a folded group holds the only conversations", () => {
   renderChatTab();
 });
 
-test("a batch cannot be entered when nothing may join it", () => {
-  // Every conversation is a pinned shortcut: no checkbox, so no batch. The
-  // header's item is disabled in this state, and the handle refuses the same way
-  // — one judgement, made where the rows are.
-  mockRemote.sessions = mockRemote.sessions.map(session => ({ ...session, pinned: true }));
+test("a batch cannot be entered when no machine can take the command", () => {
+  // Every row belongs to a machine that cannot answer a delete, so no row could
+  // carry a checkbox: a batch would promise a removal that machine would
+  // refuse. The header's item is disabled in this state, and the handle refuses
+  // the same way — one judgement, made where the rows are.
+  machinesAnswer = false;
   act(() => tree.update(createElement(SessionList, {
     tab: "chat",
     empty: null,
@@ -521,7 +525,6 @@ test("a batch cannot be entered when nothing may join it", () => {
   expect(pageTabs()).toHaveLength(3);
 
   // This test replaced the catalogue every other test in this file starts from.
-  mockRemote.sessions = mockRemote.sessions.map(session => ({ ...session, pinned: false }));
   renderChatTab();
 });
 
@@ -660,10 +663,11 @@ test("the recency page windows the finished rows and opens the window on request
   renderChatTab();
 });
 
-test("a pinned conversation carries a checkbox on the recency page", () => {
-  // The tree pages lift a pin above their groups, so a batch leaves it out; the
-  // recency page has no such section and draws it as an ordinary row — which is
-  // what makes it part of the list the reader is ticking through.
+test("a pinned conversation carries a checkbox on every page", () => {
+  // Pinning ranks a row above the groups and out of its workspace's contents;
+  // it does not take the row out of the list the batch is ticking through, so
+  // the tree pages put a checkbox on it exactly as the recency page does
+  // (reported 2026-12-09: “置顶对话在多选时无法选中”).
   mockRemote.sessions = [
     { sessionId: "pinned", threadId: "tp", title: "Pinned plan", pinned: true, streaming: false },
     { sessionId: "plain", threadId: "tq", title: "Plain plan", streaming: false },
@@ -679,13 +683,19 @@ test("a pinned conversation carries a checkbox on the recency page", () => {
   })));
   mount("chat");
   enterSelection();
-  // On the chat page the pin is a shortcut: no checkbox at all.
-  expect(button("Pinned plan")).toBeUndefined();
-  expect(button("Plain plan")).toBeDefined();
-
-  mount("recent");
+  // On the chat page the pin is a shortcut drawn first — and still a row that
+  // answers the batch's one question.
   expect(button("Pinned plan")).toBeDefined();
+  expect(button("Plain plan")).toBeDefined();
   act(() => button("Pinned plan").props.onPress());
+  expect(button("Pinned plan").props.accessibilityState.checked).toBe(true);
+  expect(tree.root.findAll(node => node.props.children === "sessions.selectedCount:1").length)
+    .toBeGreaterThan(0);
+
+  // The recency page draws one flat list with no shortcut section, and the same
+  // pin is the same member of the batch.
+  mount("recent");
+  expect(button("Pinned plan").props.accessibilityState.checked).toBe(true);
   act(() => button("sessions.selectVisible").props.onPress());
   expect(tree.root.findAll(node => node.props.children === "sessions.selectedCount:2").length)
     .toBeGreaterThan(0);
@@ -875,7 +885,7 @@ test("batch deletion confirms exact visible selection, preserves hidden children
   expect(dialogText()).toEqual(expect.arrayContaining(["common.error", "sessions.deletePartialFailure:1"]));
 });
 
-test("select visible skips pinned chats, which carry no checkbox", () => {
+test("select visible includes a pinned chat, which carries a checkbox like any row", () => {
   mockRemote.sessions = mockRemote.sessions.map(session => ({ ...session, pinned: session.sessionId === "s2" }));
   act(() => tree.update(createElement(SessionList, {
       tab: "chat",
@@ -888,13 +898,15 @@ test("select visible skips pinned chats, which carry no checkbox", () => {
     })));
   enterSelection();
   act(() => button("sessions.selectVisible").props.onPress());
-  // Only the unpinned chat joined the batch; the pinned shortcut above it did not.
+  // Both visible chats joined the batch — the pinned shortcut drawn above the
+  // other one included.
   expect(button("First").props.accessibilityState.checked).toBe(true);
-  expect(button("Second")).toBeUndefined();
-  expect(tree.root.findAll(node => node.props.children === "sessions.selectedCount:1").length).toBeGreaterThan(0);
-  // Pressing the pinned shortcut's row cannot put it in the batch either.
+  expect(button("Second").props.accessibilityState.checked).toBe(true);
+  expect(tree.root.findAll(node => node.props.children === "sessions.selectedCount:2").length).toBeGreaterThan(0);
+  // And its row answers the batch's one question: a tap takes it back out.
   act(() => sessionBody("Second").props.onPress());
   expect(tree.root.findAll(node => node.props.children === "sessions.selectedCount:1").length).toBeGreaterThan(0);
+  expect(button("Second").props.accessibilityState.checked).toBe(false);
 });
 
 // ── workspace rows ──────────────────────────────────────────────────────────
@@ -1410,7 +1422,7 @@ test("deleting a workspace confirms with its session count and calls the desktop
   }
 });
 
-test("promoted workspace pins stay visible and openable but are left out of workspace selection", () => {
+test("a pinned workspace conversation stays above its group and still joins the group's select all", () => {
   renderWorkspaceTab();
   mockRemote.sessions = mockRemote.sessions.map(session => ({ ...session, pinned: session.sessionId === "w1b" }));
   act(() => tree.update(createElement(SessionList, {
@@ -1427,18 +1439,17 @@ test("promoted workspace pins stay visible and openable but are left out of work
   expect(rows[1].count).toBe(2);
   act(() => button("Project").props.onPress());
   expect(tree.root.findByType(FlatList).props.data.map((row: { key: string }) => row.key)).toEqual(["w1b", "workspace:w1"]);
+  // A promoted pin is still one of its workspace's conversations, so it still
+  // opens like one when the reader is not selecting.
   act(() => sessionBody("Follow-up").props.onPress());
   expect(mockRemote.selectSession).toHaveBeenCalledWith("w1b");
   pressWorkspaceMenu("sessions.selectWorkspaceSessions");
-  // The shortcut row above the group is skipped; only the group's own session
-  // joins the batch, even though the workspace header still counts the pin.
-  expect(button("Follow-up")).toBeUndefined();
-  expect(tree.root.findAll(node => node.props.children === "sessions.selectedCount:1").length).toBeGreaterThan(0);
+  // Both conversations of the workspace join the batch — the shortcut drawn
+  // above the group included, which the heading's own count already counted.
+  expect(tree.root.findAll(node => node.props.children === "sessions.selectedCount:2").length).toBeGreaterThan(0);
+  expect(button("Follow-up").props.accessibilityState.checked).toBe(true);
   act(() => button("Project").props.onPress());
   expect(button("Plan").props.accessibilityState.checked).toBe(true);
-  // Pressing the pinned shortcut's row cannot put it in the batch either.
-  act(() => sessionBody("Follow-up").props.onPress());
-  expect(tree.root.findAll(node => node.props.children === "sessions.selectedCount:1").length).toBeGreaterThan(0);
 });
 
 test("a failed workspace delete surfaces the workspace error instead of the generic one", async () => {
@@ -1564,8 +1575,11 @@ test("selecting a row inside a workspace group works the same as in a chat list"
 
 test("a workspace select-all with nothing to select is inert", () => {
   renderWorkspaceTab();
-  // Every session in the group is a promoted pin, which carries no checkbox.
-  mockRemote.sessions = mockRemote.sessions.map(session => ({ ...session, pinned: true }));
+  // The group's conversations are gone from the catalogue (moved out of this
+  // list), so "select all" has nothing to put in a batch.
+  mockRemote.sessions = [
+    { sessionId: "c1", threadId: "tc1", title: "Chat", streaming: false },
+  ];
   act(() => tree.update(createElement(SessionList, {
       tab: "workspace",
       empty: null,

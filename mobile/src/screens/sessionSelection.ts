@@ -51,27 +51,22 @@ export function listTargets(
 }
 
 /**
- * What a batch may hold on one page, on a machine that can take the command.
+ * What a batch may hold, on a machine that can take the command.
  *
- * `excludePinned` is the *tree* pages' rule, not a universal one: there a pinned
- * conversation is a shortcut promoted above the groups (and, on the workspace
- * page, out of its own workspace), so it carries no checkbox and a group's
- * "select all" never sweeps it up. The recency page has no such section — it
- * ignores pinning for its order and only draws the marker — so a pinned
- * conversation there is an ordinary row, and leaving it unselectable put one row
- * of that list beyond the batch for no reason the reader could see.
+ * Pinning is not a filter here. A pinned conversation is drawn above the groups
+ * as a shortcut, but it is still a conversation of the list the reader is
+ * ticking through — 置顶说它排在前面，没说它不能被删除 — so every page puts a
+ * checkbox on it, "select visible" sweeps it up, and a workspace's own "select
+ * all" reaches the conversations pinned inside it. Leaving it out (as this did,
+ * to mirror the desktop rail's per-section scopes) left the rows the reader
+ * cares most about as the only ones a batch could not touch.
  *
- * A machine that cannot answer is left out on every page, for the same reason
- * its menu items are: a checkbox would promise a delete it would refuse.
+ * A machine that cannot answer is left out, for the same reason its menu items
+ * are: a checkbox would promise a delete it would refuse.
  */
 export function selectableTargets(
   targets: readonly SessionTarget[],
   commandsFor: (desktopId: string | null) => DesktopCommands | null,
-  excludePinned: boolean,
 ): SessionTarget[] {
-  return targets.filter(
-    target =>
-      (!excludePinned || !target.session.pinned)
-      && commandsFor(target.desktopId) !== null,
-  );
+  return targets.filter(target => commandsFor(target.desktopId) !== null);
 }
