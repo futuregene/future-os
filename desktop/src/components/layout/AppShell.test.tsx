@@ -19,6 +19,8 @@ interface HookSpies {
   archiveWorkspace: (workspaceId: string) => Promise<unknown>;
   createWorkspace: (input: unknown) => Promise<unknown>;
   installAgentEventListener: () => void;
+  /** The backend's own list of runs still in flight (archive asks it first). */
+  listActiveThreads: () => Promise<StoredThread[]>;
   markThreadOpened: (threadId: string) => void;
   openExternalUrl: (url: string) => void;
   pinThread: (input: unknown) => void;
@@ -33,6 +35,7 @@ interface HookSpies {
   refreshSkills: () => void;
   restoreThread: (threadId: string) => Promise<unknown>;
   restoreWorkspace: (workspaceId: string) => Promise<unknown>;
+  stopThreads: (threadIds: string[]) => Promise<unknown>;
   revalidateAgentState: (threadId: string) => void;
   saveComposerDraft: (key: string, draft: unknown) => void;
   setSelectedModelId: (modelId: string) => void;
@@ -483,12 +486,14 @@ vi.mock("../../integrations/storage/files", () => ({ openExternalUrl: (url: stri
 vi.mock("../../integrations/storage/threadStore", () => ({
   archiveWorkspace: (workspaceId: string) => mocks.hooks.archiveWorkspace?.(workspaceId),
   createWorkspace: (input: { createDirectory: boolean; path: string }) => mocks.hooks.createWorkspace?.(input),
+  listActiveThreads: () => mocks.hooks.listActiveThreads?.() ?? Promise.resolve([]),
   markThreadOpened: (threadId: string) => mocks.hooks.markThreadOpened?.(threadId),
   setForegroundThread: () => {},
   pinThread: (input: unknown) => mocks.hooks.pinThread?.(input),
   pinWorkspace: (input: unknown) => mocks.hooks.pinWorkspace?.(input),
   restoreThreadTree: (threadId: string) => mocks.hooks.restoreThread?.(threadId),
   restoreWorkspace: (workspaceId: string) => mocks.hooks.restoreWorkspace?.(workspaceId),
+  stopThreads: (threadIds: string[]) => mocks.hooks.stopThreads?.(threadIds),
 }));
 vi.mock("../../integrations/tauri/invoke", () => ({
   invokeCommand: (command: string, args?: unknown) => mocks.invoke(command, args),
@@ -616,6 +621,7 @@ function resetStore(overrides: Record<string, unknown> = {}) {
       archiveDialog: null,
       batchDeleteDialog: null,
       confirmArchive: vi.fn(async () => {}),
+      confirmBatchArchive: vi.fn(async () => {}),
       deleteDialog: null,
       renameDialog: null,
       requestArchive: vi.fn(async () => {}),
@@ -720,6 +726,7 @@ function installPerTestState() {
     archiveWorkspace: vi.fn(async () => chatWorkspace),
     createWorkspace: vi.fn(async () => chatWorkspace),
     installAgentEventListener: vi.fn(),
+    listActiveThreads: vi.fn(async () => []),
     markThreadOpened: vi.fn(async () => {}),
     openExternalUrl: vi.fn(async () => {}),
     pinThread: vi.fn(async () => {}),
@@ -738,6 +745,7 @@ function installPerTestState() {
     saveComposerDraft: vi.fn(),
     setSelectedModelId: vi.fn(),
     startNewConversation: vi.fn(async () => {}),
+    stopThreads: vi.fn(async () => {}),
     toggleTerminal: vi.fn(),
     useAgentStatus: vi.fn(() => ({ agentVersion: null, desktopVersion: "1.0", phase: "ready", showWait: false })),
   };
@@ -4228,6 +4236,231 @@ describe("app shell keyboard commands", () => {
     expect(hasCommandHandler("panel.left")).toBe(false);
     press({ ctrlKey: true, key: "n" });
     expect(view.container.querySelector("[data-child=\"new-conversation\"]")).toBeNull();
+    view.unmount();
+  });
+});
+
+describe("app shell workspace archive prompts", () => {
+  it("asks about a workspace's running conversations, then stops them before shelving it", async () => {
+    mocks.hooks.listActiveThreads = vi.fn(async () => [workThread, chatThread]);
+    const view = mount(<AppShell />);
+
+    await act(async () => {
+      await rail().onArchiveWorkspace(workWorkspace);
+    });
+    interface WorkspacePrompt { archiveWorkspaceDialog: { error: string | null; running: StoredThread[]; submitting: boolean } | null; onConfirmArchiveWorkspace: () => void }
+    const asked = () => children.appShellDialogs as WorkspacePrompt;
+    expect(asked().archiveWorkspaceDialog?.running.map(item => item.id), "only the workspace's own run is named").toEqual(["t2"]);
+    expect(mocks.hooks.archiveWorkspace, "nothing is shelved before the answer").not.toHaveBeenCalled();
+
+    await act(async () => {
+      asked().onConfirmArchiveWorkspace();
+      await Promise.resolve();
+    });
+    expect(mocks.hooks.stopThreads).toHaveBeenCalledWith(["t2"]);
+    expect(mocks.hooks.archiveWorkspace).toHaveBeenCalledWith("w-t2");
+    expect(mocks.refreshStore, "the archive names its workspace on the refresh").toHaveBeenCalledWith(undefined, { archivedWorkspaceIds: ["w-t2"] });
+    expect(asked().archiveWorkspaceDialog, "the prompt closes once the archive lands").toBeNull();
+    view.unmount();
+  });
+
+  it("keeps a workspace prompt up, with the reason, when stopping its runs fails", async () => {
+    mocks.hooks.listActiveThreads = vi.fn(async () => [workThread]);
+    mocks.hooks.stopThreads = vi.fn(async () => {
+      throw new Error("host refused");
+    });
+    const view = mount(<AppShell />);
+
+    await act(async () => {
+      await rail().onArchiveWorkspace(workWorkspace);
+    });
+    const asked = () => children.appShellDialogs as { archiveWorkspaceDialog: { error: string | null; submitting: boolean } | null; onConfirmArchiveWorkspace: () => void };
+    await act(async () => {
+      asked().onConfirmArchiveWorkspace();
+      await Promise.resolve();
+    });
+
+    expect(asked().archiveWorkspaceDialog?.error, "the prompt says why it is still up").toBe("host refused");
+    expect(asked().archiveWorkspaceDialog?.submitting, "a failed stop re-enables the control").toBe(false);
+    expect(mocks.hooks.archiveWorkspace, "a workspace whose runs did not stop is not shelved").not.toHaveBeenCalled();
+    view.unmount();
+  });
+
+  it("shelves a workspace directly when nothing in it is running", async () => {
+    mocks.hooks.listActiveThreads = vi.fn(async () => [chatThread]);
+    const view = mount(<AppShell />);
+
+    await act(async () => {
+      await rail().onArchiveWorkspace(workWorkspace);
+    });
+
+    expect((children.appShellDialogs as { archiveWorkspaceDialog: unknown }).archiveWorkspaceDialog, "no runs, no prompt").toBeNull();
+    expect(mocks.hooks.archiveWorkspace).toHaveBeenCalledWith("w-t2");
+    view.unmount();
+  });
+});
+
+describe("app shell restore and shelf actions", () => {
+  it("refuses nothing when a workspace restore succeeds, and says so when it does not", async () => {
+    const view = mount(<AppShell />);
+    await act(async () => {
+      await rail().onRestoreWorkspace!(workWorkspace);
+    });
+    expect(mocks.hooks.restoreWorkspace).toHaveBeenCalledWith("w-t2");
+    expect(mocks.emit).toHaveBeenCalledWith("archive-changed", undefined);
+    expect(mocks.refreshStore).toHaveBeenCalled();
+
+    mocks.hooks.restoreWorkspace = vi.fn(async () => {
+      throw new Error("not shelved");
+    });
+    mocks.emit.mockClear();
+    await act(async () => {
+      await rail().onRestoreWorkspace!(workWorkspace);
+    });
+    expect(mocks.emit, "a refused restore is reported, not swallowed").toHaveBeenCalledWith("toast", { message: "not shelved", tone: "error" });
+    view.unmount();
+  });
+
+  it("restores a batch member by member and reports only the failures", async () => {
+    mocks.hooks.restoreThread = vi.fn(async (threadId: string) => {
+      if (threadId === "t4")
+        throw new Error("forbidden");
+      return chatThread;
+    });
+    mocks.emit.mockClear();
+    const view = mount(<AppShell />);
+
+    await act(async () => {
+      await rail().onBatchRestoreThreads!([chatThread, thread("t4", { title: "Fourth" })]);
+      await Promise.resolve();
+    });
+
+    expect(mocks.hooks.restoreThread, "every selected conversation is restored from its own tree").toHaveBeenCalledTimes(2);
+    expect(mocks.hooks.restoreThread).toHaveBeenNthCalledWith(1, "t1");
+    expect(mocks.hooks.restoreThread).toHaveBeenNthCalledWith(2, "t4");
+    expect(mocks.refreshStore, "one re-read for the whole batch").toHaveBeenCalledTimes(1);
+    expect(mocks.emit).toHaveBeenCalledWith("toast", { message: "Fourth: forbidden", tone: "error" });
+    view.unmount();
+  });
+
+  it("opens a shelved conversation in the section that owns it", async () => {
+    const view = mount(<AppShell />);
+
+    act(() => rail().onOpenArchivedThread!(workThread));
+    expect(
+      (mocks.store.threadStore as { selectThread: unknown }).selectThread,
+      "the shelved conversation becomes the open one",
+    ).toHaveBeenCalledWith(workThread);
+    expect(rail().active, "a workspace conversation opens the workspace section").toBe("workspace");
+
+    act(() => rail().onOpenArchivedThread!(chatThread));
+    expect(rail().active, "a chat conversation opens the chat section").toBe("chat");
+    view.unmount();
+  });
+
+  it("deletes a workspace from the shelf's own list, naming where the click came from", async () => {
+    const view = mount(<AppShell />);
+    act(() => rail().onDeleteArchivedWorkspace!(workWorkspace));
+    expect(workspaceDialogFns.openDelete).toHaveBeenCalledWith(workWorkspace, "archived");
+    view.unmount();
+  });
+});
+
+describe("app shell archive follow-ups", () => {
+  it("confirms a conversation archive and a batch archive from the dialogs", async () => {
+    const view = mount(<AppShell />);
+    const dialogs = () => children.appShellDialogs as { onConfirmArchiveThread: () => void; onConfirmBatchArchive: () => void };
+
+    await act(async () => {
+      dialogs().onConfirmArchiveThread();
+      await Promise.resolve();
+    });
+    expect(
+      (mocks.store.threadDialogs as { confirmArchive: unknown }).confirmArchive,
+      "the shell's own confirm is what the dialog runs",
+    ).toHaveBeenCalled();
+
+    await act(async () => {
+      dialogs().onConfirmBatchArchive();
+      await Promise.resolve();
+    });
+    expect((mocks.store.threadDialogs as { confirmBatchArchive: unknown }).confirmBatchArchive).toHaveBeenCalled();
+    view.unmount();
+  });
+
+  it("opens the storage tab of settings from an archive prompt", () => {
+    const view = mount(<AppShell />);
+    act(() => (children.appShellDialogs as { onOpenArchiveSettings: () => void }).onOpenArchiveSettings());
+    expect(children.settingsDialog, "the archive's settings are the storage tab, not the page's first tab").toMatchObject({ initialTab: "storage", open: true });
+    view.unmount();
+  });
+
+  it("says an archive happened when the background sweep reports one", () => {
+    const view = mount(<AppShell />);
+    mocks.emit.mockClear();
+    act(() => tauri("auto-archive-completed")({ cleanupEnabled: false, count: 2, idleDays: 30 }));
+    expect(mocks.emit).toHaveBeenCalledWith("archive-changed", undefined);
+    expect(mocks.emit).toHaveBeenCalledWith("toast", expect.objectContaining({ tone: "info" }));
+    view.unmount();
+  });
+
+  it("clears the run-log notice once when the archive applies the cleanup", async () => {
+    mocks.store.appSettings = {
+      ...(mocks.store.appSettings as Record<string, unknown>),
+      archiveGuideSeen: true,
+      archiveRunLogCleanup: true,
+      archiveRunLogNoticeSeen: false,
+    };
+    const view = mount(<AppShell />);
+
+    await act(async () => {
+      await rail().onArchiveWorkspace(workWorkspace);
+    });
+    const prompt = () => children.appShellDialogs as { archiveWorkspaceDialog: { cleanupNotice: boolean } | null; onConfirmArchiveWorkspace: () => void };
+    expect(prompt().archiveWorkspaceDialog?.cleanupNotice, "the first archive explains the cleanup").toBe(true);
+
+    mocks.changeSettings.mockClear();
+    await act(async () => {
+      prompt().onConfirmArchiveWorkspace();
+      await Promise.resolve();
+    });
+    expect(mocks.changeSettings).toHaveBeenCalledWith({ archiveRunLogNoticeSeen: true });
+    expect(mocks.changeSettings, "a guide already seen is not marked again").not.toHaveBeenCalledWith({ archiveGuideSeen: true });
+    view.unmount();
+  });
+
+  it("reports a workspace archive the backend refused", async () => {
+    mocks.hooks.archiveWorkspace = vi.fn(async () => {
+      throw new Error("still running");
+    });
+    mocks.emit.mockClear();
+    const view = mount(<AppShell />);
+
+    await act(async () => {
+      await rail().onArchiveWorkspace(workWorkspace);
+    });
+
+    expect(mocks.emit).toHaveBeenCalledWith("toast", { message: "still running", tone: "error" });
+    expect(mocks.refreshStore, "a refused archive does not re-read the list").not.toHaveBeenCalledWith(undefined, { archivedWorkspaceIds: ["w-t2"] });
+    view.unmount();
+  });
+
+  it("dismisses and accepts the archive guide from the rail", () => {
+    const view = mount(<AppShell />);
+    const guide = () => rail().archiveGuide!;
+    expect(guide().visible, "the guide is not offered before anything was archived").toBe(false);
+
+    act(() => rail().onShowArchiveGuide!());
+    expect(guide().visible, "the shell can raise the guide on request").toBe(true);
+
+    act(() => guide().onDismiss());
+    expect(guide().visible, "dismissing accepts it once").toBe(false);
+
+    act(() => rail().onShowArchiveGuide!());
+    act(() => rail().onChange("remote"));
+    act(() => guide().onView());
+    expect(guide().visible, "accepting closes it too").toBe(false);
+    expect(rail().active, "the guide's own call to action lands on the conversation list").toBe("chat");
     view.unmount();
   });
 });
