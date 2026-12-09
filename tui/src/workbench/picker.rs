@@ -1070,7 +1070,10 @@ mod tests {
         );
         let nothing = rows(PickerKind::Model, "no-such-model");
         assert!(
-            nothing.rows.iter().all(|row| !matches!(row, PickerRow::Group { .. })),
+            nothing
+                .rows
+                .iter()
+                .all(|row| !matches!(row, PickerRow::Group { .. })),
             "a group with no match is dropped: {:?}",
             nothing.rows
         );

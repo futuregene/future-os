@@ -232,8 +232,7 @@ mod tests {
         let strong = strong(36, "go");
         // The colour opens, bold opens inside it, and each is closed again.
         assert_eq!(
-            strong,
-            "\u{1b}[38;5;36m\u{1b}[1mgo\u{1b}[m\u{1b}[m",
+            strong, "\u{1b}[38;5;36m\u{1b}[1mgo\u{1b}[m\u{1b}[m",
             "colour, then bold, then one reset each"
         );
         assert_eq!(width(&strong), 2, "escapes take no columns");

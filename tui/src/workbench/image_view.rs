@@ -112,7 +112,10 @@ mod tests {
             format!("{pixels:?}"),
             "ImagePixels { width: 4, height: 2, bytes: 32 }"
         );
-        assert_eq!(format!("{:?}", ImagePixels::default()).contains("bytes: 0"), true);
+        assert_eq!(
+            format!("{:?}", ImagePixels::default()).contains("bytes: 0"),
+            true
+        );
     }
 
     fn solid(width: usize, height: usize, (r, g, b): (u8, u8, u8)) -> ImagePixels {

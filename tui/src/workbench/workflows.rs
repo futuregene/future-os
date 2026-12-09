@@ -342,7 +342,9 @@ mod tests {
         assert_eq!(lines[7], boundary_label.to_string());
         assert_eq!(lines[8], "workspace-only");
         assert!(
-            !lines.iter().any(|line| line == t(Language::En, Key::ApprovalRequested)),
+            !lines
+                .iter()
+                .any(|line| line == t(Language::En, Key::ApprovalRequested)),
             "an empty body gets no heading: {lines:?}"
         );
         assert_eq!(lines[9], t(Language::En, Key::ApprovalRules).to_string());
@@ -402,7 +404,10 @@ mod tests {
         assert_eq!(lines[0], "  M src/a.rs", "only the selected row is marked");
         assert_eq!(lines[1], "› A src/b.rs");
         assert_eq!(lines[2], "", "the file list ends with a blank row");
-        assert_eq!(lines[3], "--- a/src/a.rs", "the patch follows as its own lines");
+        assert_eq!(
+            lines[3], "--- a/src/a.rs",
+            "the patch follows as its own lines"
+        );
         assert_eq!(
             lines.len(),
             3 + 5,

@@ -724,7 +724,6 @@ mod tests {
         assert_eq!(label("a--b"), "A  B", "an empty piece takes no capital");
     }
 
-
     /// The 256-colour table's three stretches: the named colours, a cube whose
     /// levels jump by forty, and a grey ramp of tens. Reading a palette's
     /// *brightness* off its indices is only possible through this conversion.
