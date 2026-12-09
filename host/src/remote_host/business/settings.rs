@@ -127,6 +127,7 @@ pub(super) async fn execute(cmd: &IncomingCmd, sink: &dyn ReplySink) {
                                     &entitled,
                                 )
                             });
+                            sort_picker_models(models, &entitled);
                             data["allModelsHidden"] = json!(had_models && models.is_empty());
                         }
                         reply(sink, true, data, None).await;
@@ -259,6 +260,48 @@ fn model_key(model: &Value) -> String {
     } else {
         format!("{provider}/{id}")
     }
+}
+
+/// The tier a platform model belongs to in the picker, mirroring the desktop's
+/// `visibleModelOptions` rank: the account's default first, then what the
+/// platform recommends, then what the plan pays for, then anything turned on by
+/// hand. A model the reader configured themselves sorts after all of those.
+fn picker_rank(model: &Value, entitled_models: &[String]) -> u8 {
+    if model["isDefault"].as_bool().unwrap_or(false) {
+        return 0;
+    }
+    if model["recommended"].as_bool().unwrap_or(false) {
+        return 1;
+    }
+    let id = model["id"].as_str().unwrap_or_default();
+    let key = model_key(model);
+    if entitled_models
+        .iter()
+        .any(|entitled| entitled == id || entitled == &key)
+    {
+        return 2;
+    }
+    3
+}
+
+/// Sort a picker list on the device's behalf.
+///
+/// The phone has no visibility lists of its own to rank against, so the host
+/// orders what it sends: platform models by [`picker_rank`], the reader's own
+/// models after them. `sort_by` is stable, so the platform's catalogue order
+/// survives inside a tier — operations can reorder without a client release.
+fn sort_picker_models(models: &mut [Value], entitled_models: &[String]) {
+    models.sort_by(|left, right| {
+        let left_platform = left["provider"].as_str() == Some("future");
+        let right_platform = right["provider"].as_str() == Some("future");
+        right_platform.cmp(&left_platform).then_with(|| {
+            if left_platform && right_platform {
+                picker_rank(left, entitled_models).cmp(&picker_rank(right, entitled_models))
+            } else {
+                std::cmp::Ordering::Equal
+            }
+        })
+    });
 }
 
 /// Whether a catalogue model belongs in the picker a paired device shows.
@@ -522,6 +565,39 @@ mod tests {
             &[],
             &[],
         ));
+    }
+
+    /// The order the picker sends: platform tiers first (default, recommended,
+    /// plan, turned on), then the reader's own models. Each tier keeps the
+    /// catalogue's own order, which is what lets operations reorder without a
+    /// client release.
+    #[test]
+    fn the_picker_orders_platform_tiers_then_the_readers_own_models() {
+        let entitled: Vec<String> = vec!["future-free".into()];
+        let mut models = vec![
+            json!({ "id": "llama", "provider": "local-vllm" }),
+            json!({ "id": "turned-on", "provider": "future" }),
+            json!({ "id": "future-free", "provider": "future" }),
+            json!({ "id": "deepseek-flash", "provider": "future", "recommended": true }),
+            json!({ "id": "kimi-k3.1-pro", "provider": "future", "isDefault": true }),
+            json!({ "id": "deepseek-v4", "provider": "future", "recommended": true }),
+        ];
+        super::sort_picker_models(&mut models, &entitled);
+        let order: Vec<&str> = models
+            .iter()
+            .map(|model| model["id"].as_str().unwrap_or_default())
+            .collect();
+        assert_eq!(
+            order,
+            vec![
+                "kimi-k3.1-pro",
+                "deepseek-flash",
+                "deepseek-v4",
+                "future-free",
+                "turned-on",
+                "llama",
+            ]
+        );
     }
 
     /// `enabledModels` is half of the write the settings page makes, so it must

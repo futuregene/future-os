@@ -96,6 +96,42 @@ test("a model row carries the catalogue's own reason, in the reader's language",
   expect(tree.root.findAll(node => node.props.children === "local-vllm").length).toBeGreaterThan(0);
 });
 
+test("the sheet groups the platform's models ahead of the reader's own", () => {
+  // The host sends the order; the sheet only labels the two runs. Headings
+  // appear because both exist — and only then (see the flat-list cases above).
+  act(() => tree.update(createElement(ModelSelectorSheet, {
+    ...props,
+    remote: {
+      ...props.remote,
+      models: [
+        { id: "llama", provider: "local-vllm", label: "Llama", description: "Lab-hosted" },
+        { id: "kimi-k3.1-pro", provider: "future", label: "Kimi", isDefault: true },
+        { id: "deepseek-flash", provider: "future", label: "DeepSeek Flash", recommended: true },
+      ],
+    },
+  })));
+  const labels = options().map(node => node.findAllByType(Text)[0]!.props.children);
+  expect(labels).toEqual(["Kimi", "DeepSeek Flash", "Llama"]);
+  const headings = () => tree.root.findAll(node => node.props.accessibilityRole === "header" && node.props.children !== "chat.model");
+  // Deduplicated: the test renderer walks the modal's children twice.
+  expect([...new Set(headings().map(node => node.props.children))]).toEqual(["chat.platformModels", "chat.myModels"]);
+});
+
+test("a catalogue of platform models alone carries no headings", () => {
+  act(() => tree.update(createElement(ModelSelectorSheet, {
+    ...props,
+    remote: {
+      ...props.remote,
+      models: [
+        { id: "kimi-k3.1-pro", provider: "future", label: "Kimi" },
+        { id: "deepseek-flash", provider: "future", label: "DeepSeek Flash" },
+      ],
+    },
+  })));
+  expect(options()).toHaveLength(2);
+  expect(tree.root.findAll(node => node.props.accessibilityRole === "header" && node.props.children !== "chat.model")).toHaveLength(0);
+});
+
 test("thinking choices remain selectable after redesign", () => {
   act(() => tree.update(createElement(ModelSelectorSheet, { ...props, selector: "thinking" })));
   expect(options()).toHaveLength(6);

@@ -755,6 +755,9 @@ export const resources = {
         loadOlderTruncated: "Earlier messages aren't all loaded — tap to load them",
         model: "Model",
         thinkingLevel: "Thinking",
+        /** The picker's two runs, named the way the desktop's composer names them. */
+        platformModels: "Platform models",
+        myModels: "My models",
         rename: "Rename",
         renameTitle: "Rename session",
         usageOpen: "Token usage and amount",
@@ -2038,6 +2041,8 @@ export const resources = {
         loadOlderTruncated: "更早的对话未全部载入，点按加载",
         model: "模型",
         thinkingLevel: "思考强度",
+        platformModels: "平台模型",
+        myModels: "我的模型",
         rename: "重命名",
         renameTitle: "重命名会话",
         usageOpen: "Token 用量与金额",
