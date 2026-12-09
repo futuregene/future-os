@@ -155,44 +155,17 @@ impl Admission {
         );
     }
 
-    fn script_child(&self, session: &str, report: &str) {
-        self.agent
-            .script("new_session", true, json!({"sessionId": session}), "");
-        for _ in 0..4 {
-            self.agent.script_for(
-                "get_state",
-                session,
-                true,
-                json!({
-                    "sessionId": session,
-                    "requestedRun": {"runId": session, "status": "completed", "error": ""},
-                    "usage": {"inputTokens": 10, "outputTokens": 5},
-                }),
-                "",
-            );
-            self.agent.script_for(
-                "get_runtime_metrics",
-                session,
-                true,
-                json!({
-                    "eventJournalError": null,
-                    "eventJournal": {"modelOutputProgress": {"runId": "", "bytes": 0}},
-                }),
-                "",
-            );
-        }
-        for _ in 0..2 {
-            self.agent.script_for(
-                "get_last_assistant_text",
-                session,
-                true,
-                json!({"text": report}),
-                "",
-            );
-        }
-    }
-
-    /// Every phase, in the order the session queue hands the ids out.
+    /// Every phase, answered by what its prompt says rather than by the order
+    /// the process-global mock hands session ids out.
+    ///
+    /// The positional form this replaced (`new_session` + `get_state` queued per
+    /// id) shared its queues with every other test in the binary: with the
+    /// `execute_tests` fixtures in the same run its ids shifted by one, the
+    /// mapping phase was served the analysis prose, `deliberation::validate`
+    /// refused it, and the run degraded — measured as the only failure of
+    /// `-- fusion::` (98 passed / 1 failed) while both module selections were
+    /// green on their own. [`MockAgent::script_phase`] binds a session the first
+    /// time its prompt matches, so nothing depends on ordering any more.
     fn script_whole_run(&self) {
         const ANALYSIS: &str = "Keep the report cache on disk; measure before changing it.";
         let mapping = json!({
@@ -209,11 +182,12 @@ impl Admission {
             "review_focus": [],
         })
         .to_string();
-        self.script_child("sess-preflight", "READY");
-        for index in 1..=3 {
-            self.script_child(&format!("sess-analysis-{index}"), ANALYSIS);
-        }
-        self.script_child("sess-mapping", &mapping);
+        self.agent
+            .script_phase(super::fixture::FusionFixture::PREFLIGHT_PROMPT, "READY");
+        self.agent
+            .script_phase(super::fixture::FusionFixture::ANALYSIS_PROMPT, ANALYSIS);
+        self.agent
+            .script_phase(super::fixture::FusionFixture::MAPPING_PROMPT, &mapping);
         // The deliberation packet lists one `support:*` objection per
         // participant, so the moderator's final report is the audit JSON —
         // plain prose is refused by `deliberation::validate`.
@@ -238,7 +212,8 @@ impl Admission {
             },
         })
         .to_string();
-        self.script_child("sess-synthesis", &synthesis);
+        self.agent
+            .script_phase(super::fixture::FusionFixture::SYNTHESIS_PROMPT, &synthesis);
     }
 
     fn status(&self, id: &str) -> String {
