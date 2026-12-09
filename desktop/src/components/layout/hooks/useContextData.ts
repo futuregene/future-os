@@ -30,6 +30,14 @@ interface UseContextDataInput {
   workspaceScopeReady: boolean;
   activeTab: ContextTab;
   expanded: boolean;
+  /**
+   * Whether the reader is looking at a view that draws the working tree, inside
+   * the Review tab. The tab's *history* view draws `git log` lanes and shows
+   * neither the branch delta nor the uncommitted diff, so while it is the one on
+   * screen the two whole-tree diffs are not read at all. Defaults to `true`, so
+   * a caller that says nothing keeps the old behaviour.
+   */
+  reviewDiffWanted?: boolean;
 }
 
 export interface RunsContextScope {
@@ -68,6 +76,7 @@ export function useContextData({
   workspaceScopeReady,
   activeTab,
   expanded,
+  reviewDiffWanted = true,
 }: UseContextDataInput) {
   // Runs, their projected tool calls, and the workspace root that formats file
   // targets form one scope-bound snapshot. Keeping them together prevents a
@@ -78,11 +87,19 @@ export function useContextData({
   const [reviewCapabilities, setReviewCapabilities] = useState<WorkspaceReviewCapabilities | null>(null);
   const [loading, setLoading] = useState(false);
   const refreshGenerationRef = useRef(0);
+  /**
+   * The thread+workspace the reviews on screen were read for. A skipped read
+   * (the reader is on the history view) keeps the reviews only while this says
+   * they belong to the same conversation still on screen.
+   */
+  const reviewsScopeRef = useRef<string | null>(null);
 
   const refreshContext = useCallback(async (options?: { ensureGit?: boolean }) => {
     const refreshGeneration = refreshGenerationRef.current + 1;
     refreshGenerationRef.current = refreshGeneration;
     const isCurrentRefresh = () => refreshGenerationRef.current === refreshGeneration;
+    // What the reviews on screen describe; see `reviewsScopeRef`.
+    const reviewScope = `${activeThreadId ?? ""}:${activeWorkspaceId ?? ""}`;
 
     if (!activeThreadId) {
       setRunsSnapshot(EMPTY_RUNS_SNAPSHOT);
@@ -119,13 +136,17 @@ export function useContextData({
 
       const [nextRuns, nextGitReviews, nextCapabilities] = await Promise.all([
         listRuns(activeThreadId),
-        // C3: only run the whole-tree git diff while the Review tab is showing it.
-        activeWorkspaceId && activeTab === "review"
+        // C3: only run the whole-tree git diff while the Review tab is showing
+        // it — and, inside that tab, only while the reader is on one of the two
+        // working-tree views. The history view paints `git log` lanes and never
+        // reads these two diffs, so asking for them there is two whole-tree
+        // diffs (and their JSON) per poll for something nothing displays.
+        activeWorkspaceId && activeTab === "review" && reviewDiffWanted
           ? Promise.all([
               getGitReview({ base: "branch", workspaceId: activeWorkspaceId }),
               getGitReview({ base: "head", workspaceId: activeWorkspaceId }),
             ]).then(([branch, uncommitted]) => ({ branch, uncommitted }))
-          : Promise.resolve(EMPTY_GIT_REVIEWS),
+          : Promise.resolve(null),
         activeWorkspaceId && activeThreadMode === "workspace"
           ? getWorkspaceReviewCapabilities(activeWorkspaceId)
           : Promise.resolve(null),
@@ -148,7 +169,21 @@ export function useContextData({
         toolsByRun: Object.fromEntries(toolEntries),
       });
       setArtifacts(nextArtifacts);
-      setGitReviews(nextGitReviews);
+      // A skipped read keeps what is already on screen — the reader is on the
+      // history view, and the working-tree views should still have their last
+      // answer when they are switched back to (the switch itself refetches).
+      if (nextGitReviews) {
+        setGitReviews(nextGitReviews);
+        reviewsScopeRef.current = reviewScope;
+      }
+      // …unless the asked-for read was skipped *for another thread or
+      // workspace*: those reviews describe something else, and showing them
+      // under this conversation's title is the mistake the history view's own
+      // `workspacePath` prop exists to avoid.
+      else if (reviewsScopeRef.current !== reviewScope) {
+        setGitReviews(EMPTY_GIT_REVIEWS);
+        reviewsScopeRef.current = null;
+      }
       setReviewCapabilities(nextCapabilities);
     }
     catch {
@@ -158,7 +193,7 @@ export function useContextData({
         setGitReviews(EMPTY_GIT_REVIEWS);
       }
     }
-  }, [activeTab, activeThreadId, activeThreadMode, activeWorkspaceId, activeWorkspacePath, workspaceScopeReady]);
+  }, [activeTab, activeThreadId, activeThreadMode, activeWorkspaceId, activeWorkspacePath, workspaceScopeReady, reviewDiffWanted]);
 
   // Always invoke the latest refreshContext through this ref: it closes over
   // activeThreadId/activeTab/… so its identity changes on nearly
@@ -222,10 +257,12 @@ export function useContextData({
   }, [activeThreadId, activeWorkspaceId, activeWorkspacePath, workspaceScopeReady]);
 
   // Parameter-driven refresh: re-fetch for the current tab without blanking
-  // already-loaded state.
+  // already-loaded state. The Review tab's working-tree views are the other
+  // parameter: switching from the history view to one of them is what makes the
+  // two diffs wanted again, so this is also where they get read.
   useEffect(() => {
     void refreshContextRef.current();
-  }, [activeTab]);
+  }, [activeTab, reviewDiffWanted]);
 
   // Poll cadence follows activity: fast while a run is live (tool calls and
   // statuses accumulate in near real time), slow once everything settles —

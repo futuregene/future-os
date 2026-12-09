@@ -9,7 +9,7 @@ import {
   patchLines,
 } from "@future-os/git-graph";
 import { ChevronLeft, GitBranch, Loader2, RefreshCw } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { IconButton } from "../../components/ui/IconButton";
 import { errorMessage } from "../../lib/errors";
@@ -41,6 +41,59 @@ const META_LINE = 15;
 const DOT_CENTER = (ROW_HEIGHT - (SUBJECT_LINE + META_LINE)) / 2 + SUBJECT_LINE / 2;
 
 /**
+ * One commit's row.
+ *
+ * Memoized: a page is up to two hundred of these, each with its own lane
+ * picture, and the review panel re-renders on every context poll. The props are
+ * all stable for an unchanged page — the commit from the listing, its geometry
+ * from the page's decode, its width, and `onOpen` from the panel — so a poll
+ * that changed nothing else costs no row work at all.
+ */
+const CommitRow = memo(({
+  commit,
+  geometry,
+  width,
+  onOpen,
+}: {
+  commit: GitGraphRow;
+  geometry: GraphGeometry | null;
+  width: number;
+  onOpen: (commit: GitGraphRow) => void;
+}) => {
+  const { t } = useTranslation("gitHistory");
+  return (
+    <button
+      data-git-commit={commit.short}
+      type="button"
+      onClick={() => onOpen(commit)}
+      aria-label={t("openCommit", { sha: commit.short, subject: commit.subject })}
+      className="group relative flex w-full items-center gap-2 px-3 text-left hover:bg-surface-subtle"
+      style={{ height: ROW_HEIGHT }}
+    >
+      {/*
+        No lane hairline at the row's left edge. It was pinned to the row's edge
+        rather than to the lane column, changed colour from row to row, and
+        stopped short of the threads it echoed — so it read as a stray border
+        beside the picture instead of as part of it. The lanes themselves say
+        which column a commit is on.
+      */}
+      <LaneGraph geometry={geometry} height={ROW_HEIGHT} width={width} center={DOT_CENTER} />
+      <span className="min-w-0 flex-1">
+        <span className="block truncate text-[13px] leading-[17px] text-ink">
+          {commit.decorations
+            ? <span className="font-semibold text-accent">{`${commit.decorations} `}</span>
+            : null}
+          {commit.subject}
+        </span>
+        <span className="block truncate text-[11px] leading-[15px] text-ink-muted">
+          {`${commit.when} · ${commit.short} · ${commit.who}`}
+        </span>
+      </span>
+    </button>
+  );
+});
+
+/**
  * The conversation's Git history, as lanes.
  *
  * One commit per row, a lane per column of work, and a click opening that
@@ -53,13 +106,13 @@ const DOT_CENTER = (ROW_HEIGHT - (SUBJECT_LINE + META_LINE)) / 2 + SUBJECT_LINE 
  * identically. `isRepo` decides whether the entry exists at all, and it comes
  * from the same read, so a plain directory costs no extra probe.
  */
-export function GitHistoryPanel({
+export const GitHistoryPanel = memo(({
   source,
   onClose,
 }: {
   source: GitHistorySource;
   onClose?: () => void;
-}) {
+}) => {
   const { t } = useTranslation("gitHistory");
   const theme = useResolvedTheme();
   const palette = theme === "dark" ? DARK_GRAPH_COLORS : LIGHT_GRAPH_COLORS;
@@ -93,7 +146,19 @@ export function GitHistoryPanel({
   // but a second click can land before the state it set has been painted.
   const askingRef = useRef(false);
 
-  const key = useMemo(() => `${gitSourceKey(source)}#${revision}`, [source, revision]);
+  const key = `${gitSourceKey(source)}#${revision}`;
+  /**
+   * The source the read in flight belongs to, kept beside `key`.
+   *
+   * A read is keyed by the *description* of a source (its path or its pair of
+   * ids), not by the object that carries it: a caller that re-renders often — the
+   * review panel does, on every context poll — may hand a fresh yet equal
+   * `{kind: "local", path}` each time, and an object-identity dependency would
+   * read a page of `git log` again for it. `key` says whether the source
+   * changed; this ref is only so the effect can reach the current object.
+   */
+  const sourceRef = useRef(source);
+  sourceRef.current = source;
   const settled = state?.key === key;
   const listing = settled ? state.listing : null;
   const failed = settled ? state.failed : null;
@@ -101,7 +166,7 @@ export function GitHistoryPanel({
 
   useEffect(() => {
     let current = true;
-    void listGitHistory(source).then(
+    void listGitHistory(sourceRef.current).then(
       (next) => {
         if (current) {
           setState({ key, listing: next, failed: null });
@@ -116,7 +181,9 @@ export function GitHistoryPanel({
     return () => {
       current = false;
     };
-  }, [source, key]);
+    // `key` alone: it is built from the source's description, so an equal source
+    // in a new object is not a new read (see `sourceRef`).
+  }, [key]);
 
   const commits = useMemo(() => {
     const first = listing?.commits ?? [];
@@ -198,9 +265,15 @@ export function GitHistoryPanel({
   const geometry = useMemo(() => graphGeometry(commits, palette), [commits, palette]);
   // One gutter width per row, not one for the page: a row with a single lane
   // paints two lanes' width, so its subject starts right after the line instead
-  // of after the busiest row of the page.
-  const widthOf = (commit: { graph: string }) =>
-    Math.max(1, laneCount([commit])) * LANE_PITCH + GUTTER_PAD;
+  // of after the busiest row of the page. Worked out for the page at once, so a
+  // re-render of the panel does not re-derive every row's width.
+  const widths = useMemo(
+    () => commits.map(commit => Math.max(1, laneCount([commit])) * LANE_PITCH + GUTTER_PAD),
+    [commits],
+  );
+  // Stable across renders, so the memoized rows below only re-render when their
+  // own commit does.
+  const openCommit = useCallback((commit: GitGraphRow) => setSelected(commit), []);
 
   if (selected) {
     return <CommitPatchPane commit={selected} source={source} onBack={() => setSelected(null)} />;
@@ -254,8 +327,8 @@ export function GitHistoryPanel({
                         key={commit.short}
                         commit={commit}
                         geometry={geometry[index] ?? null}
-                        width={widthOf(commit)}
-                        onOpen={() => setSelected(commit)}
+                        width={widths[index] ?? 0}
+                        onOpen={openCommit}
                       />
                     ))}
                     {more
@@ -297,51 +370,7 @@ export function GitHistoryPanel({
       </div>
     </div>
   );
-}
-
-function CommitRow({
-  commit,
-  geometry,
-  width,
-  onOpen,
-}: {
-  commit: GitGraphRow;
-  geometry: GraphGeometry | null;
-  width: number;
-  onOpen: () => void;
-}) {
-  const { t } = useTranslation("gitHistory");
-  return (
-    <button
-      data-git-commit={commit.short}
-      type="button"
-      onClick={onOpen}
-      aria-label={t("openCommit", { sha: commit.short, subject: commit.subject })}
-      className="group relative flex w-full items-center gap-2 px-3 text-left hover:bg-surface-subtle"
-      style={{ height: ROW_HEIGHT }}
-    >
-      {/*
-        No lane hairline at the row's left edge. It was pinned to the row's edge
-        rather than to the lane column, changed colour from row to row, and
-        stopped short of the threads it echoed — so it read as a stray border
-        beside the picture instead of as part of it. The lanes themselves say
-        which column a commit is on.
-      */}
-      <LaneGraph geometry={geometry} height={ROW_HEIGHT} width={width} center={DOT_CENTER} />
-      <span className="min-w-0 flex-1">
-        <span className="block truncate text-[13px] leading-[17px] text-ink">
-          {commit.decorations
-            ? <span className="font-semibold text-accent">{`${commit.decorations} `}</span>
-            : null}
-          {commit.subject}
-        </span>
-        <span className="block truncate text-[11px] leading-[15px] text-ink-muted">
-          {`${commit.when} · ${commit.short} · ${commit.who}`}
-        </span>
-      </span>
-    </button>
-  );
-}
+});
 
 /**
  * One commit's stat and patch.
