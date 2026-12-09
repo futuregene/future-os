@@ -1328,6 +1328,19 @@ green (3255 passed, 152.91 s), wall 258 s. Per-file: `fusion.rs` **-42**, and +1
 (`providers.rs` +9 again, `rules.rs` +2, `mcp_storage.rs` +3, `maintenance.rs` +1, `content/mod` +1),
 so the round is **-42 real against +16 ambient**, net -26.
 
+### A cut mid tool call (r13: `run_loop.rs` 173 → 160)
+
+When a response stops on `FinishReason::Length` while a tool call is half-typed, the call was never
+executed and its arguments may be partial — but the continuation request is rejected unless every
+`tool_call_id` has a result. `run_loop.rs:1909-1923` is that close-out, and it was dark because every
+continuation test cut on *text*, not on a tool call. One test now scripts the cut (`ToolInputStart` +
+a partial delta + `Finish(Length)`), asserts the placeholder result says the tool "was not executed
+because output limit reached", asserts the continuation request carries that placeholder upstream,
+and asserts the run ends as a single visible answer ("thinking out louddone") and is **not** reported
+incomplete. Measured in isolation: exactly rows 1909-1923 flip. `r13` at `2b31c8a34`: **`DA:0` = 2190
+of 97 883 (97.763 %)**, lib green (3256 passed, 148.35 s), wall 242 s, `run_loop.rs` **-13** with no
+ambient drift on the touched file.
+
 ### The flake was a shared home, not a slow suite
 
 `delete_session_reports_a_fusion_cleanup_storage_failure_as_delete_failed` drives the
