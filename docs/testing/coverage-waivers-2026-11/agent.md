@@ -1053,6 +1053,77 @@ once the sibling suite had exited and this round's worktree was gone.
 
 No bar was lowered to get there: no `--test-threads=1`, no `#[ignore]`, no weakened assertion.
 
+## 2026-12 round 16: the queue's own refusals, and an arm the dispatcher had already taken
+
+**Closed: `rpc/commands/run_control.rs` 26 rows (128-133, 135-140, 184-190, 195-201), plus
+`rpc/session.rs` 699 and `runtime/scheduler_queue.rs` 289-292 -- 31 rows of this round's own.**
+Four tests: `release_queued_run_requires_a_run_id`,
+`release_queued_run_reports_a_run_it_is_not_holding`,
+`edit_queued_run_refuses_a_message_past_the_request_limit`,
+`edit_queued_run_refuses_text_past_the_queue_byte_budget`.
+
+The suite drove these handlers only on their success paths. `release_queued_run` and
+`edit_queued_run` correct and un-park *waiting* prompts, and their refusals are what a client buttons:
+`run_id is required`, `run_not_held` with the id it could not find, `request_too_large` with
+`actual_bytes`/`limit_bytes`, `queue_memory_limit` from the global byte budget. None of them had ever
+run.
+
+The release test does not invent a held run: it queues one through the RPC, back-dates it with
+`scheduler.test_backdate` and parks it at the idle boundary with `park_stale`, the way a reader who
+left for an hour produces one -- then asks to release a **different** id (`run-ghost`) and asserts the
+refusal names that id *and* that the parked prompt is still held, before releasing the real one and
+watching `is_held` go false. The id, not the shape of an id, decides.
+
+Both edit tests assert the refusal **and** that the queued words are untouched
+(`queued()[0].payload["message"]` still the original) -- code that rewrote first and validated
+second would pass an error-text-only test.
+
+**One test was written and then deleted.** `prompt_is_refused_while_the_history_reset_is_in_progress`
+passed, closed nothing, and duplicates `session_reset_tests.rs:875-879`. Keeping it would have been
+theatre with a green tick.
+
+**The arm that cannot run: W18 (6 rows, `run_control.rs` 34-39).** `handle_prompt` has a
+history-reset refusal of its own, with the same code and payload as the dispatcher's. But the
+dispatcher refuses `prompt` while a reset is in progress at `rpc/commands/mod.rs:417-432`, *before*
+dispatch, and `handle_prompt`'s only caller is that dispatch (`mod.rs:500`) -- so the inner body is
+unreachable. Its condition lines (30-33) are covered; only the `return` block is dark. The falsifier
+that would refute the waiver: a call to `handle_prompt` that bypasses `handle_command_internal` with
+the flag set. No product path does that, and a test that did would be measuring a state the product
+cannot reach.
+
+**Left dark on purpose, and why.** `run_control.rs:194` is the session-level half of the
+`QueueBytesExceeded | GlobalQueueBytesExceeded` or-pattern; only the global alternative is exercised
+above. The session ceiling is `DEFAULT_SESSION_QUEUE_BYTES` = 64 MiB with no setter, and a single
+request is capped at 16 MiB, so reaching it means queueing ~64 MiB of prompts first. Reachable, not
+waived, and not worth 64 MiB in a unit test this round.
+`run_control.rs:313` and `:443` need `abort_run`/`abort_run(None)` to *fail* (no injection seam);
+`:381-384` are `tracing::info!` field lines, the class settled in round 13.
+
+**Numbers.** `DA:0` for `agent/src` at `final16` is **2016** (executable 98767, hit 96751,
+**97.959 %**), against `final15`'s 2038. Row-set difference, agent files only: **closed 32,
+opened 10**:
+
+| file | closed | opened | attribution |
+|---|---:|---:|---|
+| `agent/rpc/commands/run_control.rs` | 26 | 0 | this round's four tests |
+| `agent/rpc/session.rs` | 1 | 0 | same runs (`699`, the release warn line) |
+| `agent/runtime/scheduler_queue.rs` | 4 | 0 | same runs (`289-292`, the budget resize guard) |
+| `agent/sandbox/mcp_storage.rs` | 1 | 3 | band (`655` closed; `458`, `460`, `462` opened) |
+| `agent/sandbox/rules.rs` | 0 | 4 | band (`705`, `706`, `713`, `714`) |
+| `agent/llm/mod.rs` | 0 | 1 | band (`632`) |
+| `agent/service/shutdown.rs` | 0 | 2 | band (`430`, `434`) |
+
+So the round's own contribution is **31** and the band moved 9 the other way. Attribution from a
+single-filter instrumented run against the `final15` dark set (`closed=26 [128-133 135-140 184-190
+195-201]` for `run_control.rs`) plus the full-suite delta, which agree.
+
+**Waivers: 212 -> 218** (`W18` adds 6; `waiver-check.py` sums 211, `arms-check.py` 7). Open is
+2016 - 218 = **1798**, against 1826 after round 15.
+
+**Gate.** `cargo fmt -p future-agent --check` rc=0; `cargo clippy -p future-agent --all-targets --
+-D warnings` rc=0 (Homebrew 1.96.0, real rc, no pipe). The instrumented measurement ran 11 targets
+individually in **232 s**, `lib_bins` a full pass.
+
 ## 2026-12 round: re-measured at `8567e7414`, four tests, and one test that raced
 
 **The baseline moved because the tree did.** `agent/src` at this commit holds **2672** `DA:0` rows
@@ -1161,12 +1232,12 @@ is therefore always answered by the early `return repair_tool_pairs(messages)` t
 3. Re-derive `rpc/session_prompt.rs`'s rows before reusing the 2026-11 note ("mid-run transcript
    write"): the December sessions renumbered that file, so the old ranges cannot be quoted as is.
 
-## Waived (212 rows, re-derived from `final15.info`)
+## Waived (218 rows, re-derived from `final16.info`)
 
 The header number is no longer the sum of the `lines` column: it is what the two checkers read out of
-the lcov. `waiver-check.py` re-derives **205** dark rows across W1–W17 and `arms-check.py`
-re-derives **7** for the assertion-arm class (row 11), so 205 + 7 = **212** of 2038 `DA:0` rows are
-exempted on macOS and **1826** are open. (The sentence had said "of 2239 ... 2027 are open" from
+the lcov. `waiver-check.py` re-derives **211** dark rows across W1–W18 and `arms-check.py`
+re-derives **7** for the assertion-arm class (row 11), so 211 + 7 = **218** of 2016 `DA:0` rows are
+exempted on macOS and **1798** are open. (The sentence had said "of 2239 ... 2027 are open" from
 round 8 through round 13: each round updated this heading and its own section but not these two
 numbers, so the second one silently described `final8`. Round 14 re-read both from the lcov.) Round 5 retired four rows and re-anchored one; round 6 added
 one waiver (W16, `compaction_ops.rs`, 68 rows) and retired nothing — the round-5 and round-6 sections
