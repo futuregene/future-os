@@ -2229,6 +2229,209 @@ mod pipeline_tests {
         );
     }
 
+    /// Opens the app database the fixture installed, for the rows only the
+    /// preservation path writes (no store API creates them on demand).
+    fn app_db() -> std::path::PathBuf {
+        std::path::Path::new(&std::env::var("HOME").expect("test home")).join(".future/app/app.db")
+    }
+
+    /// A conversation whose GUI history was preserved but whose Agent session is
+    /// gone must be refused by name. Continuing it would create a fresh empty
+    /// session and quietly detach the history the user can still read — the one
+    /// outcome a recovery archive exists to prevent — so nothing is created on
+    /// the Agent for it either.
+    #[tokio::test]
+    async fn a_preserved_binding_without_a_writable_session_is_refused() {
+        let fixture = pipeline_fixture("pipe-legacy-binding", "Legacy");
+        let conn = rusqlite::Connection::open(app_db()).expect("open db");
+        conn.execute(
+            "INSERT INTO legacy_thread_bindings(thread_id,session_id) VALUES (?1,'sess-legacy')",
+            [&fixture.thread.id],
+        )
+        .expect("preserve the binding");
+        drop(conn);
+
+        let error = agent_prompt_with_model_context(AgentPromptRequest {
+            message: "continue where we left off".to_string(),
+            model_context: String::new(),
+            attachments: None,
+            thread_id: fixture.thread.id.clone(),
+            session_id: None,
+            run_id: Some(fixture.run.id.clone()),
+            model_id: None,
+            thinking_level: None,
+            busy_policy: String::new(),
+            choice: None,
+        })
+        .await
+        .expect_err("a preserved history without its Agent session is not continuable");
+
+        let text = error.to_string();
+        assert!(
+            text.starts_with(
+                "This conversation has preserved history but no writable Agent session."
+            ),
+            "{text}"
+        );
+        assert!(
+            fixture.mock.requests_of("new_session").is_empty(),
+            "a new session would detach the preserved history"
+        );
+        assert!(fixture.mock.requests_of("prompt").is_empty());
+        let thread = crate::store::get_thread(&fixture.thread.id)
+            .expect("thread")
+            .expect("exists");
+        assert!(
+            thread.agent_session_id.is_none(),
+            "the refused prompt may not bind a session on the way out"
+        );
+    }
+
+    /// The other half of the recovery boundary: the thread still carries a
+    /// session id, the archive still holds messages, and the Agent answers that
+    /// session with no user/assistant/tool entry. An empty Agent session beside a
+    /// GUI archive means the two copies are not the same conversation, so the
+    /// prompt is refused instead of continuing on top of a stranger's history.
+    #[tokio::test]
+    async fn a_legacy_thread_whose_agent_session_holds_no_turns_is_refused() {
+        let fixture = pipeline_fixture("pipe-legacy-empty", "Recovered");
+        let thread = seed_thread(&fixture.workspace.id, Some("sess-recovered"));
+        let run = seed_run(&thread.id);
+        let conn = rusqlite::Connection::open(app_db()).expect("open db");
+        conn.execute_batch(
+            "CREATE TABLE legacy_messages(id TEXT,thread_id TEXT,role TEXT,content TEXT,created_at INTEGER);",
+        )
+        .expect("preserved message table");
+        conn.execute(
+            "INSERT INTO legacy_messages(id,thread_id,role,content,created_at) VALUES('m1',?1,'user','preserved',1)",
+            [&thread.id],
+        )
+        .expect("preserve one message");
+        drop(conn);
+        fixture.mock.push_data(
+            "get_session_entries",
+            serde_json::json!({"entries": [], "hasMore": false, "nextOffset": 0}),
+        );
+
+        let error = agent_prompt_with_model_context(AgentPromptRequest {
+            message: "carry on".to_string(),
+            model_context: String::new(),
+            attachments: None,
+            thread_id: thread.id.clone(),
+            session_id: None,
+            run_id: Some(run.id.clone()),
+            model_id: None,
+            thinking_level: None,
+            busy_policy: String::new(),
+            choice: None,
+        })
+        .await
+        .expect_err("an empty Agent session beside a GUI archive is refused");
+
+        let text = error.to_string();
+        assert!(
+            text.starts_with(
+                "The Agent session has no conversation history, but a GUI recovery archive exists."
+            ),
+            "{text}"
+        );
+        assert_eq!(
+            fixture.mock.requests_of("get_session_entries").len(),
+            1,
+            "the Agent was asked once, then the mismatch was refused"
+        );
+        assert!(
+            fixture.mock.requests_of("new_session").is_empty(),
+            "the existing binding is the point: no replacement session is created"
+        );
+        assert!(fixture.mock.requests_of("prompt").is_empty());
+    }
+
+    /// The accepting half of the same recovery boundary: when the Agent session
+    /// holds turns and the GUI archive exists, the two copies are the same
+    /// conversation, so the prompt must continue on that session rather than be
+    /// refused. Refusing here would strand every recovered conversation that is
+    /// actually intact — the archive check is a consistency test, not a veto.
+    #[tokio::test]
+    async fn a_legacy_thread_whose_agent_session_holds_turns_continues_on_it() {
+        let fixture = pipeline_fixture("pipe-legacy-pass", "Recovered");
+        let thread = seed_thread(&fixture.workspace.id, Some("sess-recovered"));
+        let run = seed_run(&thread.id);
+        let conn = rusqlite::Connection::open(app_db()).expect("open db");
+        conn.execute_batch(
+            "CREATE TABLE legacy_messages(id TEXT,thread_id TEXT,role TEXT,content TEXT,created_at INTEGER);",
+        )
+        .expect("preserved message table");
+        conn.execute(
+            "INSERT INTO legacy_messages(id,thread_id,role,content,created_at) VALUES('m1',?1,'user','preserved',1)",
+            [&thread.id],
+        )
+        .expect("preserve one message");
+        drop(conn);
+
+        // The Agent's copy of the same session still has the user's turn, so the
+        // archive and the session agree.
+        fixture.mock.push_data(
+            "get_session_entries",
+            serde_json::json!({
+                "entries": [{
+                    "id": "e1",
+                    "kind": "message",
+                    "role": "user",
+                    "createdAtMs": 1,
+                    "blocks": [{"kind": "text", "text": "preserved"}]
+                }],
+                "hasMore": false,
+                "nextOffset": 1
+            }),
+        );
+        fixture.mock.push_data(
+            "get_state",
+            serde_json::json!({"sessionId": "sess-recovered", "cwd": fixture.workspace.path}),
+        );
+        fixture.mock.push_stream(StreamScript::Events(
+            vec![
+                stream_event(&run.id, 0, "text_chunk", r#"{"text":"carried on"}"#),
+                stream_event(&run.id, 1, "agent_end", r#"{"reason":"complete"}"#),
+            ],
+            None,
+        ));
+
+        let response = agent_prompt_with_model_context(AgentPromptRequest {
+            message: "carry on".to_string(),
+            model_context: String::new(),
+            attachments: None,
+            thread_id: thread.id.clone(),
+            session_id: None,
+            run_id: Some(run.id.clone()),
+            model_id: None,
+            thinking_level: None,
+            busy_policy: String::new(),
+            choice: None,
+        })
+        .await
+        .expect("an archive that matches its Agent session is not a reason to refuse");
+
+        assert!(response.complete);
+        assert_eq!(response.content, "carried on");
+        assert_eq!(response.session_id, "sess-recovered");
+        // The consistent archive is read, then the conversation continues on the
+        // session it vouched for — never on a replacement.
+        assert_eq!(
+            fixture.mock.requests_of("get_session_entries").len(),
+            1,
+            "the archive is checked once, before the prompt is sent"
+        );
+        assert!(
+            fixture.mock.requests_of("new_session").is_empty(),
+            "the preserved session is the conversation; no empty one replaces it"
+        );
+        let prompts = fixture.mock.requests_of("prompt");
+        assert_eq!(prompts.len(), 1);
+        assert_eq!(prompts[0].session_id, "sess-recovered");
+        assert_eq!(prompts[0].message, "carry on");
+    }
+
     fn prompt_args(fixture: &PipelineFixture) -> (String, String, String) {
         (
             "hello from the test".to_string(),
