@@ -210,6 +210,7 @@ fn delete_session_fences_admission_and_reclaims_queued_snapshots() {
 
 #[test]
 fn delete_idle_session_removes_the_live_runtime() {
+    let _home = TestHome::new();
     let state = make_app_state();
     let session = state.get_session("default").unwrap();
     assert!(state.sessions.read().contains_key("default"));
@@ -306,6 +307,7 @@ fn refused_delete_session_does_not_announce_removal() {
 
 #[test]
 fn delete_reclaims_taskless_persistence_degraded_session() {
+    let _home = TestHome::new();
     let state = make_app_state();
     let session = state.get_session("default").unwrap();
     let lease = session
