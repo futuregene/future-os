@@ -5,7 +5,9 @@ import { onFutureEvent } from "../../../lib/futureEvents";
 
 /**
  * The signed-in account's plan, or `null` when nothing is known — signed out,
- * the community edition, or the platform could not be asked.
+ * or the platform could not be asked. The community edition still reads it:
+ * the plan's `eligible_models` is what keeps plan models in the picker, and
+ * hiding billing surfaces is the account menu's job, not this hook's.
  *
  * The whole snapshot is returned, not just `active`: the account menu names the
  * plan, and a caller that only gates on it reads `.active`. `null` means
