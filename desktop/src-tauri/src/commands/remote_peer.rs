@@ -1095,6 +1095,59 @@ mod tests {
         teardown(&fx.pair_id).await;
     }
 
+    /// The emitter is the runtime's way into the webview: every push the host
+    /// decrypts goes through this closure, so it has to run for a real event and
+    /// not only for the failure arm the other case drives.
+    #[test]
+    fn the_emitter_hands_a_push_to_the_app() {
+        let emit = emitter(mock_app());
+        emit(PeerEvent {
+            desktop_id: "desktop_1".into(),
+            kind: "event",
+            payload: serde_json::json!({ "kind": "message", "text": "hi" }),
+        });
+    }
+
+    /// A caller that names a variant gets *that* variant. The desktop's own
+    /// save-as leaves it unset, so this is the branch the phone's reader uses;
+    /// the two used to share one request shape.
+    #[tokio::test]
+    async fn a_named_variant_is_the_one_the_host_prepares() {
+        let (_home, fx) = start("peer-cmd-variant").await;
+        let desktop_id = fx.paired.creds.desktop_id.clone();
+        let noop: runtime::Emitter = std::sync::Arc::new(|_| {});
+        runtime::connect_with_emitter(&desktop_id, Some(noop))
+            .await
+            .expect("connect");
+
+        let source_dir = std::env::temp_dir().join("futureos-peer-cmd-variant-src");
+        std::fs::create_dir_all(&source_dir).expect("create dir");
+        let source = source_dir.join("variant.txt");
+        let contents = b"chosen by variant";
+        std::fs::write(&source, contents).expect("write the source file");
+        let destination = std::env::temp_dir()
+            .join("futureos-peer-cmd-variant-dst")
+            .join("variant.txt");
+        std::fs::create_dir_all(destination.parent().expect("parent")).expect("create dir");
+        let _ = std::fs::remove_file(&destination);
+
+        let name = remote_peer_download_file(
+            desktop_id,
+            "sess_unused".into(),
+            source.to_string_lossy().into_owned(),
+            Some("variant.txt".into()),
+            Some("original".into()),
+            destination.to_string_lossy().into_owned(),
+        )
+        .await
+        .expect("a named variant downloads");
+
+        assert_eq!(name, "variant.txt");
+        assert_eq!(std::fs::read(&destination).expect("read back"), contents);
+
+        teardown(&fx.pair_id).await;
+    }
+
     /// A mock app whose handle the emitter can be built from. The window is
     /// never shown; only the emit path is exercised.
     fn mock_app() -> tauri::AppHandle<tauri::test::MockRuntime> {
