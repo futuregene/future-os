@@ -109,3 +109,99 @@ fn get_fusion_status_fails_when_the_session_store_cannot_be_read() {
     assert_eq!(resp["success"], false, "{resp}");
     assert!(resp["error"].is_string(), "{resp}");
 }
+
+fn fusion_read(session: &str, run: &str, tool: &str) -> crate::rpc::RpcCommand {
+    serde_json::from_value(serde_json::json!({
+        "id": "fusion-read",
+        "type": "get_fusion",
+        "sessionId": session,
+        "runId": run,
+        "toolCallId": tool,
+    }))
+    .expect("a get_fusion command")
+}
+
+/// A Fusion read has to name the parent it belongs to, and the store it reads
+/// has to exist: without the parent there is nothing to scope the discussion
+/// to, and without a store the honest answer is a failure rather than an empty
+/// consultation. With both, a session that has no consultation yet is
+/// `pending` — the state a client polls before the first answer exists.
+#[test]
+fn get_fusion_refuses_reads_that_cannot_name_their_parent() {
+    let _home = TestHome::new();
+    let state = make_app_state();
+
+    let response = parse_response(&handle_command_internal(&state, fusion_read("", "", "")));
+    assert_eq!(response["success"], false, "{response}");
+    assert!(
+        response["error"]
+            .as_str()
+            .unwrap()
+            .contains("Fusion reads require the parent session"),
+        "{response}"
+    );
+
+    let response = parse_response(&handle_command_internal(
+        &state,
+        fusion_read("ghost-session", "", ""),
+    ));
+    assert_eq!(response["success"], false, "{response}");
+    assert!(
+        response["error"]
+            .as_str()
+            .unwrap()
+            .contains("Parent session not found"),
+        "{response}"
+    );
+
+    // The store is read before the run/tool pair is checked, so a home with no
+    // `fusion.db` answers "unavailable" even for a well-formed parent: that is
+    // the order the handler enforces, and the client shows the message verbatim.
+    save_via(
+        &state,
+        "parent",
+        "mock",
+        vec![crate::session::SessionEntry::new_user(
+            "user",
+            serde_json::json!("question"),
+        )],
+    );
+    let response = parse_response(&handle_command_internal(
+        &state,
+        fusion_read("parent", "", ""),
+    ));
+    assert_eq!(response["success"], false, "{response}");
+    assert!(
+        response["error"]
+            .as_str()
+            .unwrap()
+            .contains("Fusion is unavailable"),
+        "{response}"
+    );
+
+    future_fusion::Store::open(&crate::utils::future_home()).expect("open the fusion store");
+
+    // Half a pair cannot address one consultation: the tool call id alone does
+    // not say which parent run it belongs to.
+    let response = parse_response(&handle_command_internal(
+        &state,
+        fusion_read("parent", "run-1", ""),
+    ));
+    assert_eq!(response["success"], false, "{response}");
+    assert!(
+        response["error"]
+            .as_str()
+            .unwrap()
+            .contains("Provide both parent run and tool call ID"),
+        "{response}"
+    );
+
+    // With a store in place the same read answers `pending` until a
+    // consultation exists for that session.
+    let response = parse_response(&handle_command_internal(
+        &state,
+        fusion_read("parent", "", ""),
+    ));
+    assert_eq!(response["success"], true, "{response}");
+    assert_eq!(response["data"]["pending"], true, "{response}");
+}
