@@ -1851,3 +1851,41 @@ timer starvation from 2 470-way test parallelism plus other lanes' builds, not a
 product defect and not this lane's tests; both pass alone (1.02 s, 0.01 s) and
 both passed in the green runs. A lane reporting only its own diff's verdict
 would have called these "unexplained red" twice.
+
+#### A provider known to be down, and why the seam could not be a cache key
+
+`with_retry` guards every attempt three times: once before it assembles one
+(`fusion.rs:852-864`), and again at the top of each loop iteration
+(`872-881`). All three were dead in tests, because the mock answers every
+scripted prompt — no failure ever reaches `observe_failure`, so no circuit ever
+opens.
+
+The obvious seam was to insert the state `circuit()` reads, but that map is
+keyed `scope:provider` where the scope is the
+`database_id:agent_instance_id:config_revision` string `execute` builds
+(`fusion.rs:175`). A test that replicated it compiled, ran, and silently did
+nothing — the run delivered normally and the assertion was the first warning,
+which is the worst failure mode a seam can have. Measured, not guessed: a
+`Runtime` built with the same scope string *did* see the trip
+(`probe.circuit(...).is_some()` passed) while the run itself did not, i.e. the
+key a test can construct is not the key `execute` consults.
+
+So the seam declares the provider down by name:
+`resilience::declare_provider_down`, consulted by `ensure_provider` before the
+cache, cleared in `forget_health()` with the rest of the process-global state.
+The test moves the panel onto its own provider (`panel/advisor-N`) so the
+moderator's readiness probe still passes, declares that provider down, and
+drives the loop. Result: the run fails, each of the three participants has a
+`step_skipped` row with `failure_kind = CircuitOpen`, and the analysis prompt
+never leaves the Host. `fusion.rs` **190 → 183**.
+
+**Left OPEN, with the reason a fixture cannot close it:**
+
+- `fusion.rs:872-881` — the loop's defensive re-check of the circuit. It can
+  only fire if the circuit opens inside the window between the entry guard and
+  the first iteration; with the provider fixed down or up and `COOLDOWN` driven
+  only by this run's own failures, no deterministic test produces that window.
+  A test that produced it would be a race, not a measurement.
+- `fusion.rs:862` — the `?` on `ctx.skip(...)`: its early-return region runs
+  only if `Store::save_report` fails inside `ctx.skip`, i.e. a persistence
+  error mid-run. Same class as line 47.
