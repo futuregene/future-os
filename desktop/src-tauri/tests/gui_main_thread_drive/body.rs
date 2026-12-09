@@ -78,6 +78,7 @@ fn settle_budget() -> Duration {
 /// the probes are three seconds apart (`WATCHDOG_LOOK_INTERVAL`), and only then is
 /// `AgentHost::recover` reached. A suite run must not pay those ~20 s, and a measurement run
 /// that wants them says so here.
+#[cfg(feature = "test-support")]
 const RECOVERY_ENV: &str = "FUTUREOS_DRIVE_RECOVERY_SECS";
 
 /// [`RECOVERY_ENV`] as a duration; `None` leaves the phase out.
@@ -675,25 +676,38 @@ fn exercise_agent_recovery(app_log: &std::path::Path) {
         }
         std::thread::sleep(Duration::from_millis(200));
     }
+    // A phase that only *reported* the outcome would pass on a watchdog that logged a restart
+    // without performing one: the run would exit 0 with a diagnostic nobody reads. The
+    // assertion is therefore the failure, not the print — the prints below are the evidence,
+    // and the panic is what makes a non-recovery a red run.
+    //
+    // This is the one deliberate exception to the contract stated on `report_checks` ("never
+    // fail this target"): that contract exists so an environment-dependent observation cannot
+    // red a suite whose subject is not its own code. It does not apply here, because the
+    // phase cannot run unless `FUTUREOS_DRIVE_RECOVERY_SECS` is set — no default suite run can
+    // reach this code — and a measurement run that reports a failed recovery and exits 0 is a
+    // measurement that would be quoted as if the watchdog had recovered.
     if recovered {
         eprintln!(
             "gui_main_thread_drive: the watchdog confirmed the loss and recovered the Agent \
              within {}s",
             window.as_secs()
         );
-    } else if confirmed_seen {
-        eprintln!(
-            "gui_main_thread_drive: the loss was confirmed but no replacement reached Ready \
-             within {}s (phase={})",
-            window.as_secs(),
-            futureos_lib::test_support::agent_phase_for_tests()
-        );
-    } else {
-        eprintln!(
-            "gui_main_thread_drive: the stop was not confirmed by the watchdog within {}s",
-            window.as_secs()
-        );
+        return;
     }
+    assert!(
+        confirmed_seen,
+        "gui_main_thread_drive: the stop was not confirmed by the watchdog within {}s \
+         (phase={}) — read the watchdog's own line in the app log before trusting this phase",
+        window.as_secs(),
+        futureos_lib::test_support::agent_phase_for_tests()
+    );
+    panic!(
+        "gui_main_thread_drive: the loss was confirmed but no replacement reached Ready within \
+         {}s (phase={})",
+        window.as_secs(),
+        futureos_lib::test_support::agent_phase_for_tests()
+    );
 }
 
 /// The update-preparation chain (`commands::update_macos`), end to end, reported rather than

@@ -862,7 +862,13 @@ full cleanup `quit` runs), not a simulated absence. The driver grows one opt-in 
 (`FUTUREOS_DRIVE_RECOVERY_SECS`, unset in every ordinary run) that stops the Agent and waits for
 the replacement, and the assertion is the replacement — `agent_phase_for_tests()` must read
 `Ready` again, so a watchdog that logged a restart without performing one fails rather than
-passing on its own log line. Measured, from `gated-recovery3-leg1.log`:
+passing on its own log line. That failure is a **panic in the driver**, not a printed warning:
+the phase's non-recovery arms `assert!`/`panic!`, so the run exits non-zero and the target is
+red. (The first cut printed instead and would have passed a non-recovery; caught while
+re-reading §9.6 against the code, corrected in the same round.) The phase lives in the driver's
+own test file, which the lane does not instrument — none of the 58 `SF:` records is under
+`tests/` — so making the failure loud costs the lane no lines. Measured, from
+`gated-recovery3-leg1.log`:
 
 ```
 Agent readiness loss confirmed: … state="startable" failures=6 lost_for_ms=15024
@@ -916,7 +922,7 @@ itself. Eight assertion-failure closures are `T5`.
 
 | case | assertion | a mutation that would still pass |
 |---|---|---|
-| the driver's recovery phase | the host reaches `Ready` again after a production `stop`, having logged both the confirmation and the attempt — a watchdog that only logged would fail | `host.recover` replaced by a no-op *that also* left the phase `Ready`; it does not, which is why this one is an assertion and not a log scrape |
+| the driver's recovery phase | the host reaches `Ready` again after a production `stop`, having logged both the confirmation and the attempt; otherwise the phase `assert!`/`panic!`s, so a watchdog that only logged fails the run. This is the driver's **only** failing arm: `report_checks` states the target's contract is "never fail", which holds for every environment-dependent observation it reports (the update-installation rows print `MISMATCH` and pass). The exception is safe because the phase cannot run without `FUTUREOS_DRIVE_RECOVERY_SECS`, so no default suite run reaches it — and a measurement run that reported a failed recovery while exiting 0 would be quoted as a recovery | `host.recover` replaced by a no-op *that also* left the phase `Ready`; it does not, which is why this one is an assertion and not a log scrape |
 | `the_reveal_command_refuses_a_blank_path_before_the_file_manager` | the command's own wrapper refuses before the OS layer (the seam's `unreachable!` closures are not on this path) | none that matters: the line it closes is one call |
 | `revealing_a_path_that_vanished_reports_the_opens_own_words` | `open -R`'s non-zero status becomes the message the user sees | a path that exists: the case would then open a window, so the input is the assertion |
 
@@ -931,3 +937,58 @@ shapes), `terminal/server.rs` 66, `lib.rs` 43, `history_transfer.rs` 30, `remote
 
 Nothing in this round is pushed: the commits stay on `test/cov2-tauri` for the supervisor to
 merge.
+
+### 9.8 A caveat this round measured about earlier rounds' evidence
+
+Re-running the driver to verify §9.3's phase printed, on this host, mismatches in a scenario an
+**earlier** round used as evidence:
+
+```
+gui_main_thread_drive: update installation ran the real worker against temporary bundles
+  (5/10) derived values match; failed: the real worker announces READY, takes COMMIT and
+  completes the install, a successful install reports no restore, so the old bundle stays
+  staged, the installed bundle now carries the candidate, the bundle it replaced is retained
+  beside it, for rollback, the worker records the install as awaiting validation
+```
+
+This is by design, and the design predates this round: `report_checks` states the driver's
+contract is to "never fail this target — its contract is that it adds no red to a suite whose
+subject is not its own code". So the target passed with five of ten derived values disagreeing.
+The consequence for the ledger is narrow but real: **lines closed by the driver's
+update-installation scenarios are closed by *execution*, not by agreement** — the code ran, and
+the run said the install did not do what the scenario expected. Anyone reading §2/§7's install
+rows as "behaviour verified" should read them as "reached, and the probe currently disagrees".
+
+Not fixed here (it is not this round's block, and the mismatch may be an artefact of the
+headless fixture rather than a product defect — `Candidate executable probe timed out` appears
+in the same output, which points at the environment). It is the first thing a round that touches
+the install path should re-measure.
+
+### 9.9 A run this round does not count: `ENOENT` on re-exec under load, not a red lane
+
+Verifying the commit after the assertion change, one `cargo test -p futureos` run exited **101**
+with three (and in that run, five) lib tests failing at the same line:
+
+```
+thread '…terminal_server_info_reports_not_ready_before_bind' panicked at
+  desktop/src-tauri/src/commands/terminal.rs:60:14:
+  spawn the isolated test process: Os { code: 2, kind: NotFound, message: "No such file or directory" }
+```
+
+Every one is the same failure: the "isolated environment" helper re-execs `current_exe()` and the
+**spawn** fails with `ENOENT` — no assertion, no product code under test. At that moment the host
+was at **load 28.7** with four sibling lanes compiling (`future-agent` ×2, `future-host` ×2), and
+the worktree's `target/debug/deps/` came back empty afterwards, so `cargo` had to relink for the
+next invocation.
+
+What settles it as environmental, measured rather than assumed:
+
+- the same three tests pass alone on the same tree (`3 passed; 390 filtered out`, 0.10 s);
+- three full `cargo test -p futureos` runs on the same commit are green — 393 + 2 + 2, exit 0,
+  142 s / 112 s / 107 s — including one immediately after the red run;
+- the red run's wall clock was *shorter* (80 s) because it died early, and its failures are
+  spawn errors, while the three green runs' lib leg finished in 107.70 / 82.65 / 83.88 s.
+
+So: **a lane run that reports `spawn … NotFound` is not a lane result.** Re-run it; do not touch
+the tests and do not treat it as a regression. (Same family as §9.2.1's mock-script flake, but
+this one is the filesystem, not a fixture script.)
