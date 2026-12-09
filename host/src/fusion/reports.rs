@@ -207,6 +207,40 @@ mod tests {
             Err(failure(FailureKind::OutputLimit, "exhausted"))
         }
     }
+    #[test]
+    fn every_capacity_cut_lands_on_a_character_boundary() {
+        // Ten ASCII bytes followed by 2-byte characters, swept across every capacity from
+        // just-above-the-notice upwards: several of those cuts land on an odd byte offset,
+        // which is not a char boundary. Without the backoff loop in fit_text the slice
+        // would panic, so a clean sweep is itself the evidence that the loop ran.
+        let text = format!("{}{}", "a".repeat(10), "é".repeat(200));
+        let notice_len = forwarded_bytes("analyzing", "\n[Report shortened to fit context; remaining material is retained in the discussion record.]")
+            .unwrap();
+        let mut cut_somewhere = 0;
+        for capacity in notice_len..=400 {
+            let fitted = fit_text(&text, capacity)
+                .unwrap_or_else(|error| panic!("capacity {capacity} failed: {error}"));
+            let body = fitted
+                .strip_suffix("\n[Report shortened to fit context; remaining material is retained in the discussion record.]")
+                .expect("the notice must be present");
+            assert!(
+                text.starts_with(body),
+                "capacity {capacity}: the fitted body must be a prefix of the original"
+            );
+            assert!(
+                forwarded_bytes("analyzing", &fitted).unwrap() <= capacity,
+                "capacity {capacity}: the fitted text must fit"
+            );
+            if body.len() < text.len() {
+                cut_somewhere += 1;
+            }
+        }
+        assert!(
+            cut_somewhere > 50,
+            "the sweep must actually cut, not just pass the original through: {cut_somewhere} cuts"
+        );
+    }
+
     #[tokio::test]
     async fn a_failed_repair_keeps_the_original_report_and_says_why() {
         // The first report fails validation, then the single repair attempt dies with

@@ -514,6 +514,33 @@ mod tests {
     }
 
     #[test]
+    fn a_moderator_map_source_path_only_resolves_when_it_names_a_participant_quote() {
+        let (mut review, prompt, task) = fixture();
+        // /issues/0/stances/0/position is a visible moderator field, but it is not a
+        // participant's quote, so it cannot back a correction as a *source*.
+        review["mapping_corrections"] = json!([{
+            "summary_path":"/moderator_map/issues/0/stances/0/position",
+            "source_path":"/moderator_map/issues/0/stances/0/position",
+            "correction":"This is a preference, not proof",
+            "reason":"The original is qualified"
+        }]);
+        let error = expand_citations(&review.to_string(), &prompt, &task)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("source_quote") || error.contains("source_path"),
+            "the refusal must name the field it could not resolve: {error}"
+        );
+        // The same path is a valid *summary*, and quoting the participant directly is a
+        // valid source: the two roles are not interchangeable.
+        let correction = review["mapping_corrections"][0].as_object_mut().unwrap();
+        correction.remove("source_path");
+        correction.insert("source_quote".into(), json!("Use files."));
+        let expanded = expand_citations(&review.to_string(), &prompt, &task).unwrap();
+        validate(&expanded, &prompt, "P1", &task, None).unwrap();
+    }
+
+    #[test]
     fn a_mapping_correction_names_every_unbacked_field_it_carries() {
         let (mut review, prompt, task) = fixture();
         review["mapping_corrections"] = json!([{
