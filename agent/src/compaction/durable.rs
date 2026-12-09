@@ -114,7 +114,10 @@ fn admit(
         .saturating_add(prompt.usage.fixed_input_tokens)
         .max(prompt.usage.estimated_input_tokens);
     // Same calibrated basis as `semantic::plan`, so the journal gate and the
-    // plan it admits cannot disagree about whether the trigger fired.
+    // plan it admits cannot disagree about whether the trigger fired — including
+    // the prompt that is already past the hard admission bound, which the plan
+    // compacts regardless of the economic trigger (see `over_admission_bound`
+    // there: refusing that request without compacting was the 2026-12-09 hang).
     let estimate = prompt.usage.admission_estimate(local_total);
     let threshold = if !manager.enabled && trigger == CompactionTrigger::ModelContextDownshift {
         manager.input_limit(&prompt)
@@ -125,7 +128,8 @@ fn admit(
         || (matches!(
             trigger,
             CompactionTrigger::Automatic | CompactionTrigger::ModelContextDownshift
-        ) && estimate < threshold);
+        ) && estimate < threshold
+            && local_total <= manager.input_limit(&prompt));
     let mut ticket = None;
     if let Some(journal) = journal.filter(|_| !gated && !prompt.messages.is_empty()) {
         journal
