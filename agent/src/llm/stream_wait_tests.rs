@@ -627,3 +627,88 @@ async fn heartbeat_empty_delta_and_usage_do_not_extend_content_idle_deadline() {
     drop(tx);
     server.await.unwrap();
 }
+
+/// A server that accepts the POST and reads its headers, then never answers:
+/// the phase the content deadline is meant to cover *before* any body exists.
+/// The returned oneshot resolves once the request has arrived, so the test can
+/// pause time only after the wait really is a wait for headers.
+async fn silent_header_server() -> (
+    String,
+    tokio::sync::oneshot::Receiver<()>,
+    tokio::task::JoinHandle<()>,
+) {
+    crate::test_support::ensure_fd_headroom();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let task = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut buf = [0u8; 4096];
+        let mut request = Vec::new();
+        while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+            let n = socket.read(&mut buf).await.unwrap();
+            assert_ne!(n, 0, "request ended before its headers");
+            request.extend_from_slice(&buf[..n]);
+        }
+        tx.send(()).ok();
+        // Answer nothing. The client's content deadline must fire, and the only
+        // thing left for this task is to observe the client giving up.
+        loop {
+            match socket.read(&mut buf).await {
+                Ok(0) | Err(_) => return,
+                Ok(_) => {}
+            }
+        }
+    });
+    (base, rx, task)
+}
+
+/// The deadline also covers the wait for response *headers*: a server that
+/// accepts the connection and then says nothing must not hold a run hostage
+/// until some transport timeout far below fires.
+#[tokio::test(flavor = "current_thread")]
+async fn a_server_that_never_sends_headers_hits_the_content_deadline() {
+    let (base, received, server) = silent_header_server().await;
+    let client = Client::from_target(protocol_target(&base, responses()));
+    let mut request = Box::pin(client.stream_model(canonical_request()));
+    tokio::select! {
+        result = &mut request => panic!("a silent header phase must not answer: {result:?}"),
+        _ = received => {}
+    }
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(llm_idle_timeout_secs() + 1)).await;
+    let mut polls = 0;
+    let error = loop {
+        match futures::poll!(&mut request) {
+            std::task::Poll::Ready(result) => {
+                break result.expect_err("a server that never sends headers must time out")
+            }
+            std::task::Poll::Pending => {
+                polls += 1;
+                assert!(
+                    polls < 200,
+                    "the deadline has already passed, so the next poll must resolve it"
+                );
+                tokio::task::yield_now().await;
+            }
+        }
+    };
+    tokio::time::resume();
+    let text = error.to_string();
+    assert!(
+        text.contains("[RESPONSE_TIMEOUT]"),
+        "the run bookkeeping keys off this marker: {text}"
+    );
+    assert!(
+        text.contains("before response headers"),
+        "the phase is named, so an operator can tell this from a silent stream: {text}"
+    );
+    assert!(
+        text.contains(&format!("{} seconds", llm_idle_timeout_secs())),
+        "the budget that expired is reported: {text}"
+    );
+    tokio::time::timeout(Duration::from_secs(5), server)
+        .await
+        .expect("the client must close the connection, not leak it")
+        .unwrap();
+}
