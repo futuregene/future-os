@@ -824,6 +824,147 @@ mod tests {
         super::execute(&cmd, &sink).await;
     }
 
+    /// A paged read from a current Agent carries its own total, and the remote
+    /// restates the absolute cursor from it. The rows are the page the Agent
+    /// resolved — re-slicing here would shift every later page by `offset` twice
+    /// — and `hasMore` is the one comparison a scrolling client makes.
+    #[tokio::test]
+    async fn a_paged_read_restates_the_absolute_cursor_from_the_agents_total() {
+        use crate::remote::test_support::RecordingSink;
+        use crate::test_support::agent::{mock_agent, TestHome};
+        use future_remote_protocol::IncomingCmd;
+        use serde_json::json;
+
+        let _home = TestHome::new("bridge-history-page");
+        let mock = mock_agent();
+        let sink = RecordingSink::default();
+        mock.script(
+            "get_messages",
+            true,
+            json!({
+                "messages": [
+                    { "id": "m5", "text": "five" },
+                    { "id": "m6", "text": "six" }
+                ],
+                "total": 10
+            }),
+            "",
+        );
+        let page = |offset: i64, limit: i64| IncomingCmd {
+            cmd_type: "get_messages".into(),
+            id: "page".into(),
+            session_id: "sess-page".into(),
+            offset,
+            limit,
+            ..Default::default()
+        };
+
+        super::execute(&page(4, 2), &sink).await;
+        let (ok, value, error) = sink.last();
+        assert!(ok, "{error:?}");
+        assert_eq!(
+            value["messages"].as_array().map(Vec::len),
+            Some(2),
+            "{value}"
+        );
+        assert_eq!(
+            value["offset"],
+            json!(4),
+            "the page starts where it was asked to"
+        );
+        assert_eq!(
+            value["nextOffset"],
+            json!(6),
+            "and the next read continues after exactly what it got"
+        );
+        assert_eq!(value["total"], json!(10));
+        assert_eq!(
+            value["hasMore"],
+            json!(true),
+            "six rows are still behind this page: {value}"
+        );
+
+        // The last page of the same conversation: the same two rows, an offset
+        // that lands on the total, and no further read to make. A fresh script,
+        // because each answer from the mock is consumed by the call that reads it.
+        mock.script(
+            "get_messages",
+            true,
+            json!({
+                "messages": [
+                    { "id": "m9", "text": "nine" },
+                    { "id": "m10", "text": "ten" }
+                ],
+                "total": 10
+            }),
+            "",
+        );
+        super::execute(&page(8, 2), &sink).await;
+        let (ok, value, error) = sink.last();
+        assert!(ok, "{error:?}");
+        assert_eq!(
+            value["messages"].as_array().map(Vec::len),
+            Some(2),
+            "{value}"
+        );
+        assert_eq!(value["nextOffset"], json!(10));
+        assert_eq!(
+            value["hasMore"],
+            json!(false),
+            "the last page must stop the client scrolling: {value}"
+        );
+    }
+
+    /// An Agent that answers with more rows than were asked for is capped here:
+    /// the same cap the whole-list path applied, so a client that asked for two
+    /// rows cannot be handed a thousand by an Agent that ignored the limit.
+    #[tokio::test]
+    async fn a_page_larger_than_the_requested_limit_is_capped_here() {
+        use crate::remote::test_support::RecordingSink;
+        use crate::test_support::agent::{mock_agent, TestHome};
+        use future_remote_protocol::IncomingCmd;
+        use serde_json::json;
+
+        let _home = TestHome::new("bridge-history-cap");
+        let mock = mock_agent();
+        let sink = RecordingSink::default();
+        let rows: Vec<serde_json::Value> = (0..5)
+            .map(|i| json!({ "id": format!("m{i}"), "text": format!("row {i}") }))
+            .collect();
+        mock.script(
+            "get_messages",
+            true,
+            json!({ "messages": rows, "total": 5 }),
+            "",
+        );
+
+        super::execute(
+            &IncomingCmd {
+                cmd_type: "get_messages".into(),
+                id: "cap".into(),
+                session_id: "sess-cap".into(),
+                offset: 0,
+                limit: 2,
+                ..Default::default()
+            },
+            &sink,
+        )
+        .await;
+
+        let (ok, value, error) = sink.last();
+        assert!(ok, "{error:?}");
+        assert_eq!(
+            value["messages"].as_array().map(Vec::len),
+            Some(2),
+            "the requested limit is the most a client may be handed: {value}"
+        );
+        assert_eq!(
+            value["nextOffset"],
+            json!(2),
+            "the cursor counts what was actually delivered, not what the Agent sent"
+        );
+    }
+
     /// The content-range command is how a lean client reads a field it was told
     /// to fetch by reference. Three things can go wrong before the Agent is
     /// asked (no request at all, a request that does not decode, a request the
