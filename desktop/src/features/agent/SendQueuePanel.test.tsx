@@ -450,3 +450,177 @@ it("draws no chip for a row that answered no card, or when nobody can act on it"
     readOnly.cleanup();
   }
 });
+
+/**
+ * A queue that is empty draws nothing at all.
+ *
+ * Not an empty header: the panel floats over the conversation, so a header with
+ * "0 waiting" would cover the reply while telling the reader nothing. The
+ * composer stops rendering it at that point too, and this is what makes the
+ * panel safe to mount unconditionally.
+ */
+it("draws nothing while the queue is empty", () => {
+  const panel = renderPanel({ items: [] }, { expand: false });
+  try {
+    expect(panel.host.childNodes).toHaveLength(0);
+    expect(panel.host.textContent).toBe("");
+  }
+  finally {
+    panel.cleanup();
+  }
+});
+
+it("leaves the edit with Escape, without saving what was typed", () => {
+  // Escape is the way out of the field that keeps the row: the words in the queue
+  // are still what will be sent, and a half-typed replacement must not become
+  // them just because the reader changed their mind mid-sentence.
+  const panel = renderPanel();
+  try {
+    act(() => panel.host.querySelector<HTMLButtonElement>("[data-queue-edit]")!.click());
+    const field = panel.host.querySelector<HTMLTextAreaElement>("textarea")!;
+    const setValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
+    act(() => {
+      setValue.call(field, "half a thought");
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+
+    let prevented = false;
+    act(() => {
+      const event = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "Escape" });
+      prevented = !field.dispatchEvent(event);
+    });
+
+    // The edit was the only thing Escape meant: the field is gone, the row is
+    // back to its stored words, and the default was stopped so an enclosing
+    // layer does not also close on the same press.
+    expect(prevented).toBe(true);
+    expect(panel.host.querySelector("textarea")).toBeNull();
+    expect(panel.host.textContent).toContain("first message");
+    expect(panel.props.onUpdate).not.toHaveBeenCalled();
+  }
+  finally {
+    panel.cleanup();
+  }
+});
+
+/**
+ * The chip's two exits: a press outside closes the menu and changes nothing, and
+ * the menu's own "clear the answer" row sends the row back with its words but no
+ * pick.
+ *
+ * Both are writes the reader can reach without meaning to, so what is asserted
+ * is the *absence* of a write on the dismiss and the exact answer on the clear.
+ * The rows are found by their label because the menu is portalled out of the row
+ * and wears no listbox role — a plain button per row, as everywhere else.
+ */
+function menuRow(label: string): HTMLElement | undefined {
+  return [...document.querySelectorAll<HTMLElement>("button")]
+    .find(node => node.textContent?.trim() === label);
+}
+
+it("closes the chip's menu on a press outside without changing the answer", () => {
+  const onUpdateChoice = vi.fn();
+  const panel = renderPanel({
+    items: [{ choice: ANSWER, content: "[接下来做哪一件？ → 重画森林图]", id: "a" }],
+    onUpdateChoice,
+  });
+  try {
+    const chip = panel.host.querySelector<HTMLButtonElement>("[data-queue-choice-action=change]")!;
+    act(() => chip.click());
+    expect(menuRow("补一张流程图")).toBeDefined();
+
+    act(() => {
+      document.body.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    });
+
+    expect(menuRow("补一张流程图")).toBeUndefined();
+    expect(menuRow("重画森林图")).toBeUndefined();
+    expect(onUpdateChoice).not.toHaveBeenCalled();
+  }
+  finally {
+    panel.cleanup();
+  }
+});
+
+it("takes the answer off a waiting row while keeping its words", () => {
+  const onUpdateChoice = vi.fn();
+  const panel = renderPanel({
+    items: [{ choice: ANSWER, content: "[接下来做哪一件？ → 重画森林图]", id: "a" }],
+    onUpdateChoice,
+  });
+  try {
+    const chip = panel.host.querySelector<HTMLButtonElement>("[data-queue-choice-action=change]")!;
+    act(() => chip.click());
+
+    const clear = menuRow("No answer (keep the message text)");
+    expect(clear).toBeDefined();
+    act(() => clear!.click());
+
+    // No pick at all, and everything else about the answer intact: the row keeps
+    // the sentence it will send, and the card can be answered again if the reader
+    // changes their mind.
+    const [rowId, answer] = onUpdateChoice.mock.calls[0]!;
+    expect(rowId).toBe("a");
+    expect(answer).toEqual({ ...ANSWER, selectedIds: [] });
+    // The menu closed on the pick rather than staying open over the row.
+    expect(menuRow("补一张流程图")).toBeUndefined();
+  }
+  finally {
+    panel.cleanup();
+  }
+});
+
+/**
+ * A multi-select answer toggles: a row already picked is unpicked by pressing it
+ * again, which is the only way to narrow a multi answer down.
+ *
+ * Asserted through the chip because that is where the behaviour is reachable; a
+ * single-select answer replaces instead, so pressing a second row there must
+ * leave one pick, not two.
+ */
+it("toggles a multi answer and replaces a single one", () => {
+  const multi = { ...ANSWER, mode: "multi" as const, selectedIds: ["forest"] };
+  const onUpdateChoice = vi.fn();
+  const panel = renderPanel({
+    items: [{ choice: multi, content: "[接下来做哪一件？ → 重画森林图]", id: "a" }],
+    onUpdateChoice,
+  });
+  try {
+    const chip = panel.host.querySelector<HTMLButtonElement>("[data-queue-choice-action=change]")!;
+
+    // Picking a second row adds it to the answer…
+    act(() => chip.click());
+    act(() => menuRow("补一张流程图")!.click());
+    expect(onUpdateChoice.mock.calls.at(-1)![1]).toEqual({ ...multi, selectedIds: ["forest", "flow"] });
+
+    // …and pressing a row that is already picked takes it out. The row's own
+    // answer still lists only "forest" (a stub does not re-render), so the pick
+    // it removes is that one and the answer comes back empty rather than with a
+    // second copy of it.
+    act(() => chip.click());
+    act(() => menuRow("重画森林图")!.click());
+    expect(onUpdateChoice.mock.calls.at(-1)![1]).toEqual({ ...multi, selectedIds: [] });
+  }
+  finally {
+    panel.cleanup();
+  }
+});
+
+it("replaces rather than adds on a single-select answer", () => {
+  const onUpdateChoice = vi.fn();
+  const panel = renderPanel({
+    items: [{ choice: ANSWER, content: "[接下来做哪一件？ → 重画森林图]", id: "a" }],
+    onUpdateChoice,
+  });
+  try {
+    const chip = panel.host.querySelector<HTMLButtonElement>("[data-queue-choice-action=change]")!;
+    act(() => chip.click());
+    act(() => menuRow("补一张流程图")!.click());
+    // One pick, not both: a single-select answer with two picks is a row the
+    // host would refuse to read.
+    expect(onUpdateChoice.mock.calls.at(-1)![1]).toEqual({ ...ANSWER, selectedIds: ["flow"] });
+  }
+  finally {
+    panel.cleanup();
+  }
+});
