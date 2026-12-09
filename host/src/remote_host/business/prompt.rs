@@ -1052,6 +1052,178 @@ mod tests {
         );
     }
 
+    /// The three queue verbs all need the run they name. Without one there is
+    /// nothing to take back, send now, or rewrite — and the refusal has to reach
+    /// the client as a failed reply, not as a success it would draw as "done".
+    #[tokio::test]
+    async fn a_queue_verb_without_a_run_id_is_refused_before_the_agent_is_asked() {
+        use crate::remote::test_support::RecordingSink;
+
+        for verb in ["cancel_queued_run", "release_queued_run"] {
+            let sink = RecordingSink::default();
+            execute(
+                &IncomingCmd {
+                    cmd_type: verb.into(),
+                    session_id: "sess_queue".into(),
+                    ..Default::default()
+                },
+                &sink,
+            )
+            .await;
+            let error = sink.error_text();
+            assert!(
+                error.contains("Run id is required"),
+                "{verb} answered {error:?}"
+            );
+        }
+
+        // `edit_queued_run` carries the same guard, and an answer-only edit is
+        // still an edit: the empty message is not what refuses it.
+        let sink = RecordingSink::default();
+        execute(
+            &IncomingCmd {
+                cmd_type: "edit_queued_run".into(),
+                session_id: "sess_queue".into(),
+                message: String::new(),
+                ..Default::default()
+            },
+            &sink,
+        )
+        .await;
+        let error = sink.error_text();
+        assert!(error.contains("Run id is required"), "{error}");
+    }
+
+    /// A command that names no session has no queue to read. The answer is the
+    /// empty shape the client already renders — not an error, and not an agent
+    /// round trip that would fail on a session id that does not exist.
+    #[tokio::test]
+    async fn a_queue_read_from_an_unnamed_session_is_the_empty_shape() {
+        use crate::remote::test_support::RecordingSink;
+
+        let sink = RecordingSink::default();
+        execute(
+            &IncomingCmd {
+                cmd_type: "get_queue".into(),
+                ..Default::default()
+            },
+            &sink,
+        )
+        .await;
+        let (success, data, error) = sink.only();
+        assert!(success, "{error:?}");
+        assert_eq!(data["activeRunId"], Value::Null);
+        assert_eq!(data["queued"], json!([]));
+        assert_eq!(data["recentTerminalAcks"], json!([]));
+    }
+
+    /// A receipt the store never recorded is `null`, not a failure: the phone
+    /// asks for it after a reconnect and "that send was never accepted here" is
+    /// an ordinary answer it acts on by resending.
+    #[tokio::test]
+    async fn a_receipt_the_store_never_recorded_is_null() {
+        use crate::remote::test_support::{init_store, HomeGuard, RecordingSink};
+
+        let _home = HomeGuard::new("business-prompt-receipt-miss");
+        init_store();
+
+        let sink = RecordingSink::default();
+        execute(
+            &IncomingCmd {
+                cmd_type: "get_prompt_receipt".into(),
+                prompt_id: "cmd-never-sent".into(),
+                ..Default::default()
+            },
+            &sink,
+        )
+        .await;
+        let (success, data, error) = sink.only();
+        assert!(success, "{error:?}");
+        assert_eq!(data, Value::Null);
+    }
+
+    /// The busy policy is a decision the Agent acts on, so an unknown one is
+    /// refused with the value quoted — and refused before the store or the Agent
+    /// is touched, which is what keeps a client's typo from starting a run.
+    #[tokio::test]
+    async fn an_unknown_busy_policy_is_refused_without_starting_anything() {
+        use crate::remote::test_support::{init_store, HomeGuard, RecordingSink};
+
+        let _home = HomeGuard::new("business-prompt-busy-typo");
+        init_store();
+
+        let sink = RecordingSink::default();
+        execute(
+            &IncomingCmd {
+                cmd_type: "prompt".into(),
+                session_id: "sess_typo".into(),
+                message: "hello".into(),
+                busy_policy: "queue_it".into(),
+                mode: "chat".into(),
+                ..Default::default()
+            },
+            &sink,
+        )
+        .await;
+        let error = sink.error_text();
+        assert!(error.contains("queue_it"), "{error}");
+    }
+
+    /// A choice card's answer arrives as loose JSON, so anything that cannot
+    /// draw a row reads as "no answer" rather than as an empty card the row
+    /// would offer a change onto.
+    #[test]
+    fn a_card_answer_needs_a_title_and_at_least_one_complete_option() {
+        assert!(parse_command_choice(None).is_none());
+        assert!(
+            parse_command_choice(Some(&json!({}))).is_none(),
+            "a carrier without a title answers no card"
+        );
+        assert!(
+            parse_command_choice(Some(&json!({"title": "   "}))).is_none(),
+            "a blank title names nothing"
+        );
+        assert!(
+            parse_command_choice(Some(&json!({"title": "Pick", "options": []}))).is_none(),
+            "a card with no option cannot be drawn"
+        );
+        assert!(
+            parse_command_choice(Some(&json!({
+                "title": "Pick",
+                "options": [{"id": "a"}, {"label": "B only"}]
+            })))
+            .is_none(),
+            "an option missing half of itself is dropped, and dropping all of them is no card"
+        );
+
+        let answered = parse_command_choice(Some(&json!({
+            "title": " Pick ",
+            "mode": "multi",
+            "options": [{"id": "a", "label": "A"}, {"id": "b", "label": "B"}],
+            "selectedIds": ["b", 3]
+        })))
+        .expect("a drawable card");
+        assert_eq!(answered.title, "Pick", "the card's question, trimmed");
+        assert_eq!(answered.mode, "multi");
+        assert_eq!(answered.options.len(), 2);
+        assert_eq!(answered.options[1].label, "B", "card order is kept");
+        assert_eq!(
+            answered.selected_ids,
+            vec!["b".to_string()],
+            "a selection that is not an id selects nothing"
+        );
+
+        // An unnamed mode is a single-choice card: that is what the row draws,
+        // and nothing is preselected until the reader picks.
+        let single = parse_command_choice(Some(&json!({
+            "title": "One",
+            "options": [{"id": "x", "label": "X"}]
+        })))
+        .expect("a drawable card");
+        assert_eq!(single.mode, "single");
+        assert!(single.selected_ids.is_empty());
+    }
+
     /// The prompt family is a closed set of five commands; a name from another
     /// family must not be answered with a plausible-looking reply.
     #[tokio::test]

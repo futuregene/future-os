@@ -471,5 +471,28 @@ mod tests {
             "omlx/omlx/Qwen3.8-27B-oQ4e-mtp",
             "an unreadable catalogue leaves the stored reference untouched"
         );
+
+        // Nothing to normalize never reaches the Agent at all.
+        assert_eq!(normalize_model_reference_against_catalog("   ").await, "");
+    }
+
+    /// The accessors a client stores and sends back: the raw id and provider,
+    /// and `provider/id` — which for a model the catalogue files under no
+    /// provider is just the id, not a leading slash.
+    #[test]
+    fn a_model_option_reports_its_reference_without_a_provider_prefix() {
+        let filed = model("openrouter", "openrouter/auto");
+        assert_eq!(filed.id(), "openrouter/auto");
+        assert_eq!(filed.provider(), "openrouter");
+        assert_eq!(
+            filed.reference(),
+            "openrouter/openrouter/auto",
+            "the id keeps its own slashes"
+        );
+
+        let bare = model("", "gpt-5");
+        assert_eq!(bare.id(), "gpt-5");
+        assert_eq!(bare.provider(), "");
+        assert_eq!(bare.reference(), "gpt-5");
     }
 }

@@ -364,6 +364,11 @@ impl Database {
         self.inner.snapshots.acquire()
     }
 
+    #[cfg(test)]
+    pub(crate) fn read_snapshot_without_expiry_for_test(&self) -> Result<ReadSnapshot> {
+        self.inner.snapshots.acquire_without_expiry_for_test()
+    }
+
     /// Close admission and join the ordered worker after its accepted jobs.
     /// The service supervisor owns the deadline, so a stuck job cannot cause
     /// the host to incorrectly report Stopped or release instance ownership.

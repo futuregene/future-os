@@ -11,28 +11,33 @@ llvm-cov summary percentages are not the acceptance number.
 `future-relay-endpoint`. Platform: **macOS arm64**, rust **1.99.1** (pinned by
 `rust-toolchain.toml`), `cargo-llvm-cov 0.8.7`.
 
-**Status: not complete, and this file claims no completion.** The lane measures
-**6679** `DA:0` lines of 89 613 executable lines (92.547 %). Of those, **173** are
-`error-edge` artifacts with per-line evidence, **8** are the `future-fd`
-platform/assertion rows below, and **6506** are **OPEN** — coverable work with no
-waiver. An OPEN row is not a waiver: it is work, and the count is the size of it.
+**Status: not complete, and this file claims no completion.** After three waves
+the lane measures **2849** `DA:0` lines of 90 142 executable lines (96.839 %),
+down from **6678** at the start (**3829 lines closed**). Of the remainder, the
+round-1 classification puts **173** in `error-edge` (§4.1) and **8** in the
+`future-fd` platform/assertion rows (§4.2, §4.3); the rest is **OPEN** —
+coverable work with no waiver. An OPEN row is not a waiver: it is work, and the
+count is the size of it.
 
-This wave closed **176** lines (6855 → 6679). The bulk of what remains (5813
-lines, 87 %) is `packages/remote-client` and `packages/remote-server` — 3981-line
-and 1895-line files whose supervisor/session/transfer halves have no test harness
-at all yet; that is the next wave's subject, not a waiver's.
+The two package crates that dominated the lane have come down by 83 %:
+`packages/remote-client` 2144 → **438**, `packages/remote-server` 3669 →
+**1546**. What is left there is no longer "no harness at all" — it is specific
+decision arms inside files that now have one (§3.2, §3.3, §4.4).
 
 ## 1. How this lane is measured
 
+Round 1 lives in `coverage/2026-12/rest/` (`run-cov.sh`, `run-after.sh`,
+`classify.py`). Rounds 2 and 3 re-measure the same 16 crates from a task worktree
+with `coverage/2026-12/rest2/run.sh before|after` and
+`coverage/2026-12/rest3/run.sh after`; `recheck.sh` in each directory parses the
+two lcov files itself instead of trusting a quoted number, and
+`rest3/table.py` prints the per-crate series across all four snapshots.
+
 ```bash
 cd /Users/geilige/future-os
-./coverage/2026-12/rest/run-cov.sh          # writes coverage/2026-12/rest/before.info
-./coverage/2026-12/rest/run-after.sh        # writes coverage/2026-12/rest/after.info
-python3 coverage/tools/lcov-missed.py coverage/2026-12/rest/after.info \
-    --filter channels/src --filter orchestration/ --filter packages/ \
-    --json coverage/2026-12/rest/after-missed.json
-python3 coverage/2026-12/rest/classify.py coverage/2026-12/rest/after.info \
-    .worktrees/cov2-rest --json coverage/2026-12/rest/after-classified.json
+bash coverage/2026-12/rest3/run.sh after     # -> coverage/2026-12/rest3/after.info
+bash coverage/2026-12/rest3/recheck.sh       # independent recomputation
+python3 coverage/2026-12/rest3/table.py      # base / r1 / r2 / r3, per crate
 ```
 
 Both scripts sanitize the environment first (`PATH` pinned to the 1.99.1
@@ -52,35 +57,56 @@ invoked, which is the documented rule for this campaign
 
 ## 2. Numbers
 
-| crate | before | after | closed | of the after: `error-edge` | open |
-|---|---:|---:|---:|---:|---:|
-| `channels` | 26 | 26 | 0 | 4 | 22 |
-| `orchestration/fusion` | 240 | 131 | 109 | 23 | 108 |
-| `orchestration/goal` | 175 | 175 | 0 | 33 | 142 |
-| `orchestration/tasks` | 14 | 6 | 8 | 5 | 1 |
-| `packages/app-settings` | 27 | 13 | 14 | 11 | 2 |
-| `packages/app-workspaces` | 34 | 25 | 9 | 11 | 14 |
-| `packages/config` | 18 | **0** | 18 | 0 | 0 |
-| `packages/fd` | 23 | 8 | 15 | 0 | 8 |
-| `packages/http` | 58 | 58 | 0 | 9 | 49 |
-| `packages/logging` | 38 | 38 | 0 | 4 | 34 |
-| `packages/relay-endpoint` | 66 | 66 | 0 | 1 | 65 |
-| `packages/remote-client` | 2144 | 2144 | 0 | 13 | 2131 |
-| `packages/remote-protocol` | 4 | 1 | 3 | 1 | 0 |
-| `packages/remote-server` | 3669 | 3669 | 0 | 37 | 3632 |
-| `packages/rpc` | 319 | 319 | 0 | 21 | 298 |
-| **total** | **6855** | **6679** | **176** | **173** | **6506** |
+Four snapshots, each a full 16-crate `cargo llvm-cov` run. `base` is the
+campaign's starting measurement (`rest3/before.info`, taken from round 2's
+worktree before any of that round's edits); `r1`, `r2`, `r3` are the three
+waves' results.
 
-Line coverage over the lane's 89 613 executable lines: **92.293 % → 92.547 %**.
+| crate | base | r1 | r2 | r3 | closed (base→r3) |
+|---|---:|---:|---:|---:|---:|
+| `channels` | 26 | 26 | 26 | 26 | 0 |
+| `orchestration/fusion` | 130 | 131 | 130 | 130 | 0 |
+| `orchestration/goal` | 175 | 175 | 175 | 175 | 0 |
+| `orchestration/tasks` | 6 | 6 | 6 | 6 | 0 |
+| `packages/app-settings` | 13 | 13 | 13 | 13 | 0 |
+| `packages/app-workspaces` | 25 | 25 | 25 | 25 | 0 |
+| `packages/config` | 0 | 0 | 0 | 0 | 0 |
+| `packages/fd` | 8 | 8 | 8 | 8 | 0 |
+| `packages/http` | 58 | 58 | 58 | 58 | 0 |
+| `packages/logging` | 38 | 38 | 38 | 38 | 0 |
+| `packages/relay-endpoint` | 66 | 66 | 66 | 66 | 0 |
+| `packages/remote-client` | 2144 | 2144 | 1777 | **438** | 1706 |
+| `packages/remote-protocol` | 1 | 1 | 1 | 1 | 0 |
+| `packages/remote-server` | 3669 | 3669 | 1756 | **1546** | 2123 |
+| `packages/rpc` | 319 | 319 | 319 | 319 | 0 |
+| **total** | **6678** | **6679** | **4398** | **2849** | **3829** |
+
+Executable lines 89 432 → 90 142; line coverage **92.533 % → 96.839 %**. Files
+with any miss 94 → **93**.
+
+Per wave: round 1 closed 176 (6855 → 6679, measured on a slightly different
+executable total), round 2 closed 2280, round 3 closed **1549**.
+
+Round 3's own files, `DA:0` before → after:
+
+| file | r2 | r3 | closed |
+|---|---:|---:|---:|
+| `remote-client/src/runtime.rs` | 1245 | **305** | 940 |
+| `remote-client/src/transfer.rs` | 325 | **36** | 289 |
+| `remote-client/src/session.rs` | 183 | **73** | 110 |
+| `remote-server/src/supervisor/publisher.rs` | 266 | **148** | 118 |
+| `remote-server/src/supervisor/shutdown.rs` | 108 | **38** | 70 |
+| `remote-server/src/commands.rs` | 243 | **229** | 14 |
+| `remote-server/src/supervisor/start.rs` | 384 | 384 | 0 |
 
 `channels` is unchanged on purpose: its 8 known rows are the round-2b ledger in
 `docs/architecture/channels-test-coverage.md` §10.4 (`imessage.rs` 282,
 `mattermost.rs` 527, `slack.rs` 733, `qq.rs` 626, `outbox.rs` 210,
 `test_support.rs` 770, `feishu/mod.rs` 95, `dingtalk/mod.rs` 94 — that
-measurement's line numbers), and this wave did **not** re-classify them. The
-other 18 are error-edge artifacts and OPEN rows; no test was written for the
-session-loop `None` arm, which that ledger pins as unreachable (a server that
-drops the socket without a close frame ends the stream as `Err`, not `None`).
+measurement's line numbers), and no wave has re-classified them. The other 18 are
+error-edge artifacts and OPEN rows; no test was written for the session-loop
+`None` arm, which that ledger pins as unreachable (a server that drops the socket
+without a close frame ends the stream as `Err`, not `None`).
 
 ## 3. What this wave closed
 
@@ -113,9 +139,66 @@ skips `ready` sees `claim` return `None` and fails with "a run marked ready must
 be claimable". Issue ids are `I1..` **per run**, so the "stance without a
 participant" case needs a run of its own or it fails on the primary key first.
 
+## 3.2 Round 2 — the two package crates get a harness (2280 lines)
+
+Round 2 closed `remote-server` 3669 → 1756 and `remote-client` 2144 → 1777. The
+point of the wave was not the number but that both crates now have a peer to talk
+to: `packages/remote-server/src/fake_broker.rs` (a real broker on loopback:
+`published_on`, `await_publish`, `wait_for_sub`, `subscriptions`,
+`presented_jwts`) and `packages/remote-client/src/broker_fixture_tests.rs`
+(`Fixture` = fake broker + the production `future_remote_server::secure::Transport`
+answering the sealed `p.<pair>.cmd.>` lane; `Desktop::push/push_bytes/chunk/
+serve_chunk`; `BrokerHost` over a `PeerBook`), with
+`supervisor/pairing_fixture.rs::Phone` as the device end.
+
+**Metric rule that constrains fixture placement**: `cargo llvm-cov` excludes
+`*_tests.rs`, so the shared fixture is `broker_fixture_tests.rs` declared as
+`#[path = "broker_fixture_tests.rs"] mod broker_fixture;` — a `*_support.rs`
+fixture would have added its own untested lines to the lane.
+
+New suites: `remote-server` `supervisor/{broker,handshake,catalog,renewal,
+command}_tests.rs`, `remote-client` `broker_tests.rs`, `runtime_ownership_tests.rs`;
+`supervisor/test_support.rs` gained `MemoryHost.directory` (a catalogue the tests
+move) and `catalog_pause` (a native read that can be held). 22 tests in the wave's
+last round; both crates green twice in a row.
+
+## 3.3 Round 3 — the lanes those harnesses unlock (1549 lines)
+
+`remote-client`: `runtime_broker_tests.rs` (the real `connect` against the fixture
+desktop: handshake, sealed command lane, presence subscription),
+`runtime_push_tests.rs` (`handle_push` per lane — `evt.`, presence, `state.>`,
+transfer chunks), `transfer_broker_tests.rs` (download and upload over the sealed
+lanes), `read_page_tests.rs` (chunked page reassembly),
+`runtime_recovery_tests.rs` (rotation inside the window, an offline pairing
+renewed — nothing else will — a mint that arrives lapsed, a store that refuses
+the rotated grant, `connect_all` on an unreachable host, `put_chunk`, shutdown,
+and a device paired from an invitation link).
+
+`remote-server`: `supervisor/catalog_delta_tests.rs` (`catalog_delta_v1`: the
+first packet is the whole list plus the workspace dictionary, then only the row
+that moved, then the id that left; a windowed reader whose row only left the
+newest page — the host still has it — and the same reader once it does not; a
+standby whose base is cleared so regaining control produces a whole packet) and
+`supervisor/departure_tests.rs` (`unpaired`, `disconnected`, `standby` on a
+takeover, and the remaining device given the machine when the controlling slot is
+removed, including the served-but-unlisted slot whose platform row is queued for
+deletion by id). `test_support.rs::MemoryHost` gained `window_page` and
+`still_exists` for the paged catalogue.
+
+Three test seams the client crate already carried were deleted rather than
+covered: `inject`, `revoke_jwt` and `subjects` on the broker fixture, which
+nothing drove. A blanket `#[allow(dead_code)]` would have been the cheaper edit
+and the wrong one.
+
 ## 4. Residual rows, by class
 
-### 4.1 `error-edge` — 173 lines
+### 4.1 `error-edge` — 173 lines (round-1 classification, not re-run since)
+
+**This class was classified once, against `coverage/2026-12/rest/after.info`
+(round 1). Rounds 2 and 3 did not re-run `classify.py`, so the count below is not
+a claim about the current 2849 rows** — it says how many rows of that snapshot
+were artifacts of where llvm-cov places an error edge, and the mechanism has not
+changed since.
 
 Mechanism, verbatim from the construct: the line's own text is only the closing
 `)?;` (or the `}` / span end of an `if` body that returns), so its region is the
@@ -165,25 +248,27 @@ A passing assertion never evaluates its message, so these lines cannot be
 executed by any green run. They are the one class where "unreachable while the
 suite is green" is literally true.
 
-### 4.4 OPEN — 6506 lines, by crate
+### 4.4 OPEN — what remains, by crate
 
 No waiver is claimed for any of these; each is coverable work. Counts are the
-`open` column of §2.
+`r3` column of §2.
 
 | crate | open | state and next step |
 |---|---:|---|
-| `packages/remote-client` | 2131 | `runtime.rs` (1234), `session.rs` (549), `transfer.rs` (325). No harness drives a client against a real host yet: next wave needs the `remote-server` fixture plus a client runtime loop. |
-| `packages/remote-server` | 3632 | `commands.rs` (806), `supervisor/{start,publisher,transport,shutdown,status,context,runtime}.rs` (2213), `secure.rs` (85), `events.rs` (66), `lean.rs` (34). The crate ships `test_support` (`commands/test_support.rs`, itself 98 uncovered): the supervisor's start/shutdown state machine is the first target. |
-| `packages/rpc` | 298 | 16 files, each with one or two untested helpers (`supervision.rs` 55, `storage.rs` 39, `transport.rs` 36, `history.rs` 26, `shell_result.rs` 25, `content_body.rs` 24, `content_range.rs` 18, `connection.rs` 21, `encode.rs`/`decode.rs` 25, `tool_arguments.rs` 16). Mechanical: one test per file. |
-| `orchestration/goal` | 142 | `console.rs` (74) plus 15 integration suites' worth of edge arms; the crate has 70 test files already, so this is thin per-file work. |
-| `orchestration/fusion` | 108 | `files.rs` (51: snapshot write/read edges), `resilience.rs` (38), `store.rs` (32), `config.rs` (12), `types.rs` (13). |
-| `packages/relay-endpoint` | 65 | The custom-DNS branches of `for_connect` need `future_http::dns::is_custom()` to be true, and that plan is a process-global `OnceLock` built from the environment at first use (`packages/http/src/dns/mod.rs:141`). Re-planning it in-process would need `set_var`, which the house rules forbid, so **this needs a seam** (`for_connect_with(plan, …)`) rather than a test. The TLS verifier methods (240–262) need a real handshake. |
-| `packages/http` | 49 | `dns/query.rs` (23: DNS packet edge cases — malformed/truncated responses are constructible from bytes), plus resolver branches behind the same global plan as above. |
-| `packages/logging` | 34 | `lib.rs` (30) is `prepare()`/`FileGuard` around a process-global `STATE: OnceLock` installed once per process: the `verbose` profile arm and the failure arms cannot be reached in a process that already prepared. Needs the same seam treatment, or a dedicated test **binary** per arm (the pattern `remote-protocol/tests/no_sink_diagnostics.rs` uses). `file.rs` (5) is `RollingFile`'s remove/rename error arms. |
-| `packages/app-workspaces` | 14 | `329–332` is the concurrent-create adoption path (needs a racing writer at the exact moment the `INSERT … WHERE NOT EXISTS` reports 0 rows); `618` is a `_ => unreachable!` arm whose match only sees the two variants the code above returned. Both need a seam or are unreachable by construction; recorded here rather than waived because the evidence is a reading of the code, not a measurement. |
-| `channels` | 22 | 8 rows are the round-2b ledger (`docs/architecture/channels-test-coverage.md` §10.4) and are **not** re-classified here; the rest are error-edge and small OPEN arms in `bridge/{queue,sink}.rs`, `config.rs`, `lib.rs`, `test_support.rs`. |
-| `packages/app-settings` | 1 | `473`: the non-`NotFound` IO error of the restore-sentinel `symlink_metadata` — needs a parent directory this process cannot stat. |
-| `orchestration/tasks` | 1 | `kernel.rs:501`: `local_slot`'s `None` after `MAX_GAP_DAYS`. A civil DST gap is one day by construction; no `chrono-tz` zone has a multi-day gap, so the loop bound is defensive. Evidence is a property of the data, not a measurement — recorded as OPEN, not waived. |
+| `packages/remote-server` | 1546 | `supervisor/start.rs` (**384**: the generation-replacement path — `restart_slot` and the retirement fence at 725–816 — is only reachable when `TaskExecutor::options().automatic_recovery` is true, which no fixture sets; `start_slot`'s early returns are otherwise cheap), `commands.rs` (229: the `retire`/resubscribe arms of `command_loop_with_ready`, `send_binary`/`encode_page_frame`), `publisher.rs` (148: the undelivered-packet retract arms and `compact_catalogue`'s edges), `supervisor/transport.rs` (97), `transfer.rs` (93), `supervisor/status.rs` (93), `fake_broker.rs` (50, test-only code inside a measured crate), `events.rs` (37), `lean.rs` (32), `secure.rs` (29), `services.rs` (26). |
+| `packages/remote-client` | 438 | `runtime.rs` (305): the `*_for_test` seams (`spawn_fixture_stream` 29, `register_chunk` 19, `stream_attaches_for_test` 11), `generation_ended` (26 — needs the broker to drop a subscription, which `FakeBroker` cannot do yet: it exposes no shutdown handle), `on_transport_failure` (19), `visibility_change` (14), `send_request_bound`/`request_at` (20); `session.rs` (73): `Session::for_test` (16), `exchange`/`exchange_for_test` (17); `transfer.rs` (36): the three `*_for_test` seams. |
+| `packages/rpc` | 319 | 16 files, each with one or two untested helpers (`supervision.rs` 55, `transport.rs` 42, `storage.rs` 40, `shell_result.rs` 26, `history.rs` 26, …). Mechanical: one test per file. This is now the largest untouched block in the lane. |
+| `orchestration/goal` | 175 | `console.rs` (93) plus 15 integration suites' worth of edge arms; the crate has 70 test files already, so this is thin per-file work. |
+| `orchestration/fusion` | 130 | `files.rs` (52: snapshot write/read edges), `store.rs` (32), `resilience.rs` (38), `config.rs`/`types.rs` (12/13). |
+| `packages/relay-endpoint` | 66 | The custom-DNS branches of `for_connect` need `future_http::dns::is_custom()` to be true, and that plan is a process-global `OnceLock` built from the environment at first use (`packages/http/src/dns/mod.rs:141`). Re-planning it in-process would need `set_var`, which the house rules forbid, so **this needs a seam** (`for_connect_with(plan, …)`) rather than a test. The TLS verifier methods (240–262) need a real handshake. |
+| `packages/http` | 58 | `dns/query.rs` (28: DNS packet edge cases — malformed/truncated responses are constructible from bytes), plus resolver branches behind the same global plan as above. |
+| `packages/logging` | 38 | `lib.rs` (33) is `prepare()`/`FileGuard` around a process-global `STATE: OnceLock` installed once per process: the `verbose` profile arm and the failure arms cannot be reached in a process that already prepared. Needs the same seam treatment, or a dedicated test **binary** per arm (the pattern `remote-protocol/tests/no_sink_diagnostics.rs` uses). `file.rs` (5) is `RollingFile`'s remove/rename error arms. |
+| `channels` | 26 | 8 rows are the round-2b ledger (`docs/architecture/channels-test-coverage.md` §10.4) and are **not** re-classified here; the rest are error-edge and small OPEN arms in `bridge/{queue,sink}.rs`, `config.rs`, `lib.rs`, `test_support.rs`. |
+| `packages/app-workspaces` | 25 | `329–332` is the concurrent-create adoption path (needs a racing writer at the exact moment the `INSERT … WHERE NOT EXISTS` reports 0 rows); `618` is a `_ => unreachable!` arm whose match only sees the two variants the code above returned. Both need a seam or are unreachable by construction; recorded here rather than waived because the evidence is a reading of the code, not a measurement. |
+| `packages/app-settings` | 13 | `473`: the non-`NotFound` IO error of the restore-sentinel `symlink_metadata` — needs a parent directory this process cannot stat. |
+| `packages/fd` | 8 | The four `platform-unmeasured` rows of §4.2 plus the four `assertion-message` rows of §4.3. |
+| `orchestration/tasks` | 6 | `kernel.rs:501`: `local_slot`'s `None` after `MAX_GAP_DAYS`. A civil DST gap is one day by construction; no `chrono-tz` zone has a multi-day gap, so the loop bound is defensive. Evidence is a property of the data, not a measurement — recorded as OPEN, not waived. |
+| `packages/remote-protocol` | 1 | one artifact row. |
 
 ## 5. What was deliberately not done
 
@@ -196,4 +281,12 @@ No waiver is claimed for any of these; each is coverable work. Counts are the
   inventing a new isolation scheme: the limits are process-global and a lowered
   hard limit cannot be raised again.
 - Nothing was edited in the main worktree; every change is on `test/cov2-rest`
-  in `.worktrees/cov2-rest`.
+  in a task worktree (`.worktrees/cov2-rest` for round 1, `.worktrees/cov2-rest2`
+  for rounds 2 and 3), merged into `dev-huichen` and not pushed from a task.
+- Round 3 did **not** chase the cheapest remaining rows. The `*_for_test` seams in
+  `remote-client` (`runtime.rs` alone 305) are one-line forwarders whose only
+  caller is a test; calling each once would move the number without measuring a
+  behaviour, and they are listed in §4.4 as work rather than counted as closed.
+  What was written instead is behaviour a device can observe: what it is told when
+  its catalogue moves, when it is superseded, disconnected or removed, and what a
+  client does when its grant rotates or lapses.
