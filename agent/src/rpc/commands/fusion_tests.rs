@@ -205,3 +205,341 @@ fn get_fusion_refuses_reads_that_cannot_name_their_parent() {
     assert_eq!(response["success"], true, "{response}");
     assert_eq!(response["data"]["pending"], true, "{response}");
 }
+
+fn discussion_read(
+    session: &str,
+    run: &str,
+    tool: &str,
+    entry: &str,
+    offset: Option<i64>,
+) -> crate::rpc::RpcCommand {
+    serde_json::from_value(serde_json::json!({
+        "id": "fusion-discussion",
+        "type": "get_fusion",
+        "sessionId": session,
+        "runId": run,
+        "toolCallId": tool,
+        "entryId": entry,
+        "offset": offset,
+    }))
+    .expect("a get_fusion command")
+}
+
+/// Admit a consultation through the store's own path, so the run carries the
+/// database identity and parent the handler verifies.
+fn admitted_run(
+    state: &crate::rpc::AppState,
+    parent_session: &str,
+    parent_run: &str,
+    tool: &str,
+    database_id: String,
+) -> (future_fusion::Store, String) {
+    let store = future_fusion::Store::open(&crate::utils::future_home()).expect("open the store");
+    let current = store.settings().expect("read settings");
+    store
+        .update_settings(future_fusion::SettingsPatch {
+            expected_revision: current.revision,
+            enabled: Some(true),
+            configuration: None,
+        })
+        .expect("enable fusion");
+    let parent = future_fusion::Parent {
+        database_id,
+        session_id: parent_session.into(),
+        run_id: parent_run.into(),
+        tool_call_id: tool.into(),
+    };
+    let input = future_fusion::ConsultationInput {
+        question: "Which way?".into(),
+        goal: "decide".into(),
+        background: "because".into(),
+        constraints: vec![],
+        parent_request: None,
+        answer_only: false,
+        legacy_options: vec![],
+        evidence: vec![],
+        read_scope: vec![],
+    };
+    let (run, _) = store
+        .prepare(parent, input, &crate::utils::future_home())
+        .expect("admit the consultation");
+    let _ = state;
+    (store, run.id)
+}
+
+fn recorded_step(run: &str, id: &str, child_session: &str) -> future_fusion::Step {
+    future_fusion::Step {
+        id: id.into(),
+        fusion_run_id: run.into(),
+        phase: "analyzing".into(),
+        model: "model-a".into(),
+        participant: "participant-a".into(),
+        attempt: 0,
+        input: "the participant's private prompt".into(),
+        session_id: child_session.into(),
+        agent_run_id: "child-run".into(),
+        status: "completed".into(),
+        output: "an answer".into(),
+        error: None,
+        started_at: 0,
+        finished_at: Some(1),
+        usage: serde_json::json!({}),
+        settings: None,
+        failure_kind: None,
+        report_quality: None,
+    }
+}
+
+/// `get_fusion` without an entry id is the discussion index: every step, with
+/// its own prompt withheld (the client already has the parent's text, and a
+/// participant prompt can carry material the reader never sent).
+#[test]
+fn a_fusion_discussion_lists_its_steps_without_their_prompts() {
+    let _home = TestHome::new();
+    let state = make_app_state();
+    save_via(
+        &state,
+        "parent",
+        "mock",
+        vec![crate::session::SessionEntry::new_user(
+            "user",
+            serde_json::json!("question"),
+        )],
+    );
+    let identity = state
+        .session_manager
+        .storage()
+        .expect("session storage")
+        .storage_identity()
+        .expect("storage identity");
+    let (store, run) = admitted_run(
+        &state,
+        "parent",
+        "run-1",
+        "tool-1",
+        format!("{}:0", identity.database_id),
+    );
+    store
+        .record_step(&recorded_step(&run, "step-1", "child"))
+        .expect("record the step");
+
+    let response = parse_response(&handle_command_internal(
+        &state,
+        discussion_read("parent", "run-1", "tool-1", "", None),
+    ));
+    assert_eq!(response["success"], true, "{response}");
+    let steps = response["data"]["steps"].as_array().expect("steps array");
+    assert_eq!(steps.len(), 1, "{response}");
+    assert_eq!(steps[0]["id"], "step-1");
+    assert_eq!(steps[0]["output"], "an answer");
+    assert_eq!(
+        steps[0]["input"], "",
+        "the participant prompt is withheld from the index: {response}"
+    );
+
+    // A step of another consultation is not addressable through this parent.
+    let response = parse_response(&handle_command_internal(
+        &state,
+        discussion_read("parent", "run-1", "tool-1", "step-unknown", None),
+    ));
+    assert_eq!(response["success"], false, "{response}");
+    assert!(
+        response["error"]
+            .as_str()
+            .unwrap()
+            .contains("Step does not belong to this consultation"),
+        "{response}"
+    );
+}
+
+/// A step's transcript is paged by byte offset, and the read is bounded: the
+/// answer carries `next_offset` and `total_bytes` so a client can walk a long
+/// participant session without asking for all of it at once.
+#[test]
+fn a_step_transcript_is_served_by_bounded_byte_pages() {
+    let _home = TestHome::new();
+    let state = make_app_state();
+    save_via(
+        &state,
+        "parent",
+        "mock",
+        vec![crate::session::SessionEntry::new_user(
+            "user",
+            serde_json::json!("question"),
+        )],
+    );
+    save_via(
+        &state,
+        "child",
+        "mock",
+        vec![
+            crate::session::SessionEntry::new_user("user", serde_json::json!("child question")),
+            crate::session::SessionEntry::new_assistant(
+                serde_json::json!("child answer"),
+                Vec::new(),
+            ),
+        ],
+    );
+    let identity = state
+        .session_manager
+        .storage()
+        .expect("session storage")
+        .storage_identity()
+        .expect("storage identity");
+    let (store, run) = admitted_run(
+        &state,
+        "parent",
+        "run-1",
+        "tool-1",
+        format!("{}:0", identity.database_id),
+    );
+    store
+        .record_step(&recorded_step(&run, "step-1", "child"))
+        .expect("record the step");
+
+    let response = parse_response(&handle_command_internal(
+        &state,
+        discussion_read("parent", "run-1", "tool-1", "step-1", None),
+    ));
+    assert_eq!(response["success"], true, "{response}");
+    let data = &response["data"];
+    let transcript = data["transcript"].as_str().expect("transcript");
+    assert!(
+        transcript.contains("child question") && transcript.contains("child answer"),
+        "the child's own turns are the transcript: {response}"
+    );
+    let total = data["total_bytes"].as_u64().expect("total_bytes");
+    assert_eq!(
+        total as usize,
+        transcript.len(),
+        "a short transcript arrives whole: {response}"
+    );
+    assert_eq!(data["next_offset"].as_u64(), Some(total), "{response}");
+
+    // Resuming at the end is an empty page, not an error, and not a rewind.
+    let response = parse_response(&handle_command_internal(
+        &state,
+        discussion_read("parent", "run-1", "tool-1", "step-1", Some(total as i64)),
+    ));
+    assert_eq!(response["success"], true, "{response}");
+    assert_eq!(response["data"]["transcript"], "", "{response}");
+    assert_eq!(
+        response["data"]["next_offset"].as_u64(),
+        Some(total),
+        "{response}"
+    );
+
+    // Past the end there is nothing to serve, and inventing an empty page would
+    // hide a client that lost its cursor.
+    let response = parse_response(&handle_command_internal(
+        &state,
+        discussion_read(
+            "parent",
+            "run-1",
+            "tool-1",
+            "step-1",
+            Some(total as i64 + 1),
+        ),
+    ));
+    assert_eq!(response["success"], false, "{response}");
+    assert!(
+        response["error"]
+            .as_str()
+            .unwrap()
+            .contains("Invalid discussion byte offset"),
+        "{response}"
+    );
+
+    // A negative cursor is clamped to the start rather than rejected.
+    let response = parse_response(&handle_command_internal(
+        &state,
+        discussion_read("parent", "run-1", "tool-1", "step-1", Some(-5)),
+    ));
+    assert_eq!(response["success"], true, "{response}");
+    assert_eq!(
+        response["data"]["transcript"].as_str(),
+        Some(transcript),
+        "{response}"
+    );
+}
+
+/// A step that never got its own session still answers with its record; only
+/// the transcript is missing, and the absence is not an error.
+#[test]
+fn a_step_without_its_own_session_answers_without_a_transcript() {
+    let _home = TestHome::new();
+    let state = make_app_state();
+    save_via(
+        &state,
+        "parent",
+        "mock",
+        vec![crate::session::SessionEntry::new_user(
+            "user",
+            serde_json::json!("question"),
+        )],
+    );
+    let identity = state
+        .session_manager
+        .storage()
+        .expect("session storage")
+        .storage_identity()
+        .expect("storage identity");
+    let (store, run) = admitted_run(
+        &state,
+        "parent",
+        "run-1",
+        "tool-1",
+        format!("{}:0", identity.database_id),
+    );
+    store
+        .record_step(&recorded_step(&run, "step-1", ""))
+        .expect("record the step");
+
+    let response = parse_response(&handle_command_internal(
+        &state,
+        discussion_read("parent", "run-1", "tool-1", "step-1", None),
+    ));
+    assert_eq!(response["success"], true, "{response}");
+    assert_eq!(response["data"]["id"], "step-1", "{response}");
+    assert!(
+        response["data"].get("transcript").is_none(),
+        "no child session means no transcript key at all: {response}"
+    );
+}
+
+/// A consultation recorded against another Agent database is not this Agent's
+/// to read: after a restore the same session id can name a different history.
+#[test]
+fn a_consultation_from_another_database_is_not_served() {
+    let _home = TestHome::new();
+    let state = make_app_state();
+    save_via(
+        &state,
+        "parent",
+        "mock",
+        vec![crate::session::SessionEntry::new_user(
+            "user",
+            serde_json::json!("question"),
+        )],
+    );
+    let (_, _) = admitted_run(
+        &state,
+        "parent",
+        "run-1",
+        "tool-1",
+        "a-different-database:0".into(),
+    );
+
+    let response = parse_response(&handle_command_internal(
+        &state,
+        discussion_read("parent", "run-1", "tool-1", "", None),
+    ));
+    assert_eq!(response["success"], false, "{response}");
+    assert!(
+        response["error"]
+            .as_str()
+            .unwrap()
+            .contains("Fusion belongs to a different Agent database"),
+        "{response}"
+    );
+}
