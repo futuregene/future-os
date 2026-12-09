@@ -2918,4 +2918,36 @@ mod inner_tool_scope_tests {
             "a child run cannot deliver a conclusion: {refusal:#}"
         );
     }
+
+    #[tokio::test]
+    async fn the_fusion_tool_refuses_recursion_and_an_unscoped_parent() {
+        let _home = TestHome::new();
+        let home = crate::utils::future_home();
+        let store = Store::open(&home).unwrap();
+        let snapshot = snapshot_fixture(&store, &home).await;
+
+        // With a real store on disk the answer is the stored setting, not the
+        // "no fusion.db means enabled" shortcut.
+        assert!(
+            settings_enabled().unwrap(),
+            "an enabled store reports enabled"
+        );
+
+        let refusal = invoke(serde_json::json!({})).await.unwrap_err();
+        assert!(
+            format!("{refusal:#}").contains("Fusion unavailable outside an explicitly enabled"),
+            "an unscoped parent cannot invoke fusion: {refusal:#}"
+        );
+
+        let refusal = CONTEXT
+            .scope(ContextScope::Inner(snapshot), async {
+                invoke(serde_json::json!({})).await
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            format!("{refusal:#}").contains("Recursive Fusion is prohibited"),
+            "a consultation cannot start another one: {refusal:#}"
+        );
+    }
 }
