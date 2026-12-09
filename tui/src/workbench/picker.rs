@@ -975,6 +975,71 @@ pub fn row_line(
 mod tests {
     use super::*;
 
+    // ─── the chrome every kind carries ─────────────────────────────────────
+
+    /// Seven kinds, seven empty-list sentences: a box that has nothing to show
+    /// says what it was looking for, and no two boxes say the same thing.
+    #[test]
+    fn every_picker_kind_has_its_own_empty_sentence() {
+        let sentences: Vec<&'static str> = PickerKind::ALL
+            .iter()
+            .map(|kind| kind.empty(Language::En))
+            .collect();
+        for (kind, sentence) in PickerKind::ALL.iter().zip(&sentences) {
+            assert!(
+                !sentence.is_empty(),
+                "{kind:?} has no empty-list sentence"
+            );
+        }
+        let mut unique = sentences.clone();
+        unique.sort_unstable();
+        unique.dedup();
+        assert_eq!(
+            unique.len(),
+            PickerKind::ALL.len(),
+            "each kind needs its own sentence; got {sentences:?}"
+        );
+    }
+
+    /// A list with no rows is empty, one with a row is not — the two answers
+    /// the painter's placeholder hangs on.
+    #[test]
+    fn a_list_knows_whether_it_has_rows() {
+        let none = PickerView::default();
+        assert!(none.is_empty(), "a default list has no rows, {:?}", none.rows);
+        let one = PickerView {
+            rows: vec![PickerRow::Group {
+                label: "group".to_string(),
+                count: 0,
+            }],
+            ..PickerView::default()
+        };
+        assert!(!one.is_empty(), "a list with a heading is not empty");
+    }
+
+    /// A model that offers no thinking levels cannot be slid anywhere: the
+    /// slider keeps its position and reads the legacy default instead of
+    /// indexing an empty ring.
+    #[test]
+    fn a_slider_with_no_levels_stays_on_the_default() {
+        let mut picker = Picker {
+            kind: PickerKind::Thinking,
+            query: String::new(),
+            index: 0,
+            effort: 0,
+            levels: Vec::new(),
+            lang: Language::En,
+            language: LanguagePreference::System,
+        };
+        picker.slide(1);
+        assert_eq!(picker.effort, 0, "an empty ring cannot move the slider");
+        assert_eq!(
+            picker.level(),
+            DEFAULT_THINKING_LEVEL_NAME,
+            "an empty ring reads the legacy default level"
+        );
+    }
+
     /// The tests below read the copy, so they pin the language: the surface's
     /// own default is English, and a case that asserted Chinese would otherwise
     /// be asserting the machine's locale.
