@@ -2074,6 +2074,161 @@ mod pipeline_tests {
         );
     }
 
+    /// A reply whose closing frame offers a choice is badged on the **run**, which
+    /// is where every list reads it (`latest_run_infos`). A follow-up turn creates
+    /// its own row, so the mark clears when the reader answers and no second
+    /// bookkeeping pass is needed; without this write the rail shows a
+    /// conversation waiting on nothing.
+    #[tokio::test]
+    async fn a_reply_that_offers_a_choice_badges_its_run() {
+        let fixture = pipeline_fixture("pipe-offers-choice", "Waiting");
+        let (message, thread_id, run_id) = prompt_args(&fixture);
+        fixture.mock.push_data(
+            "new_session",
+            serde_json::json!({"sessionId": "sess-choice"}),
+        );
+        fixture.mock.push_stream(StreamScript::Events(
+            vec![
+                stream_event(&run_id, 0, "text_chunk", r#"{"text":"pick one"}"#),
+                stream_event(
+                    &run_id,
+                    1,
+                    "agent_end",
+                    r#"{"reason":"complete","offers_choice":true}"#,
+                ),
+            ],
+            None,
+        ));
+
+        let response = agent_prompt_with_model_context(AgentPromptRequest {
+            message,
+            model_context: String::new(),
+            attachments: None,
+            thread_id: thread_id.clone(),
+            session_id: None,
+            run_id: Some(run_id.clone()),
+            model_id: None,
+            thinking_level: None,
+            busy_policy: String::new(),
+            choice: None,
+        })
+        .await
+        .expect("prompt");
+
+        assert!(response.complete);
+        assert!(
+            response.offers_choice,
+            "the closing frame offered the reader a choice"
+        );
+        let info = crate::store::latest_run_infos(std::slice::from_ref(&thread_id))
+            .expect("latest runs")
+            .pop()
+            .expect("the conversation has a run");
+        assert_eq!(info.run_id, run_id);
+        assert!(
+            info.offers_choice,
+            "the badge rides with the run a list reads, not just the reply"
+        );
+    }
+
+    /// `/fusion` with no task is a mistake the Host can name. It must not travel
+    /// as plain text (an older Agent would run it as an ordinary turn) and must
+    /// not be sent as an empty task either, so nothing is asked of the Agent —
+    /// not even whether it speaks Fusion.
+    #[tokio::test]
+    async fn a_fusion_prompt_without_a_task_is_refused_on_the_host() {
+        let fixture = pipeline_fixture("pipe-fusion-empty", "Fusion");
+        let error = agent_prompt_with_model_context(AgentPromptRequest {
+            message: "/fusion   ".to_string(),
+            model_context: String::new(),
+            attachments: None,
+            thread_id: fixture.thread.id.clone(),
+            session_id: None,
+            run_id: Some(fixture.run.id.clone()),
+            model_id: None,
+            thinking_level: None,
+            busy_policy: String::new(),
+            choice: None,
+        })
+        .await
+        .expect_err("an empty fusion task is not a turn");
+
+        assert_eq!(error.to_string(), "Use /fusion followed by a task");
+        assert!(
+            fixture.mock.requests_of("get_fusion_status").is_empty(),
+            "a request already refused needs nothing from the Agent"
+        );
+        assert!(fixture.mock.requests_of("prompt").is_empty());
+    }
+
+    /// A Host that speaks Fusion may be talking to an Agent that does not. The
+    /// capability is asked of the Agent before the task is sent, so the task
+    /// never degrades into ordinary text on the other side — and every shape of
+    /// refusal says what it is: a transport refusal names the needed upgrade, a
+    /// bare rejection falls back to it, and an answered rejection keeps the
+    /// Agent's own words.
+    #[tokio::test]
+    async fn a_fusion_prompt_is_refused_when_the_agent_cannot_answer_for_it() {
+        let fixture = pipeline_fixture("pipe-fusion-agent", "Fusion agent");
+        let ask = || {
+            agent_prompt_with_model_context(AgentPromptRequest {
+                message: "/fusion summarise the last answer".to_string(),
+                model_context: String::new(),
+                attachments: None,
+                thread_id: fixture.thread.id.clone(),
+                session_id: None,
+                run_id: Some(fixture.run.id.clone()),
+                model_id: None,
+                thinking_level: None,
+                busy_policy: String::new(),
+                choice: None,
+            })
+        };
+
+        fixture.mock.push(
+            "get_fusion_status",
+            Reply::Status(tonic::Code::Unimplemented, "unknown method"),
+        );
+        let text = ask()
+            .await
+            .expect_err("an Agent without fusion must not receive the task")
+            .to_string();
+        assert!(
+            text.starts_with("Fusion requires an upgraded Agent: "),
+            "{text}"
+        );
+        assert!(text.contains("unknown method"), "{text}");
+
+        fixture
+            .mock
+            .push("get_fusion_status", Reply::Reject(String::new()));
+        let text = ask()
+            .await
+            .expect_err("a silent refusal is still a refusal")
+            .to_string();
+        assert_eq!(text, "Fusion requires an upgraded Agent");
+
+        fixture.mock.push(
+            "get_fusion_status",
+            Reply::Reject("unknown command: get_fusion_status".into()),
+        );
+        let text = ask()
+            .await
+            .expect_err("an agent that rejects the probe is refused too")
+            .to_string();
+        assert_eq!(text, "unknown command: get_fusion_status");
+
+        assert_eq!(
+            fixture.mock.requests_of("get_fusion_status").len(),
+            3,
+            "each attempt asks the Agent itself rather than trusting a version string"
+        );
+        assert!(
+            fixture.mock.requests_of("prompt").is_empty(),
+            "no fusion task ever reached an Agent that refused the probe"
+        );
+    }
+
     fn prompt_args(fixture: &PipelineFixture) -> (String, String, String) {
         (
             "hello from the test".to_string(),
