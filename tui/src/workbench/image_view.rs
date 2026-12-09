@@ -112,9 +112,9 @@ mod tests {
             format!("{pixels:?}"),
             "ImagePixels { width: 4, height: 2, bytes: 32 }"
         );
-        assert_eq!(
+        assert!(
             format!("{:?}", ImagePixels::default()).contains("bytes: 0"),
-            true
+            "an empty picture reports zero bytes"
         );
     }
 
