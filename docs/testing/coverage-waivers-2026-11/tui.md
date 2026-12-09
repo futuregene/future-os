@@ -29,6 +29,44 @@ one-line test edit and is kept for the same reason `tui2/` kept `final2`/`final3
 `--filter tui/src` is mandatory: the lcov file also carries dependency crates
 whose zero rows are not this lane's.
 
+### The denominator excludes `#[ignore]` meters (decided 2026-12-09)
+
+A line is uncovered iff its LCOV record is `DA:<n>,0` **and** it is not inside a
+function carrying `#[ignore]`. The four ignored functions in this crate are
+benchmarks, not checks:
+
+| function | source span | `DA:0` inside |
+|---|---|---:|
+| `live.rs::session_rail_cost_meter` | 9677-9740 | 62 |
+| `live.rs::workspace_change_cost_meter` | 9746-9798 | 51 |
+| `live.rs::a_switched_conversations_first_frame_cost_meter` | 9805-9854 | 36 |
+| `git_panel.rs::dump_real_log` | 2029-2042 | 13 |
+| **total** | | **162** |
+
+Why: `cargo test` never runs an ignored function, so those lines are `DA:0` by
+construction and no test written this lane can move them. Leaving them in makes
+the target unreachable rather than unmet — the metric would report 0 % on a line
+that is *measured*, only by a different command
+(`cargo test -p future-tui --release --lib -- --ignored`). The meters stay in the
+source and stay run by that command; they leave the denominator.
+
+Reproduce the exclusion from the lcov file plus the source (no cached numbers —
+the script reads both, so a moved meter changes the answer):
+
+```bash
+python3 coverage/tools/ignored-lines.py coverage/2026-12/tui5/finalA.info \
+        --filter tui/src            # prints the spans above and the 162 total
+```
+
+`coverage/` is gitignored, so that script lives with the other lane tools
+(`coverage/tools/lcov-missed.py`) rather than in git; both are re-created from a
+lane's own recipe when a worktree is fresh.
+
+So every `DA:0` figure quoted in this ledger is **before** the exclusion. The
+round-5 number 872 (`coverage/2026-12/tui5/finalA.info`) becomes **710** under
+the decision: 872 − 162. A future round quotes both, so the two series are never
+compared across the change.
+
 ## How the lane is measured
 
 ```bash
@@ -498,6 +536,13 @@ lines are inside `#[ignore]` benchmarks**, so the metric as currently defined
 cannot reach zero without either excluding ignored functions from the count or
 moving the meters out of `#[cfg(test)]`. That is a decision for the goal, and it
 is recorded here rather than "fixed" by deleting benchmarks.
+
+**Decided 2026-12-09 — the meters leave the denominator.** See *The denominator
+excludes `#[ignore]` meters* near the top. Round 5 re-measured the same question
+at 162 lines (62 + 51 + 36 in `live.rs`, 13 in `git_panel.rs`), not 185: the
+round-3 figure counted the two `git_panel` spans together and predates a re-anchor.
+The exclusion is by source span, recomputed from the lcov file each round, so the
+number follows the code rather than the ledger.
 
 ### Run-to-run noise, again
 
