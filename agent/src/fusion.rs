@@ -975,6 +975,19 @@ mod input_contract_tests {
     }
 
     #[test]
+    fn arguments_that_cannot_be_reinterpreted_are_handed_over_untouched() {
+        // Neither a truncated object nor a non-object string can be repaired
+        // into a closed-task input, so the value passes through unchanged and
+        // `parse_tool_input` reports it.
+        for args in [serde_json::json!(17), serde_json::json!("not an object")] {
+            assert_eq!(
+                super::recover_closed_tool_arguments(args.clone(), Some("Original problem")),
+                args
+            );
+        }
+    }
+
+    #[test]
     fn closed_fusion_ignores_redundant_constants_but_keeps_ownership_checks() {
         // bbeh:72, whose constants were already in the preserved parent input.
         let mut args = serde_json::json!({
@@ -1530,6 +1543,164 @@ mod progress_tests {
 }
 
 #[cfg(test)]
+mod parent_stage_tests {
+    use super::*;
+    use crate::types::{AgentMessage, ContentBlock};
+
+    /// The single message the parent's own model turn leaves behind when it
+    /// called the `fusion` tool.
+    fn fusion_result(blocks: Vec<ContentBlock>) -> AgentMessage {
+        AgentMessage {
+            role: "tool".into(),
+            name: "fusion".into(),
+            content: blocks,
+            ..Default::default()
+        }
+    }
+
+    fn payload(is_error: bool, value: Value) -> AgentMessage {
+        fusion_result(vec![ContentBlock::tool_result(
+            "call-1",
+            value.to_string(),
+            is_error,
+        )])
+    }
+
+    /// Only a conclusion the backend finished may skip the second model turn:
+    /// every partial, failed or unrecognized answer sends the parent back to
+    /// Recovery, which asks the model to explain rather than to apply.
+    #[test]
+    fn only_a_completed_conclusion_lets_the_parent_skip_the_second_model_turn() {
+        let delivered = payload(
+            false,
+            json!({
+                "has_conclusion": true,
+                "status": "completed",
+                "continuation": {"mode": "apply_conclusion"},
+            }),
+        );
+        assert_eq!(
+            ParentStage::after_tools(std::slice::from_ref(&delivered)),
+            ParentStage::Delivery
+        );
+
+        for (label, message) in [
+            (
+                "a partial answer is not a conclusion",
+                payload(
+                    false,
+                    json!({"has_conclusion": false, "status": "completed", "continuation": {"mode": "apply_conclusion"}}),
+                ),
+            ),
+            (
+                "a failed consultation is not a conclusion",
+                payload(
+                    false,
+                    json!({"has_conclusion": true, "status": "failed", "continuation": {"mode": "apply_conclusion"}}),
+                ),
+            ),
+            (
+                "a conclusion without the apply policy must not be applied",
+                payload(
+                    false,
+                    json!({"has_conclusion": true, "status": "completed", "continuation": {"mode": "explain"}}),
+                ),
+            ),
+            (
+                "the tool itself reported the failure",
+                payload(
+                    true,
+                    json!({"has_conclusion": true, "status": "completed", "continuation": {"mode": "apply_conclusion"}}),
+                ),
+            ),
+            (
+                "content that is not JSON cannot carry a conclusion",
+                payload(false, json!({"note": "no status here"})),
+            ),
+        ] {
+            assert_eq!(
+                ParentStage::after_tools(std::slice::from_ref(&message)),
+                ParentStage::Recovery,
+                "{label}"
+            );
+        }
+
+        // A last turn that is not the tool at all (nor even a tool message)
+        // leaves the run in Recovery.
+        let assistant = AgentMessage {
+            role: "assistant".into(),
+            content: vec![ContentBlock::text("thinking about the files")],
+            ..Default::default()
+        };
+        assert_eq!(
+            ParentStage::after_tools(std::slice::from_ref(&assistant)),
+            ParentStage::Recovery
+        );
+        let other_tool = AgentMessage {
+            role: "tool".into(),
+            name: "read".into(),
+            content: vec![ContentBlock::tool_result("call-2", "{}", false)],
+            ..Default::default()
+        };
+        assert_eq!(
+            ParentStage::after_tools(&[assistant.clone(), other_tool]),
+            ParentStage::Recovery
+        );
+    }
+
+    /// Routing runs on a hard deadline; delivery and recovery are idle-guarded,
+    /// because a moderator still reasoning is making progress.
+    #[test]
+    fn routing_has_its_own_deadline_wording_and_the_live_stages_share_an_idle_one() {
+        assert_eq!(
+            ParentStage::Routing.timeout_description(),
+            "routing stage deadline expired"
+        );
+        for stage in [ParentStage::Delivery, ParentStage::Recovery] {
+            assert_eq!(
+                stage.timeout_description(),
+                "no new reasoning or text within the stage idle interval",
+                "{stage:?} must report idleness, not a stage deadline"
+            );
+        }
+        assert_eq!(ParentStage::Routing.timeout_secs(), 180);
+        assert_eq!(ParentStage::Delivery.timeout_secs(), 300);
+        assert_eq!(ParentStage::Recovery.timeout_secs(), 300);
+    }
+}
+
+#[cfg(test)]
+mod image_guidance_tests {
+    use super::*;
+
+    /// A role that cannot see every submitted image has to be told how many it
+    /// is missing, or it will treat an absent image as evidence of absence.
+    #[test]
+    fn a_role_is_told_which_images_it_can_see_and_how_many_it_cannot() {
+        let context = UserImageContext {
+            images: vec![(0, "first".into())],
+            submitted: 3,
+        };
+        let guidance = context.guidance(1);
+        assert!(
+            guidance.contains("image:0"),
+            "the visible image must be named by its submitted index: {guidance}"
+        );
+        assert!(
+            !guidance.contains("image:1"),
+            "an image the role cannot see must not be named: {guidance}"
+        );
+        assert!(
+            guidance.contains("2 submitted image(s) could not be included"),
+            "the role must know how many images are missing: {guidance}"
+        );
+
+        // Nothing submitted: no guidance at all.
+        assert_eq!(UserImageContext::default().guidance(0), "");
+    }
+}
+
+#[cfg(test)]
 mod queue_tests {
     use super::*;
     use future_fusion::Conclusion;
@@ -1610,6 +1781,36 @@ mod queue_tests {
                 .get(&self.id)
                 .map(|run| run.status)
                 .unwrap_or_default()
+        }
+
+        /// The closed-task shape: the model supplied no scope of its own, so the
+        /// preserved parent request has to carry the question.
+        fn answer_only(&mut self, parent_request: Option<&str>) {
+            if let ContextScope::Parent {
+                answer_only,
+                parent_request: slot,
+                ..
+            } = &mut self.scope
+            {
+                *answer_only = true;
+                *slot = parent_request.map(str::to_string);
+            }
+        }
+
+        /// The parent's sandbox tier gates every path the snapshot copy takes,
+        /// so a sandboxed parent is the only state in which that gate is asked.
+        fn sandboxed(&mut self) {
+            let workspace = self._workspace.path().to_string_lossy().to_string();
+            if let ContextScope::Parent { sandbox, .. } = &mut self.scope {
+                *sandbox = Arc::new(crate::sandbox::ResolvedSandbox::resolve(
+                    &crate::sandbox::SandboxPolicy::from_mode("manual"),
+                    &workspace,
+                ));
+            }
+        }
+
+        fn workspace_path(&self) -> &Path {
+            self._workspace.path()
         }
 
         /// Refresh the heartbeat and wait for `want`, so a stalled invocation
@@ -1756,6 +1957,206 @@ mod queue_tests {
             fixture.status(),
             "cancelled",
             "abandoning the call must mark its run cancelled, not leave it queued"
+        );
+    }
+
+    /// Start one invocation the way a parent run starts it: inside its tool-call
+    /// identity, so the consultation id and the tool result agree.
+    fn run_call(
+        fixture: &Fixture,
+        call_id: &'static str,
+        args: Value,
+    ) -> tokio::task::JoinHandle<Result<String>> {
+        tokio::spawn(crate::tools::with_tool_call_id(
+            call_id.into(),
+            with_context(Some(fixture.scope.clone()), invoke(args)),
+        ))
+    }
+
+    /// A closed task has no scope of its own: the preserved parent request is
+    /// its question and the goal is the fixed instruction to answer *that*.
+    #[tokio::test]
+    async fn a_closed_task_asks_the_preserved_question_not_the_tool_arguments() {
+        let mut fixture = Fixture::new(true, "call-3");
+        fixture.answer_only(Some("Which parser ships?"));
+        let task = run_call(&fixture, "call-3", Fixture::args());
+        let queued = fixture.wait_for("queued").await;
+        assert_eq!(
+            queued, "queued",
+            "a closed task should queue like any other consultation, got {queued:?}"
+        );
+        let run = fixture.store.get(&fixture.id).expect("the queued run");
+        assert_eq!(
+            run.input.question, "Which parser ships?",
+            "the preserved request must replace the question in the tool arguments"
+        );
+        assert!(run.input.answer_only, "{:?}", run.input);
+        assert_eq!(
+            run.input.goal,
+            "Answer the preserved user request with its original scope and requested format.",
+            "a closed task answers the preserved request instead of inventing a goal"
+        );
+        fixture.cancelled.store(true, Ordering::Release);
+        let error = task
+            .await
+            .expect("the invocation task must not panic")
+            .expect_err("the test cancelled the parent run");
+        assert!(format!("{error:#}").contains("Fusion cancelled"));
+    }
+
+    /// A closed task without its preserved request has no question at all: it
+    /// must be refused before a run is queued, not queue a blank consultation.
+    #[tokio::test]
+    async fn a_closed_task_without_its_preserved_request_is_refused_before_queueing() {
+        let mut fixture = Fixture::new(true, "call-4");
+        fixture.answer_only(None);
+        let error = run_call(&fixture, "call-4", Fixture::args())
+            .await
+            .expect("the invocation task must not panic")
+            .expect_err("a closed task with no preserved request must fail");
+        let message = format!("{error:#}");
+        assert!(
+            message.contains("Closed task requires its preserved parent request"),
+            "the error should name the missing request, got {message:?}"
+        );
+        assert_eq!(
+            fixture.status(),
+            "",
+            "a refused closed task must not reach the queue"
+        );
+    }
+
+    /// The snapshot is the child's entire evidence base, so a scope that cannot
+    /// be captured fails the run before a host could claim it: nothing is queued
+    /// for a consultation whose evidence was never taken.
+    #[tokio::test]
+    async fn a_scope_that_no_longer_exists_fails_the_run_before_a_host_claims_it() {
+        let fixture = Fixture::new(true, "call-5");
+        let mut args = Fixture::args();
+        args["read_scope"] = json!(["gone"]);
+        let error = run_call(&fixture, "call-5", args)
+            .await
+            .expect("the invocation task must not panic")
+            .expect_err("a missing read scope must fail the consultation");
+        assert_eq!(
+            error
+                .downcast_ref::<std::io::Error>()
+                .map(std::io::Error::kind),
+            Some(std::io::ErrorKind::NotFound),
+            "the failure must be the missing scope itself, got {error:#}"
+        );
+        let run = fixture.store.get(&fixture.id).expect("the failed run");
+        assert_eq!(run.status, "failed");
+        assert!(
+            run.error
+                .as_deref()
+                .unwrap_or_default()
+                .contains("Snapshot failed"),
+            "the run must record the snapshot failure, got {:?}",
+            run.error
+        );
+        assert!(
+            run.result.is_none(),
+            "a failed snapshot must not leave a conclusion behind"
+        );
+    }
+
+    /// The snapshot copy asks the parent's sandbox about every path it takes, so
+    /// the child sees exactly what the parent could have read.
+    #[tokio::test]
+    async fn the_snapshot_copy_asks_the_parent_sandbox_for_each_path_it_takes() {
+        let mut fixture = Fixture::new(true, "call-6");
+        fixture.sandboxed();
+        std::fs::write(fixture.workspace_path().join("notes.txt"), "port 8080").unwrap();
+        let mut args = Fixture::args();
+        args["read_scope"] = json!(["."]);
+        let task = run_call(&fixture, "call-6", args);
+        let queued = fixture.wait_for("queued").await;
+        assert_eq!(
+            queued, "queued",
+            "a permitted snapshot should queue, got {queued:?}"
+        );
+        let run = fixture.store.get(&fixture.id).expect("the queued run");
+        let snapshot = Snapshot::load(Path::new(&run.snapshot_root))
+            .expect("a queued run has a committed snapshot");
+        let text = snapshot
+            .query("read", json!({"path": "notes.txt"}))
+            .expect("the sandbox allowed the parent's own workspace file");
+        assert!(
+            text.contains("port 8080"),
+            "the child must read the snapshot copy, got {text:?}"
+        );
+        fixture.cancelled.store(true, Ordering::Release);
+        let _ = task.await.expect("the invocation task must not panic");
+    }
+
+    /// A host that dies mid-consultation must not hold the parent's tool call
+    /// open: the lease expires, the run is failed, and the model receives the
+    /// failure as a consultation result instead of an exception.
+    #[tokio::test]
+    async fn a_vanished_host_fails_the_run_and_the_call_returns_the_failure_report() {
+        let fixture = Fixture::new(true, "call-7");
+        let task = run_call(&fixture, "call-7", Fixture::args());
+        let queued = fixture.wait_for("queued").await;
+        assert_eq!(
+            queued, "queued",
+            "the run should wait for a host, got {queued:?}"
+        );
+        // `wait_for` was the last heartbeat: the host is gone, not idle.
+        let delivered = tokio::time::timeout(Duration::from_secs(60), task)
+            .await
+            .expect("the call must end when the host lease expires, not hang")
+            .expect("the invocation task must not panic")
+            .expect("a failed consultation is still a tool result");
+        let value: Value = serde_json::from_str(&delivered).expect("tool output is JSON");
+        assert_eq!(
+            value["status"], "failed",
+            "the model must see the failure as the consultation's status: {value}"
+        );
+        assert_eq!(
+            value["has_conclusion"], false,
+            "a failed run has no conclusion to apply: {value}"
+        );
+        assert!(
+            value.get("continuation").is_none(),
+            "a failed run must not tell the parent to apply anything: {value}"
+        );
+        let run = fixture.store.get(&fixture.id).expect("the failed run");
+        assert_eq!(run.status, "failed");
+        assert!(
+            run.error
+                .as_deref()
+                .unwrap_or_default()
+                .contains("host disappeared"),
+            "the run must record why it failed, got {:?}",
+            run.error
+        );
+    }
+
+    /// A cancellation the host decided (the user stopped the consultation
+    /// elsewhere) ends the call with the run's own status, not a timeout.
+    #[tokio::test]
+    async fn a_host_side_cancellation_ends_the_call_with_the_run_status() {
+        let fixture = Fixture::new(true, "call-8");
+        let task = run_call(&fixture, "call-8", Fixture::args());
+        let queued = fixture.wait_for("queued").await;
+        assert_eq!(
+            queued, "queued",
+            "the run should wait for a host, got {queued:?}"
+        );
+        fixture
+            .store
+            .cancel(&fixture.id)
+            .expect("the host cancels the queued run");
+        let error = tokio::time::timeout(Duration::from_secs(20), task)
+            .await
+            .expect("the call must end when the run is cancelled")
+            .expect("the invocation task must not panic")
+            .expect_err("a cancelled consultation is an error, not a conclusion");
+        let message = format!("{error:#}");
+        assert!(
+            message.contains("Fusion cancelled: no final result"),
+            "the error should carry the run's status, got {message:?}"
         );
     }
 

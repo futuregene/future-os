@@ -4819,3 +4819,81 @@ async fn a_failed_journal_is_recovered_without_a_run() {
         "the recovered run is journaled"
     );
 }
+
+/// `/fusion` as a *queued* prompt is a guard chain: each refusal names its own
+/// reason before anything is admitted, because a queued run that cannot consult
+/// would burn the user's turn on a failure that was knowable up front.
+#[tokio::test(flavor = "current_thread")]
+async fn a_queued_fusion_prompt_is_refused_for_each_reason_it_cannot_consult() {
+    let _home = crate::test_support::TestHome::new();
+    let fixture = run_fixture_with_id(
+        ScriptedProvider::new(Vec::new()),
+        "fusion-guards",
+        &uuid::Uuid::new_v4().to_string(),
+    );
+    let mut session = fixture.session;
+    let asked = |session: &mut crate::rpc::ServerSession, text: &str, id: &str| {
+        session.enqueue_prompt(
+            text,
+            &[],
+            &[],
+            None,
+            id,
+            crate::runtime::BusyPolicy::EnqueueIfBusy,
+        )
+    };
+
+    // Enabled by default, but nothing has ever answered: no host heartbeat.
+    let store = future_fusion::Store::open(&crate::utils::future_home())
+        .expect("open a fresh fusion store");
+    let error = asked(&mut session, "/fusion Which parser ships?", "req-guard-1")
+        .expect_err("without a live host the parent cannot consult");
+    assert!(
+        format!("{error:#}").contains("Fusion is unavailable"),
+        "the refusal must name the missing host, got {error:#}"
+    );
+
+    // The desktop's own switch: disabled in the shared settings.
+    store
+        .update_settings(future_fusion::SettingsPatch {
+            expected_revision: store.settings().expect("default settings").revision,
+            enabled: Some(false),
+            configuration: None,
+        })
+        .expect("disable fusion");
+    let error = asked(&mut session, "/fusion Which parser ships?", "req-guard-2")
+        .expect_err("a disabled installation must refuse the prompt");
+    assert!(
+        format!("{error:#}").contains("Fusion is disabled in settings"),
+        "the refusal must name the setting, got {error:#}"
+    );
+
+    store
+        .update_settings(future_fusion::SettingsPatch {
+            expected_revision: store.settings().expect("the disabled settings").revision,
+            enabled: Some(true),
+            configuration: None,
+        })
+        .expect("enable fusion");
+    store
+        .heartbeat("guard-test-host")
+        .expect("publish a host heartbeat");
+
+    // A consultation's own child run must not open a second discussion.
+    session.created_by = "fusion".to_string();
+    let error = asked(&mut session, "/fusion Which parser ships?", "req-guard-3")
+        .expect_err("a fusion child run must not recurse");
+    assert!(
+        format!("{error:#}").contains("Recursive Fusion is prohibited"),
+        "the refusal must name the recursion, got {error:#}"
+    );
+
+    // `/fusion` alone carries no task for the panel to consult about.
+    session.created_by = "desktop".to_string();
+    let error = asked(&mut session, "/fusion", "req-guard-4")
+        .expect_err("an empty task must be refused before queueing");
+    assert!(
+        format!("{error:#}").contains("Use /fusion followed by a task"),
+        "the refusal must ask for a task, got {error:#}"
+    );
+}
