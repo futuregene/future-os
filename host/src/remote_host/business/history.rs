@@ -1051,6 +1051,186 @@ mod tests {
         );
     }
 
+    /// Reasoning survives a failure as a failure: a client that asked why the
+    /// model thought something must not be handed an empty answer it would draw
+    /// as "this run had no reasoning".
+    #[tokio::test]
+    async fn a_reasoning_read_that_fails_is_reported_as_one() {
+        use crate::remote::test_support::RecordingSink;
+        use crate::test_support::agent::{mock_agent, TestHome};
+        use future_remote_protocol::IncomingCmd;
+        use serde_json::json;
+
+        let _home = TestHome::new("bridge-history-reasoning-failure");
+        let mock = mock_agent();
+        let sink = RecordingSink::default();
+        mock.script("get_reasoning", false, json!(null), "reasoning unavailable");
+
+        super::execute(
+            &IncomingCmd {
+                cmd_type: "get_reasoning".into(),
+                id: "reasoning".into(),
+                session_id: "sess-reasoning".into(),
+                run_id: "run-reasoning".into(),
+                ..Default::default()
+            },
+            &sink,
+        )
+        .await;
+
+        let (ok, value, error) = sink.last();
+        assert!(!ok, "a reasoning failure is not an empty answer: {value}");
+        assert_eq!(value, json!(null));
+        assert!(
+            error.unwrap_or_default().contains("get_reasoning"),
+            "the Agent's reason reaches the client instead of an empty answer"
+        );
+    }
+
+    /// An event whose `data` is itself a JSON document with a `content_key` is a
+    /// raw event: its payload was stored opaque and the client reads it by key
+    /// instead of by value. The page says how many of those it carries, so a lean
+    /// client can tell "the bytes are elsewhere" from "the run is short".
+    #[tokio::test]
+    async fn a_page_of_raw_events_counts_them_from_the_agents_cursor() {
+        use crate::remote::test_support::RecordingSink;
+        use crate::test_support::agent::{mock_agent, TestHome};
+        use future_remote_protocol::IncomingCmd;
+        use serde_json::json;
+
+        let _home = TestHome::new("bridge-history-raw-events");
+        let mock = mock_agent();
+        let sink = RecordingSink::default();
+        let raw = |idx: i64| {
+            json!({
+                "idx": idx,
+                "kind": "tool_result",
+                "data": serde_json::to_string(&json!({ "content_key": format!("ck-{idx}") }))
+                    .expect("raw payload"),
+            })
+        };
+        mock.script(
+            "get_events_since",
+            true,
+            json!({
+                "events": [raw(1), raw(2)],
+                "watermark": 5,
+                "projection": { "cursor": 0 },
+                "hasMore": true
+            }),
+            "",
+        );
+
+        super::execute(
+            &IncomingCmd {
+                cmd_type: "get_events_since".into(),
+                id: "raw-events".into(),
+                session_id: "sess-raw".into(),
+                run_id: "run-raw".into(),
+                chunked_read: true,
+                offset: 0,
+                limit: 4,
+                since_idx: 0,
+                ..Default::default()
+            },
+            &sink,
+        )
+        .await;
+
+        let (ok, value, error) = sink.last();
+        assert!(ok, "{error:?}");
+        assert_eq!(value["events"].as_array().map(Vec::len), Some(2), "{value}");
+        assert_eq!(
+            value["rawEvents"],
+            json!(2),
+            "the cursor moved over two raw events (next 2 minus since 0): {value}"
+        );
+        assert_eq!(value["nextSinceIdx"], json!(2));
+    }
+
+    /// A first paint pays the byte budget: the event count the start was chosen
+    /// with is only a guess about sizes, so the newest events are kept and the
+    /// dropped head is reported as the feed's start rather than silently lost.
+    #[tokio::test]
+    async fn a_first_paint_that_outgrows_the_byte_budget_reports_where_its_feed_starts() {
+        use crate::remote::test_support::RecordingSink;
+        use crate::test_support::agent::{mock_agent, TestHome};
+        use future_remote_protocol::IncomingCmd;
+        use serde_json::json;
+
+        let _home = TestHome::new("history-first-paint-bytes");
+        let mock = mock_agent();
+        let sink = RecordingSink::default();
+        // A long in-flight run, so a first paint is asked for.
+        mock.default_data(
+            "get_state",
+            json!({
+                "agentInstanceId": "agent-test",
+                "activeRun": {"runId": "run-big", "lastEventIdx": 5_000},
+            }),
+        );
+        // Three events, each far over the budget on its own.
+        let big = |idx: i64| {
+            json!({
+                "idx": idx,
+                "kind": "tool_call",
+                "data": "x".repeat(200_000),
+            })
+        };
+        mock.script(
+            "get_events_since",
+            true,
+            json!({
+                "events": [big(3), big(4), big(5)],
+                "watermark": 5,
+                "projection": { "cursor": 2 },
+                "hasMore": false
+            }),
+            "",
+        );
+
+        super::execute(
+            &IncomingCmd {
+                cmd_type: "get_events_since".into(),
+                id: "paint-bytes".into(),
+                session_id: "sess-paint".into(),
+                run_id: "run-big".into(),
+                chunked_read: true,
+                offset: 0,
+                limit: 3,
+                since_idx: -1,
+                ..Default::default()
+            },
+            &sink,
+        )
+        .await;
+
+        let (ok, value, error) = sink.last();
+        assert!(ok, "{error:?}");
+        let kept = value["events"].as_array().expect("events").clone();
+        assert!(!kept.is_empty(), "a first paint is never emptied: {value}");
+        let bytes = serde_json::to_vec(&kept).expect("page bytes").len();
+        assert!(
+            bytes <= super::REPLAY_FIRST_PAINT_BYTES + 200_001,
+            "the page honours the byte budget, allowing one event that cannot be split ({bytes} bytes)"
+        );
+        assert_eq!(
+            value["startIdx"].as_i64(),
+            kept.first().and_then(|event| event["idx"].as_i64()),
+            "the feed reports where it starts, so the client's cursor can follow: {value}"
+        );
+        assert!(
+            kept.last()
+                .and_then(|event| event["idx"].as_i64())
+                .unwrap_or(0)
+                >= kept
+                    .first()
+                    .and_then(|event| event["idx"].as_i64())
+                    .unwrap_or(0),
+            "what survives is a contiguous tail, not a hole: {value}"
+        );
+    }
+
     /// A paged read from a current Agent carries its own total, and the remote
     /// restates the absolute cursor from it. The rows are the page the Agent
     /// resolved — re-slicing here would shift every later page by `offset` twice
