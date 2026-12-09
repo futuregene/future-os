@@ -1180,3 +1180,104 @@ mod bootstrap_budget_tests {
         assert!(bootstrap_reply_floor(&events) <= bootstrap_reply_bytes(&payload));
     }
 }
+
+#[cfg(test)]
+mod replay_sample_tests {
+    use super::*;
+    use crate::rpc::SseEvent;
+    use crate::session::sqlite_store::SqliteStore;
+    use serde_json::json;
+
+    /// One settled run: an opening event, `chunks` text events and a terminal —
+    /// the shape the replay estimate samples. Returns the run's row count.
+    fn settled_run(store: &SqliteStore, run: &str, chunks: usize) -> i64 {
+        store.bind_legacy_events("s").unwrap();
+        let owned = run.to_owned();
+        store
+            .db
+            .call(move |db| {
+                db.execute(
+                    "INSERT OR IGNORE INTO runs(session_id,run_id,status,completed_at_ms)
+                     VALUES ('s',?1,'completed',1)",
+                    [&owned],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        let mut events = vec![SseEvent {
+            run_id: run.into(),
+            idx: 0,
+            ..SseEvent::new("agent_start", json!({}))
+        }];
+        for index in 1..=chunks {
+            events.push(SseEvent {
+                run_id: run.into(),
+                idx: index as i64,
+                ..SseEvent::new("text_chunk", json!({"text": "x"}))
+            });
+        }
+        events.push(SseEvent {
+            run_id: run.into(),
+            idx: chunks as i64 + 1,
+            ..SseEvent::new("agent_end", json!({"state": "completed"}))
+        });
+        store
+            .append_events(
+                "s",
+                events
+                    .into_iter()
+                    .map(|event| serde_json::to_value(event).unwrap())
+                    .collect(),
+            )
+            .unwrap();
+        chunks as i64 + 2
+    }
+
+    /// The estimate is only sound if the sample is what it says: a strict tail of
+    /// the run that never includes the opening prompt, charged at exactly the wire
+    /// cost it read. Recomputed here from the run itself, not from the function
+    /// under test (so this does not restate the production arithmetic).
+    #[test]
+    fn the_sample_is_a_tail_of_the_run_charged_at_its_wire_cost() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SqliteStore::open(&dir.path().join("agent.db")).unwrap();
+        let rows = settled_run(&store, "run", 10);
+        assert_eq!(rows, 12);
+        let (charge, events) = sample_replay_charge(&store, "s", "run", rows);
+        assert!(charge > 0, "the sample read real events");
+        assert!(
+            events < rows as usize,
+            "a sample is a window of the run, never the whole of it"
+        );
+        let whole = store
+            .replay_page("s", "run", -1, false, Some(REPLAY_SAMPLE_EVENTS))
+            .unwrap();
+        assert_eq!(whole.events.len(), rows as usize, "the run replays whole");
+        let tail: usize = whole
+            .events
+            .iter()
+            .rev()
+            .take(events)
+            .map(|event| event.data.len() + EVENT_WIRE_OVERHEAD)
+            .sum();
+        assert_eq!(
+            charge, tail,
+            "the sample is the run's tail, charged at the wire cost it read"
+        );
+        let sampled = &whole.events[whole.events.len() - events..];
+        assert!(
+            !sampled.is_empty() && sampled[0].idx > 0,
+            "the window opens after the cursor, so the opening prompt is not sampled"
+        );
+    }
+
+    /// A window the store cannot serve contributes nothing instead of failing
+    /// the gate: an unusable sample must not turn into a refusal.
+    #[test]
+    fn a_window_the_store_cannot_serve_contributes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SqliteStore::open(&dir.path().join("agent.db")).unwrap();
+        settled_run(&store, "run", 4);
+        assert_eq!(sample_replay_charge(&store, "s", "missing-run", 6), (0, 0));
+    }
+}

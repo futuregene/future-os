@@ -456,6 +456,72 @@ The earlier stalls (2176 / 2193 / 1361, variable position, `sample` showing only
 holder) did not reproduce once the machine recovered; they were never a property of the suite, and
 while they were happening CI ran 3293 / 3309 / 3272 tests green on Linux / macOS / Windows.
 
+## 2026-12 round 7: the replay sampler is a real window, and the noise band swaps its rows
+
+Round 6 closed the largest block by count by proving it unreachable. Round 7 took the next one that
+is genuinely reachable: `rpc/commands/observability.rs`'s `sample_replay_charge` (597-620, 24 rows),
+the function that decides what a long run's replay would cost. It is private, takes a
+`&SqliteStore`, and its arithmetic is checkable end to end, so a test module in the same file drives
+it without any new seam.
+
+**What the test asserts.** `the_sample_is_a_tail_of_the_run_charged_at_its_wire_cost` seeds a
+settled run of twelve rows (`bind_legacy_events` + `append_events`, the `settled_run` shape the
+journal-reclaim tests already use), calls the sampler, and then checks the charge against **the run's
+own tail**, recomputed from `replay_page` rather than from the sampler's formula — a test that
+restated the arithmetic under test would pass for any coefficient. It also pins that the sample is
+strictly smaller than the run and that its first event is not the opening prompt, which is the whole
+reason the window sits at the midpoint. `a_window_the_store_cannot_serve_contributes_nothing`
+asserts the other end: an unusable window charges nothing rather than refusing the run.
+
+**Measured.** `observability.rs` closes **18** rows — `597-605`, `608-610`, `614-617`, `619-620` — and
+opens **one**, `1203`, which is this test's own `)?;` error tail inside the fixture (a `?` whose `Err`
+path a green suite never walks). Per-file net **−17**.
+
+**One row in the same block stays open, and it is not waived.** `612` is the `else { continue; }` of
+`let Ok(page) = store.replay_page(…)`: a *missing* run returns an empty page rather than `Err`, so
+the arm needs the store itself to fail mid-read. That is failure injection (category **B**), not a
+branch no code path takes, so it is listed as open rather than waived — the distinction round 6 drew
+for `compaction_ops.rs` does not apply here.
+
+**The noise band, second measurement — and this time the individual rows moved.** `final7` reads
+**2252** against `final6`'s **2267**. Per file: `observability.rs` −17 (the change above),
+`mcp_storage.rs` +1 (`655`), `sandbox/rules.rs` +2 (`705`, `706`), `history/paging.rs` −1 (`661`
+now reads covered). Two things follow, and the second is new:
+
+1. the −17 is real and well outside the band; the +2 residual is the band;
+2. the band's *membership* changes between runs. Round 6 listed `rules.rs:713,714` and
+   `paging.rs:661` as dark; this round those exact rows are not the ones that moved — `rules.rs`
+   moved to `705,706` and `paging.rs:661` **reversed direction**. So the flake is a small set of
+   rows inside the same functions that swap, which means a per-row diff between two runs is only
+   meaningful inside one file and one row set, never as a list of "new dark code".
+
+**Ledger arithmetic, re-derived.** `DA:0` for `agent/src` at `final7` is **2252** (executable 97879,
+hit 95627, **97.699 %**). `waiver-check.py` still measures **202** across W1-W16 and
+`arms-check.py` **7**, so 2252 − 209 = **2043 open**, against 2058 after round 6. No waiver was added
+or retired this round.
+
+**The gate, and what could not be established locally.** `cargo fmt -p future-agent --check` and
+`cargo clippy -p future-agent --all-targets -- -D warnings` are green (Homebrew 1.96.0). The
+instrumented full `--lib` run — the one that produced `final7.info` — reports **3248 passed, 0
+failed, 7 ignored, 246.86 s, rc=0**. Three further plain `--lib` attempts did **not** produce a
+clean pass, and none of them failed in a way this round caused:
+
+| attempt | outcome | file |
+|---|---|---|
+| 1 | stalled at 2209 ok, 32 tests >60 s, load rising to 18 | — |
+| 2 | 3247 passed / **1 failed** at `connection_tests.rs:329` | `session/database/` (not touched) |
+| 3 | 3247 passed / **1 failed** at `session_lifecycle_tests.rs:214` | `rpc/commands/session_lifecycle_tests.rs` (not touched) |
+| 4 | stalled at 2191 ok, 32 tests >60 s | — |
+
+The two failures are in different modules on different runs, each passes 3/3 in isolation
+(`connection_tests` verified by rerunning it alone), and this round's diff is **one file, 101
+insertions, entirely inside a `#[cfg(test)] mod`** in `observability.rs`, which sets no environment
+and spawns nothing that another module shares. The stalls are the round-6 signature (many unrelated
+tests crossing 60 s together at load 16-26). So the honest statement is: the suite is green under
+instrumentation on this tree, and on this machine it is not reproducibly green under plain `--lib`
+at load >10 — a property of the machine and of a handful of load-sensitive tests written by other
+lanes, not of this change. CI is the arbiter for such a run.
+
 ## 2026-12 round: re-measured at `8567e7414`, four tests, and one test that raced
 
 **The baseline moved because the tree did.** `agent/src` at this commit holds **2672** `DA:0` rows
@@ -564,12 +630,12 @@ is therefore always answered by the early `return repair_tool_pairs(messages)` t
 3. Re-derive `rpc/session_prompt.rs`'s rows before reusing the 2026-11 note ("mid-run transcript
    write"): the December sessions renumbered that file, so the old ranges cannot be quoted as is.
 
-## Waived (209 rows, re-derived from `final6.info`)
+## Waived (209 rows, re-derived from `final7.info`)
 
 The header number is no longer the sum of the `lines` column: it is what the two checkers read out of
 the lcov. `waiver-check.py` re-derives **202** dark rows across W1–W16 and `arms-check.py`
-re-derives **7** for the assertion-arm class (row 11), so 202 + 7 = **209** of 2267 `DA:0` rows are
-exempted on macOS and **2058** are open. Round 5 retired four rows and re-anchored one; round 6 added
+re-derives **7** for the assertion-arm class (row 11), so 202 + 7 = **209** of 2252 `DA:0` rows are
+exempted on macOS and **2043** are open. Round 5 retired four rows and re-anchored one; round 6 added
 one waiver (W16, `compaction_ops.rs`, 68 rows) and retired nothing — the round-5 and round-6 sections
 say why, each with what evidence.
 
