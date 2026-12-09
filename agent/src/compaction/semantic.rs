@@ -163,7 +163,17 @@ fn plan(
         trigger,
         CompactionTrigger::Automatic | CompactionTrigger::ModelContextDownshift
     );
-    if threshold_gated && trigger_estimate < threshold {
+    // The hard admission bound is a trigger of its own. `local_total` is the
+    // number `ContextManager::admits` refuses a request on, and it runs above the
+    // calibrated estimate whenever the heuristic over-reports — CJK prose is
+    // estimated at 1.5 tokens/char against a real ~1.3. Comparing only the
+    // calibrated figure therefore leaves a band where the request is refused and
+    // compaction never runs: session 40ffcfa1 (2026-12-09) sent a 201 210-token
+    // prompt, then every retry failed in 27 ms with "context input exceeds model
+    // capacity" while the calibrated estimate (~203K) sat under the 209 715
+    // trigger and the local total (227K+) was past the 227 328 admission bound.
+    let over_admission_bound = local_total > hard_limit;
+    if threshold_gated && trigger_estimate < threshold && !over_admission_bound {
         return Ok(PlannedPreparation::Unchanged(prompt));
     }
     let costs = prompt.message_token_costs().into_owned();
@@ -2192,6 +2202,80 @@ mod tests {
         // heuristic total, which does cross the trigger.
         prompt.usage.prompt_anchor = None;
         assert!(prompt.usage.admission_estimate(local_total) > trigger);
+    }
+
+    /// The hard admission bound is a trigger of its own.
+    ///
+    /// A prompt the heuristic places past `input_limit` must be compacted even
+    /// while the calibrated estimate still sits under the economic trigger.
+    /// Otherwise the request path refuses it and nothing ever runs: the local
+    /// estimator over-reports CJK prose (1.5 tokens/char against a real ~1.3),
+    /// so the bound is reached while the provider-anchored number says there is
+    /// still room. Session 40ffcfa1 (2026-12-09) is the measured shape: a
+    /// 201 210-token prompt, a ~227K local total over the 227 328 bound, a
+    /// calibrated ~203K under the 209 715 trigger — every retry failed in 27 ms
+    /// with "context input exceeds model capacity" and no compaction was planned.
+    #[tokio::test]
+    async fn a_prompt_past_the_admission_bound_compacts_below_the_trigger() {
+        let window = 262_144;
+        let (reserve_tokens, keep_recent_tokens) = super::super::context_token_budgets(window);
+        let manager = ContextManager {
+            enabled: true,
+            reserve_tokens,
+            keep_recent_tokens,
+            context_window: window,
+            model: "deepseek-flash".into(),
+        };
+        // ASCII is ~4 characters per estimated token, so ~920K characters size
+        // the history at ~230K local tokens: past the 227 328 admission bound.
+        // The trailing user turn is small, so a turn-aware boundary exists.
+        let original = vec![
+            projected("user", &"x".repeat(600_000), "u1").message,
+            projected("assistant", &"y".repeat(320_000), "a1").message,
+            projected("user", "recent instruction", "u2").message,
+        ];
+        let mut prompt = super::super::project_prompt_context(&original, None, None, window as u64);
+        super::super::set_request_budget(&mut prompt, "s", &[], 32_768);
+        let local_total = prompt.usage.estimated_input_tokens;
+        let hard_limit = manager.input_limit(&prompt);
+        assert!(
+            local_total > hard_limit,
+            "the heuristic total must cross the admission bound for this test to mean anything: {local_total} vs {hard_limit}"
+        );
+        // The provider's own count for the same prompt, plus the 5K of growth
+        // since, stays under the trigger — exactly the band that used to hang.
+        prompt.usage.prompt_anchor = Some(super::super::PromptAnchor {
+            provider_tokens: 200_000,
+            local_estimate: local_total - 5_000,
+        });
+        let trigger = manager.effective_trigger(&prompt);
+        assert_eq!(trigger, 209_715);
+        assert_eq!(prompt.usage.admission_estimate(local_total), 205_000);
+        assert!(prompt.usage.admission_estimate(local_total) < trigger);
+        assert!(
+            !manager.admits(&prompt.usage, local_total),
+            "the request path would refuse this prompt, so compaction has to run"
+        );
+
+        let prepared = manager
+            .prepare_evidence(
+                prompt.clone(),
+                &raw_of(&prompt),
+                CompactionTrigger::Automatic,
+                CompactionPhase::PreTurn,
+                None,
+                &AtomicBool::new(false),
+                None,
+            )
+            .unwrap();
+        let (compacted, checkpoint) =
+            into_compacted(prepared).expect("a prompt past the admission bound must compact");
+        assert!(checkpoint.tokens_after <= hard_limit, "{:?}", checkpoint);
+        assert!(
+            compacted.usage.estimated_input_tokens <= hard_limit,
+            "the compacted prompt must be admissible: {} vs {hard_limit}",
+            compacted.usage.estimated_input_tokens
+        );
     }
 
     #[tokio::test]

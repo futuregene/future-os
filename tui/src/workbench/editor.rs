@@ -107,6 +107,72 @@ fn byte_to_u16(text: &str, byte: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The pending-draft snapshot is taken *and* consumed: taking it empties
+    /// the live draft's attachments, and handing it back restores them.
+    #[test]
+    fn a_pending_draft_can_be_taken_and_put_back() {
+        let dir =
+            std::env::temp_dir().join(format!("future-editor-pending-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a scratch directory");
+        let path = dir.join("shot.png");
+        std::fs::write(&path, b"\x89PNG\r\n\x1a\nrest of the file").expect("a png header");
+
+        let mut editor = EditorState::default();
+        editor.paste(&path.to_string_lossy());
+        assert_eq!(
+            editor.image_attachment_count(),
+            1,
+            "the picture is attached"
+        );
+
+        let pending = editor.take_pending();
+        assert!(
+            !editor.text().is_empty(),
+            "taking the snapshot does not clear the draft's text"
+        );
+        assert_eq!(
+            editor.image_attachment_count(),
+            0,
+            "taking the snapshot empties the live draft's attachments"
+        );
+
+        editor.restore_pending(pending);
+        assert_eq!(
+            editor.image_attachment_count(),
+            1,
+            "handing the snapshot back restores the attachment"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The visual cache is primed at a real width: zero is widened to one
+    /// column rather than handed to the renderer, and the box keeps its floor.
+    #[test]
+    fn a_resize_never_primes_the_editor_at_zero_columns() {
+        let mut editor = EditorState::default();
+        editor.resize(0);
+        assert_eq!(editor.width, 1, "a zero width is widened to one column");
+        assert_eq!(editor.width(), 76, "the box keeps its 76-column floor");
+        editor.resize(120);
+        assert_eq!(editor.width, 120, "a real width is kept as given");
+    }
+
+    /// The debug form names what a test failure needs: the text, the cursor and
+    /// the primed width — not the input component's internals.
+    #[test]
+    fn the_debug_form_names_the_text_the_cursor_and_the_width() {
+        let mut editor = EditorState::default();
+        editor.paste("ab");
+        editor.resize(40);
+        let shown = format!("{editor:?}");
+        for want in ["EditorState", "text: \"ab\"", "cursor: 2", "width: 40"] {
+            assert!(
+                shown.contains(want),
+                "the debug form should hold {want:?}, got {shown}"
+            );
+        }
+    }
     #[test]
     fn workbench_keys_reach_the_shared_multiline_editor() {
         let mut editor = EditorState::default();

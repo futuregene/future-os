@@ -71,3 +71,90 @@ pub fn expand_path(input: &str, base: Option<&str>) -> std::path::PathBuf {
     }
     std::path::PathBuf::from(resolved)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::MAIN_SEPARATOR;
+
+    /// `~` is the home directory itself, and a typed path is trimmed first —
+    /// a pasted `" ~ "` must not become a directory named `" ~ "`.
+    #[test]
+    fn a_lone_tilde_is_the_home_directory() {
+        let home = home_dir_or_default();
+        assert_eq!(
+            expand_path("~", None),
+            home,
+            "`~` should expand to the home directory"
+        );
+        assert_eq!(
+            expand_path("  ~  ", None),
+            home,
+            "surrounding whitespace is not part of the path"
+        );
+    }
+
+    /// `~/x` is `x` under the home directory, with either separator: a path
+    /// pasted from the other platform still names the same place.
+    #[test]
+    fn a_tilde_child_is_joined_onto_the_home_directory() {
+        let home = home_dir_or_default();
+        let typed = format!("~{MAIN_SEPARATOR}child");
+        assert_eq!(
+            expand_path(&typed, None),
+            home.join("child"),
+            "a tilde child should land under the home directory"
+        );
+        // The other separator is not a path on Windows, so only the POSIX host
+        // accepts the backslash spelling of a tilde child.
+        #[cfg(unix)]
+        {
+            let pasted = "~\\child";
+            let alternate = expand_path(pasted, None);
+            assert_eq!(
+                alternate,
+                home.join("child"),
+                "a Windows-style tilde child still resolves under the home directory"
+            );
+        }
+    }
+
+    /// A relative path is joined onto the caller's base, never onto the
+    /// process's own directory; with no base (or an empty one) it goes under
+    /// the home directory instead.
+    #[test]
+    fn a_relative_path_is_joined_onto_its_base() {
+        let home = home_dir_or_default();
+        let base = std::path::PathBuf::from(MAIN_SEPARATOR.to_string()).join("base");
+        let base = base.to_str().expect("a UTF-8 scratch base");
+        assert_eq!(
+            expand_path("rel", Some(base)),
+            std::path::PathBuf::from(base).join("rel"),
+            "a relative path belongs to the base it was typed in"
+        );
+        assert_eq!(
+            expand_path("rel", None),
+            home.join("rel"),
+            "with no base, a relative path goes under the home directory"
+        );
+        assert_eq!(
+            expand_path("rel", Some("")),
+            home.join("rel"),
+            "an empty base is no base"
+        );
+    }
+
+    /// An absolute path is kept as it is: the base never re-roots it.
+    #[test]
+    fn an_absolute_path_is_kept() {
+        let absolute = std::path::PathBuf::from(MAIN_SEPARATOR.to_string())
+            .join("abs")
+            .join("file");
+        let absolute = absolute.to_str().expect("a UTF-8 scratch path");
+        assert_eq!(
+            expand_path(absolute, Some("/somewhere/else")),
+            std::path::PathBuf::from(absolute),
+            "an absolute path is not joined onto anything"
+        );
+    }
+}

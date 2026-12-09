@@ -200,48 +200,47 @@ filesystem, or a race that cannot be scheduled from a test.
 
 | # | file:line | category | construct | pinned by |
 |---|---|---|---|---|
-| 1 | `features/remote/RemoteView.tsx:353` | **W2** | `copyCode`'s `if (!pairingCode) return` | `RemoteView.test.tsx` :: *says the pairing code could not be copied instead of claiming it was* |
-| 2 | `features/remote/RemoteView.tsx:374` | **W2** | `copyDeviceId`'s `if (!remoteStatus?.desktopId) return` | `RemoteView.test.tsx` :: *says this machine's id could not be copied instead of claiming it was* |
-| 3 | `features/remote-peer/RemotePeersView.tsx:178` | **W2** | `handlePair`'s `if (!link) return` | `RemotePeersView.test.tsx` :: *will not pair an empty link* |
-| 4 | `features/remote-peer/RemoteComposer.tsx:412` | **W2** | `attach`'s `if (held) return` | `RemoteComposer.test.tsx` :: *keeps the caret in the draft when a conversation row is pressed* |
-| 5 | `features/remote-peer/RemoteComposer.tsx:727` | **W2** | text effect's `if (!node) return` | `RemoteComposer.test.tsx` :: *walks the conversation menu upwards, wrapping at the first row* |
-| 6 | `features/remote-peer/RemoteComposer.tsx:778` | **W2** | `chooseReference`'s `if (!referenceQuery) return` | `RemoteComposer.test.tsx` :: *offers that host's conversations after `#` and sends the reference as a link* |
+| 1 | `features/remote/RemoteView.tsx:416` | **W2** | `copyCode`'s `if (!pairingCode) return` | `RemoteView.test.tsx` :: *says the pairing code could not be copied instead of claiming it was* |
+| 2 | `features/remote/RemoteView.tsx:437` | **W2** | `copyDeviceId`'s `if (!remoteStatus?.desktopId) return` | `RemoteView.test.tsx` :: *says this machine's id could not be copied instead of claiming it was* |
+| 3 | `features/remote-peer/RemotePeersView.tsx:190` | **W2** | `handlePair`'s `if (!link) return` | `RemotePeersView.test.tsx` :: *will not pair an empty link* |
+| 4 | `features/remote-peer/RemoteComposer.tsx:578` | **W2** | `attach`'s `if (locked) return` (`locked = held \|\| archived`) | `RemoteComposer.test.tsx` :: *keeps the caret in the draft when a conversation row is pressed* |
+| 5 | `features/remote-peer/RemoteComposer.tsx:1231` | **W2** | text effect's `if (!node) return` | `RemoteComposer.test.tsx` :: *walks the conversation menu upwards, wrapping at the first row* |
+| 6 | `features/remote-peer/RemoteComposer.tsx:1289` | **W2** | `chooseReference`'s `if (!referenceQuery) return` | `RemoteComposer.test.tsx` :: *offers that host's conversations after `#` and sends the reference as a link* |
 | 7 | `features/remote-peer/DeviceChoiceDialog.tsx:104` | **W2** | keydown's `if (!list) return` | `DeviceChoiceDialog.test.tsx` :: *opens this machine with Enter, the row it starts on* |
 | 8 | `features/remote-peer/DeviceChoiceDialog.tsx:107` | **W2** | keydown's `if (rows.length === 0) return` | `DeviceChoiceDialog.test.tsx` :: *walks the rows with the arrows and skips a machine that cannot take work* |
 | 9 | `features/remote-peer/DeviceChoiceDialog.tsx:198` | **W2** | `chosenRows`'s `if (!list) return []` | `DeviceChoiceDialog.test.tsx` :: *leaves a key it does not claim to whatever else answers it* |
-| 10 | `features/remote-peer/RemoteConversationView.tsx:642` | **W2** | `forkAt`'s `if (!message \|\| message.role === "user") return` | `RemoteConversationView.test.tsx` :: *offers no fork on a user entry, nor before any prompt* |
+| 10 | `features/remote-peer/RemoteConversationView.tsx:760` | **W2** | `forkAt`'s `if (!message \|\| message.role === "user") return` | `RemoteConversationView.test.tsx` :: *offers no fork on a user entry, nor before any prompt* |
 | 11 | `features/remote-peer/RemoteStandbyNotice.tsx:50` | **W2** | `take`'s `if (taking) return` | `RemoteConversationView.standby.test.tsx` :: *disables the control while the takeover is in flight* |
 | 12 | `features/remote-peer/RemoteWorkspaceCreateDialog.tsx:42` | **W2** | `submit`'s `if (!trimmed \|\| busy) return` | `RemoteWorkspaceCreateDialog.test.tsx` :: *names the machine it writes to and refuses to submit without a path* |
 | 13 | `features/remote-peer/useRemoteApprovals.ts:155` | **W2** | `readJson`'s `if (typeof value !== "object") return null` | `useRemoteApprovals.test.ts` :: *accepts a request whose body arrived already decoded* |
-| 14 | `features/remote-peer/useRemoteTimeline.ts:380` | **W2** | replay's `if (!isCurrent()) return` | `useRemoteTimeline.test.ts` :: *drops a run log that arrives after the conversation was left* |
-| 15 | `features/remote-peer/useRemoteTimeline.ts:666` | **W2** | session gate in `processEvent`: `if (readString(payload, "sessionId") !== sessionId)` then `return` | `useRemoteTimeline.test.ts` :: *ignores a pushed event that names another conversation* |
-| 16 | `features/remote-peer/useRemoteTimeline.ts:750` | **W5** | `() => !cancelled` passed as the read's `isCurrent` | `useRemoteTimeline.test.ts` :: *re-reads the record when a referenced body cannot be fetched* |
-| 17 | `features/remote-peer/useRemoteTimeline.ts:834` | **W2** | `settleRunsInPage`'s `if (!streams) return` | `useRemoteTimeline.test.ts` :: *reads history on open and exposes what it read* |
-| 18 | `features/remote-peer/useRemoteTimeline.ts:879` | **W2** | `readRaw`'s `if (typeof value !== "object") return null` | `useRemoteTimeline.test.ts` :: *re-encodes a decoded body and ignores an absent one* |
-| 19 | `features/remote-peer/useRemoteTimeline.ts:889` | **W8** | `readRaw`'s `catch { return null }` | `useRemoteTimeline.test.ts` :: *re-encodes a decoded body and ignores an absent one* |
-| 20 | `features/remote-peer/useRemoteTimeline.ts:992` | **W2** | `readJson`'s non-object `return null` | `useRemoteTimeline.test.ts` :: *drops a frame whose payload or fields are the wrong shape* |
-| 21 | `features/remote-peer/useRemoteTimeline.ts:995` | **W2** | `readJson`'s `if (typeof field !== "string") return field ?? null` | `useRemoteTimeline.test.ts` :: *re-encodes a decoded body and ignores an absent one* |
-| 22 | `features/remote-peer/useRemoteTimeline.ts:1000` | **W8** | `readJson`'s `catch { return null }` | `useRemoteTimeline.test.ts` :: *re-encodes a decoded body and ignores an absent one* |
-| 23 | `features/settings/CustomProviderDialog.tsx:233` | **W2** | `detectThinkingLevels`'s `if (!onProbe) return` | `CustomProviderDialog.probe.test.tsx` :: *has no detect control when the provider is not reachable from here* |
-| 24 | `features/settings/CustomProviderDialog.tsx:303` | **W2** | post-loop `if (probeRunRef.current !== runId) return` | `CustomProviderDialog.probe.test.tsx` :: *drops a failed level probe that arrives after the dialog closed* |
-| 25 | `features/settings/UpdatePage.tsx:82` | **W2** | `handleInstall`'s `if (!status?.hasUpdate) return` | `UpdatePage.flow.test.tsx` :: *offers the install control only while an update exists* |
-| 26 | `features/settings/UpdatePage.tsx:145` | **W2** | `handleRepairAcknowledgement`'s `if (!recovery) return` | `UpdatePage.flow.test.tsx` :: *treats a refused acknowledgement as a no-op, not as an error* |
-| 27 | `components/layout/OnboardingGate.tsx:217` | **W2** | `handleStart`'s `if (starting) return` — the start control is disabled while a login is in flight | `src/components/layout/OnboardingGate.test.tsx` :: *locks the gate and offers Cancel while a login is in flight* |
-| 28 | `features/agent/ApprovalPrompt.tsx:97` | **W2** | `decide`'s `if (deciding) return` — both answers carry `disabled={deciding}` | `src/features/agent/ApprovalPrompt.test.tsx` :: *approves and rejects once, showing the in-flight label* |
-| 29 | `features/agent/ApprovalPrompt.tsx:143` | **W2** | `confirmCapabilityRules`' `if (deciding \|\| !saveSuggestion?.rules) return` — the confirm control renders only with rules, and is disabled while deciding | `src/features/agent/ApprovalPrompt.test.tsx` :: *saves an edited workspace rule and then approves once* |
-| 30 | `features/agent/runtime/useThreadCompaction.ts:31` | **W2** | `compact`'s `if (!thread) return` — the compact action is offered only for a live thread | `src/features/agent/runtime/useThreadCompaction.test.ts` :: *settles cancellation while the request is still pending and handles a late rejection* |
-| 31 | `features/agent/useQuestionNav.ts:189` | **W2** | `landingOffset`'s `if (!container) return null` — the nav control is rendered with the scrolling container it measures | `src/features/agent/useQuestionNav.test.ts` (the container is a mount precondition of every case) |
-| 32 | `features/artifacts/ArtifactsPanel.tsx:58` | **W2** | `handleUpload`'s `if (uploading) return` — the upload control is disabled while an upload is outstanding | `src/features/artifacts/ArtifactsPanel.test.tsx` (the picker is only reachable while idle) |
-| 33 | `features/artifacts/ArtifactsPanel.tsx:166` | **W2** | `handleAttach`'s `if (!artifact.path) return` — the *Attach* menu row is built only when `artifact.path` is set | `src/features/artifacts/ArtifactsPanel.test.tsx` (the row does not exist without a path) |
-| 34 | `features/artifacts/PdfPreview.tsx:102` | **W2** | the render effect's `if (cancelled \|\| !container) return` — `cancelled` is the effect's own cleanup flag, which takes the container with it | `src/features/artifacts/PdfPreview.test.tsx` :: *keeps both buttons disabled for a single-page document* |
-| 35 | `features/skills/SkillsView.tsx:217` | **W2** | `runUninstall`'s `if (!skill) return` — the row's uninstall control exists only for a skill in `displayedInstalled` | `src/features/skills/SkillsView.test.tsx` (the menu is drawn from that list) |
-| 36 | `features/skills/SkillsView.tsx:249` | **W2** | `upgradeAll`'s `if (skillUpgrades.length === 0) return` — the upgrade-all control is disabled on the same count | `src/features/skills/SkillsView.test.tsx` :: *shows a spinner while an install request is in flight* |
-| 37 | `features/terminal/TerminalView.tsx:74` | **W2** | the mount effect's `if (!container) return` — a mount effect runs after the commit that attached the ref | `src/features/terminal/TerminalView.test.tsx` (every case mounts the container) |
-| 38 | `features/markdown/streamingMarkdownBlocks.ts:95` | **W5** | `tableCheckpoint`'s `if (bodyStart === undefined \|\| tailStart === undefined) return null` — both offsets are read from `children[1].position.start.offset` after a `children.length < 2` guard, so they are undefined only together, only for a child the parser left without a position | `src/features/markdown/streamingMarkdown.worker.test.ts` (the checkpoint path is exercised there) |
-| 39 | `components/layout/hooks/useRemotePeers.ts:467` | **W2** | `readNumber`'s `if (typeof value !== "object" \|\| value === null) return null` — the payload is rejected by the version gate before this reader runs | `src/components/layout/hooks/useRemotePeers.test.tsx` (payload-shape cases) |
-| 40 | `features/agent/composer/ComposerControls.tsx:28` | **W2** | `stepRing`'s `if (ring.length === 0) return undefined` — every caller is bound behind `modelOptions.length > 1` / `thinkingRing.length > 1` (`:104`, `:115`) | `src/features/agent/composer/ComposerControls.test.tsx` (the keyboard pairs only exist with more than one value) |
-| 41 | `features/filetree/FileTreePanel.tsx:97` | **W2** | `handleOpenFile`'s `if (entry.isDir) return` — the row's own click dispatches by kind (`entry.isDir ? tree.toggle(...) : onOpenFile(entry)`, `FileTreeNode.tsx:52-58`), so a directory never reaches this handler | `src/features/filetree/FileTreePanel.test.tsx` (a folder row expands, a file row opens) |
-| 42 | `features/tasks/timezoneChoice.ts:140` | **W8** | `if (!name) return zone` — the producer (`Intl.DateTimeFormat…formatToParts`) never omits the `timeZoneName` part: measured 418 zones × 6 locales = 2508 combinations on this ICU, **0** without it (`coverage/2026-11/after/web2/tz-probe.mjs`); the thrown-formatter case is the `catch` above | `src/features/tasks/timezoneChoice.test.ts` :: *offers a zone the runtime does not know when a task already stores it* (the identifier fallback: an unknown zone reaches the `catch`, not this arm)  |
+| 14 | `features/remote-peer/useRemoteTimeline.ts:453` | **W2** | replay's `if (!isCurrent()) return` | `useRemoteTimeline.test.ts` :: *drops a run log that arrives after the conversation was left* |
+| 15 | `features/remote-peer/useRemoteTimeline.ts:810` | **W2** | session gate in `processEvent`: `if (readString(payload, "sessionId") !== sessionId)` then `return` | `useRemoteTimeline.test.ts` :: *ignores a pushed event that names another conversation* |
+| 16 | `features/remote-peer/useRemoteTimeline.ts:917` | **W5** | `() => !cancelled` passed as the read's `isCurrent` | `useRemoteTimeline.test.ts` :: *re-reads the record when a referenced body cannot be fetched* |
+| 17 | `features/remote-peer/useRemoteTimeline.ts:1075` | **W2** | `readRaw`'s `if (typeof value !== "object") return null` | `useRemoteTimeline.test.ts` :: *re-encodes a decoded body and ignores an absent one* |
+| 18 | `features/remote-peer/useRemoteTimeline.ts:1085` | **W8** | `readRaw`'s `catch { return null }` | `useRemoteTimeline.test.ts` :: *re-encodes a decoded body and ignores an absent one* |
+| 19 | `features/remote-peer/useRemoteTimeline.ts:1188` | **W2** | `readJson`'s non-object `return null` | `useRemoteTimeline.test.ts` :: *drops a frame whose payload or fields are the wrong shape* |
+| 20 | `features/remote-peer/useRemoteTimeline.ts:1191` | **W2** | `readJson`'s `if (typeof field !== "string") return field ?? null` | `useRemoteTimeline.test.ts` :: *re-encodes a decoded body and ignores an absent one* |
+| 21 | `features/remote-peer/useRemoteTimeline.ts:1196` | **W8** | `readJson`'s `catch { return null }` | `useRemoteTimeline.test.ts` :: *re-encodes a decoded body and ignores an absent one* |
+| 22 | `features/settings/CustomProviderDialog.tsx:242` | **W2** | `detectThinkingLevels`'s `if (!onProbe) return` | `CustomProviderDialog.probe.test.tsx` :: *has no detect control when the provider is not reachable from here* |
+| 23 | `features/settings/CustomProviderDialog.tsx:316` | **W2** | post-loop `if (probeRunRef.current !== runId) return` | `CustomProviderDialog.probe.test.tsx` :: *drops a failed level probe that arrives after the dialog closed* |
+| 24 | `features/settings/UpdatePage.tsx:91` | **W2** | `handleInstall`'s `if (!status?.hasUpdate) return` | `UpdatePage.flow.test.tsx` :: *offers the install control only while an update exists* |
+| 25 | `features/settings/UpdatePage.tsx:154` | **W2** | `handleRepairAcknowledgement`'s `if (!recovery) return` | `UpdatePage.flow.test.tsx` :: *treats a refused acknowledgement as a no-op, not as an error* |
+| 26 | `components/layout/OnboardingGate.tsx:209` | **W2** | `handleStart`'s `if (starting) return` — the start control is disabled while a login is in flight | `src/components/layout/OnboardingGate.test.tsx` :: *locks the gate and offers Cancel while a login is in flight* |
+| 27 | `features/agent/ApprovalPrompt.tsx:97` | **W2** | `decide`'s `if (deciding) return` — both answers carry `disabled={deciding}` | `src/features/agent/ApprovalPrompt.test.tsx` :: *approves and rejects once, showing the in-flight label* |
+| 28 | `features/agent/ApprovalPrompt.tsx:143` | **W2** | `confirmCapabilityRules`' `if (deciding \|\| !saveSuggestion?.rules) return` — the confirm control renders only with rules, and is disabled while deciding | `src/features/agent/ApprovalPrompt.test.tsx` :: *saves an edited workspace rule and then approves once* |
+| 29 | `features/agent/runtime/useThreadCompaction.ts:31` | **W2** | `compact`'s `if (!thread) return` — the compact action is offered only for a live thread | `src/features/agent/runtime/useThreadCompaction.test.ts` :: *settles cancellation while the request is still pending and handles a late rejection* |
+| 30 | `features/agent/useQuestionNav.ts:200` | **W2** | `landingOffset`'s `if (!container) return null` — the nav control is rendered with the scrolling container it measures | `src/features/agent/useQuestionNav.test.ts` (the container is a mount precondition of every case) |
+| 31 | `features/artifacts/ArtifactsPanel.tsx:58` | **W2** | `handleUpload`'s `if (uploading) return` — the upload control is disabled while an upload is outstanding | `src/features/artifacts/ArtifactsPanel.test.tsx` (the picker is only reachable while idle) |
+| 32 | `features/artifacts/ArtifactsPanel.tsx:166` | **W2** | `handleAttach`'s `if (!artifact.path) return` — the *Attach* menu row is built only when `artifact.path` is set | `src/features/artifacts/ArtifactsPanel.test.tsx` (the row does not exist without a path) |
+| 33 | `features/artifacts/PdfPreview.tsx:102` | **W2** | the render effect's `if (cancelled \|\| !container) return` — `cancelled` is the effect's own cleanup flag, which takes the container with it | `src/features/artifacts/PdfPreview.test.tsx` :: *keeps both buttons disabled for a single-page document* |
+| 34 | `features/skills/SkillsView.tsx:217` | **W2** | `runUninstall`'s `if (!skill) return` — the row's uninstall control exists only for a skill in `displayedInstalled` | `src/features/skills/SkillsView.test.tsx` (the menu is drawn from that list) |
+| 35 | `features/skills/SkillsView.tsx:249` | **W2** | `upgradeAll`'s `if (skillUpgrades.length === 0) return` — the upgrade-all control is disabled on the same count | `src/features/skills/SkillsView.test.tsx` :: *shows a spinner while an install request is in flight* |
+| 36 | `features/terminal/TerminalView.tsx:82` | **W2** | the mount effect's `if (!container) return` — a mount effect runs after the commit that attached the ref | `src/features/terminal/TerminalView.test.tsx` (every case mounts the container) |
+| 37 | `features/markdown/streamingMarkdownBlocks.ts:104` | **W5** | `tableCheckpoint`'s `if (bodyStart === undefined \|\| tailStart === undefined) return null` — both offsets are read from `children[1].position.start.offset` after a `children.length < 2` guard, so they are undefined only together, only for a child the parser left without a position | `src/features/markdown/streamingMarkdown.worker.test.ts` (the checkpoint path is exercised there) |
+| 38 | `components/layout/hooks/useRemotePeers.ts:612` | **W2** | `readNumber`'s `if (typeof value !== "object" \|\| value === null) return null` — the payload is rejected by the version gate before this reader runs | `src/components/layout/hooks/useRemotePeers.test.tsx` (payload-shape cases) |
+| 39 | `features/agent/composer/ComposerControls.tsx:42` | **W2** | `stepRing`'s `if (ring.length === 0) return undefined` — every caller is bound behind `modelOptions.length > 1` / `thinkingRing.length > 1` (`:104`, `:115`) | `src/features/agent/composer/ComposerControls.test.tsx` (the keyboard pairs only exist with more than one value) |
+| 40 | `features/filetree/FileTreePanel.tsx:108` | **W2** | `handleOpenFile`'s `if (entry.isDir) return` — the row's own click dispatches by kind (`entry.isDir ? tree.toggle(...) : onOpenFile(entry)`, `FileTreeNode.tsx:52-58`), so a directory never reaches this handler | `src/features/filetree/FileTreePanel.test.tsx` (a folder row expands, a file row opens) |
+| 41 | `features/tasks/timezoneChoice.ts:140` | **W8** | `if (!name) return zone` — the producer (`Intl.DateTimeFormat…formatToParts`) never omits the `timeZoneName` part: measured 418 zones × 6 locales = 2508 combinations on this ICU, **0** without it (`coverage/2026-11/after/web2/tz-probe.mjs`); the thrown-formatter case is the `catch` above | `src/features/tasks/timezoneChoice.test.ts` :: *offers a zone the runtime does not know when a task already stores it* (the identifier fallback: an unknown zone reaches the `catch`, not this arm)  |
 
 ## 1. The three "same condition disables the control, so the guard never fires" rows
 
@@ -305,7 +304,7 @@ guard's condition is a subset of the `disabled`/branch condition. If it is not a
 subset, the guard is a work item, not a waiver — that is how
 `TasksView:376` was reclassified from waiver to work item in the sibling lane.
 
-## 2. `RemoteComposer.tsx:727` — W2 (the field is always drawn)
+## 2. `RemoteComposer.tsx:1231` — W2 (the field is always drawn)
 
 ```tsx
 // RemoteComposer.tsx:724-728
@@ -327,7 +326,7 @@ textarea is present. If any of them removed it, this row must become a test.
 The nearest real risk — a *remount* between effects — cannot happen, because the
 effect's dependency is `[text]`, not the component's lifetime.
 
-## 3. `RemoteComposer.tsx:778` and `useRemoteTimeline.ts:666` — W2 (a second guard on the same fact)
+## 3. `RemoteComposer.tsx:1289` and `useRemoteTimeline.ts:810` — W2 (a second guard on the same fact)
 
 ```tsx
 // RemoteComposer.tsx:711 — the menu exists only when there is a query
@@ -394,7 +393,7 @@ and count `[role=dialog] button:not(:disabled)`; if the count can reach 0, row 8
 becomes a work item. The two tests named in the table do exactly this walk (an
 unavailable machine is skipped, Enter opens the row it starts on).
 
-## 5. `RemoteConversationView.tsx:642` — W2 (the fork control is drawn only on replies)
+## 5. `RemoteConversationView.tsx:760` — W2 (the fork control is drawn only on replies)
 
 ```tsx
 // RemoteConversationView.tsx:640-642
@@ -618,7 +617,7 @@ string. The arm exists for a caller that passes the *wire* payload straight to
 `processEvent` is inside the hook and `:751` rebuilds the payload, so this again
 needs a production entry point.
 
-## 8. `CustomProviderDialog.tsx:303` — W2 (two guards between the loop and it)
+## 8. `CustomProviderDialog.tsx:316` — W2 (two guards between the loop and it)
 
 ```ts
 // 279-303
@@ -657,7 +656,7 @@ the dialog is closed*, which resolves a level probe after the effect bumped
 `probeRunRef`. The pair `:302/:303` therefore reads `0/0` not because the
 condition never ran but because nothing can make it true.
 
-## 9. `UpdatePage.tsx:82/145` — W2, and one arm that *was* reachable
+## 9. `UpdatePage.tsx:91/154` — W2, and one arm that *was* reachable
 
 ```tsx
 // 80-82
@@ -724,3 +723,71 @@ The 26 rows are asserted to still read `DA:0` by this check; a row that reads `1
 means the code changed under it (the guard was removed or a branch opened) and
 the row should be deleted rather than kept. That is the same "no stale rows" rule
 the ledger applies to every module.
+
+---
+
+# 2026-12-09 复核（本轮）— 远端 / 设置组
+
+同一次全量运行（`coverage/2026-12/web/final/raw/lcov.info`，Node v26.3.0，456 files /
+6494 tests 全绿，墙钟 21 s）既覆盖本组，也覆盖布局组；命令与口径见 `web.md` 末尾的
+「2026-12-09 复核」。**本组本轮没有单独跑过子集**：只认全量 lcov 的 `DA:0`，子集运行会把本文件
+以外用例覆盖到的行报成未覆盖，数字不可比。
+
+## 台账审计：42 行里 17 行的行号已经不存在
+
+| 状态 | 条数 |
+|---|---|
+| 该行现在有命中（记录失效） | 10 |
+| 该行仍是 `DA:x,0`（豁免成立） | 15 |
+| **没有 DA 记录（行号漂移，原文无法复验）** | **17** |
+
+漂移的 17 条集中在 `useRemoteTimeline.ts`（6 条：`380/666/879/889/992/995/1000` 里
+只剩 2 条仍在原位）、`RemoteComposer.tsx`（`412/727`）、`RemotePeersView.tsx:178`、
+`RemoteConversationView.tsx:642`、`CustomProviderDialog.tsx:233`、`useQuestionNav.ts:189`、
+`TerminalView.tsx:74`、`useRemotePeers.ts:467`、`ComposerControls.tsx:28`、`FileTreePanel.tsx:97`。
+这 17 条标 **OPEN：需重锚**，本轮不作为证据引用；复验命令：
+
+```bash
+python3 coverage/2026-12/web/waiver-audit.py \
+  coverage/2026-12/web/final/raw/lcov.info --docs docs/testing/coverage-waivers-2026-11
+```
+
+## 本组剩余行（本轮实测）
+
+| 文件 | 剩余 | 分类 |
+|---|---|---|
+| `features/remote-peer/RemoteComposer.tsx` | 30 | **未分类（OPEN）** — 上一版表格里 `412/727/778` 三行已漂移，整文件需重读 |
+| `features/terminal/TerminalView.tsx` | 10 | **未分类（OPEN）** |
+| `features/remote-peer/useRemoteTimeline.ts` | 8 | **未分类（OPEN）** — 具体行 `453/810/917/1075/1085/1188/1191/1196` 全部与上一版表格不同 |
+| `components/layout/hooks/useRemotePeers.ts` | 8 | **未分类（OPEN）** — `214/397/612/905/918/930/931/961` |
+| `features/remote/RemoteView.tsx` | 3 | 未分类（OPEN） |
+| `features/remote-peer/DeviceChoiceDialog.tsx` | 3 | `104/107/198` 仍在原位，上一版的 W2 判据（三个臂由对话框自身形状关闭）**未被推翻**，保留 |
+| `features/agent/ApprovalPrompt.tsx` | 3 | `97/143` 仍在原位（W2）；`117` 是新出现的，未读 |
+| 余下 20 个文件 | 各 1-2 | 未分类（OPEN） |
+
+本组本轮**没有新增行**：它的 80 行远端文件 + 约 40 行设置/技能/任务/工件行没有一行
+被本轮改动碰到，`before → final` 的 187 行全部落在布局组（见 `web.md`）。
+
+
+## 2026-12-09 第二轮复核（`test/cov2-web`，第 2 轮）
+
+上一版这 42 条里 37 条按行号已经无法复验（源码改过）。本轮按当前源码逐条重锚，结果写在
+`web.md` 的「2026-12-09 第二轮复核」一节，这里只记本文件自己的账：
+
+- **重锚 26 条**：每条的构造都在当前源码里定位到，新行在本轮 lcov 里是 `DA:0`
+  （例：`RemoteView.tsx:353→416`、`useRemoteTimeline.ts:992→1188`、`FileTreePanel.tsx:97→108`）。
+- **退役 1 条**：`useRemoteTimeline.ts:834`（`settleRunsInPage` 的 `if (!streams) return`）——
+  该函数现在用 `streams?.knownRuns()`，构造已不存在。行号留下的 41 条是 26 + 15。
+- **保留 15 条**：仍是 `DA:0`，豁免原样成立。
+- **改判 1 条**的构造文字：`RemoteComposer.tsx:412→578`，守卫现在是 `if (locked) return`，
+  `locked = held || archived`（`archived` 也拒绝 attach，这一点比旧文字更严）。
+
+审计（对第二轮收工的 lcov，本文件 41 行 + `web.md` 41 行）：
+
+```
+rows 82  closed 0  missed 82  drifted 0
+```
+
+`closed 0` 在这一轮是**真的**：开工时脚本报的 10 条"已命中"里，9 条是同一守卫上移一两行后
+旧行号落在签名上（`RemoteComposer.tsx:778→1289`、`CustomProviderDialog.tsx:303→316`、
+`UpdatePage.tsx:82→91`…），只有 `useRemoteTimeline.ts:834` 是真退役。判据与证据见 `web.md`。

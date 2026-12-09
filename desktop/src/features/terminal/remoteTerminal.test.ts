@@ -339,6 +339,196 @@ describe("input", () => {
   });
 });
 
+describe("the polling link's own lifetime", () => {
+  it("rides out a failed read instead of closing the shell", async () => {
+    vi.useFakeTimers();
+    script([page("", 0, { start: 0 }), new Error("REQUEST_FAILED: the host hiccupped"), page("ok", 2)]);
+    const { handlers: options, record } = handlers();
+    const link = await remoteTerminalTransport("desk-b").open("term-1", -1, options, new AbortController().signal);
+
+    // One idle poll fails, the next one has bytes: a transient failure must not
+    // cost the user their shell.
+    await vi.advanceTimersByTimeAsync(300);
+    await vi.advanceTimersByTimeAsync(300);
+
+    expect(record.bytes, "the page after the failure still arrives").toEqual(["ok"]);
+    expect(record.closes, "a single failure is not a close").toEqual([]);
+
+    link.close();
+    vi.useRealTimers();
+  });
+
+  it("re-attaches once the host has refused three reads in a row", async () => {
+    vi.useFakeTimers();
+    script([
+      page("", 0, { start: 0 }),
+      new Error("REQUEST_FAILED: 1"),
+      new Error("REQUEST_FAILED: 2"),
+      new Error("REQUEST_FAILED: 3"),
+    ]);
+    const { handlers: options, record } = handlers();
+    await remoteTerminalTransport("desk-b").open("term-1", -1, options, new AbortController().signal);
+
+    await vi.advanceTimersByTimeAsync(300);
+    await vi.advanceTimersByTimeAsync(300);
+    await vi.advanceTimersByTimeAsync(300);
+
+    expect(record.closes, "the view re-attaches from the last cursor it applied").toEqual([4408]);
+    expect(record.missing, "a refused read is not a vanished shell").toBe(0);
+    vi.useRealTimers();
+  });
+
+  it("stops polling the moment the link is closed", async () => {
+    vi.useFakeTimers();
+    script([page("", 0, { start: 0 })]);
+    const { handlers: options } = handlers();
+    const link = await remoteTerminalTransport("desk-b").open("term-1", -1, options, new AbortController().signal);
+    const reads = () => request.mock.calls.filter(call => call[1].type === "terminal_read").length;
+    const attached = reads();
+
+    link.close();
+    await vi.advanceTimersByTimeAsync(600);
+
+    expect(reads(), "a closed link leaves no poll behind").toBe(attached);
+    vi.useRealTimers();
+  });
+
+  it("ignores an empty write and a write after close", async () => {
+    vi.useFakeTimers();
+    script([page("", 0, { start: 0 })]);
+    const { handlers: options } = handlers();
+    const link = await remoteTerminalTransport("desk-b").open("term-1", -1, options, new AbortController().signal);
+
+    link.write("");
+    await vi.advanceTimersByTimeAsync(30);
+    expect(request.mock.calls.filter(call => call[1].type === "terminal_write"), "an empty write is not a round trip").toHaveLength(0);
+
+    link.close();
+    link.write("x");
+    await vi.advanceTimersByTimeAsync(30);
+    expect(request.mock.calls.filter(call => call[1].type === "terminal_write"), "a closed link sends nothing").toHaveLength(0);
+    vi.useRealTimers();
+  });
+
+  it("drops a pending batch when the shell closes the link", async () => {
+    vi.useFakeTimers();
+    script([page("", 0, { start: 0 })]);
+    const { handlers: options } = handlers();
+    const link = await remoteTerminalTransport("desk-b").open("term-1", -1, options, new AbortController().signal);
+
+    link.write("x");
+    link.close();
+    await vi.advanceTimersByTimeAsync(30);
+
+    expect(request.mock.calls.filter(call => call[1].type === "terminal_write"), "the queued keystroke dies with the link").toHaveLength(0);
+    vi.useRealTimers();
+  });
+
+  it("delivers nothing after a close that raced an in-flight read", async () => {
+    vi.useFakeTimers();
+    let resolveRead!: (value: unknown) => void;
+    let reads = 0;
+    request.mockImplementation(async (_desktopId: string, command: { type: string }) => {
+      if (command.type === "terminal_read") {
+        reads += 1;
+        if (reads === 1)
+          return page("", 0, { start: 0 });
+        return new Promise((resolve) => {
+          resolveRead = resolve;
+        });
+      }
+      return {};
+    });
+    const { handlers: options, record } = handlers();
+    const link = await remoteTerminalTransport("desk-b").open("term-1", -1, options, new AbortController().signal);
+
+    await vi.advanceTimersByTimeAsync(300);
+    expect(reads, "the idle poll is in flight").toBe(2);
+
+    link.close();
+    resolveRead({ data: "", cursor: 0, exitCode: 0, start: 0, status: "exited" });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(record.closes, "the close already reported, so the late exit does not report twice").toEqual([]);
+    vi.useRealTimers();
+  });
+
+  it("stops cleanly when the exit lands on a keystroke still waiting to be sent", async () => {
+    vi.useFakeTimers();
+    let reads = 0;
+    let resolveRead!: (value: unknown) => void;
+    request.mockImplementation(async (_desktopId: string, command: { type: string }) => {
+      if (command.type === "terminal_read") {
+        reads += 1;
+        if (reads === 1)
+          return page("", 0, { start: 0 });
+        return new Promise((resolve) => {
+          resolveRead = resolve;
+        });
+      }
+      return {};
+    });
+    const { handlers: options, record } = handlers();
+    const link = await remoteTerminalTransport("desk-b").open("term-1", -1, options, new AbortController().signal);
+
+    await vi.advanceTimersByTimeAsync(300);
+    link.write("x");
+    resolveRead({ data: "", cursor: 0, start: 0, status: "exited" });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(record.closes, "the exit closes the link once").toEqual([1000]);
+    await vi.advanceTimersByTimeAsync(50);
+    expect(request.mock.calls.filter(call => call[1].type === "terminal_write"), "the batched keystroke is dropped, not sent into a dead shell").toHaveLength(0);
+    vi.useRealTimers();
+  });
+
+  it("stays quiet when a read fails after the user closed the link", async () => {
+    vi.useFakeTimers();
+    let reads = 0;
+    let rejectRead!: (cause: unknown) => void;
+    request.mockImplementation(async (_desktopId: string, command: { type: string }) => {
+      if (command.type === "terminal_read") {
+        reads += 1;
+        if (reads === 1)
+          return page("", 0, { start: 0 });
+        return new Promise((_resolve, reject) => {
+          rejectRead = reject;
+        });
+      }
+      return {};
+    });
+    const { handlers: options, record } = handlers();
+    const link = await remoteTerminalTransport("desk-b").open("term-1", -1, options, new AbortController().signal);
+
+    await vi.advanceTimersByTimeAsync(300);
+    link.close();
+    rejectRead(new Error("REQUEST_FAILED: host went away"));
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(record.missing, "a failure after close is not reported as a vanished shell").toBe(0);
+    expect(record.closes, "the close already reported, so the failure adds nothing").toEqual([]);
+    vi.useRealTimers();
+  });
+
+  it("sizes the shell through the registry route", async () => {
+    vi.useFakeTimers();
+    script([page("", 0, { start: 0 })]);
+    const { handlers: options } = handlers();
+    const link = await remoteTerminalTransport("desk-b").open("term-1", -1, options, new AbortController().signal);
+
+    await remoteTerminalTransport("desk-b").resize("term-1", 120, 40);
+
+    expect(request, "a resize is an update, not a re-attach").toHaveBeenCalledWith("desk-b", {
+      cols: 120,
+      rows: 40,
+      terminalId: "term-1",
+      type: "terminal_update",
+    }, "list");
+    link.close();
+    vi.useRealTimers();
+  });
+});
+
 describe("remoteTerminalError", () => {
   it("splits the host's coded sentence into the code and the message", () => {
     const error = remoteTerminalError(new Error("CAPACITY_EXCEEDED: at most 8 terminals"));
