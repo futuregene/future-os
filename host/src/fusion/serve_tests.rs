@@ -34,6 +34,13 @@ struct Admission {
 }
 
 impl Admission {
+    /// The scope `execute` builds for this fixture's handshake
+    /// (`database_id:agent_instance_id:config_revision`, `fusion.rs:175`) — the
+    /// prefix of every health and circuit key, so a test that opens one has to
+    /// name it. It mirrors [`Self::script_handshake`]; a drift there shows up as
+    /// the circuit never taking effect, which the assertions catch.
+    const SCOPE: &'static str = "db-1:mock-agent:7";
+
     fn new(tag: &str) -> Self {
         let home = HomeGuard::new(tag);
         // The health cache and cooldowns are process-global with a 60 s TTL, so
@@ -60,6 +67,21 @@ impl Admission {
             store,
             agent,
         }
+    }
+
+    /// The same fixture with a policy saved before the row is prepared — the
+    /// only way to run a panel the default settings never produce.
+    fn new_with(tag: &str, configuration: future_fusion::Configuration) -> Self {
+        let fixture = Self::new(tag);
+        fixture
+            .store
+            .update_settings(future_fusion::SettingsPatch {
+                expected_revision: 0,
+                enabled: None,
+                configuration: Some(configuration),
+            })
+            .expect("save the fixture policy");
+        fixture
     }
 
     /// Prepare a row *without* admitting it: the loop may only see it once the
@@ -829,6 +851,96 @@ async fn an_unreachable_moderator_skips_every_participant_it_would_consult() {
         skipped.iter().all(|step| step.status == "skipped"
             && step.error.as_deref() == Some("moderator_unavailable")),
         "every participant is skipped for the same reason: {skipped:?}"
+    );
+    assert!(
+        !fx.agent
+            .requests()
+            .iter()
+            .any(|(command, data)| command == "prompt"
+                && data.contains(super::fixture::FusionFixture::ANALYSIS_PROMPT)),
+        "the analysis prompt was never sent: {:?}",
+        fx.agent.requests()
+    );
+}
+
+/// The default policy with the panel moved onto a provider of its own, so a
+/// tripped circuit silences the participants without silencing the moderator
+/// whose readiness probe has to pass before anything is dispatched.
+fn panel_on_its_own_provider() -> future_fusion::Configuration {
+    let mut configuration = future_fusion::Configuration::default();
+    for (index, profile) in configuration.panel.iter_mut().enumerate() {
+        profile.model = format!("panel/advisor-{}", index + 1);
+    }
+    configuration
+}
+
+/// An open circuit is checked before an attempt is assembled and again at the
+/// top of the retry loop, so a provider known to be down costs no prompt: each
+/// participant is recorded as skipped and the run degrades.
+#[tokio::test]
+async fn an_open_panel_circuit_is_skipped_before_any_prompt_is_dispatched() {
+    let _lock = mock_agent_lock();
+    let fx = Admission::new_with("serve_circuit", panel_on_its_own_provider());
+    let (stop, handle, _canary) = started(&fx).await;
+    let run = fx.prepare("call-circuit");
+    fx.capture_snapshot(&run);
+    fx.script_handshake(&run, "db-1");
+    fx.script_whole_run();
+    // The moderator stays on `future`, whose health and circuit this leaves
+    // alone; only the panel's provider is down before the run is admitted.
+    super::resilience::declare_provider_down("panel");
+    // The declaration must be visible through the very function the product
+    // calls; if it is not, the arms below cannot be reached at all.
+    let probe =
+        super::resilience::Runtime::new(&fx.store, "owner-1", &run, Admission::SCOPE.to_string())
+            .expect("a probe runtime");
+    assert!(
+        probe.ensure_provider("panel/advisor-1").is_err(),
+        "a declared-down provider is refused"
+    );
+    assert!(
+        probe.ensure_provider("future/qwen3.8-flash").is_ok(),
+        "the moderator's provider is untouched"
+    );
+    fx.ready(&run);
+
+    let deadline = Instant::now() + Duration::from_secs(120);
+    let mut last = String::new();
+    while Instant::now() < deadline {
+        let row = fx.store.get(&run.id).expect("the run row");
+        last = format!(
+            "status={} phase={} error={:?}",
+            row.status, row.phase, row.error
+        );
+        if row.status != "queued" && row.status != "claimed" && row.status != "running" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let status = fx.store.get(&run.id).expect("the run row").status;
+
+    stop.store(true, Ordering::Release);
+    handle
+        .await
+        .expect("the loop returns")
+        .expect("admission stops cleanly");
+
+    let steps = fx.store.steps(&run.id).expect("steps");
+    assert_eq!(status, "failed", "observed: {last}\nsteps: {steps:?}");
+    let analysing: Vec<&_> = steps
+        .iter()
+        .filter(|step| step.phase == "analyzing")
+        .collect();
+    assert_eq!(
+        analysing.len(),
+        3,
+        "one refusal per participant, none dispatched: {steps:?}"
+    );
+    assert!(
+        analysing.iter().all(|step| step.status == "skipped"
+            && step.error.as_deref() == Some("step_skipped")
+            && step.failure_kind == Some(FailureKind::CircuitOpen)),
+        "every participant is skipped for the open circuit: {analysing:?}"
     );
     assert!(
         !fx.agent
