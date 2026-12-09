@@ -175,8 +175,21 @@ mod tests {
         }
     }
 
-    #[test]
-    fn path_prints_the_component_file_under_the_effective_home() {
+    /// The printed path is the component's file under the home in effect.
+    ///
+    /// Held under [`crate::test_env::lock_env`] with a home of its own, because
+    /// the root is read here at two instants — once for the expectation, once
+    /// inside `run` — while 130-odd tests in this binary repoint `FUTURE_HOME`
+    /// for their duration. Both of those tests take the lock, so this one must
+    /// too: without it the second read lands on another test's tempdir and the
+    /// assertion blames the product for the race. Measured 2026-12-09 — two of
+    /// four full-suite passes failed here on exactly that, with
+    /// `/var/folders/…/.tmpXXXX/.future/agent/logs/agent.log` printed against
+    /// the `target/test-home` root this test had read a moment earlier.
+    #[tokio::test]
+    async fn path_prints_the_component_file_under_the_effective_home() {
+        let _guard = crate::test_env::lock_env().await;
+        let _home = crate::test_env::EnvGuard::temp_home();
         let root: PathBuf = future_rpc::home::future_home();
         for (component, relative) in [
             ("cli", ["cli", "logs", "cli.log"]),
