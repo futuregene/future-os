@@ -1377,6 +1377,62 @@ Two consequences the lane has to live with, both now recorded:
    else, or the number is a draw from a distribution. The honest target is the named-row ledger
    with every row either covered or exempted, which is what this file already is.
 
+## Wave 65: the stall has a mechanism (the global HOME lock), and the merge dropped two refusals
+
+**The two unattributed standalone failures.** At the wave-64 tip the branch kept *both* delivery
+modules — upstream's (`Fixture`/`run_call`, which calls `ensure_mock_agent`) and this branch's
+(`running_run`, which opens a real `Store`). Two runs then failed or hung and the failing name was
+lost to a `| grep`. In this wave's merge the duplicate was dropped (upstream's kept, this branch's
+file-tool and recursion assertions re-added on their own), and **two consecutive standalone runs
+were green**: `3 282 passed / 0 failed / 7 ignored` in **148.86 s** and **151.99 s**.
+
+**The third run stalled, and that was measured, not shrugged at.** Started alongside
+`cargo clippy --all-targets` at load 19, it printed 31 `has been running for over 60 seconds`
+lines and then **stopped producing output for 20 s with 3 289 tests queued**; a `sample` of the
+test binary showed the process parked with **10 threads inside
+`test_support::home_env_lock` (`agent/src/lib.rs:165`)** and the rest inside
+`Database::open_cancellable` / `Readers::open_with` / `Checkpointer::open`. The reason is
+structural: **`TestHome` holds that process-global mutex for its whole lifetime**
+(`lib.rs:199`, `_guard: MutexGuard<'static, ()>`), so every `TestHome`-using test serialises on
+one lock, and anything that holds it while blocking — a `reexec_env_test()` spawn of the whole
+test binary at load 19 is the observed candidate — parks every other home-using test behind it.
+The run was killed at ~13 min. This is the same signature as wave 64's "hung at 2175/3292" and
+round 9's unexplained failure: **it needs load, not a specific test**.
+
+**What the merge cost, and what was restored.** Keeping upstream's delivery module dropped this
+branch's, which had also carried two refusals unrelated to delivery. Measured: `fusion.rs:263`
+(`anyhow::bail!("Recursive Fusion is prohibited")`) went **dark at r24/r25** — the only product
+row the dedup lost. `mod inner_tool_scope_tests` (new) re-adds them on their own:
+`a_parent_run_cannot_reach_the_file_tools_and_a_child_cannot_deliver` (rows 403–406, 516 —
+already covered by upstream, kept as an independent assertion) and
+`the_fusion_tool_refuses_recursion_and_an_unscoped_parent` (**row 263**, the recursion guard, plus
+`settings_enabled()`'s stored-setting path and `invoke`'s unscoped refusal).
+
+| step | `DA:0` | rows | product rows |
+| --- | ---: | ---: | ---: |
+| r23 (pre-merge tip) | 1 901 | 99 196 | 1 723 |
+| r24 (merge, duplicate module dropped) | 1 902 | 99 043 | 1 724 |
+| r25 (`inner_tool_scope_tests` added) | 1 909 | 99 147 | 1 731 |
+| **r26 (`recursion` restored)** | **1 903** | **99 168** | **1 725** |
+
+r25→r26 per file: `fusion.rs` 29→28 (**this wave's −1, row 263**), `cli.rs` 26→21 and
+`sandbox/rules.rs` 5→3 (ambient recovery), `llm/mod.rs` 36→37 and `sandbox/mcp_storage.rs`
+23→24 (ambient). **The honest claim is −1.** The `DA:0` column's ±6 that surrounds it is the
+ambient band on files this branch never touches, and the +104 executable rows r24→r25 are the
+new test module itself (test-only rows: 45 470 → 45 595).
+
+**Verification**: 12 targets `rc=0`; lib `3 284 passed / 0 failed / 7 ignored` in 141.87 s (lane)
+plus the two standalone greens above — five green suite runs at this tree family; `cargo fmt -p
+future-agent --check` rc=0; `cargo clippy -p future-agent --all-targets -- -D warnings` rc=0;
+`make check-docs` OK (provider matrix 13 rows).
+
+**Not fixed, by design**: the HOME-lock serialisation itself. Making `TestHome` non-blocking (or
+per-test homes without a process-global lock) is a harness redesign across ~200 tests and would
+change what `HOME` means for every one of them — the campaign forbids product change, and this is
+test scaffolding whose *semantics* are what the tests rely on. Recorded here with its mechanism
+and its falsifier (a run at load ≤8 has never stalled; a stalled run shows zero log growth and
+threads parked in `home_env_lock`).
+
 ## Wave 64: the branch merged instead of rebased — and the standalone suite is not stable at the tip
 
 `dev-huichen` now carries its own coverage tests for `fusion.rs`'s file tools
