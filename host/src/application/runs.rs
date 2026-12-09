@@ -467,6 +467,158 @@ mod tests {
         stop_threads(Vec::new()).await.expect("nothing to stop");
     }
 
+    /// Stopping a conversation settles the run that is actually executing: the
+    /// local row names it, so the abort goes to the Agent by that id rather than
+    /// asking for the session's active run (which another client may have
+    /// replaced between the read and the confirm).
+    #[tokio::test]
+    async fn stopping_a_conversation_aborts_the_run_its_row_names() {
+        use crate::test_support::agent::mock_agent;
+
+        let (_home, thread) = seeded("cmd_stop_row_names_run");
+        let mock = mock_agent();
+        create_run(run_input(&thread.id, "run_stop")).expect("create run");
+        // A refusal is not an unavailable agent, so it is reported and the run is
+        // left alone — the row must not read "cancelled" while it still produces.
+        mock.reject_default("abort", "abort refused by the agent");
+
+        stop_threads(vec![thread.id.clone()])
+            .await
+            .expect("a refused abort is reported, not returned to the dialog");
+
+        let aborts = mock.requests_of("abort");
+        assert_eq!(aborts.len(), 1, "{aborts:?}");
+        assert_eq!(aborts[0].run_id, "run_stop");
+        assert_eq!(
+            aborts[0].session_id, "synthetic-session",
+            "the abort is addressed to the conversation's own agent session"
+        );
+        let row = store::get_run("run_stop").expect("run").expect("row");
+        assert_eq!(
+            row.status, "running",
+            "a refused abort must not settle the row locally: the run may still be producing"
+        );
+        assert_eq!(row.error_type, None);
+    }
+
+    /// An Agent that is simply not there is the tolerated case: the row is still
+    /// settled, because a row left "running" would keep the conversation's
+    /// composer blocked on work nobody is running any more.
+    #[tokio::test]
+    async fn an_unreachable_agent_still_settles_the_run_locally() {
+        use crate::test_support::agent::{mock_agent, Reply};
+
+        let (_home, thread) = seeded("cmd_stop_unreachable");
+        let mock = mock_agent();
+        create_run(run_input(&thread.id, "run_gone")).expect("create run");
+        mock.push(
+            "abort",
+            Reply::Status(tonic::Code::Unavailable, "backend is down"),
+        );
+
+        stop_threads(vec![thread.id.clone()])
+            .await
+            .expect("an unreachable agent is tolerated");
+
+        let row = store::get_run("run_gone").expect("run").expect("row");
+        assert_eq!(
+            row.status, "cancelled",
+            "the run is settled locally when the agent cannot be reached"
+        );
+        assert_eq!(row.error_type.as_deref(), Some("abort_requested"));
+    }
+
+    /// A conversation with nothing of its own running exists only as an Agent
+    /// session, so the stop asks the Agent for that session's live run instead of
+    /// naming one — an empty run id asks the Agent to stop whatever it has,
+    /// which is exactly right when this Desktop has no row to name.
+    #[tokio::test]
+    async fn a_conversation_with_nothing_running_asks_the_agent_for_its_active_run() {
+        use crate::test_support::agent::mock_agent;
+
+        let (_home, thread) = seeded("cmd_stop_probe");
+        let mock = mock_agent();
+
+        stop_threads(vec![thread.id.clone()])
+            .await
+            .expect("nothing running is a no-op");
+
+        let probes = mock.requests_of("get_state");
+        assert_eq!(probes.len(), 1, "{probes:?}");
+        assert_eq!(probes[0].session_id, "synthetic-session");
+        let aborts = mock.requests_of("abort");
+        assert_eq!(aborts.len(), 1, "{aborts:?}");
+        assert!(
+            aborts[0].run_id.is_empty(),
+            "no run is named when this Desktop has no row to name: {:?}",
+            aborts[0].run_id
+        );
+        assert!(
+            store::latest_run(&thread.id).expect("runs").is_none(),
+            "stopping must not mint a local run row for another client's session"
+        );
+    }
+
+    /// The Agent having no such session is definitive, not transient: the prompt
+    /// never reached it or the session was deleted, so there is nothing to abort
+    /// and no session-scoped command could succeed for that id.
+    #[tokio::test]
+    async fn a_session_the_agent_no_longer_has_is_not_aborted() {
+        use crate::test_support::agent::{mock_agent, Reply};
+
+        let (_home, thread) = seeded("cmd_stop_stale_session");
+        let mock = mock_agent();
+        mock.push_state_for_session(
+            "synthetic-session",
+            Reply::RejectCode(
+                future_rpc::session_errors::SESSION_NOT_FOUND_CODE,
+                "session not found — pass a valid session_id".to_string(),
+            ),
+        );
+
+        stop_threads(vec![thread.id.clone()])
+            .await
+            .expect("a stale session is a no-op");
+
+        assert!(
+            mock.requests_of("abort").is_empty(),
+            "an abort must not be guessed at a session the agent does not have: {:?}",
+            mock.requests_of("abort")
+        );
+    }
+
+    /// The settle loop ends when the Agent stops reporting the conversation as
+    /// streaming — not after a fixed wait. A conversation that is still
+    /// streaming when the stop lands would otherwise let the archive that
+    /// follows run against live work.
+    #[tokio::test]
+    async fn the_settle_loop_ends_when_the_agent_stops_reporting_the_conversation() {
+        use crate::test_support::agent::mock_agent;
+
+        let (_home, thread) = seeded("cmd_stop_settle");
+        let mock = mock_agent();
+        mock.push_data(
+            "list_streaming_sessions",
+            serde_json::json!({ "sessionIds": [] }),
+        );
+
+        let started = std::time::Instant::now();
+        stop_threads(vec![thread.id.clone()])
+            .await
+            .expect("settles");
+
+        assert!(
+            started.elapsed() < STOP_SETTLE_TIMEOUT,
+            "an idle conversation settles on the first poll, not after the budget: {:?}",
+            started.elapsed()
+        );
+        assert_eq!(
+            mock.requests_of("list_streaming_sessions").len(),
+            1,
+            "one poll is enough when nothing is streaming"
+        );
+    }
+
     #[test]
     fn update_run_status_returns_the_row_truth() {
         let (_home, thread) = seeded("cmd_run_status");
