@@ -2205,6 +2205,98 @@ mod queue_tests {
             "17 read scopes should be reported, got {rejection:#}"
         );
     }
+
+    /// A closed run's answer is recorded against the run its result names. The
+    /// tool-call identity is gone by the time the answer is persisted, so the
+    /// recorder re-derives the source from the scope -- and it must refuse a
+    /// result that names someone else's run *before* the store is touched, or a
+    /// stray answer would settle a run it does not belong to.
+    #[tokio::test]
+    async fn a_delivery_settles_only_the_run_its_result_names() {
+        let fixture = Fixture::new(true, "call-9");
+        let task = run_call(&fixture, "call-9", Fixture::args());
+        assert_eq!(
+            fixture.wait_for("queued").await,
+            "queued",
+            "the run must exist and be settleable for delivery to be measurable"
+        );
+        let answer = json!({
+            "fusion_run_id": fixture.id,
+            "conclusion": "Ship parser B: it wins the conformance suite",
+        })
+        .to_string();
+
+        // Same shape, wrong source: the scope's session is not the run's.
+        let mut elsewhere = fixture.scope.clone();
+        if let ContextScope::Parent { parent, .. } = &mut elsewhere {
+            parent.session_id = "sess-impostor".into();
+        }
+        let refused = with_context(Some(elsewhere), async { record_delivery(&answer) }).await;
+        assert!(
+            format!(
+                "{:#}",
+                refused.expect_err("a foreign source must be refused")
+            )
+            .contains("Fusion delivery source mismatch"),
+            "the refusal must name the source check"
+        );
+        assert_eq!(
+            fixture.status(),
+            "queued",
+            "a refused delivery must leave the run unsettled"
+        );
+
+        with_context(Some(fixture.scope.clone()), async {
+            record_delivery(&answer)
+        })
+        .await
+        .expect("the run's own scope may settle it");
+        assert_eq!(
+            fixture.status(),
+            "completed",
+            "the delivery is what marks the run complete"
+        );
+
+        fixture.cancelled.store(true, Ordering::Release);
+        let _ = task.await.expect("the invocation task must not panic");
+    }
+
+    /// The recorder is gated on a parent scope for the same reason the file
+    /// tools are: a child execution has no delivery of its own to record.
+    #[tokio::test]
+    async fn a_delivery_needs_a_parent_scope() {
+        let answer = json!({"fusion_run_id": "run-1", "conclusion": "x"}).to_string();
+
+        let unbound =
+            record_delivery(&answer).expect_err("with no scope there is no delivery to record");
+        assert!(
+            format!("{unbound:#}").contains("Fusion delivery context missing"),
+            "the failure must name the missing context, got {unbound:#}"
+        );
+
+        let tmp = tempfile::tempdir().expect("temp snapshot root");
+        let workspace = tmp.path().join("workspace");
+        std::fs::create_dir_all(&workspace).expect("workspace");
+        std::fs::write(workspace.join("notes.txt"), "port 8080\n").expect("notes");
+        let snapshot = Snapshot::capture(
+            &workspace,
+            &tmp.path().join("snapshot"),
+            &[".".to_string()],
+            &AtomicBool::new(false),
+            |_| true,
+        )
+        .expect("capture the snapshot");
+
+        let child = with_context(Some(ContextScope::Inner(Arc::new(snapshot))), async {
+            record_delivery(&answer)
+        })
+        .await
+        .expect_err("a child execution records no delivery");
+        assert!(
+            format!("{child:#}").contains("Invalid Fusion delivery context"),
+            "the failure must say the scope is the wrong shape, got {child:#}"
+        );
+    }
 }
 
 #[cfg(test)]
