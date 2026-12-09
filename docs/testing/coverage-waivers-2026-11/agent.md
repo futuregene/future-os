@@ -204,6 +204,16 @@ noise — it is the round-5 handoff's first question, not a rounding note. The e
 is indirect — a targeted instrumented run of whatever issues that command is the check that settles
 it.
 
+**And it did not reproduce on the delivered head.** A third run of the same two tests, on
+`d48762e86` (the tree this lane hands over, `measure-r4.sh final4`, 722 s wall), reads
+`DA:0 2343` / `97.596 %` / `97471` executable lines, and `fusion.rs` is back at **252**, row for row
+identical to `after2`'s set — `filediff.py after2.json final4.json` does not list the file at all.
+So the +11/+12 in the two earlier runs of the identical file is the run-to-run class, not a
+regression: the honest statement is "eleven rows in `fusion::query_status` flip between runs of the
+same binary", and the round-5 question is what makes them flip, not what broke. The delivered run
+also picked up four environment arms in `mcp_storage.rs` (`458,460,462` temp-file failures, `656`
+the `mcp/` mkdir race), which is why it reads 27 → 19 there and 27 → 20/23 in the other two.
+
 **Stale waivers found by re-running the checker on this lcov (not retired here).** Five windows
 now have every row *covered*: W4 `sandbox/mod.rs:1041` (1059 is no longer an executable row),
 W7 `rpc/session_prompt.rs:306-314`, W9 `rpc/commands/providers.rs:370-375,389-391`,
