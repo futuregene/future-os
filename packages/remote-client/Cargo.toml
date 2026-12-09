@@ -24,5 +24,9 @@ rand = "0.8"
 sha2 = "0.10"
 
 [dev-dependencies]
-tokio = { version = "1", features = ["test-util"] }
+# The desktop end of a real handshake is this crate's own bridge, so a client
+# test drives the production protocol rather than a mock of it.
+future-remote-server = { path = "../remote-server", features = ["test-support"] }
+tokio = { version = "1", features = ["test-util", "net", "rt-multi-thread", "macros", "time"] }
+futures = { workspace = true }
 flate2 = "1"

@@ -1502,6 +1502,27 @@ mod tests {
 mod test_support;
 
 #[cfg(test)]
+mod pairing_fixture;
+
+#[cfg(test)]
+mod broker_tests;
+
+#[cfg(test)]
+mod handshake_tests;
+
+#[cfg(test)]
+mod catalog_tests;
+
+#[cfg(test)]
+mod renewal_tests;
+
+#[cfg(test)]
+mod command_tests;
+
+#[cfg(test)]
+mod lifecycle_tests;
+
+#[cfg(test)]
 mod ownership_tests;
 
 #[cfg(test)]
