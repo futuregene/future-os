@@ -417,3 +417,111 @@ async fn an_empty_report_is_retried_once_and_then_fails_the_panel() {
         "{report:?}"
     );
 }
+
+// ─── retries and the mapping fallback ─────────────────────────────────────
+
+#[tokio::test]
+async fn a_failed_participant_is_retried_before_the_panel_concludes() {
+    let _lock = mock_agent_lock();
+    let fx = FusionFixture::new("fusion_retry");
+    fx.capture_snapshot();
+    fx.script_handshake();
+    fx.script_phase(FusionFixture::PREFLIGHT_PROMPT, "READY");
+    // The panel's first attempt comes back empty, the retry answers: the retry
+    // fence has to keep the same session and re-admit the run under a new Agent
+    // run id instead of dropping the participant.
+    fx.script_phase_turns(
+        FusionFixture::ANALYSIS_PROMPT,
+        &[("completed", ""), ("completed", ANALYSIS)],
+    );
+    fx.script_phase(FusionFixture::MAPPING_PROMPT, &mapping());
+    fx.script_phase(FusionFixture::SYNTHESIS_PROMPT, &synthesis());
+
+    if let Err(error) = fx.execute().await {
+        panic!("the consultation completes after one retry: {error:#}");
+    }
+
+    let run = fx.finished();
+    assert_eq!(run.status, "delivering", "{run:?}");
+    let report = run.report.as_ref().expect("an execution report");
+    assert_eq!(report.analysis_participants.len(), 3, "{report:?}");
+
+    let steps = fx.store.steps(&fx.run.id).expect("steps");
+    let analyzing: Vec<_> = steps
+        .iter()
+        .filter(|step| step.phase == "analyzing")
+        .collect();
+    // Three participants answered, and the attempts that failed are on the
+    // record: a panel that silently dropped them would hide the retry.
+    assert_eq!(
+        analyzing
+            .iter()
+            .filter(|step| step.status == "completed")
+            .count(),
+        3,
+        "{analyzing:?}"
+    );
+    assert!(
+        analyzing.iter().any(|step| step.attempt == 1),
+        "the retried participants are recorded as attempt 1: {analyzing:?}"
+    );
+    // A retry re-admits the same session under a new Agent run id.
+    let attempted: Vec<_> = analyzing
+        .iter()
+        .map(|step| step.session_id.as_str())
+        .collect();
+    let agents: std::collections::HashSet<_> = analyzing
+        .iter()
+        .map(|step| step.agent_run_id.as_str())
+        .collect();
+    assert!(attempted.iter().all(|session| !session.is_empty()));
+    assert_eq!(
+        agents.len(),
+        analyzing.len(),
+        "each attempt had its own Agent run"
+    );
+}
+
+#[tokio::test]
+async fn an_unusable_mapping_falls_back_to_analysing_only() {
+    let _lock = mock_agent_lock();
+    let fx = FusionFixture::new("fusion_mapping_fallback");
+    fx.capture_snapshot();
+    fx.script_handshake();
+    fx.script_phase(FusionFixture::PREFLIGHT_PROMPT, "READY");
+    fx.script_phase(FusionFixture::ANALYSIS_PROMPT, ANALYSIS);
+    // The moderator answers with prose, and its one repair answers with prose
+    // again: no mapping exists, so the report has to say so and synthesize the
+    // raw analyses instead of inventing issues.
+    fx.script_phase_turns(
+        FusionFixture::MAPPING_PROMPT,
+        &[
+            ("completed", "I could not map the analyses."),
+            ("completed", "Still prose."),
+        ],
+    );
+    fx.script_phase(FusionFixture::SYNTHESIS_PROMPT, &synthesis());
+
+    if let Err(error) = fx.execute().await {
+        panic!("the consultation degrades instead of failing: {error:#}");
+    }
+
+    let run = fx.finished();
+    assert_eq!(run.status, "delivering", "{run:?}");
+    let report = run.report.as_ref().expect("an execution report");
+    assert_eq!(report.strategy, "analysis_only", "{report:?}");
+    assert!(
+        report
+            .degradations
+            .iter()
+            .any(|note| note.code == "mapping_invalid"),
+        "{report:?}"
+    );
+    let conclusion = run
+        .result
+        .as_ref()
+        .expect("a conclusion")
+        .conclusion
+        .clone();
+    assert!(!conclusion.trim().is_empty(), "{conclusion:?}");
+}
