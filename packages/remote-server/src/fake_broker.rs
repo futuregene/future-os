@@ -8,14 +8,10 @@
 //! UNSUB, PUB with wildcard matching, and a record of what was accepted — with
 //! no external binary and no traffic beyond loopback, so it also runs in CI.
 //!
-//! Every helper here is fixture surface: a test compiles only the ones it
-//! drives, so the record/inject/revoke lanes are unused until the block that
-//! needs them, and are not dead production code.
 //! The shape follows `host/src/remote/test_support.rs`'s fake server, which the
 //! host lane uses to drive this same supervisor from above. The two should
 //! converge into one implementation; this one deliberately holds no opinion of
 //! its own and only speaks the protocol.
-#![allow(dead_code)]
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
@@ -157,18 +153,6 @@ impl FakeBroker {
             .cloned()
     }
 
-    /// Every subject published so far, in order — for asserting *what* a
-    /// generation put on the wire rather than that one subject appeared.
-    pub fn subjects(&self) -> Vec<String> {
-        self.record
-            .entries
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|entry| entry.subject.clone())
-            .collect()
-    }
-
     /// Wait for an accepted publish on `subject` that `accepts` describes.
     ///
     /// The subject is not enough on its own: a bridge publishes presence every
@@ -218,22 +202,6 @@ impl FakeBroker {
     /// Every JWT presented in a `CONNECT`, in arrival order.
     pub fn presented_jwts(&self) -> Vec<String> {
         self.state.lock().unwrap().presented.clone()
-    }
-
-    /// Refuse `jwt` from now on, as the relay does for an expired grant.
-    pub fn revoke_jwt(&self, jwt: &str) {
-        self.state.lock().unwrap().revoked.insert(jwt.to_string());
-    }
-
-    /// Deliver a message as if a client had published it.
-    pub fn inject(&self, subject: &str, reply: Option<&str>, payload: Vec<u8>) {
-        deliver(
-            &self.state,
-            &self.record,
-            subject,
-            reply.map(str::to_string),
-            payload,
-        );
     }
 
     /// Block until some connection subscribes to `pattern`.
