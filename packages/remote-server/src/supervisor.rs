@@ -1523,6 +1523,12 @@ mod departure_tests;
 mod recovery_tests;
 
 #[cfg(test)]
+mod lane_heal_tests;
+
+#[cfg(test)]
+mod publish_arms_tests;
+
+#[cfg(test)]
 mod renewal_tests;
 
 #[cfg(test)]
