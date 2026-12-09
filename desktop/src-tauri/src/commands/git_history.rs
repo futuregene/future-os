@@ -50,3 +50,146 @@ pub async fn get_git_commit(
     })
     .await?
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
+
+    /// A one-commit repository in a directory of its own, and the commit's sha.
+    ///
+    /// The identity is passed per invocation rather than configured: a fixture
+    /// that depended on the machine's `~/.gitconfig` would fail on a CI runner
+    /// that has none.
+    fn repo(label: &str) -> (PathBuf, String) {
+        let dir = std::env::temp_dir().join(format!("futureos-git-{label}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create repo dir");
+        git(&dir, &["init", "-q", "-b", "main"]);
+        std::fs::write(dir.join("notes.txt"), "the first line\n").expect("write a file");
+        git(&dir, &["add", "notes.txt"]);
+        git(&dir, &["commit", "-q", "-m", "the first commit"]);
+        let sha = git(&dir, &["rev-parse", "HEAD"]);
+        (dir, sha)
+    }
+
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let output = Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_AUTHOR_NAME", "Coverage Fixture")
+            .env("GIT_AUTHOR_EMAIL", "fixture@example.com")
+            .env("GIT_COMMITTER_NAME", "Coverage Fixture")
+            .env("GIT_COMMITTER_EMAIL", "fixture@example.com")
+            .output()
+            .expect("run git");
+        // Hoisted: the format arguments of an `assert!` are only evaluated when
+        // it fails, so an inline `from_utf8_lossy` is a line no green run ever
+        // executes.
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        assert!(output.status.success(), "git {args:?} failed: {stderr}");
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    }
+
+    /// Both wrappers end to end: the log a conversation's workspace answers, and
+    /// one commit's patch. The path is the argument, so it is what the
+    /// assertions are about — the repository named, its own commit, and the
+    /// two refusals a caller can earn (a directory that is not a repository, a
+    /// key that is not a commit id).
+    #[tokio::test]
+    async fn the_history_commands_read_the_repository_the_caller_named() {
+        // Both wrappers admit their read through the host's command gate, and
+        // the desktop's own stop path closes that gate for the rest of the
+        // process. The fixture that exercises the stop holds the same
+        // environment lock this guard takes (`HomeGuard`) while it does, so
+        // reopening the gate here is serialized against it rather than racing
+        // it — without this the case fails whenever that fixture ran first.
+        let _home = crate::auth_store::test_support::HomeGuard::new("cmd_git_history");
+        future_host::request_scope::reset_for_test();
+        let (dir, sha) = repo("history");
+        let path = dir.display().to_string();
+
+        let listing = get_git_history(path.clone(), None)
+            .await
+            .expect("history of a real repository");
+        assert!(listing.is_repo, "{listing:?}");
+        assert_eq!(
+            listing.repo_name,
+            dir.file_name()
+                .expect("the fixture directory has a name")
+                .to_string_lossy(),
+            "the name the sheet draws is the repository the caller named"
+        );
+        assert_eq!(listing.commits.len(), 1, "one commit was written");
+        assert!(!listing.truncated, "one commit is one page");
+        assert_eq!(
+            listing.commits[0].short,
+            sha[..7],
+            "the row is the commit the fixture made"
+        );
+        assert_eq!(listing.commits[0].subject, "the first commit");
+
+        let detail = get_git_commit(path.clone(), sha.clone())
+            .await
+            .expect("the commit's patch");
+        assert!(
+            detail.patch.contains("the first commit"),
+            "the patch is the commit the caller named: {}",
+            detail.patch
+        );
+        assert!(
+            detail.patch.contains("the first line"),
+            "and its file content: {}",
+            detail.patch
+        );
+        assert_eq!(
+            detail.short, sha,
+            "the detail is keyed by the commit the caller named"
+        );
+
+        // A plain directory is not a repository: the answer says so instead of
+        // failing, because the phone draws no entry at all.
+        let plain = std::env::temp_dir().join(format!("futureos-plain-{}", std::process::id()));
+        std::fs::create_dir_all(&plain).expect("create plain dir");
+        let plain_path = plain.display().to_string();
+        let plain_listing = get_git_history(plain_path.clone(), None)
+            .await
+            .expect("a plain directory answers, it does not fail");
+        assert!(!plain_listing.is_repo, "{plain_listing:?}");
+        assert!(plain_listing.commits.is_empty(), "{plain_listing:?}");
+
+        // The commit key is validated before anything is read, and a
+        // repository that does not hold this machine's commits refuses.
+        let bad_key = get_git_commit(path.clone(), "not-a-commit".into())
+            .await
+            .expect_err("an id that is not hex is refused");
+        assert!(bad_key.to_string().contains("not a commit id"), "{bad_key}");
+        let not_repo = get_git_commit(plain_path, sha)
+            .await
+            .expect_err("a plain directory has no commits");
+        assert!(
+            not_repo.to_string().contains("not a Git repository"),
+            "{not_repo}"
+        );
+    }
+
+    #[test]
+    fn async_command_wrappers_reject_malformed_bodies() {
+        crate::commands::ipc_harness::assert_all_reject_bodies(
+            tauri::generate_handler![get_git_history, get_git_commit],
+            &[
+                // `cursor` is an `Option`, so a *missing* key is a legitimate
+                // `None`; a wrong-typed one is what reaches the last `?`.
+                (
+                    "get_git_history",
+                    serde_json::json!({ "path": "/tmp", "cursor": 7 }),
+                ),
+                (
+                    "get_git_commit",
+                    serde_json::json!({ "path": "/tmp", "sha": 7 }),
+                ),
+            ],
+        );
+    }
+}

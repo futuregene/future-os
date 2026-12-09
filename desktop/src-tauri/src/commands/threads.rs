@@ -313,7 +313,11 @@ mod tests {
         // the title generator and the paged history reader each fail on their
         // *last* argument once the earlier ones are satisfied.
         crate::commands::ipc_harness::assert_all_reject_bodies(
-            tauri::generate_handler![generate_thread_title, get_session_entries_page],
+            tauri::generate_handler![
+                generate_thread_title,
+                get_session_entries_page,
+                update_thread_approval_tier
+            ],
             &[
                 (
                     "generate_thread_title",
@@ -322,6 +326,13 @@ mod tests {
                 (
                     "get_session_entries_page",
                     serde_json::json!({ "threadId": "t", "before": null }),
+                ),
+                // The approval tier rides on the same rule: satisfying
+                // `threadId` alone leaves `tier` to fail, which is the arm the
+                // macro attributes to the attribute line.
+                (
+                    "update_thread_approval_tier",
+                    serde_json::json!({ "threadId": "t" }),
                 ),
                 // The paged reader's last argument is an `Option`, which a
                 // missing key legitimately fills with `None`, so the body above
@@ -337,6 +348,16 @@ mod tests {
                         "historySource": 5,
                     }),
                 ),
+            ],
+        );
+        // The single-argument commands that were uncovered until this round
+        // take their one argument from the same empty body.
+        crate::commands::ipc_harness::assert_all_reject_bad_body(
+            tauri::generate_handler![create_thread, archive_thread_tree, batch_archive_threads],
+            &[
+                "create_thread",
+                "archive_thread_tree",
+                "batch_archive_threads",
             ],
         );
     }
@@ -597,5 +618,283 @@ mod tests {
             batch.failed
         );
         script_mock_agent(MockScript::default());
+    }
+
+    /// The rail's paged and shelf surface, the fork-tree operations and the
+    /// foreground global. Each assertion is derived from an argument: the
+    /// scope string decides which section answers, the `limit`/`cursor` pair
+    /// decides a page's size and its successor, the pin flag decides the
+    /// leading section, the batch's membership decides what it reports, and
+    /// the foreground id decides what the auto-archive sweep may take.
+    #[tokio::test]
+    async fn the_paged_shelf_and_tree_commands_forward_their_arguments() {
+        use crate::commands::agent_mock::{mock_agent_lock, MockScript};
+
+        let _lock = mock_agent_lock();
+        let home = init("cmd_threads_pages");
+        // Every tree operation asks the Agent which sessions are still
+        // streaming; an unreachable Agent answers "none".
+        crate::commands::agent_mock::ensure_mock_agent();
+        crate::commands::agent_mock::script_mock_agent(MockScript::default());
+
+        let make = |title: &str| {
+            crate::store::create_thread(store::CreateThreadInput {
+                mode: "chat".into(),
+                title: Some(title.into()),
+                workspace_id: None,
+                workspace_path: None,
+                workspace_name: None,
+                agent_session_id: None,
+            })
+            .expect("create thread")
+        };
+        let first = make("Alpha one");
+        let second = make("Beta two");
+
+        // `limit` is forwarded: one row and, because a row is left, a cursor.
+        // The cursor then reaches the *other* row rather than restarting.
+        let page = list_threads_page("chat".into(), None, 1).expect("first page");
+        assert_eq!(page.threads.len(), 1, "the limit is forwarded");
+        assert_eq!(page.total_roots, 2, "the scope counts both roots");
+        let cursor = page
+            .next_cursor
+            .expect("one conversation was left, so the page offers the cursor past it");
+        let next = list_threads_page("chat".into(), Some(cursor), 10).expect("second page");
+        assert_eq!(next.threads.len(), 1);
+        assert_ne!(
+            page.threads[0].id, next.threads[0].id,
+            "the cursor is forwarded, not a fresh first page"
+        );
+        assert!(next.next_cursor.is_none(), "the scope is exhausted");
+        // A scope string the store does not know is refused rather than
+        // answered with a default list.
+        assert!(list_threads_page("nonsense".into(), None, 10).is_err());
+
+        // The pinned section is the flag's answer, and a pinned conversation
+        // leaves the paged list it leads.
+        pin_thread(store::PinThreadInput {
+            thread_id: first.id.clone(),
+            pinned: true,
+        })
+        .expect("pin");
+        assert_eq!(
+            list_pinned_threads("chat".into())
+                .expect("pinned")
+                .iter()
+                .map(|thread| thread.id.as_str())
+                .collect::<Vec<_>>(),
+            vec![first.id.as_str()]
+        );
+        assert!(
+            !list_threads_page("chat".into(), None, 10)
+                .expect("page after pin")
+                .threads
+                .iter()
+                .any(|thread| thread.id == first.id),
+            "a pinned conversation is not part of a page"
+        );
+
+        // The approval tier comes back read from the store, so the tier the
+        // caller named is the one that was written; a value the store does not
+        // know is normalised rather than forwarded verbatim, and an unknown
+        // conversation is refused after the write.
+        let tier = update_thread_approval_tier(first.id.clone(), "sandbox".into())
+            .await
+            .expect("set tier");
+        assert_eq!(tier["approvalTier"], serde_json::json!("sandbox"));
+        let normalised = update_thread_approval_tier(first.id.clone(), "permissive".into())
+            .await
+            .expect("set unknown tier");
+        assert_eq!(
+            normalised["approvalTier"],
+            serde_json::json!("off"),
+            "the answer is what the store wrote, not the string the caller passed"
+        );
+        let ghost_tier = update_thread_approval_tier("thread_absent".into(), "sandbox".into())
+            .await
+            .expect_err("an unknown conversation cannot take a tier");
+        assert!(
+            ghost_tier.to_string().contains("Thread not found"),
+            "{ghost_tier}"
+        );
+
+        // The tree operations: one tree each way. The batch's second answer is
+        // the *skip*, and what decides it is a member still running — set up
+        // below as a run on the conversation, then finished, so the same batch
+        // call answers differently without either call changing its arguments.
+        let archived = archive_thread_tree(second.id.clone())
+            .await
+            .expect("archive tree");
+        assert_eq!(archived.status, "archived");
+        let restored = restore_thread_tree(second.id.clone()).expect("restore tree");
+        assert_eq!(restored.status, "active");
+
+        let workspace = crate::store::create_workspace(store::CreateWorkspaceInput {
+            name: Some("Pages".into()),
+            path: std::env::temp_dir()
+                .join(format!("futureos-cmd-pages-{}", std::process::id()))
+                .display()
+                .to_string(),
+            description: None,
+            create_directory: Some(true),
+        })
+        .expect("create workspace");
+        let busy = crate::store::create_thread(store::CreateThreadInput {
+            mode: "workspace".into(),
+            title: Some("Beta busy".into()),
+            workspace_id: Some(workspace.id.clone()),
+            workspace_path: None,
+            workspace_name: None,
+            agent_session_id: None,
+        })
+        .expect("create workspace thread");
+
+        // The active stretch is the conversations with a run that has not
+        // finished — decided by the run's status, not by the conversation's own.
+        assert!(
+            list_active_threads()
+                .await
+                .expect("active, none")
+                .is_empty(),
+            "no conversation has a run yet"
+        );
+        crate::store::create_run(store::CreateRunInput {
+            id: Some("run_pages_active".into()),
+            thread_id: busy.id.clone(),
+            trigger_message_id: None,
+            model_provider: None,
+            model_id: None,
+        })
+        .expect("create run");
+        assert_eq!(
+            list_active_threads()
+                .await
+                .expect("active")
+                .iter()
+                .map(|thread| thread.id.as_str())
+                .collect::<Vec<_>>(),
+            vec![busy.id.as_str()]
+        );
+
+        let refused = batch_archive_threads(vec![busy.id.clone(), "thread_absent".into()])
+            .await
+            .expect("batch archive a running member");
+        assert_eq!(
+            refused.archived_count, 0,
+            "a running member is not shelved: {:?}",
+            refused.skipped
+        );
+        assert_eq!(refused.skipped.len(), 1, "{:?}", refused.skipped);
+        assert_eq!(
+            refused.skipped[0].thread_id, busy.id,
+            "the skip names the member whose run has not finished"
+        );
+
+        crate::update_run_status(store::UpdateRunStatusInput {
+            run_id: "run_pages_active".into(),
+            status: "completed".into(),
+            error_message: None,
+            error_type: None,
+        })
+        .expect("finish run");
+        let taken = batch_archive_threads(vec![busy.id.clone(), "thread_absent".into()])
+            .await
+            .expect("batch archive");
+        assert_eq!(
+            taken.archived_count, 1,
+            "the same call now takes the tree: {:?}",
+            taken.skipped
+        );
+        assert!(
+            taken.skipped.is_empty(),
+            "and an id the store does not hold is neither taken nor reported: {:?}",
+            taken.skipped
+        );
+        restore_thread_tree(busy.id.clone()).expect("restore after batch");
+
+        // Search is word- and limit-bound: the query is forwarded, so only the
+        // conversation whose title holds it answers, and a word no title holds
+        // answers nothing.
+        let found = search_threads("busy".into(), 10).expect("search");
+        assert_eq!(
+            found
+                .active
+                .iter()
+                .map(|thread| thread.id.as_str())
+                .collect::<Vec<_>>(),
+            vec![busy.id.as_str()],
+            "{found:?}"
+        );
+        assert!(
+            found.archived.is_empty(),
+            "a restored conversation is in the active half, not the shelved one"
+        );
+        assert!(
+            search_threads("no-such-title".into(), 10)
+                .expect("search")
+                .active
+                .is_empty(),
+            "the query is forwarded, not dropped in favour of an empty pattern"
+        );
+
+        // The foreground global, read by the auto-archive sweep: a conversation
+        // the reader is looking at is not a candidate, and clearing it puts the
+        // conversation back in front of the sweep. The conversation is
+        // backdated past the idle period first — the sweep's own clock is the
+        // only thing that decides the rest — and the second pass is the
+        // positive control for the first.
+        let foreground = make("Foreground");
+        let three_days_ago = crate::store::now_millis() - 3 * 24 * 60 * 60 * 1000;
+        crate::store::test_support::open_schema_connection()
+            .execute(
+                &format!(
+                    "UPDATE threads SET created_at = {three_days_ago}, updated_at = {three_days_ago}, \
+                     last_message_at = NULL, last_opened_at = NULL WHERE id = ?1"
+                ),
+                [foreground.id.as_str()],
+            )
+            .expect("backdate the conversation past the idle period");
+        crate::store::update_app_settings(store::UpdateAppSettingsInput {
+            auto_archive_enabled: Some(true),
+            auto_archive_idle_days: Some(2),
+            archive_run_log_cleanup: Some(false),
+            ..Default::default()
+        })
+        .expect("enable auto archive");
+
+        set_foreground_thread(Some(foreground.id.clone()));
+        let kept = future_host::application::auto_archive::auto_archive_now()
+            .await
+            .expect("sweep");
+        assert_eq!(
+            kept.archived_trees, 0,
+            "the foreground conversation is not a candidate: {kept:?}"
+        );
+        assert_eq!(
+            get_thread(foreground.id.clone())
+                .expect("get")
+                .expect("still there")
+                .status,
+            "active",
+            "the foreground conversation is not archived"
+        );
+
+        set_foreground_thread(None);
+        let taken_by_idle = future_host::application::auto_archive::auto_archive_now()
+            .await
+            .expect("second sweep");
+        assert_eq!(
+            taken_by_idle.archived_trees, 1,
+            "with no foreground, the same conversation is a candidate and is taken: {taken_by_idle:?}"
+        );
+        assert_eq!(
+            get_thread(foreground.id.clone())
+                .expect("get")
+                .expect("an archived conversation is still a row")
+                .status,
+            "archived",
+            "the id the wrapper stored was the id the sweep skipped"
+        );
+        let _ = home;
     }
 }
