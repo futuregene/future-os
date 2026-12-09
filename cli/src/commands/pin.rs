@@ -1027,4 +1027,73 @@ mod tests {
         session_pinned(&args(&["--help"]), &out).expect("help");
         assert_eq!(text(captured.out), format!("{LIST_HELP}\n"));
     }
+
+    /// A pin on a workspace the shortcut rail cannot draw is still a pin, and
+    /// the note says why it is invisible. This is `hidden_workspace_note`'s
+    /// archived arm: `list_pinned_workspaces` filters `archived_at IS NULL`, so
+    /// the flag and the row are two different facts.
+    #[tokio::test]
+    async fn a_workspace_pin_the_rail_cannot_draw_says_why() {
+        let _guard = crate::test_env::lock_env().await;
+        let store = Store::new();
+        let project = store.directory("demo");
+        let workspace = add_workspace(&store, &project);
+        {
+            let conn = store.conn();
+            conn.execute(
+                "UPDATE workspaces SET archived_at = 9 WHERE id = ?1",
+                [&workspace.id],
+            )
+            .unwrap();
+        }
+
+        let (out, captured) = memory();
+        workspace_command(true, &args(&[&workspace.id]), &out)
+            .await
+            .expect("pin an archived workspace");
+        let printed = text(captured.out);
+        assert!(printed.contains("Pinned workspace demo"), "{printed}");
+        assert!(
+            printed.contains("this workspace is archived, so the pinned section does not show it"),
+            "{printed}"
+        );
+        assert!(
+            printed.contains("future workspace restore"),
+            "the note names the command that brings it back: {printed}"
+        );
+        assert!(pinned(&store, "workspaces", &workspace.id), "the flag is stored");
+        assert!(
+            pinned_workspaces().unwrap().is_empty(),
+            "but the rail does not draw it"
+        );
+    }
+
+    /// The same list in the terminal's own format: one header, one row per
+    /// pinned conversation, and no prose a `--format toon` reader would have to
+    /// strip.
+    #[tokio::test]
+    async fn pinned_sessions_render_as_toon() {
+        let _guard = crate::test_env::lock_env().await;
+        let store = Store::new();
+        let project = store.directory("demo");
+        let workspace = add_workspace(&store, &project);
+        add_thread(&store, &workspace.id, "sess-1", "Fix the parser");
+        {
+            let conn = store.conn();
+            conn.execute(
+                "UPDATE threads SET pinned = 1 WHERE agent_session_id = 'sess-1'",
+                [],
+            )
+            .unwrap();
+        }
+
+        let (out, captured) = memory();
+        session_pinned(&args(&["--format", "toon"]), &out).expect("toon");
+        let printed = text(captured.out);
+        assert!(printed.starts_with("pinned["), "{printed}");
+        assert!(printed.contains("session,title,updated,workspace"), "{printed}");
+        assert!(printed.contains("sess-1,Fix the parser,"), "{printed}");
+        // Not the text renderer's prose.
+        assert!(!printed.contains("pinned conversation"), "{printed}");
+    }
 }
