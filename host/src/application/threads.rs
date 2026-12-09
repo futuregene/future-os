@@ -2481,7 +2481,6 @@ mod tests {
             "the streaming conversation is the active stretch: {active:?}"
         );
 
-        restore_thread_tree(busy.id.clone()).expect("restore for the next fixture");
         script_mock_agent(MockScript::default());
     }
 }
