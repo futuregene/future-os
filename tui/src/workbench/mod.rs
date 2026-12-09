@@ -14950,6 +14950,36 @@ mod tests {
         );
     }
 
+    /// `/fusion` typed into the draft answers with the same two-ish answers as
+    /// the verb, gated by the switch the agent reported: off is a refusal that
+    /// says so, on with a question is a submission, and on with no question yet
+    /// is the verb staged with the cursor after the space — nothing sent.
+    #[test]
+    fn a_fusion_prompt_in_the_draft_is_gated_by_the_switch() {
+        let mut data = demo::chat();
+        data.input.text = "/fusion why is the sky blue".into();
+
+        let mut ui = workbench();
+        ui.render(&data, 120, 38);
+        data.fusion_enabled = Some(false);
+        let actions = ui.handle(WbEvent::Key("enter".into()), &data);
+        assert!(
+            matches!(actions.as_slice(), [WbAction::Notice(_)]),
+            "a disabled switch refuses the prompt with a reason: {actions:?}"
+        );
+
+        let mut ui = workbench();
+        ui.render(&data, 120, 38);
+        data.fusion_enabled = Some(true);
+        let actions = ui.handle(WbEvent::Key("enter".into()), &data);
+        assert!(
+            actions.iter().any(
+                |action| matches!(action, WbAction::Submit(text) if text.contains("sky blue"))
+            ),
+            "an enabled switch submits the question: {actions:?}"
+        );
+    }
+
     /// The rail's page keys answer nothing when the rail is not drawn: the window
     /// they would page does not exist, and a key that paged nothing must not cost
     /// a frame or move a cursor.

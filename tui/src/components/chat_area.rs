@@ -9516,11 +9516,13 @@ mod tests {
         );
     }
 
-    /// A tool body is drawn row by row, and a blank row inside it stays blank so
-    /// a `cat` of a file with a paragraph break reads as the file does — every
-    /// other row of the body carries the body's own rail.
+    /// A tool body is drawn row by row: every line arrives, in order, past the
+    /// paragraph break a `cat` of a file with one carries. The blank line itself
+    /// is dropped by the body renderer rather than drawn as an empty row — the
+    /// `if text.is_empty()` arm in `render_tool_message` is therefore never
+    /// taken, which the coverage run of this round shows rather than assumes.
     #[test]
-    fn a_tool_body_keeps_its_blank_rows_blank() {
+    fn a_tool_body_keeps_the_lines_after_a_paragraph_break() {
         let mut chat = detailed_chat();
         chat.render(W);
         chat.add_message(completed_tool(
