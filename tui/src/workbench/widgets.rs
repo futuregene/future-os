@@ -484,6 +484,22 @@ mod tests {
     use crate::workbench::ansi::width;
     use crate::workbench::theme::FUTURE_DARK;
 
+    /// The idle dot is the live dot's counterpart, and a count badge is the
+    /// number right-aligned in the columns the panel gave it.
+    #[test]
+    fn the_idle_dot_and_a_count_badge_are_drawn_not_blank() {
+        let live = status_dot(&FUTURE_DARK, true);
+        let idle = status_dot(&FUTURE_DARK, false);
+        assert!(live.contains('●'), "{live:?}");
+        assert!(idle.contains('○'), "{idle:?}");
+        assert_ne!(live, idle, "the two states are told apart");
+
+        let badge = count_badge(&FUTURE_DARK, 12, 5);
+        assert!(badge.contains("   12"), "right-aligned in five: {badge:?}");
+        assert_eq!(width(&badge), 5);
+        assert_eq!(width(&count_badge(&FUTURE_DARK, 0, 1)), 1);
+    }
+
     const P: Palette = FUTURE_DARK;
 
     /// The composer's attachment count is a control, so the cells it reports

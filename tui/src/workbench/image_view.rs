@@ -103,6 +103,18 @@ pub fn describe(pixels: &ImagePixels) -> String {
 mod tests {
     use super::*;
 
+    /// The `Debug` impl exists so a failed render names the picture's size
+    /// instead of spilling every pixel into the message.
+    #[test]
+    fn the_debug_of_a_picture_is_its_size_and_byte_count() {
+        let pixels = solid(4, 2, (1, 2, 3));
+        assert_eq!(
+            format!("{pixels:?}"),
+            "ImagePixels { width: 4, height: 2, bytes: 32 }"
+        );
+        assert_eq!(format!("{:?}", ImagePixels::default()).contains("bytes: 0"), true);
+    }
+
     fn solid(width: usize, height: usize, (r, g, b): (u8, u8, u8)) -> ImagePixels {
         let mut rgba = Vec::with_capacity(width * height * 4);
         for _ in 0..width * height {
