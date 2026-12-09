@@ -1571,3 +1571,321 @@ in `net/` with `net/results.tsv`, `fusion-classification.md`,
 `fusion-buckets.py`, `flake/` (six rounds), `gate.sh` / `gate-*.log` and
 `report.md`. The commits are `fe5c73e12`, `e320e33cb`, `a532aeb17` — tests only,
 no product line changed.
+
+---
+
+## 2026-12 campaign — current raw measurement (supersedes the *count* above)
+
+The classification in §1–§4 was measured on a tree a month older than the one
+this section describes. What follows is the 2026-12 campaign's raw `DA:0` count
+for the same scope (`/host/src/`), anchored to artifacts that exist on this
+machine. **The bucket split above (switch 2016 / waived 97 / open 257 = 2370) has
+not been re-derived for this tree**, and is deliberately *not* scaled or
+estimated here: the record in `host-lane.json` is unchanged, so
+`python3 scripts/coverage/lane-check.py docs/testing/coverage-waivers-2026-11/host-lane.json`
+still passes, and re-deriving the split from the per-line inventory is the next
+task for this lane.
+
+| pass | commit | `host/src` DA:0 | artifact |
+|---|---|---:|---|
+| before | `4c3aadb58` | 4 976 | `coverage/2026-12/host3/before.info` |
+| after round 3 | `09cc668ce` | 4 831 | `coverage/2026-12/host3/after.info` |
+| after3 (merged tip, +2 other lanes) | `d1fdf1bdd` | **4 837** | `coverage/2026-12/host3/after3.info` |
+| `fusion.rs` only, round 4 before → after | `45a21f8f9` | 1 029 → **459** | `coverage/2026-12/host4/fusion-{before,after}.info` |
+
+Recompute, per-line, metric A:
+
+```bash
+python3 coverage/2026-12/host3/da0.py coverage/2026-12/host3/after3.info
+#   -> ... host/src   4837/ 83936 DA:0
+python3 coverage/2026-12/host4/one_file.py \
+  coverage/2026-12/host4/fusion-before.info "host/src/fusion.rs" \
+  coverage/2026-12/host4/fusion-after.info  "host/src/fusion.rs"
+```
+
+Whole-scope totals: **47 482 → 47 696** lines (the crate grew by other lanes
+while `DA:0` fell). Rounds 3 and 4 changed **no product line** except a 4-line
+extraction (`serve()` now delegates to `serve_until(&STOPPING)`), so every
+closed line above came from a test.
+
+### What closed (rounds 3–4, tests only)
+
+`fusion.rs` −73 → then −570 under a `fusion::` filter (the admit loop drags
+`execute` end to end); `store/paging.rs` 24 → 4; `workspaces.rs` 14 → 1;
+`store/runs.rs` 14 → 3; `tasks/service.rs` 11 → 1; `agent_bridge/models.rs`
+8 → **0**; `files.rs` 8 → 2. Round 2's claim that `rpc`/`settings`/`query`/`abort`
+needed a live Agent was wrong: `remote::test_support`'s mock answers any verb, and
+68 of those lines fell with no seam.
+
+### OPEN — with reasons, not waivers
+
+- `fusion::serve` panic arm (`Err(_) => "Fusion executor panicked; inspect diagnostics"`,
+  `fusion.rs:121`) — reachable in principle, but needs an executor that panics;
+  no existing fixture provokes one, and inventing a panicking production path to
+  cover one line is not acceptable. **OPEN**, next candidate for a test seam.
+- `execute`/`with_retry`/`step_inner`/`ChildSession` deliberation arms — reachable;
+  partially covered by round 4's admit fixture. The remainder needs the
+  failure-arm scripts the seam proposal prices.
+- Race arms (`agent_bridge/global_loop.rs:65`, `agent_host.rs:717`,
+  `scheduler.rs:227`) — **measured hit in one pass and missed in another on the
+  same code**. That is ±3 lines of measurement jitter, not coverable state:
+  never waive them, and never chase a 1–3 line delta between two passes.
+- `remote::verify_e2e` / `relay_e2e` / `download_tiers_network` `#[ignore]`d
+  legs — 2 green, 6 red at their own first fixture assertion; class C (needs
+  real broker captures this machine cannot produce).
+
+### Why this lane's gate is `lane-check.py`, not `cargo test`
+
+`cargo test -p future-host` is 2 460 tests **serialized** on `TEST_HOME_LOCK`
+(`host/src/lib.rs:44`; the contract at `agent_bridge/review.rs:334` holds it for
+a test's whole body, because product code reads `HOME`/`PATH` from the shared
+process environment). A plain, uninstrumented pass takes **564 s** — 4.7× the
+goal kernel's 120 s `DEFAULT_TIMEOUT` — while one test alone runs in 0.03 s and
+all 84 `bridge_tests` run in 17 s with a fresh `HOME`. The clock therefore
+measures the lock queue, not the code: thirteen consecutive validator runs
+failed with `timeout after 120000ms` and not one carried a test verdict. Use
+`lane-check.py` (seconds, deterministic, red on real drift) as the per-turn
+gate; run the full suite off the per-turn path.
+
+### Reconciliation with §14, and what stayed OPEN (verified 2026-12-09)
+
+- **The two 2026-12 numbers are on one scale.** `future-host` declares exactly one
+  target — `[lib] path = "src/lib.rs"` (`host/Cargo.toml:8`), with no `[[bin]]` and no
+  `host/tests/` — so `cargo llvm-cov -p future-host` and `--lib` compile the same target
+  set and differ only in filter. §14's **5 177** (`8567e7414`) and this section's
+  **4 837** (`d1fdf1bdd`) are therefore comparable: the campaign closed **340** lines
+  between them, and no part of that drop is a scope artefact.
+- **`serve`'s panic arm needs a seam, not a fixture.** `execute`'s only panics are mutex
+  `unwrap`s (`fusion.rs:269, 599, 642, 1190, 1218`); nothing a fixture writes can poison
+  them, so `fusion.rs:121` (`Err(_) => "Fusion executor panicked…"`) stays **OPEN**
+  until a deliberately panicking executor exists under `cfg(test)`. A test that
+  manufactured a poisoned lock would be measuring the harness, not the product.
+- **The duplicate fusion fixture is settled in code but not in git history.**
+  `host/src/fusion/{fixture.rs, execute_tests.rs}` are present on `test/cov2-host`
+  (`aef5105fa` … `380612c3c`) and **absent from `dev-huichen`**: the round's fixture
+  tests are written but unmerged, carried by three commits (`3df7b4679`, `bf46294b3`,
+  `380612c3c`) that need their author — or the PR sweep — to land before this lane's
+  numbers include them.
+  **Correction, minutes later:** the paragraph above was true when written and is not
+  any more — `test/cov2-host-fixture` was merged into `dev-huichen` as `48b5483ee`
+  immediately afterwards, so `fixture.rs` and `execute_tests.rs` are on the integration
+  branch now. The three commits landed through that merge; no follow-up is needed.
+
+### Re-anchored at the integration tip (2026-12-09 23:30)
+
+| pass | commit | suite | `host/src` DA:0 |
+|---|---|---|---:|
+| previous anchor | `d1fdf1bdd` | 2 436 passed / 0 failed | 4 837 |
+| **current** | **`278601c79`** | **2 455 passed / 0 failed / 15 ignored** (537.49 s) + the two `#[ignore]` legs | **3 969** |
+
+**−868** since the last anchor, on a green pass with no red contamination:
+`coverage/2026-12/host4/tip-full.info` (lcov) and `tip-full.log` (the run,
+`suite exit=0`, `broker exit=0`, `catalog exit=0`, `report exit=0`). Recompute
+with `python3 coverage/2026-12/host3/da0.py coverage/2026-12/host4/tip-full.info`
+→ `host/src 3969/84288 DA:0`.
+
+Two things this measurement corrected in the lane's own method, worth keeping:
+
+- The `#[ignore]` legs must be invoked with `--ignored`; without it cargo reports
+  `0 passed; 1 ignored` and the pass silently omits them. This run's first
+  attempt did exactly that (logged at `test result: ok. 0 passed … 1 ignored`);
+  the two legs were then re-run with `--ignored` and the report regenerated. The
+  total did not move — the suite already covers those lines — but a reader must
+  not assume the legs contributed.
+- `fusion.rs` at this tip reads **323** DA:0 (from 459 before the fixture merge),
+  so the fixture and the follow-up fix are worth **−136** on that file.
+
+The bucket split (switch/waived/open) is still not re-derived for this tree; the
+record in `host-lane.json` is unchanged, so `lane-check.py` continues to pass on
+the count it carries. Re-deriving it from a per-line inventory of
+`tip-full.info` remains the open accounting task.
+
+### Anchor at `1c8265f69` — the fixture, the seams and the fence are in it
+
+| | tip | suite | `host/src` DA:0 |
+|---|---|---|---:|
+| previous anchor | `278601c79` | 2 455 passed / 0 failed / 15 ignored | 3 969 |
+| **current** | **`1c8265f69`** | **2 464 passed / 0 failed / 15 ignored** (528.42 s) | **3 794** |
+
+**−175** at that tip, measured on a green pass: `coverage/2026-12/host9b/ledger.info`
+(lcov) with `suite.log` (`suite exit=0`), `report.log`, `progress.log`. Recipe and
+its three traps in `coverage/2026-12/host9b/README.md`. Recompute with
+`python3 /tmp/tot2.py coverage/2026-12/host9b/ledger.info` → `host/src 3794/84380`.
+
+What the −175 is made of, per file: `fusion.rs` 323 → **201** (the fixture plus
+`da26a4aa9`, the session-order fix), `fusion/deliberation.rs` 71 → **22** (the
+packet test), `serve_tests`/`execute_tests` new coverage. `fusion.rs` reads 214
+under the narrower `fusion::` filter, which omits `execute_tests` — the two
+numbers are not interchangeable.
+
+Two later commits (`d96ee9661`, citation rule for `deliberation.rs:377-386`,
+22 → 12) are **not** folded into 3 794; a full pass after them would read ~3 784.
+
+#### `fusion.rs` at this tip: what is left, and why it is OPEN
+
+`201` lines, largest ranges `879-889` (11), `866-875` (10), `361-369` (9),
+`417-424` (8), `850-857` (8), `1380-1387` (8), `133-139` (7), `180-186` (7),
+`733-739` (7), `1207-1213` (7), `1351-1357` (7).
+
+- `30-44` — `start()` owns the process-global `STARTED`/`STOPPING` pair. Needs the
+  same `start_until(&flag)` extraction `serve` got; **the last product seam** in
+  the file. OPEN, not waived.
+- `866-875` / `879-889` — provider-unavailable and budget-exhausted *inside* the
+  retry loop. Reachable with the reject seam in principle; not yet attempted.
+- `1207-1213` — the answer-only lineage sub-branch.
+- `121` — the "executor panicked" arm. `execute`'s only panics are mutex
+  `unwrap`s; nothing a fixture writes can poison them. OPEN until a `cfg(test)`
+  panicking-executor seam exists; a manufactured poisoned lock would measure the
+  harness, not the product.
+
+#### A load flake this lane found and does not own
+
+`tasks::tests::a_command_past_its_deadline_is_killed_and_reported_as_a_timeout`
+(`host/src/tasks.rs:1639`) gives a 1 s deadline a **3 s** bound. At load 23–30 the
+command's 5 s sleep outlives it: observed 5.36 s, run 1 red. It passes alone in
+1.02 s and passed in the two neighbouring runs. Recorded here because a lane that
+reports only its own diff's verdict would have called that run "unexplained red".
+
+### Anchor at `1327e48ea` — the service lifecycle is measured too
+
+| | tip | suite | `host/src` DA:0 |
+|---|---|---|---:|
+| previous anchor | `1c8265f69` | 2 464 passed / 0 failed / 15 ignored | 3 794 |
+| **current** | **`1327e48ea`** | **2 462 passed / 0 failed / 15 ignored** (475.09 s) | **3 783** |
+
+The two commits the previous section said were *not* folded in are in this one:
+`d96ee9661` (citation rule) and `1327e48ea` (service start). Artifact
+`coverage/2026-12/host9b/ledger-final.info` with `final-suite.log`
+(`suite exit=0`) and `final-progress.log`. Recompute:
+`python3 /tmp/tot2.py coverage/2026-12/host9b/ledger-final.info` → `host/src 3783/84353`.
+
+Plain runs at the same tree, two consecutive greens (the discipline's closing
+check): 2 462 passed / 0 failed / 15 ignored in 502.54 s and 517.57 s
+(`run4.log`, `run5.log`). Run 1 earlier in the same session was red on the
+`tasks.rs:1639` load flake — see below.
+
+#### `fusion.rs:30-44` — the last product seam, now closed
+
+`start()` looped on the process-global `STARTED`/`STOPPING`, so its body could
+not run in a test. It now delegates to `start_until(started, stop)`, which takes
+both flags; production passes the same two statics and `serve()` — which existed
+only to bind `STOPPING` — is gone (it became dead code the moment `start_until`
+spawned `serve_until(stop)` directly).
+
+The test drives the whole lifecycle: a second start is refused **without
+clearing the stop flag** (that clear is the first thing a real start does, so
+leaving it set proves the guard returned early), a start spawns a loop that ends
+when `stop_admission()` sets the switch, and the loop's own exit clears
+`STARTED` so a later start is accepted. It may only do this while holding
+`mock_agent_lock()` — that lock is what guarantees no other loop is running to
+inherit either switch, and the module header now says so.
+
+`fusion.rs` **214 → 197** under `-- 'fusion::'` (201 → 197 on the full suite,
+because `execute_tests` already reached part of that region). **Line 47 is the
+only line left dark in it**: the `tracing::error!` on a `serve_until` that
+returns `Err`, which needs `Store::open` to fail at `future_home_root()` — the
+fixture's `HomeGuard` is what prevents that. OPEN with that reason.
+
+#### Remaining in `fusion.rs` (197 lines, largest ranges)
+
+`885-895` (11), `872-881` (10), `367-375` (9), `423-430` (8), `856-863` (8),
+`1386-1393` (8), `139-145`, `186-192`, `739-745`, `1213-1219`, `1357-1363` (7
+each). All are inside the retry/consultation machinery (`866-895`: provider and
+budget failure *inside* the retry loop; `1213-1219`: the answer-only lineage
+sub-branch), except `121` (the panicking-executor arm), which stays OPEN until a
+`cfg(test)` seam exists.
+
+### Anchor at `8f77f77cc` — a revisit's sources, and a flake named twice
+
+| | tip | suite | `host/src` DA:0 |
+|---|---|---|---:|
+| previous anchor | `1327e48ea` | 2 462 passed / 0 failed / 15 ignored | 3 783 |
+| **current** | **`8f77f77cc`** | **2 463 passed / 0 failed / 15 ignored** (601.25 s) | **3 779** |
+
+Artifact `coverage/2026-12/host9b/ledger-f3.info` with `f3-suite.log` (`suite exit=0`).
+Recompute: `python3 /tmp/tot2.py coverage/2026-12/host9b/ledger-f3.info` →
+`host/src 3779/84353`. `fusion.rs` **190**.
+
+The attributable part is `fusion.rs` **197 → 190** (−7, `1213-1219` now hit); the
+lane total moved −4, the rest of that being the ±3 jitter this crate shows
+between passes on a loaded box.
+
+#### `fusion.rs:1213-1219` — a sealed follow-up cites the previous request
+
+`execute` adds `lineage.previous_input.parent_request` to the task list that
+`answer::validate_sources` checks against. Nothing reached it: the only
+answer-only fixture had no lineage, and `Store::prepare_with_revisit` refuses a
+revisit without a **completed** compatible decision in the same conversation.
+
+The test therefore does the whole thing: runs a first answer-only decision to
+`delivering`, marks it `delivered` through the store, then prepares a sealed
+follow-up whose source check quotes a phrase only the *previous* request
+contains (`parity budget`). It can only pass by treating that request as
+supplied — if the second task were dropped, the check would fail on line 71 of
+`answer.rs`.
+
+Three product rules surfaced and are now pinned by the fixture:
+
+- a closed answer's scope **is** its parent request: `question` must equal
+  `parent_request` or `ConsultationInput::validate` refuses the row;
+- a reopen must carry `decision_update` (`Reopened decision requires
+  decision_update`), and `maintain` additionally requires the answer to be
+  unchanged from the prior conclusion;
+- a sealed follow-up is recognised by `answer_only` + a new parent run + a
+  different parent request, which is what lets the question change legally.
+
+#### Two red passes in `tasks`, same mechanism
+
+Two full runs in this session were red, both in a module this lane does not own:
+
+| test | assertion | observed |
+|---|---|---|
+| `tasks::tests::a_command_past_its_deadline_is_killed_and_reported_as_a_timeout` (`tasks.rs:1639`) | `elapsed < 3 s` for a 1 s deadline | 5.36 s |
+| `tasks::tests::a_killed_command_takes_its_children_with_it` (`tasks.rs:1694`) | same | 5.37 s |
+
+Both observations equal the child's own lifetime (`SLEEP_FIVE`), which is the
+tell: the command's kill only happens when `tokio::time::timeout` **wins** the
+race (`tasks.rs:878`), so a timer that arrives late leaves `child.wait()`
+resolving normally — no kill, no timeout, elapsed = the full sleep. This is
+timer starvation from 2 470-way test parallelism plus other lanes' builds, not a
+product defect and not this lane's tests; both pass alone (1.02 s, 0.01 s) and
+both passed in the green runs. A lane reporting only its own diff's verdict
+would have called these "unexplained red" twice.
+
+#### A provider known to be down, and why the seam could not be a cache key
+
+`with_retry` guards every attempt three times: once before it assembles one
+(`fusion.rs:852-864`), and again at the top of each loop iteration
+(`872-881`). All three were dead in tests, because the mock answers every
+scripted prompt — no failure ever reaches `observe_failure`, so no circuit ever
+opens.
+
+The obvious seam was to insert the state `circuit()` reads, but that map is
+keyed `scope:provider` where the scope is the
+`database_id:agent_instance_id:config_revision` string `execute` builds
+(`fusion.rs:175`). A test that replicated it compiled, ran, and silently did
+nothing — the run delivered normally and the assertion was the first warning,
+which is the worst failure mode a seam can have. Measured, not guessed: a
+`Runtime` built with the same scope string *did* see the trip
+(`probe.circuit(...).is_some()` passed) while the run itself did not, i.e. the
+key a test can construct is not the key `execute` consults.
+
+So the seam declares the provider down by name:
+`resilience::declare_provider_down`, consulted by `ensure_provider` before the
+cache, cleared in `forget_health()` with the rest of the process-global state.
+The test moves the panel onto its own provider (`panel/advisor-N`) so the
+moderator's readiness probe still passes, declares that provider down, and
+drives the loop. Result: the run fails, each of the three participants has a
+`step_skipped` row with `failure_kind = CircuitOpen`, and the analysis prompt
+never leaves the Host. `fusion.rs` **190 → 183**.
+
+**Left OPEN, with the reason a fixture cannot close it:**
+
+- `fusion.rs:872-881` — the loop's defensive re-check of the circuit. It can
+  only fire if the circuit opens inside the window between the entry guard and
+  the first iteration; with the provider fixed down or up and `COOLDOWN` driven
+  only by this run's own failures, no deterministic test produces that window.
+  A test that produced it would be a race, not a measurement.
+- `fusion.rs:862` — the `?` on `ctx.skip(...)`: its early-return region runs
+  only if `Store::save_report` fails inside `ctx.skip`, i.e. a persistence
+  error mid-run. Same class as line 47.

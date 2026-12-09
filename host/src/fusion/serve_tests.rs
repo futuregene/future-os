@@ -1,9 +1,12 @@
-//! The admission loop (`serve_until`) driven directly.
+//! The admission loop (`serve_until`) and the service start (`start_until`)
+//! driven directly.
 //!
-//! Production calls it with the process-global `STOPPING`, which no test can
-//! reach: flipping it would end admission for every other test in the binary.
-//! The extraction exists so a test can pass its own flag and stop the loop
-//! without touching the service's switch.
+//! Production calls both with the process-global `STOPPING` / `STARTED`. The
+//! extractions let a test pass its own pair and stop a loop without ending
+//! admission for every other test in the binary. One test does drive the
+//! production pair through `start()` + `stop_admission()`, and may only do so
+//! while holding `mock_agent_lock()` — the lock is what guarantees no other
+//! loop is running to inherit those switches.
 //!
 //! Starting the loop has a side effect the tests have to respect: before its
 //! first tick it calls `Store::reconcile`, which marks *every* unfinished row
@@ -31,8 +34,19 @@ struct Admission {
 }
 
 impl Admission {
+    /// The scope `execute` builds for this fixture's handshake
+    /// (`database_id:agent_instance_id:config_revision`, `fusion.rs:175`) — the
+    /// prefix of every health and circuit key, so a test that opens one has to
+    /// name it. It mirrors [`Self::script_handshake`]; a drift there shows up as
+    /// the circuit never taking effect, which the assertions catch.
+    const SCOPE: &'static str = "db-1:mock-agent:7";
+
     fn new(tag: &str) -> Self {
         let home = HomeGuard::new(tag);
+        // The health cache and cooldowns are process-global with a 60 s TTL, so
+        // a run's readiness probe would otherwise be decided by whichever test
+        // reached the same moderator a moment earlier.
+        super::resilience::forget_health();
         init_store();
         let agent = ensure_mock_agent();
         agent.clear_scripts();
@@ -53,6 +67,21 @@ impl Admission {
             store,
             agent,
         }
+    }
+
+    /// The same fixture with a policy saved before the row is prepared — the
+    /// only way to run a panel the default settings never produce.
+    fn new_with(tag: &str, configuration: future_fusion::Configuration) -> Self {
+        let fixture = Self::new(tag);
+        fixture
+            .store
+            .update_settings(future_fusion::SettingsPatch {
+                expected_revision: 0,
+                enabled: None,
+                configuration: Some(configuration),
+            })
+            .expect("save the fixture policy");
+        fixture
     }
 
     /// Prepare a row *without* admitting it: the loop may only see it once the
@@ -83,6 +112,152 @@ impl Admission {
             .expect("prepare the consultation");
         assert!(created, "a fresh fixture prepares a consultation");
         run
+    }
+
+    /// The same preparation with `answer_only` set: `execute` then validates the
+    /// synthesis' source checks against the preserved request before delivering,
+    /// which is a path no other fixture in this crate reaches.
+    fn prepare_answer_only(&self, call: &str) -> Consultation {
+        let (run, created) = self
+            .store
+            .prepare(
+                future_fusion::Parent {
+                    database_id: "db-1".into(),
+                    session_id: "sess-parent".into(),
+                    run_id: "run-parent".into(),
+                    tool_call_id: call.into(),
+                },
+                future_fusion::ConsultationInput {
+                    question: "Which storage shape should the report cache use?".into(),
+                    goal: "Pick one and name what would falsify it".into(),
+                    background: "Two candidates, one measured incident".into(),
+                    constraints: vec![],
+                    // `answer_only` is refused unless the preserved parent
+                    // request is exactly the question (`ConsultationInput::validate`).
+                    parent_request: Some("Which storage shape should the report cache use?".into()),
+                    answer_only: true,
+                    legacy_options: vec![],
+                    evidence: vec![],
+                    read_scope: vec![],
+                },
+                &self.workspace,
+            )
+            .expect("prepare the consultation");
+        assert!(created, "a fresh fixture prepares a consultation");
+        run
+    }
+
+    /// A sealed follow-up of an earlier answer-only decision: same conversation
+    /// and workspace, a new parent run and a new user request. This is the only
+    /// shape that gives a run a `DecisionLineage` — `Store::prepare_with_revisit`
+    /// refuses a revisit without a completed, compatible decision.
+    fn prepare_sealed_followup(
+        &self,
+        call: &str,
+        request: &str,
+        previous_run: &str,
+    ) -> Consultation {
+        let (run, created) = self
+            .store
+            .prepare_with_revisit(
+                future_fusion::Parent {
+                    database_id: "db-1".into(),
+                    session_id: "sess-parent".into(),
+                    run_id: format!("run-parent-{call}"),
+                    tool_call_id: call.into(),
+                },
+                future_fusion::ConsultationInput {
+                    // A closed answer's scope *is* the preserved request, so the
+                    // two must be the same string (`ConsultationInput::validate`).
+                    question: request.into(),
+                    goal: "Pick one and name what would falsify it".into(),
+                    background: "Two candidates, one measured incident".into(),
+                    constraints: vec![],
+                    parent_request: Some(request.into()),
+                    answer_only: true,
+                    legacy_options: vec![],
+                    evidence: vec![],
+                    read_scope: vec![],
+                },
+                &self.workspace,
+                Some(future_fusion::Revisit {
+                    previous_run_id: previous_run.into(),
+                    kind: future_fusion::RevisitKind::NewEvidence,
+                    reason: "A second measurement arrived".into(),
+                    user_scope_quote: None,
+                }),
+            )
+            .expect("prepare the sealed follow-up");
+        assert!(created, "a fresh follow-up prepares its own row");
+        run
+    }
+
+    /// Every phase as an answer document, because `answer_only` runs the report
+    /// through `answer::validate_sources` before it may be delivered.
+    fn script_answer_only(&self, check_quote: &str, decision_update: Value) {
+        const ANSWER: &str = "Keep the report cache on disk.";
+        const SUPPORT: &str = "The measured incident was disk-backed, so the shape is settled.";
+        let analysis = json!({
+            "answer": ANSWER,
+            "support": SUPPORT,
+            "unresolved": [],
+            "checks": [],
+        })
+        .to_string();
+        let mapping = json!({
+            "consensus": [{
+                "point": "Keep the report cache on disk",
+                "sources": [
+                    {"participant": "P1", "quote": ANSWER},
+                    {"participant": "P2", "quote": ANSWER},
+                    {"participant": "P3", "quote": ANSWER},
+                ],
+            }],
+            "issues": [],
+            "excluded": [],
+            "review_focus": [],
+        })
+        .to_string();
+        let dispositions = (1..=3)
+            .map(|index| {
+                json!({
+                    "id": format!("support:P{index}"),
+                    "decision": "accepted",
+                    "reason": "The participant's reasoning matches the measured incident.",
+                    "effect": "It supports keeping the cache on disk.",
+                    "basis": [{"source_id": format!("report:P{index}"), "quote": ANSWER}],
+                })
+            })
+            .collect::<Vec<_>>();
+        // One document serves both validators: `deliberation` reads
+        // `conclusion`/`decision_audit`, `answer::validate_sources` reads
+        // `answer`/`support`/`checks`, and the check's quote must be a span of
+        // the preserved request.
+        let synthesis = json!({
+            "answer": ANSWER,
+            "support": SUPPORT,
+            "unresolved": [],
+            "checks": [{
+                "claim": "The cache is already disk-backed.",
+                "quote": check_quote,
+                "assessment": "supports",
+                "effect": "It fixes the storage shape as disk.",
+            }],
+            "decision_audit": {
+                "resolution": "settled",
+                "dispositions": dispositions,
+                "decision_update": decision_update,
+            },
+        })
+        .to_string();
+        self.agent
+            .script_phase(super::fixture::FusionFixture::PREFLIGHT_PROMPT, "READY");
+        self.agent
+            .script_phase(super::fixture::FusionFixture::ANALYSIS_PROMPT, &analysis);
+        self.agent
+            .script_phase(super::fixture::FusionFixture::MAPPING_PROMPT, &mapping);
+        self.agent
+            .script_phase(super::fixture::FusionFixture::SYNTHESIS_PROMPT, &synthesis);
     }
 
     /// Admit a prepared row to the queue the loop reads.
@@ -155,44 +330,17 @@ impl Admission {
         );
     }
 
-    fn script_child(&self, session: &str, report: &str) {
-        self.agent
-            .script("new_session", true, json!({"sessionId": session}), "");
-        for _ in 0..4 {
-            self.agent.script_for(
-                "get_state",
-                session,
-                true,
-                json!({
-                    "sessionId": session,
-                    "requestedRun": {"runId": session, "status": "completed", "error": ""},
-                    "usage": {"inputTokens": 10, "outputTokens": 5},
-                }),
-                "",
-            );
-            self.agent.script_for(
-                "get_runtime_metrics",
-                session,
-                true,
-                json!({
-                    "eventJournalError": null,
-                    "eventJournal": {"modelOutputProgress": {"runId": "", "bytes": 0}},
-                }),
-                "",
-            );
-        }
-        for _ in 0..2 {
-            self.agent.script_for(
-                "get_last_assistant_text",
-                session,
-                true,
-                json!({"text": report}),
-                "",
-            );
-        }
-    }
-
-    /// Every phase, in the order the session queue hands the ids out.
+    /// Every phase, answered by what its prompt says rather than by the order
+    /// the process-global mock hands session ids out.
+    ///
+    /// The positional form this replaced (`new_session` + `get_state` queued per
+    /// id) shared its queues with every other test in the binary: with the
+    /// `execute_tests` fixtures in the same run its ids shifted by one, the
+    /// mapping phase was served the analysis prose, `deliberation::validate`
+    /// refused it, and the run degraded — measured as the only failure of
+    /// `-- fusion::` (98 passed / 1 failed) while both module selections were
+    /// green on their own. [`MockAgent::script_phase`] binds a session the first
+    /// time its prompt matches, so nothing depends on ordering any more.
     fn script_whole_run(&self) {
         const ANALYSIS: &str = "Keep the report cache on disk; measure before changing it.";
         let mapping = json!({
@@ -209,14 +357,19 @@ impl Admission {
             "review_focus": [],
         })
         .to_string();
-        self.script_child("sess-preflight", "READY");
-        for index in 1..=3 {
-            self.script_child(&format!("sess-analysis-{index}"), ANALYSIS);
-        }
-        self.script_child("sess-mapping", &mapping);
-        // The deliberation packet lists one `support:*` objection per
-        // participant, so the moderator's final report is the audit JSON —
-        // plain prose is refused by `deliberation::validate`.
+        self.agent
+            .script_phase(super::fixture::FusionFixture::PREFLIGHT_PROMPT, "READY");
+        self.agent
+            .script_phase(super::fixture::FusionFixture::ANALYSIS_PROMPT, ANALYSIS);
+        self.agent
+            .script_phase(super::fixture::FusionFixture::MAPPING_PROMPT, &mapping);
+        self.script_report(ANALYSIS);
+    }
+
+    /// The moderator's final report. The deliberation packet lists one
+    /// `support:*` objection per participant, so it must be the audit JSON —
+    /// plain prose is refused by `deliberation::validate`.
+    fn script_report(&self, analysis: &str) {
         let dispositions = (1..=3)
             .map(|index| {
                 json!({
@@ -224,7 +377,7 @@ impl Admission {
                     "decision": "accepted",
                     "reason": "The participant's reasoning matches the measured incident.",
                     "effect": "It supports keeping the cache on disk.",
-                    "basis": [{"source_id": format!("report:P{index}"), "quote": ANALYSIS}],
+                    "basis": [{"source_id": format!("report:P{index}"), "quote": analysis}],
                 })
             })
             .collect::<Vec<_>>();
@@ -238,7 +391,97 @@ impl Admission {
             },
         })
         .to_string();
-        self.script_child("sess-synthesis", &synthesis);
+        self.agent
+            .script_phase(super::fixture::FusionFixture::SYNTHESIS_PROMPT, &synthesis);
+    }
+
+    /// The same run with a map that asks the panel for cross-review. A
+    /// non-empty `review_focus` is the only thing that turns `direct_synthesis`
+    /// off (`mapping::can_synthesize_directly` accepts an empty array only), so
+    /// every `review_focus: []` map in this module short-circuits past the
+    /// `reviewing` panel and leaves that branch unmeasured.
+    fn script_whole_run_with_reviews(&self) {
+        const ANALYSIS: &str = "Keep the report cache on disk; measure before changing it.";
+        let mapping = json!({
+            "consensus": [{
+                "point": "Keep the report cache on disk",
+                "sources": [
+                    {"participant": "P1", "quote": ANALYSIS},
+                    {"participant": "P2", "quote": ANALYSIS},
+                    {"participant": "P3", "quote": ANALYSIS},
+                ],
+            }],
+            "issues": [],
+            "excluded": [],
+            "review_focus": ["Which measurement would falsify keeping the cache on disk?"],
+        })
+        .to_string();
+        // `validate_review` checks the reviewer's identity against its own
+        // prompt, so one scripted document cannot answer for three
+        // participants: P1 reviews and the other two fall out of the panel,
+        // which is the `reviews_reduced` arm rather than a failed run.
+        let review = json!({
+            "participant": "P1",
+            "current_answer": ANALYSIS,
+            "recommendation": null,
+            "responses": [],
+            "self_review": [],
+            "mapping_corrections": [],
+            "additions": [],
+        })
+        .to_string();
+        self.agent
+            .script_phase(super::fixture::FusionFixture::PREFLIGHT_PROMPT, "READY");
+        self.agent
+            .script_phase(super::fixture::FusionFixture::ANALYSIS_PROMPT, ANALYSIS);
+        self.agent
+            .script_phase(super::fixture::FusionFixture::MAPPING_PROMPT, &mapping);
+        self.agent.script_phase("Review packet:", &review);
+        self.script_report(ANALYSIS);
+    }
+
+    /// Everything but a usable readiness probe: the moderator's own turn is
+    /// rejected, so the preflight fails before any participant is dispatched.
+    fn script_without_a_moderator(&self) {
+        const ANALYSIS: &str = "Keep the report cache on disk; measure before changing it.";
+        self.agent.script_phase_reject(
+            super::fixture::FusionFixture::PREFLIGHT_PROMPT,
+            "moderator offline",
+        );
+        let mapping = json!({
+            "consensus": [{
+                "point": "Keep the report cache on disk",
+                "sources": [
+                    {"participant": "P1", "quote": ANALYSIS},
+                    {"participant": "P2", "quote": ANALYSIS},
+                    {"participant": "P3", "quote": ANALYSIS},
+                ],
+            }],
+            "issues": [],
+            "excluded": [],
+            "review_focus": [],
+        })
+        .to_string();
+        self.agent
+            .script_phase(super::fixture::FusionFixture::ANALYSIS_PROMPT, ANALYSIS);
+        self.agent
+            .script_phase(super::fixture::FusionFixture::MAPPING_PROMPT, &mapping);
+        self.script_report(ANALYSIS);
+    }
+
+    /// A moderator whose mapping turn fails while its child keeps running: the
+    /// failure must be fenced before anything else is submitted.
+    fn script_mapping_that_keeps_running(&self) {
+        const ANALYSIS: &str = "Keep the report cache on disk; measure before changing it.";
+        self.agent
+            .script_phase(super::fixture::FusionFixture::PREFLIGHT_PROMPT, "READY");
+        self.agent
+            .script_phase(super::fixture::FusionFixture::ANALYSIS_PROMPT, ANALYSIS);
+        self.agent.script_phase_reject_while_running(
+            super::fixture::FusionFixture::MAPPING_PROMPT,
+            "moderator mapping stream died",
+        );
+        self.script_report(ANALYSIS);
     }
 
     fn status(&self, id: &str) -> String {
@@ -312,6 +555,80 @@ async fn a_stopped_loop_still_reconciles_what_a_dead_host_left() {
     assert!(fx.agent.requests().is_empty(), "{:?}", fx.agent.requests());
 }
 
+// `start_until` takes `&'static` flags, so this test's own pair are statics.
+static SERVICE_STARTED: AtomicBool = AtomicBool::new(false);
+static SERVICE_STOP: AtomicBool = AtomicBool::new(true);
+
+#[tokio::test]
+async fn the_service_refuses_a_second_start_and_can_start_again_once_its_loop_ends() {
+    let _lock = mock_agent_lock();
+    let _fx = Admission::new("serve_start_lifecycle");
+
+    // A service that is already running does not start a second loop, and does
+    // not clear the stop flag on its way out — that clear is the first thing a
+    // real start does, so leaving it set proves the guard returned early.
+    SERVICE_STARTED.store(true, Ordering::Release);
+    SERVICE_STOP.store(true, Ordering::Release);
+    super::start_until(&SERVICE_STARTED, &SERVICE_STOP);
+    assert!(
+        SERVICE_STOP.load(Ordering::Acquire),
+        "a refused start must not touch the stop flag"
+    );
+    assert!(
+        SERVICE_STARTED.load(Ordering::Acquire),
+        "the running service stays marked started"
+    );
+
+    // With the service marked stopped, a start clears the flag and spawns the
+    // loop; stopping it then makes the spawned task clear `STARTED`, which is
+    // what lets a later start be accepted again.
+    SERVICE_STARTED.store(false, Ordering::Release);
+    super::start_until(&SERVICE_STARTED, &SERVICE_STOP);
+    assert!(
+        !SERVICE_STOP.load(Ordering::Acquire),
+        "a start clears the stop flag it is handed"
+    );
+    SERVICE_STOP.store(true, Ordering::Release);
+    wait_for(
+        "the spawned loop to stop and clear its started flag",
+        || (!SERVICE_STARTED.load(Ordering::Acquire)).then_some(()),
+    );
+
+    // `stop_admission` sets the process-global switch production reads. No test
+    // runs the production loop, and this flag is restored so one that did would
+    // not inherit it.
+    super::stop_admission();
+    assert!(
+        super::STOPPING.load(Ordering::Acquire),
+        "stop_admission is what ends production admission"
+    );
+    super::STOPPING.store(false, Ordering::Release);
+
+    // The production entry point itself, end to end: `start()` marks the service
+    // started, `stop_admission()` ends the loop it spawned, and the loop's own
+    // exit clears the flag so a later start is accepted. Holding the mock lock
+    // means no other loop is running to inherit either switch.
+    super::start();
+    assert!(
+        super::STARTED.load(Ordering::Acquire),
+        "start marks the service started before it spawns"
+    );
+    super::stop_admission();
+    wait_for(
+        "the production loop to stop and clear its started flag",
+        || (!super::STARTED.load(Ordering::Acquire)).then_some(()),
+    );
+    super::start();
+    assert!(
+        super::STARTED.load(Ordering::Acquire),
+        "a service whose loop ended can be started again"
+    );
+    super::stop_admission();
+    wait_for("the second production loop to stop", || {
+        (!super::STARTED.load(Ordering::Acquire)).then_some(())
+    });
+}
+
 #[tokio::test]
 async fn the_loop_claims_a_row_that_arrives_after_startup_and_runs_it() {
     let _lock = mock_agent_lock();
@@ -324,7 +641,14 @@ async fn the_loop_claims_a_row_that_arrives_after_startup_and_runs_it() {
     fx.script_handshake(&run, "db-1");
     fx.script_whole_run();
     fx.ready(&run);
-    let deadline = Instant::now() + Duration::from_secs(30);
+    // A whole consultation — reconcile, snapshot, twelve scripted verbs, the
+    // report — through a mock Agent on a loaded machine. Measured 2026-12-09:
+    // it finishes in well under a second alone, and this same assertion failed
+    // in two full-suite runs at load 13-15 while the budget was 30 s, which is
+    // the rule the stop barrier above already follows: a slow-but-passing run
+    // under load must not fail the assertion that governs the outcome. The
+    // assertion itself is unchanged.
+    let deadline = Instant::now() + Duration::from_secs(120);
     let mut last = String::new();
     while Instant::now() < deadline {
         let row = fx.store.get(&run.id).expect("the run row");
@@ -414,5 +738,606 @@ async fn an_admitted_row_that_refuses_at_preflight_is_marked_failed() {
             .any(|(command, _)| command == "new_session"),
         "{:?}",
         fx.agent.requests()
+    );
+}
+
+/// A mapping step that fails while its child is still running must be fenced
+/// before the moderator is asked again — and the run then degrades to
+/// `analysis_only` through the generic failure arm rather than the two arms that
+/// match a specific kind.
+#[tokio::test]
+async fn a_mapping_that_fails_while_its_child_runs_is_fenced_before_any_retry() {
+    let _lock = mock_agent_lock();
+    let fx = Admission::new("serve_mapping_running");
+    let (stop, handle, _canary) = started(&fx).await;
+    let run = fx.prepare("call-running-map");
+    fx.capture_snapshot(&run);
+    fx.script_handshake(&run, "db-1");
+    fx.script_mapping_that_keeps_running();
+    fx.ready(&run);
+
+    let deadline = Instant::now() + Duration::from_secs(180);
+    let mut last = String::new();
+    while Instant::now() < deadline {
+        let row = fx.store.get(&run.id).expect("the run row");
+        last = format!(
+            "status={} phase={} error={:?}",
+            row.status, row.phase, row.error
+        );
+        if row.status != "queued" && row.status != "claimed" && row.status != "running" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let status = fx.store.get(&run.id).expect("the run row").status;
+
+    stop.store(true, Ordering::Release);
+    handle
+        .await
+        .expect("the loop returns")
+        .expect("admission stops cleanly");
+
+    // The child never reached a terminal state, so the fence gave up and the
+    // step was reported unfenced instead of being retried blindly.
+    let steps = fx.store.steps(&run.id).expect("steps");
+    let mapping: Vec<&_> = steps
+        .iter()
+        .filter(|step| step.phase == "issue_mapping")
+        .collect();
+    assert!(
+        mapping.iter().all(|step| step.status != "completed"),
+        "no mapping step may be recorded as completed: {mapping:?}"
+    );
+    assert!(
+        mapping.iter().any(|step| step
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("stream died"))),
+        "the rejection is what failed the step: {mapping:?}"
+    );
+    // Degrading is not failing: the analyses survive and the run is delivered.
+    assert_eq!(status, "delivering", "observed: {last}");
+}
+
+/// A moderator that never reports stops the run at the readiness probe, and
+/// every participant it would have consulted is recorded as skipped rather than
+/// dispatched into a known outage.
+#[tokio::test]
+async fn an_unreachable_moderator_skips_every_participant_it_would_consult() {
+    let _lock = mock_agent_lock();
+    let fx = Admission::new("serve_moderator_silent");
+    let (stop, handle, _canary) = started(&fx).await;
+    let run = fx.prepare("call-silent");
+    fx.capture_snapshot(&run);
+    fx.script_handshake(&run, "db-1");
+    fx.script_without_a_moderator();
+    fx.ready(&run);
+
+    let deadline = Instant::now() + Duration::from_secs(120);
+    let mut last = String::new();
+    while Instant::now() < deadline {
+        let row = fx.store.get(&run.id).expect("the run row");
+        last = format!(
+            "status={} phase={} error={:?}",
+            row.status, row.phase, row.error
+        );
+        if row.status != "queued" && row.status != "claimed" && row.status != "running" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let status = fx.store.get(&run.id).expect("the run row").status;
+
+    stop.store(true, Ordering::Release);
+    handle
+        .await
+        .expect("the loop returns")
+        .expect("admission stops cleanly");
+
+    assert_eq!(status, "failed", "observed: {last}");
+    // Nobody was dispatched: each participant the moderator would have
+    // consulted is recorded as skipped, and no analysis prompt ever left.
+    let steps = fx.store.steps(&run.id).expect("steps");
+    let skipped: Vec<&_> = steps
+        .iter()
+        .filter(|step| step.phase == "analyzing")
+        .collect();
+    assert_eq!(
+        skipped.len(),
+        3,
+        "one skipped row per participant: {steps:?}"
+    );
+    assert!(
+        skipped.iter().all(|step| step.status == "skipped"
+            && step.error.as_deref() == Some("moderator_unavailable")),
+        "every participant is skipped for the same reason: {skipped:?}"
+    );
+    assert!(
+        !fx.agent
+            .requests()
+            .iter()
+            .any(|(command, data)| command == "prompt"
+                && data.contains(super::fixture::FusionFixture::ANALYSIS_PROMPT)),
+        "the analysis prompt was never sent: {:?}",
+        fx.agent.requests()
+    );
+}
+
+/// The default policy with the panel moved onto a provider of its own, so a
+/// tripped circuit silences the participants without silencing the moderator
+/// whose readiness probe has to pass before anything is dispatched.
+fn panel_on_its_own_provider() -> future_fusion::Configuration {
+    let mut configuration = future_fusion::Configuration::default();
+    for (index, profile) in configuration.panel.iter_mut().enumerate() {
+        profile.model = format!("panel/advisor-{}", index + 1);
+    }
+    configuration
+}
+
+/// An open circuit is checked before an attempt is assembled and again at the
+/// top of the retry loop, so a provider known to be down costs no prompt: each
+/// participant is recorded as skipped and the run degrades.
+#[tokio::test]
+async fn an_open_panel_circuit_is_skipped_before_any_prompt_is_dispatched() {
+    let _lock = mock_agent_lock();
+    let fx = Admission::new_with("serve_circuit", panel_on_its_own_provider());
+    let (stop, handle, _canary) = started(&fx).await;
+    let run = fx.prepare("call-circuit");
+    fx.capture_snapshot(&run);
+    fx.script_handshake(&run, "db-1");
+    fx.script_whole_run();
+    // The moderator stays on `future`, whose health and circuit this leaves
+    // alone; only the panel's provider is down before the run is admitted.
+    super::resilience::declare_provider_down("panel");
+    // The declaration must be visible through the very function the product
+    // calls; if it is not, the arms below cannot be reached at all.
+    let probe =
+        super::resilience::Runtime::new(&fx.store, "owner-1", &run, Admission::SCOPE.to_string())
+            .expect("a probe runtime");
+    assert!(
+        probe.ensure_provider("panel/advisor-1").is_err(),
+        "a declared-down provider is refused"
+    );
+    assert!(
+        probe.ensure_provider("future/qwen3.8-flash").is_ok(),
+        "the moderator's provider is untouched"
+    );
+    fx.ready(&run);
+
+    let deadline = Instant::now() + Duration::from_secs(120);
+    let mut last = String::new();
+    while Instant::now() < deadline {
+        let row = fx.store.get(&run.id).expect("the run row");
+        last = format!(
+            "status={} phase={} error={:?}",
+            row.status, row.phase, row.error
+        );
+        if row.status != "queued" && row.status != "claimed" && row.status != "running" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let status = fx.store.get(&run.id).expect("the run row").status;
+
+    stop.store(true, Ordering::Release);
+    handle
+        .await
+        .expect("the loop returns")
+        .expect("admission stops cleanly");
+
+    let steps = fx.store.steps(&run.id).expect("steps");
+    assert_eq!(status, "failed", "observed: {last}\nsteps: {steps:?}");
+    let analysing: Vec<&_> = steps
+        .iter()
+        .filter(|step| step.phase == "analyzing")
+        .collect();
+    assert_eq!(
+        analysing.len(),
+        3,
+        "one refusal per participant, none dispatched: {steps:?}"
+    );
+    assert!(
+        analysing.iter().all(|step| step.status == "skipped"
+            && step.error.as_deref() == Some("step_skipped")
+            && step.failure_kind == Some(FailureKind::CircuitOpen)),
+        "every participant is skipped for the open circuit: {analysing:?}"
+    );
+    assert!(
+        !fx.agent
+            .requests()
+            .iter()
+            .any(|(command, data)| command == "prompt"
+                && data.contains(super::fixture::FusionFixture::ANALYSIS_PROMPT)),
+        "the analysis prompt was never sent: {:?}",
+        fx.agent.requests()
+    );
+}
+
+/// A child whose session ends outside a normal completion — `failed`, `error`,
+/// `cancelled`, `interrupted`, `interrupted_by_restart`, `incomplete` — is a
+/// terminal condition of its own: the poll releases the run handle and reports
+/// the child's status. Each status is a separate alternative in the product's
+/// match, so all six are driven rather than one stranger standing in for five.
+#[tokio::test]
+async fn a_child_session_that_ends_outside_completion_degrades_the_mapping() {
+    let _lock = mock_agent_lock();
+    let fx = Admission::new("serve_child_failed");
+    let (stop, handle, _canary) = started(&fx).await;
+    let mut observed: Vec<(String, String, Option<String>)> = Vec::new();
+    for status in [
+        "failed",
+        "error",
+        "cancelled",
+        "interrupted",
+        "interrupted_by_restart",
+        "incomplete",
+    ] {
+        let run = fx.prepare(&format!("call-child-{status}"));
+        fx.capture_snapshot(&run);
+        fx.script_handshake(&run, "db-1");
+        fx.script_whole_run();
+        // The mapping prompt is accepted, but its session reports a terminal
+        // status: the reply is a success and only the polled state says otherwise.
+        fx.agent.script_phase_turns(
+            super::fixture::FusionFixture::MAPPING_PROMPT,
+            &[(status, "")],
+        );
+        fx.ready(&run);
+
+        let deadline = Instant::now() + Duration::from_secs(120);
+        let mut last = String::new();
+        while Instant::now() < deadline {
+            let row = fx.store.get(&run.id).expect("the run row");
+            last = format!(
+                "status={} phase={} error={:?}",
+                row.status, row.phase, row.error
+            );
+            if row.status != "queued" && row.status != "claimed" && row.status != "running" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let row = fx.store.get(&run.id).expect("the run row");
+        observed.push((status.to_string(), row.status.clone(), row.error.clone()));
+        assert!(
+            row.status == "delivering" || row.status == "failed",
+            "a {status} child leaves the run terminal: {last}"
+        );
+        let steps = fx.store.steps(&run.id).expect("steps");
+        let mapping: Vec<&_> = steps
+            .iter()
+            .filter(|step| step.phase == "issue_mapping")
+            .collect();
+        let expected = format!("Inner model {status}: null");
+        assert!(
+            mapping
+                .iter()
+                .any(|step| step.error.as_deref() == Some(expected.as_str())),
+            "the child's own status is recorded on the mapping step for \
+             {status}: {mapping:?}"
+        );
+    }
+
+    // Measured, not assumed: five of the six statuses cost the map and the run
+    // still delivers from the analyses; only a cancellation ends it. A future
+    // change that promoted any of the other five to a run-level failure would
+    // fail here, which is the point of driving all six.
+    let expected: Vec<(String, String, Option<String>)> = [
+        ("failed", "delivering", None),
+        ("error", "delivering", None),
+        ("cancelled", "failed", Some("Inner model cancelled: null")),
+        ("interrupted", "delivering", None),
+        ("interrupted_by_restart", "delivering", None),
+        ("incomplete", "delivering", None),
+    ]
+    .into_iter()
+    .map(|(status, run, error)| {
+        (
+            status.to_string(),
+            run.to_string(),
+            error.map(str::to_string),
+        )
+    })
+    .collect();
+    assert_eq!(
+        observed, expected,
+        "each terminal child status has its own run outcome"
+    );
+    stop.store(true, Ordering::Release);
+    handle
+        .await
+        .expect("the loop returns")
+        .expect("admission stops cleanly");
+}
+
+/// `deliberation::packet` decides which objections the moderator **must** answer.
+/// Its review half and its lineage half are `pub(super)` over plain values, so
+/// they are testable without a run — and no run reached them: a fixture review
+/// with empty `objections`/`responses` and no lineage produces only `support:*`.
+#[test]
+fn the_packet_lists_review_objections_responses_and_the_previous_decision() {
+    let _lock = mock_agent_lock();
+    let fx = Admission::new("serve_packet");
+    let mut run = fx.prepare("call-packet");
+    let review = json!({
+        "participant": "P1",
+        "objections": [{"participant": "P2", "quote": "q", "reason": "r", "effect": "e"}],
+        "responses": [
+            {"participant": "P2", "quote": "q", "decision": "disagree", "reason": "r"},
+            {"participant": "P3", "quote": "q", "decision": "agree", "reason": "r"},
+        ],
+    })
+    .to_string();
+    let reviews = vec![json!({
+        "participant": "P1",
+        "validation_errors": [],
+        "response": review,
+    })];
+    const RECOMMENDATION: &str = "{\"recommendation\":\"Keep it on disk\"}";
+    let current = vec![
+        json!({
+            "participant": "P1", "response": RECOMMENDATION, "source_phase": "reviewing",
+            "validation_errors": [], "forwarded_truncated": null,
+        }),
+        json!({
+            "participant": "P2", "response": RECOMMENDATION, "source_phase": "reviewing",
+            "validation_errors": [], "forwarded_truncated": null,
+        }),
+        // An invalid review may not manufacture a majority: it is counted as a
+        // report but never as a reviewed position.
+        json!({
+            "participant": "P3", "response": RECOMMENDATION, "source_phase": "reviewing",
+            "validation_errors": ["unmatched quotation"], "forwarded_truncated": null,
+        }),
+    ];
+    let mapping = json!({"issues": [{"id": "I1", "topic": "existing disagreement"}],
+        "consensus": [], "excluded": []});
+    run.lineage = Some(future_fusion::DecisionLineage {
+        revisit: future_fusion::Revisit {
+            previous_run_id: "run-prev".into(),
+            kind: future_fusion::RevisitKind::NewEvidence,
+            reason: "a measurement arrived".into(),
+            user_scope_quote: None,
+        },
+        previous_input: future_fusion::ConsultationInput {
+            question: "Which storage shape should the cache use?".into(),
+            goal: "Pick one".into(),
+            background: "One measured incident".into(),
+            constraints: vec![],
+            parent_request: None,
+            answer_only: false,
+            legacy_options: vec![],
+            evidence: vec!["The incident was disk-backed.".into()],
+            read_scope: vec![],
+        },
+        previous_result: future_fusion::Conclusion {
+            conclusion: "Keep it on disk.".into(),
+            unresolved: vec!["Whether the incident repeats.".into()],
+            ..Default::default()
+        },
+    });
+
+    let packet = super::deliberation::packet(&run, &mapping, &reviews, &current);
+    let objections = packet["objections"].as_object().expect("objections");
+    // One `support:*` per report, the mapped issue, the review's objection and
+    // its non-agreeing response — the agreeing one is not an objection.
+    assert!(objections.contains_key("support:P1"), "{objections:?}");
+    assert!(objections.contains_key("I1"), "{objections:?}");
+    assert!(objections.contains_key("OP1-1"), "{objections:?}");
+    assert!(objections.contains_key("RP1-1"), "{objections:?}");
+    assert!(!objections.contains_key("RP1-2"), "{objections:?}");
+    // Two agreeing reports carry the majority; the invalid third does not vote.
+    let majority = objections
+        .values()
+        .find(|objection| objection["recommendation"].as_str() == Some("Keep it on disk"))
+        .expect("the post-review majority is an objection the moderator must address");
+    assert_eq!(majority["participating_count"], 3, "{majority:?}");
+    // The lineage is addressable: the previous decision, its request and its
+    // evidence are sources, and its unresolved item is an objection.
+    let sources = packet["sources"].as_object().expect("sources");
+    assert_eq!(
+        sources["previous_decision"]["conclusion"],
+        json!("Keep it on disk."),
+        "the previous decision is addressable as a source: {:?}",
+        sources["previous_decision"]
+    );
+    assert_eq!(
+        sources["previous_request"],
+        json!("Which storage shape should the cache use?")
+    );
+    assert_eq!(
+        sources["previous_evidence:0"],
+        json!("The incident was disk-backed.")
+    );
+    assert!(
+        objections.contains_key("previous:run-prev:U1"),
+        "the previous run's unresolved item is still open: {objections:?}"
+    );
+}
+
+/// A map that asks the panel for cross-review is the only way into the
+/// `reviewing` branch: `direct_synthesis` fires whenever `review_focus` is
+/// empty, which is every other map in this module.
+#[tokio::test]
+async fn a_map_that_asks_for_cross_review_runs_the_panel_and_records_it() {
+    let _lock = mock_agent_lock();
+    let fx = Admission::new("serve_cross_review");
+    let (stop, handle, _canary) = started(&fx).await;
+    let run = fx.prepare("call-review");
+    fx.capture_snapshot(&run);
+    fx.script_handshake(&run, "db-1");
+    fx.script_whole_run_with_reviews();
+    fx.ready(&run);
+
+    let deadline = Instant::now() + Duration::from_secs(120);
+    let mut last = String::new();
+    while Instant::now() < deadline {
+        let row = fx.store.get(&run.id).expect("the run row");
+        last = format!(
+            "status={} phase={} error={:?}",
+            row.status, row.phase, row.error
+        );
+        if row.status == "delivering" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(
+        fx.store.get(&run.id).expect("the run row").status,
+        "delivering",
+        "the reviewed run finished; last seen {last}; rpcs={:?}",
+        fx.agent.requests()
+    );
+
+    stop.store(true, Ordering::Release);
+    handle
+        .await
+        .expect("the loop returns")
+        .expect("admission stops cleanly");
+
+    // The panel really ran rather than being skipped: its phase has a completed
+    // step against the session the mock handed the reviewer.
+    let steps = fx.store.steps(&run.id).expect("steps");
+    assert!(
+        steps
+            .iter()
+            .any(|step| step.phase == "reviewing" && step.status == "completed"),
+        "the cross-review phase recorded a completed step: {steps:?}"
+    );
+    let row = fx.store.get(&run.id).expect("the run row");
+    let result = row.result.as_ref().expect("a conclusion");
+    assert_eq!(result.conclusion, "Keep the cache on disk.");
+}
+
+/// `answer_only` runs report the source checks against the preserved request
+/// before the row may be delivered — the arm at `fusion.rs`'s `validate_sources`
+/// call, which no other fixture reaches.
+#[tokio::test]
+async fn an_answer_only_run_checks_its_sources_against_the_preserved_request() {
+    let _lock = mock_agent_lock();
+    let fx = Admission::new("serve_answer_only");
+    let (stop, handle, _canary) = started(&fx).await;
+    let run = fx.prepare_answer_only("call-answer-only");
+    fx.capture_snapshot(&run);
+    fx.script_handshake(&run, "db-1");
+    fx.script_answer_only("report cache", json!(null));
+    fx.ready(&run);
+
+    let deadline = Instant::now() + Duration::from_secs(120);
+    let mut last = String::new();
+    while Instant::now() < deadline {
+        let row = fx.store.get(&run.id).expect("the run row");
+        last = format!(
+            "status={} phase={} error={:?}",
+            row.status, row.phase, row.error
+        );
+        if row.status == "delivering" || row.status == "failed" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let row = fx.store.get(&run.id).expect("the run row");
+    assert_eq!(row.status, "delivering", "last seen {last}");
+
+    stop.store(true, Ordering::Release);
+    handle
+        .await
+        .expect("the loop returns")
+        .expect("admission stops cleanly");
+
+    // The source check really was carried into the durable report, which is what
+    // makes this a test of the validated path rather than of the loop. An
+    // answer-only report splits the two fields: `conclusion` is the public
+    // justification and `final_answer` the user-facing answer
+    // (`fusion.rs:618`, `Conclusion { conclusion: parsed.support, … }`).
+    let result = row.result.as_ref().expect("a conclusion");
+    assert_eq!(
+        result.conclusion,
+        "The measured incident was disk-backed, so the shape is settled."
+    );
+    assert_eq!(
+        result.final_answer.as_deref(),
+        Some("Keep the report cache on disk.")
+    );
+    assert!(
+        result.decision_audit.is_some(),
+        "the moderator's audit is durable: {result:?}"
+    );
+}
+
+/// A sealed follow-up may check its answer against the **previous** request:
+/// `execute` adds `lineage.previous_input.parent_request` as a second task
+/// (`fusion.rs:1213-1219`), so a quote from the earlier turn is a valid source.
+#[tokio::test]
+async fn a_sealed_follow_up_may_check_its_answer_against_the_previous_request() {
+    let _lock = mock_agent_lock();
+    let fx = Admission::new("serve_sealed_followup");
+    let (stop, handle, _canary) = started(&fx).await;
+
+    // The first decision must be *completed*: a revisit is refused until the
+    // conversation holds a completed, compatible result with a conclusion.
+    let first = fx.prepare_answer_only("call-first");
+    fx.capture_snapshot(&first);
+    fx.script_handshake(&first, "db-1");
+    fx.script_answer_only("report cache", json!(null));
+    fx.ready(&first);
+    let deadline = Instant::now() + Duration::from_secs(120);
+    while Instant::now() < deadline {
+        if fx.store.get(&first.id).expect("the first row").status == "delivering" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(
+        fx.store.get(&first.id).expect("the first row").status,
+        "delivering",
+        "the first decision has to be deliverable before it can be revisited"
+    );
+    fx.store
+        .delivered(&first.id)
+        .expect("the agent delivers the first decision");
+
+    // A new user turn. Its source check quotes a phrase only the *previous*
+    // request contains, so the run can only pass by treating that request as a
+    // supplied source.
+    let second = fx.prepare_sealed_followup(
+        "call-followup",
+        "Which storage shape should the report cache use, given the parity budget?",
+        &first.id,
+    );
+    assert!(
+        second.lineage.is_some(),
+        "a revisit carries the previous decision as a lineage"
+    );
+    fx.capture_snapshot(&second);
+    fx.script_handshake(&second, "db-1");
+    fx.script_answer_only(
+        "parity budget",
+        json!({"decision": "maintain", "reason": "The parity budget does not change the measured shape."}),
+    );
+    fx.ready(&second);
+
+    let mut last = String::new();
+    let deadline = Instant::now() + Duration::from_secs(120);
+    while Instant::now() < deadline {
+        let row = fx.store.get(&second.id).expect("the follow-up row");
+        last = format!(
+            "status={} phase={} error={:?}",
+            row.status, row.phase, row.error
+        );
+        if row.status == "delivering" || row.status == "failed" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let row = fx.store.get(&second.id).expect("the follow-up row");
+    stop.store(true, Ordering::Release);
+    handle
+        .await
+        .expect("the loop returns")
+        .expect("admission stops cleanly");
+    assert_eq!(
+        row.status, "delivering",
+        "the previous request is a source for the follow-up's checks; last seen {last}"
     );
 }
