@@ -78,4 +78,41 @@ mod tests {
         assert!(Stage::Installing.permits(Stage::AwaitingValidation));
         assert!(Stage::parse("unknown").is_none());
     }
+
+    /// `as_str` is what a journal record and the status page write, and
+    /// `parse` is what reads them back. A variant whose label is missing from
+    /// this match would panic, and one whose label collides with another's
+    /// would make a record read back as a *different* stage — a recovery
+    /// question ("is the program untouched?") answered wrongly. So the table
+    /// is checked in both directions, over every variant.
+    #[test]
+    fn every_stage_writes_the_label_it_reads_back_from() {
+        let stages = [
+            Stage::Checking,
+            Stage::Downloading,
+            Stage::Verified,
+            Stage::Preparing,
+            Stage::Prepared,
+            Stage::Cleanup,
+            Stage::AwaitingExit,
+            Stage::Installing,
+            Stage::AwaitingValidation,
+            Stage::Finished,
+        ];
+        for stage in stages {
+            let label = stage.as_str();
+            assert_eq!(
+                Stage::parse(label),
+                Some(stage),
+                "the label {label:?} reads back as its own stage"
+            );
+        }
+        let labels: std::collections::BTreeSet<&str> =
+            stages.iter().map(|stage| stage.as_str()).collect();
+        assert_eq!(
+            labels.len(),
+            stages.len(),
+            "no two stages share a label: {labels:?}"
+        );
+    }
 }

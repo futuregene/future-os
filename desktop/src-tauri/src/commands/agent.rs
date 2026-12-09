@@ -115,6 +115,97 @@ mod tests {
         })
     }
 
+    /// The Fusion pair: one investigation's answer, and its settings. The run
+    /// is the address (an unknown one is refused before any RPC), and the
+    /// scripted Agent reply is what proves which command the wrapper sent —
+    /// including the refusal arm, which only a scripted rejection reaches.
+    #[tokio::test]
+    async fn the_fusion_commands_forward_the_run_and_the_settings_patch() {
+        let _lock = mock_agent_lock();
+        let _home = crate::auth_store::test_support::HomeGuard::new("cmd_fusion");
+        crate::store::initialize_app_store().expect("init store");
+        crate::commands::agent_mock::ensure_mock_agent();
+
+        let thread = crate::store::create_thread(crate::store::CreateThreadInput {
+            mode: "chat".into(),
+            title: Some("Fusion".into()),
+            workspace_id: None,
+            workspace_path: None,
+            workspace_name: None,
+            agent_session_id: Some("fusion-session".into()),
+        })
+        .expect("create thread");
+        crate::store::create_run(crate::store::CreateRunInput {
+            id: Some("run_fusion".into()),
+            thread_id: thread.id.clone(),
+            trigger_message_id: None,
+            model_provider: None,
+            model_id: None,
+        })
+        .expect("create run");
+
+        script_mock_agent(MockScript {
+            data: HashMap::from([
+                (
+                    "get_fusion".into(),
+                    serde_json::json!({ "answer": "scripted panel", "nextOffset": 3 }).to_string(),
+                ),
+                (
+                    "get_fusion_settings".into(),
+                    serde_json::json!({ "enabled": false, "model": "future/gpt-5" }).to_string(),
+                ),
+                (
+                    "update_fusion_settings".into(),
+                    serde_json::json!({ "enabled": true, "model": "future/gpt-5" }).to_string(),
+                ),
+            ]),
+            ..Default::default()
+        });
+
+        let answer = get_fusion(
+            "run_fusion".into(),
+            "call-1".into(),
+            Some("step-1".into()),
+            Some(2),
+        )
+        .await
+        .expect("fusion answer");
+        assert_eq!(answer["answer"], serde_json::json!("scripted panel"));
+
+        // The run is the address: without one there is nothing to consult.
+        let orphan = get_fusion("run_absent".into(), "call-1".into(), None, None)
+            .await
+            .expect_err("an unknown run cannot be consulted");
+        assert!(
+            orphan.to_string().contains("Parent run not found"),
+            "{orphan}"
+        );
+
+        let settings = get_fusion_settings().await.expect("fusion settings");
+        assert_eq!(settings["enabled"], serde_json::json!(false));
+        let updated = update_fusion_settings(serde_json::json!({ "enabled": true }))
+            .await
+            .expect("update fusion settings");
+        assert_eq!(updated["enabled"], serde_json::json!(true));
+
+        // A rejection is carried, not swallowed: the message is the Agent's own.
+        script_mock_agent(MockScript {
+            errors: HashMap::from([(
+                "update_fusion_settings".to_string(),
+                "mock fusion refusal".to_string(),
+            )]),
+            ..Default::default()
+        });
+        let refused = update_fusion_settings(serde_json::json!({ "enabled": true }))
+            .await
+            .expect_err("scripted refusal");
+        assert!(
+            refused.to_string().contains("mock fusion refusal"),
+            "{refused}"
+        );
+        script_mock_agent(MockScript::default());
+    }
+
     #[test]
     fn async_command_wrappers_reject_malformed_bodies() {
         // No-argument probe/reset commands legitimately accept an empty body.
@@ -124,6 +215,15 @@ mod tests {
         );
         // Feed the request argument a scalar so its `CommandArg` conversion
         // reaches the wrapper's error arm.
+        // `get_fusion`'s last argument is `Option<i64>`, so the body below
+        // satisfies the first three and hands `offset` a wrong type.
+        crate::commands::ipc_harness::assert_all_reject_bodies(
+            tauri::generate_handler![get_fusion],
+            &[(
+                "get_fusion",
+                serde_json::json!({ "runId": "r", "toolCallId": "c", "stepId": null, "offset": "x" }),
+            )],
+        );
         crate::commands::ipc_harness::assert_all_reject_bodies(
             tauri::generate_handler![agent_prompt],
             &[("agent_prompt", serde_json::json!({ "request": 123 }))],

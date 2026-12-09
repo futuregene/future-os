@@ -447,7 +447,11 @@ mod tests {
         unsafe {
             assert_eq!(libc::getrlimit(libc::RLIMIT_NOFILE, &mut before), 0);
             let want = TARGET.min(before.rlim_max);
-            if before.rlim_cur <= want {
+            // The ceiling is lowered to one below the target even when the shell
+            // already raised it above that (`ulimit -n 8192` is what this suite
+            // recommends): with a `<=` guard the raise is skipped there, and the
+            // test would assert nothing on the very invocation it documents.
+            if before.rlim_cur != want {
                 let lowered = libc::rlimit {
                     rlim_cur: want - 1,
                     rlim_max: before.rlim_max,

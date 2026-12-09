@@ -1,11 +1,54 @@
 //! Shared review capabilities, changesets and git queries.
 
-use std::path::Path;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
 use crate::shadow_review::{self, LastRunReviewData, VolumeRedline, VolumeVerdict};
 use crate::{agent_bridge, git_review, store};
+
+/// Short-TTL cache for the non-git volume gate.
+///
+/// [`shadow_review::evaluate_volume`] walks the workspace tree, and this probe
+/// sits on the context panel's poll — so a conversation whose workspace is a
+/// plain directory (not a git repo) re-walks it on every tick. The verdict only
+/// decides whether the review view can preview changes, and a directory that
+/// grows past the redline is caught on the next walk, so 30 s of staleness is
+/// harmless — the same TTL, for the same reason, as the `is_git_workspace`
+/// check that feeds the same struct.
+static VOLUME_VERDICTS: LazyLock<Mutex<HashMap<PathBuf, (VolumeVerdict, Instant)>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+const VOLUME_VERDICT_TTL: Duration = Duration::from_secs(30);
+const VOLUME_VERDICT_MAX: usize = 64;
+
+fn volume_verdict(path: &Path) -> VolumeVerdict {
+    let key = git_review::canonical_or_raw(path);
+    {
+        let cache = VOLUME_VERDICTS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some((verdict, at)) = cache.get(&key) {
+            if at.elapsed() < VOLUME_VERDICT_TTL {
+                return *verdict;
+            }
+        }
+    }
+    let verdict = shadow_review::evaluate_volume(path, &VolumeRedline::default());
+    {
+        let mut cache = VOLUME_VERDICTS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if cache.len() >= VOLUME_VERDICT_MAX {
+            cache.clear();
+        }
+        cache.insert(key, (verdict, Instant::now()));
+    }
+    verdict
+}
 
 /// Workspace review capabilities for the frontend (§10.1). `changePreview`
 /// flips to `unsupported_too_large` for oversized non-git Workspaces (§6.7).
@@ -26,10 +69,7 @@ pub fn get_workspace_review_capabilities(
     let path = Path::new(&workspace.path);
     let is_git = git_review::is_git_workspace(path);
 
-    let change_preview = if !is_git
-        && shadow_review::evaluate_volume(path, &VolumeRedline::default())
-            == VolumeVerdict::TooLarge
-    {
+    let change_preview = if !is_git && volume_verdict(path) == VolumeVerdict::TooLarge {
         "unsupported_too_large"
     } else {
         "ready"
@@ -169,6 +209,29 @@ mod tests {
             .unwrap();
         let caps = get_workspace_review_capabilities(ws.id).expect("caps");
         assert_eq!(caps.change_preview, "unsupported_too_large");
+    }
+
+    /// The probe sits on the panel's poll, so a verdict already walked for this
+    /// directory is reused; `evaluate_volume` itself is exercised by the two
+    /// tests above, which start from an empty cache.
+    #[test]
+    fn get_workspace_review_capabilities_reuses_a_walked_volume_verdict() {
+        let _home = init("cmd_review_caps_cached");
+        let ws = workspace("cached_ws");
+        let key = git_review::canonical_or_raw(std::path::Path::new(&ws.path));
+        {
+            let mut cache = VOLUME_VERDICTS
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            cache.insert(key.clone(), (VolumeVerdict::TooLarge, Instant::now()));
+        }
+        // An empty directory walks to `Ok`; the cached verdict is what answers.
+        let caps = get_workspace_review_capabilities(ws.id).expect("caps");
+        assert_eq!(caps.change_preview, "unsupported_too_large");
+        VOLUME_VERDICTS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&key);
     }
 
     #[test]

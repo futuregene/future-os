@@ -125,3 +125,22 @@ it("discards an acknowledgement that arrives after the request was cancelled", a
     off();
   }
 });
+
+/**
+ * With no conversation open there is nothing to compact.
+ *
+ * The composer still offers the key while the shell is between conversations
+ * (the panel is unmounted a tick after the thread clears), so the callback has
+ * to be a no-op rather than a request for a session that is not there.
+ */
+it("asks the agent for nothing when no thread is open", async () => {
+  const hook = renderHook(() => useThreadCompaction(null));
+  try {
+    await hook.current();
+    expect(compact).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  }
+  finally {
+    hook.unmount();
+  }
+});

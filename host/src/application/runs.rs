@@ -1,6 +1,7 @@
 //! Shared run, journal and tool-query operations.
 
 use crate::{agent_bridge, store};
+use std::collections::HashMap;
 
 pub fn create_run(input: store::CreateRunInput) -> Result<store::RunRecord, crate::Error> {
     store::create_run(input)
@@ -240,27 +241,60 @@ pub async fn list_run_events_bulk(
 }
 
 pub async fn list_tool_calls(run_id: String) -> Result<Vec<store::ToolCallRecord>, crate::Error> {
-    fetch_agent_tools(&run_id).await
+    let session_id = tool_session(&run_id)?;
+    let mut client = agent_bridge::connect_agent().await?;
+    fetch_agent_tools(&mut client, &session_id, &run_id).await
 }
 
 /// Batch variant: the context panel's poll needs tool calls for every run of
 /// the thread — one IPC round-trip instead of N. Every run id appears in the
 /// result (with an empty vec when it has no tool activity) so the caller's
 /// `Object.fromEntries` shape is unchanged.
+///
+/// The whole batch shares one Agent connection and one session lookup per
+/// conversation: `connect_agent` re-acquires the channel and runs a readiness
+/// round trip even when the channel is cached, and every run of a thread maps
+/// to the same session — paying either per run made this query the most
+/// expensive thing the panel polled, serially, on hundreds of runs.
 pub async fn list_tool_calls_bulk(
     run_ids: Vec<String>,
 ) -> Result<Vec<(String, Vec<store::ToolCallRecord>)>, crate::Error> {
+    if run_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut client = agent_bridge::connect_agent().await?;
+    let mut sessions: HashMap<String, String> = HashMap::new();
     let mut result = Vec::with_capacity(run_ids.len());
     for run_id in run_ids {
-        let tools = fetch_agent_tools(&run_id).await?;
+        let session_id = tool_session_cached(&run_id, &mut sessions)?;
+        let tools = fetch_agent_tools(&mut client, &session_id, &run_id).await?;
         result.push((run_id, tools));
     }
     Ok(result)
 }
 
-async fn tool_session(run_id: &str) -> Result<String, crate::Error> {
+fn tool_session(run_id: &str) -> Result<String, crate::Error> {
     let run = store::get_run(run_id)?.ok_or_else(|| format!("Unknown run {run_id}"))?;
-    let thread = store::get_thread(&run.thread_id)?.ok_or_else(|| "Missing thread".to_string())?;
+    thread_agent_session(&run.thread_id)
+}
+
+/// [`tool_session`] with the per-thread answer remembered across the batch: a
+/// thread's run history is hundreds of runs against one session id.
+fn tool_session_cached(
+    run_id: &str,
+    sessions: &mut HashMap<String, String>,
+) -> Result<String, crate::Error> {
+    let run = store::get_run(run_id)?.ok_or_else(|| format!("Unknown run {run_id}"))?;
+    if let Some(session_id) = sessions.get(&run.thread_id) {
+        return Ok(session_id.clone());
+    }
+    let session_id = thread_agent_session(&run.thread_id)?;
+    sessions.insert(run.thread_id, session_id.clone());
+    Ok(session_id)
+}
+
+fn thread_agent_session(thread_id: &str) -> Result<String, crate::Error> {
+    let thread = store::get_thread(thread_id)?.ok_or_else(|| "Missing thread".to_string())?;
     thread
         .agent_session_id
         .filter(|id| !id.is_empty())
@@ -269,13 +303,22 @@ async fn tool_session(run_id: &str) -> Result<String, crate::Error> {
 
 /// Presentation mapping only: tool identity, arguments and result come from
 /// Agent records. No Desktop event projection or journal scan is involved.
-async fn fetch_agent_tools(run_id: &str) -> Result<Vec<store::ToolCallRecord>, crate::Error> {
-    let session_id = tool_session(run_id).await?;
+async fn fetch_agent_tools(
+    client: &mut crate::agent_client::AgentClient,
+    session_id: &str,
+    run_id: &str,
+) -> Result<Vec<store::ToolCallRecord>, crate::Error> {
     let mut tools = Vec::new();
     let mut offset = 0;
     loop {
-        let page =
-            agent_bridge::query_tools(session_id.clone(), run_id.to_owned(), None, offset).await?;
+        let page = agent_bridge::query_tools_with_client(
+            client,
+            session_id.to_owned(),
+            run_id.to_owned(),
+            None,
+            offset,
+        )
+        .await?;
         let rows = page["tools"]
             .as_array()
             .ok_or_else(|| "Invalid tool page".to_string())?;
@@ -327,7 +370,7 @@ pub async fn list_tool_outputs(
     run_id: String,
     tool_call_id: String,
 ) -> Result<Vec<store::ToolOutputRecord>, crate::Error> {
-    let session_id = tool_session(&run_id).await?;
+    let session_id = tool_session(&run_id)?;
     let payload =
         agent_bridge::query_tools(session_id, run_id, Some(tool_call_id.clone()), 0).await?;
     let Some(output) = payload.get("output").filter(|value| !value.is_null()) else {
@@ -1096,6 +1139,63 @@ mod tests {
         assert_eq!(bulk[0].1.len(), 1);
         assert_eq!(bulk[0].1[0].run_id, "run_bulk_a");
         assert_eq!(bulk[1].1.len(), 1);
+        script_mock_agent(MockScript::default());
+    }
+
+    /// The Runs view asks for the runs on screen; a conversation with none must
+    /// not pay a connection for the empty batch.
+    #[tokio::test]
+    async fn tool_bulk_of_nothing_never_reaches_the_agent() {
+        use crate::test_support::command_agent::{mock_agent_lock, with_broken_endpoint};
+
+        let _lock = mock_agent_lock();
+        let bulk = with_broken_endpoint(|| list_tool_calls_bulk(Vec::new()))
+            .await
+            .expect("nothing to read");
+        assert!(bulk.is_empty());
+    }
+
+    /// The batch remembers each thread's session so it asks the store once per
+    /// conversation — never once for the whole batch: a run whose thread has no
+    /// Agent session must still fail the read, even when an earlier run of the
+    /// batch resolved one.
+    #[tokio::test]
+    async fn tool_bulk_keys_the_session_cache_by_thread() {
+        use crate::test_support::command_agent::{mock_agent_lock, script_mock_agent, MockScript};
+        use std::collections::HashMap;
+
+        let _lock = mock_agent_lock();
+        let (_home, with_session) = seeded("cmd_tools_bulk_sessions");
+        create_run(run_input(&with_session.id, "run_with_session")).expect("create run");
+        let without_session = crate::store::create_thread(store::CreateThreadInput {
+            mode: "chat".into(),
+            title: Some("No session".into()),
+            workspace_id: None,
+            workspace_path: None,
+            workspace_name: None,
+            agent_session_id: None,
+        })
+        .expect("create thread");
+        create_run(run_input(&without_session.id, "run_without_session")).expect("create run");
+        crate::test_support::command_agent::ensure_mock_agent();
+        script_mock_agent(MockScript {
+            data: HashMap::from([(
+                "list_tool_calls".to_string(),
+                "{\"tools\":[],\"hasMore\":false,\"nextOffset\":0}".to_string(),
+            )]),
+            ..Default::default()
+        });
+
+        let error = list_tool_calls_bulk(vec![
+            "run_with_session".into(),
+            "run_without_session".into(),
+        ])
+        .await
+        .expect_err("a thread without a session cannot answer");
+        assert!(
+            error.to_string().contains("no Agent session"),
+            "unexpected error: {error}"
+        );
         script_mock_agent(MockScript::default());
     }
 

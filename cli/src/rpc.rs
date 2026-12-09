@@ -3796,4 +3796,101 @@ mod tests {
         );
         assert_eq!(agent.seen_of("set_session_name").len(), 1);
     }
+
+    /// A history page that keeps answering the same cursor would page for
+    /// ever, so a cursor that does not advance is refused by name.
+    #[tokio::test]
+    async fn a_history_cursor_that_does_not_advance_is_refused() {
+        let mut agent = MockAgent::default();
+        agent.responses.insert(
+            "get_session_entries".into(),
+            r#"{"entries":[],"hasMore":true,"nextOffset":0}"#.into(),
+        );
+        let addr = spawn_mock(agent).await;
+        let error = RunClient::new(&addr)
+            .get_session_entries("s")
+            .await
+            .expect_err("a still cursor cannot page forward");
+        assert_eq!(error, "history returned a non-advancing cursor");
+    }
+
+    /// A `/fusion` prompt is checked before it is sent: an empty task, a switch
+    /// that is off and a host that cannot run fusion are three different fixes,
+    /// and none of them should cost a model turn.
+    #[tokio::test]
+    async fn a_fusion_prompt_is_checked_before_the_model_sees_it() {
+        // An empty task is refused before the status is even read.
+        let disabled = MockAgent::respond(
+            "get_fusion_status",
+            r#"{"enabled":false,"available":false}"#,
+        );
+        let addr = spawn_mock(disabled.clone()).await;
+        let client = RunClient::new(&addr);
+        let error = client
+            .prompt("/fusion", "s", "enqueue_if_busy", &[])
+            .await
+            .expect_err("an empty task");
+        assert_eq!(error, "Use /fusion followed by a task");
+        assert!(
+            disabled.seen_of("get_fusion_status").is_empty(),
+            "the task is checked first"
+        );
+
+        let error = client
+            .prompt("/fusion do the thing", "s", "enqueue_if_busy", &[])
+            .await
+            .expect_err("fusion off");
+        assert_eq!(error, "Fusion is disabled in settings");
+        assert!(disabled.seen_of("prompt").is_empty(), "nothing was sent");
+
+        let unavailable =
+            MockAgent::respond("get_fusion_status", r#"{"enabled":true,"available":false}"#);
+        let addr = spawn_mock(unavailable.clone()).await;
+        let error = RunClient::new(&addr)
+            .prompt("/fusion do the thing", "s", "enqueue_if_busy", &[])
+            .await
+            .expect_err("no host for fusion");
+        assert_eq!(
+            error,
+            "Fusion is unavailable: start or upgrade the FutureOS host"
+        );
+        assert!(unavailable.seen_of("prompt").is_empty());
+    }
+
+    /// An image argument travels as an attachment whose path is absolute and
+    /// whose name is the file's own: a path that cannot be canonicalized is
+    /// still carried verbatim rather than dropped.
+    #[tokio::test]
+    async fn image_arguments_travel_as_attachments() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("shot.png");
+        std::fs::write(&file, b"\x89PNG").unwrap();
+        let missing = dir.path().join("gone.png");
+        let agent = MockAgent::respond("prompt", r#"{"run_id":"run-1"}"#);
+        let addr = spawn_mock(agent.clone()).await;
+        RunClient::new(&addr)
+            .prompt(
+                "look",
+                "s",
+                "enqueue_if_busy",
+                &[
+                    file.to_string_lossy().into_owned(),
+                    missing.to_string_lossy().into_owned(),
+                ],
+            )
+            .await
+            .expect("prompt");
+
+        let sent = agent.seen_of("prompt");
+        let attachments = &sent[0].attachments;
+        assert_eq!(attachments.len(), 2);
+        assert_eq!(attachments[0].name, "shot.png");
+        assert_eq!(attachments[0].kind, "image");
+        let path = std::path::Path::new(&attachments[0].path);
+        assert!(path.is_absolute());
+        assert!(attachments[0].thumbnail.is_empty());
+        // The unreadable path is carried as the caller wrote it, not dropped.
+        assert_eq!(attachments[1].name, "gone.png");
+        assert_eq!(attachments[1].path, missing.to_string_lossy());
+    }
 }

@@ -1302,6 +1302,82 @@ mod tests {
         assert!(!stderr.is_empty(), "stderr: {stderr}");
     }
 
+    /// The bare group names and the `auth` usage arms no other test takes.
+    ///
+    /// Every one of these is a read: a group name with no subcommand prints
+    /// that group's page (except `mcp`, whose bare form lists what is
+    /// configured, AXI principle 8), and each `auth` subcommand refuses an
+    /// argument it does not understand *before* it starts a login or prints
+    /// anything about the account.
+    #[tokio::test]
+    async fn bare_groups_and_auth_usage_arms_answer_without_side_effects() {
+        let _guard = crate::test_env::lock_env().await;
+        let _home = crate::test_env::EnvGuard::temp_home();
+        let _grpc = crate::test_env::EnvGuard::set(&[(
+            "FUTURE_AGENT_GRPC_ADDR",
+            std::ffi::OsString::from("127.0.0.1:1"),
+        )]);
+
+        for (args, page) in [
+            (vec!["tools"], help::TOOLS_GROUP_HELP),
+            (vec!["skills"], help::SKILLS_GROUP_HELP),
+            (vec!["account"], help::ACCOUNT_GROUP_HELP),
+            (vec!["mcp", "--help"], help::MCP_GROUP_HELP),
+            (vec!["models", "--help"], help::MODELS_HELP),
+        ] {
+            let (code, stdout, _) = run(&args).await;
+            assert_eq!(code, 0, "{args:?}");
+            assert_eq!(stdout, format!("{page}\n"), "{args:?}");
+        }
+
+        // Bare `future mcp` lists the configured servers instead of a page.
+        let (code, stdout, _) = run(&["mcp"]).await;
+        assert_eq!(code, 0);
+        assert!(
+            stdout.contains("No MCP servers are configured."),
+            "stdout: {stdout}"
+        );
+
+        // `future logs` with no argument is the status read.
+        let (code, stdout, _) = run(&["logs"]).await;
+        assert_eq!(code, 0);
+        assert!(!stdout.is_empty(), "stdout: {stdout}");
+
+        // The fusion group's dispatch: an unmodelled subcommand is refused by
+        // the group itself, not by the router.
+        let (code, _, stderr) = run(&["fusion", "bogus"]).await;
+        assert_eq!(code, 1);
+        assert!(stderr.contains("future fusion show"), "stderr: {stderr}");
+
+        // `auth` parses its own arguments, and a parse error or a stray
+        // positional is a usage exit with that subcommand's usage line.
+        for (args, usage) in [
+            (vec!["auth", "login", "--bogus"], AUTH_LOGIN_USAGE),
+            (vec!["auth", "status", "--bogus"], AUTH_STATUS_USAGE),
+            (vec!["auth", "credential", "--bogus"], AUTH_CREDENTIAL_USAGE),
+        ] {
+            let (code, _, stderr) = run(&args).await;
+            assert_eq!(code, crate::axi::EXIT_USAGE, "{args:?}");
+            assert!(
+                stderr.contains("unknown option: --bogus"),
+                "{args:?}: {stderr}"
+            );
+            assert!(stderr.contains(usage), "{args:?}: {stderr}");
+        }
+        for (args, usage) in [
+            (vec!["auth", "status", "extra"], AUTH_STATUS_USAGE),
+            (vec!["auth", "credential", "extra"], AUTH_CREDENTIAL_USAGE),
+        ] {
+            let (code, _, stderr) = run(&args).await;
+            assert_eq!(code, crate::axi::EXIT_USAGE, "{args:?}");
+            assert!(
+                stderr.contains("unexpected argument: extra"),
+                "{args:?}: {stderr}"
+            );
+            assert!(stderr.contains(usage), "{args:?}: {stderr}");
+        }
+    }
+
     #[tokio::test]
     async fn session_and_doctor_dispatch() {
         let _guard = crate::test_env::lock_env().await;
