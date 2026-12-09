@@ -140,6 +140,106 @@ describe("useContextData", () => {
     harness.unmount();
   });
 
+  it("reads tool calls only while the Runs view is on screen", async () => {
+    mocks.listRuns.mockResolvedValue([run("r1", "t1", "completed")]);
+
+    // The panel opens on Files: nothing on screen draws a tool row.
+    const { harness, ref } = mount(inputs({ activeTab: "files" }));
+    await flushAsync();
+    expect(mocks.toolCallsBulk).not.toHaveBeenCalled();
+    expect(harness.current.toolsByRun).toEqual({});
+
+    // Opening Runs is what makes the read wanted.
+    mocks.toolCallsBulk.mockResolvedValue([["r1", [toolCall("c1", "r1")]]]);
+    ref.current = inputs({ activeTab: "runs" });
+    harness.rerender();
+    await flushAsync();
+    expect(mocks.toolCallsBulk).toHaveBeenCalledWith(["r1"]);
+    expect(harness.current.toolsByRun).toEqual({ r1: [toolCall("c1", "r1")] });
+    harness.unmount();
+  });
+
+  it("stops re-reading a settled run's tools and keeps the map it already built", async () => {
+    mocks.listRuns.mockResolvedValue([run("r1", "t1", "completed")]);
+    mocks.toolCallsBulk.mockResolvedValue([["r1", [toolCall("c1", "r1")]]]);
+
+    const { harness } = mount(inputs({ activeTab: "runs" }));
+    await flushAsync();
+    const opened = mocks.toolCallsBulk.mock.calls.length;
+    expect(opened).toBeGreaterThan(0);
+    const firstMap = harness.current.toolsByRun;
+
+    // A settled run's tool list is history: the poll asks nothing, and the map
+    // keeps its identity so the Runs view has no new object to rebuild rows
+    // from (a conversation with hundreds of runs would otherwise pay for them
+    // on every 5s tick, forever).
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(15_000);
+    });
+    expect(mocks.toolCallsBulk.mock.calls.length).toBe(opened);
+    expect(mocks.listRuns.mock.calls.length).toBeGreaterThan(2);
+    expect(harness.current.toolsByRun).toBe(firstMap);
+    expect(harness.current.toolsByRun).toEqual({ r1: [toolCall("c1", "r1")] });
+    harness.unmount();
+  });
+
+  it("keeps polling a live run's tools and re-reads it once after it settles", async () => {
+    mocks.listRuns.mockResolvedValue([run("r1", "t1", "running")]);
+    mocks.toolCallsBulk.mockResolvedValue([["r1", [toolCall("c1", "r1")]]]);
+
+    const { harness } = mount(inputs({ activeTab: "runs" }));
+    await flushAsync();
+
+    // A running run may gain tools, so every tick asks again.
+    const afterMount = mocks.toolCallsBulk.mock.calls.length;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1500);
+    });
+    expect(mocks.toolCallsBulk.mock.calls.length).toBeGreaterThan(afterMount);
+
+    // It settles: the read that raced the completion may have missed the last
+    // entry, so the run is read once more — and only then is it final.
+    mocks.listRuns.mockResolvedValue([run("r1", "t1", "completed")]);
+    mocks.toolCallsBulk.mockResolvedValue([
+      ["r1", [toolCall("c1", "r1"), toolCall("c2", "r1")]],
+    ]);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1500);
+    });
+    const settled = mocks.toolCallsBulk.mock.calls.length;
+    expect(mocks.toolCallsBulk).toHaveBeenLastCalledWith(["r1"]);
+    expect(harness.current.toolsByRun).toEqual({
+      r1: [toolCall("c1", "r1"), toolCall("c2", "r1")],
+    });
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(15_000);
+    });
+    expect(mocks.toolCallsBulk.mock.calls.length).toBe(settled);
+    harness.unmount();
+  });
+
+  it("reads another conversation's runs again instead of inheriting their tools", async () => {
+    mocks.listRuns.mockResolvedValue([run("r1", "t1", "completed")]);
+    mocks.toolCallsBulk.mockResolvedValue([["r1", [toolCall("c1", "r1")]]]);
+
+    const { harness, ref } = mount(inputs({ activeTab: "runs" }));
+    await flushAsync();
+    expect(mocks.toolCallsBulk).toHaveBeenCalledWith(["r1"]);
+
+    // t2 is a different conversation whose run ids are as new as t1's are
+    // settled: its rows must be read, not frozen by t1's cache.
+    mocks.listRuns.mockResolvedValue([run("r2", "t2", "completed")]);
+    mocks.toolCallsBulk.mockResolvedValue([["r2", [toolCall("c2", "r2")]]]);
+    ref.current = inputs({ activeThreadId: "t2", activeTab: "runs" });
+    harness.rerender();
+    await flushAsync();
+
+    expect(mocks.toolCallsBulk).toHaveBeenLastCalledWith(["r2"]);
+    expect(harness.current.toolsByRun).toEqual({ r2: [toolCall("c2", "r2")] });
+    harness.unmount();
+  });
+
   it("queries both git diffs only while the Review tab is open", async () => {
     mocks.gitReview.mockImplementation(async ({ base }: { base: string }) => gitReview(base));
 

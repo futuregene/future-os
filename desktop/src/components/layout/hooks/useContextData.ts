@@ -61,6 +61,13 @@ const EMPTY_GIT_REVIEWS: GitReviewTabs = { branch: null, uncommitted: null };
 
 const EMPTY_RUNS_SNAPSHOT: RunsContextSnapshot = { scope: null, runs: [], toolsByRun: {} };
 
+/** See `toolCacheRef` in `useContextData`. */
+interface ToolCache {
+  threadId: string | null;
+  final: Set<string>;
+  byRun: Record<string, StoredToolCall[]>;
+}
+
 /**
  * Owns the right-context data pipeline: fetches runs/tools/artifacts/git-review
  * for the active thread, drives the flash-free loading spinner, polls while the
@@ -93,6 +100,17 @@ export function useContextData({
    * they belong to the same conversation still on screen.
    */
   const reviewsScopeRef = useRef<string | null>(null);
+  /**
+   * Tool calls already read, per run, with the reads that are final.
+   *
+   * The Agent writes a run's tool list while the run runs; once the run
+   * settles that list is history and re-reading it every poll buys nothing. A
+   * read is marked final only when it happened while the run was *already*
+   * settled — one that raced the run's own completion may have missed its last
+   * entry, so that run gets one more read afterwards. The cache belongs to one
+   * conversation: another thread's run ids mean nothing here.
+   */
+  const toolCacheRef = useRef<ToolCache>({ threadId: null, final: new Set(), byRun: {} });
 
   const refreshContext = useCallback(async (options?: { ensureGit?: boolean }) => {
     const refreshGeneration = refreshGenerationRef.current + 1;
@@ -114,6 +132,11 @@ export function useContextData({
     // snapshot until the new thread and root can be committed together.
     if (!workspaceScopeReady)
       return;
+
+    // A different conversation's runs are not this one's: start its tool cache
+    // empty, so each of its runs is read at least once.
+    if (toolCacheRef.current.threadId !== activeThreadId)
+      toolCacheRef.current = { threadId: activeThreadId, final: new Set(), byRun: {} };
 
     // Note: blanking + the loading spinner are driven by the thread-switch
     // bootstrap effect (delayed + min-duration), not here — so a fast local
@@ -153,21 +176,49 @@ export function useContextData({
       ]);
       // Only chat threads use Artifacts; workspace threads show Review (§14.6).
       const nextArtifacts = activeThreadMode === "workspace" ? [] : await listArtifacts(activeThreadId);
-      // One batched IPC for all runs' tool calls (was one round-trip per run).
-      const toolEntries = await listToolCallsBulk(nextRuns.map(run => run.id));
+      // Tool calls are read only while the Runs view is on screen — the host
+      // answers this per run (a session lookup plus a `list_tool_calls` round
+      // trip to the Agent, serially), and the panel opens on Files, so it was
+      // being paid every tick for rows nothing but that view draws — and only
+      // for runs whose answer can still change (`toolCacheRef`).
+      const toolCache = toolCacheRef.current;
+      const settledRunIds = new Set(
+        nextRuns.filter(item => matchesSettledRun(item.status)).map(item => item.id),
+      );
+      const toolRunIds = activeTab === "runs"
+        ? nextRuns.filter(item => !toolCache.final.has(item.id)).map(item => item.id)
+        : [];
+      const toolEntries = toolRunIds.length > 0 ? await listToolCallsBulk(toolRunIds) : null;
 
       if (!isCurrentRefresh())
         return;
 
-      setRunsSnapshot({
+      if (toolEntries) {
+        for (const [runId, tools] of toolEntries) {
+          toolCache.byRun[runId] = tools;
+          if (settledRunIds.has(runId))
+            toolCache.final.add(runId);
+        }
+      }
+
+      setRunsSnapshot(previous => ({
         scope: {
           threadId: activeThreadId,
           workspaceId: activeWorkspaceId,
           workspacePath: activeWorkspacePath,
         },
         runs: nextRuns,
-        toolsByRun: Object.fromEntries(toolEntries),
-      });
+        // A read merges into what earlier ticks already answered (a poll only
+        // asks about the runs that changed); a skipped one keeps the previous
+        // map *by identity*, so a settled conversation does not hand the Runs
+        // view a new object to rebuild its rows from on every tick — unless the
+        // map belongs to another thread, which must not render here at all.
+        toolsByRun: toolEntries
+          ? { ...toolCache.byRun }
+          : previous.scope?.threadId === activeThreadId
+            ? previous.toolsByRun
+            : {},
+      }));
       setArtifacts(nextArtifacts);
       // A skipped read keeps what is already on screen — the reader is on the
       // history view, and the working-tree views should still have their last
