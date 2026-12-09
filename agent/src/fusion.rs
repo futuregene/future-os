@@ -2336,8 +2336,8 @@ mod inner_execution_tests {
             serde_json::json!({
                 "workspace": workspace.to_str().unwrap(),
                 "root": canonical.to_str().unwrap(),
-                "files": [],
-                "directories": [],
+                "files": [{"path": "notes.txt", "bytes": 5, "sha256": "unchecked"}],
+                "directories": [""],
                 "excluded": [],
                 "capture_started_at": 0,
                 "capture_finished_at": 1,
@@ -2537,6 +2537,196 @@ mod inner_execution_tests {
         assert!(
             !file_tools_allowed("reviewing", true, 1),
             "a report repair loses investigation"
+        );
+    }
+}
+
+/// A conclusion reaches the store through `record_delivery` while a task-local
+/// names the consultation it belongs to. The three refusals below are the ways
+/// a result could otherwise complete the wrong run — a stray id, another
+/// session's context — and the last case is the one that must land.
+#[cfg(test)]
+mod delivery_tests {
+    use super::*;
+    use crate::test_support::TestHome;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::Arc;
+
+    fn parent() -> Parent {
+        Parent {
+            database_id: "db:0".into(),
+            session_id: "sess".into(),
+            run_id: "parent-run".into(),
+            tool_call_id: "tool".into(),
+        }
+    }
+
+    fn input() -> future_fusion::ConsultationInput {
+        future_fusion::ConsultationInput {
+            question: "Which way?".into(),
+            goal: "decide".into(),
+            background: "because".into(),
+            constraints: vec![],
+            parent_request: None,
+            answer_only: false,
+            legacy_options: vec![],
+            evidence: vec![],
+            read_scope: vec![],
+        }
+    }
+
+    fn running_run(store: &Store, workspace: &std::path::Path) -> String {
+        let current = store.settings().unwrap();
+        store
+            .update_settings(future_fusion::SettingsPatch {
+                expected_revision: current.revision,
+                enabled: Some(true),
+                configuration: None,
+            })
+            .unwrap();
+        let (run, _) = store.prepare(parent(), input(), workspace).unwrap();
+        store.ready(&run.id).unwrap();
+        let claimed = store.claim("test-owner").unwrap().expect("a queued run");
+        assert_eq!(claimed.id, run.id);
+        run.id
+    }
+
+    fn scope(store: Store, parent: Parent, workspace: std::path::PathBuf) -> ContextScope {
+        ContextScope::Parent {
+            parent,
+            parent_request: None,
+            user_images: Arc::new(future_fusion::UserImages::default()),
+            answer_only: false,
+            workspace,
+            store,
+            sandbox: Arc::new(crate::sandbox::ResolvedSandbox::default()),
+            cancelled: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_delivery_completes_only_the_run_its_context_names() {
+        let _home = TestHome::new();
+        let home = crate::utils::future_home();
+        let store = Store::open(&home).unwrap();
+        let run = running_run(&store, &home);
+
+        // A result that is not a conclusion is not a delivery at all: the
+        // parent's own answer text passes through this function untouched.
+        CONTEXT
+            .scope(scope(store.clone(), parent(), home.clone()), async {
+                record_delivery("free text, not a conclusion")
+            })
+            .await
+            .unwrap();
+        assert_eq!(store.get(&run).unwrap().status, "running");
+
+        let missing =
+            serde_json::json!({"fusion_run_id": "fus_missing", "conclusion": "done"}).to_string();
+        let refusal = CONTEXT
+            .scope(scope(store.clone(), parent(), home.clone()), async move {
+                record_delivery(&missing).map_err(|error| format!("{error:#}"))
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            refusal.contains("Fusion run not found"),
+            "an unknown run must not be completed: {refusal}"
+        );
+
+        // The same run id delivered from another session's context is a source
+        // mismatch, not a completion: the store keeps its own parent record.
+        let payload =
+            serde_json::json!({"fusion_run_id": run.clone(), "conclusion": "done"}).to_string();
+        let mut foreign = parent();
+        foreign.session_id = "another-session".into();
+        let refusal = CONTEXT
+            .scope(scope(store.clone(), foreign, home.clone()), async {
+                record_delivery(&payload).map_err(|error| format!("{error:#}"))
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            refusal.contains("Fusion delivery source mismatch"),
+            "another session must not deliver this consultation: {refusal}"
+        );
+        assert_eq!(store.get(&run).unwrap().status, "running");
+
+        CONTEXT
+            .scope(scope(store.clone(), parent(), home.clone()), async {
+                record_delivery(&payload)
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            store.get(&run).unwrap().status,
+            "completed",
+            "the matching delivery completes the run"
+        );
+    }
+
+    /// The read-only tool surface lives in two scopes: a child run sees the
+    /// snapshot, and a parent run is refused rather than handed the workspace.
+    #[tokio::test]
+    async fn the_file_tools_serve_a_snapshot_and_refuse_a_parent_scope() {
+        let _home = TestHome::new();
+        let home = crate::utils::future_home();
+        let store = Store::open(&home).unwrap();
+        let run = running_run(&store, &home);
+        let recorded = store.get(&run).unwrap();
+        let root = std::path::PathBuf::from(&recorded.snapshot_root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("notes.txt"), "hello").unwrap();
+        let canonical = root.canonicalize().unwrap();
+        std::fs::write(
+            root.join("manifest.json"),
+            serde_json::json!({
+                "workspace": recorded.workspace,
+                "root": canonical.to_str().unwrap(),
+                "files": [{"path": "notes.txt", "bytes": 5, "sha256": "an-ls-does-not-verify-it"}],
+                "directories": [""],
+                "excluded": [],
+                "capture_started_at": 0,
+                "capture_finished_at": 1,
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let snapshot = Arc::new(future_fusion::Snapshot::load(&root).unwrap());
+
+        let listing = CONTEXT
+            .scope(ContextScope::Inner(Arc::clone(&snapshot)), async {
+                query("ls", serde_json::json!({})).await
+            })
+            .await;
+        let listing = listing.expect("a captured snapshot answers an ls");
+        assert!(
+            listing.contains("notes.txt"),
+            "the listing names the captured file: {listing}"
+        );
+
+        let refusal = CONTEXT
+            .scope(scope(store.clone(), parent(), home.clone()), async {
+                query("ls", serde_json::json!({})).await
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            format!("{refusal:#}").contains("only available inside a consultation"),
+            "a parent run must not reach the file tools: {refusal:#}"
+        );
+
+        // The mirror image: a conclusion surfaced inside a child run has no
+        // parent to deliver to, and is refused rather than dropped silently.
+        let refusal = CONTEXT
+            .scope(ContextScope::Inner(snapshot), async {
+                record_delivery(&serde_json::json!({"conclusion": "not a delivery"}).to_string())
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            format!("{refusal:#}").contains("Invalid Fusion delivery context"),
+            "a child run cannot deliver a conclusion: {refusal:#}"
         );
     }
 }
