@@ -685,11 +685,22 @@ mod tests {
     fn a_key_answers_the_override_before_the_default() {
         let mut keys = Keybindings::default();
         let default = Action::Palette.default_key();
-        assert_eq!(keys.key(Action::Palette), default, "with no override, the default");
+        assert_eq!(
+            keys.key(Action::Palette),
+            default,
+            "with no override, the default"
+        );
         keys.bind(Action::Palette, "ctrl+j").expect("a free chord");
         assert_eq!(keys.key(Action::Palette), "ctrl+j", "the override wins");
-        assert_eq!(keys.label(Action::Palette), "ctrl+j", "the label is the chord");
-        assert!(!keys.is_default(Action::Palette), "a rebound action is not default");
+        assert_eq!(
+            keys.label(Action::Palette),
+            "ctrl+j",
+            "the label is the chord"
+        );
+        assert!(
+            !keys.is_default(Action::Palette),
+            "a rebound action is not default"
+        );
     }
 
     /// Binding a chord an action already owns changes nothing: it is not a
@@ -698,13 +709,17 @@ mod tests {
     fn binding_an_action_to_its_own_chord_is_a_no_op() {
         let mut keys = Keybindings::default();
         let chord = Action::Palette.default_key();
-        keys.bind(Action::Palette, chord).expect("its own chord is valid");
+        keys.bind(Action::Palette, chord)
+            .expect("its own chord is valid");
         assert!(
             keys.overrides.is_empty(),
             "no override should be written for a chord it already had: {:?}",
             keys.overrides
         );
-        assert!(keys.is_default(Action::Palette), "it is still the default chord");
+        assert!(
+            keys.is_default(Action::Palette),
+            "it is still the default chord"
+        );
     }
 
     /// A bindings file that cannot be read, is not JSON, or is not an object
@@ -787,7 +802,8 @@ mod tests {
         let mut keys = Keybindings::default();
         keys.bind(Action::Palette, "ctrl+j").expect("a free chord");
         keys.save(&nested).expect("the save creates its parent");
-        assert!(nested.is_file(), "the file should exist at {}", nested.display());
+        let shown = nested.display().to_string();
+        assert!(nested.is_file(), "the file should exist at {shown}");
         let restored = Keybindings::load(&nested);
         assert_eq!(restored.key(Action::Palette), "ctrl+j", "and read back");
     }

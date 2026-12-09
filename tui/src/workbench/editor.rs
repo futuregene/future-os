@@ -112,14 +112,19 @@ mod tests {
     /// the live draft's attachments, and handing it back restores them.
     #[test]
     fn a_pending_draft_can_be_taken_and_put_back() {
-        let dir = std::env::temp_dir().join(format!("future-editor-pending-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("future-editor-pending-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("a scratch directory");
         let path = dir.join("shot.png");
         std::fs::write(&path, b"\x89PNG\r\n\x1a\nrest of the file").expect("a png header");
 
         let mut editor = EditorState::default();
         editor.paste(&path.to_string_lossy());
-        assert_eq!(editor.image_attachment_count(), 1, "the picture is attached");
+        assert_eq!(
+            editor.image_attachment_count(),
+            1,
+            "the picture is attached"
+        );
 
         let pending = editor.take_pending();
         assert!(
@@ -162,7 +167,10 @@ mod tests {
         editor.resize(40);
         let shown = format!("{editor:?}");
         for want in ["EditorState", "text: \"ab\"", "cursor: 2", "width: 40"] {
-            assert!(shown.contains(want), "the debug form should hold {want:?}, got {shown}");
+            assert!(
+                shown.contains(want),
+                "the debug form should hold {want:?}, got {shown}"
+            );
         }
     }
     #[test]

@@ -147,7 +147,9 @@ mod tests {
     /// An absolute path is kept as it is: the base never re-roots it.
     #[test]
     fn an_absolute_path_is_kept() {
-        let absolute = std::path::PathBuf::from(MAIN_SEPARATOR.to_string()).join("abs").join("file");
+        let absolute = std::path::PathBuf::from(MAIN_SEPARATOR.to_string())
+            .join("abs")
+            .join("file");
         let absolute = absolute.to_str().expect("a UTF-8 scratch path");
         assert_eq!(
             expand_path(absolute, Some("/somewhere/else")),

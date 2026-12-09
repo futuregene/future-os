@@ -151,19 +151,17 @@ pub(super) fn progress(data: &Value, lang: Language) -> String {
                 Key::FusionThinkInterrupted
             };
         }
-        if terminal
-            && key == Key::FusionThought
-            && steps.iter().any(|s| {
-                matches!(
-                    state(s),
-                    Key::FusionThinkFailed
-                        | Key::FusionTimeout
-                        | Key::FusionOutputLimit
-                        | Key::FusionStopped
-                        | Key::FusionThinkInterrupted
-                )
-            })
-        {
+        let lost_a_phase = steps.iter().any(|s| {
+            matches!(
+                state(s),
+                Key::FusionThinkFailed
+                    | Key::FusionTimeout
+                    | Key::FusionOutputLimit
+                    | Key::FusionStopped
+                    | Key::FusionThinkInterrupted
+            )
+        });
+        if terminal && key == Key::FusionThought && lost_a_phase {
             key = Key::FusionModelPartial;
         }
         if participant.as_deref() == Some("moderator") && key == Key::FusionThinkInterrupted {
@@ -302,12 +300,19 @@ mod tests {
             ("something-new", "FusionWaiting"),
         ] {
             let got = state_name(&json!({"status": status}));
-            assert_eq!(got, want, "status {status} should project {want}, got {got}");
+            assert_eq!(
+                got, want,
+                "status {status} should project {want}, got {got}"
+            );
         }
         // `budget_reserved` wins over the status: the step never started, so
         // it is skipped even though it is still marked running.
         let reserved = json!({"status": "running", "failure_kind": "budget_reserved"});
-        assert_eq!(state_name(&reserved), "FusionSkipped", "a reserved step is skipped");
+        assert_eq!(
+            state_name(&reserved),
+            "FusionSkipped",
+            "a reserved step is skipped"
+        );
         // A provider timeout can arrive as the frozen kind, as a sentence, or
         // only as the phrase "timeout" — all three are the same state.
         for failed in [
@@ -316,7 +321,10 @@ mod tests {
             json!({"status": "failed", "error": "request timeout"}),
         ] {
             let got = state_name(&failed);
-            assert_eq!(got, "FusionTimeout", "{failed} should project FusionTimeout, got {got}");
+            assert_eq!(
+                got, "FusionTimeout",
+                "{failed} should project FusionTimeout, got {got}"
+            );
         }
         // An output limit is the *other* failure kind, by kind or by phrase.
         for limited in [
@@ -352,7 +360,10 @@ mod tests {
                 text.starts_with(&head),
                 "phase {phase} should open with {head:?}, got {text:?}"
             );
-            assert!(!text.contains("not-a-phase"), "the raw phase token leaked: {text:?}");
+            assert!(
+                !text.contains("not-a-phase"),
+                "the raw phase token leaked: {text:?}"
+            );
         }
     }
 
@@ -372,13 +383,22 @@ mod tests {
         });
         let text = progress(&data, Language::En);
         let want = "[==== .... >>>> ----]";
-        assert!(text.contains(want), "the bar should read {want:?}, got {text:?}");
+        assert!(
+            text.contains(want),
+            "the bar should read {want:?}, got {text:?}"
+        );
 
         // A terminal run with no report at all is fully past: every cell is a
         // finished one, none is "running".
-        let done = progress(&json!({"run": {"status": "completed", "phase": "synthesizing"}}), Language::En);
+        let done = progress(
+            &json!({"run": {"status": "completed", "phase": "synthesizing"}}),
+            Language::En,
+        );
         let want = "[==== ==== ==== ====]";
-        assert!(done.contains(want), "a finished run should read {want:?}, got {done:?}");
+        assert!(
+            done.contains(want),
+            "a finished run should read {want:?}, got {done:?}"
+        );
     }
 
     /// A frozen configuration is what names the panel: its own models, its own
@@ -398,7 +418,10 @@ mod tests {
             "Participant 1 · GLM 5.3 Flash · Waiting",
             "Participant 2 · vendor/custom · Waiting",
         ] {
-            assert!(text.contains(want), "the panel should hold {want:?}, got {text:?}");
+            assert!(
+                text.contains(want),
+                "the panel should hold {want:?}, got {text:?}"
+            );
         }
         // The three legacy names belong to the no-configuration fallback only.
         assert!(
@@ -412,9 +435,15 @@ mod tests {
     /// existed can be read from.
     #[test]
     fn a_run_without_a_configuration_falls_back_to_the_legacy_panel() {
-        let text = progress(&json!({"run": {"status": "running", "phase": "analyzing"}}), Language::En);
+        let text = progress(
+            &json!({"run": {"status": "running", "phase": "analyzing"}}),
+            Language::En,
+        );
         for want in ["DeepSeek Flash", "GLM 5.3 Flash", "Qwen 3.7 Plus"] {
-            assert!(text.contains(want), "the legacy panel should hold {want:?}, got {text:?}");
+            assert!(
+                text.contains(want),
+                "the legacy panel should hold {want:?}, got {text:?}"
+            );
         }
         assert!(
             !text.contains("Participant 1"),
@@ -436,7 +465,10 @@ mod tests {
             text.contains(want),
             "analyzing is past, reviewing has no step: {want:?} expected, got {text:?}"
         );
-        assert!(!text.contains("Thinking complete"), "the earlier phase leaked into this one: {text:?}");
+        assert!(
+            !text.contains("Thinking complete"),
+            "the earlier phase leaked into this one: {text:?}"
+        );
     }
 
     /// A stopped run must not leave rows saying "thinking": a live step is
@@ -456,7 +488,10 @@ mod tests {
             "Moderator · DeepSeek Flash · Stopped",
             "Participant 1 · GLM 5.3 Flash · Stopped",
         ] {
-            assert!(text.contains(want), "a cancelled run should read {want:?}, got {text:?}");
+            assert!(
+                text.contains(want),
+                "a cancelled run should read {want:?}, got {text:?}"
+            );
         }
     }
 
@@ -493,7 +528,10 @@ mod tests {
         });
         let text = progress(&data, Language::En);
         let want = "Moderator · DeepSeek Flash · Thinking failed";
-        assert!(text.contains(want), "an interrupted moderator should read {want:?}, got {text:?}");
+        assert!(
+            text.contains(want),
+            "an interrupted moderator should read {want:?}, got {text:?}"
+        );
     }
 
     /// A participant whose running phase finished still reads "partially
@@ -514,7 +552,10 @@ mod tests {
         });
         let text = progress(&data, Language::En);
         let want = "Participant 1 · GLM 5.3 Flash · Partially complete";
-        assert!(text.contains(want), "a lost phase should read {want:?}, got {text:?}");
+        assert!(
+            text.contains(want),
+            "a lost phase should read {want:?}, got {text:?}"
+        );
 
         // Any of the four bad states loses the phase, not only `failed`: the
         // row must not read as a clean thought for any of them.
@@ -573,7 +614,10 @@ mod tests {
             });
             let text = progress(&data, Language::En);
             let want = t(Language::En, key);
-            assert!(text.contains(want), "degradation {code} should render {want:?}, got {text:?}");
+            assert!(
+                text.contains(want),
+                "degradation {code} should render {want:?}, got {text:?}"
+            );
         }
     }
 
@@ -587,7 +631,10 @@ mod tests {
             Language::En,
         );
         let want = t(Language::En, Key::FusionPartial);
-        assert!(plain.contains(want), "an incomplete run should read {want:?}, got {plain:?}");
+        assert!(
+            plain.contains(want),
+            "an incomplete run should read {want:?}, got {plain:?}"
+        );
 
         let explained = progress(
             &json!({
@@ -601,7 +648,10 @@ mod tests {
             Language::En,
         );
         let said = t(Language::En, Key::FusionReducedParticipation);
-        assert!(explained.contains(said), "the specific notice should be there: {explained:?}");
+        assert!(
+            explained.contains(said),
+            "the specific notice should be there: {explained:?}"
+        );
         assert!(
             !explained.contains(want),
             "a named degradation replaces {want:?}, got {explained:?}"

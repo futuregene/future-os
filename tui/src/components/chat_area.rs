@@ -4314,16 +4314,29 @@ mod tests {
             chat.auto_scroll(),
             "a toggle jumps to the tail: the folded height invalidates the offset"
         );
-        assert!(!chat.toggle_compact_activity(), "the second flip turns it off");
+        assert!(
+            !chat.toggle_compact_activity(),
+            "the second flip turns it off"
+        );
 
         let words = FoldWords::default();
-        assert_eq!(chat.fold_words().tool_call, words.tool_call, "the default words");
-        let mut other = FoldWords::default();
-        other.tool_call = "{} call";
+        assert_eq!(
+            chat.fold_words().tool_call,
+            words.tool_call,
+            "the default words"
+        );
+        let other = FoldWords {
+            tool_call: "{} call",
+            ..FoldWords::default()
+        };
         chat.set_fold_words(other);
         assert_eq!(chat.fold_words().tool_call, "{} call", "a new word is kept");
         chat.set_fold_words(other);
-        assert_eq!(chat.fold_words().tool_call, "{} call", "setting it again is a no-op");
+        assert_eq!(
+            chat.fold_words().tool_call,
+            "{} call",
+            "setting it again is a no-op"
+        );
     }
 
     /// A run belongs to this chat once a card is bound to it, and only then.
