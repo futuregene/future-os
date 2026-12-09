@@ -1529,3 +1529,62 @@ mod tests {
         );
     }
 }
+
+/// The two pieces of this file a test can reach without a live Agent: the
+/// command envelope every `rpc` call is built from, and the one place a child
+/// reply is turned into a `Result`.
+///
+/// Everything else here drives the Agent over gRPC (`rpc` -> `connect_agent`),
+/// a fusion `Store` and a persisted `Consultation`, which is the seam this lane
+/// does not add; see `coverage/2026-12/host2/fusion-classification.md`.
+#[cfg(test)]
+mod pure_tests {
+    use super::*;
+    use future_rpc::proto::RpcResponse;
+
+    #[test]
+    fn the_command_envelope_names_only_the_verb_and_the_session() {
+        let built = command("fusion.settings", "sess-42");
+        assert_eq!(
+            (built.r#type.as_str(), built.session_id.as_str()),
+            ("fusion.settings", "sess-42"),
+            "the verb and the session are what the Agent dispatches on"
+        );
+        assert_eq!(
+            built.id, "",
+            "the id is minted in rpc(), not here, so the builder leaves it empty"
+        );
+        assert_eq!(
+            (built.message.as_str(), built.run_id.as_str()),
+            ("", ""),
+            "an envelope that carried a message or a run would reach a verb that reads neither"
+        );
+    }
+
+    #[test]
+    fn a_child_reply_becomes_data_when_it_succeeded_and_its_own_error_when_it_did_not() {
+        let ok = RpcResponse {
+            success: true,
+            data: r#"{"steps":3,"phase":"synthesizing"}"#.to_string(),
+            ..Default::default()
+        };
+        let value = ensure_response(ok).expect("a successful reply is not an error");
+        assert_eq!(
+            (value["steps"].as_i64(), value["phase"].as_str()),
+            (Some(3), Some("synthesizing")),
+            "the reply's own JSON is what the caller gets, got {value:?}"
+        );
+
+        let failed = RpcResponse {
+            success: false,
+            error: "child session was cancelled".to_string(),
+            ..Default::default()
+        };
+        let error = ensure_response(failed).expect_err("a failed reply must not read as data");
+        assert_eq!(
+            error.to_string(),
+            "child session was cancelled",
+            "the child's own sentence is passed through, not replaced by a generic one"
+        );
+    }
+}

@@ -432,4 +432,47 @@ mod tests {
             .unwrap();
         assert_eq!(preserved, "shared");
     }
+
+    /// The read side of a recovery archive, against the store a client actually
+    /// reads: a preserved binding names its session, a store that never
+    /// preserved anything reads as empty instead of failing, and a page past the
+    /// display budget is refused by name rather than handed to a client that
+    /// cannot render it.
+    #[test]
+    fn the_recovery_archive_reads_back_and_refuses_a_page_over_its_budget() {
+        let _home = crate::auth_store::test_support::HomeGuard::new("legacy-history-read");
+        crate::store::initialize_app_store().expect("app store");
+        let conn = connect().unwrap();
+        conn.execute_batch(
+            "INSERT INTO workspaces(id,name,kind,path,created_at,updated_at) VALUES('w','W','user','.',1,1);
+             INSERT INTO threads(id,workspace_id,mode,title,created_at,updated_at) VALUES('t','w','chat','History',1,1);
+             INSERT INTO legacy_thread_bindings(thread_id,session_id) VALUES('t','sess-1');",
+        )
+        .unwrap();
+
+        assert_eq!(
+            legacy_session_id("t").unwrap().as_deref(),
+            Some("sess-1"),
+            "a preserved binding names the Agent session the thread was mirrored from"
+        );
+        assert!(
+            !has_legacy_history("t").unwrap(),
+            "a store with no preserved message table holds no legacy history"
+        );
+        assert!(
+            legacy_history_entries("t").unwrap().is_empty(),
+            "no preserved message table reads as no entries, not as an error"
+        );
+
+        // One entry past the display budget: the page is refused by name,
+        // because a client handed nine megabytes renders none of it.
+        conn.execute_batch(
+            "CREATE TABLE legacy_messages(id TEXT,thread_id TEXT,role TEXT,content TEXT,created_at INTEGER);
+             INSERT INTO legacy_messages VALUES('m1','t','user',printf('%.9437184c','x'),1);",
+        )
+        .unwrap();
+        assert!(has_legacy_history("t").unwrap());
+        let error = legacy_history_page("t", 1, 10).unwrap_err().to_string();
+        assert!(error.contains("exceeds the display budget"), "{error}");
+    }
 }

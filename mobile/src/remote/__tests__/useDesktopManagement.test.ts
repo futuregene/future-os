@@ -162,3 +162,35 @@ test("task commands address the desktop, with the phone never keeping a copy", a
     expect(h.requestRetry).toHaveBeenCalledWith({ type: "list_task_runs", taskId: "tsk_1", limit: 5 }, "settings");
   } finally { act(() => h.tree.unmount()); }
 });
+
+/**
+ * The fusion editor's two reads and the thinking-level probe.
+ *
+ * The probe is one level per call and lives on the *mutation* lane even though
+ * it only answers a question: the desktop waits for the provider's first stream
+ * frame, which outlives the ordinary command budget.
+ */
+test("the fusion editor reads and writes on the settings lane", async () => {
+  const h = mount();
+  try {
+    await h.api.getFusionSettings();
+    expect(h.requestRetry).toHaveBeenCalledWith({ type: "get_fusion_settings" }, "settings");
+    // The write carries the revision it expects, so a stale editor is refused
+    // rather than overwriting a change another surface made.
+    await h.api.updateFusionSettings({ expected_revision: 3, enabled: true });
+    expect(h.request).toHaveBeenCalledWith(
+      { type: "update_fusion_settings", fusionSettings: { expected_revision: 3, enabled: true } },
+      "settings",
+      60_000,
+    );
+    const outcome = { ok: false, level: "max", detail: "unsupported" };
+    h.request.mockResolvedValueOnce({ data: outcome });
+    const probe = { api: "openai", providerId: "custom", modelId: "m", level: "max", baseUrl: "", apiKey: "" };
+    await expect(h.api.probeThinkingLevel(probe)).resolves.toEqual(outcome);
+    expect(h.request).toHaveBeenCalledWith(
+      { type: "probe_thinking_level", probe },
+      "settings",
+      60_000,
+    );
+  } finally { act(() => h.tree.unmount()); }
+});

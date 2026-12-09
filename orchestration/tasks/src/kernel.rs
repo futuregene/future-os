@@ -1849,4 +1849,25 @@ mod finish_reason_tests {
         let silent = command_output("true", Some(0), false, 60, 3, "", "");
         assert_eq!(silent, "$ true\nexit 0 · 3ms");
     }
+
+    /// A process that was not killed by the deadline and has no exit code ended
+    /// on a signal (SIGSEGV, SIGKILL from an OOM killer, …). The line must say
+    /// so rather than reporting `exit none` or an empty outcome — that is the
+    /// one case where "no code" is information, not a missing field.
+    #[test]
+    fn a_command_without_a_code_or_a_timeout_reports_a_signal() {
+        let signalled = command_output("kill -9 $$", None, false, 60, 8, "", "");
+        assert_eq!(
+            signalled, "$ kill -9 $$\nkilled by signal · 8ms",
+            "a command killed by a signal must be reported as such"
+        );
+
+        // And a timed-out command never claims a signal even when it also has
+        // no code: the deadline is the reason.
+        assert_eq!(
+            command_status_line(None, true, 30, 30_000),
+            "killed after 30s · 30.0s",
+            "a timeout is the reason, not a signal"
+        );
+    }
 }

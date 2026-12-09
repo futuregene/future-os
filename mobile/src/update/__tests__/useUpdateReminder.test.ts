@@ -103,6 +103,26 @@ test("a check finishing in the background defers its dialog until the next resum
   expect(promptUpgrade).toHaveBeenCalledTimes(1);
 });
 
+
+/**
+ * The dismissal record is read from storage after the check answered, so the app
+ * can leave the foreground during that read. Presenting the dialog then would
+ * put it behind another app — Android shows a background activity's dialog to
+ * nobody and the reader is left believing they were asked.
+ */
+test("an app that leaves the foreground during the dismissal read asks on resume", async () => {
+  let release!: (value: string | null) => void;
+  storage.getItem.mockReturnValueOnce(new Promise(done => { release = done; }));
+  await render();
+  // The check answered; the stored "later" answer is still being read.
+  expect(promptUpgrade).not.toHaveBeenCalled();
+  AppState.currentState = "background";
+  await act(async () => { release(null); });
+  expect(promptUpgrade).not.toHaveBeenCalled();
+  await resume();
+  expect(promptUpgrade).toHaveBeenCalledTimes(1);
+});
+
 test("unmount cancels listeners, timers and late dialog presentation", async () => {
   let resolve!: (value: typeof status) => void;
   check.mockReturnValueOnce(new Promise(done => { resolve = done; }));

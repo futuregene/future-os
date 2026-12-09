@@ -426,7 +426,7 @@ that pair. `cli_tool.rs` (22) is still another lane's change in the same tree, a
 | `events.rs` | 2 | 203,226 | two `panic!` arms inside tests (a `let … else` that the passing test never takes) |
 | `environment.rs` | 2 | 67,125 | the previous-log preservation failure report, and `File::open` failing for a reason other than `NotFound` |
 | `agent_bridge/stream.rs` | 2 | 476,1539 | one `break` in the collector's re-attach loop (476) and a test's `panic!` for a fold that must end (1539) |
-| `agent_bridge/run_control.rs` | 2 | 141-142 | two closing braces after a block that ends in `return` (141-142) — attribution, not a statement |
+| `agent_bridge/run_control.rs` | 2 | 155,159 | two closing braces after a block that ends in `return` — attribution, not a statement. Re-anchored from 141-142: the round-2 tests added above them moved the pair down by 14 lines (§15.3) |
 | `agent_bridge/reconciliation.rs` | 2 | 488-489 | the two block-closing braces after `settle_from_agent_terminal` `return`s |
 | `agent_bridge/prompt.rs` | 2 | 235,258 | a conversation with preserved history but no writable session, and a recovery archive whose entries are all non-conversational |
 | `workspaces.rs` | 1 | 64 | `delete_workspace`'s empty thread list — the `has_presentation()` false arm, which reads 0 only when no test has attached a sink yet (order-dependent) |
@@ -1378,3 +1378,196 @@ one this lane has so far refused) rather than by picking another file.
 - `scripts/coverage/lane-check.py docs/testing/coverage-waivers-2026-11/host-lane.json` → `ok`,
   recommending nothing: the record, this file and `round13b-lcov.info` agree at
   **2370 (2016 / 97 / 257)**.
+
+## 14. Round 14 (2026-12) — the tree moved, so the numbers were re-measured, not carried
+
+The lane was re-cut from `origin/dev-huichen` at `8567e7414` and measured from a
+clean instrumented build before any edit. **The §1–§4 figures above describe
+`cc2f93d42` and do not describe this tree**, which gained whole product surfaces
+in between: the Fusion executor (`fusion.rs` + `fusion/*`, 1 359 `DA:0`), the
+remote latency probe (162, `#[ignore]`-only), the embedded-terminal service and
+the phone's Git sheet. Re-running the round-13 recipe on the new tree reads:
+
+| pass | suite | lane `DA:0` |
+|---|---|---:|
+| before (`8567e7414`) | 2388 passed / 1 failed (a flaky `verify_e2e` driver test) | 5 273 |
+| after (this round's two commits) | 2 401 passed / 0 failed | **5 177** |
+
+**97 lines closed, 1 added** (`test_support/agent.rs:145`, the mock's unscripted
+`get_session_storage_format` default — an order-dependent mover, not a gap).
+Buckets on the new tree: **5 177 = 1 621 switch lane + 179 `#[ignore]` bodies +
+3 377 open**. The full per-file table, the four falsification mutations and the
+A/B/C/D judgement are in `coverage/2026-12/host/report.md`.
+
+What this file adds below is only what this round **read and pinned**; the rest
+of §4 stays OPEN with the class the report gives it. The 97-waiver table of §3 is
+left as written — every one of its rows is still a `DA:0` line on this tree, only
+renumbered, and this round did not re-derive them.
+
+### 14.1 Waivers (mechanism, positive control, falsifier)
+
+| # | file:line | lines | class | construct | positive control | falsifier |
+|---|---|---:|---|---|---|---|
+| W23 | `host/src/remote_peer/system_name.rs:61,68` | 2 | C (OS) | the two `return None` arms of the macOS `computer_name()`: `SCDynamicStoreCopyComputerName` answering null, and `CFStringGetCString` refusing the conversion. Both need CoreFoundation to fail, which no fixture can arrange without breaking the machine it runs on | `remote_peer::runtime.rs:66` calls `device_name_from(super::system_name::computer_name(), …)` for every start, and the runtime tests drive it (the name reaches the pairing payload) | run on a machine whose computer name cannot be read (a container with no `SCDynamicStore`): 61 answers. The UTF-8 path below it is executed by the same call |
+| W24 | `host/src/remote/secure.rs:39-41` | 3 | D (test-side) | `fn error(_: impl Display) -> crate::Error`, the handshake fixture's named refusal. Every caller (`decode`, `key`) feeds it a **valid** credential, so a green suite never evaluates it | `remote::secure`'s five tests build every `PairingIdentity` through `decode`/`key` and reach their own assertions, so the lines around it execute | hand `decode("not base64")` or `key("short")` a malformed credential: both answer with `remote_secure_channel_invalid` instead of panicking |
+| W25 | `host/src/remote/mod.rs:122` | 1 | D (attribution) | the `if on { "on" } else { "off" }` argument of the `tracing::info!` callsite in `remember_switch`: a field expression is evaluated only inside the callsite's enabled block, and the region belongs to the macro's expansion | the same function's store write and its error arm execute (the switch tests drive `remember_switch` both ways and read the stored preference back) | install a subscriber and call `remember_switch(false, "window")`: the string is recorded as `off` (this is the W13 family — the line runs, the report calls it 0) |
+| W26 | `host/src/remote/diagnostics.rs:26,28`, `host/src/remote/supervisor/state.rs:37,48` | 4 | C (another lane) | the `fixture_mode() == false` arms. `fixture_mode()` is `cfg!(test) \|\| FIXTURE_MODE.load(…)` (`host/src/remote/mod.rs:72-80`), and this lane compiles the crate under `cfg(test)`, so the constant is `true` and the other arm has no input here | `remote::diagnostics`/`remote::supervisor` tests drive both functions on their fixture side, so the surrounding lines execute | `cargo llvm-cov -p future-host --tests`: the lib is linked *without* `cfg(test)`, `FIXTURE_MODE` starts `false`, and these four lines execute while the fixture arm reads 0 |
+
+### 14.2 Named OPEN, with the class and the missing input
+
+- `host/src/instance.rs:24` — `gui_identifier`'s no-override arm needs
+  `future_home_override()` to be `None`, i.e. a process in which no fixture ever
+  published `FUTURE_HOME`; one-way for a test binary. **B** (§1.2's mover class),
+  not waived: `53` and `80` are the attribution braces of the two
+  `if let Some(home)` blocks and could be waived as W6, but they are left open
+  with this note rather than given a row of their own.
+- `host/src/remote_host/business/prompt.rs:148-154` — the `accepted_rx.await`
+  `Err` arm; the `oneshot` is created inside the handler, so no fixture can drop
+  the sender. **B** — the one seam this lane would want, and a product decision.
+- `host/src/agent_bridge/{run_control.rs:99, agent_commands.rs:47}` — the
+  desktop's own command wrappers, called by the GUI and by no host test. **A**,
+  ~146 lines, one scripted-mock-agent test each: the largest remaining
+  no-seam block in this crate. *Closed in round 2 — §15.1: `agent_commands.rs`
+  47 → 0, `run_control.rs` 99 → 2, the 2 waived above.*
+- `host/src/fusion.rs` and `host/src/fusion/*` — 1 359 lines, **A** but
+  subsystem-sized: the executor needs a mock Agent and a fusion store, which is a
+  lane of its own rather than a line-level gap. *Round 2 re-cut this as
+  A 18 / B 1 063 / C 7 / D 0 and took 13 of the A lines — §15.5.*
+
+## 15. Round 15 (2026-12) — round 2 of the host lane: the four no-seam blocks, then the network legs one at a time
+
+Re-cut from `origin/dev-huichen` at `4a44a2e6e` (the merge that carries round 14)
+and measured from a clean instrumented build **before** any edit this round. The
+measurement is `cargo llvm-cov -p future-host --no-report` (full suite, default
+parallelism) **plus** the two `#[ignore]` cases that need no external fixture —
+`remote::verify_e2e::verify_e2e_real_broker_round_trip` with
+`VERIFY_E2E_NATS_URL=nats://127.0.0.1:64701` and
+`remote::verify_e2e::measure_catalog_activity_lane` — then one
+`cargo llvm-cov report --lcov`. Both passes use that same composition, so the
+delta is the code and not the recipe.
+
+| pass | commit | suite | host/src `DA:0` |
+|---|---|---|---:|
+| before | `4a44a2e6e` | 2 401 passed / 0 failed (471 s) | 5 176 |
+| after | `a532aeb17` | 2 415 passed / **1 failed** (595 s, the flake in §15.4) | **4 984** |
+
+**192 lines closed, 9 added.** Recompute:
+
+```bash
+python3 - <<'EOF'
+for p in ('coverage/2026-12/host2/before.info','coverage/2026-12/host2/after.info'):
+    tot=zero=0
+    for l in open(p):
+        if l.startswith('DA:'):
+            tot+=1; zero+= l.split(',')[1]=='0\n'
+    print(p, tot, zero)
+EOF
+```
+
+### 15.1 What closed, per file
+
+| file | before | after | Δ | the test that did it |
+|---|---:|---:|---:|---|
+| `agent_commands.rs` | 47 | **0** | −47 | `queued_run_commands_carry_only_the_fields_their_verb_names`, `a_choice_bearing_edit_carries_the_card_answer_and_the_words_together` — the four queued-run builders, asserted on their exact JSON envelope |
+| `agent_bridge/run_control.rs` | 99 | **2** | −97 | seven mock-agent tests over the queue-control verbs: take-back settles its row as a removal and names every refusal, send-now leaves the row waiting, an abort the Agent contradicts itself about is reported rather than shrugged off |
+| `remote_host/business/git.rs` | 34 | **5** | −29 | `the_git_sheet_reads_the_sessions_workspace_list_and_one_commit`, `a_plain_directory_is_a_non_repository_on_both_reads` — a two-commit temporary repository, not a mocked `git` |
+| `git_history.rs` | 55 | **40** | −15 | `a_failed_read_is_shown_gits_own_words_or_a_sentence_when_it_had_none`, `a_missing_git_and_a_refused_spawn_each_have_their_own_sentence`, `a_pipe_past_the_limit_is_drained_marked_and_cut_at_the_limit` |
+| `fusion.rs` | 1 088 | **1 075** | −13 | `fusion::pure_tests` — `command()` and `ensure_response()` (§15.5) |
+| `agent_bridge/headless.rs` | 9 | 17 | +8 | not a gap: the new run-control tests re-enter this path and the attribution moved |
+| `agent_host.rs` | 30 | 31 | +1 | same, one close brace |
+
+The four network files are **unchanged** at 788 / 449 / 445 / 173: the two
+`#[ignore]` cases that do run only execute their own bodies, and those bodies are
+already covered by the recipe (§15.2).
+
+### 15.2 The four network legs, one case at a time
+
+The whole-binary `--include-ignored` pass deadlocks (`a_queued_run_against_a_real_agent`
+holds the agent singleton lock that the tasks lock waits on), so each `#[ignore]`
+case was driven alone, under a 300 s wall clock, against a `nats-server` on
+`127.0.0.1:64701`.
+
+| case | result | needs |
+|---|---|---|
+| `remote::verify_e2e::measure_catalog_activity_lane` | **ran green** (2.7 s) | nothing; prints `CATALOG_ACTIVITY` with `payloadSaved` 0.892 |
+| `remote::verify_e2e::verify_e2e_real_broker_round_trip` | **ran green** (0.9 s) | `VERIFY_E2E_NATS_URL` only — supplied here |
+| `remote::verify_e2e::measure_real_broker_bytes` | red, fixture absent | `VERIFY_E2E_JOURNAL` + `VERIFY_E2E_SESSION` + `VERIFY_E2E_ENTRIES`: captured inputs that `scripts/measure/verify-e2e-bytes.py` produces by driving a real agent |
+| `remote::verify_e2e::measure_real_e2ee_bytes` | red, fixture absent | same three inputs |
+| `remote::real_network::real_network_two_process_host_and_client` | red, fixture absent | `REALNET_DIR`, `REALNET_NATS_URL` **and** `REALNET_AGENT_ADDR` — a live `future-agent`, i.e. the singleton lock this lane must not take |
+| `remote::real_network::real_network_failure_paths` | red, fixture absent | same, plus a second agent for the failure legs |
+| `remote::download_tiers_network::desktop_download_tiers_over_the_network` | red, fixture absent | `DLTIERS_DIR`, `DLTIERS_NATS_URL`, a live agent |
+| `remote::relay_e2e::a_client_pairs_and_works_through_a_self_hosted_relay` | red, fixture absent | `RELAY_E2E_RELAY_URL` — a running `future relay serve` process |
+
+All six red cases are **C** (external process / real network), none is a gap in
+the lib. Each was killed at its own panic, not at a timeout: the panics are the
+fixture assertions (`REALNET_DIR: NotPresent`, `VERIFY_E2E_JOURNAL: NotPresent`,
+`RELAY_E2E_RELAY_URL must point at a running future relay serve`).
+
+### 15.3 The waiver table moved
+
+The two `DA:0` lines left in `agent_bridge/run_control.rs` are now **155, 159**
+(they were 141-142): the round-2 tests sit above them in the same file. The table
+row in §4 is re-anchored to the new pair and the construct is unchanged — two
+block-closing braces after a `return`.
+
+### 15.4 The unnamed flake now has a name
+
+`agent_bridge::headless::tests::cancelling_the_host_task_drops_its_prompt_collector_before_cleanup_returns`
+— added in #1259, untouched by this lane. It fails at
+`host/src/agent_bridge/headless.rs:394:14` with
+`called Result::unwrap() on an Err value: Elapsed(())`: the **3 s** bound on the
+acceptance `oneshot` (`headless.rs:392`, `tokio::time::timeout(3s, accepted)`)
+expires before the spawned run publishes acceptance.
+
+Failure rate over the eight full-suite runs this lane has on disk, all
+default-parallel, none with `--test-threads`: **1 / 8** —
+
+| run | result | wall |
+|---|---|---|
+| `coverage/2026-12/host/pass3.log` | 2 401 ok | 481 s |
+| `coverage/2026-12/host/pass4.log` | 2 401 ok | 466 s |
+| `coverage/2026-12/host/verify-run.log` | 2 401 ok | 481 s |
+| `coverage/2026-12/host2/before.log` | 2 401 ok | 471 s |
+| `coverage/2026-12/host2/flake/round1.log` | 2 407 ok | 888 s |
+| `coverage/2026-12/host2/after-run.log` | 2 415 **1 failed** | 596 s |
+| `coverage/2026-12/host2/gate-a.log` | 2 416 ok | 636 s |
+| `coverage/2026-12/host2/gate-b.log` | 2 416 ok | 549 s |
+
+The two gate runs are the ones §15.6 lists: default parallelism, no filter, run
+back to back on the same tree the numbers above were measured on.
+
+Mechanism: the test holds the process-wide `TEST_HOME_LOCK` (via `TestHome`) for
+its body and then waits **3 s of wall clock** for a run that has to connect to the
+mock Agent and write a store row through the crate's global runtime. In the full
+2 400-test parallel suite those workers are saturated (both red runs are also the
+slow ones: 596 s and 888 s against ~470 s for the green ones), so the bound — not
+the assertion — is what expires, and it always expires at the same `unwrap`.
+Not fixed here on purpose: every fix is either a larger constant (a relaxed
+assertion, which this lane forbids), unbounded patience (a hang), or
+`--test-threads=1` (masking). It needs the acceptance to be signal-driven rather
+than wall-clock-driven, which is a product change. Recorded as **OPEN**.
+
+### 15.5 `fusion.rs`: A / B / C / D
+
+`coverage/2026-12/host2/fusion-classification.md` has the per-function table.
+Totals over the file's 1 088 `DA:0` lines at `4a44a2e6e`: **A 18, B 1 063,
+C 7, D 0**. This round took **13** of the 18 A lines (`command()`, 7, and
+`ensure_response()`, 6) with two tests in `fusion::pure_tests`, falsified by
+flipping `ensure_response`'s `if !response.success` to `if false` (the test goes
+red). 5 A lines remain — one arm each of `retry_for_kind` and `attempt_settings`
+— and need a `FailureKind` the fixture does not currently produce.
+
+The 1 063 B lines sit behind `rpc()` → `connect_agent()`, the fusion `Store` and
+`Runtime<'_>`; §14's "subsystem-sized" verdict holds, but the shape is narrower
+than round 14 could say: it is **one mock-agent verb family plus a fusion store
+fixture**, not the whole executor. `fusion.rs` 1 088 → 1 075; with `fusion/*`
+(271) the subsystem is 1 346 `DA:0`.
+
+### 15.6 Artifacts
+
+`coverage/2026-12/host2/`: `before.info` / `after.info` (the two lcov files
+behind §15's numbers), `before.log` / `after-run.log`, the per-case network logs
+in `net/` with `net/results.tsv`, `fusion-classification.md`,
+`fusion-buckets.py`, `flake/` (six rounds), `gate.sh` / `gate-*.log` and
+`report.md`. The commits are `fe5c73e12`, `e320e33cb`, `a532aeb17` — tests only,
+no product line changed.

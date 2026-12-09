@@ -2125,4 +2125,369 @@ mod tests {
             "the minted title is left in place"
         );
     }
+
+    /// Taking one waiting message back: the reader built this queue by hand, so
+    /// its row must end as a removal (`queue_cancelled`), not as a stopped run —
+    /// and every way a take-back can fail has to reach the caller instead of
+    /// leaving the message looking sent.
+    #[tokio::test]
+    async fn taking_a_queued_message_back_settles_its_row_and_names_every_failure() {
+        let home = TestHome::new("rc-cancel-queued");
+        let mock = mock_agent();
+        let workspace = seed_workspace(home.path(), "ws");
+        let thread = seed_thread(&workspace.id, Some("sess-q"));
+        let run = seed_run(&thread.id);
+        crate::store::mark_run_queued(&run.id);
+
+        let error = cancel_queued_run("sess-q", "   ")
+            .await
+            .expect_err("a take-back that names no message cannot be sent");
+        assert_eq!(
+            error.to_string(),
+            "Run id is required to take a queued message back."
+        );
+        assert!(
+            mock.requests_of("cancel_queued_run").is_empty(),
+            "no RPC is sent when the take-back names nothing"
+        );
+        assert_eq!(
+            store::get_run(&run.id)
+                .expect("read run")
+                .expect("run")
+                .status,
+            "queued",
+            "a take-back that was never sent leaves the message waiting"
+        );
+
+        mock.push("cancel_queued_run", Reply::Data("{}".to_string()));
+        cancel_queued_run("sess-q", &run.id)
+            .await
+            .expect("take the message back");
+        let sent = &mock.requests_of("cancel_queued_run")[0];
+        assert_eq!(
+            sent.run_id, run.id,
+            "the Agent cancels the run it accepted the message as"
+        );
+        assert_eq!(sent.session_id, "sess-q");
+        let record = store::get_run(&run.id).expect("read run").expect("run");
+        assert_eq!(record.status, "cancelled");
+        assert_eq!(
+            record.error_type.as_deref(),
+            Some("queue_cancelled"),
+            "a message taken back is a queue removal, not an abort"
+        );
+        assert_eq!(
+            record.error_message.as_deref(),
+            Some("Removed from the send queue.")
+        );
+        assert!(
+            record.ended_at.is_some(),
+            "a removed message is terminal locally: no agent_end is coming for it"
+        );
+
+        // The Agent refusing is the caller's answer, and the message keeps
+        // waiting: nothing removed it.
+        let refused = seed_run(&thread.id);
+        crate::store::mark_run_queued(&refused.id);
+        mock.push(
+            "cancel_queued_run",
+            Reply::Reject("no such queued run".into()),
+        );
+        let error = cancel_queued_run("sess-q", &refused.id)
+            .await
+            .expect_err("a refusal is a failure");
+        assert_eq!(
+            error.to_string(),
+            "Future Agent did not cancel the queued message: no such queued run"
+        );
+        assert_eq!(
+            store::get_run(&refused.id)
+                .expect("read run")
+                .expect("run")
+                .status,
+            "queued",
+            "a message the Agent still holds is not marked removed"
+        );
+
+        mock.push(
+            "cancel_queued_run",
+            Reply::Status(tonic::Code::Unavailable, "gone"),
+        );
+        let error = cancel_queued_run("sess-q", &refused.id)
+            .await
+            .expect_err("a transport failure is a failure");
+        assert!(
+            error
+                .to_string()
+                .contains("Unable to cancel the queued message"),
+            "the failure names the operation it could not complete, got: {error}"
+        );
+    }
+
+    /// Sending a queued message now is the Agent's decision, so the local row is
+    /// left exactly as it was: rewriting it here would report a start that has
+    /// not happened, and the Agent's own event settles it.
+    #[tokio::test]
+    async fn sending_a_queued_message_now_relays_the_answer_and_leaves_the_row_waiting() {
+        let home = TestHome::new("rc-release-queued");
+        let mock = mock_agent();
+        let workspace = seed_workspace(home.path(), "ws");
+        let thread = seed_thread(&workspace.id, Some("sess-r"));
+        let run = seed_run(&thread.id);
+        crate::store::mark_run_queued(&run.id);
+
+        let error = release_queued_run("sess-r", "")
+            .await
+            .expect_err("a send-now has to name the message");
+        assert_eq!(
+            error.to_string(),
+            "Run id is required to send a queued message now."
+        );
+        assert!(
+            mock.requests_of("release_queued_run").is_empty(),
+            "no RPC is sent for an unnamed message"
+        );
+
+        mock.push("release_queued_run", Reply::Data("{}".to_string()));
+        release_queued_run("sess-r", &run.id)
+            .await
+            .expect("send the message now");
+        let sent = &mock.requests_of("release_queued_run")[0];
+        assert_eq!(sent.run_id, run.id);
+        assert_eq!(sent.session_id, "sess-r");
+        assert_eq!(
+            store::get_run(&run.id)
+                .expect("read run")
+                .expect("run")
+                .status,
+            "queued",
+            "the Agent starts the run; the row follows the Agent's event, not this call"
+        );
+
+        mock.push(
+            "release_queued_run",
+            Reply::Reject("nothing to start".into()),
+        );
+        let error = release_queued_run("sess-r", &run.id)
+            .await
+            .expect_err("a refusal is a failure");
+        assert_eq!(
+            error.to_string(),
+            "Future Agent did not release the queued message: nothing to start"
+        );
+
+        mock.push(
+            "release_queued_run",
+            Reply::Status(tonic::Code::Internal, "boom"),
+        );
+        let error = release_queued_run("sess-r", &run.id)
+            .await
+            .expect_err("a transport failure is a failure");
+        assert!(
+            error
+                .to_string()
+                .contains("Unable to send the queued message"),
+            "the failure names the operation it could not complete, got: {error}"
+        );
+    }
+
+    /// A correction stays in the slot it was accepted in, and the words and the
+    /// answer travel in one command: rewriting only one of them would leave a
+    /// row whose chip and whose text disagreed about what will be sent. An
+    /// answer-only edit is legitimate (the row's text already carries
+    /// `[question → answer]`); an edit of neither is not.
+    #[tokio::test]
+    async fn correcting_a_queued_message_carries_the_words_and_the_answer_together() {
+        let _home = TestHome::new("rc-edit-queued");
+        let mock = mock_agent();
+
+        let error = edit_queued_run("sess-e", "  ", "better words")
+            .await
+            .expect_err("a correction has to name the message");
+        assert_eq!(
+            error.to_string(),
+            "Run id is required to change a queued message."
+        );
+
+        let error = edit_queued_run("sess-e", "run-1", "   ")
+            .await
+            .expect_err("a correction that says nothing is not an edit");
+        assert_eq!(
+            error.to_string(),
+            "A queued message needs some text; remove it instead."
+        );
+        assert!(
+            mock.requests_of("edit_queued_run").is_empty(),
+            "neither refusal reaches the Agent"
+        );
+
+        mock.push("edit_queued_run", Reply::Data("{}".to_string()));
+        edit_queued_run("sess-e", "run-1", "the corrected words")
+            .await
+            .expect("correct the words");
+        let sent = &mock.requests_of("edit_queued_run")[0];
+        assert_eq!(sent.run_id, "run-1");
+        assert_eq!(sent.session_id, "sess-e");
+        assert_eq!(sent.message, "the corrected words");
+        assert!(
+            sent.choice.is_none(),
+            "fixing a typo leaves the accepted answer alone"
+        );
+
+        // The answer alone: no new words, and the card it answers.
+        mock.push("edit_queued_run", Reply::Data("{}".to_string()));
+        edit_queued_run_with_choice(
+            "sess-e",
+            "run-1",
+            "",
+            Some(future_rpc::payloads::QueuedRunChoice {
+                mode: "single".into(),
+                title: "Which environment?".into(),
+                options: vec![
+                    future_rpc::payloads::QueuedRunChoiceOption {
+                        id: "staging".into(),
+                        label: "Staging".into(),
+                    },
+                    future_rpc::payloads::QueuedRunChoiceOption {
+                        id: "prod".into(),
+                        label: "Production".into(),
+                    },
+                ],
+                selected_ids: vec!["prod".into()],
+            }),
+        )
+        .await
+        .expect("an answer-only change is a legitimate edit");
+        let sent = &mock.requests_of("edit_queued_run")[1];
+        assert_eq!(sent.message, "", "an answer-only edit adds no words");
+        let choice = sent
+            .choice
+            .as_ref()
+            .expect("the card answer travels with the edit");
+        assert_eq!(choice.mode, "single");
+        assert_eq!(choice.title, "Which environment?");
+        assert_eq!(
+            choice
+                .options
+                .iter()
+                .map(|option| (option.id.as_str(), option.label.as_str()))
+                .collect::<Vec<_>>(),
+            vec![("staging", "Staging"), ("prod", "Production")],
+            "every option the card offered still travels, in card order"
+        );
+        assert_eq!(
+            choice.selected_ids,
+            vec!["prod".to_string()],
+            "the picked answers travel as picked"
+        );
+
+        mock.push("edit_queued_run", Reply::Reject("not queued".into()));
+        let error = edit_queued_run("sess-e", "run-1", "words")
+            .await
+            .expect_err("a refusal is a failure");
+        assert_eq!(
+            error.to_string(),
+            "Future Agent did not change the queued message: not queued"
+        );
+
+        mock.push(
+            "edit_queued_run",
+            Reply::Status(tonic::Code::Unavailable, "gone"),
+        );
+        let error = edit_queued_run("sess-e", "run-1", "words")
+            .await
+            .expect_err("a transport failure is a failure");
+        assert!(
+            error
+                .to_string()
+                .contains("Unable to change the queued message"),
+            "the failure names the operation it could not complete, got: {error}"
+        );
+    }
+
+    /// The archive dialog's "stop and archive" has no local run row to name, so
+    /// the Agent resolves the live run from the session itself.
+    #[tokio::test]
+    async fn stopping_a_conversation_by_id_aborts_the_run_the_agent_reports() {
+        let home = TestHome::new("rc-stop-thread");
+        let mock = mock_agent();
+        let workspace = seed_workspace(home.path(), "ws");
+        let thread = seed_thread(&workspace.id, Some("sess-stop"));
+
+        mock.push_data(
+            "get_state",
+            serde_json::json!({"activeRun": {"runId": "live-7"}}),
+        );
+        mock.push("abort", Reply::Data("{}".to_string()));
+        stop_thread(&thread.id).await.expect("stop the thread");
+        let sent = &mock.requests_of("abort")[0];
+        assert_eq!(
+            sent.run_id, "live-7",
+            "the run the Agent reports as live is the one stopped"
+        );
+        assert_eq!(sent.session_id, "sess-stop");
+    }
+
+    /// The Agent's refusal can disagree with its own state: `abort` answers "is
+    /// no longer active" while the probe for that same run names it as the live
+    /// one. Nothing was stopped, so the refusal is what the caller gets — the
+    /// probe only decides between "already ended" and "the Agent contradicted
+    /// itself", and a stop that stopped nothing is never reported as success.
+    #[tokio::test]
+    async fn an_abort_the_agent_contradicts_itself_about_is_reported_not_shrugged_off() {
+        let _home = TestHome::new("rc-abort-contradiction");
+        let mock = mock_agent();
+        let mut client = connect_agent().await.expect("mock client");
+
+        mock.push(
+            "abort",
+            Reply::Reject("run `same` is no longer active".into()),
+        );
+        mock.push_run_state("same", serde_json::json!({"activeRun": {"runId": "same"}}));
+        let error = abort_run_on_agent(&mut client, "abort", "session", Some("same".into()))
+            .await
+            .expect_err("the probe names this run as live, so nothing was stopped");
+        assert_eq!(
+            error.to_string(),
+            "run `same` is no longer active",
+            "the Agent's own sentence is reported, not a rewritten one"
+        );
+        assert!(
+            !error.to_string().contains("is and was not aborted"),
+            "the still-streaming sentence is for a DIFFERENT live run, not this one"
+        );
+        assert_eq!(
+            mock.requests_of("abort").len(),
+            1,
+            "the live run is not aborted a second time from here"
+        );
+        assert!(
+            mock.requests_of("cancel_queued_run").is_empty(),
+            "the waiting queue is never the substitute for a stop"
+        );
+    }
+
+    /// A cancellation that cannot be written is logged, not propagated: the
+    /// caller is settling a run it already saw end, and a store failure there
+    /// must not turn into a failed stream.
+    #[tokio::test]
+    async fn a_cancellation_that_cannot_be_written_is_logged_not_propagated() {
+        let home = TestHome::new("rc-cancel-write-fails");
+        let workspace = seed_workspace(home.path(), "ws");
+        let thread = seed_thread(&workspace.id, Some("sess-1"));
+        let run = seed_run(&thread.id);
+
+        let prev = super::super::test_support::break_home();
+        mark_run_cancelled_if_active(Some(&run.id), "[RUN_CANCELLED] run was cancelled");
+        super::super::test_support::restore_home(prev);
+
+        assert_eq!(
+            store::get_run(&run.id)
+                .expect("read run")
+                .expect("run")
+                .status,
+            "running",
+            "a write that never reached the store leaves the row exactly as it was"
+        );
+    }
 }

@@ -17,6 +17,8 @@ vi.mock("../../integrations/tauri/invoke", () => ({
 
 const {
   abortRemoteRun,
+  archiveRemoteConversation,
+  archiveRemoteWorkspace,
   connectRemotePeer,
   disconnectRemotePeer,
   compactRemoteConversation,
@@ -25,6 +27,7 @@ const {
   createRemoteWorkspace,
   deleteRemoteConversation,
   deleteRemoteWorkspace,
+  dismissRemoteChoice,
   downloadRemoteFile,
   fetchRemoteSessions,
   listRemoteSettingsModels,
@@ -32,8 +35,10 @@ const {
   generateRemoteTitle,
   getRemoteConversationSettings,
   getRemoteApprovalSettings,
+  getRemoteGitCommit,
   installRemoteSkill,
   listRemoteAvailableSkills,
+  listRemoteGitCommits,
   listRemoteInstalledSkills,
   listRemoteModels,
   getRemotePromptReceipt,
@@ -49,6 +54,8 @@ const {
   remoteModelProvider,
   remoteModelReference,
   renameRemoteConversation,
+  restoreRemoteConversation,
+  restoreRemoteWorkspace,
   setRemoteConversationModel,
   setRemoteConversationThinkingLevel,
   setRemotePeerLabel,
@@ -1323,5 +1330,155 @@ describe("remote sandbox compatibility", () => {
       approvalTier: "sandbox",
       sandboxAvailable: true,
     });
+  });
+});
+
+describe("closing a host's choice card", () => {
+  /**
+   * The card is closed by *session* id, not by thread id: the host clears the
+   * "waiting on your choice" flag on the conversation's latest run, and a
+   * conversation the host has not yet given a thread id (a prompt still being
+   * accepted) has a card too. So this one must not pass through
+   * `requireThreadId`, and it must stay on the session's own lane.
+   */
+  it("dismisses by session id without asking for a thread id", async () => {
+    await dismissRemoteChoice("desktop_a", "sess_1");
+
+    expect(lastCall()).toEqual({
+      args: { desktopId: "desktop_a", command: { type: "dismiss_choice", sessionId: "sess_1" }, lane: "sess_1" },
+      command: "remote_peer_request",
+    });
+  });
+});
+
+describe("shelving and restoring a conversation", () => {
+  it("shelves by thread id on the conversation's lane", async () => {
+    await archiveRemoteConversation("desktop_a", address);
+
+    expect(lastCall().args).toEqual({
+      desktopId: "desktop_a",
+      command: { type: "archive_session", threadId: "thread_1" },
+      lane: "sess_1",
+    });
+  });
+
+  it("brings a shelved conversation back by thread id", async () => {
+    await restoreRemoteConversation("desktop_a", address);
+
+    expect(lastCall().args).toEqual({
+      desktopId: "desktop_a",
+      command: { type: "restore_session", threadId: "thread_1" },
+      lane: "sess_1",
+    });
+  });
+
+  /**
+   * A shelf/restore is addressed to a thread the host named. With none, the
+   * session id is not a substitute — shelving by it would hit whatever record the
+   * host happens to hold under that id — so both refuse locally, as rejections
+   * (not throws), and nothing reaches the transport.
+   */
+  it("refuses both when the host gave no thread id", async () => {
+    const unknown = { sessionId: "sess_1", threadId: null };
+
+    await expect(archiveRemoteConversation("desktop_a", unknown))
+      .rejects
+      .toThrow("remote_conversation_without_thread_id");
+    await expect(restoreRemoteConversation("desktop_a", unknown))
+      .rejects
+      .toThrow("remote_conversation_without_thread_id");
+    expect(invokeMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("a host's git lane", () => {
+  /**
+   * The graph is the host's: this side neither re-derives history nor pages it
+   * locally. The first request omits a cursor (the host answers the newest page),
+   * and later pages carry the one it handed back — on the session's lane, so the
+   * page is answered by the host that owns that repository.
+   */
+  it("reads the first page with an empty cursor and the next with the host's", async () => {
+    invokeMock.mockResolvedValue({ isRepo: true, commits: [], nextCursor: "c1" });
+    await listRemoteGitCommits("desktop_a", "sess_1");
+    expect(lastCall().args).toEqual({
+      desktopId: "desktop_a",
+      command: { type: "list_git_commits", sessionId: "sess_1", cursor: "" },
+      lane: "sess_1",
+    });
+
+    await listRemoteGitCommits("desktop_a", "sess_1", "c1");
+    expect(lastCall().args).toEqual({
+      desktopId: "desktop_a",
+      command: { type: "list_git_commits", sessionId: "sess_1", cursor: "c1" },
+      lane: "sess_1",
+    });
+  });
+
+  it("reads one commit's patch by the ref the view clicked", async () => {
+    invokeMock.mockResolvedValue({ stat: "", patch: "" });
+    await getRemoteGitCommit("desktop_a", "sess_1", "abc123");
+
+    expect(lastCall().args).toEqual({
+      desktopId: "desktop_a",
+      command: { type: "get_git_commit", sessionId: "sess_1", gitRef: "abc123" },
+      lane: "sess_1",
+    });
+  });
+});
+
+describe("shelving and restoring a workspace", () => {
+  /**
+   * A workspace is a catalogue entry, not a conversation: both commands ride the
+   * `list` lane (the catalogue's own), and neither reports anything back — the
+   * caller re-reads the catalogue rather than trusting an ack shape.
+   */
+  it("shelves a workspace on the catalogue lane and reports nothing", async () => {
+    await expect(archiveRemoteWorkspace("desktop_a", "ws_1")).resolves.toBeUndefined();
+
+    expect(lastCall()).toEqual({
+      args: { desktopId: "desktop_a", command: { type: "archive_workspace", workspaceId: "ws_1" }, lane: "list" },
+      command: "remote_peer_request",
+    });
+  });
+
+  it("restores a workspace on the catalogue lane", async () => {
+    await restoreRemoteWorkspace("desktop_a", "ws_1");
+
+    expect(lastCall().args).toEqual({
+      desktopId: "desktop_a",
+      command: { type: "restore_workspace", workspaceId: "ws_1" },
+      lane: "list",
+    });
+  });
+
+  /** The host's refusal is the caller's error: nothing is swallowed here. */
+  it("passes a host's refusal through", async () => {
+    invokeMock.mockRejectedValue(new Error("session_running"));
+    await expect(archiveRemoteWorkspace("desktop_a", "ws_1")).rejects.toThrow("session_running");
+  });
+});
+
+describe("an unusable prompt receipt", () => {
+  /**
+   * "Do not send it again" needs both ids: without a run id the prompt may have
+   * been accepted and finished, and without a session id there is no conversation
+   * to attach the answer to. Each shape is reported as *no receipt* rather than
+   * as a half-filled one the caller would retry against.
+   */
+  it("is no receipt at all when either id is missing or malformed", async () => {
+    for (const answer of [
+      null,
+      undefined,
+      "nonsense",
+      { sessionId: "sess_1" },
+      { sessionId: "", runId: "run_1" },
+      { sessionId: "sess_1", runId: "" },
+      { sessionId: 7, runId: "run_1" },
+      { sessionId: "sess_1", runId: 7 },
+    ]) {
+      invokeMock.mockResolvedValue(answer);
+      await expect(getRemotePromptReceipt("desktop_a", "cmd_1")).resolves.toBeNull();
+    }
   });
 });

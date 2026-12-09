@@ -365,6 +365,40 @@ mod tests {
     use super::*;
     use crate::workbench::preferences::SidebarPosition;
 
+    /// A rail is a preference, not a promise: if taking it would leave the
+    /// conversation under twenty columns, the body keeps the whole terminal.
+    #[test]
+    fn a_sidebar_that_would_starve_the_conversation_is_dropped() {
+        let roomy = layout_with_position(120, 30, 30, SidebarPosition::Right);
+        assert_eq!(roomy.sidebar_w, 30);
+        assert_eq!(roomy.body.w, 120 - 30 - 1, "the divider takes one column");
+
+        // 50 - (30 + 1) = 19 columns of conversation: under the floor.
+        for position in [SidebarPosition::Right, SidebarPosition::Left] {
+            let tight = layout_with_position(50, 30, 30, position);
+            assert_eq!(tight.sidebar_w, 0, "{position:?} rail must be dropped");
+            assert!(tight.sidebar.is_none());
+            assert_eq!(tight.body.w, 50, "the body is the full width");
+            assert_eq!(tight.body.x, 0);
+        }
+    }
+
+    /// The hit map resolves what was painted: a zero-height row is recorded
+    /// nowhere, because nothing can be clicked on it.
+    #[test]
+    fn a_hit_map_counts_only_rects_it_could_resolve() {
+        let mut map = HitMap::new();
+        assert!(map.is_empty());
+        map.push(Rect::new(0, 0, 10, 1), "header");
+        assert_eq!(map.len(), 1);
+        assert!(!map.is_empty());
+        map.push(Rect::new(0, 1, 10, 0), "a zero-height row");
+        map.push(Rect::new(0, 1, 0, 1), "a zero-width column");
+        assert_eq!(map.len(), 1, "an empty rect is not a region");
+        map.clear();
+        assert!(map.is_empty());
+    }
+
     #[test]
     fn the_two_breakpoints_move_what_the_contract_says() {
         // One predicate for the compositor, the key handler and the tests.

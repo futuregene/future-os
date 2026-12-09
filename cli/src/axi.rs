@@ -439,4 +439,27 @@ mod tests {
             "C:/Users/runneradmin/x"
         );
     }
+
+    /// `is_data` is what a command asks before it prints a table or a `count:`
+    /// line instead of a document; the answer is "everything except text".
+    #[test]
+    fn text_is_a_view_and_the_other_two_formats_are_data() {
+        assert!(!Format::Text.is_data(), "text is the human view, not data");
+        assert!(Format::Json.is_data(), "JSON is data");
+        assert!(Format::Toon.is_data(), "TOON is data");
+    }
+
+    /// The `help[N]:` block is printed only when there is something to suggest:
+    /// an empty list must print nothing at all rather than an empty `help[0]:`.
+    /// (`hints_render_a_counted_block` pins the non-empty shape.)
+    #[test]
+    fn hints_print_nothing_for_an_empty_list() {
+        let (out, captured) = Output::memory();
+        hints(&out, &[]);
+        assert!(
+            captured.out.lock().expect("out buffer").is_empty(),
+            "an empty hint list must print nothing, got: {:?}",
+            String::from_utf8(captured.out.lock().expect("out buffer").clone())
+        );
+    }
 }

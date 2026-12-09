@@ -53,6 +53,10 @@ jest.mock("expo-file-system", () => {
   // Providers that can only be streamed: a copy of them is size-driven, and a
   // stream reports no size, so the copy returns having written nothing.
   const streamOnly = new Set<string>();
+  // How many bytes a write actually lands, when less than what was handed over:
+  // a filesystem that reports a short write is what the post-write size check
+  // exists for, and the mock's own writes are exact unless a test asks otherwise.
+  let shortWrites: number | null = null;
   const ownsUri = (uri: string) => !uri.startsWith("content:");
 
   class MockFile {
@@ -121,7 +125,8 @@ jest.mock("expo-file-system", () => {
       });
     }
     write(content: Uint8Array | string, _options?: { append?: boolean }): Promise<void> {
-      const bytes = typeof content === "string" ? new TextEncoder().encode(content) : content;
+      const handed = typeof content === "string" ? new TextEncoder().encode(content) : content;
+      const bytes = shortWrites === null ? handed : handed.slice(0, shortWrites);
       store.set(this.uri, { bytes, size: bytes.byteLength });
       return Promise.resolve();
     }
@@ -192,12 +197,14 @@ jest.mock("expo-file-system", () => {
     },
     __onRead: (hook: (size: number) => void) => { readHook = hook; },
     __streamOnly: (uri: string) => { streamOnly.add(uri); },
+    __shortWrites: (bytes: number | null) => { shortWrites = bytes; },
     __uris: () => Array.from(store.keys()),
     __reset: () => {
       readHook = undefined;
       store.clear();
       dirs.clear();
       streamOnly.clear();
+      shortWrites = null;
     },
     __dirs: dirs,
   };
@@ -263,6 +270,7 @@ const mockFS = FS as unknown as {
   __reset: () => void;
   __onRead: (hook: (size: number) => void) => void;
   __streamOnly: (uri: string) => void;
+  __shortWrites: (bytes: number | null) => void;
   __uris: () => string[];
 };
 
@@ -820,6 +828,18 @@ describe("a document picked through a provider", () => {
     // A provider that reports a size but yields nothing: the copy writes no
     // bytes and the whole-document read disagrees with the size it announced.
     const file = fsFile(pickerUri, { bytes: new Uint8Array(0), size: 8 });
+    await expect(prepareOne(file)).rejects.toThrow("attachment_file_unreadable");
+    expect(mockFS.__uris().filter(uri => uri.startsWith("/mock/cache/futureos-picked-files/")))
+      .toEqual([]);
+  });
+
+
+  test("refuses a document whose write landed short, instead of carrying a truncated file", async () => {
+    mockFS.__streamOnly(pickerUri);
+    // The fallback write is the one place a short write can hide: the copy had
+    // nothing, the read had eight bytes, and the file holds four.
+    mockFS.__shortWrites(4);
+    const file = fsFile(pickerUri, { bytes: new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]) });
     await expect(prepareOne(file)).rejects.toThrow("attachment_file_unreadable");
     expect(mockFS.__uris().filter(uri => uri.startsWith("/mock/cache/futureos-picked-files/")))
       .toEqual([]);

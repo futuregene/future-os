@@ -653,3 +653,15 @@ test("a desktop too old to page stops at the page it has, and says so", async ()
   expect(hasButton("git.loadMore")).toBe(false);
   expect(texts()).toContain("git.truncated");
 });
+
+test("a commit whose patch cannot be read says so instead of spinning", async () => {
+  // A reader still on the first page: earlier cases leave a persistent page mock
+  // behind, and this one must start from the listing it presses.
+  listCommits.mockResolvedValueOnce(listing);
+  getCommit.mockRejectedValueOnce(new Error("desktop unavailable"));
+  await mount();
+  act(() => rowPress("4c1a7e2").props.onPress());
+  await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+  const painted = tree.root.findAll(node => typeof node.props.children === "string").map(node => node.props.children);
+  expect(painted).toContain("git.commitFailed");
+});

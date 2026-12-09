@@ -625,3 +625,12 @@ describe("send completion ownership", () => {
     expect(original.setMessage).toHaveBeenCalledWith("");
   });
 });
+
+describe("the desktop's file quotas, said with its own numbers", () => {
+  test("each quota sentence maps to the limit it names", () => {
+    expect(sendFailureText(new Error("Attachment transfer refused: the total is over 20 MiB"), undefined))
+      .toEqual({ key: "attachment.errors.attachment_total_size" });
+    expect(sendFailureText(new Error("a message may carry at most 10 attachments"), undefined))
+      .toEqual({ key: "attachment.errors.attachment_count" });
+  });
+});

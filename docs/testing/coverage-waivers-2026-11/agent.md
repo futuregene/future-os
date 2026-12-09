@@ -3,14 +3,23 @@
 **Metric A** — a line counts as uncovered iff its LCOV record is `DA:<line>,0`. The
 llvm-cov *summary* percentage is not the acceptance number.
 
-**Last measurement**: `test/cov-agent` at this wave's tip (rebased onto `dev-huichen` @ `b47bc1184`), Rust **1.99.1** (`rust-toolchain.toml`),
-macOS arm64, lcov `coverage/2026-11/after/agent/lcov-wave50.info`, run log `wave50.run.log`
-(**12 test targets, 2970 passed, 0 failed, 0 panics**). The ledger below was regenerated from
-that lcov and passes its own check. Measure with `measure-split.sh` (wave 50), never with a bare
-`cargo llvm-cov --no-report` — see *Wave 39* for why.
+**Last measurement**: `test/cov2-agent` cut from `dev-huichen` @ `8567e7414`, Rust **1.99.1**
+(`rust-toolchain.toml`), macOS arm64, lcov `coverage/2026-12/agent/after.info`, run logs
+`coverage/2026-12/agent/after.*.log` (**12 test targets, 3207 passed before this round's four new
+tests, 3211 after, 7 ignored, 0 failed**). Measurement recipe and its two red attempts: see
+*2026-12 round* below.
 
-**Result**: `DA:0` = **1080** lines in **129** files under `agent/src`. This branch has cleared
-**593** of the 1673 it started from. Of the 1080:
+> The 2026-11 numbers that follow were measured at `b47bc1184` and are **superseded**: the tree
+> now holds 2672 rows before this round. They are kept as the wave history that produced the
+> twelve waivers, not as a statement about the current tree.
+
+**Result (2026-12 base)**: `DA:0` = **2672** lines in **153** files under `agent/src` at
+`8567e7414`; **2600** in 153 files after this round's four tests and one test-only race fix
+(**97.319 %** of the same 96 969 executable lines, 84 rows cleared, 12 rows re-appeared — 6 of
+them the same source rows renumbered by the inserted test module, 6 run-to-run noise; see the
+round's *Numbers* section for the arithmetic).
+
+**Result (2026-11 base, superseded)**: `DA:0` = **1080** lines in **129** files under `agent/src`.
 
 > **A ~100-line jump in a total is a broken run, not noise (wave 39).** `cargo llvm-cov` runs
 > `cargo test`, which stops at the first failing test *target*; `cli_smoke` fails intermittently
@@ -34,17 +43,82 @@ that lcov and passes its own check. Measure with `measure-split.sh` (wave 50), n
 
 | state | lines |
 |---|---:|
-| **waived** (mechanism + falsifier named below, 12 rows) | **144** |
-| `open` — **no test and no justification yet** | **936** |
+| **waived** (mechanism + falsifier named below; re-anchored at `c06bd5e1a`) | **67** |
+| `open` — **no test and no justification yet** | **2435** (`c06bd5e1a`) |
 
-Reconciliation: of the 1080 rows, the 12 waiver rows below name **144** lines, and the remaining
-**936** carry no justification yet. The generated ledger's class column (`open`, `a`, `W6`, `W5`,
-`W7`, `W1`, `lane`) *subdivides* those 936; it does not reduce them.
+Reconciliation at `c06bd5e1a`: of the 2502 `DA:0` rows, nine waiver rows name **67** lines
+(the round-2 re-anchoring table below is the authority; four waivers were deleted because their
+rows now measure as covered), and the remaining **2435** carry no justification yet. The
+generated ledger's class column (`open`, `a`, `W6`, `W5`, `W7`, `W1`, `lane`) *subdivides* those
+2435; it does not reduce them.
+
+The 145-line figure this table held through round 1 was the round-1 base; it is superseded
+because twenty-nine of those rows were subsequently covered by tests, not because any mechanism
+claim was withdrawn. `python3 coverage/2026-12/agent2/waiver-check.py` re-derives every row
+below from any lcov file and prints which are still `DA:0`.
 
 The class column of the generated ledger is a first-cut reading of each line's own text
 (`?` tails, lone `}`, `tracing::`, `assert`, platform attributes). **It is not a waiver.**
 A row becomes a waiver only when this file names the code that makes it unreachable *and*
 how to falsify that claim — the ledger convention of `docs/testing/waiver-ledger.md`.
+
+## 2026-12 round 2: `2604` → `2502`, and the waiver table re-anchored by measurement
+
+**Base.** `before.info` at `9eaf7c995` (round 1 merged): **2604** `DA:0` in 153 files, 96 969
+executable lines. `after` at `c06bd5e1a`: **2502** in 153 files, 97 269 executable lines, 97.428 %.
+Wall clock: 534 s for the run at `78f4afea5`, 387 s for the run at `c06bd5e1a`; both measured with
+`coverage/2026-12/agent2/measure.sh`, each of the 12 targets in its own invocation.
+
+| file | before | after | what cleared it |
+|---|---:|---:|---|
+| `fusion.rs` | 333 | 252 | `test(agent): drive the Fusion queue end to end from a test host` — one in-memory `Store` fixture drives claim → step → snapshot → queue, with assertions on the queue's parent/child state and the delivered answer |
+| `utils/mod.rs` | 20 | 2 | `normalize_inline_model_image` and the LRU cache: a PNG built by the crate's own encoder, five refusal shapes, and eviction/refusal/replacement on a private `ImageUrlCache` instance. The 2 rows left are this round's own never-built panic arguments (`oversized.len()` at 697 and 720) |
+| `service/shutdown.rs` | 23 | 21 | run-to-run pairing, not a test |
+| `sandbox/mcp_storage.rs` | 76 | 75 | run-to-run pairing, not a test |
+
+Per-file delta, reproducible: `python3 coverage/2026-12/agent2/perfile-delta.py
+coverage/2026-12/agent2/before.json coverage/2026-12/agent2/final2.json` — prints exactly those
+four files and `-102`. Two runs of *different* trees (`final` at `78f4afea5`, `final2` at
+`c06bd5e1a`) each total 2502 while `mcp_storage.rs`/`rules.rs` trade four rows between them: the
+same ambient pair the header already documents.
+
+**One product-code change, and why.** The cache arms were first written against the global
+`IMAGE_URL_CACHE`, which the rest of the suite mutates concurrently; the replacement assertion
+failed once in two runs. Rather than retry until green or assert less, the body moved into
+`impl ImageUrlCache { fn get, fn put }` and the two free functions became `lock().get(..)` /
+`lock().put(..)`. Behaviour is unchanged (the same calls, the same order, one extra function-call
+frame), and the tests now drive a cache of their own, so eviction is asserted exactly instead of
+in spite of other tests.
+
+**The waiver table was re-anchored, not rewritten.** `waiver-check.py` reads the ledger's stated
+rows out of `final2.info`:
+
+| # | still `DA:0` at `c06bd5e1a` | what changed |
+|---|---|---|
+| 1 | `execution.rs:725-727` (3) | 21 of the 24 rows the table quotes now measure covered (716-724, 729-745); only the three inside the report-shape `match` remain |
+| 2 | `glob_scan.rs:613-634,636,639` (24) | unchanged |
+| 3 | `transport.rs:212` (1) | unchanged |
+| 4 | — (0) | **deleted**: `sandbox/mod.rs:1041` now measures covered and `1059` is no longer an executable row |
+| 5 | `settings.rs:12-14,17-19` (6) | unchanged |
+| 6 | `settings.rs:28-31,48-51,58-61` (12) | 553-557 and 562-566 now measure covered; 575-576 is no longer executable |
+| 7 | — (0) | **deleted**: `session_prompt.rs:306-314` all measure covered |
+| 8 | `reader_recall.rs:51-56,59` (7) | was 9 rows over 51-59; two are not executable this run |
+| 9 | — (0) | **deleted**: `providers.rs:370-373,389-391` measure covered — this is the ambient-`thinkingLevels` pair the header calls noise, so deleting it is the honest end of it, not a claim |
+| 10 | — (0) | **deleted**: the `tx.is_closed()` arm is at `llm/mod.rs:631` and covered in this measurement |
+| 11 | 7 of 26 rows | `cli/shutdown.rs:261`, `skills.rs:27`, `glob_scan.rs:624,633`, `plan.rs:807,817`, `fragment_cache.rs:251`; the other 19 transcribed rows now report covered |
+| 12 | `console.rs:414-416,783-785` (6) | **re-anchored**: the two mock `flush` bodies moved down 79 and 190 lines |
+| 13 | `evidence.rs:753` (1) | unchanged |
+
+Re-deriving waiver 11's class from source at the *new* line numbers is **OPEN**: the 19 rows that
+measure covered are removed from the waiver because a covered row needs no exemption, not because
+the mechanism was disproved.
+
+**What this round deliberately did not do.** `rpc/session_prompt.rs` (179) and `run_loop.rs`
+(173) were re-read at current line numbers and kept their round-1 classification: `run_loop.rs`
+2077-2129 is the closed-fusion *delivery* arm (interrupt guard → `completed_answer` → segmented
+message events → `fusion_delivery` metadata → `after_tools` reset), which needs a run-loop seam,
+not another fixture. The full A/B/C/D split with the seam inventory is
+`coverage/2026-12/agent2/classification.md`.
 
 ## Reproducing
 
@@ -79,7 +153,115 @@ The working copies (`ledger-gen.py`, `ledger.md`, the lcov files) live under the
 `coverage/2026-11/after/agent/`, which is why this file exists in `docs/`: the numbers above
 are reproducible from the commands shown, with nothing but the lcov file.
 
-## Waived (144 lines)
+## 2026-12 round: re-measured at `8567e7414`, four tests, and one test that raced
+
+**The baseline moved because the tree did.** `agent/src` at this commit holds **2672** `DA:0` rows
+in 153 files, against the 1080 in 129 the 2026-11 header quotes — that figure was measured at
+`b47bc1184`, and `agent/src/fusion.rs` (333 rows here) did not exist then (`git log b47bc1184 --
+agent/src/fusion.rs` is empty; the file arrives with #1459). No 2026-11 wave regressed: the two
+numbers describe two trees three months apart.
+
+### The whole-suite run reds out before half the targets, and that is now the recipe's problem
+
+Three consecutive whole-suite runs stopped at target 3 of 12. The failure is
+`cli_smoke::agent_is_singleton_per_user_even_on_different_ports`, which allows **5 s** for the
+first agent to take its instance lock (`agent/tests/cli_smoke.rs:51-56`); the instrumented binary
+on a box at load 10 misses it, and the failure had two shapes across the attempts — `first agent
+did not acquire its instance lock` (the deadline) and `EOF while parsing a value` at line 74 (the
+agent died before publishing its metadata). Attempt 2 also *hung* in
+`agent_shuts_down_cleanly_on_sigint`: `sample` on the child showed `async_main` parked idle in
+`block_on`, i.e. the SIGINT never reached the handler, and that test has no timeout on
+`child.wait()`.
+
+So this round measures one clean profile set but runs **each target in its own invocation**
+(`--lib --bins`, then one `cargo llvm-cov --no-report --test <t>` per binary). A red target then
+costs itself and nothing else, which is the wave-39 guard expressed as a command instead of a
+wrapper: no target is silently skipped, and the count of `Running` lines stops being the only
+evidence that twelve of them ran.
+
+### Numbers
+
+| | `DA:0` | files | executable lines | wall clock |
+|---|---:|---:|---:|---:|
+| before (`before.info`) | **2672** | 153 | 96 969 | 318 s first clean run, then 3 retries (the red attempts above) |
+| after (`after.info`) | **2600** | 153 | 96 969 (97.319 % hit) | **241 s** clean, 12/12 targets, `cli_smoke` green on attempt 1 |
+
+Recompute from the two lcov files alone (no rebuild, no source tree needed beyond the paths the
+records name):
+
+```bash
+python3 coverage/tools/lcov-missed.py coverage/2026-12/agent/before.info --filter agent/src \
+    --json /tmp/before.json     # total 2672
+python3 coverage/tools/lcov-missed.py coverage/2026-12/agent/after.info  --filter agent/src \
+    --json /tmp/after.json      # total 2600
+python3 coverage/2026-12/agent/delta.py /tmp/before.json /tmp/after.json
+# before total 2672  after total 2600; files changed 5; cleared 84; regressed 12
+```
+
+Cleared **84** rows across **4** files (5 files changed — `skills/manager.rs` gained the noise
+rows and lost none); **12** rows re-appeared, of which **6** are the same source rows in
+`rpc/mod.rs` renumbered by **+74** (the inserted test module: 1535→1609, 1540→1614, 1544→1618,
+1581→1655, 1586→1660, 1590→1664) and **6** are run-to-run noise in `skills/manager.rs:304-309`
+(the corrupted-catalogue eviction and the cache insert, which only run when the on-disk cache
+belongs to another account).
+
+**The noise floor is now measured on this tree, not quoted from an old wave.** Two clean runs of
+one tree — same source, same twelve targets — produced **2598** and **2600**: the difference is
+exactly those six `skills/manager.rs` rows, and an earlier pair of the same size lived in
+`sandbox/rules.rs:705-706` and `sandbox/mcp_storage.rs:458,460,462` instead. So a single wave's
+gain has to exceed ~6 state-dependent rows before it is distinguishable from the run, and the
+before profile here is the union of three lib attempts against the after profile's one — biased
+*towards* the before at exactly that size. Net, both runs: **2672 → 2598/2600**.
+
+| file | before | after | what the test is |
+|---|---:|---:|---|
+| `rpc/commands/observability.rs` | 81 | 45 | `get_messages`' paged branch (192-230) and its storage-failure arm (211-215) |
+| `rpc/mod.rs` | 54 | 15 (+6 renumbered) | `queued_choice`, the answer a `futureos-choice` card gave a queued prompt |
+| `compaction/semantic/evidence.rs` | 39 | 37 | the two clip arms that carry no text |
+| `session/content/reader.rs` | 31 | 30 | the empty-page guard |
+
+### A test that raced, not a flake
+
+`utils::util_tests::is_future_managed_dir_detects_future_root` read `home_dir()` (which reads
+`HOME`) and then called `is_future_managed_dir` (which reads `FUTURE_HOME`) **holding no lock**,
+while every fixture that redirects either variable — `test_support::HomeGuard`, the sandbox and
+skills redirect tests — holds `home_env_lock()` for its whole section. A `HomeGuard` section
+landing between the two reads makes the test compare a path under the developer's home with a
+FutureOS root under a temp dir, and it fails. It failed **2/2** whole-suite runs and passed when
+run alone; the fix is `let _guard = crate::test_support::home_env_lock();` at the top of the test.
+No assertion changed, and it is the rule the campaign applies to new tests: a test must not read
+process-global environment without the lock every writer takes.
+
+### Waiver 13
+
+`compaction/semantic/evidence.rs:753` is the `else` arm of
+`let Some(newest_index) = messages.len().checked_sub(1)`: reached only after
+`cost(&messages) > budget`, where `cost` sums over the messages (0 for an empty history) and
+`summary_input_budget` is a chain of `saturating_sub` on `u64` (never negative). An empty history
+is therefore always answered by the early `return repair_tool_pairs(messages)` two lines above.
+
+### What was not attempted, and why
+
+- `agent/src/fusion.rs` (333) and the 53-row fusion-close block at `agent/run_loop.rs:2077-2129`:
+  both need a fusion consultation to *complete* through the shared queue — a fixture of the shape
+  wave 32 built for `tool_input_end`. One fixture buys both.
+- `session/compaction_ops.rs:46-82` (37 rows): the claim path for a **non-canonical** store —
+  `claim_segmented_checkpoint` returns early for canonical sessions, so this needs a legacy store
+  plus a replayed claim. `session/manager/fork.rs:68-104` is the same shape for forks.
+- `rpc/session_prompt.rs` (179) and `session/journal_reclaim.rs` (125): the largest two after
+  fusion; both were open before this round and neither was read line by line here.
+
+### Next useful check, in order
+
+1. `fusion.rs` — read its 333 rows first (`python3 coverage/2026-12/agent/show.py
+   coverage/2026-12/agent/after.json fusion.rs`); if they concentrate in `Parent`/`Store` plumbing
+   rather than the run-loop integration, the fixture is an in-memory `Store` and the wave is cheap.
+2. `compaction_ops.rs:46-82` — needs a legacy-format store; `make_legacy_app_state()` already
+   exists in `rpc/commands/test_support.rs`, and the claim API is plain SQL.
+3. Re-derive `rpc/session_prompt.rs`'s rows before reusing the 2026-11 note ("mid-run transcript
+   write"): the December sessions renumbered that file, so the old ranges cannot be quoted as is.
+
+## Waived (145 lines)
 
 Category names follow `.future/memory/coverage-llvm-cov.md` (W1 cfg(windows) · W2 defensive
 dead arm · W3 OS failure injection · W4 race window · W5 attribution artifact · W6 ghost line
@@ -101,6 +283,7 @@ it needs.
 | 10 | `llm/mod.rs:439` | 1 | **W4** (race window) | `return;` after `if tx.is_closed()` — the stream stops when the receiver has gone | whether the receiver is observed closed at that instant is a timing property: `stability.py` shows the row flipping between runs of the same binary. Covered whenever the consumer disconnects before the next frame, which no ordering guarantee forces |
 | 11 | 26 rows, listed below | 26 | **W2** (assertion-failure arms) | the `panic!` / `unreachable!` arm of an assertion inside `#[cfg(test)]`: it runs only when the test is *already failing* | none possible by design: a green suite never executes them. `testside.py --rows <lcov>` re-derives the list from any measurement; every row spot-checked on this tree reads `panic!(…)` / `unreachable!()` |
 | 12 | `console.rs:335-337,593-595` | 6 | **W7** (mock trait body) | the `flush` bodies of the two test-local `Write` mocks (`Broken`, `Written`) | not removable: `std::io::Write::flush` is a **required** trait item with no default body, so deleting either impl stops the crate compiling — measured 2026-11-02 on this tree: `error[E0046]: not all trait items implemented, missing: flush`, twice, in `wave48-fast-console.log`. No product path can call them either: `write_line` writes and never flushes, and the `tracing` writer's flush belongs to the subscriber |
+| 13 | `compaction/semantic/evidence.rs:753` | 1 | **W2** | the `else { return messages; }` arm of `let Some(newest_index) = messages.len().checked_sub(1)` in `fit_messages` (positive control: `compaction::semantic::evidence::tests::blocks_without_text_are_never_clipped_and_stop_the_shrink_loop` executes the `messages.len() < 2` and `cost > budget` guards immediately above it, so the exemption sits on the right line and not on a stale one) | none possible: the arm is reached only when `cost(&messages) > budget`, `cost` is a sum over the messages (so an empty history costs 0), and `summary_input_budget` is a chain of `saturating_sub` on `u64` (so the budget can never go below 0) — an empty history is therefore always answered by the early `return repair_tool_pairs(messages)`. Falsified by any input with `cost(&[]) > budget`, i.e. `0 > budget >= 0` |
 
 ### 11. The 26 assertion-failure arms
 

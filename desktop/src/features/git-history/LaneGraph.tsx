@@ -1,5 +1,6 @@
 import type { GraphGeometry } from "@future-os/git-graph";
 import { laneDrawing } from "@future-os/git-graph";
+import { memo, useMemo } from "react";
 import {
   DOT_RADIUS,
   DOT_STROKE,
@@ -21,7 +22,7 @@ import {
  * SVG wrapper, the geometry is already plain numbers, and a browser renders
  * paths natively.
  */
-export function LaneGraph({
+export const LaneGraph = memo(({
   geometry,
   height,
   width,
@@ -38,11 +39,16 @@ export function LaneGraph({
   center?: number;
   /** Fade the picture on a hovering row, so the row's own text leads. */
   opacity?: number;
-}) {
-  if (!geometry) {
+}) => {
+  // Decoded once per geometry rather than on every render: a row is redrawn
+  // whenever its own props move, and the strokes are a pure function of them.
+  const drawing = useMemo(
+    () => (geometry ? laneDrawing(geometry, LANE_METRICS, height, center) : null),
+    [geometry, height, center],
+  );
+  if (!drawing) {
     return null;
   }
-  const drawing = laneDrawing(geometry, LANE_METRICS, height, center);
   return (
     <svg
       aria-hidden="true"
@@ -112,4 +118,4 @@ export function LaneGraph({
       })}
     </svg>
   );
-}
+});

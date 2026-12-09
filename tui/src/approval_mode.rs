@@ -89,6 +89,30 @@ impl ApprovalMode {
 mod tests {
     use super::*;
 
+    /// The picker prints `label()`, the status bar prints `badge()`, and the
+    /// wire format takes `as_str()` — three spellings of one mode, none of
+    /// which may drift into another mode's.
+    #[test]
+    fn every_mode_names_itself_its_badge_and_its_wire_value() {
+        let table: Vec<(&str, &str, &str)> = ApprovalMode::ALL
+            .iter()
+            .map(|mode| (mode.as_str(), mode.label(), mode.badge()))
+            .collect();
+        assert_eq!(
+            table,
+            vec![
+                ("manual", "Manual", "manual"),
+                ("sandbox", "Sandboxed", "sandbox"),
+                ("auto", "Automatic review", "auto"),
+                ("off", "Full access", "full"),
+            ]
+        );
+        // The badge is the one spelling that is not the wire value: it is read
+        // by a human, never persisted.
+        assert_ne!(ApprovalMode::Off.badge(), ApprovalMode::Off.as_str());
+        assert_eq!(ApprovalMode::from_wire(ApprovalMode::Off.badge()), None);
+    }
+
     #[test]
     fn every_mode_round_trips_through_its_wire_spelling() {
         for mode in ApprovalMode::ALL {

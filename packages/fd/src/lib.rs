@@ -414,6 +414,85 @@ mod tests {
         assert!(detail.contains("limit="), "{detail}");
     }
 
+    /// An error that is not a SQLite failure at all carries no code: the caller
+    /// must not be told "14" just because it asked.
+    #[test]
+    fn a_non_sqlite_error_reports_no_code() {
+        let not_sqlite = rusqlite::Error::InvalidQuery;
+        assert_eq!(
+            sqlite_code(&not_sqlite),
+            None,
+            "a rusqlite error that is not a SqliteFailure must report no primary code"
+        );
+        assert_eq!(
+            sqlite_code_in_chain(&not_sqlite),
+            None,
+            "walking the chain of a non-SQLite error must not invent a code either"
+        );
+    }
+
+    /// A refused `setrlimit` is reported, not swallowed — this is the error the
+    /// budget line quotes when a restricted launch will not let the raise
+    /// happen. `soft > hard` is refused by the kernel without changing anything,
+    /// so the call is safe to make beside other tests.
+    #[cfg(unix)]
+    #[test]
+    fn a_refused_raise_reports_the_kernel_error() {
+        let hard = limits().expect("a unix host has RLIMIT_NOFILE").hard;
+        let before = limits().expect("a unix host has RLIMIT_NOFILE");
+        let error = set_soft_limit(hard.saturating_add(1), hard)
+            .expect_err("asking for a soft limit above the hard limit must be refused");
+        assert!(
+            error.raw_os_error().is_some(),
+            "the refusal must be the kernel's own error, got {error:?}"
+        );
+        assert_eq!(
+            limits().expect("a unix host has RLIMIT_NOFILE"),
+            before,
+            "a refused raise must leave the limits exactly as they were"
+        );
+    }
+
+    /// The two budget lines a host logs in states the host cannot reach on a
+    /// Unix desktop: a platform with no `RLIMIT_NOFILE` at all, and a raise the
+    /// kernel refused. Both are logged from a `Budget` the caller already holds,
+    /// so the sentences are checkable without the platform.
+    #[test]
+    fn the_budget_line_names_an_absent_limit_and_a_refused_raise() {
+        let unsupported = Budget::unsupported().line();
+        assert!(
+            unsupported.contains("no RLIMIT_NOFILE"),
+            "a platform without a limit must say so, got {unsupported:?}"
+        );
+
+        let refused = Budget {
+            before: Some(Limits {
+                soft: 256,
+                hard: 1024,
+            }),
+            after: Some(Limits {
+                soft: 256,
+                hard: 1024,
+            }),
+            error: Some("operation not permitted".into()),
+        }
+        .line();
+        // The target is quoted as the request, the pair as the answer: a host
+        // reading this line must see both, plus the reason.
+        assert!(
+            refused.contains("raise to 1024 failed"),
+            "a refused raise must quote the target it asked for, got {refused:?}"
+        );
+        assert!(
+            refused.contains("still 256/1024"),
+            "a refused raise must quote the limits it kept, got {refused:?}"
+        );
+        assert!(
+            refused.contains("operation not permitted"),
+            "a refused raise must carry the kernel's reason, got {refused:?}"
+        );
+    }
+
     /// A caller's error type: the shape a store error has in production
     /// (`#[error(transparent)] Database(#[from] rusqlite::Error)`), reduced to
     /// the one property this helper reads.
@@ -456,6 +535,18 @@ mod tests {
             sqlite_code_in_chain(&Wrapper(None)),
             None,
             "an error without a SQLite cause reports no code"
+        );
+    }
+
+    /// The wrapper's own sentence is what a log line shows when the wrapper is
+    /// printed instead of its cause, so it must be its own text rather than an
+    /// empty string inherited from the boilerplate.
+    #[test]
+    fn the_wrapper_prints_its_own_sentence() {
+        let rendered = Wrapper(None).to_string();
+        assert_eq!(
+            rendered, "storage failure",
+            "the caller's error must print its own sentence, got {rendered:?}"
         );
     }
 }

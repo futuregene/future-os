@@ -448,7 +448,9 @@ pub fn save_pasted_file(bytes: Vec<u8>, name: String) -> Result<SavedAttachment,
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(feature = "gui")]
+    // Not `cfg(feature = "gui")`: the reveal cases below that write a file run in every
+    // build flavour, and gating the import on `gui` broke the GUI-disabled leg
+    // (`cargo test --no-default-features`, `E0433: cannot find module or crate fs`).
     use std::fs;
     #[cfg(target_os = "macos")]
     #[test]

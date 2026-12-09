@@ -52,9 +52,11 @@ mod tests {
         }
         let _home = crate::auth_store::test_support::HomeGuard::new("host-start-logging");
         // This fixture bypasses initialize(), which normally prepares tracing.
+        // `future_host::build_info` rather than `crate::build_info`: the crate module is
+        // `cfg(feature = "gui")` and this case runs in the GUI-disabled leg too.
         future_logging::prepare(
             future_logging::Component::Desktop,
-            crate::build_info::VERSION,
+            future_host::build_info::VERSION,
             true,
             false,
         );

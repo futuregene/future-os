@@ -405,3 +405,32 @@ describe("useRemoteQueue", () => {
     }
   });
 });
+
+/**
+ * A reply from another machine is read as data, not trusted as shape.
+ *
+ * The rows and acks are built by a host this client only shares a version range
+ * with, so each element is checked before it is drawn: an entry that is not an
+ * object has no run id and no path, and dropping it is the only way the list can
+ * stay drawable. Reading it as a row would put `undefined` where a message id
+ * belongs, and the control that removes it would address nothing.
+ */
+describe("parseRemoteQueueRows and parseRemoteQueueAcks on bad elements", () => {
+  it("drops queue elements that are not objects at all", () => {
+    expect(parseRemoteQueueRows([null, 42, "run_1", [], { runId: "run_kept" }]))
+      .toEqual([expect.objectContaining({ runId: "run_kept" })]);
+    expect(parseRemoteQueueAcks([null, 42, "run_1", [], { reason: "merged", runId: "run_kept" }]))
+      .toEqual([expect.objectContaining({ runId: "run_kept" })]);
+    expect(parseRemoteQueueRows("not a list")).toEqual([]);
+    expect(parseRemoteQueueAcks("not a list")).toEqual([]);
+  });
+
+  /** A file entry that is not an object is dropped; the message still travels. */
+  it("keeps a row whose attachments list holds junk", () => {
+    const rows = parseRemoteQueueRows([
+      { attachments: [null, 7, { path: "/tmp/a.png", size: 4 }, { name: "no path" }], runId: "run_1" },
+    ]);
+
+    expect(rows[0]?.attachments).toEqual([{ kind: "", name: "a.png", path: "/tmp/a.png", size: 4 }]);
+  });
+});

@@ -1181,6 +1181,49 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    /// The archived marker is what a client shows as "in the archive", and it is
+    /// read separately from the row (the desktop asks only for the marker). It
+    /// must answer `None` for a live workspace, the stamp once archived, and
+    /// `None` again after a restore — a marker that survives a restore would
+    /// leave a woken workspace looking archived to every reader.
+    #[test]
+    fn the_archived_marker_tracks_archive_and_restore() {
+        let mut conn = test_conn();
+        let dir = temp_dir("archived-marker");
+        let workspace = create(&mut conn, &dir.display().to_string(), None, None, false, 0)
+            .expect("create the workspace");
+
+        assert_eq!(
+            archived_at(&conn, &workspace.id).expect("read the marker"),
+            None,
+            "a freshly created workspace must not carry an archived marker"
+        );
+
+        archive(&conn, &workspace.id, 77).expect("archive it");
+        assert_eq!(
+            archived_at(&conn, &workspace.id).expect("read the marker"),
+            Some(77),
+            "an archived workspace must report the stamp it was archived at"
+        );
+
+        restore(&conn, &workspace.id, 88).expect("restore it");
+        assert_eq!(
+            archived_at(&conn, &workspace.id).expect("read the marker"),
+            None,
+            "a restored workspace must report no marker again"
+        );
+
+        // A workspace nobody created reports no marker instead of failing:
+        // every reader asks by id, including for a row that was just deleted.
+        assert_eq!(
+            archived_at(&conn, "ws-does-not-exist").expect("an unknown id is not an error"),
+            None,
+            "an unknown workspace must read as unarchived, not as an error"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A missing directory is refused before any row is written, and
     /// `create_directory` is the one way to accept one.
     #[test]
