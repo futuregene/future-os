@@ -45,6 +45,9 @@ vi.mock("./remotePeerClient", () => ({
   // reads on mount: a host that reports a mode shows the menu, and one that
   // cannot is a host the composer draws the other controls without.
   getRemoteApprovalSettings: async () => ({ approvalTier: "manual", sandboxAvailable: false }),
+  // A host that reports its fusion settings: this one reports fusion switched off.
+  requestRemotePeer: async (_desktopId: string, command: { type: string }) =>
+    command.type === "get_fusion_settings" ? { enabled: false } : null,
   setRemoteApprovalTier: async (_desktopId: string, tier: string) => tier,
 }));
 
@@ -89,10 +92,12 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({
  * (bytes written to a temporary file, because the host's upload takes a path).
  */
 const nativePaths = vi.fn<() => Promise<string[]>>();
+const openLocalPath = vi.fn<(path: string) => Promise<void>>();
 const nativeImage = vi.fn<() => Promise<{ name: string; path: string } | null>>();
 const saveImage = vi.fn<(input: { bytes: number[]; extension: string }) => Promise<{ path: string }>>();
 const saveFile = vi.fn<(input: { bytes: number[]; name: string }) => Promise<{ path: string }>>();
 vi.mock("../../integrations/storage/threadStore", () => ({
+  openPath: (path: string) => openLocalPath(path),
   readNativeClipboardFilePaths: () => nativePaths(),
   readNativeClipboardImage: () => nativeImage(),
   savePastedFile: (input: { bytes: number[]; name: string }) => saveFile(input),
@@ -254,6 +259,7 @@ beforeEach(() => {
   saveFile.mockReset();
   saveImage.mockReset();
   nativePaths.mockReset().mockResolvedValue([]);
+  openLocalPath.mockReset().mockResolvedValue(undefined);
   nativeImage.mockReset().mockResolvedValue(null);
   saveFile.mockResolvedValue({ path: "/tmp/pasted" });
 
@@ -2257,4 +2263,423 @@ describe("a choice card's answer", () => {
     expect(view.button("Send")?.disabled).toBe(true);
     await view.unmount();
   });
+});
+
+/**
+ * What a host's refusal leaves behind, and what a draft refuses to do.
+ *
+ * Every control this composer draws over a *host's* queue writes to that host,
+ * so each of them has a failure arm: the write comes back refused and the reader
+ * has to be told, while the row, the draft and the reply stay exactly as they
+ * were. The same is true of the two guards on a draft that cannot be sent.
+ */
+describe("a host that refuses", () => {
+  const queuedRow = (patch: Partial<RemoteQueueRow> = {}): RemoteQueueRow => ({
+    acceptedAt: "2026-11-03T10:00:00Z",
+    position: 1,
+    runId: "run_9",
+    state: "queued",
+    text: "held while it runs",
+    ...patch,
+  });
+
+  it("says why a waiting message could not be taken back, and keeps the row", async () => {
+    queueRows = [queuedRow()];
+    cancelQueued.mockRejectedValue(new Error("session_finished"));
+    const view = await mount({ streaming: true });
+    await openQueue(view);
+
+    await act(async () => view.container.querySelector<HTMLButtonElement>("[data-queue-remove]")!.click());
+    await settle();
+
+    // The refusal is the news: it is drawn, and the row is NOT forgotten locally —
+    // this window does not get to pretend a message it could not cancel is gone.
+    expect(view.text()).toContain("session_finished");
+    expect(forgetQueued).not.toHaveBeenCalled();
+    // The queue is still re-read, because the host may have moved it anyway.
+    expect(refreshQueue).toHaveBeenCalled();
+    await view.unmount();
+  });
+
+  it("says why a parked row could not be started", async () => {
+    queueRows = [queuedRow({ state: "stale_parked" })];
+    releaseQueued.mockRejectedValue(new Error("run already retired"));
+    const view = await mount({ streaming: true });
+    await openQueue(view);
+
+    await act(async () => view.container.querySelector<HTMLButtonElement>("[data-queue-release]")!.click());
+    await settle();
+
+    expect(releaseQueued).toHaveBeenCalledWith("desktop_a", "sess_1", "run_9");
+    expect(view.text()).toContain("run already retired");
+    await view.unmount();
+  });
+
+  it("says why a waiting answer could not be changed, and leaves the row as it was", async () => {
+    const answer: SendQueueChoiceItem = {
+      mode: "single",
+      options: [{ id: "forest", label: "重画森林图" }, { id: "flow", label: "补一张实验流程图" }],
+      selectedIds: ["forest"],
+      title: "接下来做哪一件？",
+    };
+    queueRows = [queuedRow({ choice: answer, text: "[接下来做哪一件？ → 重画森林图]" })];
+    editQueued.mockRejectedValue(new Error("row is no longer queued"));
+    const view = await mount({ streaming: true });
+    await openQueue(view);
+
+    await act(async () => view.container.querySelector<HTMLButtonElement>("[data-queue-choice-action=change]")!.click());
+    const option = [...document.querySelectorAll<HTMLElement>("button")]
+      .find(node => node.textContent === "补一张实验流程图")!;
+    await act(async () => option.click());
+    await settle();
+
+    // One refused command and no follow-up: no cancel, no re-send, nothing that
+    // would leave two copies of one message for the reader to tell apart.
+    expect(view.text()).toContain("row is no longer queued");
+    expect(cancelQueued).not.toHaveBeenCalled();
+    expect(prompt).not.toHaveBeenCalled();
+    await view.unmount();
+  });
+
+  /**
+   * A refused in-place edit is reported, and stops there.
+   *
+   * Only "Unsupported command" may fall back to a re-send, because only that
+   * answer says the command does not exist on that host. Any other refusal (a run
+   * that took the row, a link that dropped) is the reader's answer, and re-sending
+   * through it would enter the corrected message at the back of a queue the reader
+   * ordered.
+   */
+  it("reports a failed edit instead of re-sending the message", async () => {
+    queueRows = [queuedRow()];
+    editQueued.mockRejectedValue(new Error("edit refused"));
+    const view = await mount({ streaming: true });
+    await openQueue(view);
+
+    await act(async () => view.container.querySelector<HTMLButtonElement>("[data-queue-edit]")!.click());
+    const box = view.container.querySelector<HTMLTextAreaElement>("[data-queue-item] textarea")!;
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
+      setter.call(box, "corrected words");
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => view.container.querySelector<HTMLButtonElement>("[data-queue-save]")!.click());
+    await settle();
+
+    expect(view.text()).toContain("edit refused");
+    expect(cancelQueued).not.toHaveBeenCalled();
+    expect(prompt).not.toHaveBeenCalled();
+    await view.unmount();
+  });
+});
+
+/**
+ * A waiting message's file, before the run takes it.
+ *
+ * The path belongs to the host, so the bytes are fetched here first; what the
+ * overlay cannot show is handed to this machine's own applications instead of
+ * being refused, because "I cannot render this" is not "you cannot look at it".
+ */
+describe("looking at a waiting message's file", () => {
+  it("hands a file the overlay cannot render to this machine", async () => {
+    queueRows = [{
+      acceptedAt: "2026-11-03T10:00:00Z",
+      attachments: [{ kind: "file", name: "archive.bin", path: "/Users/x/archive.bin", size: 12 }],
+      position: 1,
+      runId: "run_9",
+      state: "queued",
+      text: "with a file",
+    }];
+    previewRemote.mockResolvedValue({ name: "archive.bin", path: "/cache/archive.bin" });
+    const view = await mount({ streaming: true });
+    await openQueue(view);
+
+    await act(async () => view.container.querySelector<HTMLElement>("[data-queue-attachment]")!.click());
+    await settle();
+
+    // The fetched copy is what is opened — the host's path does not exist here.
+    expect(openLocalPath).toHaveBeenCalledWith("/cache/archive.bin");
+    expect(view.text()).not.toContain("archive.bin could not");
+    await view.unmount();
+  });
+
+  it("says why a file could not be fetched at all", async () => {
+    queueRows = [{
+      acceptedAt: "2026-11-03T10:00:00Z",
+      attachments: [{ kind: "image", name: "shot.png", path: "/Users/x/shot.png", size: 12 }],
+      position: 1,
+      runId: "run_9",
+      state: "queued",
+      text: "with a picture",
+    }];
+    previewRemote.mockRejectedValue(new Error("host unreachable"));
+    const view = await mount({ streaming: true });
+    await openQueue(view);
+
+    await act(async () => view.container.querySelector<HTMLElement>("[data-queue-attachment]")!.click());
+    await settle();
+
+    expect(view.text()).toContain("host unreachable");
+    expect(openLocalPath).not.toHaveBeenCalled();
+    await view.unmount();
+  });
+});
+
+/**
+ * A `/fusion` draft is checked before it is sent, because the answer depends on
+ * the *host*: an older machine has no fusion at all, a configured one may have it
+ * switched off, and neither case may cost the reader the words they typed.
+ */
+describe("a fusion prompt on a host that cannot run one", () => {
+  it("refuses on a host that does not declare fusion, keeping the words", async () => {
+    const view = await mount();
+    await view.type("/fusion compare the two drafts");
+    await view.press("Enter");
+    await settle();
+
+    expect(prompt).not.toHaveBeenCalled();
+    expect(view.text()).toContain("Fusion is unavailable on this host");
+    expect(view.input.value).toBe("/fusion compare the two drafts");
+    await view.unmount();
+  });
+
+  it("refuses on a host whose fusion is switched off", async () => {
+    const view = await mount({
+      peer: { ...peer, features: ["skills_v1", "fusion_v1", "fusion_settings_v1"] },
+    });
+    await settle();
+    await view.type("/fusion compare the two drafts");
+    await view.press("Enter");
+    await settle();
+
+    expect(prompt).not.toHaveBeenCalled();
+    // A different sentence from the one above: this host HAS fusion, so telling
+    // the reader it is unavailable there would send them to the wrong machine.
+    expect(view.text()).toContain("turned off in settings");
+    expect(view.input.value).toBe("/fusion compare the two drafts");
+    await view.unmount();
+  });
+
+  it("puts the task caret back when the command arrives empty", async () => {
+    // A host that HAS fusion: on the others the command is refused above, and
+    // this rule is the one that applies once there is nothing left to refuse.
+    const view = await mount({ peer: { ...peer, features: ["skills_v1", "fusion_v1"] } });
+    // Trailing space: the slash menu closes on it, so Enter reaches the send
+    // rather than picking a menu row.
+    await view.type("/fusion ");
+    await view.press("Enter");
+    await settle();
+
+    // Nothing to compare yet: the command stays, with the space its task belongs
+    // after, rather than being sent as a prompt that asks for nothing.
+    expect(prompt).not.toHaveBeenCalled();
+    expect(view.input.value).toBe("/fusion ");
+    await view.unmount();
+  });
+});
+
+/**
+ * Two moments where the draft stopped being sendable between the menu opening
+ * and the row being pressed.
+ *
+ * The menu is a decision made about a draft; the draft can change under it (the
+ * host's control moves to another device, the reader clears the box). Neither may
+ * send what is no longer there.
+ */
+/**
+ * A row of the send-choice menu: its label is a title plus a hint inside one
+ * button, so the row is found by the words it carries.
+ */
+function choiceRow(view: { container: HTMLElement }, label: string): HTMLElement | undefined {
+  return [...view.container.querySelectorAll<HTMLElement>("button")]
+    .find(node => node.textContent?.includes(label));
+}
+
+describe("a hand-off whose draft moved on", () => {
+  it("sends nothing when the draft is only an answer to a card", async () => {
+    const handle: { current: RemoteComposerHandle | null } = { current: null };
+    const view = await mount({ ref: handle, streaming: true });
+    // An answer alone is what there is to send: the field itself is empty.
+    await act(async () => handle.current!.selectChoice("forest", {
+      mode: "single",
+      options: [{ id: "forest", label: "重画森林图" }, { id: "flow", label: "补一张流程图" }],
+      title: "接下来做哪一件事？",
+    }));
+    await settle();
+
+    await act(async () => view.button("Choose what to do with this message")!.click());
+    await act(async () => choiceRow(view, "Add to the send queue")!.click());
+    await settle();
+
+    // There is no paragraph to hand over: the answer is not turned into an empty
+    // prompt on the host's session, and it is still the reader's to send.
+    expect(prompt).not.toHaveBeenCalled();
+    expect(view.container.querySelector("[data-choice-chip]")).not.toBeNull();
+    await view.unmount();
+  });
+});
+
+/**
+ * The `/fusion` row of the slash menu.
+ *
+ * It is the mouse's way into the same command the keyboard can type, and it must
+ * therefore produce the same draft: the token, the space, and the task the reader
+ * had already worded before the slash word.
+ */
+it("places the /fusion command with the words already typed as its task", async () => {
+  const view = await mount({ peer: { ...peer, features: ["skills_v1", "fusion_v1"] } });
+  await act(async () => view.type("compare the two drafts /fu"));
+  const row = menuRows(view).find(node => node.textContent?.includes("/fusion"));
+  expect(row).toBeDefined();
+  await act(async () => row!.click());
+  await settle();
+
+  // The sentence keeps its place and becomes the command's task: the slash word
+  // was a way to say "/fusion" with the mouse, not a new draft.
+  expect(view.input.value).toBe("/fusion compare the two drafts");
+  await view.unmount();
+});
+
+/**
+ * A waiting row's answer menu closes on a press outside it.
+ *
+ * The menu is a decision about a message that is already on its way; a press
+ * anywhere else means "leave the answer as it is". A menu that could only be left
+ * by picking something would put a change on the reader's queue they did not ask
+ * for.
+ */
+it("closes a waiting row's answer menu on a press outside it", async () => {
+  queueRows = [{
+    acceptedAt: "2026-11-03T10:00:00Z",
+    choice: {
+      mode: "single",
+      options: [{ id: "forest", label: "重画森林图" }, { id: "flow", label: "补一张实验流程图" }],
+      selectedIds: ["forest"],
+      title: "接下来做哪一件？",
+    },
+    position: 1,
+    runId: "run_9",
+    state: "queued",
+    text: "[接下来做哪一件？ → 重画森林图]",
+  }];
+  const view = await mount({ streaming: true });
+  await openQueue(view);
+
+  const chip = view.container.querySelector<HTMLButtonElement>("[data-queue-choice-action=change]")!;
+  await act(async () => chip.click());
+  const rowNamed = (label: string) => [...document.querySelectorAll<HTMLElement>("button")]
+    .find(node => node.textContent === label);
+  expect(rowNamed("补一张实验流程图")).toBeDefined();
+
+  await act(async () => {
+    document.body.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+  });
+
+  expect(rowNamed("补一张实验流程图")).toBeUndefined();
+  expect(editQueued).not.toHaveBeenCalled();
+  await view.unmount();
+});
+
+/**
+ * The card's answer is refused on a machine another device drives.
+ *
+ * `selectChoice` is the transcript card's own entry point (the composer is
+ * reached through `ref`, because the card is drawn beside the field, not in it),
+ * and it is the same write the chip's pencil makes. A locked host cannot send the
+ * message the answer belongs to, so the answer must not be taken there — the card
+ * stays read-only rather than filling a field that cannot be sent.
+ */
+describe("an answer taken on a machine that moved on", () => {
+  const card = {
+    mode: "single" as const,
+    options: [{ id: "forest", label: "重画森林图" }, { id: "flow", label: "补一张流程图" }],
+    title: "接下来做哪一件事？",
+  };
+
+  it("is not taken while another device holds this session", async () => {
+    const onChoiceChange = vi.fn<(answer: ChoiceAnswer | null) => void>();
+    const handle: { current: RemoteComposerHandle | null } = { current: null };
+    const view = await mount({ onChoiceChange, peer: heldPeer, ref: handle });
+
+    await act(async () => handle.current!.selectChoice("forest", card));
+    await settle();
+
+    expect(onChoiceChange).not.toHaveBeenCalledWith(expect.objectContaining({ selectedIds: ["forest"] }));
+    expect(view.container.querySelector("[data-choice-chip]")).toBeNull();
+    await view.unmount();
+  });
+
+  it("is dropped whole when the card is closed without an answer", async () => {
+    const onChoiceChange = vi.fn<(answer: ChoiceAnswer | null) => void>();
+    const handle: { current: RemoteComposerHandle | null } = { current: null };
+    const view = await mount({ onChoiceChange, ref: handle });
+
+    await act(async () => handle.current!.selectChoice("forest", card));
+    await settle();
+    expect(view.container.querySelector("[data-choice-chip]")).not.toBeNull();
+
+    // Closing the card (§5.9.4) is the same write as unticking its last row: the
+    // host is told there is no answer, and nothing is sent for it.
+    await act(async () => handle.current!.clearChoice());
+    await settle();
+
+    expect(onChoiceChange).toHaveBeenLastCalledWith(null);
+    expect(view.container.querySelector("[data-choice-chip]")).toBeNull();
+    expect(prompt).not.toHaveBeenCalled();
+    await view.unmount();
+  });
+});
+
+/**
+ * The two menus the field itself opens close on a press outside them.
+ *
+ * Both are decisions about a draft that is already worded — "which answer", and
+ * "queue it or interrupt" — so a press anywhere else means "leave it as it is".
+ * Neither may leave a panel up over a field the reader has moved on from.
+ */
+it("closes the answer menu on a press outside it", async () => {
+  const handle: { current: RemoteComposerHandle | null } = { current: null };
+  const view = await mount({ ref: handle });
+  await act(async () => handle.current!.selectChoice("forest", {
+    mode: "single",
+    options: [{ id: "forest", label: "重画森林图" }, { id: "flow", label: "补一张流程图" }],
+    title: "接下来做哪一件事？",
+  }));
+  await settle();
+
+  const change = view.container.querySelector<HTMLElement>("[data-choice-action=change]")!;
+  await act(async () => change.click());
+  const rowNamed = (label: string) => [...document.querySelectorAll<HTMLElement>("button")]
+    .find(node => node.textContent?.trim() === label);
+  expect(rowNamed("补一张流程图")).toBeDefined();
+
+  await act(async () => {
+    document.body.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+  });
+  await settle();
+
+  // Closed, and the answer untouched: the press said nothing about the choice.
+  expect(rowNamed("补一张流程图")).toBeUndefined();
+  expect(view.container.querySelector("[data-choice-chip]")?.getAttribute("data-choice-title"))
+    .toBe("接下来做哪一件事？");
+  await view.unmount();
+});
+
+it("closes the queue-or-interrupt menu on a press outside it", async () => {
+  const view = await mount({ streaming: true });
+  await view.type("held while it runs");
+  await act(async () => view.button("Choose what to do with this message")!.click());
+  expect(choiceRow(view, "Interrupt and send")).toBeDefined();
+
+  await act(async () => {
+    document.body.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+  });
+  await settle();
+
+  expect(choiceRow(view, "Interrupt and send")).toBeUndefined();
+  // And nothing was decided on the reader's behalf.
+  expect(prompt).not.toHaveBeenCalled();
+  expect(abort).not.toHaveBeenCalled();
+  expect(view.input.value).toBe("held while it runs");
+  await view.unmount();
 });

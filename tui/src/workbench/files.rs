@@ -596,11 +596,8 @@ mod tests {
         std::fs::write(src.join("new.rs"), "// new\n").unwrap();
         tree.rescan();
         assert!(tree.is_open(&src));
-        assert!(
-            tree.rows().iter().any(|row| row.name == "new.rs"),
-            "{:?}",
-            tree.rows()
-        );
+        let rows = tree.rows();
+        assert!(rows.iter().any(|row| row.name == "new.rs"), "{rows:?}");
     }
 
     #[test]
@@ -659,5 +656,132 @@ mod tests {
         base64::engine::general_purpose::STANDARD
             .decode(B64)
             .expect("fixture")
+    }
+
+    /// Only `Opaque` is nothing to show; every other kind has something to draw.
+    #[test]
+    fn every_preview_kind_but_opaque_shows_something() {
+        let kinds = [
+            (PreviewKind::Image, true),
+            (PreviewKind::Markdown, true),
+            (PreviewKind::Text, true),
+            (PreviewKind::Opaque, false),
+        ];
+        for (kind, shows) in kinds {
+            assert_eq!(kind.shows_something(), shows, "{kind:?}");
+        }
+    }
+
+    /// The heading's two numbers: directories among the painted rows, then files.
+    #[test]
+    fn the_heading_counts_directories_and_files_among_the_painted_rows() {
+        let dir = tree_fixture();
+        let tree = FileTree::scan(&root_of(&dir));
+        // One directory (`src`) and four files at the root — `src`'s children are
+        // not painted until it is opened.
+        assert_eq!(tree.counts(), (1, 4));
+        let src = dir.path().join("src");
+        let mut open = tree;
+        open.open(&src);
+        // `src` holds one directory (`deep`) and one file (`main.rs`).
+        assert_eq!(open.counts(), (2, 5));
+    }
+
+    /// `index_of_str` is the string-accepting twin of `index_of`: the row whose
+    /// *path* it names, not whose file name it names.
+    #[test]
+    fn a_row_is_found_by_its_whole_path_as_a_string() {
+        let dir = tree_fixture();
+        let tree = FileTree::scan(&root_of(&dir));
+        let readme = dir.path().join("README.md");
+        assert_eq!(
+            tree.index_of_str(&readme.to_string_lossy()),
+            tree.index_of(&readme)
+        );
+        assert_eq!(
+            tree.index_of_str("README.md"),
+            None,
+            "a bare name is not a path"
+        );
+        assert_eq!(tree.index_of_str("/no/such/row"), None);
+    }
+
+    /// Opening a row that is not there, or whose directory has gone away, leaves
+    /// the tree as it was and — for the gone directory — says why.
+    #[test]
+    fn opening_a_missing_row_is_a_no_op_and_a_vanished_directory_is_an_error() {
+        let dir = tree_fixture();
+        let mut tree = FileTree::scan(&root_of(&dir));
+        let painted = tree.rows().len();
+        tree.open(&dir.path().join("not-painted"));
+        assert_eq!(tree.rows().len(), painted);
+        assert_eq!(tree.error, None);
+
+        // A directory that was scanned and then removed: the row is still
+        // painted, so the read is attempted and fails.
+        std::fs::create_dir(dir.path().join("later")).unwrap();
+        let mut tree = FileTree::scan(&root_of(&dir));
+        let later = dir.path().join("later");
+        assert!(tree.index_of(&later).is_some());
+        std::fs::remove_dir(&later).unwrap();
+        tree.open(&later);
+        assert!(!tree.is_open(&later), "an unreadable directory is not open");
+        assert!(tree.error.is_some(), "{:?}", tree.error);
+        assert!(!tree.rows()[tree.index_of(&later).unwrap()].expanded);
+    }
+
+    /// Closing a row that is not there, or one that is already closed, is a no-op
+    /// — a click on a folded directory cannot unfold it.
+    #[test]
+    fn closing_a_missing_or_already_closed_row_is_a_no_op() {
+        let dir = tree_fixture();
+        let mut tree = FileTree::scan(&root_of(&dir));
+        let src = dir.path().join("src");
+        tree.close(&dir.path().join("not-painted"));
+        tree.close(&src);
+        assert!(!tree.is_open(&src));
+        assert!(tree.rows().iter().all(|row| row.depth == 0));
+        assert_eq!(tree.rows().len(), 5);
+    }
+
+    /// A directory with more entries than the panel lists says so, and stops at
+    /// the cap instead of painting every one of them.
+    #[test]
+    fn a_directory_past_the_cap_is_truncated_at_the_cap() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for index in 0..MAX_ENTRIES_PER_DIR + 3 {
+            std::fs::write(dir.path().join(format!("f{index:04}.txt")), "x").unwrap();
+        }
+        let tree = FileTree::scan(&root_of(&dir));
+        assert_eq!(tree.rows().len(), MAX_ENTRIES_PER_DIR);
+        assert!(tree.truncated, "the heading says the listing was cut");
+    }
+
+    /// A broken symlink cannot be named with a size, so it is not a row; the
+    /// files beside it still are.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_that_leads_nowhere_is_not_a_row() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("real.txt"), "x").unwrap();
+        std::os::unix::fs::symlink(dir.path().join("gone"), dir.path().join("dead.txt")).unwrap();
+        let tree = FileTree::scan(&root_of(&dir));
+        let names: Vec<&str> = tree.rows().iter().map(|row| row.name.as_str()).collect();
+        assert!(names.contains(&"real.txt"), "{names:?}");
+        assert!(!names.contains(&"dead.txt"), "{names:?}");
+        assert_eq!(tree.counts(), (0, 1));
+    }
+
+    /// A path with no parent, or one whose parent cannot be read, has nothing to
+    /// step through — not the directory the process happens to be in.
+    #[test]
+    fn a_picture_with_no_readable_folder_has_nothing_to_step_through() {
+        assert_eq!(image_siblings("/"), (Vec::new(), 0));
+        assert_eq!(image_siblings(""), (Vec::new(), 0));
+        assert_eq!(image_siblings("/no/such/folder/a.png"), (Vec::new(), 0));
+        let dir = tree_fixture();
+        std::fs::write(dir.path().join("one.png"), png_bytes()).unwrap();
+        let only = dir.path().join("one.png").to_string_lossy().into_owned();
+        assert_eq!(image_siblings(&only), (vec![only.clone()], 0));
     }
 }

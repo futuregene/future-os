@@ -297,4 +297,163 @@ mod tests {
         let rows = wrapped(&["中文中文".into()], 4, 0, 10);
         assert_eq!(rows, vec!["中文", "中文"]);
     }
+
+    /// The approval overlay is the one `detail_lines` arm the screen paints
+    /// today; its labels come from the shared catalogue, so this asserts the
+    /// order and the rule rows rather than a copy of the English text.
+    #[test]
+    fn an_approval_detail_names_the_tool_and_lists_its_rules() {
+        let none = detail_lines(&WorkbenchData::default(), Language::En, "approval");
+        assert_eq!(none, vec![t(Language::En, Key::ApprovalNone).to_string()]);
+
+        let data = WorkbenchData {
+            approval: Some(ApprovalView {
+                title: "Run a shell command".into(),
+                summary: "The model wants to run npm test".into(),
+                tool: "shell".into(),
+                kind: "command".into(),
+                risk: "high".into(),
+                action: "npm test\n  cwd: repo".into(),
+                requested_action: String::new(),
+                sandbox_boundary: "workspace-only".into(),
+                rules: vec![crate::workbench::state::AllowRule {
+                    path: "src/**".into(),
+                    access: "write".into(),
+                }],
+                ..ApprovalView::default()
+            }),
+            ..WorkbenchData::default()
+        };
+        let lines = detail_lines(&data, Language::En, "approval");
+        assert_eq!(lines[0], "Run a shell command");
+        assert_eq!(lines[1], "The model wants to run npm test");
+        assert_eq!(
+            lines[2], "shell · command · high",
+            "the identity row keeps the agent's three fields"
+        );
+        assert_eq!(lines[3], "", "a blank row separates identity from actions");
+        // Both non-empty bodies are labelled and kept line for line; the empty
+        // one (`requested_action`) contributes nothing at all.
+        let action_label = t(Language::En, Key::ApprovalAction);
+        let boundary_label = t(Language::En, Key::ApprovalBoundary);
+        assert_eq!(lines[4], action_label.to_string());
+        assert_eq!(lines[5], "npm test");
+        assert_eq!(lines[6], "  cwd: repo");
+        assert_eq!(lines[7], boundary_label.to_string());
+        assert_eq!(lines[8], "workspace-only");
+        assert!(
+            !lines
+                .iter()
+                .any(|line| line == t(Language::En, Key::ApprovalRequested)),
+            "an empty body gets no heading: {lines:?}"
+        );
+        assert_eq!(lines[9], t(Language::En, Key::ApprovalRules).to_string());
+        assert_eq!(lines[10], "write · src/**");
+        assert!(lines.len() == 11, "{lines:?}");
+    }
+
+    /// The diff arm is reached through `detail_lines` by any caller that has a
+    /// `DiffView`; each of its four shapes is a different screen.
+    #[test]
+    fn a_diff_detail_says_which_shape_it_is_in() {
+        assert!(
+            detail_lines(&WorkbenchData::default(), Language::En, "diff").is_empty(),
+            "no review loaded yet is an empty body, not an error"
+        );
+
+        let failed = WorkbenchData {
+            diff: Some(crate::workbench::state::DiffView {
+                error: Some("not a git repository".into()),
+                ..Default::default()
+            }),
+            ..WorkbenchData::default()
+        };
+        assert_eq!(
+            detail_lines(&failed, Language::En, "diff"),
+            vec!["not a git repository"]
+        );
+
+        let clean = WorkbenchData {
+            diff: Some(Default::default()),
+            ..WorkbenchData::default()
+        };
+        assert_eq!(
+            detail_lines(&clean, Language::En, "diff"),
+            vec![t(Language::En, Key::DiffClean).to_string()]
+        );
+
+        let review = WorkbenchData {
+            diff: Some(crate::workbench::state::DiffView {
+                files: vec![
+                    crate::workbench::diff_review::DiffFile {
+                        path: "src/a.rs".into(),
+                        status: "M".into(),
+                    },
+                    crate::workbench::diff_review::DiffFile {
+                        path: "src/b.rs".into(),
+                        status: "A".into(),
+                    },
+                ],
+                selected: 1,
+                patch: "--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1 +1 @@\n-old\n+new".into(),
+                error: None,
+            }),
+            ..WorkbenchData::default()
+        };
+        let lines = detail_lines(&review, Language::En, "diff");
+        assert_eq!(lines[0], "  M src/a.rs", "only the selected row is marked");
+        assert_eq!(lines[1], "› A src/b.rs");
+        assert_eq!(lines[2], "", "the file list ends with a blank row");
+        assert_eq!(
+            lines[3], "--- a/src/a.rs",
+            "the patch follows as its own lines"
+        );
+        assert_eq!(
+            lines.len(),
+            3 + 5,
+            "two file rows, the blank, then every patch line: {lines:?}"
+        );
+    }
+
+    /// The worktree arm: a `●` marks the tree the session is in, and an empty
+    /// list says so in the reader's language.
+    #[test]
+    fn a_worktree_detail_badges_the_current_tree_and_counts_its_rows() {
+        assert_eq!(
+            detail_lines(&WorkbenchData::default(), Language::En, "worktree"),
+            vec![t(Language::En, Key::WorktreeEmpty).to_string()]
+        );
+        let data = WorkbenchData {
+            worktrees: vec![
+                crate::workbench::state::WorktreeView {
+                    path: "/repo".into(),
+                    label: "main".into(),
+                    description: "the checkout".into(),
+                    current: true,
+                },
+                crate::workbench::state::WorktreeView {
+                    path: "/repo-b".into(),
+                    label: "cov2-tui".into(),
+                    description: "a task".into(),
+                    current: false,
+                },
+            ],
+            ..WorkbenchData::default()
+        };
+        assert_eq!(
+            detail_lines(&data, Language::En, "worktree"),
+            vec![
+                "● main · the checkout · /repo",
+                "  cov2-tui · a task · /repo-b",
+            ]
+        );
+    }
+
+    /// Any other overlay name is an empty body rather than a panic: the caller
+    /// passes the overlay's own spelling and a new one must not crash the pane.
+    #[test]
+    fn an_overlay_with_no_detail_body_is_empty() {
+        assert!(detail_lines(&WorkbenchData::default(), Language::En, "fork").is_empty());
+        assert!(detail_lines(&WorkbenchData::default(), Language::En, "").is_empty());
+    }
 }

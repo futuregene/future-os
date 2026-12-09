@@ -893,6 +893,143 @@ mod tests {
         conn
     }
 
+    /// Every field the input accepts must reach its row. A input field that
+    /// `apply` silently ignores is a setting the user changes and never sees
+    /// again, which is invisible to a test that only checks the ones it read
+    /// back — so this one lists the keys explicitly instead of trusting
+    /// `full_input`.
+    #[test]
+    fn every_setting_the_input_can_carry_is_persisted() {
+        let conn = conn();
+        let everything = UpdateAppSettingsInput {
+            approval_tier: Some("sandbox".into()),
+            hidden_models: Some(vec!["a/hidden".into()]),
+            enabled_models: Some(vec!["b/enabled".into()]),
+            model_picker_guide_seen: Some(true),
+            model_picker_notice_seen: Some(true),
+            auto_upgrade_skills: Some(true),
+            auto_connect_remote: Some(true),
+            skill_guide_dismissed: Some(true),
+            skill_intro_dismissed: Some(true),
+            archive_guide_seen: Some(true),
+            archive_run_log_cleanup: Some(true),
+            archive_run_log_notice_seen: Some(true),
+            auto_archive_enabled: Some(true),
+            auto_archive_idle_days: Some(30),
+            bell_on_complete: Some(true),
+            auto_title_first_turn: Some(true),
+            title_language: Some("zh".into()),
+            community_edition: Some(false),
+            skill_recommend: Some(true),
+            choice_cards: Some(true),
+        };
+        apply(&conn, &everything, 9).expect("applying every setting must succeed");
+
+        for key in [
+            KEY_APPROVAL_TIER,
+            KEY_HIDDEN_MODELS,
+            KEY_ENABLED_MODELS,
+            KEY_MODEL_PICKER_GUIDE_SEEN,
+            KEY_MODEL_PICKER_NOTICE_SEEN,
+            KEY_AUTO_UPGRADE_SKILLS,
+            KEY_AUTO_CONNECT_REMOTE,
+            KEY_SKILL_GUIDE_DISMISSED,
+            KEY_SKILL_INTRO_DISMISSED,
+            KEY_ARCHIVE_GUIDE_SEEN,
+            KEY_ARCHIVE_RUN_LOG_CLEANUP,
+            KEY_ARCHIVE_RUN_LOG_NOTICE_SEEN,
+            KEY_AUTO_ARCHIVE_ENABLED,
+            KEY_AUTO_ARCHIVE_IDLE_DAYS,
+            KEY_BELL_ON_COMPLETE,
+            KEY_AUTO_TITLE_FIRST_TURN,
+            KEY_TITLE_LANGUAGE,
+            KEY_COMMUNITY_EDITION,
+            KEY_SKILL_RECOMMEND,
+            KEY_CHOICE_CARDS,
+        ] {
+            let stored = read_value(&conn, key).expect("reading a written key must not fail");
+            assert!(
+                stored.is_some(),
+                "{key} was carried by the input and must have a row, found none"
+            );
+        }
+
+        // The decoded view must agree with what was written, not just exist.
+        let settings = read(&conn).expect("re-read every setting");
+        assert_eq!(settings.approval_tier, "sandbox", "tier round-trips");
+        assert_eq!(settings.auto_archive_idle_days, 30, "idle days round-trip");
+        assert_eq!(settings.title_language, "zh", "title language round-trips");
+        assert!(
+            !settings.community_edition,
+            "an explicit commercial choice survives"
+        );
+    }
+
+    /// An idle window outside 1..=365 is refused *and* leaves no row behind:
+    /// storing it would make the next archive pass read a window nobody chose.
+    #[test]
+    fn an_out_of_range_archive_window_is_refused_and_not_stored() {
+        for days in [0u32, 366] {
+            let conn = conn();
+            let input = UpdateAppSettingsInput {
+                auto_archive_idle_days: Some(days),
+                ..Default::default()
+            };
+            let error = apply(&conn, &input, 1).expect_err(&format!(
+                "an idle window of {days} days is outside 1..=365 and must be refused"
+            ));
+            assert!(
+                matches!(error, Error::Invalid(_)),
+                "a bad window must be refused as invalid, got {error:?}"
+            );
+            assert!(
+                read_value(&conn, KEY_AUTO_ARCHIVE_IDLE_DAYS)
+                    .expect("reading must not fail")
+                    .is_none(),
+                "a refused window must not be stored (asked for {days})"
+            );
+        }
+
+        // The boundaries themselves are legal.
+        for days in [1u32, 365] {
+            let conn = conn();
+            let input = UpdateAppSettingsInput {
+                auto_archive_idle_days: Some(days),
+                ..Default::default()
+            };
+            apply(&conn, &input, 2).expect("a boundary window is inside the range");
+            assert_eq!(
+                read(&conn).expect("re-read").auto_archive_idle_days,
+                days,
+                "the boundary value {days} must be stored and read back"
+            );
+        }
+    }
+
+    /// A data restore that stopped half-way leaves a sentinel; while it is there
+    /// nothing may open the settings database for writing, because a write now
+    /// would land in a file the restore is about to replace.
+    #[test]
+    fn an_incomplete_restore_blocks_opening_the_database() {
+        let root = tempfile::tempdir().expect("temp dir");
+        let app_dir = root.path().join("app");
+        std::fs::create_dir_all(&app_dir).expect("create app dir");
+        let database = app_dir.join("app.db");
+        let sentinel = root.path().join(".restore-incomplete.json");
+        std::fs::write(&sentinel, "{}").expect("write the sentinel");
+
+        let error = open_at(&database).expect_err("an incomplete restore must refuse to open");
+        let message = error.to_string();
+        assert!(
+            message.contains("restore is incomplete"),
+            "the refusal must name the restore, got {message:?}"
+        );
+
+        std::fs::remove_file(&sentinel).expect("remove the sentinel");
+        open_at(&database).expect("with the sentinel gone the same path opens");
+        assert!(database.exists(), "opening creates the database file");
+    }
+
     fn full_input() -> UpdateAppSettingsInput {
         UpdateAppSettingsInput {
             approval_tier: Some("sandbox".to_string()),

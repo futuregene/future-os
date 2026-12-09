@@ -47,6 +47,41 @@ describe("reading the session's queue", () => {
     });
   });
 
+  /**
+   * A field the desktop sent as something other than an object is not a row, an
+   * attachment, an option or an ack. Reading it as an empty one would paint a
+   * waiting message with no text, or offer a chip that opens onto nothing.
+   */
+  test("a field that is not an object is dropped rather than read as empty", async () => {
+    const { rows, acks } = await fetchSessionQueue(clientFor({
+      queued: ["not a row", { runId: "run-1", text: "kept", attachments: ["nope", null] }],
+      recentTerminalAcks: [7, { runId: "run-1", reason: "merged" }],
+    }), "s");
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.runId).toBe("run-1");
+    // A string in the attachment list is not a file the row carries: the list is
+    // reported, and the entries in it that are not files are dropped.
+    expect(rows[0]!.attachments).toEqual([]);
+    expect(acks.map(ack => ack.runId)).toEqual(["run-1"]);
+  });
+
+  test("a pick list holding something other than an option is not a pick list", async () => {
+    const { rows } = await fetchSessionQueue(clientFor({
+      queued: [{
+        runId: "run-1",
+        text: "pick",
+        choice: { title: "接下来做哪一件？", options: [null, 3, { id: "a", label: "重画" }] },
+      }],
+    }), "s");
+    // The malformed entries are dropped and the one real option is kept.
+    expect(rows[0]!.choice).toEqual({
+      mode: "single",
+      selectedIds: [],
+      title: "接下来做哪一件？",
+      options: [{ id: "a", label: "重画" }],
+    });
+  });
+
   test("a row without a run id is not a row, and a missing list is an empty queue", async () => {
     expect((await fetchSessionQueue(clientFor({ queued: [{ text: "no id" }] }), "s")).rows).toEqual([]);
     expect(await fetchSessionQueue(clientFor({}), "s")).toEqual({ acks: [], rows: [] });
@@ -312,6 +347,33 @@ describe("the panel's view", () => {
     expect(view.rows[0]!.attachments).toEqual([
       { kind: "image", name: "a.png", path: "/x/a.png", size: 12 },
     ]);
+  });
+
+  /**
+   * A poll that finds the same waiting row with the same files is the common
+   * case: an unchanged queue must not re-render the screen, and the comparison
+   * has to look inside the file lists to know that.
+   */
+  test("a poll that finds the same row and the same files leaves the screen alone", async () => {
+    const shot = { kind: "image", name: "a.png", path: "/x/a.png", size: 12 };
+    const read = jest.fn(async () => reply([{ ...row("run_a"), attachments: [shot] }]));
+    await mount(read, "s1", true);
+    const painted = view.rows;
+    await act(async () => { jest.advanceTimersByTime(QUEUE_POLL_MS); });
+    expect(read).toHaveBeenCalledTimes(2);
+    // Same row identity: the poll scheduled no state update at all.
+    expect(view.rows).toBe(painted);
+  });
+
+  test("a panel that is not for this screen reads nothing", async () => {
+    const read = jest.fn(async () => reply([row("run_a")]));
+    await act(async () => {
+      tree = create(createElement(Panel, { enabled: false, live: true, read, sessionId: "s1" }));
+    });
+    await act(async () => { await Promise.resolve(); });
+    expect(read).not.toHaveBeenCalled();
+    await act(async () => { jest.advanceTimersByTime(QUEUE_POLL_MS * 2); });
+    expect(read).not.toHaveBeenCalled();
   });
 
   test("another conversation's rows are never handed to this one", async () => {

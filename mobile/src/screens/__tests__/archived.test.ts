@@ -378,6 +378,19 @@ describe("searching the shelf", () => {
     expect(filtered.some(row => row.kind === "workspace")).toBe(false);
   });
 
+
+  it("passes over a recency caption, which belongs to the other page", () => {
+    // The shelf and the recency page share one row type. Filtering the shelf must
+    // not read a caption's title as a conversation's, and must not drop it *into*
+    // a shelf either: it is skipped and the next row is judged on its own.
+    const withCaption: CatalogRow[] = [
+      { kind: "section", key: "section:active", titleKey: "sessions.activeSection", count: 1 },
+      ...rows,
+    ];
+    expect(sessionKeys(filterArchivedRows(withCaption, "alpha"))).toEqual(["alpha"]);
+    expect(filterArchivedRows(withCaption, "w").some(row => row.kind === "section")).toBe(false);
+  });
+
   it("is case-insensitive and ignores a blank query", () => {
     expect(sessionKeys(filterArchivedRows(rows, "ALPHA"))).toEqual(["alpha"]);
     expect(filterArchivedRows(rows, "   ")).toBe(rows);
@@ -413,6 +426,28 @@ describe("paging the shelf", () => {
     const page = pageArchivedRows(rows, 3);
     expect(keys(page.rows)).toEqual(["archived-workspace:w1", "a", "b"]);
     expect(page.more).toBe(2);
+  });
+
+
+  it("counts an empty shelf as nothing when paging", () => {
+    // A heading whose conversations were filtered away elsewhere costs no room:
+    // it is stepped over, and the budget goes to the rows that have something
+    // under them.
+    const orphan: CatalogRow[] = [
+      {
+        kind: "workspace",
+        key: "archived-workspace:w",
+        workspace: workspace("w", { archived: true }),
+        workspaceId: "w",
+        count: 0,
+      },
+      ...archivedRows(many(3), [], () => true),
+    ];
+    const page = pageArchivedRows(orphan, 2);
+    // Two real rows fit, not one: the empty heading did not spend part of the
+    // budget on nothing.
+    expect(sessionKeys(page.rows)).toEqual(["s0", "s1"]);
+    expect(page.more).toBe(1);
   });
 
   it("always draws the first shelf, however large", () => {

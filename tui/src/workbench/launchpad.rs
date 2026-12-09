@@ -360,6 +360,37 @@ mod tests {
 
     const P: Palette = FUTURE_DARK;
 
+    /// A draft for a directory names it in the box's title — the one thing
+    /// telling two drafts apart on the launchpad. The demo's own draft is a
+    /// plain chat, so the directory arm has no other caller.
+    #[test]
+    fn a_draft_for_a_directory_names_it_in_the_box_title() {
+        let mut data = demo::launchpad();
+        data.session.chat = false;
+        data.session.cwd = "/home/dev/future-os".into();
+        let mut hit = HitMap::new();
+        let (lines, _) = render(&data, &P, Rect::new(0, 0, 120, 38), &mut hit, LANG, None);
+        let text = text_of(&lines);
+        assert!(
+            text.contains("/home/dev/future-os"),
+            "the title names the directory: {text}"
+        );
+    }
+
+    /// A row centred in fewer columns than it occupies is fitted, not padded
+    /// with a negative count: `columns - used` would underflow.
+    #[test]
+    fn centring_a_row_wider_than_its_box_fits_it() {
+        let fitted = center("a long draft line", 6);
+        assert_eq!(
+            crate::workbench::ansi::width(&fitted),
+            6,
+            "the row is the box's width: {fitted:?}"
+        );
+        assert!(fitted.ends_with('…'), "{fitted:?}");
+        assert_eq!(center("ok", 6), "  ok");
+    }
+
     fn text_of(lines: &[String]) -> String {
         lines
             .iter()

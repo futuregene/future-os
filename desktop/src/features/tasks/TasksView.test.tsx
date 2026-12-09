@@ -1517,3 +1517,54 @@ it("shows an unparsable one-off date as the host wrote it", async () => {
   expect(text).not.toContain("undefined");
   expect(text).not.toContain("  ");
 });
+
+/**
+ * The interval editor opens on the stored cadence, in the largest unit that
+ * divides it, and saves the unit it was given back into the field the kernel
+ * reads. A day-level cadence therefore survives a look at the dialog and a Save
+ * without being flattened into 1440 minutes.
+ */
+it("opens a day-level interval as days and saves it back as one", async () => {
+  const { container } = await renderView([
+    task({ trigger: { mode: "interval", every_minutes: 1440 } }),
+  ]);
+  await click(rows(container)[0]);
+  await click(buttonByText(container, "Edit"));
+
+  expect((field(container, "Interval") as HTMLInputElement).value).toBe("1");
+  expect((field(container, "Unit") as HTMLSelectElement).value).toBe("d");
+
+  await setValue(field(container, "Interval") as HTMLInputElement, "2");
+  mocks.invokeCommand.mockClear();
+  backend([task()]);
+  await click(buttonByText(container, "Save"));
+
+  const call = mocks.invokeCommand.mock.calls.find(([command]) => command === "update_task");
+  expect(call?.[1]).toMatchObject({
+    input: { trigger: { mode: "interval", every_minutes: 2 * 24 * 60 } },
+  });
+});
+
+/** The hour arm of the same promotion. */
+it("opens an hour-level interval as hours", async () => {
+  const { container } = await renderView([
+    task({ name: "half-day", trigger: { mode: "interval", every_minutes: 720 } }),
+  ]);
+  await click(rows(container)[0]);
+  await click(buttonByText(container, "Edit"));
+
+  expect((field(container, "Interval") as HTMLInputElement).value).toBe("12");
+  expect((field(container, "Unit") as HTMLSelectElement).value).toBe("h");
+});
+
+/** And the fallback: a cadence no whole hour divides stays minutes. */
+it("opens a remainder interval as minutes rather than rounding it", async () => {
+  const { container } = await renderView([
+    task({ name: "odd", trigger: { mode: "interval", every_minutes: 90 } }),
+  ]);
+  await click(rows(container)[0]);
+  await click(buttonByText(container, "Edit"));
+
+  expect((field(container, "Interval") as HTMLInputElement).value).toBe("90");
+  expect((field(container, "Unit") as HTMLSelectElement).value).toBe("m");
+});

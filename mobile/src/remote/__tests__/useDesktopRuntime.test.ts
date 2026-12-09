@@ -476,3 +476,54 @@ test("a catalogue commit says nothing for a conversation that is not open", () =
   rerender();
   expect(mockApplySessionStreaming).not.toHaveBeenCalled();
 });
+
+/**
+ * The send queue's four verbs, and what they do without a desktop.
+ *
+ * Each reads the client at call time (a recovery swaps it) and names its own
+ * conversation, so a queue read for one conversation can never act on another.
+ * A verb with no client refuses: a caller that reported success here would tell
+ * the reader a waiting message was cancelled when nothing ran.
+ */
+test("the queue verbs name their conversation, and refuse with no desktop", async () => {
+  const requestRetry = jest.fn(async (command: { type: string }) => (
+    command.type === "get_queue"
+      ? { data: { activeRunId: null, queued: [], recentTerminalAcks: [] } }
+      : { data: {} }
+  ));
+  mount();
+  // The runtime owns the client slot; the connection fills it. The mock returns
+  // its own handle, so the slot is taken from the options the runtime handed in.
+  const slot = (connectionOptions as { clientRef?: { current: unknown } }).clientRef!;
+  slot.current = { requestRetry };
+
+  await act(async () => { await runtime.current.queue.get("s1"); });
+  expect(requestRetry).toHaveBeenCalledWith({ type: "get_queue", sessionId: "s1" }, "s1");
+  await act(async () => { await runtime.current.queue.cancel("s1", "run_a"); });
+  expect(requestRetry).toHaveBeenCalledWith(
+    { type: "cancel_queued_run", sessionId: "s1", runId: "run_a" },
+    "s1",
+  );
+  await act(async () => { await runtime.current.queue.release("s1", "run_b"); });
+  expect(requestRetry).toHaveBeenCalledWith(
+    { type: "release_queued_run", sessionId: "s1", runId: "run_b" },
+    "s1",
+  );
+  await act(async () => { await runtime.current.queue.edit("s1", "run_c", "改一句"); });
+  expect(requestRetry).toHaveBeenCalledWith(
+    { type: "edit_queued_run", sessionId: "s1", runId: "run_c", message: "改一句" },
+    "s1",
+  );
+
+  // The desktop goes away (the pairing closed) while the screen still holds a
+  // queued row: every verb refuses rather than waiting on a socket that is gone.
+  slot.current = null;
+  for (const call of [
+    () => runtime.current.queue.cancel("s1", "run_a"),
+    () => runtime.current.queue.get("s1"),
+    () => runtime.current.queue.release("s1", "run_b"),
+    () => runtime.current.queue.edit("s1", "run_c", "改一句"),
+  ]) {
+    await expect(call()).rejects.toThrow("not_connected");
+  }
+});

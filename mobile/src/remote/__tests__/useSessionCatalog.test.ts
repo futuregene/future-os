@@ -1681,4 +1681,149 @@ describe("useSessionCatalog", () => {
     await act(async () => { await pending; });
     expect(result.current.sessions.map(item => item.sessionId)).toEqual(before);
   });
+
+  /**
+   * The row-level delta lane (`catalog_delta_v1`) commits through the same
+   * snapshot path as a full list, so a run that finished inside a packet is
+   * reported exactly as a snapshot would report it. A packet carrying a version
+   * the gate has not authenticated is dropped whole: applying half of it would
+   * put rows from another epoch on screen.
+   */
+  test("a row-level packet merges into the catalogue the phone already holds", () => {
+    render();
+    act(() => void result.current.applySessionSnapshot([session("a", "running"), session("b", "done")]));
+    // An old desktop never versions its packets, and the gate takes those as it
+    // always has.
+    let accepted = false;
+    act(() => {
+      accepted = result.current.applySessionDelta({
+        full: false,
+        rows: [{ sessionId: "b", threadId: "thread-b", title: "Title b", streaming: false, status: "done" },
+          { sessionId: "c", threadId: "thread-c", title: "Title c", streaming: true, status: "running" }],
+        removed: [],
+      });
+    });
+    expect(accepted).toBe(true);
+    // The row the packet did not mention is kept: absence is not a deletion.
+    expect(result.current.sessions.map((row) => row.sessionId).sort()).toEqual(["a", "b", "c"]);
+  });
+
+  test("a packet from an unauthenticated epoch is refused instead of half-applied", () => {
+    render();
+    act(() => void result.current.applySessionSnapshot([session("a", "running")]));
+    let accepted = true;
+    act(() => {
+      accepted = result.current.applySessionDelta({
+        full: true,
+        rows: [{ sessionId: "z", threadId: "thread-z", title: "From elsewhere", streaming: false }],
+        removed: [],
+        version: { epoch: "another-desktop", revision: 9 },
+      });
+    });
+    expect(accepted).toBe(false);
+    expect(result.current.sessions.map((row) => row.sessionId)).toEqual(["a"]);
+  });
+
+  /**
+   * Answering a card's question is a badge disappearing, so the row is patched
+   * here: waiting for the desktop's next push would leave the tap looking like it
+   * failed. The command still names the thread — a row this client cannot address
+   * is refused rather than resolved by guesswork.
+   */
+  test("dismissSessionChoice clears the badge on the row it names", async () => {
+    render();
+    act(() => void result.current.applySessionSnapshot([
+      { ...session("a"), offersChoice: true },
+      session("b"),
+    ]));
+    request.mockResolvedValueOnce({ data: {} });
+    await act(async () => {
+      await result.current.dismissSessionChoice("a", "thread-a");
+    });
+    expect(request).toHaveBeenLastCalledWith(
+      { type: "dismiss_choice", sessionId: "a", threadId: "thread-a" },
+      "a",
+    );
+    expect(result.current.sessions.find((row) => row.sessionId === "a")?.offersChoice).toBe(false);
+    // The other row's badge is untouched.
+    expect(result.current.sessions.find((row) => row.sessionId === "b")?.offersChoice).toBeUndefined();
+  });
+
+  test("dismissSessionChoice refuses a row it cannot address", async () => {
+    render();
+    await expect(result.current.dismissSessionChoice("a", ""))
+      .rejects.toThrow("Session unavailable");
+    clientRef.current = null;
+    await expect(result.current.dismissSessionChoice("a", "thread-a"))
+      .rejects.toThrow("Session unavailable");
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  /**
+   * Restoring a conversation out of a shelved *workspace* reopens the workspace
+   * and leaves its siblings shelved on their own, so both lists are re-read; the
+   * workspace verbs do the same, because their rows carry the workspace heading.
+   */
+  test("restoreSession re-reads both lists after the desktop accepts it", async () => {
+    render();
+    request.mockResolvedValue({ data: { sessions: [session("a")], workspaces: [] } });
+    await act(async () => {
+      await result.current.restoreSession("a", "thread-a");
+    });
+    expect(request).toHaveBeenCalledWith(
+      { type: "restore_session", sessionId: "a", threadId: "thread-a" },
+      "a",
+    );
+    expect(request).toHaveBeenCalledWith({ type: "list_sessions" }, "list");
+    expect(request).toHaveBeenCalledWith({ type: "list_workspaces" }, "list");
+  });
+
+  test("restoreSession refuses a row it cannot address", async () => {
+    render();
+    await expect(result.current.restoreSession("", "thread-a"))
+      .rejects.toThrow("Session unavailable");
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  /**
+   * The re-read after a shelf verb is best effort: the host already took the
+   * command, so a list that fails to refresh must not turn the restore into an
+   * error the reader sees. The rows stay as they were until a push or the next
+   * pull brings the catalogue.
+   */
+  test("a failed re-read after a shelf verb is swallowed, not reported as a failed restore", async () => {
+    render();
+    request.mockImplementation((command: { type: string }) => (
+      command.type.startsWith("list_")
+        ? Promise.reject(new Error("offline"))
+        : Promise.resolve({ data: {} })
+    ));
+    await act(async () => {
+      await result.current.restoreSession("a", "thread-a");
+      await result.current.archiveWorkspace("w1");
+      await result.current.restoreWorkspace("w1");
+    });
+    expect(request).toHaveBeenCalledWith({ type: "restore_session", sessionId: "a", threadId: "thread-a" }, "a");
+    expect(request).toHaveBeenCalledWith({ type: "archive_workspace", workspaceId: "w1" }, "list");
+    expect(request).toHaveBeenCalledWith({ type: "restore_workspace", workspaceId: "w1" }, "list");
+    // Nothing was thrown and no row was invented from the failed reads.
+    expect(result.current.sessions).toEqual([]);
+  });
+
+  /**
+   * Both catalogue reads swallow their own failures — the last snapshot stays on
+   * screen rather than flashing empty — so the promise a shelf verb awaits never
+   * rejects. That is what makes the `.catch(() => undefined)` on each re-read a
+   * defensive arm rather than the thing that keeps a restore from failing.
+   */
+  test("a failed catalogue read resolves instead of rejecting", async () => {
+    render();
+    request.mockImplementation(() => Promise.reject(new Error("offline")));
+    await act(async () => {
+      await expect(result.current.refreshSessions()).resolves.toBeUndefined();
+      await expect(result.current.refreshWorkspaces()).resolves.toBeUndefined();
+    });
+    expect(request).toHaveBeenCalledWith({ type: "list_sessions" }, "list");
+    expect(request).toHaveBeenCalledWith({ type: "list_workspaces" }, "list");
+  });
 });

@@ -55,6 +55,7 @@ interface Inputs {
   workspaceScopeReady: boolean;
   activeTab: ContextTab;
   expanded: boolean;
+  reviewDiffWanted?: boolean;
 }
 
 function inputs(overrides: Partial<Inputs> = {}): Inputs {
@@ -156,6 +157,60 @@ describe("useContextData", () => {
     ]);
     expect(harness.current.gitReviews.branch?.branch).toBe("branch");
     expect(harness.current.gitReviews.uncommitted?.branch).toBe("head");
+    harness.unmount();
+  });
+
+  it("leaves both git diffs unread while the working-tree views are off screen", async () => {
+    mocks.gitReview.mockImplementation(async ({ base }: { base: string }) => gitReview(base));
+
+    // The Review tab is open on its history view: `git log` lanes, no diffs.
+    const { harness, ref } = mount(inputs({ activeTab: "review", reviewDiffWanted: false }));
+    await flushAsync();
+    expect(mocks.gitReview).not.toHaveBeenCalled();
+
+    // Picking the branch or uncommitted view is what makes them wanted.
+    ref.current = inputs({ activeTab: "review", reviewDiffWanted: true });
+    harness.rerender();
+    await flushAsync();
+    expect(mocks.gitReview.mock.calls.map(([args]) => args)).toEqual([
+      { base: "branch", workspaceId: "w1" },
+      { base: "head", workspaceId: "w1" },
+    ]);
+    harness.unmount();
+  });
+
+  it("keeps the reviews on screen when a poll skips their read", async () => {
+    mocks.gitReview.mockImplementation(async ({ base }: { base: string }) => gitReview(base));
+
+    const { harness, ref } = mount(inputs({ activeTab: "review" }));
+    await flushAsync();
+    expect(harness.current.gitReviews.branch?.branch).toBe("branch");
+
+    // The reader goes back to the history view: the diffs stop being read, but
+    // what was already read stays — the working-tree views have their answer for
+    // when they are switched back to.
+    const reads = mocks.gitReview.mock.calls.length;
+    ref.current = inputs({ activeTab: "review", reviewDiffWanted: false });
+    harness.rerender();
+    await flushAsync();
+    expect(harness.current.gitReviews.branch?.branch).toBe("branch");
+    expect(mocks.gitReview.mock.calls.length).toBe(reads);
+    harness.unmount();
+  });
+
+  it("drops another thread's reviews rather than showing them under this one's title", async () => {
+    mocks.gitReview.mockImplementation(async ({ base }: { base: string }) => gitReview(base));
+
+    const { harness, ref } = mount(inputs({ activeTab: "review" }));
+    await flushAsync();
+    expect(harness.current.gitReviews.branch).not.toBeNull();
+
+    // New conversation, and the reader is on its history view, so no read is
+    // wanted: the previous conversation's diff must not survive the switch.
+    ref.current = inputs({ activeTab: "review", activeThreadId: "t2", reviewDiffWanted: false });
+    harness.rerender();
+    await flushAsync();
+    expect(harness.current.gitReviews).toEqual({ branch: null, uncommitted: null });
     harness.unmount();
   });
 

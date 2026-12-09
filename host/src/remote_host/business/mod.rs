@@ -273,6 +273,48 @@ mod tests {
         assert!(!needs_content_capability("delete_session"));
     }
 
+    /// The two read-only views that have their own modules, driven through the
+    /// wire entry rather than through those modules: a phone that asks for
+    /// terminals and for the Git sheet reaches a handler that answers, instead
+    /// of the dispatcher's catch-all "Unsupported command" (which a client
+    /// cannot tell apart from an older desktop).
+    #[tokio::test]
+    async fn terminal_and_git_commands_reach_their_own_handlers() {
+        let _home = HomeGuard::new("business-routes-terminal-git");
+        crate::store::initialize_app_store().expect("app store");
+
+        let sink = RecordingSink::default();
+        execute(
+            IncomingCmd {
+                cmd_type: "terminal_list".into(),
+                ..Default::default()
+            },
+            &sink,
+        )
+        .await;
+        assert_eq!(
+            sink.error_text(),
+            "A session is required.",
+            "the terminal handler's own refusal, not the dispatcher's"
+        );
+
+        let sink = RecordingSink::default();
+        execute(
+            IncomingCmd {
+                cmd_type: "list_git_commits".into(),
+                session_id: "sess_not_here".into(),
+                ..Default::default()
+            },
+            &sink,
+        )
+        .await;
+        assert_eq!(
+            sink.error_text(),
+            "Session workspace is unavailable.",
+            "the git handler's own refusal, not the dispatcher's"
+        );
+    }
+
     /// Every command a paired phone sends, mirrored from the mobile client's
     /// command surface (`mobile/src/remote/useDesktopManagement.ts`,
     /// `useConversationController.ts`, `useTimelineController.ts`,

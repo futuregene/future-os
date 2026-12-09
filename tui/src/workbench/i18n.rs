@@ -126,22 +126,28 @@ fn locale_language(names: &[&str]) -> Option<Language> {
         let Ok(value) = std::env::var(name) else {
             continue;
         };
-        let value = value.trim();
-        // An empty or `C` locale is not a choice the reader made; the next
-        // variable, or the platform, still might be.
-        if value.is_empty()
-            || value.eq_ignore_ascii_case("c")
-            || value.eq_ignore_ascii_case("posix")
-        {
-            continue;
+        if let Some(language) = locale_choice(&value) {
+            return Some(language);
         }
-        return Some(if is_chinese_tag(value) {
-            Language::Zh
-        } else {
-            Language::En
-        });
     }
     None
+}
+
+/// What one variable's value says, or `None` when it is not a choice the reader
+/// made — empty, `C` or `POSIX`. Split out of [`locale_language`] so the rule can
+/// be read (and checked) without a process-wide environment.
+fn locale_choice(value: &str) -> Option<Language> {
+    let value = value.trim();
+    // An empty or `C` locale is not a choice the reader made; the next
+    // variable, or the platform, still might be.
+    if value.is_empty() || value.eq_ignore_ascii_case("c") || value.eq_ignore_ascii_case("posix") {
+        return None;
+    }
+    Some(if is_chinese_tag(value) {
+        Language::Zh
+    } else {
+        Language::En
+    })
 }
 
 /// `zh`, `zh_CN.UTF-8`, `zh-Hans`, `Chinese (Simplified)_China.936` — the
@@ -1403,11 +1409,11 @@ mod tests {
     fn both_languages_have_the_same_number_of_values() {
         for key in ALL_KEYS {
             let (zh, en) = pair(key);
+            let name = t(Language::En, key);
             assert_eq!(
                 zh.matches("{}").count(),
                 en.matches("{}").count(),
-                "{} has a different hole count per language",
-                t(Language::En, key)
+                "{name} has a different hole count per language"
             );
         }
     }
@@ -1508,6 +1514,49 @@ mod tests {
         assert_eq!(LanguagePreference::En.resolve(), Language::En);
     }
 
+    /// A language names itself on the wire with one lowercase code, and both
+    /// codes are what the settings file and the other clients use.
+    #[test]
+    fn each_language_names_itself_on_the_wire() {
+        assert_eq!(Language::Zh.code(), "zh");
+        assert_eq!(Language::En.code(), "en");
+    }
+
+    /// `lang_language` is the `LANG` step under its own name: it asks the same
+    /// variable the chain does, so the two cannot drift apart.
+    #[test]
+    fn the_lang_step_is_the_lang_variable() {
+        assert_eq!(lang_language(), locale_language(&["LANG"]));
+    }
+
+    /// The vocabulary is open: a token this table names reads as its label in
+    /// both languages, and a token the host declared gets none, so the status
+    /// bar shows the wire spelling rather than guessing.
+    #[test]
+    fn a_declared_effort_is_named_and_an_unknown_one_is_left_to_the_host() {
+        let named = [
+            ("default", "默认", "Default"),
+            ("high", "高", "High"),
+            ("xhigh", "很高", "XHigh"),
+            ("max", "最高", "Max"),
+        ];
+        for (level, zh, en) in named {
+            assert_eq!(effort_label(Language::Zh, level), Some(zh), "{level}");
+            assert_eq!(effort_label(Language::En, level), Some(en), "{level}");
+        }
+        for level in ["off", "minimal", "low", "medium"] {
+            for lang in [Language::Zh, Language::En] {
+                let label = effort_label(lang, level);
+                assert!(
+                    label.is_some_and(|label| !label.is_empty()),
+                    "{level} has no {lang:?} label"
+                );
+            }
+        }
+        assert_eq!(effort_label(Language::En, "turbo"), None);
+        assert_eq!(effort_label(Language::Zh, ""), None);
+    }
+
     #[test]
     fn the_system_row_is_localized_and_the_languages_name_themselves() {
         assert_eq!(
@@ -1521,24 +1570,12 @@ mod tests {
         }
     }
 
-    /// `env_language` with one variable set, so the test does not depend on the
-    /// locale of the machine running it.
+    /// The environment's answer with one variable's value given, so the test
+    /// does not depend on the locale of the machine running it. The rule is the
+    /// product's own `locale_choice`, not a copy of it: a copy could pass while
+    /// the surface read `C` as English.
     fn env_language_of(tag: &str) -> Option<Language> {
-        // `is_chinese_tag` + the empty/`C` rule, without touching the process
-        // environment (a test that set `LANG` would race every other test in
-        // this binary).
-        let value = tag.trim();
-        if value.is_empty()
-            || value.eq_ignore_ascii_case("c")
-            || value.eq_ignore_ascii_case("posix")
-        {
-            return None;
-        }
-        Some(if is_chinese_tag(value) {
-            Language::Zh
-        } else {
-            Language::En
-        })
+        locale_choice(tag)
     }
 
     /// Every key, in the order [`pair`] lists them. Kept beside the match so a

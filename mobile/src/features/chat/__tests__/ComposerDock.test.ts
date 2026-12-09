@@ -1524,3 +1524,51 @@ test("a queued answer whose last pick is unticked is never handed up", () => {
     unmount();
   }
 });
+
+test("closing the choice sheet drops the sheet and the waiting row's answer state", () => {
+  const { tree, pressable, unmount } = mountDock({ choice: ANSWER, onChangeChoice: jest.fn() });
+  try {
+    act(() => pressable("choice.chip.change")!.props.onPress());
+    expect(tree.root.findByType(ChoiceSheet).props.open).toBe(true);
+    act(() => tree.root.findByType(ChoiceSheet).props.onClose());
+    expect(tree.root.findByType(ChoiceSheet).props.open).toBe(false);
+  } finally {
+    unmount();
+  }
+});
+
+test("a pick with no answer left to write changes nothing", () => {
+  const onChangeChoice = jest.fn();
+  const { props, tree, pressable, unmount } = mountDock({ choice: ANSWER, onChangeChoice });
+  try {
+    act(() => pressable("choice.chip.change")!.props.onPress());
+    // The sheet is already open when the answer it was opened for goes away.
+    act(() => { tree.update(createElement(ComposerDock, { ...props, choice: null })); });
+    act(() => tree.root.findByType(ChoiceSheet).props.onPick("flow"));
+    expect(onChangeChoice).not.toHaveBeenCalled();
+  } finally {
+    unmount();
+  }
+});
+
+test("the send-choice sheet can be dismissed without sending", async () => {
+  const send = jest.fn(async () => true);
+  const { tree, pressable, unmount } = mountDock({
+    message: "下一条",
+    send,
+    remote: {
+      draft: false, selectedSessionId: "s1", desktopOnline: true,
+      connectionPresentation: { level: "connected" }, models: [], modelId: "model",
+      streaming: true, busy: false, abort: jest.fn(async () => {}), capabilities: new Set(),
+    },
+  });
+  try {
+    act(() => pressable("chat.chooseSend")!.props.onPress());
+    expect(tree.root.findByType(SendChoiceSheet).props.open).toBe(true);
+    act(() => tree.root.findByType(SendChoiceSheet).props.onClose());
+    expect(tree.root.findByType(SendChoiceSheet).props.open).toBe(false);
+    expect(send).not.toHaveBeenCalled();
+  } finally {
+    unmount();
+  }
+});

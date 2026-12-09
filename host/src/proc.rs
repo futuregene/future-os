@@ -45,3 +45,25 @@ impl NoWindow for tokio::process::Command {
         self
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::NoWindow;
+    /// Both spawners carry the suppression, and both chain: a scheduled
+    /// command's tree is torn down with `taskkill`, so the asynchronous spawner
+    /// has to accept the same call the std one does or its callers would have
+    /// to fork on the two types.
+    #[test]
+    fn both_command_types_accept_the_suppression() {
+        let mut synchronous = std::process::Command::new("true");
+        assert!(
+            std::ptr::eq(&*synchronous.no_window(), &synchronous),
+            "the std spawner returns the same command"
+        );
+        let mut asynchronous = tokio::process::Command::new("true");
+        assert!(
+            std::ptr::eq(&*asynchronous.no_window(), &asynchronous),
+            "the tokio spawner returns the same command"
+        );
+    }
+}

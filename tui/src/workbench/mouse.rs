@@ -115,6 +115,17 @@ pub fn is_partial(data: &str) -> bool {
 mod tests {
     use super::*;
 
+    /// A drag and a release carry their own bit; only a press is a press.
+    #[test]
+    fn a_left_press_is_the_press_bit_and_nothing_else() {
+        let press = parse("\x1b[<0;3;4M").expect("press");
+        assert!(press.is_left_press());
+        let drag = parse("\x1b[<32;3;4M").expect("drag");
+        assert!(!drag.is_left_press(), "a drag is not a press");
+        let release = parse("\x1b[<0;3;4m").expect("release");
+        assert!(!release.is_left_press(), "a release is not a press");
+    }
+
     #[test]
     fn a_left_press_decodes_to_zero_based_cells() {
         let event = parse("\x1b[<0;12;7M").expect("a press");

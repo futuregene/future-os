@@ -1528,3 +1528,280 @@ mod progress_tests {
         assert!(tokio::time::Instant::now() < recovery.deadline());
     }
 }
+
+#[cfg(test)]
+mod queue_tests {
+    use super::*;
+    use future_fusion::Conclusion;
+    use std::time::Duration;
+
+    /// `invoke` shares nothing with the Host but the durable queue, so a test can
+    /// stand in for the host process: publish a heartbeat, claim, finish.
+    const HOST: &str = "test-host";
+
+    fn parent() -> Parent {
+        Parent {
+            database_id: "db-1".into(),
+            session_id: "sess-1".into(),
+            run_id: "run-1".into(),
+            tool_call_id: String::new(),
+        }
+    }
+
+    /// A parent scope with a live store and a workspace that has nothing in it.
+    struct Fixture {
+        _home: tempfile::TempDir,
+        _workspace: tempfile::TempDir,
+        store: Store,
+        id: String,
+        cancelled: Arc<AtomicBool>,
+        scope: ContextScope,
+    }
+
+    impl Fixture {
+        /// `call_id` must match the `with_tool_call_id` scope the test uses: the run
+        /// id is the parent's `consultation_id`, and `invoke` stamps the tool-call
+        /// identity into the parent before queueing.
+        fn new(heartbeat: bool, call_id: &str) -> Self {
+            let home = tempfile::tempdir().expect("temp fusion home");
+            let work = tempfile::tempdir().expect("temp workspace");
+            let store = Store::open(home.path()).expect("open a fresh fusion store");
+            if heartbeat {
+                store.heartbeat(HOST).expect("publish a host heartbeat");
+            }
+            let mut parent = parent();
+            parent.tool_call_id = call_id.into();
+            let id = parent.consultation_id();
+            let cancelled = Arc::new(AtomicBool::new(false));
+            let workspace = work.path().to_path_buf();
+            let scope = ContextScope::Parent {
+                parent,
+                parent_request: None,
+                user_images: Arc::new(future_fusion::UserImages::default()),
+                answer_only: false,
+                workspace: workspace.clone(),
+                store: store.clone(),
+                sandbox: Arc::new(crate::sandbox::ResolvedSandbox::disabled(
+                    &workspace.to_string_lossy(),
+                )),
+                cancelled: cancelled.clone(),
+            };
+            Self {
+                _home: home,
+                _workspace: work,
+                store,
+                id,
+                cancelled,
+                scope,
+            }
+        }
+
+        /// Arguments that satisfy `ConsultationInput::validate`.
+        fn args() -> Value {
+            json!({
+                "question": "Which parser should the next release ship?",
+                "goal": "Pick one parser",
+                "background": "Two candidates tie on the conformance suite",
+            })
+        }
+
+        fn status(&self) -> String {
+            self.store
+                .get(&self.id)
+                .map(|run| run.status)
+                .unwrap_or_default()
+        }
+
+        /// Refresh the heartbeat and wait for `want`, so a stalled invocation
+        /// fails on the assertion below instead of on a vanished host.
+        async fn wait_for(&self, want: &str) -> String {
+            let mut last = String::new();
+            for _ in 0..400 {
+                self.store.heartbeat(HOST).expect("refresh the heartbeat");
+                last = self.status();
+                if last == want {
+                    return last;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            last
+        }
+    }
+
+    fn conclusion() -> Conclusion {
+        Conclusion {
+            fusion_run_id: String::new(),
+            conclusion: "Keep the incumbent parser".into(),
+            decision_audit: None,
+            final_answer: None,
+            rationale: vec!["Both pass the same conformance suite".into()],
+            conditions: Vec::new(),
+            unresolved: Vec::new(),
+            next_steps: Vec::new(),
+            completeness: String::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_host_finish_delivers_the_conclusion_through_the_tool_output() {
+        let fixture = Fixture::new(true, "call-1");
+        let store = fixture.store.clone();
+        let id = fixture.id.clone();
+        let task = tokio::spawn(crate::tools::with_tool_call_id(
+            "call-1".into(),
+            with_context(Some(fixture.scope.clone()), invoke(Fixture::args())),
+        ));
+        let status = fixture.wait_for("queued").await;
+        assert_eq!(
+            status, "queued",
+            "an invocation against a live host should wait in the durable queue, \
+             but its run is {status:?}"
+        );
+        let claimed = store
+            .claim(HOST)
+            .expect("claim the queued run")
+            .expect("a queued run for the test host to claim");
+        assert_eq!(
+            claimed.id, id,
+            "the host must claim the run this invocation queued"
+        );
+        store
+            .finish(&id, HOST, conclusion(), "complete")
+            .expect("the host finishes the claimed run");
+        let delivered = tokio::time::timeout(Duration::from_secs(20), task)
+            .await
+            .expect("invoke returns as soon as the result lands (deadlock guard)")
+            .expect("the invocation task must not panic")
+            .expect("the invocation must succeed");
+        let value: Value = serde_json::from_str(&delivered).expect("tool output is JSON");
+        assert_eq!(
+            value["conclusion"], "Keep the incumbent parser",
+            "the conclusion must cross `delivering` unchanged: {value}"
+        );
+        assert_eq!(
+            value["status"], "completed",
+            "`delivering` is reported to the model as completed: {value}"
+        );
+        assert_eq!(value["has_conclusion"], true, "{value}");
+        assert_eq!(
+            value["continuation"]["mode"], "apply_conclusion",
+            "a delivered conclusion must carry the continuation policy: {value}"
+        );
+        assert_eq!(
+            store.get(&id).expect("the run still exists").status,
+            "delivering",
+            "the invocation must not mark its own result delivered"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_invocation_without_a_live_host_fails_before_queueing_anything() {
+        let fixture = Fixture::new(false, "call-1");
+        let error = with_context(Some(fixture.scope.clone()), invoke(Fixture::args()))
+            .await
+            .expect_err("a call with no live host must fail");
+        let message = format!("{error:#}");
+        assert!(
+            message.contains("Fusion host is unavailable"),
+            "the error should name the missing host, got {message:?}"
+        );
+        assert!(
+            fixture.store.get(&fixture.id).is_err(),
+            "nothing may be queued when no host answered"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_call_without_its_tool_call_identity_is_refused() {
+        let fixture = Fixture::new(true, "");
+        let error = with_context(Some(fixture.scope.clone()), invoke(Fixture::args()))
+            .await
+            .expect_err("a call outside a tool invocation must fail");
+        let message = format!("{error:#}");
+        assert!(
+            message.contains("Missing Fusion tool call identity"),
+            "the error should name the missing identity, got {message:?}"
+        );
+        assert_eq!(fixture.status(), "", "a refused call must not create a run");
+    }
+
+    #[tokio::test]
+    async fn a_call_outside_a_parent_run_is_refused() {
+        let error = with_context(None, invoke(Fixture::args()))
+            .await
+            .expect_err("fusion is only enabled inside a parent run");
+        let message = format!("{error:#}");
+        assert!(
+            message.contains("Fusion unavailable outside an explicitly enabled parent run"),
+            "the error should explain the missing scope, got {message:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_parent_run_cancels_its_queued_consultation() {
+        let fixture = Fixture::new(true, "call-2");
+        fixture.cancelled.store(true, Ordering::Release);
+        let error = crate::tools::with_tool_call_id(
+            "call-2".into(),
+            with_context(Some(fixture.scope.clone()), invoke(Fixture::args())),
+        )
+        .await
+        .expect_err("a cancelled parent run must not consult");
+        let message = format!("{error:#}");
+        assert!(
+            message.contains("Fusion cancelled"),
+            "the error should report the cancellation, got {message:?}"
+        );
+        assert_eq!(
+            fixture.status(),
+            "cancelled",
+            "abandoning the call must mark its run cancelled, not leave it queued"
+        );
+    }
+
+    #[test]
+    fn backend_owned_fields_are_rejected_and_the_input_contract_is_enforced() {
+        for (field, expected) in [
+            ("options", "Fusion no longer accepts options"),
+            ("parent_request", "Fusion parent_request is backend-owned"),
+            ("answer_only", "Fusion answer_only is backend-owned"),
+        ] {
+            let mut args = Fixture::args();
+            args[field] = json!(["model-supplied"]);
+            let rejection = parse_tool_input(args, false)
+                .expect_err(&format!("`{field}` is backend-owned and must be rejected"));
+            let message = format!("{rejection:#}");
+            assert!(
+                message.contains(expected),
+                "`{field}` should be rejected with {expected:?}, got {message:?}"
+            );
+        }
+        let mut input = ConsultationInput {
+            question: "   ".into(),
+            goal: "Pick one parser".into(),
+            background: "Two candidates tie".into(),
+            constraints: Vec::new(),
+            parent_request: None,
+            answer_only: false,
+            legacy_options: Vec::new(),
+            evidence: Vec::new(),
+            read_scope: Vec::new(),
+        };
+        let rejection = input
+            .validate()
+            .expect_err("a blank question must be rejected");
+        assert!(
+            format!("{rejection:#}").contains("Fusion requires question"),
+            "a blank question should be reported, got {rejection:#}"
+        );
+        input.question = "Which parser should ship?".into();
+        input.read_scope = vec![".".into(); 17];
+        let rejection = input
+            .validate()
+            .expect_err("17 read scopes exceed the limit");
+        assert!(
+            format!("{rejection:#}").contains("At most 16 read scopes are allowed"),
+            "17 read scopes should be reported, got {rejection:#}"
+        );
+    }
+}

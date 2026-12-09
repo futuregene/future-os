@@ -1580,6 +1580,183 @@ mod tests {
         }
     }
 
+    /// A file panel with no rows has two reasons to be empty, and says which:
+    /// a directory the process could not read names the error, a readable one
+    /// that holds nothing says so.
+    #[test]
+    fn an_empty_file_panel_names_its_reason() {
+        let mut data = demo::chat();
+        data.tree = crate::workbench::files::FileTree::scan("   ");
+        let text = panel_text(PanelId::Files, &data, LANG);
+        assert!(text.contains("目录是空的"), "{text}");
+        assert!(!text.contains("No such file"), "{text}");
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        data.tree = crate::workbench::files::FileTree::scan("/definitely/not/here/at/all");
+        assert!(
+            data.tree.error.is_some(),
+            "the fixture needs a failing read"
+        );
+        let text = panel_text(PanelId::Files, &data, LANG);
+        // The box is 34 cells wide, so the notice is the error's own head.
+        assert!(text.contains("/definitely/not/here"), "{text}");
+        assert!(!text.contains("目录是空的"), "{text}");
+
+        let empty = dir.path().to_string_lossy().to_string();
+        data.tree = crate::workbench::files::FileTree::scan(&empty);
+        assert_eq!(data.tree.error, None, "an empty directory is not an error");
+        let text = panel_text(PanelId::Files, &data, LANG);
+        assert!(text.contains("目录是空的"), "{text}");
+    }
+
+    /// A listing that stopped at the cap says so under its last row, and a
+    /// directory inside it that was cut says so where its name would continue.
+    #[test]
+    fn a_truncated_listing_is_said_under_the_rows_and_on_the_row() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cap = crate::workbench::files::MAX_ENTRIES_PER_DIR;
+        std::fs::create_dir(dir.path().join("big")).unwrap();
+        for index in 0..cap + 2 {
+            std::fs::write(dir.path().join("big").join(format!("f{index:04}.txt")), "x").unwrap();
+            std::fs::write(dir.path().join(format!("g{index:04}.txt")), "x").unwrap();
+        }
+
+        let mut data = demo::chat();
+        let tree = crate::workbench::files::FileTree::scan(&dir.path().to_string_lossy());
+        assert!(tree.truncated, "the fixture needs a capped root");
+        data.tree = tree;
+
+        // The footer sits under the last row, so the whole listing is on screen.
+        let tall = plain_rows(PanelId::Files, &data, 60, (cap + 10) as u16);
+        let footer = tall
+            .iter()
+            .find(|row| row.contains("只列出前"))
+            .unwrap_or_else(|| panic!("the tail says the listing stopped: {tall:?}"));
+        assert!(
+            footer.contains(&format!("{cap} 项")),
+            "the cap is the count it stopped at: {footer}"
+        );
+
+        // The `big` row itself was cut, so its name ends in an ellipsis.
+        let mut opened = data.tree.clone();
+        opened.open(&dir.path().join("big"));
+        data.tree = opened;
+        let rows = plain_rows(PanelId::Files, &data, 40, 6);
+        assert!(
+            rows.iter().any(|row| row.contains("big…")),
+            "the cut directory is marked: {rows:?}"
+        );
+    }
+
+    /// A selection below the window walks the window back, and a selection the
+    /// window still cannot hold moves its start forward until it does.
+    #[test]
+    fn a_window_that_cannot_hold_the_selection_moves_its_start() {
+        let mut data = demo::chat();
+        data.chats.clear();
+        data.workspaces.clear();
+        data.sessions = (0..12)
+            .map(|index| crate::workbench::state::SessionRow {
+                id: format!("s{index}"),
+                title: format!("conversation {index}"),
+                workspace: "~/future-os".into(),
+                age: "1h".into(),
+                current: index == 0,
+                parent_id: None,
+                streaming: false,
+                created_at_ms: 0,
+                pinned: false,
+            })
+            .collect();
+        let total = rows(PanelId::Recent, &data).len();
+        let mut hit = HitMap::new();
+        // Two body rows, and the selection two items past them: the fill loop
+        // stops with nothing visible, so the start has to move instead.
+        let lines = render(
+            PanelId::Recent,
+            &data,
+            &P,
+            area(3),
+            PanelView {
+                scroll: 0,
+                selected: 2,
+            },
+            &mut hit,
+            LANG,
+            0,
+        );
+        assert_eq!(lines.len(), 3);
+        assert!(lines.iter().all(|line| width(line) == 34), "{lines:?}");
+        let text: String = lines
+            .iter()
+            .map(|line| crate::utils::strip_ansi_codes(line))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            text.contains(&data.sessions[2].title),
+            "the reader asked for row 2, so row 2 is what is on screen: {text}"
+        );
+        assert!(
+            text.contains("more"),
+            "and it says how much is left: {text}"
+        );
+        assert!(total > 3, "the fixture needs a list longer than the window");
+    }
+
+    /// A conversation id the list no longer holds is skipped, and the 最近
+    /// section is still headed once for the ones it does.
+    #[test]
+    fn a_chat_id_the_list_no_longer_holds_is_skipped() {
+        let mut data = demo::chat();
+        data.workspaces.clear();
+        let known = data
+            .sessions
+            .iter()
+            .find(|session| !session.pinned)
+            .map(|session| session.id.clone())
+            .expect("a conversation to keep");
+        data.chats = vec!["not-a-session".to_string(), known.clone()];
+        let text = panel_text(PanelId::Workspaces, &data, LANG);
+        let heading = Section::Chats.label(LANG);
+        assert_eq!(
+            text.matches(heading).count(),
+            1,
+            "one {heading} heading, however many ids it holds: {text}"
+        );
+        let model = rows(PanelId::Workspaces, &data);
+        assert_eq!(
+            model
+                .iter()
+                .filter(|row| matches!(row, Row::Session(_)))
+                .count(),
+            1,
+            "the stale id paints no row"
+        );
+    }
+
+    /// A row knows which conversation or file it is, and which of those a cursor
+    /// may stand on: a section heading is a label, not a place to land.
+    #[test]
+    fn a_row_says_which_conversation_or_file_it_is() {
+        let session = Row::Session(3);
+        assert_eq!(session.session(), Some(3));
+        assert_eq!(session.file(), None);
+        assert!(session.selectable());
+        let file = Row::File(7);
+        assert_eq!(file.session(), None);
+        assert_eq!(file.file(), Some(7));
+        assert!(file.selectable());
+        let workspace = Row::Workspace(1);
+        assert!(
+            workspace.selectable(),
+            "a workspace heading is where `enter` folds the group"
+        );
+        let section = Row::Section(Section::Chats);
+        assert_eq!(section.session(), None);
+        assert_eq!(section.file(), None);
+        assert!(!section.selectable());
+    }
+
     #[test]
     fn only_conversations_hold_the_session_cursor() {
         let data = demo::chat();

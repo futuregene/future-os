@@ -1979,6 +1979,52 @@ mod tests {
         assert_eq!(rows[1].prefix, "#1 ");
     }
 
+    /// A `refs/stash` entry that is not stash-shaped: `git stash store` refuses
+    /// such a commit, but the reference is an ordinary reflog, so writing it by
+    /// hand (`update-ref --create-reflog`) produces exactly the entry
+    /// `git stash show` calls "not a stash-like commit". The panel must fall
+    /// back to `git show` and still paint the patch, not an error row.
+    #[test]
+    fn a_stash_entry_that_is_not_stash_shaped_still_shows_its_patch() {
+        let dir = repo();
+        // `feature` is a plain commit — the shape `stash show` rejects.
+        let output = Command::new(git_bin())
+            .arg("-C")
+            .arg(dir.path())
+            .args([
+                "update-ref",
+                "--create-reflog",
+                "-m",
+                "hand-written entry",
+                "refs/stash",
+                "feature",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+
+        let view = read(dir.path(), GitSection::Stash, None, 0, Language::En);
+        assert_eq!(view.error, None, "the section still reads");
+        // `%gd` with `--date=short` prints a date selector, so the panel's own
+        // key is not `stash@{0}`; the detail read takes the numbered selector
+        // every stash verb accepts.
+        let lines = detail(dir.path(), GitSection::Stash, "stash@{0}", Language::En)
+            .expect("the fallback covers the refused entry");
+        let detail = lines.join("\n");
+        assert!(
+            detail.contains("feature commit") || detail.contains("b.txt"),
+            "the patch comes from `git show`: {detail}"
+        );
+        assert!(
+            !detail.contains("not a stash-like commit"),
+            "the fallback hid the stash-show refusal: {detail}"
+        );
+    }
+
     #[test]
     #[ignore]
     fn dump_real_log() {

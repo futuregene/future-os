@@ -2,6 +2,8 @@ import type { Root } from "react-dom/client"; // @vitest-environment jsdom
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { invokeCommand } from "../../integrations/tauri/invoke";
+import { onFutureEvent } from "../../lib/futureEvents";
 import { Composer } from "./Composer";
 
 /**
@@ -483,4 +485,79 @@ it("sends nothing when the attachment that justified the send was removed while 
   await flush();
 
   expect(onSend).not.toHaveBeenCalled();
+});
+
+/** A press aimed at the editor, which is where the caret sits when the menu opens. */
+function press(key: string) {
+  act(() => {
+    editor().dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key }));
+  });
+}
+
+/** Fusion switched on for this machine (`useFusionAvailability` reads it once). */
+function enableFusion(enabled = true) {
+  vi.mocked(invokeCommand).mockImplementation(async (command: string) => (
+    command === "get_fusion_settings"
+      ? { enabled } as never
+      : command === "list_agent_providers" ? { builtin: [], custom: [] } as never : [] as never
+  ));
+}
+
+/**
+ * The `/fusion` command, on the composer's own surface.
+ *
+ * The tool row is the mouse's way into the command the keyboard can type: it
+ * wraps the draft as the run's task rather than replacing it, because the words
+ * the reader wrote are what the models are being asked about. The two refusals
+ * beside it are the host's answer, not this window's: fusion off here, and a
+ * command with no task yet.
+ */
+it("wraps the draft as the /fusion task when the tool row is picked", async () => {
+  enableFusion();
+  render();
+  await flush();
+
+  type("compare the two drafts /fu");
+  const row = slashItem("/fusion");
+  expect(row).toBeDefined();
+  act(() => row!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true })));
+  await flush();
+
+  // The draft becomes the task, in the box, with the caret after it: nothing is
+  // sent until the reader says so. The slash word itself is the row's own, and
+  // the menu took it out on the way in.
+  expect(editor().textContent).toBe("/fusion compare the two drafts ");
+});
+
+it("refuses a /fusion draft where fusion is switched off, keeping the words", async () => {
+  enableFusion(false);
+  const toasts: { message: string; tone?: string }[] = [];
+  const off = onFutureEvent("toast", toast => void toasts.push(toast));
+  render();
+  await flush();
+
+  type("/fusion compare the two drafts");
+  press("Enter");
+  await flush();
+
+  expect(toasts[0]).toEqual({ message: "Fusion is turned off in settings", tone: "error" });
+  // A refusal costs nothing: the sentence is still there to send another way.
+  expect(editor().textContent).toBe("/fusion compare the two drafts");
+  off();
+});
+
+it("leaves the caret after /fusion when the command arrives with no task", async () => {
+  enableFusion();
+  render();
+  await flush();
+
+  // Trailing space: the menu closes on it, so Enter reaches the send rather than
+  // picking the row the command opened.
+  type("/fusion ");
+  press("Enter");
+  await flush();
+
+  // Nothing to compare yet: the command stays, with the space its task belongs
+  // after.
+  expect(editor().textContent).toBe("/fusion ");
 });

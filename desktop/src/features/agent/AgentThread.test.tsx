@@ -27,6 +27,8 @@ import { loadComposerDraft, saveComposerDraft } from "./composerDraft";
 const h = vi.hoisted(() => ({
   state: {
     handleAbort: vi.fn(async () => {}),
+    clearChoice: vi.fn(),
+    selectChoice: vi.fn(),
     handleQueuedSend: vi.fn<(payload: unknown) => Promise<boolean>>(async () => true),
     handleSend: vi.fn<(payload: unknown, onAccepted?: () => void) => Promise<void>>(async () => {}),
     retryHistory: vi.fn(async () => {}),
@@ -60,9 +62,10 @@ const h = vi.hoisted(() => ({
     },
     cancel: vi.fn(async (_threadId: string, _runId: string) => {}),
     edit: vi.fn(async (_threadId: string, _runId: string, _message: string) => {}),
+    editChoice: vi.fn(async (_threadId: string, _runId: string, _message: string, _choice: unknown) => {}),
     release: vi.fn(async (_threadId: string, _runId: string) => {}),
   },
-  store: { forkThread: vi.fn() },
+  store: { dismissThreadChoice: vi.fn(async (_threadId: string) => true), forkThread: vi.fn(), openPath: vi.fn(async (_path: string) => {}) },
   client: { compactThreadContext: vi.fn() },
   skills: { installRecommendedSkill: vi.fn(async () => {}) },
   /** The hook results the component reads; each test rewrites what it needs. */
@@ -78,58 +81,69 @@ vi.mock("./ThreadHeader", () => ({
 }));
 vi.mock("./search/ThreadSearch", () => ({ ThreadSearch: () => <div data-search="" /> }));
 vi.mock("./Composer", () => ({
-  Composer: (props: Record<string, unknown>) => (
-    <div
-      data-composer=""
-      data-compaction={typeof props.onCompactContext === "function" ? "yes" : "no"}
-      data-compacting={String(props.compactionInProgress)}
-      data-disabled={String(props.disabled)}
-      data-empty-reason={String(props.modelsEmptyReason)}
-      data-queue-count={String(props.queueCount)}
-      data-send-blocked={String(Boolean(props.sendBlocked))}
-      data-sending={String(props.sending)}
-    >
-      <button data-abort="" onClick={() => (props.onAbort as () => void)()} type="button" />
-      <button
-        data-install=""
-        onClick={() => (props.skillRecommendation as { onInstall: (card: { description: string; name: string }) => void }).onInstall({ description: "web", name: "future-web" })}
-        type="button"
-      />
-      <button data-compact="" onClick={() => void (props.onCompactContext as (() => Promise<void>) | undefined)?.()} type="button" />
-      <button
-        data-enqueue=""
-        onClick={() => {
+  Composer: (props: Record<string, unknown>) => {
+    // The real composer is the handle the transcript's card writes a pick through.
+    // The stub publishes one so `AgentThread`'s own wiring is what a test sees.
+    const api = props.ref as { current: unknown } | undefined;
+    if (api)
+      api.current = { clearChoice: h.state.clearChoice, selectChoice: h.state.selectChoice };
+    return (
+      <div
+        data-composer=""
+        data-compaction={typeof props.onCompactContext === "function" ? "yes" : "no"}
+        data-compacting={String(props.compactionInProgress)}
+        data-disabled={String(props.disabled)}
+        data-empty-reason={String(props.modelsEmptyReason)}
+        data-queue-count={String(props.queueCount)}
+        data-send-blocked={String(Boolean(props.sendBlocked))}
+        data-sending={String(props.sending)}
+      >
+        <button data-abort="" onClick={() => (props.onAbort as () => void)()} type="button" />
+        <button
+          data-install=""
+          onClick={() => (props.skillRecommendation as { onInstall: (card: { description: string; name: string }) => void }).onInstall({ description: "web", name: "future-web" })}
+          type="button"
+        />
+        <button data-compact="" onClick={() => void (props.onCompactContext as (() => Promise<void>) | undefined)?.()} type="button" />
+        <button
+          data-enqueue=""
+          onClick={() => {
           // The real composer's "add to the send queue" choice, as AgentThread
           // hands it over: same payload shape, same one-way return.
-          (props.onEnqueue as (p: unknown) => boolean)({ attachments: [], content: "hi" });
-        }}
-        type="button"
-      />
-      <button
-        data-blocked-send=""
-        onClick={() => (props.onSendBlocked as (() => void) | undefined)?.()}
-        type="button"
-      />
-      <button
-        data-send=""
-        onClick={() => {
-          (props.onSend as (p: unknown) => Promise<void>)({ attachments: [], content: "hi" }).then(
-            () => {
-              h.sendProbe.settled = true;
-            },
-            () => {
-              h.sendProbe.rejected = true;
-            },
-          );
-        }}
-        type="button"
-      />
-    </div>
-  ),
+            (props.onEnqueue as (p: unknown) => boolean)({ attachments: [], content: "hi" });
+          }}
+          type="button"
+        />
+        <button
+          data-blocked-send=""
+          onClick={() => (props.onSendBlocked as (() => void) | undefined)?.()}
+          type="button"
+        />
+        <button
+          data-send=""
+          onClick={() => {
+            (props.onSend as (p: unknown) => Promise<void>)({ attachments: [], content: "hi" }).then(
+              () => {
+                h.sendProbe.settled = true;
+              },
+              () => {
+                h.sendProbe.rejected = true;
+              },
+            );
+          }}
+          type="button"
+        />
+      </div>
+    );
+  },
 }));
 vi.mock("./MessageList", () => ({
   MessageList: (props: {
     messages: AgentMessage[];
+    choiceAnswer?: {
+      onSelect: (optionId: string, picked: { mode: string; options: { id: string; label: string }[]; title: string }) => void;
+      onDismiss?: () => void;
+    };
     onContinue: (m: AgentMessage) => void;
     onFork: (m: AgentMessage) => void;
     onRetry: (m: AgentMessage, source: AgentMessage) => void;
@@ -141,6 +155,24 @@ vi.mock("./MessageList", () => ({
               <button data-continue="" onClick={() => props.onContinue(props.messages[props.messages.length - 1]!)} type="button" />
               <button data-fork="" onClick={() => void props.onFork(props.messages[props.messages.length - 1]!)} type="button" />
               <button data-retry="" onClick={() => props.onRetry(props.messages[props.messages.length - 1]!, props.messages[0]!)} type="button" />
+            </>
+          )
+        : null}
+      {props.choiceAnswer
+        ? (
+            <>
+              <button
+                data-choice-pick=""
+                onClick={() => props.choiceAnswer!.onSelect("forest", {
+                  mode: "single",
+                  options: [{ id: "forest", label: "重画森林图" }, { id: "flow", label: "补一张流程图" }],
+                  title: "接下来做哪一件事？",
+                })}
+                type="button"
+              />
+              {props.choiceAnswer.onDismiss
+                ? <button data-choice-dismiss="" onClick={() => props.choiceAnswer!.onDismiss!()} type="button" />
+                : null}
             </>
           )
         : null}
@@ -156,18 +188,23 @@ vi.mock("../../components/ui/FloatingScrollbar", () => ({
   FloatingScrollbar: () => <div data-scrollbar="" />,
 }));
 vi.mock("./useAgentThreadState", () => ({ useAgentThreadState: () => h.threadState.value }));
-vi.mock("./agentQueue", () => ({
-  // The panel is a view of the Agent's queue (`agentQueue.test.ts` covers the
-  // reading); here it only has to be wired to the rows and the commands.
-  useAgentQueue: () => h.queue.value,
-  agentQueueNoticeReason: (reason: string) =>
-    ["merged", "cancelled", "superseded", "session_deleted"].includes(reason) ? reason : "other",
-  cancelAgentQueuedRun: (threadId: string, runId: string) => h.queue.cancel(threadId, runId),
-  editAgentQueuedRun: (threadId: string, runId: string, message: string) =>
-    h.queue.edit(threadId, runId, message),
-  releaseAgentQueuedRun: (threadId: string, runId: string) => h.queue.release(threadId, runId),
-  isParkedRow: (row: { state: string }) => row.state.startsWith("stale"),
-}));
+vi.mock("./agentQueue", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./agentQueue")>();
+  return {
+    // The panel is a view of the Agent's queue (`agentQueue.test.ts` covers the
+    // reading); here it only has to be wired to the rows and the commands.
+    ...actual,
+    useAgentQueue: () => h.queue.value,
+    agentQueueNoticeReason: (reason: string) =>
+      ["merged", "cancelled", "superseded", "session_deleted"].includes(reason) ? reason : "other",
+    cancelAgentQueuedRun: (threadId: string, runId: string) => h.queue.cancel(threadId, runId),
+    editAgentQueuedRun: (threadId: string, runId: string, message: string) =>
+      h.queue.edit(threadId, runId, message),
+    editAgentQueuedRunChoice: (threadId: string, runId: string, message: string, choice: unknown) =>
+      h.queue.editChoice(threadId, runId, message, choice),
+    releaseAgentQueuedRun: (threadId: string, runId: string) => h.queue.release(threadId, runId),
+  };
+});
 vi.mock("./useMessagePaging", () => ({
   useMessagePaging: (options: Record<string, unknown>) => {
     h.pagingArgs.value = options;
@@ -186,7 +223,11 @@ vi.mock("./useSkillRecommendation", () => ({
 vi.mock("../../integrations/agent/agentStateCache", () => ({
   useCachedAgentState: () => h.agentState.current,
 }));
-vi.mock("../../integrations/storage/threadStore", () => ({ forkThread: h.store.forkThread }));
+vi.mock("../../integrations/storage/threadStore", () => ({
+  forkThread: h.store.forkThread,
+  openPath: h.store.openPath,
+}));
+vi.mock("../../integrations/storage/runs", () => ({ dismissThreadChoice: h.store.dismissThreadChoice }));
 vi.mock("../../integrations/agent/agentClient", () => ({
   compactThreadContext: h.client.compactThreadContext,
 }));
@@ -1502,5 +1543,256 @@ describe("agentThread send while the reply streams", () => {
       { attachments: [], content: "hi" },
     ]);
     expect(h.state.handleSend).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * The card's two writes, through the transcript.
+ *
+ * The answer lives in the composer (its pill and the conversation draft), so the
+ * transcript only hands the pick over — but "only" is the whole contract: the
+ * composer must be told, and the card closed must also tell the store, or the
+ * conversation keeps a badge for a question the reader dismissed.
+ */
+describe("the choice card's two writes", () => {
+  beforeEach(() => {
+    h.state.selectChoice.mockClear();
+    h.state.clearChoice.mockClear();
+    h.store.dismissThreadChoice.mockClear();
+    h.store.dismissThreadChoice.mockResolvedValue(true);
+  });
+
+  it("hands a pick to the composer rather than keeping it", async () => {
+    render();
+    await click("[data-choice-pick]");
+
+    expect(h.state.selectChoice).toHaveBeenCalledWith("forest", expect.objectContaining({ title: "接下来做哪一件事？" }));
+  });
+
+  it("drops the answer in the composer and clears the store's mark on the way out", async () => {
+    const toasts: { message: string; tone?: string }[] = [];
+    const off = onFutureEvent("toast", toast => void toasts.push(toast));
+    render();
+
+    await click("[data-choice-dismiss]");
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    // Both halves, in the order that matters: the draft first (a pill claiming an
+    // answer nobody sent), then the store's row the lists draw from.
+    expect(h.state.clearChoice).toHaveBeenCalledTimes(1);
+    expect(h.store.dismissThreadChoice).toHaveBeenCalledWith("T1");
+    expect(toasts[0]?.message).toBe("Dismissed — nothing was sent to the model");
+    off();
+  });
+
+  it("says so when the store will not clear the mark", async () => {
+    h.store.dismissThreadChoice.mockRejectedValueOnce(new Error("agent offline"));
+    const toasts: { message: string; tone?: string }[] = [];
+    const off = onFutureEvent("toast", toast => void toasts.push(toast));
+    render();
+
+    await click("[data-choice-dismiss]");
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    // The draft is already gone, so silence here would leave the lists claiming a
+    // question is still open with nothing on screen to answer it.
+    expect(toasts[0]).toEqual({ message: "Could not close this choice — try again", tone: "error" });
+    off();
+  });
+});
+
+/**
+ * What a waiting message's own controls do when the Agent refuses.
+ *
+ * The panel is a view of the Agent's queue, so every control here is a command to
+ * the Agent followed by a re-read — and a failure is said out loud with the row
+ * left where it was, because a queue that empties on a refusal is a lie about what
+ * will be sent.
+ */
+describe("a waiting message whose command fails", () => {
+  const waitingRow: AgentQueueRow = {
+    acceptedAt: "2026-12-09T10:00:00Z",
+    attachments: [{ kind: "file", name: "notes.md", path: "/work/notes.md", size: 0 }],
+    position: 1,
+    runId: "run_7",
+    state: "queued",
+    text: "the paragraph it was accepted with",
+  };
+
+  function fillQueue(row: AgentQueueRow = waitingRow) {
+    h.queue.value = { forget: vi.fn(), notice: null, refresh: vi.fn(), rows: [row] };
+  }
+
+  it("keeps the message and says why the bin did nothing", async () => {
+    fillQueue();
+    h.queue.cancel.mockRejectedValueOnce(new Error("queue is gone"));
+    const toasts: { message: string; tone?: string }[] = [];
+    const off = onFutureEvent("toast", toast => void toasts.push(toast));
+    render();
+    await openQueue();
+
+    await click("[data-queue-remove]");
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(h.queue.cancel).toHaveBeenCalledWith("T1", "run_7");
+    expect(toasts[0]).toEqual({ message: "That waiting message could not be changed: queue is gone", tone: "error" });
+    // Nothing is forgotten locally on a refusal: the Agent still holds it, and
+    // the panel is re-read rather than guessed at.
+    expect(h.queue.value.forget).not.toHaveBeenCalled();
+    expect(h.queue.value.refresh).toHaveBeenCalled();
+    off();
+  });
+
+  it("says why a parked message could not be released", async () => {
+    fillQueue({ ...waitingRow, state: "stale_agent_restarted" });
+    h.queue.release.mockRejectedValueOnce(new Error("no such run"));
+    const toasts: { message: string; tone?: string }[] = [];
+    const off = onFutureEvent("toast", toast => void toasts.push(toast));
+    render();
+    await openQueue();
+
+    await click("[data-queue-release]");
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(h.queue.release).toHaveBeenCalledWith("T1", "run_7");
+    expect(toasts[0]).toEqual({ message: "That waiting message could not be changed: no such run", tone: "error" });
+    expect(h.queue.value.refresh).toHaveBeenCalled();
+    off();
+  });
+
+  it("names the file a waiting message carries when it is no longer there", async () => {
+    fillQueue();
+    h.store.openPath.mockRejectedValueOnce(new Error("ENOENT"));
+    const toasts: { message: string; tone?: string }[] = [];
+    const off = onFutureEvent("toast", toast => void toasts.push(toast));
+    render();
+    await openQueue();
+
+    await click("[data-queue-attachment]");
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    // The path belongs to this machine, so a missing file is this machine's news —
+    // and the message is still queued either way.
+    expect(h.store.openPath).toHaveBeenCalledWith("/work/notes.md");
+    expect(toasts[0]?.message).toContain("notes.md");
+    expect(toasts[0]?.tone).toBe("error");
+    off();
+  });
+
+  it("refuses to save an empty edit rather than turning it into a delete", async () => {
+    fillQueue();
+    const toasts: { message: string; tone?: string }[] = [];
+    const off = onFutureEvent("toast", toast => void toasts.push(toast));
+    render();
+    await openQueue();
+
+    await click("[data-queue-edit]");
+    const field = container.querySelector<HTMLTextAreaElement>("[data-queue-item] textarea")!;
+    const setValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
+    await act(async () => {
+      setValue.call(field, "   ");
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await click("[data-queue-save]");
+
+    expect(h.queue.edit).not.toHaveBeenCalled();
+    expect(toasts[0]).toEqual({ message: "A message needs some text. Use the bin to remove it.", tone: "error" });
+    off();
+  });
+
+  it("rewrites the sentence around a changed answer in one edit", async () => {
+    fillQueue({
+      ...waitingRow,
+      choice: {
+        mode: "single",
+        options: [{ id: "forest", label: "重画森林图" }, { id: "flow", label: "补一张流程图" }],
+        selectedIds: ["forest"],
+        title: "接下来做哪一件事？",
+      },
+      text: "[接下来做哪一件事？ → 重画森林图]",
+    });
+    render();
+    await openQueue();
+
+    await click("[data-queue-choice-action=change]");
+    const rowFor = (label: string) => [...document.querySelectorAll<HTMLElement>("button")]
+      .find(node => node.textContent?.trim() === label);
+    await act(async () => rowFor("补一张流程图")!.click());
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    // The row's words are what the run sends, so the pick and the sentence it
+    // describes go to the Agent together; the row keeps its place in the queue.
+    expect(h.queue.editChoice).toHaveBeenCalledTimes(1);
+    const [threadId, runId, content, choice] = h.queue.editChoice.mock.calls[0]!;
+    expect(threadId).toBe("T1");
+    expect(runId).toBe("run_7");
+    expect(content).toContain("补一张流程图");
+    expect(choice).toEqual(expect.objectContaining({ selectedIds: ["flow"] }));
+    expect(h.queue.value.refresh).toHaveBeenCalled();
+  });
+});
+
+/**
+ * The queue's controls, and the restore button, in the states where they are
+ * drawn but there is nothing for them to act on.
+ *
+ * A queue panel is a view of what the Agent holds, and the Agent can hold rows
+ * for a conversation this window has not opened yet; a control pressed then must
+ * do nothing rather than address a thread id that is not there.
+ */
+describe("the queue's controls with no conversation open", () => {
+  it("queues nothing and removes nothing without a thread", async () => {
+    h.queue.value = {
+      forget: vi.fn(),
+      notice: null,
+      refresh: vi.fn(),
+      rows: [{
+        acceptedAt: "2026-12-09T10:00:00Z",
+        position: 1,
+        runId: "run_7",
+        state: "queued",
+        text: "waiting",
+      }],
+    };
+    render({ thread: null });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    // The queue is still the Agent's to show; only the commands need an owner.
+    await click("[data-enqueue]");
+    await openQueue();
+    await click("[data-queue-remove]");
+
+    expect(h.state.handleQueuedSend).not.toHaveBeenCalled();
+    expect(h.queue.cancel).not.toHaveBeenCalled();
+    expect(h.queue.value.refresh).not.toHaveBeenCalled();
+  });
+
+  it("brings an archived conversation back on one press", async () => {
+    const onRestoreArchived = vi.fn();
+    render({ onRestoreArchived, thread: { ...thread, status: "archived" } as StoredThread });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const restore = [...container.querySelectorAll("button")]
+      .find(button => button.textContent?.trim() === "Unarchive");
+    expect(restore).toBeDefined();
+    await act(async () => restore!.click());
+
+    expect(onRestoreArchived).toHaveBeenCalledWith(expect.objectContaining({ id: "T1" }));
   });
 });

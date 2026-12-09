@@ -52,3 +52,42 @@ describe("answerFromPick", () => {
     expect(parseChoiceAnswer(JSON.stringify(answer))).toEqual(answer as ChoiceAnswer);
   });
 });
+
+/**
+ * A pill's data is read back defensively.
+ *
+ * The `data-choice` attribute is written by one component and read by another
+ * after a copy/paste through the transcript's HTML, so a truncated attribute is a
+ * normal thing to meet — not a corrupt state. Each shape here is a value that
+ * *looks* like an answer and is not one; every one must come back as `null` so the
+ * caller draws no pill rather than a pill with no rows.
+ */
+describe("parseChoiceAnswer on data that is not an answer", () => {
+  const valid = { mode: "single", options: [{ id: "forest", label: "重画森林图" }], selectedIds: ["forest"], title: "接下来做哪一件？" };
+
+  it.each([
+    ["nothing at all", null],
+    ["an empty attribute", ""],
+    ["not JSON", "{"],
+    ["a JSON scalar", "42"],
+    ["a JSON string", "\"answer\""],
+    ["JSON null", "null"],
+  ])("reads %s as no answer", (_label, raw) => {
+    expect(parseChoiceAnswer(raw)).toBeNull();
+  });
+
+  it("refuses an answer whose question is missing or blank", () => {
+    expect(parseChoiceAnswer(JSON.stringify({ ...valid, title: undefined }))).toBeNull();
+    expect(parseChoiceAnswer(JSON.stringify({ ...valid, title: "   " }))).toBeNull();
+  });
+
+  it("refuses an unknown mode, empty options or rows that are not a pair", () => {
+    expect(parseChoiceAnswer(JSON.stringify({ ...valid, mode: "ranked" }))).toBeNull();
+    expect(parseChoiceAnswer(JSON.stringify({ ...valid, options: [] }))).toBeNull();
+    expect(parseChoiceAnswer(JSON.stringify({ ...valid, options: "forest" }))).toBeNull();
+    // A row without a label cannot be drawn, so the whole answer is dropped
+    // instead of drawn with a hole in it.
+    expect(parseChoiceAnswer(JSON.stringify({ ...valid, options: [{ id: "forest" }] }))).toBeNull();
+    expect(parseChoiceAnswer(JSON.stringify({ ...valid, selectedIds: [1] }))).toBeNull();
+  });
+});

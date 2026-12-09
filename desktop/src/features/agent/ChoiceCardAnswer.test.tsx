@@ -45,13 +45,15 @@ const REPLY = [
  * and the pick written back through its handle. Nothing is stubbed, so a click
  * here travels the same path a click in the app does.
  */
-function Harness({ onDismiss, onSend }: {
+function Harness({ disabled = false, onDismiss, onSend }: {
   /**
    * What the card's "都不做" click hands back to the caller — in the app,
    * `AgentThread`'s store write.
    */
   onDismiss?: () => void;
   onSend: (payload: ComposerSendPayload) => void | Promise<void>;
+  /** A locked conversation: the card is read-only there. */
+  disabled?: boolean;
 }) {
   const composerRef = useRef<ComposerHandle | null>(null);
   const [answer, setAnswer] = useState<ChoiceAnswer | null>(null);
@@ -73,6 +75,7 @@ function Harness({ onDismiss, onSend }: {
     <>
       <MarkdownContent choiceAnswer={surface} content={REPLY} />
       <Composer
+        disabled={disabled}
         draftKey={DRAFT_KEY}
         modelOptions={[]}
         onChoiceChange={setAnswer}
@@ -106,8 +109,9 @@ describe("the choice card's answer, from the card to the draft", () => {
   async function mount(
     onSend: (payload: ComposerSendPayload) => void | Promise<void> = () => {},
     onDismiss?: () => void,
+    disabled = false,
   ) {
-    await act(async () => root.render(<Harness onDismiss={onDismiss} onSend={onSend} />));
+    await act(async () => root.render(<Harness disabled={disabled} onDismiss={onDismiss} onSend={onSend} />));
     return {
       card: () => container.querySelector<HTMLElement>("[data-choice-card]")!,
       dismiss: () => container.querySelector<HTMLElement>("[data-choice-dismiss]"),
@@ -328,5 +332,28 @@ describe("the choice card's answer, from the card to the draft", () => {
     expect(view.sendButton().disabled).toBe(true);
     // Nothing is left to persist, so the empty draft clears its slot outright.
     expect(loadComposerDraft(DRAFT_KEY)).toBeNull();
+  });
+
+  /**
+   * A locked conversation takes no pick.
+   *
+   * The card is still drawn in a conversation another device drives — its history
+   * is there to read — but the answer has nowhere to go: no pill, no draft, no
+   * marked row. `AgentThread` stops passing the surface there, and the composer
+   * refuses on its own as well, so the card cannot write into a box whose message
+   * could never be sent.
+   */
+  it("takes no pick at all in a locked conversation", async () => {
+    const view = await mount(() => {}, undefined, true);
+
+    await view.click(view.row("forest"));
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(view.pill()).toBeNull();
+    expect(view.editor().textContent).toBe("");
+    expect(markedRow(view.card())).toEqual([]);
+    expect(view.sendButton().disabled).toBe(true);
   });
 });

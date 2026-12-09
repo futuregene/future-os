@@ -331,3 +331,19 @@ test("the component measures its frame on layout so the first pinch has real bou
     jest.useRealTimers();
   }
 });
+
+test("a second finger arriving mid-page-pull takes the gesture back and restores the picture", () => {
+  const onPage = jest.fn();
+  const { handlers, gesture, event, values } = gestureHarness({ onPage });
+  const start = event([200, 300]);
+  handlers.onPanResponderGrant!(start, { x0: 200, y0: 300, dx: 0, dy: 0 } as PanResponderGestureState);
+  // One finger dragging sideways at fit scale is a page pull: the picture
+  // follows the finger while the release is still undecided.
+  handlers.onPanResponderMove!(event([260, 300]), { x0: 200, y0: 300, dx: 60, dy: 0 } as PanResponderGestureState);
+  expect(values()[0]).toBe(60);
+  // A second finger lands: the pull is abandoned and the picture returns to its
+  // place before the pinch starts, so it is not left parked sideways.
+  handlers.onPanResponderMove!(event([180, 300], [280, 300]), gesture);
+  expect(values()[0]).toBe(0);
+  expect(onPage).not.toHaveBeenCalled();
+});

@@ -210,6 +210,40 @@ pub fn strong(color: u8, text: &str) -> String {
 mod tests {
     use super::*;
 
+    /// `pad` cuts a row that is already composed; a styled run must not end
+    /// with its colour still open, or the next band inherits it.
+    #[test]
+    fn padding_a_styled_row_that_is_too_wide_closes_its_colour() {
+        let styled = style(80, "abcdefghij");
+        let row = pad(&styled, 4);
+        assert_eq!(width(&row), 4, "the row is exactly the band: {row:?}");
+        assert!(row.starts_with("\u{1b}["), "the styling is kept: {row:?}");
+        assert!(
+            row.ends_with("\u{1b}[0m"),
+            "the clipped run is closed: {row:?}"
+        );
+        // Plain text has no colour to close, and gains no escape.
+        assert_eq!(pad("abcd", 2), "ab");
+    }
+
+    /// `strong` is the one combination the workbench uses: bold and a colour.
+    #[test]
+    fn strong_is_bold_and_the_colour_together() {
+        let strong = strong(36, "go");
+        // The colour opens, bold opens inside it, and each is closed again.
+        assert_eq!(
+            strong, "\u{1b}[38;5;36m\u{1b}[1mgo\u{1b}[m\u{1b}[m",
+            "colour, then bold, then one reset each"
+        );
+        assert_eq!(width(&strong), 2, "escapes take no columns");
+        assert_eq!(width(&super::strong(36, "中文")), 4);
+        assert_ne!(
+            strong,
+            style(36, "go"),
+            "strong is not plain colour: it is bold too"
+        );
+    }
+
     #[test]
     fn fit_is_exact_at_every_width() {
         for text in [

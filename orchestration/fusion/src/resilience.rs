@@ -471,3 +471,113 @@ mod tests {
         assert_eq!(report.degradations.len(), 1);
     }
 }
+
+#[cfg(test)]
+mod report_tests {
+    use super::*;
+
+    fn step(id: &str, text: &str) -> crate::Step {
+        let mut step: crate::Step = serde_json::from_value(serde_json::json!({
+            "id": id,
+            "fusion_run_id": "run-1",
+            "phase": "answers",
+            "model": "model-a",
+            "participant": "p1",
+            "attempt": 1,
+            "input": "q",
+            "session_id": "",
+            "agent_run_id": "",
+            "status": "done",
+            "output": text,
+            "started_at": 1,
+            "usage": {}
+        }))
+        .expect("a step the wire format already carries");
+        step.output = text.to_string();
+        step
+    }
+
+    /// Phases are recorded as a set, not a log: a phase that is completed twice
+    /// must appear once, or a reader counting completions would double-count.
+    #[test]
+    fn completed_and_skipped_phases_are_recorded_once() {
+        let mut report = ExecutionReport::default();
+        report.complete("analysis");
+        report.complete("analysis");
+        report.skip("review");
+        report.skip("review");
+
+        assert_eq!(
+            report.completed_phases,
+            vec!["analysis".to_string()],
+            "a completed phase must be recorded exactly once"
+        );
+        assert_eq!(
+            report.skipped_phases,
+            vec!["review".to_string()],
+            "a skipped phase must be recorded exactly once"
+        );
+    }
+
+    /// What a reader gets back is bounded and honest about it: at most ten
+    /// results, each either complete or marked truncated, never silently cut.
+    #[test]
+    fn retained_material_is_bounded_and_says_when_it_was_shortened() {
+        let mut report = ExecutionReport::default();
+        for n in 0..12 {
+            report.retain(&step(&format!("s{n}"), "short answer"), "short answer");
+        }
+        assert_eq!(
+            report.available_results.len(),
+            10,
+            "the material a reader receives must be capped at ten results"
+        );
+        assert!(
+            report.available_results.iter().all(|r| !r.truncated),
+            "a short answer must not be marked truncated"
+        );
+        assert_eq!(
+            report.available_results[0].step_id, "s0",
+            "results keep the order they were retained in"
+        );
+
+        let long = "x".repeat(MAX_MATERIAL_BYTES * 2);
+        let mut bounded = ExecutionReport::default();
+        bounded.retain(&step("long", &long), &long);
+        let only = &bounded.available_results[0];
+        assert!(
+            only.truncated,
+            "a public report longer than the cap must be marked truncated"
+        );
+        assert!(
+            only.text.len() < long.len(),
+            "a shortened report must actually be shorter, got {} bytes of {}",
+            only.text.len(),
+            long.len()
+        );
+        assert!(
+            only.text.contains("public report shortened"),
+            "the reader must be told the report was shortened, got {:?}",
+            &only.text[only.text.len().saturating_sub(80)..]
+        );
+    }
+
+    /// Cutting a report must not split a UTF-8 character: the preview lands on
+    /// a boundary even when the byte window falls inside a multi-byte glyph.
+    #[test]
+    fn a_shortened_report_never_splits_a_character() {
+        let text = "决策".repeat(MAX_MATERIAL_BYTES);
+        let preview = public_preview(&text, MAX_MATERIAL_BYTES);
+        assert!(
+            preview.len() <= text.len(),
+            "the preview cannot be longer than the text it previews"
+        );
+        // `chars()` panics on nothing, but a split character would have produced
+        // replacement characters at the join; a valid string round-trips.
+        assert_eq!(
+            preview.chars().filter(|c| *c == '\u{fffd}').count(),
+            0,
+            "a preview must not introduce replacement characters"
+        );
+    }
+}

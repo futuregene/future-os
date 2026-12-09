@@ -49,6 +49,17 @@ const mockRemote = {
   switchDesktop: jest.fn(async () => {}),
   listSettingsModels: jest.fn(async () => [{ id: "same", provider: "one" }, { id: "same", provider: "two" }]),
   listProviders: jest.fn(async () => providers),
+  getFusionSettings: jest.fn(async () => ({
+    revision: 1,
+    enabled: false,
+    configuration: {
+      version: 3,
+      panel: [],
+      moderator: { model: "future/default", thinking_level: "default" },
+      step_timeout_secs: 120,
+      run_timeout_secs: 600,
+    },
+  })),
   listInstalledSkills: jest.fn(async () => [...installed]),
   listAvailableSkills: jest.fn(async () => [{ id: "skill", name: "Skill", description: "", latestVersion: "1.2.0" }, { id: "new", name: "New", description: "", latestVersion: "1.0" }]),
   installSkill: jest.fn(async () => {}),
@@ -248,6 +259,37 @@ test("the device page configures the desktop, and keeps the phone's own rows out
   expect(mockRemote.updateDesktopSettings).toHaveBeenCalledWith({ autoTitleFirstTurn: false });
   expect(stored.autoTitleFirstTurn).toBe(false);
   expect(toggle("desktopSettings.autoTitleFirstTurn").props.value).toBe(false);
+});
+
+test("the reply page writes the choice-card switch the desktop's agent reads", async () => {
+  await openReply();
+  // Unset means off: a phone that drew the switch as on would teach the agent a
+  // fence the desktop is not drawing.
+  expect(toggle("desktopSettings.choiceCards").props.value).toBe(false);
+  await act(async () => toggle("desktopSettings.choiceCards").props.onChange(true));
+  expect(mockRemote.updateDesktopSettings).toHaveBeenCalledWith({ choiceCards: true });
+  expect(stored.choiceCards).toBe(true);
+  expect(toggle("desktopSettings.choiceCards").props.value).toBe(true);
+});
+
+test("the fusion editor opens on a desktop that advertises it, and is named for an older one", async () => {
+  mockRemote.capabilities = new Set(["desktop_settings_v1"]);
+  await act(async () => tree.update(createElement(SettingsScreen, deviceProps)));
+  await flush();
+  // Without the capability the row still exists but says why it is inert: a
+  // missing row would read as "this desktop has no such page".
+  const capped = link("desktopSettings.fusion");
+  expect(capped.props.disabled).toBe(true);
+  expect(capped.props.description).toBe("desktopSettings.updateDesktop");
+
+  mockRemote.capabilities = new Set(["desktop_settings_v1", "fusion_settings_v1"]);
+  await act(async () => tree.update(createElement(SettingsScreen, deviceProps)));
+  await flush();
+  expect(link("desktopSettings.fusion").props.disabled).toBe(false);
+  await act(async () => link("desktopSettings.fusion").props.onPress());
+  await flush();
+  // The editor replaced the index: the other device pages are no longer listed.
+  expect(link("desktopSettings.storage")).toBeUndefined();
 });
 
 test("reloads a desktop-originated change", async () => {

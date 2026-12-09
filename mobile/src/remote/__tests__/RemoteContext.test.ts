@@ -1067,6 +1067,18 @@ describe("RemoteProvider over several desktops", () => {
     await expect(remote.downloadAttachment({} as DownloadInfo)).rejects.toThrow("not_connected");
     await expect(remote.generateTitle("a-1", "en")).rejects.toThrow("not_connected");
     await expect(remote.createWorkspace("/tmp/w", "w")).rejects.toThrow("not_connected");
+    // The send queue has nothing to read without a desktop, and every verb on it
+    // refuses rather than pretending a run was cancelled or released.
+    await expect(remote.getQueue("s1")).resolves.toEqual({ acks: [], rows: [] });
+    await expect(remote.cancelQueuedRun("s1", "q1")).rejects.toThrow("not_connected");
+    await expect(remote.releaseQueuedRun("s1", "q1")).rejects.toThrow("not_connected");
+    await expect(remote.editQueuedRun("s1", "q1", "text")).rejects.toThrow("not_connected");
+    // The commit sheet's reads and the fusion/reasoning fetches are the same:
+    // a screen that showed an empty history here would read as "no commits".
+    await expect(remote.listGitCommits()).rejects.toThrow("not_connected");
+    await expect(remote.getGitCommit("4c1a7e2")).rejects.toThrow("not_connected");
+    await expect(remote.resolveReasoning("run", 0)).resolves.toBeNull();
+    await expect(remote.abortSession("b-1")).rejects.toThrow("not_connected");
   });
 
   test("unpairing tells the open machine and drops the pairing", async () => {
@@ -1128,6 +1140,11 @@ describe("RemoteProvider over several desktops", () => {
     await act(async () => { await commands!.renameWorkspace("w1", "  Renamed  "); });
     await act(async () => { await commands!.setWorkspacePinned("w1", true); });
     await act(async () => { await commands!.deleteWorkspace("w1"); });
+    await act(async () => { await commands!.archiveSession("b-1", "t-b-1"); });
+    await act(async () => { await commands!.restoreSession("b-1", "t-b-1"); });
+    await act(async () => { await commands!.abortSession("b-1"); });
+    await act(async () => { await commands!.archiveWorkspace("w1"); });
+    await act(async () => { await commands!.restoreWorkspace("w1"); });
 
     const sent = office.requests.map((record) => record.command);
     expect(sent).toEqual(expect.arrayContaining([
@@ -1137,10 +1154,22 @@ describe("RemoteProvider over several desktops", () => {
       { type: "rename_workspace", workspaceId: "w1", name: "Renamed" },
       { type: "set_workspace_pinned", workspaceId: "w1", pinned: true },
       { type: "delete_workspace", workspaceId: "w1", deleteScope: "active" },
+      { type: "archive_session", sessionId: "b-1", threadId: "t-b-1" },
+      { type: "restore_session", sessionId: "b-1", threadId: "t-b-1" },
+      // Stop-and-archive names the row's session so the host stops that run,
+      // not whichever conversation this phone has open.
+      { type: "abort", sessionId: "b-1" },
+      // Shelving a workspace addresses the machine's list, not a session.
+      { type: "archive_workspace", workspaceId: "w1" },
+      { type: "restore_workspace", workspaceId: "w1" },
     ]));
     // The workspace verbs address the machine's list, not one of its sessions.
     expect(office.requests.filter((r) => r.command.type === "set_workspace_pinned")[0]!.sessionId)
       .toBe("list");
+    expect(office.requests.filter((r) => r.command.type === "restore_workspace")[0]!.sessionId)
+      .toBe("list");
+    expect(office.requests.filter((r) => r.command.type === "abort")[0]!.sessionId)
+      .toBe("b-1");
     expect(commandsFor("desktop_1")).not.toContain("delete_session");
     // Every accepted command is followed by the machine's own catalogue being
     // re-read: a push can be lost, and the row has to show what the host took.
