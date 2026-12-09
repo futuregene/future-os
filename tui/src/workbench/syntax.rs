@@ -1571,6 +1571,16 @@ mod tests {
             .any(|(run, kind)| run == text && *kind == token)
     }
 
+    /// The token runs of a line a lexer already produced — the form a
+    /// continuation line has to be read in, since its state came from the line
+    /// above (`highlight` starts a fresh lexer per call).
+    fn line_tokens(line: &Line) -> Vec<(String, Token)> {
+        line.runs()
+            .into_iter()
+            .filter_map(|(text, token)| token.map(|token| (text.to_string(), token)))
+            .collect()
+    }
+
     #[test]
     fn rust_declarations_strings_numbers_and_comments_split_apart() {
         let line = "pub fn main(x: u32) -> String { let s = \"hi\"; 1 } // done";
@@ -1925,5 +1935,224 @@ mod tests {
         assert_eq!(line.text(), "just text");
         assert!(line.spans().is_empty());
         assert_eq!(line.runs(), vec![("just text", None)]);
+    }
+
+    // ─── one arm per language and per continuation ─────────────────────────
+
+    /// JavaScript, C and C++ each have a spec of their own; a keyword of their
+    /// own is what proves the spec was picked rather than the C-like default
+    /// (which has no keywords at all).
+    #[test]
+    fn javascript_c_and_cpp_find_their_own_keywords() {
+        for (path, line, keyword) in [
+            ("app.js", "const x = 1;", "const"),
+            ("app.c", "int x = 1;", "int"),
+            ("app.cpp", "class A {};", "class"),
+        ] {
+            let got = tokens(path, line);
+            assert!(
+                has(path, line, keyword, Token::Keyword),
+                "{path}: {keyword:?} should be a keyword, got {got:?}"
+            );
+        }
+    }
+
+    /// An unterminated `/* … ` comments the rest of its line and, on the next
+    /// line, comments up to the closing marker — after which the code resumes.
+    #[test]
+    fn an_open_block_comment_runs_to_its_close_on_a_later_line() {
+        let lines = highlight("a.rs", "/* one\nstill two */ let x = 1;");
+        assert_eq!(lines.len(), 2, "two lines in, two lines out");
+        assert_eq!(
+            line_tokens(&lines[0]),
+            vec![("/* one".to_string(), Token::Comment)],
+            "the unclosed comment should own the whole first line"
+        );
+        let second = line_tokens(&lines[1]);
+        assert!(
+            second.contains(&("still two */".to_string(), Token::Comment)),
+            "the continuation should close on its own line, got {second:?}"
+        );
+        assert!(
+            second.contains(&("let".to_string(), Token::Keyword)),
+            "the code after the close should be read again, got {second:?}"
+        );
+
+        // Two lines later still: the resumed line has no close either, so it is
+        // commented whole and the state survives a third line.
+        let long = highlight("a.rs", "/* one\nstill two\nlet x = 1; */");
+        assert_eq!(
+            line_tokens(&long[1]),
+            vec![("still two".to_string(), Token::Comment)],
+            "a line with no close is one comment run"
+        );
+        assert_eq!(
+            line_tokens(&long[2]),
+            vec![("let x = 1; */".to_string(), Token::Comment)],
+            "the closing line is commented up to its marker"
+        );
+    }
+
+    /// A block comment that closes on the line it opens on is one comment
+    /// run, and the rest of the line is still code.
+    #[test]
+    fn a_block_comment_that_closes_on_its_line_leaves_the_rest_alone() {
+        let got = tokens("a.rs", "/* x */ let y = 2;");
+        assert!(
+            got.contains(&("/* x */".to_string(), Token::Comment)),
+            "the closed comment should be one run, got {got:?}"
+        );
+        assert!(
+            got.contains(&("let".to_string(), Token::Keyword)),
+            "the code after it should still be read, got {got:?}"
+        );
+    }
+
+    /// An unterminated string carries the lexer into the next line, where the
+    /// opening line's text is painted as a string up to its end.
+    #[test]
+    fn an_unterminated_string_continues_on_the_next_line() {
+        let lines = highlight("a.rs", "let s = \"abc\nabc\";");
+        let first = line_tokens(&lines[0]);
+        assert!(
+            first.contains(&("\"abc".to_string(), Token::String)),
+            "the open literal should be a string run, got {first:?}"
+        );
+        let second = line_tokens(&lines[1]);
+        assert!(
+            second.contains(&("abc\"".to_string(), Token::String)),
+            "the second line should start inside the literal, got {second:?}"
+        );
+
+        // A literal that stays open for another line keeps the string state:
+        // the middle line is string from its first byte to its last.
+        let long = highlight("a.rs", "let s = \"abc\nmore\nabc\";");
+        assert_eq!(
+            line_tokens(&long[1]),
+            vec![("more".to_string(), Token::String)],
+            "a still-open literal owns the whole line"
+        );
+        assert_eq!(
+            line_tokens(&long[2]),
+            vec![("abc\"".to_string(), Token::String)],
+            "the closing line starts inside the literal"
+        );
+    }
+
+    /// C and C++ treat a preprocessor line as one marker: the whole line is an
+    /// attribute, whatever it contains.
+    #[test]
+    fn a_c_preprocessor_line_is_one_marker() {
+        let got = tokens("a.c", "#include <stdio.h>");
+        assert_eq!(
+            got,
+            vec![("#include <stdio.h>".to_string(), Token::Attribute)],
+            "a directive should be one attribute run"
+        );
+    }
+
+    /// A Python string prefix belongs to the literal, and a triple-quoted
+    /// literal takes its three quotes with it.
+    #[test]
+    fn a_python_prefix_keeps_its_triple_quoted_literal() {
+        let got = tokens("a.py", "s = f\"\"\"x\"\"\"");
+        assert!(
+            got.contains(&("f\"\"\"x\"\"\"".to_string(), Token::String)),
+            "the prefixed literal should be one string run, got {got:?}"
+        );
+    }
+
+    /// A TOML table header with no closing bracket is not a table header: the
+    /// line falls through to the ordinary key/value reading.
+    #[test]
+    fn a_toml_header_without_a_bracket_falls_through() {
+        let got = runs("a.toml", "[package");
+        assert_eq!(
+            got,
+            vec![("[package".to_string(), None)],
+            "an unterminated header is read as plain text, not as a Type run"
+        );
+    }
+
+    /// A YAML document marker is a comment to the end of its three characters,
+    /// and the rest of the line is still read.
+    #[test]
+    fn a_yaml_document_marker_is_a_comment() {
+        let got = tokens("a.yaml", "--- name: x");
+        assert_eq!(
+            got,
+            vec![("---".to_string(), Token::Comment)],
+            "the marker is the only token: a document marker clears the key head"
+        );
+        let whole: String = runs("a.yaml", "--- name: x")
+            .into_iter()
+            .map(|(text, _)| text)
+            .collect();
+        assert_eq!(
+            whole, "--- name: x",
+            "no character of the line may be dropped"
+        );
+    }
+
+    /// An HTML attribute may be single-quoted: the quote pair is one string.
+    #[test]
+    fn an_html_attribute_may_be_single_quoted() {
+        let got = tokens("a.html", "<a href='x'>y</a>");
+        assert!(
+            got.contains(&("'x'".to_string(), Token::String)),
+            "the quoted value should be a string run, got {got:?}"
+        );
+    }
+
+    /// An exponent's sign belongs to the number: `1e+9` is one literal.
+    #[test]
+    fn an_exponent_sign_belongs_to_the_number() {
+        let got = tokens("a.rs", "let n = 1e+9;");
+        assert!(
+            got.contains(&("1e+9".to_string(), Token::Number)),
+            "the exponent should be one number run, got {got:?}"
+        );
+    }
+
+    /// `${…}` is one variable token, braces included.
+    #[test]
+    fn a_braced_shell_variable_is_one_token() {
+        let got = tokens("a.sh", "echo ${HOME}/x");
+        assert!(
+            got.contains(&("${HOME}".to_string(), Token::Type)),
+            "a braced variable should be one Type run, got {got:?}"
+        );
+    }
+
+    /// A backslash escapes the character after it, which may be multibyte:
+    /// the run keeps both bytes and the closing quote still closes.
+    #[test]
+    fn an_escaped_multibyte_character_is_skipped_whole() {
+        let got = tokens("a.rs", "let s = \"a\\éc\";");
+        assert!(
+            got.contains(&("\"a\\éc\"".to_string(), Token::String)),
+            "the escaped character should stay inside the literal, got {got:?}"
+        );
+    }
+
+    /// `resume` with nothing open consumes nothing — the guard `run` relies on
+    /// when the previous line closed its comment or string.
+    #[test]
+    fn resuming_with_nothing_open_consumes_nothing() {
+        let mut scan = Scan {
+            text: "let x = 1;",
+            spec: spec(Language::Rust),
+            spans: Vec::new(),
+            state: State::Normal,
+            head: true,
+            depth: 0,
+            in_tag: false,
+        };
+        assert_eq!(scan.resume(), Some(0), "a normal state should resume at 0");
+        assert!(
+            scan.spans.is_empty(),
+            "nothing was open, so nothing should be painted: {:?}",
+            scan.spans
+        );
     }
 }

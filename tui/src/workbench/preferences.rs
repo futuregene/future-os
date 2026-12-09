@@ -642,6 +642,172 @@ pub fn preference_label(row: PreferenceRow, lang: Language) -> &'static str {
 mod tests {
     use super::*;
 
+    // ─── the pieces a settings file is made of ─────────────────────────────
+
+    /// Both sides of the layout toggle swap: the panel knows only two places.
+    #[test]
+    fn the_sidebar_toggle_swaps_its_two_sides() {
+        assert_eq!(
+            SidebarPosition::Right.next(),
+            SidebarPosition::Left,
+            "a right rail toggles to the left"
+        );
+        assert_eq!(
+            SidebarPosition::Left.next(),
+            SidebarPosition::Right,
+            "a left rail toggles back to the right"
+        );
+    }
+
+    /// Every action's id is the one the bindings file spells, and every id is
+    /// its own: a shared id would make one action's chord silently rebind
+    /// another.
+    #[test]
+    fn every_action_id_is_unique_and_round_trips() {
+        let ids: Vec<&'static str> = ACTIONS.iter().map(|action| action.id()).collect();
+        let mut unique = ids.clone();
+        unique.sort_unstable();
+        unique.dedup();
+        assert_eq!(unique.len(), ids.len(), "two actions share an id: {ids:?}");
+        for action in ACTIONS {
+            let id = action.id();
+            assert_eq!(
+                Action::from_id(id),
+                Some(action),
+                "the id {id:?} should read back as the action it names"
+            );
+        }
+    }
+
+    /// A chord is read through the overrides and falls back to the action's own
+    /// default — the two halves `label` and `is_default` are built on.
+    #[test]
+    fn a_key_answers_the_override_before_the_default() {
+        let mut keys = Keybindings::default();
+        let default = Action::Palette.default_key();
+        assert_eq!(
+            keys.key(Action::Palette),
+            default,
+            "with no override, the default"
+        );
+        keys.bind(Action::Palette, "ctrl+j").expect("a free chord");
+        assert_eq!(keys.key(Action::Palette), "ctrl+j", "the override wins");
+        assert_eq!(
+            keys.label(Action::Palette),
+            "ctrl+j",
+            "the label is the chord"
+        );
+        assert!(
+            !keys.is_default(Action::Palette),
+            "a rebound action is not default"
+        );
+    }
+
+    /// Binding a chord an action already owns changes nothing: it is not a
+    /// conflict with itself, so no override appears.
+    #[test]
+    fn binding_an_action_to_its_own_chord_is_a_no_op() {
+        let mut keys = Keybindings::default();
+        let chord = Action::Palette.default_key();
+        keys.bind(Action::Palette, chord)
+            .expect("its own chord is valid");
+        assert!(
+            keys.overrides.is_empty(),
+            "no override should be written for a chord it already had: {:?}",
+            keys.overrides
+        );
+        assert!(
+            keys.is_default(Action::Palette),
+            "it is still the default chord"
+        );
+    }
+
+    /// A bindings file that cannot be read, is not JSON, or is not an object
+    /// reads as the defaults rather than failing the start-up.
+    #[test]
+    fn an_unreadable_bindings_file_reads_as_the_defaults() {
+        let dir = tempfile::tempdir().expect("a scratch directory");
+        let missing = dir.path().join("not-there.json");
+        let restored = Keybindings::load(&missing);
+        assert_eq!(
+            restored.key(Action::Palette),
+            Action::Palette.default_key(),
+            "a missing file keeps the defaults"
+        );
+
+        let broken = dir.path().join("broken.json");
+        std::fs::write(&broken, b"{ not json").expect("write the broken file");
+        let restored = Keybindings::load(&broken);
+        assert_eq!(
+            restored.key(Action::Palette),
+            Action::Palette.default_key(),
+            "invalid JSON keeps the defaults"
+        );
+
+        let list = dir.path().join("list.json");
+        std::fs::write(&list, b"[\"ctrl+j\"]").expect("write the list file");
+        let restored = Keybindings::load(&list);
+        assert_eq!(
+            restored.key(Action::Palette),
+            Action::Palette.default_key(),
+            "a JSON array is not a bindings object"
+        );
+    }
+
+    /// An entry that names no action, or names one with a non-string chord, is
+    /// skipped: a hand-edited file must not lose the rest of its bindings.
+    #[test]
+    fn an_entry_that_names_nothing_is_skipped() {
+        let dir = tempfile::tempdir().expect("a scratch directory");
+        let path = dir.path().join("keys.json");
+        std::fs::write(
+            &path,
+            br#"{"noSuchAction": "ctrl+j", "help": 3, "commandPalette": "ctrl+j"}"#,
+        )
+        .expect("write the bindings file");
+        let restored = Keybindings::load(&path);
+        assert_eq!(
+            restored.key(Action::Palette),
+            "ctrl+j",
+            "the one valid entry still lands"
+        );
+        assert_eq!(
+            restored.overrides.len(),
+            1,
+            "the two unusable entries are skipped: {:?}",
+            restored.overrides
+        );
+    }
+
+    /// A path with no parent has no directory to create; the save reports the
+    /// write failure instead of panicking on the missing parent.
+    #[test]
+    fn a_save_to_a_path_with_no_parent_reports_the_failure() {
+        let keys = Keybindings::default();
+        let error = keys
+            .save(Path::new("/"))
+            .expect_err("a directory is not a bindings file");
+        assert!(
+            !error.is_empty(),
+            "the failure should carry the platform's own sentence: {error:?}"
+        );
+    }
+
+    /// Saving into a directory that does not exist yet creates it: the settings
+    /// path is `~/.future/tui/keybindings.json`, and its parent may be fresh.
+    #[test]
+    fn a_save_creates_the_directory_it_writes_into() {
+        let dir = tempfile::tempdir().expect("a scratch directory");
+        let nested = dir.path().join("a").join("b").join("keys.json");
+        let mut keys = Keybindings::default();
+        keys.bind(Action::Palette, "ctrl+j").expect("a free chord");
+        keys.save(&nested).expect("the save creates its parent");
+        let shown = nested.display().to_string();
+        assert!(nested.is_file(), "the file should exist at {shown}");
+        let restored = Keybindings::load(&nested);
+        assert_eq!(restored.key(Action::Palette), "ctrl+j", "and read back");
+    }
+
     #[test]
     fn overrides_are_conflict_free_and_round_trip() {
         let mut keys = Keybindings::default();
@@ -838,12 +1004,12 @@ mod tests {
             if action.default_key().is_empty() {
                 continue;
             }
+            let chord = action.default_key();
             for other in &ACTIONS[index + 1..] {
                 assert_ne!(
-                    action.default_key(),
+                    chord,
                     other.default_key(),
-                    "{action:?} and {other:?} both default to {}",
-                    action.default_key()
+                    "{action:?} and {other:?} both default to {chord}"
                 );
             }
         }
