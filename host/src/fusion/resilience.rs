@@ -441,6 +441,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_panel_timeout_constructor_is_classified_as_a_panel_timeout() {
+        // The panel budget is reported as its own kind so callers can distinguish a
+        // timed-out panel from an exhausted output allowance or a transport fault.
+        let error = panel_timeout();
+        assert_eq!(failure_kind(&error), FailureKind::PanelTimeout);
+    }
+
+    #[test]
     fn repeated_provider_outages_back_off_without_unbounded_delay() {
         let mut state = Cooldown::after_failure(None, FailureKind::Transient);
         assert_eq!(state.delay, Duration::from_secs(15));
