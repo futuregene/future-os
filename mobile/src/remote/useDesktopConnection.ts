@@ -110,10 +110,12 @@ export interface DesktopConnectionOptions {
    * This machine ended the pairing — deliberately, or because the platform
    * revoked this device's credentials.
    *
-   * Both are definitive and neither is a connection problem: the phone must
-   * drop the desktop instead of offering a retry that can never succeed. The
-   * runtime decides how (see `RemoteContext`), because removing a pairing is
-   * the app's business rather than one connection's.
+   * Both are definitive and neither is a connection problem: no retry can
+   * succeed, so the connection settles on `revoked` (the pairing-expired page)
+   * rather than on a failure that offers one. The app is told as well (see
+   * `RemoteContext`), because what the phone's pages do about an ended pairing
+   * — keep the machine so it can be removed, or report it — is the app's
+   * business rather than one connection's.
    */
   onUnpaired?(): void;
   /**
@@ -809,6 +811,10 @@ export function useDesktopConnection({
    * pairing it no longer has, and hands out a fresh JWT for one it does. A
    * refresh rotates nothing here (the platform issues no new refresh token), so
    * a successful check costs one request and changes nothing.
+   *
+   * A refusal is the ending itself: the connection settles on `revoked`, the
+   * same state the host's own notice would have left it in, so the screens name
+   * the pairing as over instead of offering a retry that cannot work.
    */
   const verificationRef = useRef<string | null>(null);
   useEffect(() => {
@@ -828,7 +834,14 @@ export function useDesktopConnection({
     if (!verifyPairing) return;
     void verifyPairing(current).catch((failure) => {
       if (classifyError(failure) !== "authTerminal") return;
-      // Definitive: this device is not paired to that desktop any more.
+      // Definitive: this device is not paired to that desktop any more, and the
+      // platform has just said so. The connection settles on the same terminal
+      // state the host's own `unpaired` notice produces, so the pages say
+      // 配对已失效 (and offer the way out) instead of offering a retry the
+      // platform will keep refusing — the pairing was revoked while the phone
+      // was away, so no notice ever arrived to say it.
+      setPhase("revoked");
+      setError("credentials_revoked");
       onUnpaired?.();
     });
   }, [credentialsRef, onUnpaired, phase, verifyPairing]);

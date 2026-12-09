@@ -365,10 +365,14 @@ function ReadyAppShell({
   // persisted community preference has arrived.
   const communityEdition = !appSettingsReady || appSettings.communityEdition;
   // Whether the account holds a live token-plan subscription: `null` while it
-  // is unknown (signed out, community edition, platform unreachable), and
-  // unknown must not lock anything. The composer greys out catalogue models the
-  // platform reserves for subscribers (only `future-free` today).
-  const futureSubscription = useFutureSubscription(futureSessionStatus === "authenticated" && !communityEdition);
+  // is unknown (signed out, platform unreachable), and unknown must not lock
+  // anything. The composer greys out catalogue models the platform reserves for
+  // subscribers (only `future-free` today). This is entitlement, not a billing
+  // surface: the community edition still reads it for a signed-in account, so
+  // models the plan pays for but the catalogue does not recommend stay in the
+  // picker; balance and plan rows remain hidden by `communityEdition` where
+  // they are rendered.
+  const futureSubscription = useFutureSubscription(futureSessionStatus === "authenticated");
   const subscriptionActive = futureSubscription?.active ?? null;
   // Remote desktops (client role). Enabled for the whole session: the merged
   // conversation list is the chat section's own list, so a peer appearing must

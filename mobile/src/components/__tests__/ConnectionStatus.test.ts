@@ -233,4 +233,7 @@ test("a machine's own dot wears the same palette, and standby is never green", (
   expect(machineDotColor({ status: "connecting" }, lightColors)).toBe(lightColors.warningDot);
   expect(machineDotColor({ status: "preparing" }, lightColors)).toBe(lightColors.warningDot);
   expect(machineDotColor({ status: "offline" }, lightColors)).toBe(lightColors.danger);
+  // An ended pairing is red like an absent machine: neither changes on its own,
+  // and the yellow would say "still being reached".
+  expect(machineDotColor({ status: "revoked" }, lightColors)).toBe(lightColors.danger);
 });

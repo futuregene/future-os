@@ -273,7 +273,10 @@ fn lower_messages(request: &ModelRequest, replay_reasoning: bool) -> Vec<Value> 
                     "tool_call_id": tool_call_id,
                     "content": result,
                 })),
-                ContentBlock::Text { text } => content.push(json!({"type": "text", "text": text})),
+                ContentBlock::Text { text } if !text.is_empty() => {
+                    content.push(json!({"type": "text", "text": text}))
+                }
+                ContentBlock::Text { .. } => {}
                 ContentBlock::Image { image_url } => {
                     if let Some(url) = image_url.url {
                         content.push(json!({"type": "image_url", "image_url": {"url": url}}));
@@ -636,6 +639,33 @@ mod tests {
             .expect("tool input should finish");
         assert_eq!(arguments["path"], "/tmp/data.json");
         assert_eq!(arguments["content"], r#"{"metadata":{"version":1}}"#);
+    }
+
+    #[test]
+    fn image_only_message_omits_the_empty_text_part() {
+        let target = chat_target(OpenAiChatConfig::default(), GenerationConfig::default());
+        let request = ModelRequest {
+            model: "kimi-k3.1-pro".into(),
+            system_prompt: String::new(),
+            messages: vec![crate::types::AgentMessage::new_user(
+                "user",
+                json!([
+                    {"type": "text", "text": ""},
+                    {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}
+                ]),
+            )],
+            tools: Vec::new(),
+        };
+
+        let body = OpenAiChatAdapter.build_body(&target, &request).unwrap();
+
+        assert_eq!(
+            body["messages"][0]["content"],
+            json!([{
+                "type": "image_url",
+                "image_url": {"url": "data:image/png;base64,AAAA"}
+            }])
+        );
     }
 
     #[test]

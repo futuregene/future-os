@@ -36,11 +36,12 @@ development and distribution maintenance.
 - Sessions support pin, rename, single delete, and multi-select batch delete;
   workspaces can be deleted wholesale (including their sessions; files inside
   the desktop's workspace directory are not deleted), and workspace
-  collapse state survives restarts. In a batch, a pinned conversation is left
-  out on the **workspace** and **conversation** pages, where it is a shortcut
-  lifted above the groups and a group's select-all must not sweep it up — and is
-  an ordinary tickable row on the **recent** page, which opens no shortcut
-  section of its own.
+  collapse state survives restarts. In a batch a pinned conversation is tickable
+  on every page: a pin decides where the row is drawn — above the groups — not
+  that it cannot be deleted, and leaving it out made the rows a reader pinned on
+  purpose the only ones the batch could not address. A workspace's own
+  "select sessions" reaches the conversations pinned inside it too, which its
+  heading already counts.
 - The "new conversation" button asks a different question on each page. The
   **workspaces** and **recent** pages both list both kinds of conversation, so it
   opens on that choice first (workspace / chat, workspace in force, with that

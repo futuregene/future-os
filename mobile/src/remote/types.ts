@@ -31,6 +31,8 @@ export {
   modelThinkingLevels,
   defaultThinkingLevelForModel,
   resolveModelThinkingLevel,
+  isModelPickerVisible,
+  localizedModelDescription,
   THINKING_LEVELS,
   DEFAULT_THINKING_LEVEL,
   RemoteSessionUsage,

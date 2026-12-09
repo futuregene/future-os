@@ -230,6 +230,20 @@ export interface DesktopSettings {
   autoConnectRemote: boolean;
   hiddenModels: string[];
   /**
+   * Platform models the user turned on beyond the recommended set
+   * (`provider/id`). The picker lists a platform model when it is recommended
+   * **or** listed here, and never when it is in `hiddenModels`. Absent on an
+   * older desktop that predates the shortened picker; read it as empty.
+   */
+  enabledModels?: string[];
+  /**
+   * Models the signed-in account's plan pays for (bare ids, e.g. `future-free`).
+   * Account state rather than a setting: the host answers it alongside the
+   * snapshot so the phone's switches can read a plan model as on. Absent or
+   * empty whenever no plan is active, which adds nothing and hides nothing.
+   */
+  entitledModels?: string[];
+  /**
    * Offer a fitting skill before sending a message (PRD v1.6 §3). On by
    * default, so an older desktop that omits it must not read as "off".
    */
@@ -409,6 +423,18 @@ export interface RemoteModel {
   /** Whether the model's input modality accepts images (agent catalogue). */
   supportsImages?: boolean;
   /**
+   * The platform recommends this model, so the picker lists it without the user
+   * turning it on. Absent on an older host, which read as "not recommended" —
+   * the picker then falls back to what it can see rather than offering more.
+   */
+  recommended?: boolean;
+  /**
+   * Curated positioning blurb from the platform catalogue, in the account's two
+   * shipped languages; absent for built-in and user-configured models.
+   */
+  description?: string;
+  descriptionEn?: string;
+  /**
    * The levels this model offers, in display order. The host sends the list
    * already resolved: always non-empty, always starting with `"default"`, and
    * every other entry is a wire value sent verbatim (`"off"` disables thinking
@@ -425,6 +451,54 @@ export interface RemoteModel {
    * older one.
    */
   defaultThinkingLevel?: string | null;
+}
+
+/**
+ * The model's curated blurb in the active UI language, falling back to the
+ * other variant when the preferred one is missing so a row is never left blank.
+ * Trimmed; `null` when neither variant is present.
+ */
+export function localizedModelDescription(
+  model: Pick<RemoteModel, "description" | "descriptionEn">,
+  language: string | undefined,
+): string | null {
+  const preferred = language === "en" ? model.descriptionEn : model.description;
+  const fallback = language === "en" ? model.description : model.descriptionEn;
+  return preferred?.trim() || fallback?.trim() || null;
+}
+
+/**
+ * Whether the picker lists this model.
+ *
+ * The host answers this same rule for a paired device
+ * (`host/src/remote_host/business/settings.rs`), so the phone's model sheet can
+ * render its list directly. The settings page is the place that shows every
+ * model, including the ones this returns false for: it needs the rule to draw
+ * each switch in the position the picker would honour.
+ */
+export function isModelPickerVisible(
+  model: Pick<RemoteModel, "id" | "provider" | "recommended" | "isDefault">,
+  visibility: {
+    hiddenModels: string[];
+    enabledModels?: string[];
+    entitledModels?: string[];
+  },
+): boolean {
+  const key = modelReference(model);
+  if (visibility.hiddenModels.includes(key))
+    return false;
+  // A model the user connected themselves is theirs to see; the platform's
+  // recommendation policy does not reach it.
+  if (model.provider !== "future")
+    return true;
+  const entitled = visibility.entitledModels ?? [];
+  return Boolean(model.isDefault)
+    || Boolean(model.recommended)
+    || (visibility.enabledModels ?? []).includes(key)
+    // The platform sends bare ids (`future-free`); a qualified key is accepted
+    // too, so a change on either side of that contract cannot hide a paid model.
+    || entitled.includes(model.id)
+    || entitled.includes(key);
 }
 
 /** Stable agent model identifier; model ids are only unique within a provider. */

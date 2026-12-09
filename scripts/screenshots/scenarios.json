@@ -6510,6 +6510,88 @@
             "shot": "m-pending-approval.png"
           }
         ]
+      },
+      "pairing-ended-zh": {
+        "_comment": "The desktop deleted this pairing, or the platform stopped renewing its credentials: `?revoked=1` is that ending. The phone keeps the machine (dropping its registration used to take the app's own pages with it — a reader in a conversation landed on the QR screen, whose back arrow is gone because a cold start has nothing behind it) and the list says what happened, with 解除设备配对 as the one action that cleans it up. The assertion is the point: the paired page, not the scan screen.",
+        "query": "?revoked=1",
+        "lang": "zh-CN",
+        "ready": "/配对已失效/.test(document.body.innerText)",
+        "steps": [
+          {
+            "wait": 900
+          },
+          {
+            "eval": "(() => { const label = ['稍后再说', 'Not now'].map(text => document.querySelector(`[aria-label=\"${text}\"]`)).find(Boolean); if (label) label.click(); return label ? 'dismissed the update prompt' : 'no update prompt'; })()"
+          },
+          {
+            "wait": 1400
+          },
+          {
+            "eval": "(() => {\n  const text = document.body.innerText || '';\n  for (const wanted of ['配对已失效', '解除设备配对', 'PA001'])\n    if (!text.includes(wanted)) throw new Error('the ended pairing is not named with its way out: missing ' + wanted + ': ' + text.slice(0, 300));\n  // The reported defect: the app used to fall back to the QR screen, which is\n  // a cold start and has no back arrow, so the reader could not get back.\n  if (text.includes('连接桌面端')) throw new Error('the ended pairing fell back to the scan screen: ' + text.slice(0, 300));\n  if (text.includes('将二维码放入取景框')) throw new Error('the scanner is still on screen: ' + text.slice(0, 300));\n  return 'paired page: 配对已失效, 解除设备配对, PA001';\n})()"
+          },
+          {
+            "shot": "m-pairing-ended-zh.png"
+          }
+        ]
+      },
+      "pairing-ended-devices-zh": {
+        "_comment": "The same ending seen on the paired list (`?revoked=1&single=1`): the machine is still a row — it is the phone's record of a computer, not the credential — and the row says 配对已失效 instead of 未连接, because nothing on the other side is coming back. Its gear is disabled and its trash still works, which is how the registration goes away.",
+        "query": "?revoked=1&single=1",
+        "lang": "zh-CN",
+        "ready": "/配对已失效/.test(document.body.innerText)",
+        "steps": [
+          {
+            "wait": 900
+          },
+          {
+            "eval": "(() => { const label = ['稍后再说', 'Not now'].map(text => document.querySelector(`[aria-label=\"${text}\"]`)).find(Boolean); if (label) label.click(); return label ? 'dismissed the update prompt' : 'no update prompt'; })()"
+          },
+          {
+            "wait": 1200
+          },
+          {
+            "tap": "桌面选择"
+          },
+          {
+            "wait": 1500
+          },
+          {
+            "tap": "管理已配对的桌面…"
+          },
+          {
+            "wait": 2000
+          },
+          {
+            "eval": "(() => {\n  const text = document.body.innerText || '';\n  if (!text.includes('已配对的桌面端')) throw new Error('not on the paired list: ' + text.slice(0, 200));\n  if (!text.includes('配对已失效')) throw new Error('the row still calls an ended pairing something else: ' + text.slice(0, 300));\n  if (text.includes('未连接')) throw new Error('an ended pairing reads as merely offline: ' + text.slice(0, 300));\n  return 'row says 配对已失效';\n})()"
+          },
+          {
+            "shot": "m-pairing-ended-devices-zh.png"
+          }
+        ]
+      },
+      "pairing-ended-en": {
+        "_comment": "The same ending in English and the dark theme (`?revoked=1&single=1`): “Pairing expired” with “Unpair device”, on the paired page rather than the QR screen.",
+        "query": "?revoked=1&single=1",
+        "lang": "en-US",
+        "appearance": "dark",
+        "ready": "/Pairing expired/.test(document.body.innerText)",
+        "steps": [
+          {
+            "wait": 900
+          },
+          {
+            "eval": "(() => { const label = ['稍后再说', 'Not now'].map(text => document.querySelector(`[aria-label=\"${text}\"]`)).find(Boolean); if (label) label.click(); return label ? 'dismissed the update prompt' : 'no update prompt'; })()"
+          },
+          {
+            "wait": 1400
+          },
+          {
+            "eval": "(() => {\n  const text = document.body.innerText || '';\n  for (const wanted of ['Pairing expired', 'Unpair device', 'PA001'])\n    if (!text.includes(wanted)) throw new Error('the ended pairing is not named with its way out: missing ' + wanted + ': ' + text.slice(0, 300));\n  if (text.includes('Connect to your desktop')) throw new Error('the ended pairing fell back to the scan screen: ' + text.slice(0, 300));\n  if (text.includes('Point the camera at the QR code')) throw new Error('the scanner is still on screen: ' + text.slice(0, 300));\n  return 'paired page: Pairing expired, Unpair device, PA001';\n})()"
+          },
+          {
+            "shot": "m-pairing-ended-en.png"
+          }
+        ]
       }
     },
     "ready": "!!document.querySelector('[aria-label=\"稍后再说\"]') || document.body.innerText.includes('工作区')",
