@@ -1317,6 +1317,61 @@ Two consequences the lane has to live with, both now recorded:
    else, or the number is a draw from a distribution. The honest target is the named-row ledger
    with every row either covered or exempted, which is what this file already is.
 
+## Wave 64: the branch merged instead of rebased — and the standalone suite is not stable at the tip
+
+`dev-huichen` now carries its own coverage tests for `fusion.rs`'s file tools
+(`mod inner_tool_tests`: `the_inner_file_tools_serve_the_committed_snapshot`,
+`the_inner_file_tools_are_refused_outside_a_child_consultation`), added while this branch carried
+`inner_execution_tests` at the same place in the file. Replaying 36 commits through `git rebase`
+conflicted twice on `fusion.rs` (once per commit that touches that module region), so the branch was
+**merged** instead — one three-way merge, no conflict, both modules kept:
+
+```
+5bc150dd1  Merge remote-tracking branch 'origin/dev-huichen' into test/cov2-agent-fusion
+```
+
+A rebase was attempted first and abandoned at the second conflict; that attempt's local resolution
+(drop my overlapping snapshot test) did **not** land, so the tree deliberately keeps both:
+
+| test | module | note |
+| --- | --- | --- |
+| `the_inner_file_tools_serve_the_committed_snapshot` | `inner_tool_tests` (upstream) | asserts the tools read the copied snapshot |
+| `an_admitted_child_reads_only_the_snapshot_its_run_recorded` | `inner_execution_tests` (mine) | asserts the snapshot is the *admitted step's*, reached through `inner_execution` |
+
+They overlap — upstream's covers "the tools serve a snapshot", mine covers "the admission chooses
+which one" — and the overlap is recorded here rather than resolved silently. Dropping mine is a
+candidate for the next wave; keeping it does not inflate the metric, because both run inside
+`#[cfg(test)]` bodies that the product-row metric excludes.
+
+### Numbers at the merged tip
+
+```
+r23 @ 5bc150dd1:  agent/src DA:0 = 1 901 / 99 196  (98.084 %)
+                  product 1 723 / 53 573 = 96.784 %   test-only 178 / 45 623 = 99.610 %
+                  lib 3 285 passed / 0 failed / 7 ignored in 148.02 s, 12 targets rc=0
+```
+
+`DA:0` is unchanged at 1 901 although the tree grew 143 test-only rows: upstream's new tests cover
+rows that this lane had already covered, and the product denominator is identical (53 573).
+
+### The standalone suite is unstable at this tip — unattributed
+
+After the merge:
+
+| run | outcome |
+| --- | --- |
+| lane (`measure5.sh`, 12 targets) | **green**, 3 285 / 0 / 7, 148.02 s |
+| standalone `cargo test -p future-agent --lib` | **1 failed** (3 284 passed, 234.38 s) — the failing test's name was lost to a `grep` in my own pipeline, so it is not identified |
+| standalone again | **hung** past ten minutes at `2175/3292`, killed by hand; no `test result` line |
+| `sandbox::tests::hydrate` alone | 4 passed, 5.06 s — the neighbourhood of test #2175 is not the culprit |
+
+So the branch is verified by the lane, `fmt --check` and `clippy --all-targets -D warnings`, but it
+is **not** verified by two consecutive standalone suite runs at this tip, and the two failures are
+unattributed. Recording that as an open defect rather than folding it into "green": the previous
+waves' flakes (`fusion_tests` answering `pending` on an empty `fusion.db`, the 20 ms
+`connection_tests` timing assertion) are the known suspects, and the merge brought 36 commits of
+other lanes' tests into the same binary.
+
 ## Wave 63: what the remaining 1 901 rows actually are — a class split, and the fusion-inner deadlock
 
 No test this wave; the two candidate seams both turned out to be unreachable, and the second one
