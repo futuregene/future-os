@@ -175,6 +175,27 @@ mod tests {
         assert!(error.contains("another conversation"), "{error}");
     }
 
+    /// Starting a waiting message now is a decision the staleness rule does not
+    /// take away: the Agent is asked to run it, and the same conversation/session
+    /// addressing as every other queue verb applies.
+    #[tokio::test]
+    async fn starting_a_waiting_message_now_reaches_the_agent_for_that_session() {
+        let (_home, thread) = seeded("queue-release");
+        let mock = crate::agent_bridge::test_support::mock_agent();
+
+        release_queued_run(&thread.id, "run_waiting")
+            .await
+            .expect("the waiting row starts now");
+
+        let sent = mock.requests_of("release_queued_run");
+        assert_eq!(sent.len(), 1, "one release reached the Agent");
+        assert_eq!(sent[0].run_id, "run_waiting");
+        assert_eq!(
+            sent[0].session_id, "agent-session",
+            "in the conversation's own session, not the thread id"
+        );
+    }
+
     /// A correction changes the words where the row waits: it is not a removal
     /// and a re-send, which would enter at the back of the queue, after messages
     /// the reader wrote later. The answer the row already carries is left alone
