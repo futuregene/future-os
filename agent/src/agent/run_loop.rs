@@ -9176,4 +9176,292 @@ mod tests {
             "the moderator's own turn is not marked as a delivered answer"
         );
     }
+    /// A cut mid-tool-call still has to close every call out.
+    ///
+    /// When the output budget is spent *while tool calls are being streamed*, the
+    /// run continues with another request -- but those calls were never executed and
+    /// their arguments may be partial. Every tool_call_id must still get a result or
+    /// the continuation request is rejected (HTTP 400), so the calls are answered
+    /// with a note saying they were skipped. The same note goes to the client, which
+    /// renders a failed-but-not-soft-failed tool row rather than a spinner that never
+    /// resolves.
+    ///
+    /// The handler must not run: the calls were not executed, and saying so while
+    /// executing them anyway would be the worst of both readings.
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn a_tool_call_cut_by_the_output_limit_is_closed_out_unexecuted() {
+        let provider = ScriptedProvider::new(vec![
+            Script::Events(vec![
+                ev_text("prefix"),
+                ev_toolcall_start(0, "call-cut", "cut_tool", "{\"partial\":"),
+                ev_toolcall_end(),
+                ModelStreamEvent::Finish {
+                    reason: FinishReason::Length,
+                    usage: None,
+                },
+            ]),
+            Script::Events(vec![ev_text(" suffix"), ev_stop()]),
+        ]);
+        // Keep the default retry budget: the continuation switch is gated on
+        // `output_continuation && (fusion_inner || max_retries > 0)`, so zeroing it
+        // here would disable the very continuation under test.
+        let mut loop_ = Loop::new(provider, "mock").with_output_continuation(true);
+        loop_.tools = vec![crate::types::AgentTool {
+            def: crate::types::ToolDef {
+                tool_type: "function".into(),
+                function: crate::types::FunctionDef {
+                    name: "cut_tool".into(),
+                    description: "must not run".into(),
+                    parameters: serde_json::json!({}),
+                },
+            },
+            // Never invoked: the run is asserted to skip the call. If it were
+            // invoked, the execute path would emit this handler's output with
+            // `error: None`, which the single-event assertion below rules out.
+            handler: answered_fusion_tool,
+            guidelines: vec![],
+        }];
+
+        let events = std::sync::Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let (answer, messages) = loop_
+            .run_streaming_with_messages(
+                user_messages("hi"),
+                &StreamContext::default(),
+                noop_on_text,
+                {
+                    let events = events.clone();
+                    move |event| events.lock().push(event)
+                },
+                None,
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(
+            answer, "prefix suffix",
+            "the continuation completes the answer the cut interrupted"
+        );
+
+        let note = "[Tool execution skipped — cut_tool was not executed because output limit reached (continuing)]";
+        let events = events.lock();
+        let finishes: Vec<_> = events
+            .iter()
+            .filter_map(|e| match e {
+                RunEvent::ToolExecutionFinished {
+                    name,
+                    output,
+                    error,
+                    exit_code,
+                    is_soft_fail,
+                    ..
+                } if name == "cut_tool" => {
+                    Some((output.clone(), error.clone(), *exit_code, *is_soft_fail))
+                }
+                _ => None,
+            })
+            .collect();
+        // Exactly one finish, and it says "skipped". An executed call would instead
+        // emit its handler's output with `error: None`, and emitting both would leave
+        // a client with a spinner that resolves twice.
+        assert_eq!(
+            finishes.len(),
+            1,
+            "the skipped call produces exactly one client-visible finish"
+        );
+        let finished = finishes.into_iter().next().unwrap();
+        assert_eq!(finished.0, note);
+        assert_eq!(
+            finished.1.as_deref(),
+            Some(note),
+            "the client is told the call was skipped, not that it succeeded"
+        );
+        assert_eq!(finished.2, None, "nothing ran, so there is no exit code");
+        assert_eq!(
+            finished.3, None,
+            "a skipped call is not a soft failure: soft failure invites a retry"
+        );
+
+        let placeholder = messages
+            .iter()
+            .find(|m| m.role == "tool" && m.name == "cut_tool")
+            .expect("every tool_call_id gets a result, or the continuation is rejected");
+        let ContentBlock::ToolResult {
+            tool_call_id,
+            content,
+            is_error,
+        } = &placeholder.content[0]
+        else {
+            panic!("the placeholder is a tool result");
+        };
+        assert_eq!(tool_call_id, "call-cut");
+        assert_eq!(content, note);
+        assert!(
+            !is_error,
+            "the placeholder is not an error result: the arguments were never judged"
+        );
+    }
+
+    /// A fusion stage whose stream goes silent without a terminal frame fails as a
+    /// *stage* timeout, not as a generic disconnect.
+    ///
+    /// The distinction is what tells an operator whether the provider stopped or the
+    /// stage's own budget ran out: the message carries the stage and its deadline
+    /// wording, the run is marked truncated with `fusion_stage_timeout` as the
+    /// detector, and the client sees a model error rather than an empty answer. Its
+    /// control is right below: the same silence *after* a terminal frame is not a
+    /// failure at all.
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn a_silent_fusion_stage_fails_as_a_stage_timeout() {
+        let stalled = Script::PartialThenStall(vec![ev_text("partial report")]);
+        // The handler is irrelevant here: the stage deadline fires before any tool
+        // call exists, so the tool is never reached.
+        let (loop_, _home, _work) =
+            fusion_parent_loop(ScriptedProvider::new(vec![stalled]), answered_fusion_tool);
+        let events = std::sync::Arc::new(parking_lot::Mutex::new(Vec::new()));
+
+        let result = loop_
+            .run_streaming_with_messages(
+                user_messages("hi"),
+                &StreamContext::default(),
+                noop_on_text,
+                {
+                    let events = events.clone();
+                    move |event| events.lock().push(event)
+                },
+                None,
+            )
+            .await;
+
+        let (answer, messages) = result.expect("a truncated turn is reported, not thrown");
+        let events = events.lock();
+        let emitted = events
+            .iter()
+            .find_map(|e| match e {
+                RunEvent::Model(ModelStreamEvent::Error { message }) => Some(message.clone()),
+                _ => None,
+            })
+            .expect("the client is told the stream failed");
+        assert!(
+            emitted.contains("[FUSION_STAGE_TIMEOUT]"),
+            "the diagnosis names the stage budget, not the transport: {emitted}"
+        );
+        assert!(
+            emitted.contains("routing stage deadline expired"),
+            "each stage has its own deadline wording, and routing's says its budget expired: {emitted}"
+        );
+        assert!(
+            loop_
+                .stream_incomplete
+                .load(std::sync::atomic::Ordering::SeqCst),
+            "the run is marked incomplete, so a client does not record a finished turn"
+        );
+        assert_eq!(
+            answer, "",
+            "the partial reply is not presented as the run's answer"
+        );
+        let kept = messages
+            .iter()
+            .find(|m| m.role == "assistant")
+            .expect("the partial reply stays in the history");
+        assert_eq!(
+            kept.text(),
+            "partial report",
+            "the prefix is kept even though it is not the answer: losing it would lose work"
+        );
+    }
+
+    /// The control for the test above.
+    ///
+    /// The same silence after a *terminal* frame is not a failure: usage that arrives
+    /// after a finish must not turn an already completed answer into a failed or
+    /// replayed run. Without this, the assertion above would also hold for a loop that
+    /// failed every stalled stream regardless of whether the answer was already complete.
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn silence_after_a_terminal_frame_still_completes_the_answer() {
+        let stalled = Script::PartialThenStall(vec![
+            ev_toolcall_start(0, "c1", "fusion", "{}"),
+            ev_toolcall_end(),
+            ModelStreamEvent::Finish {
+                reason: FinishReason::Stop,
+                usage: None,
+            },
+        ]);
+        let (loop_, _home, _work) =
+            fusion_parent_loop(ScriptedProvider::new(vec![stalled]), answered_fusion_tool);
+
+        let (answer, _messages) = loop_
+            .run_streaming_with_messages(
+                user_messages("hi"),
+                &StreamContext::default(),
+                noop_on_text,
+                |_| {},
+                None,
+            )
+            .await
+            .expect("a terminal frame is not failed by trailing silence");
+
+        assert_eq!(
+            answer, "the moderator's answer",
+            "the turn completed at its terminal frame and delivered the consultation's answer"
+        );
+    }
+
+    /// A closed fusion run with nothing but the `fusion` tool.
+    ///
+    /// The tempdirs are returned because the loop's scope holds a store opened in
+    /// one of them: dropping them early would delete the directory under a live
+    /// connection.
+    fn fusion_parent_loop(
+        provider: Arc<ScriptedProvider>,
+        handler: crate::types::ToolHandler,
+    ) -> (Loop, tempfile::TempDir, tempfile::TempDir) {
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let workspace = work.path().to_path_buf();
+        let mut loop_ = Loop::new(provider, "mock");
+        loop_.tools = vec![crate::types::AgentTool {
+            def: crate::types::ToolDef {
+                tool_type: "function".into(),
+                function: crate::types::FunctionDef {
+                    name: "fusion".into(),
+                    description: String::new(),
+                    parameters: serde_json::json!({}),
+                },
+            },
+            handler,
+            guidelines: vec![],
+        }];
+        loop_.fusion_context = Some(crate::fusion::ContextScope::Parent {
+            parent: future_fusion::Parent {
+                database_id: "db-1".into(),
+                session_id: "session-1".into(),
+                run_id: "run-1".into(),
+                tool_call_id: String::new(),
+            },
+            parent_request: None,
+            user_images: std::sync::Arc::new(future_fusion::UserImages::default()),
+            answer_only: false,
+            workspace: workspace.clone(),
+            store: future_fusion::Store::open(home.path()).unwrap(),
+            sandbox: std::sync::Arc::new(crate::sandbox::ResolvedSandbox::disabled(
+                &workspace.to_string_lossy(),
+            )),
+            cancelled: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        });
+        (loop_, home, work)
+    }
+
+    fn answered_fusion_tool(
+        _args: serde_json::Value,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = anyhow::Result<String>> + Send>> {
+        Box::pin(async move {
+            Ok(serde_json::json!({
+                "status": "completed",
+                "has_conclusion": true,
+                "final_answer": "the moderator's answer",
+                "fusion_run_id": "disc-2",
+            })
+            .to_string())
+        })
+    }
 }
