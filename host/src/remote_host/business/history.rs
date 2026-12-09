@@ -1066,15 +1066,21 @@ mod tests {
         let sink = RecordingSink::default();
         mock.script("get_reasoning", false, json!(null), "reasoning unavailable");
 
-        super::execute(
-            &IncomingCmd {
-                cmd_type: "get_reasoning".into(),
-                id: "reasoning".into(),
-                session_id: "sess-reasoning".into(),
-                run_id: "run-reasoning".into(),
-                ..Default::default()
-            },
-            &sink,
+        // Reasoning is a lean-feed verb: the gate above answers a client that
+        // never declared the feed, so the arm is only reachable inside a lean
+        // request — `in_request` is that scope, without a process-wide flag.
+        crate::remote_host::lean::in_request(
+            true,
+            super::execute(
+                &IncomingCmd {
+                    cmd_type: "get_reasoning".into(),
+                    id: "reasoning".into(),
+                    session_id: "sess-reasoning".into(),
+                    run_id: "run-reasoning".into(),
+                    ..Default::default()
+                },
+                &sink,
+            ),
         )
         .await;
 
@@ -1082,7 +1088,7 @@ mod tests {
         assert!(!ok, "a reasoning failure is not an empty answer: {value}");
         assert_eq!(value, json!(null));
         assert!(
-            error.unwrap_or_default().contains("get_reasoning"),
+            error.unwrap_or_default().contains("reasoning unavailable"),
             "the Agent's reason reaches the client instead of an empty answer"
         );
     }
@@ -1228,6 +1234,100 @@ mod tests {
                     .and_then(|event| event["idx"].as_i64())
                     .unwrap_or(0),
             "what survives is a contiguous tail, not a hole: {value}"
+        );
+    }
+
+    /// A client that never declared the lean feed is refused the verb rather than
+    /// given a reasoning answer it did not ask the transport for — the gate is
+    /// what keeps a heavy read off an undeclared connection.
+    #[tokio::test]
+    async fn a_reasoning_read_is_refused_outside_a_lean_request() {
+        use crate::remote::test_support::RecordingSink;
+        use crate::test_support::agent::TestHome;
+        use future_remote_protocol::IncomingCmd;
+
+        let _home = TestHome::new("bridge-history-reasoning-gate");
+        let sink = RecordingSink::default();
+
+        crate::remote_host::lean::in_request(
+            false,
+            super::execute(
+                &IncomingCmd {
+                    cmd_type: "get_reasoning".into(),
+                    id: "reasoning-gate".into(),
+                    session_id: "sess-gate".into(),
+                    run_id: "run-gate".into(),
+                    ..Default::default()
+                },
+                &sink,
+            ),
+        )
+        .await;
+
+        let (ok, value, error) = sink.last();
+        assert!(!ok);
+        assert_eq!(value, serde_json::Value::Null);
+        assert!(
+            error
+                .unwrap_or_default()
+                .contains("Unsupported command: get_reasoning"),
+            "an undeclared connection is told the verb is unavailable"
+        );
+    }
+
+    /// A first paint whose Agent page carries no events has no start to report:
+    /// the budgeted trim returns nothing to start from, so `startIdx` is left off
+    /// instead of being set to a guess a client would seek to.
+    #[tokio::test]
+    async fn a_first_paint_without_events_leaves_the_start_unset() {
+        use crate::remote::test_support::RecordingSink;
+        use crate::test_support::agent::{mock_agent, TestHome};
+        use future_remote_protocol::IncomingCmd;
+        use serde_json::json;
+
+        let _home = TestHome::new("history-first-paint-empty");
+        let mock = mock_agent();
+        let sink = RecordingSink::default();
+        mock.default_data(
+            "get_state",
+            json!({
+                "agentInstanceId": "agent-test",
+                "activeRun": {"runId": "run-empty", "lastEventIdx": 5_000},
+            }),
+        );
+        mock.script(
+            "get_events_since",
+            true,
+            json!({
+                "events": [],
+                "watermark": 5_000,
+                "projection": { "cursor": 4_999 },
+                "hasMore": false
+            }),
+            "",
+        );
+
+        super::execute(
+            &IncomingCmd {
+                cmd_type: "get_events_since".into(),
+                id: "paint-empty".into(),
+                session_id: "sess-empty".into(),
+                run_id: "run-empty".into(),
+                chunked_read: true,
+                limit: 3,
+                since_idx: -1,
+                ..Default::default()
+            },
+            &sink,
+        )
+        .await;
+
+        let (ok, value, error) = sink.last();
+        assert!(ok, "{error:?}");
+        assert_eq!(value["events"].as_array().map(Vec::len), Some(0), "{value}");
+        assert!(
+            value.get("startIdx").is_none(),
+            "an empty page names no start: {value}"
         );
     }
 
