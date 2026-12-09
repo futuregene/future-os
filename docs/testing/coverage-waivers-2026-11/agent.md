@@ -1248,6 +1248,48 @@ Two consequences the lane has to live with, both now recorded:
    else, or the number is a draw from a distribution. The honest target is the named-row ledger
    with every row either covered or exempted, which is what this file already is.
 
+## Wave 53: the fusion child-execution guard chain
+
+Head `4faae4745` on `test/cov2-agent-fusion` (rebased on `dev-huichen` @ `0ffa7656e`'s tip), Rust
+1.99.1, macOS arm64. **`DA:0` = 2135 of 98184 executable lines (97.826 %), 210 files**, 12 test
+targets, every one `rc=0`, lib suite **3262 passed / 0 failed / 7 ignored** in 152.68 s; lcov
+`/tmp/agent2r5/r14.info`, driver `measure5.sh`, logs `r14.*.log`, wall **246 s**.
+
+`fusion::inner_execution` had **no caller in any test**, so its whole guard chain was dark. It is
+the only place a Fusion child run's identity is checked, and every refusal in it is a way an
+unrelated session could otherwise inherit another consultation's model, thinking level or tool
+scope. Three tests in `fusion::inner_execution_tests` admit a real consultation through the
+product path (`prepare` → `ready` → `claim`, asserting the claim hands back the run as `running`),
+record steps with `record_step`, and walk each refusal:
+
+| input | refusal |
+|---|---|
+| no `fusionRunId` | `Ok(None)` — an ordinary child run is untouched |
+| unknown run | `Fusion run not found` |
+| run without `stepId` | `Fusion step identity is missing` |
+| unknown step | `Fusion step not found` |
+| cancelled run, its own step | `Fusion is not active` |
+| other session / other run / other model | `Fusion child execution differs from recorded step` |
+| other thinking level | `thinking level differs from configured policy` |
+| step recorded without settings | `generation settings are missing` |
+| no snapshot on disk | error (a child is never given a scope) |
+| matching step + manifest | admitted: thinking level echoed, `snapshot.root` is the recorded one |
+
+The admitted case asserts the two policy consequences as well: an unscoped consultation offers
+**no** file tools, and the `analyzing` phase **does** see the parent's images. `file_tools_allowed`
+is pinned separately: scope required, first report only (`report_revision == 0`), and only
+`analyzing`/`reviewing` — a moderator stage never investigates.
+
+Isolated coverage run (`cargo llvm-cov -p future-agent --lib -- inner_execution_tests`) covers
+`fusion.rs` **458–501**; the full lane takes the file **128 → 94 (−34)**. Per-file delta r13 → r14
+is `fusion.rs` −34, `rpc/commands/observability.rs` −17 (merged work from the host lane, not
+claimed here), `sandbox/mcp_storage.rs` −2, `sandbox/rules.rs` −2 — **net −55, of which −34 is
+this wave**.
+
+**Suite timing at this head:** 152.68 s (inside the lane) and **137.96 s** (direct rerun), both
+green — the fastest run this campaign has recorded, and still 15 % above the 120 s gate. Two
+consecutive green runs at the tip, as the lane's protocol asks.
+
 ## Wave 51: a shared-home race, and the one command nothing ever called
 
 Head `d5ce2a2c0` on `test/cov2-agent-fusion` (cut from `dev-huichen` @ `e7b538175`), Rust
