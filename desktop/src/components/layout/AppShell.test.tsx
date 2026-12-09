@@ -621,6 +621,7 @@ function resetStore(overrides: Record<string, unknown> = {}) {
       archiveDialog: null,
       batchDeleteDialog: null,
       confirmArchive: vi.fn(async () => {}),
+      confirmBatchArchive: vi.fn(async () => {}),
       deleteDialog: null,
       renameDialog: null,
       requestArchive: vi.fn(async () => {}),
@@ -4358,6 +4359,102 @@ describe("app shell restore and shelf actions", () => {
     const view = mount(<AppShell />);
     act(() => rail().onDeleteArchivedWorkspace!(workWorkspace));
     expect(workspaceDialogFns.openDelete).toHaveBeenCalledWith(workWorkspace, "archived");
+    view.unmount();
+  });
+});
+
+describe("app shell archive follow-ups", () => {
+  it("confirms a conversation archive and a batch archive from the dialogs", async () => {
+    const view = mount(<AppShell />);
+    const dialogs = () => children.appShellDialogs as { onConfirmArchiveThread: () => void; onConfirmBatchArchive: () => void };
+
+    await act(async () => {
+      dialogs().onConfirmArchiveThread();
+      await Promise.resolve();
+    });
+    expect(mocks.store.threadDialogs.confirmArchive, "the shell's own confirm is what the dialog runs").toHaveBeenCalled();
+
+    await act(async () => {
+      dialogs().onConfirmBatchArchive();
+      await Promise.resolve();
+    });
+    expect(mocks.store.threadDialogs.confirmBatchArchive).toHaveBeenCalled();
+    view.unmount();
+  });
+
+  it("opens the storage tab of settings from an archive prompt", () => {
+    const view = mount(<AppShell />);
+    act(() => (children.appShellDialogs as { onOpenArchiveSettings: () => void }).onOpenArchiveSettings());
+    expect(children.settingsDialog, "the archive's settings are the storage tab, not the page's first tab").toMatchObject({ initialTab: "storage", open: true });
+    view.unmount();
+  });
+
+  it("says an archive happened when the background sweep reports one", () => {
+    const view = mount(<AppShell />);
+    mocks.emit.mockClear();
+    act(() => tauri("auto-archive-completed")({ cleanupEnabled: false, count: 2, idleDays: 30 }));
+    expect(mocks.emit).toHaveBeenCalledWith("archive-changed", undefined);
+    expect(mocks.emit).toHaveBeenCalledWith("toast", expect.objectContaining({ tone: "info" }));
+    view.unmount();
+  });
+
+  it("clears the run-log notice once when the archive applies the cleanup", async () => {
+    mocks.store.appSettings = {
+      ...(mocks.store.appSettings as Record<string, unknown>),
+      archiveGuideSeen: true,
+      archiveRunLogCleanup: true,
+      archiveRunLogNoticeSeen: false,
+    };
+    const view = mount(<AppShell />);
+
+    await act(async () => {
+      await rail().onArchiveWorkspace(workWorkspace);
+    });
+    const prompt = () => children.appShellDialogs as { archiveWorkspaceDialog: { cleanupNotice: boolean } | null; onConfirmArchiveWorkspace: () => void };
+    expect(prompt().archiveWorkspaceDialog?.cleanupNotice, "the first archive explains the cleanup").toBe(true);
+
+    mocks.changeSettings.mockClear();
+    await act(async () => {
+      prompt().onConfirmArchiveWorkspace();
+      await Promise.resolve();
+    });
+    expect(mocks.changeSettings).toHaveBeenCalledWith({ archiveRunLogNoticeSeen: true });
+    expect(mocks.changeSettings, "a guide already seen is not marked again").not.toHaveBeenCalledWith({ archiveGuideSeen: true });
+    view.unmount();
+  });
+
+  it("reports a workspace archive the backend refused", async () => {
+    mocks.hooks.archiveWorkspace = vi.fn(async () => {
+      throw new Error("still running");
+    });
+    mocks.emit.mockClear();
+    const view = mount(<AppShell />);
+
+    await act(async () => {
+      await rail().onArchiveWorkspace(workWorkspace);
+    });
+
+    expect(mocks.emit).toHaveBeenCalledWith("toast", { message: "still running", tone: "error" });
+    expect(mocks.refreshStore, "a refused archive does not re-read the list").not.toHaveBeenCalledWith(undefined, { archivedWorkspaceIds: ["w-t2"] });
+    view.unmount();
+  });
+
+  it("dismisses and accepts the archive guide from the rail", () => {
+    const view = mount(<AppShell />);
+    const guide = () => rail().archiveGuide;
+    expect(guide().visible, "the guide is not offered before anything was archived").toBe(false);
+
+    act(() => rail().onShowArchiveGuide!());
+    expect(guide().visible, "the shell can raise the guide on request").toBe(true);
+
+    act(() => guide().onDismiss());
+    expect(guide().visible, "dismissing accepts it once").toBe(false);
+
+    act(() => rail().onShowArchiveGuide!());
+    act(() => rail().onChange("remote"));
+    act(() => guide().onView());
+    expect(guide().visible, "accepting closes it too").toBe(false);
+    expect(rail().active, "the guide's own call to action lands on the conversation list").toBe("chat");
     view.unmount();
   });
 });
