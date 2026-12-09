@@ -1666,3 +1666,7 @@ gate; run the full suite off the per-turn path.
   tests are written but unmerged, carried by three commits (`3df7b4679`, `bf46294b3`,
   `380612c3c`) that need their author — or the PR sweep — to land before this lane's
   numbers include them.
+  **Correction, minutes later:** the paragraph above was true when written and is not
+  any more — `test/cov2-host-fixture` was merged into `dev-huichen` as `48b5483ee`
+  immediately afterwards, so `fixture.rs` and `execute_tests.rs` are on the integration
+  branch now. The three commits landed through that merge; no follow-up is needed.
