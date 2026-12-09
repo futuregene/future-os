@@ -887,3 +887,74 @@ fn the_bundle_thread_is_drawn_broken() {
             .collect::<Vec<_>>()
     );
 }
+
+/// The two sentences a failed read can be shown with are the function's own,
+/// not a caller's: `git` missing is a fact about the reader's computer (there is
+/// nothing in the repository to fix), while any other spawn failure keeps the
+/// error the system gave.
+#[test]
+fn a_missing_git_and_a_refused_spawn_each_have_their_own_sentence() {
+    assert_eq!(
+        describe(&std::io::Error::from(std::io::ErrorKind::NotFound)),
+        "Git is not installed on this computer.",
+        "a missing git is named as a missing git"
+    );
+    assert_eq!(
+        describe(&std::io::Error::other("permission denied")),
+        "Git could not be started: permission denied",
+        "any other spawn failure keeps the system's own words"
+    );
+}
+
+/// A read that failed is shown with git's own words, trimmed but not rewritten:
+/// they are content (a wrong directory, a corrupt index), and an empty message
+/// still owes the reader a sentence rather than a blank sheet.
+#[test]
+fn a_failed_read_is_shown_gits_own_words_or_a_sentence_when_it_had_none() {
+    let quiet = Output {
+        stdout: String::new(),
+        stderr: "  \n".to_string(),
+        success: false,
+    };
+    assert_eq!(
+        failure(&quiet),
+        "Git failed without a message.",
+        "silence is explained, not painted as an empty error"
+    );
+    let loud = Output {
+        stdout: String::new(),
+        stderr: "  fatal: not a git repository  \n".to_string(),
+        success: false,
+    };
+    assert_eq!(
+        failure(&loud),
+        "fatal: not a git repository",
+        "git's words travel verbatim, trimmed of the whitespace around them"
+    );
+}
+
+/// The pipe cap: a read past the limit keeps draining (so the child is never
+/// blocked on a full pipe) but marks the result unusable, and it keeps exactly
+/// the bytes that fitted instead of dropping the whole read.
+#[test]
+fn a_pipe_past_the_limit_is_drained_marked_and_cut_at_the_limit() {
+    let (text, overflowed) = read_bounded(&mut &b"one\ntwo\n"[..]);
+    assert_eq!(text, "one\ntwo\n");
+    assert!(
+        !overflowed,
+        "a read well under the cap is usable as it stands"
+    );
+
+    let mut over = std::io::Read::take(std::io::repeat(b'x'), OUTPUT_LIMIT as u64 + 4096);
+    let (text, overflowed) = read_bounded(&mut over);
+    assert!(overflowed, "a read past the cap is marked unusable");
+    assert_eq!(
+        text.len(),
+        OUTPUT_LIMIT,
+        "exactly the bytes that fitted are kept, not the whole read"
+    );
+    assert!(
+        text.bytes().all(|byte| byte == b'x'),
+        "the kept prefix is the input's own bytes"
+    );
+}

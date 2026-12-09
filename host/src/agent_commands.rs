@@ -832,4 +832,127 @@ mod tests {
         assert_ne!(first, second, "monotonic sequence separates same-ms ids");
         assert!(first.starts_with("desktop_"));
     }
+
+    /// The four queued-run builders. Each is a pure function of its arguments,
+    /// so the assertion is the whole wire message: a field dropped here is a
+    /// prompt that reaches the agent with the wrong text or the wrong answer.
+    #[test]
+    fn queued_run_commands_carry_only_the_fields_their_verb_names() {
+        let cancel = cancel_queued_run_command("run-7".into(), "sess-1".into());
+        assert_eq!(
+            (
+                cancel.r#type.as_str(),
+                cancel.session_id.as_str(),
+                cancel.run_id.as_str()
+            ),
+            ("cancel_queued_run", "sess-1", "run-7"),
+            "cancel names the run and the session it waits in"
+        );
+        assert_eq!(
+            (cancel.message.as_str(), cancel.choice.is_none()),
+            ("", true),
+            "a cancel carries no words and no answer"
+        );
+
+        let release = release_queued_run_command("run-8".into(), "sess-2".into());
+        assert_eq!(
+            (
+                release.r#type.as_str(),
+                release.session_id.as_str(),
+                release.run_id.as_str()
+            ),
+            ("release_queued_run", "sess-2", "run-8"),
+            "release names the run it starts now"
+        );
+        assert_eq!(
+            (release.message.as_str(), release.choice.is_none()),
+            ("", true),
+            "release carries no words and no answer"
+        );
+
+        let edit = edit_queued_run_command("run-9".into(), "  new words  ".into(), "sess-3".into());
+        assert_eq!(
+            (
+                edit.r#type.as_str(),
+                edit.session_id.as_str(),
+                edit.run_id.as_str()
+            ),
+            ("edit_queued_run", "sess-3", "run-9"),
+            "the text-only edit names the run it corrects"
+        );
+        assert_eq!(
+            edit.message, "  new words  ",
+            "the words travel verbatim — trimming is the store's decision, not the builder's"
+        );
+        assert!(
+            edit.choice.is_none(),
+            "a text-only edit must leave the accepted answer untouched, got {:?}",
+            edit.choice
+        );
+    }
+
+    #[test]
+    fn a_choice_bearing_edit_carries_the_card_answer_and_the_words_together() {
+        let choice = future_rpc::payloads::QueuedRunChoice {
+            mode: "multi".into(),
+            title: "Which branches?".into(),
+            options: vec![
+                future_rpc::payloads::QueuedRunChoiceOption {
+                    id: "main".into(),
+                    label: "main".into(),
+                },
+                future_rpc::payloads::QueuedRunChoiceOption {
+                    id: "dev".into(),
+                    label: "dev".into(),
+                },
+            ],
+            selected_ids: vec!["dev".into(), "main".into()],
+        };
+        let cmd = edit_queued_run_command_with_choice(
+            "run-10".into(),
+            "deploy [Which branches? → dev, main]".into(),
+            "sess-4".into(),
+            Some(choice),
+        );
+        assert_eq!(
+            (
+                cmd.r#type.as_str(),
+                cmd.run_id.as_str(),
+                cmd.session_id.as_str()
+            ),
+            ("edit_queued_run", "run-10", "sess-4"),
+            "a choice-bearing edit is the same verb as the text-only one"
+        );
+        let wire = cmd.choice.expect("the answer travels with the words");
+        assert_eq!(
+            (wire.mode.as_str(), wire.title.as_str()),
+            ("multi", "Which branches?"),
+            "the card's shape and question survive the round trip"
+        );
+        assert_eq!(
+            wire.options
+                .iter()
+                .map(|o| (o.id.as_str(), o.label.as_str()))
+                .collect::<Vec<_>>(),
+            vec![("main", "main"), ("dev", "dev")],
+            "every offered option travels, in card order"
+        );
+        assert_eq!(
+            wire.selected_ids,
+            vec!["dev".to_string(), "main".to_string()],
+            "the picks keep the order they were picked, not the card's order"
+        );
+
+        let none = edit_queued_run_command_with_choice(
+            "run-11".into(),
+            "typo fixed".into(),
+            "sess-5".into(),
+            None,
+        );
+        assert!(
+            none.choice.is_none(),
+            "None means the edit does not touch the answer, got {:?}",
+            none.choice
+        );
+    }
 }
