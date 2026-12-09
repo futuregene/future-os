@@ -2205,4 +2205,50 @@ mod queue_tests {
             "17 read scopes should be reported, got {rejection:#}"
         );
     }
+
+    /// The consultation's own tool surface is exactly four read-only probes over
+    /// the frozen snapshot. It is what a consulting model may call, so a fifth
+    /// tool — or one that could write — is a scope change, not an addition.
+    #[test]
+    fn the_inner_tool_surface_is_four_read_only_probes() {
+        let tools = inner_tools();
+        let names: Vec<&str> = tools
+            .iter()
+            .map(|tool| tool.def.function.name.as_str())
+            .collect();
+        assert_eq!(names, vec!["read", "ls", "glob", "grep"], "{names:?}");
+        for (tool, required) in tools.iter().zip(["path", "path", "pattern", "pattern"]) {
+            let name = &tool.def.function.name;
+            assert!(
+                !tool.def.function.description.trim().is_empty(),
+                "`{name}` needs a description the model can choose on"
+            );
+            let schema = &tool.def.function.parameters;
+            assert_eq!(schema["type"], "object", "`{name}` schema: {schema}");
+            if name == "ls" {
+                // Listing the snapshot root is the one call that needs no path.
+                assert!(schema["properties"]["path"].is_object(), "{schema}");
+            } else {
+                assert_eq!(schema["required"][0], required, "`{name}` schema: {schema}");
+            }
+        }
+    }
+
+    /// Outside a consultation there is no snapshot to read, and each probe says
+    /// so rather than reaching for the filesystem the parent run is in.
+    #[test]
+    fn the_consultation_probes_refuse_to_run_outside_a_consultation() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("a runtime");
+        for tool in inner_tools() {
+            let name = tool.def.function.name.clone();
+            let outcome = runtime.block_on((tool.handler)(json!({"path": ".", "pattern": "."})));
+            let error = outcome.expect_err(&format!("`{name}` must refuse outside a consultation"));
+            assert!(
+                format!("{error:#}").contains("Read-only Fusion context missing"),
+                "`{name}` should report the missing context, got {error:#}"
+            );
+        }
+    }
 }
