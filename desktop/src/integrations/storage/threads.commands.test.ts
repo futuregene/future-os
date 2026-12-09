@@ -49,9 +49,9 @@ interface Case {
 
 const CASES: Case[] = [
   {
-    args: { deleteScope: "all", workspaceId: "w-1" },
+    args: { deleteScope: "archived", workspaceId: "w-1" },
     command: "workspace_delete_summary",
-    run: () => workspaceDeleteSummary("w-1", "all"),
+    run: () => workspaceDeleteSummary("w-1", "archived"),
     what: "a delete summary is scoped to the workspace and the scope asked for",
   },
   {
