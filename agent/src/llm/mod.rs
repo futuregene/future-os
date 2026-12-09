@@ -3412,6 +3412,58 @@ mod tests {
         );
     }
 
+    /// Anthropic's api-key auth carries the protocol version on every request,
+    /// and a compatible endpoint reached with that auth scheme has no protocol
+    /// block to read it from. The documented default is what keeps such a
+    /// gateway working — and the route's own `anthropic-version` still must not
+    /// stand in front of it.
+    #[tokio::test]
+    async fn api_key_auth_without_an_anthropic_protocol_sends_the_documented_version() {
+        let sse = concat!(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let server = mock_server(move |_| (200, "text/event-stream", sse.to_string()));
+        let mut target = protocol_target(
+            &server.base_url,
+            schema::ProtocolConfig::OpenAiChat(schema::OpenAiChatConfig::default()),
+        );
+        target.route.auth = schema::AuthScheme::AnthropicApiKey;
+        target.route.api_key = "route-key".into();
+        target.route.headers = [("anthropic-version", "1999-01-01")]
+            .into_iter()
+            .map(|(name, value)| (name.to_string(), value.to_string()))
+            .collect();
+        let client = Client::from_target(target);
+        let _: Vec<_> = client
+            .stream_model(canonical_request())
+            .await
+            .unwrap()
+            .collect()
+            .await;
+
+        let raw = {
+            let captured = server.raw_requests.lock().unwrap();
+            captured[0].to_ascii_lowercase()
+        };
+        assert!(
+            raw.contains("anthropic-version: 2023-06-01"),
+            "an api-key route with no anthropic protocol falls back to the documented version: {raw}"
+        );
+        assert!(
+            raw.contains("x-api-key: route-key"),
+            "the key travels under the scheme's own header: {raw}"
+        );
+        assert!(
+            !raw.contains("1999-01-01"),
+            "the route may not restate the version the transport owns: {raw}"
+        );
+        assert!(
+            !raw.contains("authorization:"),
+            "api-key auth must not also send a bearer token: {raw}"
+        );
+    }
+
     /// A configured route may carry extra headers -- a proxy's tag, a tenant id.
     /// It must not be able to restate the four the transport owns: the auth this
     /// route's key produces, the content type the body needs, and the version the
@@ -3464,5 +3516,114 @@ mod tests {
                 "a route header must not restate {replayed}: {raw}"
             );
         }
+    }
+
+    /// A model that declares no output ceiling must take the caller's budget
+    /// unchanged. Clamping against `0` would send `max_tokens: 0`, which
+    /// every provider rejects — the run would die for a capability the model
+    /// simply did not advertise.
+    #[tokio::test]
+    async fn a_model_without_a_declared_output_ceiling_takes_the_callers_budget() {
+        let server = mock_server(|_| {
+            (200, "text/event-stream", "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n".into())
+        });
+        let mut unbounded = protocol_target(
+            &server.base_url,
+            schema::ProtocolConfig::OpenAiChat(schema::OpenAiChatConfig::default()),
+        );
+        unbounded.capabilities.max_output_tokens = 0;
+        let _: Vec<_> = Client::from_target(unbounded)
+            .stream_model_with_output_limit(canonical_request(), 512)
+            .await
+            .unwrap()
+            .collect()
+            .await;
+
+        // Control: the very next call must still be clamped, so the arm above
+        // is a choice about the capability, not an ignored ceiling.
+        let mut bounded = protocol_target(
+            &server.base_url,
+            schema::ProtocolConfig::OpenAiChat(schema::OpenAiChatConfig::default()),
+        );
+        bounded.capabilities.max_output_tokens = 2_000;
+        let _: Vec<_> = Client::from_target(bounded)
+            .stream_model_with_output_limit(canonical_request(), 4_000)
+            .await
+            .unwrap()
+            .collect()
+            .await;
+
+        let requests = server.requests.lock().unwrap();
+        let unbounded_request: serde_json::Value = serde_json::from_str(&requests[0]).unwrap();
+        let bounded_request: serde_json::Value = serde_json::from_str(&requests[1]).unwrap();
+        assert_eq!(
+            unbounded_request["max_tokens"], 512,
+            "an unadvertised ceiling must not clamp the budget to zero"
+        );
+        assert_eq!(
+            bounded_request["max_tokens"], 2_000,
+            "a declared ceiling still caps the caller's budget"
+        );
+    }
+
+    /// A live model whose protocol the build cannot construct must fail the
+    /// request, naming the provider and the model. The control re-resolves the
+    /// same client against a buildable model, so the failure is attributable to
+    /// the model rather than to the client.
+    #[tokio::test]
+    async fn a_live_model_with_an_unbuildable_protocol_fails_naming_the_model() {
+        let server = mock_server(|_| {
+            (200, "text/event-stream", "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n".into())
+        });
+        fn model(base_url: &str, api: &str) -> crate::models::Model {
+            crate::models::Model {
+                id: "m".into(),
+                name: "M".into(),
+                provider: "provider-a".into(),
+                api: api.into(),
+                base_url: base_url.into(),
+                input: vec!["text".into()],
+                output: vec!["text".into()],
+                context_window: 8_000,
+                max_tokens: 1_000,
+                ..Default::default()
+            }
+        }
+        let auth = r#"{"provider-a":{"type":"api_key","key":"k"}}"#;
+        let registry = std::sync::Arc::new(parking_lot::RwLock::new(
+            crate::models::Registry::from_models_and_auth(
+                vec![model(&server.base_url, "carrier-pigeon")],
+                auth,
+            ),
+        ));
+        let client = Client::from_live_model("provider-a/m".into(), registry.clone());
+
+        let error = client
+            .stream_model(canonical_request())
+            .await
+            .expect_err("an unbuildable protocol cannot start a stream");
+        let message = format!("{error:#}");
+        assert!(
+            message.contains("provider-a") && message.contains("`m`"),
+            "the failure names the model it could not build: {message}"
+        );
+        assert!(
+            message.contains("carrier-pigeon"),
+            "the failure names the unsupported protocol: {message}"
+        );
+
+        // Control: the same client succeeds once the model is buildable, so the
+        // refusal above came from the model, not from the client.
+        *registry.write() = crate::models::Registry::from_models_and_auth(
+            vec![model(&server.base_url, "chat")],
+            auth,
+        );
+        let _: Vec<_> = client
+            .stream_model(canonical_request())
+            .await
+            .expect("a buildable model streams")
+            .collect()
+            .await;
+        assert_eq!(server.requests.lock().unwrap().len(), 1);
     }
 }
