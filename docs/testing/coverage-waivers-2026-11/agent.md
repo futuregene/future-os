@@ -870,6 +870,59 @@ for the whole round is one row.
 only `--all-targets` finds). The instrumented `--lib` behind `final12.info` is a clean full pass:
 **3258 passed, 0 failed, 7 ignored, 162.11 s, rc=0** — round 11's 3255 plus these three tests.
 
+## 2026-12 round 13: a closed run may not restart its discussion
+
+**Closed: `run_loop.rs` 2004-2012 (8 rows).**
+`a_closed_run_refuses_to_restart_its_discussion_with_tool_calls`: past routing, a closed fusion
+run's moderator writes the answer and does not get new tool results. A provider that asks for one
+anyway must be refused (`[FUSION_REPEAT_BLOCKED]`), because executing it would open a conversation
+the closed answer already settled -- and the refusal still has to answer every call id, or the next
+request is rejected for having none. The test asserts the error names its own cause (so an operator
+can tell it from the routing guard right above it), and that the saved placeholder for the refused
+call carries `"… was not executed because a closed answer discussion cannot be automatically
+restarted"` with `is_error: false` -- nothing was judged, so it is not an error result.
+
+This is the third arm of one family: round 12 closed the *output-limit* skip (a call cut before it
+could run), round 13 closes the *closed-answer* skip (a call refused after the answer exists). Both
+go through `append_skipped_tool_placeholders`; neither had a test.
+
+**A question answered by measurement instead of by assumption: the verbose/log-field rows.**
+Sixteen rows in `run_loop.rs` (363-364, 735-737, 756, 758, 1969-1970, 2041-2042, 2052-2053,
+2066-2068) are the field expressions of `tracing` macros inside `if self.verbose` blocks, plus the
+same shape at 1387-1388, 1431-1432, 1494-1495, 1687-1688. The ledger has called these harness-level
+B since round 4 without a mechanism. Two experiments this round:
+
+1. `run_verbose_covers_logging_arms` -- the one `run_verbose_*` test that does **not** install
+   `install_tracing_sink` -- with `tracing_sink_at(DEBUG)` added: **0** of the 16 rows light, while
+   the same run covers 781 rows in the file.
+2. A dedicated probe installing a **global** default at DEBUG (the scoped guard raises
+   `LevelFilter::current()` but a callsite caches its `Interest` from the *global* dispatcher, so a
+   scoped subscriber cannot move a `never`): **0** of the 16 rows light again.
+
+Both experiments were reverted -- a test whose only purpose was an experiment that failed is exactly
+the theatre this lane forbids -- but the measurement stands: no subscriber-based mechanism in this
+harness reaches those rows, so they stay class B. The falsifier is now precise: a build where the
+field expressions appear with non-zero counts under a global DEBUG default.
+
+**Numbers.** `DA:0` for `agent/src` at `final13` is **2099** (executable 98566, hit 96467,
+**97.870 %**), against `final12`'s 2107. Row-set difference, agent files only: **closed 9,
+opened 1**:
+
+| file | closed | opened | attribution |
+|---|---:|---:|---|
+| `agent/run_loop.rs` | 8 | 1 | this round's test (2004-2012); the opened row is its `let … else` arm |
+| `llm/mod.rs` | 1 | 0 | band (`632` flipping back to covered) |
+
+The only open is the fixture's own `panic!` arm, which has no non-executable form -- the same
+one-row overhead round 12 accepted after reducing it from twelve.
+
+**Waivers unchanged: 212.** Open is 2099 − 212 = **1887**, against 1895 after round 12.
+
+**Gate.** `cargo fmt -p future-agent --check` and
+`cargo clippy -p future-agent --all-targets -- -D warnings` green (Homebrew 1.96.0). Instrumented
+`--lib` behind `final13.info`: **3259 passed, 0 failed, 7 ignored, 162.93 s, rc=0** -- round 12's
+3258 plus this test.
+
 ## 2026-12 round: re-measured at `8567e7414`, four tests, and one test that raced
 
 **The baseline moved because the tree did.** `agent/src` at this commit holds **2672** `DA:0` rows
@@ -978,7 +1031,7 @@ is therefore always answered by the early `return repair_tool_pairs(messages)` t
 3. Re-derive `rpc/session_prompt.rs`'s rows before reusing the 2026-11 note ("mid-run transcript
    write"): the December sessions renumbered that file, so the old ranges cannot be quoted as is.
 
-## Waived (212 rows, re-derived from `final12.info`)
+## Waived (212 rows, re-derived from `final13.info`)
 
 The header number is no longer the sum of the `lines` column: it is what the two checkers read out of
 the lcov. `waiver-check.py` re-derives **205** dark rows across W1–W17 and `arms-check.py`
