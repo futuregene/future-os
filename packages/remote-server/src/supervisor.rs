@@ -1529,6 +1529,9 @@ mod lane_heal_tests;
 mod publish_arms_tests;
 
 #[cfg(test)]
+mod singleflight_tests;
+
+#[cfg(test)]
 mod renewal_tests;
 
 #[cfg(test)]
