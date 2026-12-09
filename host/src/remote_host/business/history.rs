@@ -618,7 +618,97 @@ pub(super) async fn execute(cmd: &IncomingCmd, sink: &dyn ReplySink) {
 
 #[cfg(test)]
 mod tests {
-    use super::{enforce_backward_page_bytes, is_newest_page, NEWEST_PAGE_CURSOR};
+    use super::{
+        enforce_backward_page_bytes, is_newest_page, trim_replay_head, NEWEST_PAGE_CURSOR,
+    };
+    use serde_json::json;
+
+    /// One event of a known size, so a budget can be expressed in events.
+    fn event(idx: i64, text_bytes: usize) -> serde_json::Value {
+        json!({"idx": idx, "kind": "delta", "text": "x".repeat(text_bytes)})
+    }
+
+    fn event_bytes(value: &serde_json::Value) -> usize {
+        serde_json::to_vec(value)
+            .expect("an event serialises")
+            .len()
+            + 1
+    }
+
+    /// A first paint of a long run is bounded by the reply budget, not by the
+    /// client's page size: the oldest events go until what remains fits, and the
+    /// page carries how many went, so the client can offer "load earlier"
+    /// instead of showing a silent gap.
+    #[test]
+    fn a_page_over_the_budget_drops_its_oldest_events_and_says_where_it_now_starts() {
+        let page_of = |count: i64| {
+            let events: Vec<serde_json::Value> =
+                (7..7 + count).map(|idx| event(idx, 200)).collect();
+            json!({"events": events})
+        };
+        let budget = event_bytes(&event(0, 200)) * 2 + event_bytes(&event(0, 200)) / 2;
+        let mut page = page_of(4);
+
+        let start = trim_replay_head(&mut page, budget);
+
+        let events = page["events"].as_array().expect("events survive").len();
+        assert_eq!(
+            events, 2,
+            "a three-and-a-half event budget keeps two: {page}"
+        );
+        // The survivors are the newest ones, still in order, and the answer is
+        // the index the client must resume from.
+        assert_eq!(page["events"][0]["idx"], json!(9));
+        assert_eq!(page["events"][1]["idx"], json!(10));
+        assert_eq!(page["skippedEvents"], json!(2));
+        assert_eq!(start, Some(9));
+    }
+
+    /// A page that already fits is handed back untouched — no trimming, and no
+    /// `skippedEvents` key that would make the client think it lost events.
+    #[test]
+    fn a_page_inside_the_budget_is_left_whole() {
+        let mut page = json!({"events": [event(3, 10), event(4, 10)]});
+
+        let start = trim_replay_head(&mut page, 1_000_000);
+
+        assert_eq!(page["events"].as_array().expect("events").len(), 2);
+        assert!(
+            page.get("skippedEvents").is_none(),
+            "nothing was dropped: {page}"
+        );
+        assert_eq!(start, Some(3));
+    }
+
+    /// One event larger than the whole budget still leaves a page with that
+    /// event: an empty screen is worse than an oversized one, and the guard is
+    /// what keeps the loop from draining the page to nothing.
+    #[test]
+    fn a_single_event_over_the_budget_is_kept_rather_than_emptied() {
+        let mut page = json!({"events": [event(11, 5_000)]});
+
+        let start = trim_replay_head(&mut page, 8);
+
+        assert_eq!(page["events"].as_array().expect("events").len(), 1);
+        assert_eq!(page["events"][0]["idx"], json!(11));
+        assert!(
+            page.get("skippedEvents").is_none(),
+            "nothing was dropped: {page}"
+        );
+        assert_eq!(start, Some(11));
+    }
+
+    /// A reply that carries no events has no start to report — the caller then
+    /// falls back to whatever the Agent said, rather than claiming index 0.
+    #[test]
+    fn a_page_without_events_reports_no_start() {
+        let mut absent = json!({"runId": "run-1"});
+        assert_eq!(trim_replay_head(&mut absent, 1_024), None);
+
+        let mut empty = json!({"events": []});
+        assert_eq!(trim_replay_head(&mut empty, 1_024), None);
+        assert!(empty.get("skippedEvents").is_none());
+    }
 
     /// The page budget exists for first paint, but a legacy client has no
     /// second chance at a page it cannot fit: it receives one reply, and an
