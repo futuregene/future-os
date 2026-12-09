@@ -619,9 +619,64 @@ pub(super) async fn execute(cmd: &IncomingCmd, sink: &dyn ReplySink) {
 #[cfg(test)]
 mod tests {
     use super::{
-        enforce_backward_page_bytes, is_newest_page, trim_replay_head, NEWEST_PAGE_CURSOR,
+        enforce_backward_page_bytes, first_paint_start, is_newest_page, trim_replay_head,
+        NEWEST_PAGE_CURSOR, REPLAY_FIRST_PAINT_EVENTS,
     };
     use serde_json::json;
+
+    /// A first paint of an in-flight run begins at the run's tail — and only
+    /// when the Agent's state names *this* run. A state that names another run,
+    /// a settled conversation, and a run shorter than the window all fall back
+    /// to "read from the beginning", which is what this host has always served.
+    ///
+    /// One test, four states' worth of assertions: the mock Agent answers
+    /// `get_state` process-wide, so four parallel tests would have raced for the
+    /// same default.
+    #[tokio::test]
+    async fn a_first_paint_starts_at_the_run_tail_only_for_the_runs_own_state() {
+        use crate::test_support::agent::{mock_agent, TestHome};
+
+        let _home = TestHome::new("history-first-paint");
+        let mock = mock_agent();
+        let active = |run: &str, newest: i64| {
+            json!({
+                "agentInstanceId": "agent-test",
+                "activeRun": {"runId": run, "lastEventIdx": newest},
+            })
+        };
+
+        // The run being opened, long enough that a window is worth choosing.
+        mock.default_data("get_state", active("run-7", 5_000));
+        assert_eq!(
+            first_paint_start("sess-7", "run-7").await,
+            Some(5_000 - REPLAY_FIRST_PAINT_EVENTS + 1),
+            "a long in-flight run opens at its newest events"
+        );
+
+        // Shorter than the window: the head is already inside it.
+        mock.default_data("get_state", active("run-7", REPLAY_FIRST_PAINT_EVENTS - 1));
+        assert_eq!(
+            first_paint_start("sess-7", "run-7").await,
+            None,
+            "a run inside the window starts at the beginning"
+        );
+
+        // The Agent's state describes a different run: not this one's tail.
+        mock.default_data("get_state", active("run-9", 5_000));
+        assert_eq!(
+            first_paint_start("sess-7", "run-7").await,
+            None,
+            "another run's tail is not a start for this one"
+        );
+
+        // A settled conversation reports no `activeRun` at all.
+        mock.default_data("get_state", json!({"agentInstanceId": "agent-test"}));
+        assert_eq!(
+            first_paint_start("sess-7", "run-7").await,
+            None,
+            "a settled run reads from the beginning"
+        );
+    }
 
     /// One event of a known size, so a budget can be expressed in events.
     fn event(idx: i64, text_bytes: usize) -> serde_json::Value {
