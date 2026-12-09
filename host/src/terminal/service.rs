@@ -209,15 +209,16 @@ mod tests {
                 session.wait_for_child_exit(Duration::from_secs(10)),
                 "the child must exit for this fixture to mean anything"
             );
-            // The reader thread records the exit a moment after the process is
-            // reaped; wait for the status the client will actually read.
-            for _ in 0..200 {
-                if session.info().status == super::super::super::session::Status::Exited {
-                    return info.id;
-                }
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            panic!("the session never recorded its exit")
+            // ConPTY never delivers the master EOF that would normally record
+            // this transition. Ask through the manager's ordinary request path:
+            // it must settle the reaped child rather than answering as though
+            // the shell were still running.
+            let exited = manager
+                .get(&info.id)
+                .expect("the exited shell stays listed");
+            assert_eq!(exited.status, super::super::super::session::Status::Exited);
+            assert_eq!(exited.exit_code, Some(code));
+            info.id
         }
 
         #[test]
