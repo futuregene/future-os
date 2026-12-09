@@ -724,3 +724,47 @@ The 26 rows are asserted to still read `DA:0` by this check; a row that reads `1
 means the code changed under it (the guard was removed or a branch opened) and
 the row should be deleted rather than kept. That is the same "no stale rows" rule
 the ledger applies to every module.
+
+---
+
+# 2026-12-09 复核（本轮）— 远端 / 设置组
+
+同一次全量运行（`coverage/2026-12/web/final/raw/lcov.info`，Node v26.3.0，456 files /
+6494 tests 全绿，墙钟 21 s）既覆盖本组，也覆盖布局组；命令与口径见 `web.md` 末尾的
+「2026-12-09 复核」。**本组本轮没有单独跑过子集**：只认全量 lcov 的 `DA:0`，子集运行会把本文件
+以外用例覆盖到的行报成未覆盖，数字不可比。
+
+## 台账审计：42 行里 17 行的行号已经不存在
+
+| 状态 | 条数 |
+|---|---|
+| 该行现在有命中（记录失效） | 10 |
+| 该行仍是 `DA:x,0`（豁免成立） | 15 |
+| **没有 DA 记录（行号漂移，原文无法复验）** | **17** |
+
+漂移的 17 条集中在 `useRemoteTimeline.ts`（6 条：`380/666/879/889/992/995/1000` 里
+只剩 2 条仍在原位）、`RemoteComposer.tsx`（`412/727`）、`RemotePeersView.tsx:178`、
+`RemoteConversationView.tsx:642`、`CustomProviderDialog.tsx:233`、`useQuestionNav.ts:189`、
+`TerminalView.tsx:74`、`useRemotePeers.ts:467`、`ComposerControls.tsx:28`、`FileTreePanel.tsx:97`。
+这 17 条标 **OPEN：需重锚**，本轮不作为证据引用；复验命令：
+
+```bash
+python3 coverage/2026-12/web/waiver-audit.py \
+  coverage/2026-12/web/final/raw/lcov.info --docs docs/testing/coverage-waivers-2026-11
+```
+
+## 本组剩余行（本轮实测）
+
+| 文件 | 剩余 | 分类 |
+|---|---|---|
+| `features/remote-peer/RemoteComposer.tsx` | 30 | **未分类（OPEN）** — 上一版表格里 `412/727/778` 三行已漂移，整文件需重读 |
+| `features/terminal/TerminalView.tsx` | 10 | **未分类（OPEN）** |
+| `features/remote-peer/useRemoteTimeline.ts` | 8 | **未分类（OPEN）** — 具体行 `453/810/917/1075/1085/1188/1191/1196` 全部与上一版表格不同 |
+| `components/layout/hooks/useRemotePeers.ts` | 8 | **未分类（OPEN）** — `214/397/612/905/918/930/931/961` |
+| `features/remote/RemoteView.tsx` | 3 | 未分类（OPEN） |
+| `features/remote-peer/DeviceChoiceDialog.tsx` | 3 | `104/107/198` 仍在原位，上一版的 W2 判据（三个臂由对话框自身形状关闭）**未被推翻**，保留 |
+| `features/agent/ApprovalPrompt.tsx` | 3 | `97/143` 仍在原位（W2）；`117` 是新出现的，未读 |
+| 余下 20 个文件 | 各 1-2 | 未分类（OPEN） |
+
+本组本轮**没有新增行**：它的 80 行远端文件 + 约 40 行设置/技能/任务/工件行没有一行
+被本轮改动碰到，`before → final` 的 187 行全部落在布局组（见 `web.md`）。

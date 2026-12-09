@@ -703,3 +703,94 @@ change must be accompanied by a test that executes it. Re-run the command in the
 confirm the line is gone from the `DA:0` list; a row whose line has disappeared *without* such
 a test means the measurement moved, not the code — check the denominator (`lines.total`, which
 is 16331 for this lane and identical across the campaign's four runs so far).
+
+---
+
+# 2026-12-09 复核（本轮，`test/cov2-web`）
+
+上一版的数字测于 `d8719bedb`/wave 10 前后，源码此后改过一轮。本轮在同一分支上
+**先重测、再动手**，本节记录的每个数字都来自下面这条命令的输出，不是估算。
+
+```bash
+cd desktop
+node --version   # v26.3.0
+npx vitest run --coverage \
+  --coverage.reportsDirectory=/Users/geilige/future-os/coverage/2026-12/web/final/raw \
+  --coverage.reporter=lcov --coverage.reporter=json-summary
+# 456 files / 6494 tests 全绿，墙钟 21 s（coverage 结束后 --coverage 汇总另计）
+python3 /Users/geilige/future-os/coverage/tools/lcov-missed.py \
+  /Users/geilige/future-os/coverage/2026-12/web/final/raw/lcov.info --filter src/ \
+  --json /Users/geilige/future-os/coverage/2026-12/web/final.json
+```
+
+**结果（口径 A，`DA:<line>,0`）**：开工 `668` 行 / `106` 文件 → 收工 `481` 行 / `100`
+文件；可执行行 `20093`，命中 `19612`，即 `97.606%`。逐文件差值的和恰好是 `-187`，
+没有文件变差（`coverage/2026-12/web/{before,final}.json` 可复算）。
+
+## 本轮清掉的行（8 个文件，187 行）
+
+| 文件 | before → after | 由谁覆盖 |
+|---|---|---|
+| `features/agent/FusionActivity.tsx` | 46 → 0 | 新增 `FusionActivity.test.tsx`（14 例） |
+| `components/layout/AppShell.tsx` | 82 → 37 | `AppShell.test.tsx` 159 → 172 例 + 新 `AppShellDialogs.test.tsx`（3 例） |
+| `features/settings/FusionSettingsPage.tsx` | 33 → 0 | `FusionSettingsPage.test.tsx` 7 → 18 例（含远端页） |
+| `features/terminal/remoteTerminal.ts` | 22 → 0 | 新增 `remoteTerminal.api.test.ts`（15 例）+ `remoteTerminal.test.ts` 14 → 23 例 |
+| `components/layout/AppShellDialogs.tsx` | 17 → 0 | 新增 `AppShellDialogs.test.tsx` |
+| `integrations/storage/threads.ts` | 13 → 1 | 新增 `threads.commands.test.ts`（15 例，表驱动钉命令名与参数） |
+| `features/fusion/FusionStepBody.tsx` | 7 → 0 | 新增 `FusionStepBody.malformed.test.tsx`（6 例） |
+| `integrations/fusion/queries.ts` | 5 → 0 | 新增 `queries.test.ts`（8 例） |
+
+## 台账审计：41 行里 20 行的行号已经不存在
+
+用本轮 lcov 逐行回查本文件表格里的 41 条记录，结果是三类，**"没有 DA 记录"不是"已豁免"**：
+
+| 状态 | 条数 | 处理 |
+|---|---|---|
+| 该行现在有命中 | 12 | 记录已失效，删除（见下） |
+| 该行仍是 `DA:x,0` | 9 | 豁免仍成立，原样保留 |
+| **该行在这份 lcov 里没有 DA 记录** | **20** | 源码/`v8 ignore` 改动使行号漂移，**按原文无法复验** |
+
+重锚成功的只有 3 条（构造原文在当前文件里唯一命中，且新行仍是 `DA:0`）：
+
+| 旧 | 新 | 构造 |
+|---|---|---|
+| `features/terminal/tabs.ts:160` | `:169` | post-loop fallback `return used.size + 1` |
+| `features/agent/NewConversation.tsx:149` | `:181` | effect's `setSelectedWorkspace(first.id)` |
+| `components/layout/ActivityRail.tsx:1761` | `:2834` | `sortThreads` 的 `return a.status === "active" ? -1 : 1` |
+
+其余 17 条（VibeStage ×4、ActivityRail ×5、Composer ×3、AccountPage、TerminalPanel、
+AppShell:1058、MentionEditor、useFileTree）标 **OPEN：需重锚**，本轮不引用它们作为证据。
+
+复验脚本（可复跑，drifted 非零时以退出码 1 结束，防止把"漂移"读成"已豁免"）：
+
+```bash
+python3 coverage/2026-12/web/waiver-audit.py \
+  coverage/2026-12/web/final/raw/lcov.info \
+  --docs docs/testing/coverage-waivers-2026-11
+# 输出：rows 83  closed 22  missed 24  drifted 37（两份台账合计）
+# 日志：coverage/2026-12/web/waiver-audit.log
+```
+
+## 本轮剩余 481 行的分布（分类只用本轮实际读过的行）
+
+| 文件 | 剩余 | 分类 / 判据 |
+|---|---|---|
+| `components/layout/ActivityRail.tsx` | 59 | **未分类（OPEN）** — 约 40 个簇、平均 1.5 行，需要独立一段逐簇读；本轮未读，不写成豁免 |
+| `components/layout/AppShell.tsx` | 37 | 混合，已读部分：`817-819` pinCreated（台账已登记 OPEN）；`2691-2702` 模型设置对话框的四个回调、`2157-2172` 审批档位下发、`1130-1131` handleSignIn、`402-411` 远端选项清除 —— 都**可达**（本轮已有 dialog stub，只差调用），属待写用例 |
+| `features/remote-peer/RemoteComposer.tsx` | 30 | **未分类（OPEN）** |
+| `features/agent/AgentThread.tsx` | 22 | **未分类（OPEN）** |
+| `features/agent/Composer.tsx` | 18 | **未分类（OPEN）** |
+| `components/layout/ArchivedRows.tsx` | 15 | **未分类（OPEN）** |
+| `components/layout/hooks/useThreadStore.ts` | 14 | **未分类（OPEN）** |
+| `features/agent/runtime/liveRunProjection.ts` | 14 | 已读：`46/50/51`、`139-143` 是 LRU 淘汰的 `oldest` 取值（`v8 ignore` 已标在不可达的 `if` 上，但 `delete` 行本身可达——需 >64 个 runId）；`686-692`、`764-770`、`802-810` 是 projection 抛错/give-up 的落点，**可达**，待写（喂一个会抛的投影函数即可） |
+| `components/layout/hooks/useArchiveView.ts` | 13 | **未分类（OPEN）** |
+| `components/layout/ActivityRailMenus.tsx` | 12 | **可达**（已读）：`218/308/311/314/319/324` 是工作区右键菜单的六个动作行；`264-267/285-286` 是菜单开合与焦点归位；`448` 是一个 `return`。该文件没有测试，补一个菜单夹具即可 |
+| `components/layout/hooks/useThreadDialogs.ts` | 11 | **可达**（已读）：`324` 归档失败 toast、`353-354` 成功后关窗、`372/384` 守卫、`393` cleanup 通知回调、`398-399` 批量归档窗、`472/494` 空列表兜底 |
+| `features/agent/agentQueue.ts` | 11 | **未分类（OPEN）** |
+| `features/agent/SendQueuePanel.tsx` | 10 | **未分类（OPEN）** |
+| `features/terminal/TerminalView.tsx` | 10 | **未分类（OPEN）** |
+| `features/remote-peer/remotePeerClient.ts` | 10 | **未分类（OPEN）** |
+
+"未分类"是诚实的结论：这 481 行里本轮只读了约 120 行，剩下的既没有写成豁免，也没有
+算作已交付。下一段入手成本最低的四个：`ActivityRailMenus`（12）、`useThreadDialogs`（11）、
+`liveRunProjection`（14，其中 6 行要一个会抛的投影）、`threads.ts` 最后 1 行。
