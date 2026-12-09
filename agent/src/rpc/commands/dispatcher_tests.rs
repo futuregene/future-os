@@ -553,6 +553,13 @@ fn fusion_status_names_the_agent_instance_database_and_policy_versions() {
     let _home = crate::test_support::TestHome::new();
     let state = make_app_state();
 
+    // With no fusion store yet the installation is enabled by default, which is
+    // the state a client sees before the desktop ever writes a setting.
+    assert!(
+        crate::fusion::settings_enabled().expect("the default setting"),
+        "a home with no fusion.db must read as enabled"
+    );
+
     let response = parse_response(&handle_command_internal(
         &state,
         make_cmd("get_fusion_status"),
