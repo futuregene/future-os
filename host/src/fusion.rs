@@ -1445,6 +1445,10 @@ pub async fn query_for_run(
 }
 
 #[cfg(test)]
+mod execute_tests;
+#[cfg(test)]
+mod fixture;
+#[cfg(test)]
 mod tests {
     // The mock Agent is process-global: the tests that script it hold its lock
     // across the awaits that consume the script, exactly as the bridge tests do.

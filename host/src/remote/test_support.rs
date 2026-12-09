@@ -658,6 +658,10 @@ struct MockAgentState {
     /// consistently and the caller doesn't recreate the session).
     session_cwds: HashMap<String, String>,
     session_counter: u64,
+    /// Role scripts for a run that mints its own session ids: a `prompt` whose
+    /// message contains the needle binds that session to the needle's text.
+    phases: std::collections::BTreeMap<String, String>,
+    session_phases: std::collections::BTreeMap<String, String>,
     /// Persistent per-command canned answers installed wholesale by the
     /// `commands::agent_mock` facade (success payload / error message).
     /// Checked after one-shot scripts, before `default_answer`.
@@ -691,6 +695,24 @@ impl MockAgent {
     }
 
     /// Enqueue a typed-only response addressed to one session.
+    /// Answer a Fusion phase by what its prompt says instead of by when it is
+    /// sent — the only race-free seam for a run that mints its own session ids
+    /// and starts its readiness probe alongside the panel.
+    ///
+    /// The first `prompt` whose message contains `needle` binds that session to
+    /// `text`; from then on every read on that session answers from the binding
+    /// (`get_state` reports the accepted run completed, `get_runtime_metrics`
+    /// reports live progress, `get_last_assistant_text` returns `text`),
+    /// repeatably — a retry re-prompts the same session with the same needle,
+    /// so it keeps the same role.
+    pub fn script_phase(&self, needle: &str, text: &str) {
+        self.state
+            .lock()
+            .unwrap()
+            .phases
+            .insert(needle.to_string(), text.to_string());
+    }
+
     pub fn script_typed_for(&self, command: &str, session_id: &str, data: Value) {
         let key = format!("{command}:{session_id}");
         self.state
@@ -845,6 +867,46 @@ impl AgentService {
             state.full_requests.push(cmd.clone());
             if state.full_requests.len() > 256 {
                 state.full_requests.remove(0);
+            }
+            // A phase-bound session answers by role, whatever id it was given.
+            if cmd.r#type == "prompt" {
+                let needle = state
+                    .phases
+                    .keys()
+                    .find(|needle| cmd.message.contains(needle.as_str()))
+                    .cloned();
+                if let Some(needle) = needle {
+                    state.session_phases.insert(cmd.session_id.clone(), needle);
+                }
+            }
+            let role = state
+                .session_phases
+                .get(&cmd.session_id)
+                .and_then(|needle| state.phases.get(needle))
+                .cloned();
+            if let Some(text) = role {
+                let data = match cmd.r#type.as_str() {
+                    "get_state" => Some(json!({
+                        "requestedRun": {"status": "completed"},
+                        "usage": {"inputTokens": 10, "outputTokens": 5},
+                    })),
+                    "get_runtime_metrics" => Some(json!({
+                        "eventJournalError": null,
+                        "eventJournal": {"modelOutputProgress": {"runId": "", "bytes": 0}},
+                    })),
+                    "get_last_assistant_text" => Some(json!({"text": text})),
+                    _ => None,
+                };
+                if let Some(data) = data {
+                    return future_rpc::proto::RpcResponse {
+                        id: cmd.id.clone(),
+                        r#type: "response".to_string(),
+                        command: cmd.r#type.clone(),
+                        success: true,
+                        data: data.to_string(),
+                        ..Default::default()
+                    };
+                }
             }
             let key = format!("{}:{}", cmd.r#type, cmd.session_id);
             let scripted = state
