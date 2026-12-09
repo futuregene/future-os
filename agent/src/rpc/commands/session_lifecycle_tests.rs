@@ -32,6 +32,10 @@ fn switch_session_reports_an_unreadable_store_as_retryable() {
 
 #[test]
 fn delete_session_refuses_while_compaction_holds_the_session() {
+    // Deletion reaches the Fusion store through `future_home()`, so this test
+    // has to hold the home lock: another test that replaces the ambient home
+    // (see `TestHome`) would otherwise decide which `fusion.db` it opens.
+    let _home = TestHome::new();
     let state = make_app_state();
     let session = state.sessions.read().get("default").cloned().unwrap();
     session
@@ -162,6 +166,7 @@ fn cross_session_history_search_dispatches_without_a_session() {
 
 #[test]
 fn delete_session_fences_admission_and_reclaims_queued_snapshots() {
+    let _home = TestHome::new();
     let state = make_app_state();
     let session = state.get_session("default").unwrap();
     session
@@ -229,6 +234,7 @@ fn delete_idle_session_removes_the_live_runtime() {
 /// instead of showing a conversation the Agent can no longer load.
 #[test]
 fn delete_session_publishes_global_session_deleted() {
+    let _home = TestHome::new();
     let state = make_app_state();
     let mut rx = state.control_plane.global_events_broadcaster().subscribe();
 
@@ -583,6 +589,7 @@ fn switch_session_validates_and_succeeds() {
 
 #[test]
 fn delete_session_requires_session_id() {
+    let _home = TestHome::new();
     let state = make_app_state();
     let cmd = make_cmd_for("delete_session", "");
     let resp = parse_response(&handle_command_internal(&state, cmd));
@@ -595,6 +602,7 @@ fn delete_session_requires_session_id() {
 
 #[test]
 fn delete_session_reports_unremovable_disk_file() {
+    let _home = TestHome::new();
     let state = make_app_state();
     save_via(
         &state,
@@ -2157,6 +2165,7 @@ fn list_sessions_reports_enumeration_error() {
 
 #[test]
 fn delete_session_with_active_run_returns_deleting() {
+    let _home = TestHome::new();
     let state = make_app_state();
     let session = state.get_session("default").unwrap();
     session
@@ -2335,6 +2344,7 @@ fn fork_and_clone_report_save_errors() {
 
 #[test]
 fn delete_session_reports_close_failure() {
+    let _home = TestHome::new();
     let state = make_app_state();
     state
         .get_session("default")
