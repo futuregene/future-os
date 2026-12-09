@@ -660,6 +660,85 @@ HOME-env test this lane has been tracking since round 8, and the only one of the
 ten integration targets all passed. Coverage is complete because every attempt ran the whole suite —
 libtest continues past a failing test — so the profile data behind `2223` includes every test.
 
+## 2026-12 round 10: the live run's fold budget, and a fixture simplification that bought nothing
+
+Round 9 decided that the rest of `observability.rs` was class B and named the seam each row needed. One
+of those judgements was too pessimistic: the **live-run fold budget** is reachable with nothing but the
+public broadcaster API, and it is the largest remaining block in the file.
+
+**Closed: `observability.rs` 375, 376, 382-387 (8 rows).**
+`handle_get_run_snapshot` has three refusals that share one token (`run_snapshot_too_large`) and differ
+only in message: the journal gate at 368 (`run replay exceeds memory budget`), the live fold's own
+`anyhow::ensure!` (`run snapshot exceeds memory budget`), and the bootstrap cap at 451
+(`run snapshot exceeds the bootstrap byte budget`). The middle one is reachable because the gate
+returns *false* for the run the process is writing (`replay_watermark` short-circuit at
+`observability.rs:502`), so a live run that has crossed `projection_events.over_budget()` reaches
+`run_snapshot` and is refused there.
+
+`a_live_run_over_its_fold_budget_is_refused_as_too_large_to_fold` proves it end to end: it serves a
+small live run first (so the refusal cannot be a broken fixture), then charges ten 1 MiB results
+against the 8 MiB fold budget, then asserts the refusal names **the fold** and that the other two
+messages are absent, and that the run is neither `not known` nor `prefix is incomplete`. Pinning the
+message rather than the token is the whole point — the token alone cannot tell these three apart.
+
+**The obstacle worth recording.** The first attempt at this test failed with `"success":true`, and the
+reply showed why: with a store-bound journal, *every* `data` field above 4 KiB is staged as a content
+body (`session/content/journal.rs:356-410`, whose filter is `matches!(text|output|tool_args|shell_result|summary) || len > 4096`),
+so the fold only ever holds `content_refs` and a 1 MiB `output` arrives as a 20-byte pointer. The fold
+budget lives in the **ephemeral** delivery mode, and `use_memory_journal()` must be selected before the
+run starts (`journal.rs:145` bails once `has_started_run`). The passing test does exactly that, in that
+order, with a comment saying why — a test that crossed the budget some other way would be testing a
+configuration production does not have.
+
+**Measured, and a hypothesis refuted: the fixture simplification bought nothing.** Round 9 reported two
+dark rows in this round's own silent-provider fixture (`1312`, `1315`) and predicted that a return-type
+alias would keep the signature on one line and cost one row. The alias was applied
+(`type SilentStream = ReceiverStream<ModelStreamEvent>`), and the measurement says the rows are now
+`1313` and `1315`: the signature line **moved, it did not disappear**, so the fixture still costs two
+rows and the change is neutral. Worth stating plainly because the round-9 prediction was mine: under
+`async_trait` the `fn` line and the closing brace are instrumented regions of the desugared wrapper
+whatever the signature's length. The fixture's cost is now fully enumerated: `1203` (round 7's `)?;`
+tail), `1313`, `1315` — three rows of test code, reported rather than waived.
+
+**Numbers.** `DA:0` for `agent/src` at `final10` is **2216** (executable 98057, hit 95841,
+**97.740 %**), against `final9`'s 2223. Row-set difference: **closed 9, opened 2**:
+
+| file | closed | opened | attribution |
+|---|---:|---:|---|
+| `rpc/commands/observability.rs` | 9 | 1 | 8 rows this round's test (375,376,382-387); `1312` closed and `1313` opened is the same fixture line moved |
+| `session/sqlite_store/events.rs` | 0 | 1 | band (`639` — it was *closed* as band in round 9 and is dark again) |
+
+So the honest decomposition of −7 is **eight rows from this round's test** and **one row of band**;
+the alias contributed zero. `events.rs:639` is the cleanest illustration yet of the band rule's
+"rows flip in both directions": it appeared as a −1 in round 9's own table and reverses here, in a
+file this round never touched.
+
+**What is left in the file, and why each is B.** 19 dark rows now: `306` (a compression projection whose
+cursor is past the requested watermark — needs a compressed run in the journal), `319` (an
+`earliest_cursor` error — its `flush_journal` shares the one-shot `fail_next_flush` with the
+`replay_watermark` probe that runs first, so the injector is consumed before it can fire),
+`443` (the bootstrap byte cap: reachable only with a run whose stored body is small but whose
+*reconstructed* events are near the budget, which needs the content-body inflation path),
+`513` (`manager.storage()` failing while `replay_watermark` still answers `Ok(Some)` — the watermark
+needs the same store, so the two cannot disagree), `543-550` (the sampler tail: needs a settled run
+whose raw rows are still uncompacted), `612` (a store read failing mid-sample — injected errors reach
+appends and flushes, not reads), `656-658` (W17), and the three fixture rows. None of these is
+reachable with `fail_next_flush`/`fail_next_append`/`inject_commit_failures`; round 9's note that those
+injectors make "a class of B rows reachable" was true for `277` and is not true for the rest.
+
+**Waivers unchanged: 212.** `waiver-check.py final10.info` re-derives W1 3, W2 24, W3 1, W5 6, W6 12,
+W8 7, W12 6, W13 1, W14 3, W15 71, W16 68, W17 3 = **205**, plus `arms-check.py`'s **7**. Open is
+2216 − 212 = **2004**, against 2011 after round 9.
+
+**Gate.** `cargo fmt -p future-agent --check` and
+`cargo clippy -p future-agent --all-targets -- -D warnings` are green (Homebrew 1.96.0). The plain
+`cargo test -p future-agent --lib` on this tree: **3253 passed, 0 failed, 7 ignored, 202.34 s,
+rc=0**, at load 6.4-25.9. The instrumented `--lib` behind `final10.info` is also a **clean full pass**
+(3253 passed, 0 failed, 183.22 s, rc=0) — the first instrumented pass without a flaky failure since
+round 8. `cli_smoke` flaked twice (24 passed / 1 failed) and passed on its third attempt; the failing
+test is the instance-lock one this lane has been tracking since round 6, and the measurement script
+retries it by design.
+
 ## 2026-12 round: re-measured at `8567e7414`, four tests, and one test that raced
 
 **The baseline moved because the tree did.** `agent/src` at this commit holds **2672** `DA:0` rows
@@ -768,7 +847,7 @@ is therefore always answered by the early `return repair_tool_pairs(messages)` t
 3. Re-derive `rpc/session_prompt.rs`'s rows before reusing the 2026-11 note ("mid-run transcript
    write"): the December sessions renumbered that file, so the old ranges cannot be quoted as is.
 
-## Waived (212 rows, re-derived from `final9.info`)
+## Waived (212 rows, re-derived from `final10.info`)
 
 The header number is no longer the sum of the `lines` column: it is what the two checkers read out of
 the lcov. `waiver-check.py` re-derives **205** dark rows across W1–W17 and `arms-check.py`
