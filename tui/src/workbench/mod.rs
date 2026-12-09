@@ -14950,6 +14950,24 @@ mod tests {
         );
     }
 
+    /// The rail's page keys answer nothing when the rail is not drawn: the window
+    /// they would page does not exist, and a key that paged nothing must not cost
+    /// a frame or move a cursor.
+    #[test]
+    fn the_rail_page_keys_answer_nothing_without_a_rail() {
+        let data = demo::chat();
+        let mut workbench = workbench();
+        workbench.render(&data, 120, 38);
+        workbench.sidebar_visible = false;
+        for key in ["shift+pageDown", "shift+pageUp"] {
+            let actions = workbench.handle(WbEvent::Key(key.into()), &data);
+            assert!(
+                actions.is_empty(),
+                "{key} paged a rail that is not on screen: {actions:?}"
+            );
+        }
+    }
+
     /// The conversation cursor is a position in a list the transcript rebuilds
     /// under it, so both ends of that are answered here: a cursor past the end of
     /// a list that got shorter is pulled back onto the last row that still

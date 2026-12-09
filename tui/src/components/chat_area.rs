@@ -9411,10 +9411,12 @@ mod tests {
 
         // …and the whitespace after a literal is stepped over when it decides
         // whether the literal was a key (a `:` follows) or a value.
-        let spaced = json_string_chunks(r#"{"newText":   "only new"}"#);
+        let spaced = json_string_chunks(r#"{"a" : "b", "newText":   "only new"}"#);
         assert_eq!(
             spaced,
             vec![
+                JsonChunk::Key("a".into()),
+                JsonChunk::Value("b".into()),
                 JsonChunk::Key("newText".into()),
                 JsonChunk::Value("only new".into())
             ],
@@ -9512,6 +9514,50 @@ mod tests {
             settled.contains("first thought and a second"),
             "the settled block is the same text: {settled}"
         );
+    }
+
+    /// A tool body is drawn row by row, and a blank row inside it stays blank so
+    /// a `cat` of a file with a paragraph break reads as the file does — every
+    /// other row of the body carries the body's own rail.
+    #[test]
+    fn a_tool_body_keeps_its_blank_rows_blank() {
+        let mut chat = detailed_chat();
+        chat.render(W);
+        chat.add_message(completed_tool(
+            "shell",
+            r#"{"command":"cat notes.txt"}"#,
+            "a\n\nb\n",
+        ));
+        open_all_rows(&mut chat);
+        let rows = chat.render_all(W);
+        let plain: Vec<String> = rows.iter().map(|row| strip_ansi_codes(row)).collect();
+        assert!(
+            plain.iter().any(|row| row.trim() == "a"),
+            "the first line of the body is drawn: {plain:?}"
+        );
+        assert!(
+            plain.iter().any(|row| row.trim() == "b"),
+            "and the last one, past the blank row: {plain:?}"
+        );
+    }
+
+    /// A re-render that spliced one message fires the change callback once: the
+    /// surface has a new frame to ask for, and the driver that owns it schedules
+    /// exactly one.
+    #[test]
+    fn a_spliced_message_asks_for_a_frame_once() {
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        let mut chat = new_chat();
+        chat.render(W);
+        chat.add_message(ChatMessage::new("u".into(), ChatRole::User, "hi"));
+        chat.set_message_run_state("u", RunState::Running);
+        let frames = Rc::new(Cell::new(0));
+        let counted = frames.clone();
+        chat.set_on_change(move || counted.set(counted.get() + 1));
+        chat.mark_message_run_state("u", RunState::Terminal);
+        assert_eq!(frames.get(), 1, "one splice, one frame");
     }
 
     /// A picture whose caption arrived empty falls back on the file's own name;
