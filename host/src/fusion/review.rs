@@ -480,6 +480,68 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_response_reason_is_named_even_when_the_quote_is_visible() {
+        let (mut review, prompt, task) = fixture();
+        // The quote still cites P2's visible excerpt, so only the reason rule fires.
+        review["responses"][0]["reason"] = json!("   ");
+        let error = validate(&review.to_string(), &prompt, "P1", &task, None)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("responses[0].reason is empty"),
+            "expected the named reason rule, got: {error}"
+        );
+        assert!(
+            !error.contains("responses[0].quote"),
+            "the quote was visible and must not be reported: {error}"
+        );
+    }
+
+    #[test]
+    fn a_self_review_revision_needs_both_a_position_and_a_reason() {
+        let (mut review, prompt, task) = fixture();
+        review["self_review"][0]["updated_position"] = json!("  ");
+        let error = validate(&review.to_string(), &prompt, "P1", &task, None)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("self_review[0] needs updated_position and reason"),
+            "expected the named self_review rule, got: {error}"
+        );
+        // Restoring the position proves the rule is about emptiness, not the field.
+        review["self_review"][0]["updated_position"] = json!("Prefer SQLite pending investigation");
+        validate(&review.to_string(), &prompt, "P1", &task, None).unwrap();
+    }
+
+    #[test]
+    fn a_mapping_correction_names_every_unbacked_field_it_carries() {
+        let (mut review, prompt, task) = fixture();
+        review["mapping_corrections"] = json!([{
+            "summary_quote":"nothing like this is in the map",
+            "source_quote":"nothing like this is in any source",
+            "correction":"  ",
+            "reason":""
+        }]);
+        let error = validate(&review.to_string(), &prompt, "P1", &task, None)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains(
+                "mapping_corrections[0].summary_quote must identify a visible moderator statement"
+            ),
+            "summary_quote rule missing: {error}"
+        );
+        assert!(
+            error.contains("mapping_corrections[0].source_quote lacks a visible original source"),
+            "source_quote rule missing: {error}"
+        );
+        assert!(
+            error.contains("mapping_corrections[0] needs correction and reason"),
+            "correction/reason rule missing: {error}"
+        );
+    }
+
+    #[test]
     fn verified_facts_require_resolvable_versioned_source_quotes() {
         let (mut review, prompt, task) = fixture();
         review["additions"] = json!([{"kind":"verified_fact", "content":"User asks to choose storage",
