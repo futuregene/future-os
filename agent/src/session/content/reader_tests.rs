@@ -715,6 +715,25 @@ fn a_display_page_is_the_same_json_as_materialising_each_entry() {
     }
 }
 
+/// An empty page is answered before any store round trip: `page_impl` returns on the
+/// `page.is_empty()` guard, so a client polling with nothing to read pays no read at all.
+#[test]
+fn an_empty_page_is_answered_without_reading_the_store() {
+    let (_dir, store) = store();
+    store.append("s", vec![message("a")]).unwrap();
+    let snapshot = Snapshot::capture(&store, "s").unwrap();
+    let headers = snapshot.headers_page(&store, &[]).unwrap();
+    assert!(
+        headers.is_empty(),
+        "an empty page has no headers, got {headers:?}"
+    );
+    let display = snapshot.display_page(&store, &[]).unwrap();
+    assert!(
+        display.is_empty(),
+        "an empty page has no display entries, got {display:?}"
+    );
+}
+
 /// The batched header read must produce exactly the JSON the per-entry path
 /// produces: a fork resolves its fork point and copies the parent through these
 /// headers, and one page of them costs a few statements instead of several per

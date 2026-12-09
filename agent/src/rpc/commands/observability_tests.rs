@@ -306,6 +306,89 @@ fn get_messages_returns_empty() {
     assert!(resp["data"]["messages"].is_array());
 }
 
+/// A paged `get_messages` answers from the transcript alone: it resolves the
+/// offset against `entries`, hydrates only that page, and reports the page and
+/// the conversation's message count. The whole branch used to be unexecuted —
+/// the only `get_messages` tests either sent no page (the in-memory list) or
+/// failed before the handler (unknown session, unloaded history), so nothing
+/// pinned the offset/limit arithmetic that keeps a 25,000-entry conversation
+/// from being serialised into one reply.
+#[test]
+fn paged_get_messages_answers_only_the_requested_slice() {
+    let state = make_app_state();
+    let session_id = "gi-paged";
+    let info = crate::session::SessionEntry::session_info(
+        serde_json::json!({"cwd": state.welcome_cwd, "model": "mock", "session_name": "n"}),
+        "mock".to_string(),
+        "low".to_string(),
+    );
+    let session = crate::session::Session::snapshot(
+        session_id.to_string(),
+        state.welcome_cwd.clone(),
+        "mock".to_string(),
+        "n".to_string(),
+        String::new(),
+        vec![
+            info,
+            crate::session::SessionEntry::new_user("user", serde_json::json!("first")),
+            crate::session::SessionEntry::new_assistant(serde_json::json!("second"), vec![]),
+            crate::session::SessionEntry::new_user("user", serde_json::json!("third")),
+        ],
+    );
+    state.session_manager.save(&session).unwrap();
+
+    let mut cmd = make_cmd_for("get_messages", session_id);
+    cmd.offset = Some(1);
+    cmd.limit = Some(1);
+    let resp = parse_response(&handle_command_internal(&state, cmd));
+    assert_eq!(resp["success"], true, "{resp}");
+    assert_eq!(resp["data"]["total"], 3);
+    assert_eq!(resp["data"]["offset"], 1);
+    assert_eq!(resp["data"]["nextOffset"], 2);
+    assert_eq!(resp["data"]["hasMore"], true);
+    let messages = resp["data"]["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 1, "{resp}");
+    assert_eq!(messages[0]["role"], "assistant", "{resp}");
+    assert_eq!(messages[0]["blocks"][0]["text"], "second", "{resp}");
+
+    // A page past the end is empty rather than an error, and reports no more.
+    let mut cmd = make_cmd_for("get_messages", session_id);
+    cmd.offset = Some(3);
+    cmd.limit = Some(2);
+    let resp = parse_response(&handle_command_internal(&state, cmd));
+    assert_eq!(resp["success"], true, "{resp}");
+    assert_eq!(resp["data"]["total"], 3);
+    assert_eq!(resp["data"]["hasMore"], false);
+    assert!(resp["data"]["messages"].as_array().unwrap().is_empty());
+    let _ = state.session_manager.delete(session_id);
+}
+
+/// A paged read whose storage is unopenable reports the read failure as the
+/// command's error, not as an empty page: a client paging a conversation must be
+/// able to tell "no more messages" from "the store could not be read".
+#[test]
+fn paged_get_messages_reports_a_storage_failure_instead_of_an_empty_page() {
+    let dir = test_session_dir();
+    // A directory where the database file belongs makes every open fail.
+    std::fs::create_dir_all(dir.join("agent.db")).unwrap();
+    let state = make_app_state_with(
+        dir,
+        std::sync::Arc::new(crate::runtime::GlobalQueueBudget::defaults()),
+    );
+    let mut cmd = make_cmd("get_messages");
+    cmd.offset = Some(0);
+    cmd.limit = Some(5);
+    let resp = parse_response(&handle_command_internal(&state, cmd));
+    assert_eq!(resp["success"], false, "{resp}");
+    assert!(
+        resp["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("Unable to read conversation messages"),
+        "{resp}"
+    );
+}
+
 #[test]
 fn get_session_stats_works() {
     let state = make_app_state();
