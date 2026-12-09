@@ -4923,6 +4923,74 @@ mod tests {
         }
     }
 
+    /// A cut that lands mid tool call: the call was never executed and its
+    /// arguments may be partial, but every `tool_call_id` still needs a result
+    /// or the continuation request is rejected. The placeholder says exactly
+    /// that, and the tool must not run.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_cut_between_tool_calls_skips_them_with_a_placeholder_and_continues() {
+        crate::test_support::ensure_fd_headroom();
+        let provider = ScriptedProvider::new(vec![
+            Script::Events(vec![
+                ev_text("thinking out loud"),
+                ev_toolcall_start(0, "call-1", "read", "{\"path\":"),
+                ev_toolcall_delta(0, "\"half"),
+                ModelStreamEvent::Finish {
+                    reason: FinishReason::Length,
+                    usage: None,
+                },
+            ]),
+            Script::Events(vec![ev_text("done"), ev_stop()]),
+        ]);
+        let mut loop_ = Loop::new(provider.clone(), "mock").with_output_continuation(true);
+        loop_.config.max_retries = 1;
+        let (text, messages) = loop_
+            .run_streaming_with_messages(
+                user_messages("read it"),
+                &StreamContext::default(),
+                noop_on_text,
+                |_| {},
+                None,
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(provider.requests.lock().len(), 2, "the run continued");
+        assert!(
+            !loop_
+                .stream_incomplete
+                .load(std::sync::atomic::Ordering::SeqCst),
+            "a continued run is not reported incomplete"
+        );
+
+        // The tool never ran; the placeholder stands in for its result.
+        let placeholder = messages
+            .iter()
+            .find(|message| message.role == "tool" && message.name == "read")
+            .expect("the skipped call carries a tool result");
+        assert!(
+            placeholder.text().contains("output limit reached"),
+            "placeholder text: {}",
+            placeholder.text()
+        );
+        assert!(
+            placeholder
+                .text()
+                .contains("was not executed because output limit reached"),
+            "placeholder text: {}",
+            placeholder.text()
+        );
+        // The continuation request sees that placeholder instead of a result.
+        let second = &provider.requests.lock()[1];
+        assert!(
+            second
+                .iter()
+                .any(|message| message.text().contains("output limit reached")),
+            "the continuation must carry the placeholder upstream"
+        );
+        assert_eq!(text, "thinking out louddone");
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn fusion_reasoning_only_continuation_carries_the_latest_notes_on_the_wire() {
         let cut = |text| {
