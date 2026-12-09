@@ -378,4 +378,123 @@ mod tests {
             serde_json::to_string(text).unwrap().len()
         );
     }
+
+    /// A generation that passes validation after the empty-response retry must
+    /// be accepted as generation 1 with no validation errors — the recovery is
+    /// not a degradation when the second answer is usable.
+    #[tokio::test]
+    async fn a_usable_empty_response_recovery_is_accepted_clean() {
+        struct Recovers;
+        impl ReportSession for Recovers {
+            async fn generate(&mut self, _: String, report_only: bool) -> Result<String> {
+                if report_only {
+                    Ok("Recovered report".into())
+                } else {
+                    Err(failure(
+                        FailureKind::InvalidOutput,
+                        "Missing Fusion model response",
+                    ))
+                }
+            }
+        }
+        let mut session = Recovers;
+        let report = collect(&mut session, "Task".into(), "synthesizing", 0, |text| {
+            Ok(text.to_owned())
+        })
+        .await
+        .unwrap();
+        assert_eq!(report.text, "Recovered report");
+        assert_eq!(report.generation, 1);
+        assert!(report.validation_errors.is_empty());
+    }
+
+    /// A participant report is still useful when the single repair attempt
+    /// itself fails: the original is kept, generation stays 0, and both the
+    /// first error and the repair's failure are handed upstream as diagnostics.
+    #[tokio::test]
+    async fn a_failed_repair_keeps_the_participant_report_and_reports_both_errors() {
+        struct RepairDies(Vec<String>);
+        impl ReportSession for RepairDies {
+            async fn generate(&mut self, _: String, _: bool) -> Result<String> {
+                self.0.push("charged".into());
+                if self.0.len() == 1 {
+                    Ok("original analysis".into())
+                } else {
+                    Err(failure(FailureKind::PanelTimeout, "the panel timed out"))
+                }
+            }
+        }
+        for phase in ["analyzing", "reviewing"] {
+            let mut session = RepairDies(vec![]);
+            let report = collect(&mut session, "Task".into(), phase, 0, |_| {
+                anyhow::bail!("Invalid citation")
+            })
+            .await
+            .unwrap();
+            assert_eq!(session.0.len(), 2, "{phase}: exactly one repair attempt");
+            assert_eq!(report.text, "original analysis", "{phase}");
+            assert_eq!(
+                report.generation, 0,
+                "{phase}: no repaired text was accepted"
+            );
+            assert_eq!(report.validation_errors.len(), 1, "{phase}");
+            let diagnostic = &report.validation_errors[0];
+            assert!(
+                diagnostic.contains("Invalid citation") && diagnostic.contains("did not complete"),
+                "{phase}: {diagnostic}"
+            );
+        }
+    }
+
+    /// Outside a participant phase a dead repair is fatal: the moderator's own
+    /// report cannot be passed on unvalidated, so the error propagates.
+    #[tokio::test]
+    async fn a_dead_repair_fails_the_moderator_report() {
+        struct RepairDies(Vec<u8>);
+        impl ReportSession for RepairDies {
+            async fn generate(&mut self, _: String, _: bool) -> Result<String> {
+                self.0.push(1);
+                if self.0.len() == 1 {
+                    Ok("moderator draft".into())
+                } else {
+                    Err(failure(FailureKind::InvalidOutput, "no usable repair"))
+                }
+            }
+        }
+        let mut session = RepairDies(vec![]);
+        let error = collect(&mut session, "Task".into(), "synthesizing", 0, |_| {
+            anyhow::bail!("Invalid citation")
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(failure_kind(&error), FailureKind::InvalidOutput);
+        assert_eq!(session.0.len(), 2);
+    }
+
+    /// Truncation cuts on a character boundary at every capacity, including
+    /// ones whose byte budget ends inside a three-byte character.
+    #[test]
+    fn fitting_a_multibyte_report_never_splits_a_character() {
+        let original = "中".repeat(400);
+        let mut shortened = 0;
+        for capacity in 120..200 {
+            let fitted = fit_text(&original, capacity).unwrap();
+            assert!(
+                forwarded_bytes("analyzing", &fitted).unwrap() <= capacity,
+                "capacity {capacity}: {fitted:?}"
+            );
+            let body = fitted
+                .split("\n[Report shortened")
+                .next()
+                .expect("a body before the notice");
+            assert!(
+                original.starts_with(body),
+                "capacity {capacity}: the kept text is not a character-aligned prefix"
+            );
+            if body.len() < original.len() {
+                shortened += 1;
+            }
+        }
+        assert!(shortened > 4, "the probe must actually truncate");
+    }
 }
