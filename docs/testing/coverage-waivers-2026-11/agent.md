@@ -1248,6 +1248,43 @@ Two consequences the lane has to live with, both now recorded:
    else, or the number is a draw from a distribution. The honest target is the named-row ledger
    with every row either covered or exempted, which is what this file already is.
 
+## Wave 59: a rewrite keeps a resumed run's start and drops its stale terminal
+
+`session_prompt.rs` 2 620–2 629 and 2 635–2 642 — the run-marker carry-over in
+`build_rewrite_snapshot` — were dark because the one existing test hands the rewrite a session with
+**no run markers at all**, so the filter closure never executed. The new test
+`a_rewrite_drops_only_the_current_runs_terminal` saves a session that has two finished runs and then
+rewrites it as `run-1`:
+
+| measured (`r19.info`) | value |
+|---|---:|
+| `agent/src` | **2 016 / 98 544 = 97.954 %** |
+| `rpc/session_prompt.rs` | 169 → **151** |
+| net vs `r18` | **−18**, all of it this test (ambient cancelled: `llm/mod` +1, `models/future` −1, `mcp_storage` +2, `rules` −2) |
+
+The isolated run names exactly the two ranges: 2 620–2 629, 2 635–2 642.
+
+What the test pins, and why each assertion was rewritten once:
+
+- the **stale terminal of the run being rewritten is dropped** — carrying it would say the run
+  ended before it started. My first version asserted "no `run-1` terminal at all" and failed with
+  `["run-0","run-1"]`: the terminal that survives is the one this write *carries*, so the assertion
+  became "exactly one, and equal to the carried entry" (compared as JSON, because the entry id and
+  timestamp are generated).
+- the run's **original start is kept and the fresh marker is not appended**: `has_current_start`
+  sees the old `run_started` and skips the push. The surviving start carries `epoch: 2`, the old
+  epoch, not the `10` passed in. That is the resume story — the run began at epoch 2 and this write
+  records its end — and it is now asserted by epoch rather than by identity.
+- the **earlier run keeps both markers**; erasing them would lose the only record that it ever ran.
+
+### Reproduce
+
+```
+python3 /tmp/agent2r5/agentonly.py /tmp/agent2r5/r19.info   # DA:0=2016 total=98544 (97.954 %)
+python3 /tmp/agent2r5/perfile.py  /tmp/agent2r5/r18.info /tmp/agent2r5/r19.info  # session_prompt −18
+cargo test -p future-agent --lib a_rewrite_drops_only
+```
+
 ## Wave 58: the Fusion cascade on session delete, and a 20 ms wall-clock assertion
 
 Measured at `899e0b66d` + this wave's test, `r18.info` (12 targets, one clean profile set,
