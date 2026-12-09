@@ -163,6 +163,29 @@ mod tests {
         }
     }
 
+    /// The rail's page and the delete confirmation are reads the store answers:
+    /// an empty store pages empty with no cursor, a workspace that exists pages
+    /// once, and its summary counts what deleting it would remove.
+    #[test]
+    fn a_workspace_page_and_a_delete_summary_answer_from_the_store() {
+        let _home = init("cmd_ws_page");
+        let empty = list_workspaces_page(false, None, 10).expect("empty page");
+        assert!(empty.workspaces.is_empty());
+        assert_eq!(empty.next_cursor, None, "nothing to continue from");
+
+        let created = create_workspace(create_input()).expect("create");
+        let page = list_workspaces_page(false, None, 10).expect("page");
+        assert_eq!(page.workspaces.len(), 1);
+        assert_eq!(page.workspaces[0].id, created.id);
+        assert_eq!(page.next_cursor, None, "one row fits inside the limit");
+
+        let empty_summary =
+            delete_summary(created.id.clone(), store::DeleteScope::Active).expect("summary");
+        assert_eq!(empty_summary.deleted_threads, 0);
+        assert_eq!(empty_summary.kept_live_threads, 0);
+        assert_eq!(empty_summary.kept_archived_threads, 0);
+    }
+
     #[tokio::test]
     async fn workspace_commands_round_trip() {
         let _home = init("cmd_workspaces");
