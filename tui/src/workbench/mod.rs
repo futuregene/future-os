@@ -14949,4 +14949,116 @@ mod tests {
             preferences::PreferenceRow::Theme.index()
         );
     }
+
+    /// `/fusion` typed into the draft answers with the same two-ish answers as
+    /// the verb, gated by the switch the agent reported: off is a refusal that
+    /// says so, on with a question is a submission, and on with no question yet
+    /// is the verb staged with the cursor after the space — nothing sent.
+    #[test]
+    fn a_fusion_prompt_in_the_draft_is_gated_by_the_switch() {
+        let mut data = demo::chat();
+        data.input.text = "/fusion why is the sky blue".into();
+
+        let mut ui = workbench();
+        ui.render(&data, 120, 38);
+        data.fusion_enabled = Some(false);
+        let actions = ui.handle(WbEvent::Key("enter".into()), &data);
+        assert!(
+            matches!(actions.as_slice(), [WbAction::Notice(_)]),
+            "a disabled switch refuses the prompt with a reason: {actions:?}"
+        );
+
+        let mut ui = workbench();
+        ui.render(&data, 120, 38);
+        data.fusion_enabled = Some(true);
+        let actions = ui.handle(WbEvent::Key("enter".into()), &data);
+        assert!(
+            actions.iter().any(
+                |action| matches!(action, WbAction::Submit(text) if text.contains("sky blue"))
+            ),
+            "an enabled switch submits the question: {actions:?}"
+        );
+    }
+
+    /// The rail's page keys answer nothing when the rail is not drawn: the window
+    /// they would page does not exist, and a key that paged nothing must not cost
+    /// a frame or move a cursor.
+    #[test]
+    fn the_rail_page_keys_answer_nothing_without_a_rail() {
+        let data = demo::chat();
+        let mut workbench = workbench();
+        workbench.render(&data, 120, 38);
+        workbench.sidebar_visible = false;
+        for key in ["shift+pageDown", "shift+pageUp"] {
+            let actions = workbench.handle(WbEvent::Key(key.into()), &data);
+            assert!(
+                actions.is_empty(),
+                "{key} paged a rail that is not on screen: {actions:?}"
+            );
+        }
+    }
+
+    /// The conversation cursor is a position in a list the transcript rebuilds
+    /// under it, so both ends of that are answered here: a cursor past the end of
+    /// a list that got shorter is pulled back onto the last row that still
+    /// exists, and a cursor whose rows are gone altogether is dropped — the
+    /// reader's next `enter` then submits the draft instead of opening a row that
+    /// is not on screen.
+    #[test]
+    fn the_conversation_cursor_is_pulled_back_or_dropped_when_its_rows_move() {
+        let mut data = demo::chat();
+        data.messages = vec![md_link("https://example.com/a", "the site")].into();
+        let mut workbench = workbench();
+        workbench.render(&data, 150, 38);
+
+        // A cursor the list no longer has the row for lands on its last row.
+        workbench.chat_index = Some(4);
+        let stop = workbench.selected_stop(&data);
+        assert!(
+            matches!(stop, Some(ChatStop::Link(0))),
+            "the last row still answers: {stop:?}"
+        );
+        assert_eq!(
+            workbench.chat_index,
+            Some(0),
+            "the cursor is pulled back onto it"
+        );
+
+        // Nothing left to stand on: the transcript is empty, so the cursor goes
+        // and the surface has no conversation stop at all.
+        data.messages = Vec::new().into();
+        data.row_stops.clear();
+        workbench.render(&data, 150, 38);
+        assert!(workbench.selected_stop(&data).is_none());
+        assert_eq!(
+            workbench.chat_index, None,
+            "a cursor with no row is no cursor"
+        );
+    }
+
+    /// The delete box answers `enter` from a target it no longer has: a
+    /// conversation switched away from under the question leaves the box open for
+    /// a delete that would name nothing, so the box closes and nothing is
+    /// deleted. A confirmation whose subject is gone is not a confirmation.
+    #[test]
+    fn the_delete_box_closes_when_its_target_is_gone() {
+        let data = demo::chat();
+        let mut workbench = workbench();
+        workbench.overlay = Some(Overlay::DeleteSession);
+        workbench.delete_target = None;
+
+        let actions = workbench.handle(WbEvent::Key("enter".into()), &data);
+        assert_eq!(
+            actions,
+            vec![WbAction::Redraw],
+            "the box closes and asks for a repaint: {actions:?}"
+        );
+        assert!(
+            !actions
+                .iter()
+                .any(|action| matches!(action, WbAction::DeleteSession(_))),
+            "nothing is deleted when the box names nothing"
+        );
+        assert_eq!(workbench.overlay, None, "the box is closed");
+    }
 }

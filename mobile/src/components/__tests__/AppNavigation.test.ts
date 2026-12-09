@@ -72,6 +72,24 @@ test("waits for the saved language before mounting app screens", () => {
   act(() => tree.unmount());
 });
 
+test("a pairing the desktop ended keeps the app on its list, not the scan screen", () => {
+  // The reported defect: after the desktop deleted this pairing, the phone threw
+  // its own pages away and landed on the QR screen — whose back arrow is gone,
+  // because a cold start has nothing behind it. The pairing is over (the list
+  // draws 配对已失效 and offers to remove it); the app is not.
+  mockRemote.connectionPresentation = { level: "disconnected", customerState: "pairingExpired" } as never;
+  let tree!: ReactTestRenderer;
+  act(() => { tree = create(createElement(App)); });
+  try {
+    expect(tree.root.findAllByType(SessionsScreen)).toHaveLength(1);
+    expect(tree.root.findAllByType(PairingScreen)).toHaveLength(0);
+    expect(tree.root.findAllByType(DesktopsScreen)).toHaveLength(0);
+  } finally {
+    act(() => tree.unmount());
+    mockRemote.connectionPresentation = { level: "connected" };
+  }
+});
+
 test("opens the desktop picker when pairings exist without an active credential", () => {
   mockRemote.credentials = null;
   let tree!: ReactTestRenderer;

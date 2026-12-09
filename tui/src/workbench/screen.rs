@@ -4482,6 +4482,52 @@ mod tests {
         );
     }
 
+    /// The review box's two empty states. Neither has a row to stand on, so no
+    /// cursor test reaches them: one is a frame too short to hold a patch at all
+    /// (the box closes over its own hint), the other is a read that failed (git's
+    /// words are the patch's body).
+    ///
+    /// The box is drawn in both cases — a surface that vanishes on a bad read
+    /// reads as "the key did nothing", and the reader presses it again.
+    #[test]
+    fn the_review_box_closes_on_a_short_frame_and_names_a_failed_read() {
+        use crate::workbench::state::DiffView;
+
+        let mut workbench = Workbench::new();
+        let lang = workbench.lang;
+        workbench.overlay = Some(Overlay::Diff);
+        let mut data = crate::workbench::demo::chat();
+
+        // Three rows are the box's frame and its hint: there is nothing left to
+        // draw a file in, and the box still closes rather than leaving half a
+        // frame on the page.
+        data.diff = Some(DiffView::default());
+        let rows = workbench.render(&data, 120, 3);
+        assert_eq!(rows.len(), 3, "a three-row frame is three rows: {rows:?}");
+        let joined = plain(&rows.join("\n"));
+        assert!(
+            joined.contains(t(lang, Key::DiffTitle)),
+            "the box still names itself:\n{joined}"
+        );
+        assert!(
+            joined.contains(t(lang, Key::DiffHint)),
+            "and still says what its keys do:\n{joined}"
+        );
+
+        // A read that failed: git's words are the pane's body, not a blank box.
+        let error = "fatal: ambiguous argument 'origin/main..HEAD'";
+        data.diff = Some(DiffView {
+            error: Some(error.into()),
+            ..DiffView::default()
+        });
+        let rows = workbench.render(&data, 120, 38);
+        let joined = plain(&rows.join("\n"));
+        assert!(
+            joined.contains("ambiguous argument"),
+            "the read's failure is in the box:\n{joined}"
+        );
+    }
+
     /// While a compaction holds the session the frame says so twice: the
     /// activity row names it (with the clock in the label — a compaction makes
     /// no tool calls to count), and the composer's title is the answer to "why

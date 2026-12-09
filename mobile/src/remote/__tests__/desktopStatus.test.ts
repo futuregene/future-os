@@ -55,16 +55,27 @@ describe("a machine's status", () => {
       .toBe("connecting");
     expect(activeMachineStatus(connectionPresentation({ phase: "stopped", desktopOnline: false })))
       .toBe("offline");
+    // A pairing the desktop ended is its own state, not "offline": the machine
+    // is listed so its page can say why, and nothing on its side is coming back.
+    expect(activeMachineStatus(connectionPresentation({ phase: "revoked", desktopOnline: false })))
+      .toBe("revoked");
+  });
+
+  test("a revoked pairing outranks every other reading of a peer", () => {
+    expect(
+      peerMachineStatus({ failed: true, ready: true, online: false, agentAvailable: false, revoked: true }),
+    ).toBe("revoked");
   });
 
   test("every status has wording of its own", () => {
     expect(
-      (["connected", "preparing", "connecting", "offline"] as const).map(machineStatusKey),
+      (["connected", "preparing", "connecting", "offline", "revoked"] as const).map(machineStatusKey),
     ).toEqual([
       "connection.machine.connected",
       "connection.machine.preparing",
       "connection.machine.connecting",
       "connection.machine.offline",
+      "connection.machine.revoked",
     ]);
   });
 });

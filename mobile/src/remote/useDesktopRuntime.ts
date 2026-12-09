@@ -61,8 +61,9 @@ export interface DesktopRuntimeOptions {
   label?: string;
   /**
    * The desktop ended this pairing (see `DesktopConnectionOptions.onUnpaired`).
-   * The provider removes the pairing; nothing in this runtime can survive it,
-   * because being paired is what mounts it.
+   * The pairing is the app's to keep or drop, so the runtime only reports it:
+   * the connection has already settled on `revoked`, and the provider tells the
+   * user. Nothing in this runtime is retried afterwards.
    */
   onUnpaired?(): void;
   /** See `DesktopConnectionOptions.verifyPairing`. */

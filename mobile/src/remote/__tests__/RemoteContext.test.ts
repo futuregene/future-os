@@ -4,8 +4,8 @@ import { prepareTaskNotifications } from "../../notifications/taskNotifications"
 import { DesktopScope, RemoteProvider, useRemote, useRemoteControls, type RemoteControls } from "../RemoteContext";
 import { claimPairingCode, serverRevoke } from "../pairing";
 import { mergeSessions } from "../mergeSessions";
-import { loadCredentials, loadPairedDesktops, labelDesktop, savePendingRevoke } from "../storage";
-import { currentAppAlert } from "../../components/appAlerts";
+import { clearCredentials, loadCredentials, loadPairedDesktops, labelDesktop, savePendingRevoke } from "../storage";
+import { currentAppAlert, finishAppAlert } from "../../components/appAlerts";
 import type { DownloadInfo, HistoryAttachment, Presence, RemoteCredentials, RemoteSession } from "../types";
 
 /**
@@ -139,6 +139,15 @@ interface MockClient {
 
 const mockClients: MockClient[] = [];
 
+/**
+ * Desktops whose socket is opened but never reaches `ready`.
+ *
+ * The launch case of an ended pairing: the stored credential is already dead,
+ * so the very first handshake is refused and the machine never answers in this
+ * app run at all (see the pairing-ended tests).
+ */
+const mockNeverReady = new Set<string>();
+
 /** What a desktop answers with; the catalogue the merged list renders. */
 const mockCatalogsByDesktop: Record<string, RemoteSession[]> = {
   desktop_1: [{ sessionId: "a-1", threadId: "t-a-1", title: "A one", streaming: false }],
@@ -172,6 +181,7 @@ jest.mock("../client", () => {
     open = jest.fn(async () => {
       // The host pushes a catalogue snapshot as part of the handshake, which is
       // what the phone renders before any explicit read.
+      if (mockNeverReady.has(this.credentials.expectedDesktopId)) return;
       this.callbacks.onSessions?.(
         (mockCatalogsByDesktop[this.credentials.expectedDesktopId] ?? []) as never,
       );
@@ -871,32 +881,57 @@ describe("RemoteProvider over several desktops", () => {
     expect(remote.catalogs.machines).toEqual([]);
   });
 
-  // The desktop's own "解除配对" ends the pairing on its side. A phone that kept
-  // the record showed "已断开 / 重试" against a pairing that could never come back;
-  // it drops the machine, says why, and leaves the rest alone.
-  test("a desktop that unpaired this phone is dropped, with its record and rows", async () => {
+  // The desktop's own "解除配对" ends the pairing on its side. The phone keeps
+  // the machine — dropping its registration took the app's own pages with it,
+  // leaving a user who was reading a conversation on the QR screen with no way
+  // back — and says the pairing is over instead, with 解除配对 as its way out.
+  test("a desktop that unpaired this phone keeps its row and reads as over", async () => {
     await mount();
     await settle();
     const office = clientFor("desktop_2");
-    jest.mocked(loadCredentials).mockImplementation(async (desktopId?: string) =>
-      desktopId === "desktop_2" ? credentialsFor("desktop_2") : null);
-    jest.mocked(loadPairedDesktops).mockResolvedValue([
-      { desktopId: "desktop_1", pairId: "pair-desktop_1", name: "Studio" },
-    ]);
 
     act(() => { office.callbacks.onPresence?.({ ...onlinePresence("desktop_2"), unpaired: true } as never); });
     await settle();
 
+    // Its socket and its mirrored rows go …
     expect(office.close).toHaveBeenCalled();
-    expect(remote.desktops.map((desktop) => desktop.desktopId)).toEqual(["desktop_1"]);
-    expect(remote.catalogs.catalogs.map((entry) => entry.desktopId)).toEqual(["desktop_1"]);
+    // … the registration stays, so the app still knows which machine it is …
+    expect(remote.desktops.map((desktop) => desktop.desktopId)).toEqual(["desktop_1", "desktop_2"]);
+    expect(clearCredentials).not.toHaveBeenCalled();
+    // … and the machine reads as an *ended pairing* rather than as one that is
+    // merely away: no retry against it can succeed, and the page says so.
+    expect(remote.catalogs.machines.find((machine) => machine.desktopId === "desktop_2")?.status)
+      .toBe("revoked");
     // Nothing is asked of the platform: the desktop revoked this device itself.
     expect(serverRevoke).not.toHaveBeenCalled();
     expect(savePendingRevoke).not.toHaveBeenCalled();
-    // And the user is told, rather than watching a machine disappear.
+    // And the user is told, rather than watching a machine change state silently.
     const notice = currentAppAlert();
     expect(notice).not.toBeNull();
     expect(notice!.message).toContain("Office");
+  });
+
+  // A pairing that was already ended when the app opened is not news: the page
+  // says it, and a dialog on every launch would be one the user cannot dismiss
+  // for good.
+  test("a pairing that was already over when the app opened says nothing", async () => {
+    // The queue is process-wide: drain whatever an earlier test left in it, so
+    // this asserts about the dialog *this* transition would raise.
+    while (currentAppAlert()) finishAppAlert(currentAppAlert()!);
+    mockNeverReady.add("desktop_2");
+    try {
+      await mount();
+      await settle();
+      act(() => { clientFor("desktop_2").callbacks.onConnectionState?.("revoked" as never); });
+      await settle();
+      expect(currentAppAlert()).toBeNull();
+      // Kept all the same: the pairing is over, not the machine.
+      expect(remote.desktops.map((desktop) => desktop.desktopId)).toEqual(["desktop_1", "desktop_2"]);
+      expect(remote.catalogs.machines.find((machine) => machine.desktopId === "desktop_2")?.status)
+        .toBe("revoked");
+    } finally {
+      mockNeverReady.delete("desktop_2");
+    }
   });
 
   test("rebuilding one machine's runtime leaves the other machine's alone", async () => {

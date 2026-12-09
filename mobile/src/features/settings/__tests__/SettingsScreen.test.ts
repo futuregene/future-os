@@ -351,7 +351,7 @@ test("visibility groups models under a foldable provider heading", async () => {
   // The bulk switch stays on the heading and hides every model it covers.
   const bulk = tree.root.findAllByType(Switch).find(node => node.props.accessibilityLabel === "desktopSettings.toggleProvider: Two")!;
   await act(async () => bulk.props.onValueChange(false));
-  expect(mockRemote.updateDesktopSettings).toHaveBeenCalledWith({ hiddenModels: ["one/same", "other/hidden", "two/same"] });
+  expect(mockRemote.updateDesktopSettings).toHaveBeenCalledWith({ hiddenModels: ["one/same", "other/hidden", "two/same"], enabledModels: [] });
 });
 
 test("a keyless provider stays listed: the desktop already scoped the model list", async () => {
@@ -823,15 +823,59 @@ test("a per-model switch and a folded group both write the desktop's hidden set"
   mockRemote.capabilities = new Set(["desktop_settings_v1", "skill_management_v1", "provider_management_v1"]);
   await remount();
   await act(async () => link("desktopSettings.models").props.onPress());
-  // "one/same" is stored hidden; switching it back on removes just that one.
+  // "one/same" is stored hidden; switching it back on removes just that one, and
+  // leaves the enabled list as it was (this model was never a platform model).
   await act(async () => modelSwitches()[0]!.props.onChange(true));
-  expect(mockRemote.updateDesktopSettings).toHaveBeenLastCalledWith({ hiddenModels: ["other/hidden"] });
+  expect(mockRemote.updateDesktopSettings).toHaveBeenLastCalledWith({ hiddenModels: ["other/hidden"], enabledModels: [] });
   await act(async () => group("One").props.onPress());
   expect(group("One").props.accessibilityState.expanded).toBe(false);
   // Folding a group twice is idempotent in the end state: the second tap opens
   // it again rather than leaving a stale "folded" entry behind.
   await act(async () => group("One").props.onPress());
   expect(group("One").props.accessibilityState.expanded).toBe(true);
+});
+
+test("a platform model the catalogue does not recommend reads off until it is turned on", async () => {
+  mockRemote.capabilities = new Set(["desktop_settings_v1", "skill_management_v1", "provider_management_v1"]);
+  // The shortened picker lists a platform model when it is recommended (or the
+  // account's default); everything else waits for an explicit on.
+  mockRemote.listSettingsModels.mockImplementation(async () => [
+    { id: "kimi-k3.1-pro", provider: "future", label: "Kimi", recommended: true, isDefault: true },
+    { id: "deepseek-v4-pro", provider: "future", label: "DeepSeek V4 Pro" },
+  ]);
+  await remount();
+  await act(async () => link("desktopSettings.models").props.onPress());
+  const byLabel = (label: string) => tree.root.findAllByType(SettingsSwitch)
+    .find(node => node.props.label === label)!;
+  expect(byLabel("Kimi").props.value).toBe(true);
+  expect(byLabel("DeepSeek V4 Pro").props.value).toBe(false);
+
+  // Turning it on is two writes in one patch: out of `hiddenModels`, and into
+  // `enabledModels` — which is what makes the desktop's picker list it too.
+  await act(async () => byLabel("DeepSeek V4 Pro").props.onChange(true));
+  expect(mockRemote.updateDesktopSettings).toHaveBeenLastCalledWith({
+    hiddenModels: ["one/same", "other/hidden"],
+    enabledModels: ["future/deepseek-v4-pro"],
+  });
+  expect(byLabel("DeepSeek V4 Pro").props.value).toBe(true);
+});
+
+test("a model the account's plan pays for reads on without being enabled", async () => {
+  mockRemote.capabilities = new Set(["desktop_settings_v1", "skill_management_v1", "provider_management_v1"]);
+  // `future-free` is neither recommended nor enabled: only the plan puts it in
+  // the picker, so the switch must not claim the reader turned it off.
+  stored = { ...stored, hiddenModels: [], entitledModels: ["future-free"] };
+  mockRemote.listSettingsModels.mockImplementation(async () => [
+    { id: "future-free", provider: "future", label: "Future Free" },
+  ]);
+  await remount();
+  await act(async () => link("desktopSettings.models").props.onPress());
+  const row = tree.root.findAllByType(SettingsSwitch).find(node => node.props.label === "Future Free")!;
+  expect(row.props.value).toBe(true);
+  // And an explicit off still wins over the plan.
+  await act(async () => row.props.onChange(false));
+  expect(mockRemote.updateDesktopSettings).toHaveBeenLastCalledWith({ hiddenModels: ["future/future-free"], enabledModels: [] });
+  expect(row.props.value).toBe(false);
 });
 
 test("a model switch cannot write before the desktop's settings have loaded", async () => {
