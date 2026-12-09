@@ -990,6 +990,66 @@ One measurement note worth keeping: `cargo fmt --check | tail` reports `tail`'s 
 pipe hides a formatting failure. This round the first check "passed" that way while printing a diff;
 the un-piped check returned rc=1 and the fix was real.
 
+## 2026-12 round 15: the delivery recorder, and a run that must not settle on a stranger's answer
+
+**Closed: `fusion.rs` 511-528 (12 rows).**
+`a_delivery_settles_only_the_run_its_result_names` and `a_delivery_needs_a_parent_scope`.
+
+`record_delivery` is the last step of a closed consultation: it parses the moderator's `Conclusion`,
+re-derives the source from the task-local scope, refuses a result that names a different run, and
+only then marks the run delivered. Its one caller is `agent/mod.rs:462`, and in the suite that call
+never reaches the body -- a full-suite run left `511-528` dark, which means no test ever handed it a
+`Conclusion` that parses *and* names a live run. The dangerous publication is exactly the third
+line: a stray answer must not settle a run it does not belong to, and nothing measured that.
+
+The fixture was already in the file: `queue_tests::Fixture` builds a `Parent` scope with a real
+`Store` and a queued run, so the test clones that scope, rewrites only `parent.session_id`, and
+calls the recorder with a result naming the *fixture's* run. Assertions:
+
+- the impostor scope is refused with `Fusion delivery source mismatch`;
+- the run is **still `queued`** after that refusal -- the check runs before the store is touched, and
+  a test that only asserted the error text would pass against code that refused after settling;
+- the run's own scope then settles it, and the status is `completed`, which is what `delivered`
+  means (`store.delivered` is `change(.., "delivered", status = "completed")`).
+
+The control test pins both non-parent scopes for different stated reasons: no scope fails
+`Fusion delivery context missing`, an `Inner` scope fails `Invalid Fusion delivery context`.
+
+**Numbers.** `DA:0` for `agent/src` at `final15` is **2038** (executable 98767, hit 96729,
+**97.937 %**), against `final14`'s 2057. Row-set difference, agent files only: **closed 19,
+opened 0** -- and only 12 of them are this round's:
+
+| file | closed | opened | attribution |
+|---|---:|---:|---|
+| `agent/fusion.rs` | 12 | 0 | this round's two tests (511-514, 516, 518, 521-525, 528) |
+| `agent/sandbox/mcp_storage.rs` | 3 | 0 | band (`458`, `460`, `462`), dark in `final14`, dark again in `final16` |
+| `agent/sandbox/rules.rs` | 4 | 0 | band (`705`, `706`, `713`, `714`), the four rows that flip every round |
+
+So the round's own contribution is 12, and the other 7 are the band landing on the green side this
+time. Both attributions come from the same place: a single-filter instrumented run against the
+`final14` dark set gives `closed=12 [511-514 516 518 521-525 528]`, and the full-suite delta agrees.
+
+**Waivers unchanged: 212.** Open is 2038 - 212 = **1826**, against 1845 after round 14.
+
+**Gate.** `cargo fmt -p future-agent --check` and
+`cargo clippy -p future-agent --all-targets -- -D warnings` green (Homebrew 1.96.0).
+
+The instrumented `--lib` run behind `final15.info` is a **full-suite pass on this tree**: 3263
+passed, 0 failed, 7 ignored, 246.78 s, rc=0, with the lane's isolated `HOME`.
+
+The plain `cargo test -p future-agent --lib` could not finish this round, and the shape says why it
+is the environment and not the code: three attempts stalled at 1372, 2213 and 2208 passing tests,
+each printing **32** tests "running for over 60 seconds", and each time the stalled set was a
+*different* group -- `rpc::commands::session_lifecycle_tests` (20) + `providers_tests` (10), then
+`sandbox::tests` (8) + `service::tests` (7) + `rpc::session_prompt::tests` (5) + `seatbelt` (4) --
+while a sibling lane's suite (`cov2-agent-fusion`) was live in its own worktree, holding the shared
+`HOME` locks the fixture servers contend for. Load was 4.4 at one attempt and 9.8 at another, so
+load is not the variable; the live sibling is. Round 13 lost the same way with three concurrent
+same-name suites.
+
+CI is the arbiter for this round (below); a plain green was not manufactured by lowering the
+bar -- no `--test-threads=1`, no `#[ignore]`, no weakened assertion.
+
 ## 2026-12 round: re-measured at `8567e7414`, four tests, and one test that raced
 
 **The baseline moved because the tree did.** `agent/src` at this commit holds **2672** `DA:0` rows
@@ -1098,12 +1158,12 @@ is therefore always answered by the early `return repair_tool_pairs(messages)` t
 3. Re-derive `rpc/session_prompt.rs`'s rows before reusing the 2026-11 note ("mid-run transcript
    write"): the December sessions renumbered that file, so the old ranges cannot be quoted as is.
 
-## Waived (212 rows, re-derived from `final14.info`)
+## Waived (212 rows, re-derived from `final15.info`)
 
 The header number is no longer the sum of the `lines` column: it is what the two checkers read out of
 the lcov. `waiver-check.py` re-derives **205** dark rows across W1–W17 and `arms-check.py`
-re-derives **7** for the assertion-arm class (row 11), so 205 + 7 = **212** of 2057 `DA:0` rows are
-exempted on macOS and **1845** are open. (The sentence had said "of 2239 ... 2027 are open" from
+re-derives **7** for the assertion-arm class (row 11), so 205 + 7 = **212** of 2038 `DA:0` rows are
+exempted on macOS and **1826** are open. (The sentence had said "of 2239 ... 2027 are open" from
 round 8 through round 13: each round updated this heading and its own section but not these two
 numbers, so the second one silently described `final8`. Round 14 re-read both from the lcov.) Round 5 retired four rows and re-anchored one; round 6 added
 one waiver (W16, `compaction_ops.rs`, 68 rows) and retired nothing — the round-5 and round-6 sections
