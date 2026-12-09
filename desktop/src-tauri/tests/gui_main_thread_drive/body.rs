@@ -81,6 +81,7 @@ fn settle_budget() -> Duration {
 const RECOVERY_ENV: &str = "FUTUREOS_DRIVE_RECOVERY_SECS";
 
 /// [`RECOVERY_ENV`] as a duration; `None` leaves the phase out.
+#[cfg(feature = "test-support")]
 fn recovery_budget() -> Option<Duration> {
     std::env::var(RECOVERY_ENV)
         .ok()
@@ -596,7 +597,10 @@ pub fn main() {
             notify_self();
         }
         // The Agent's absence, for the one leg that can observe what follows it. Opt-in, so
-        // the suite's default cost is unchanged; see [`recovery_budget`].
+        // the suite's default cost is unchanged; see [`recovery_budget`]. The seam it calls is
+        // a `test-support` symbol, so a default build of this target does not arm the phase at
+        // all (`cargo test -p futureos` builds the driver without that feature).
+        #[cfg(feature = "test-support")]
         if !is_companion {
             exercise_agent_recovery(&app_log);
         }
