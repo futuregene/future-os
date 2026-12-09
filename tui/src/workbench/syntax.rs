@@ -2088,7 +2088,10 @@ mod tests {
             .into_iter()
             .map(|(text, _)| text)
             .collect();
-        assert_eq!(whole, "--- name: x", "no character of the line may be dropped");
+        assert_eq!(
+            whole, "--- name: x",
+            "no character of the line may be dropped"
+        );
     }
 
     /// An HTML attribute may be single-quoted: the quote pair is one string.

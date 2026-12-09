@@ -2017,7 +2017,10 @@ mod tests {
         run(&["init", "-q", "-b", "main"]);
         let view = read(dir.path(), GitSection::Commits, None, 0, Language::En);
         let error = view.error.clone();
-        assert!(error.is_none(), "an empty repository is not an error: {error:?}");
+        assert!(
+            error.is_none(),
+            "an empty repository is not an error: {error:?}"
+        );
         let rows = view.rows.len();
         assert_eq!(rows, 0, "there is nothing to list, got {rows} rows");
 

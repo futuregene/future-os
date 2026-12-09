@@ -300,10 +300,10 @@ mod tests {
             compaction_text_of(Some(1000), Some(200)),
             "the pair of counts is the divider's text"
         );
+        let divider = messages[0].content.clone();
         assert!(
-            messages[0].content.contains("1000") && messages[0].content.contains("200"),
-            "both counts are named: {:?}",
-            messages[0].content
+            divider.contains("1000") && divider.contains("200"),
+            "both counts are named: {divider:?}"
         );
         assert_eq!(
             messages[1].id, "compaction",
@@ -331,10 +331,10 @@ mod tests {
             json!({"role": "system", "blocks": [{"kind": "text", "text": "a system line"}]}),
         ];
         let messages = rows_to_messages(&rows);
+        let rendered: Vec<String> = messages.iter().map(|m| m.content.clone()).collect();
         assert!(
             messages.is_empty(),
-            "none of the three rows renders anything, got {:?}",
-            messages.iter().map(|m| m.content.clone()).collect::<Vec<_>>()
+            "none of the three rows renders anything, got {rendered:?}"
         );
     }
 
@@ -405,7 +405,11 @@ mod tests {
             messages[2].tool_args, messages[0].tool_args,
             "a result with no arguments of its own finds its call's"
         );
-        assert_eq!(messages[2].name.as_deref(), Some("shell"), "and its call's name");
+        assert_eq!(
+            messages[2].name.as_deref(),
+            Some("shell"),
+            "and its call's name"
+        );
     }
 
     #[test]

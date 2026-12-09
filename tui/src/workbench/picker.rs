@@ -986,10 +986,7 @@ mod tests {
             .map(|kind| kind.empty(Language::En))
             .collect();
         for (kind, sentence) in PickerKind::ALL.iter().zip(&sentences) {
-            assert!(
-                !sentence.is_empty(),
-                "{kind:?} has no empty-list sentence"
-            );
+            assert!(!sentence.is_empty(), "{kind:?} has no empty-list sentence");
         }
         let mut unique = sentences.clone();
         unique.sort_unstable();
@@ -1006,7 +1003,11 @@ mod tests {
     #[test]
     fn a_list_knows_whether_it_has_rows() {
         let none = PickerView::default();
-        assert!(none.is_empty(), "a default list has no rows, {:?}", none.rows);
+        assert!(
+            none.is_empty(),
+            "a default list has no rows, {:?}",
+            none.rows
+        );
         let one = PickerView {
             rows: vec![PickerRow::Group {
                 label: "group".to_string(),

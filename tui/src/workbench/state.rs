@@ -1261,9 +1261,17 @@ mod tests {
     #[test]
     fn the_editor_width_is_the_frame_less_its_chrome() {
         let view = InputView::default();
-        assert_eq!(view.editor_width(120), 76, "a wide frame caps the box at 76");
+        assert_eq!(
+            view.editor_width(120),
+            76,
+            "a wide frame caps the box at 76"
+        );
         assert_eq!(view.editor_width(60), 16, "a mid frame takes the remainder");
-        assert_eq!(view.editor_width(10), 8, "a tiny frame keeps the 8-column floor");
+        assert_eq!(
+            view.editor_width(10),
+            8,
+            "a tiny frame keeps the 8-column floor"
+        );
     }
 
     /// Each panel tab has its own label, read in the box's language.
@@ -1313,9 +1321,17 @@ mod tests {
             cursor: String::new(),
             error: None,
         };
-        assert_eq!(view.nearest(0, true), 1, "forward from a drawing lands on the first row");
+        assert_eq!(
+            view.nearest(0, true),
+            1,
+            "forward from a drawing lands on the first row"
+        );
         assert_eq!(view.nearest(0, false), 1, "backwards wraps to the last row");
-        assert_eq!(view.nearest(2, false), 1, "backwards from a drawing skips to its neighbour");
+        assert_eq!(
+            view.nearest(2, false),
+            1,
+            "backwards from a drawing skips to its neighbour"
+        );
         assert_eq!(view.step(1, 1), 4, "one step forward skips the drawings");
         assert_eq!(
             view.step(2, 1),
@@ -1334,7 +1350,11 @@ mod tests {
             rows: Vec::new(),
             ..view
         };
-        assert_eq!(empty.nearest(3, true), 0, "an empty list has no row to land on");
+        assert_eq!(
+            empty.nearest(3, true),
+            0,
+            "an empty list has no row to land on"
+        );
         assert_eq!(empty.step(3, -1), 0, "an empty list cannot be stepped into");
     }
 }
