@@ -1037,18 +1037,21 @@ time. Both attributions come from the same place: a single-filter instrumented r
 The instrumented `--lib` run behind `final15.info` is a **full-suite pass on this tree**: 3263
 passed, 0 failed, 7 ignored, 246.78 s, rc=0, with the lane's isolated `HOME`.
 
-The plain `cargo test -p future-agent --lib` could not finish this round, and the shape says why it
-is the environment and not the code: three attempts stalled at 1372, 2213 and 2208 passing tests,
-each printing **32** tests "running for over 60 seconds", and each time the stalled set was a
-*different* group -- `rpc::commands::session_lifecycle_tests` (20) + `providers_tests` (10), then
-`sandbox::tests` (8) + `service::tests` (7) + `rpc::session_prompt::tests` (5) + `seatbelt` (4) --
-while a sibling lane's suite (`cov2-agent-fusion`) was live in its own worktree, holding the shared
-`HOME` locks the fixture servers contend for. Load was 4.4 at one attempt and 9.8 at another, so
-load is not the variable; the live sibling is. Round 13 lost the same way with three concurrent
-same-name suites.
+The plain `cargo test -p future-agent --lib` **passed on the merged tree**: 3263 passed, 0 failed,
+7 ignored, 208.56 s (`real 229.89`), rc=0, run in the main worktree after the merge -- which is the
+tree the machine gate actually compiles.
 
-CI is the arbiter for this round (below); a plain green was not manufactured by lowering the
-bar -- no `--test-threads=1`, no `#[ignore]`, no weakened assertion.
+That took five attempts, and the four failures are the environment, not the code: three stalls in the
+task worktree at 1372, 2213 and 2208 passing tests, each printing **32** tests "running for over 60
+seconds", each time a *different* group -- `rpc::commands::session_lifecycle_tests` (20) +
+`providers_tests` (10), then `sandbox::tests` (8) + `service::tests` (7) +
+`rpc::session_prompt::tests` (5) + `seatbelt` (4) -- while a sibling lane's suite
+(`cov2-agent-fusion`) was live in its own worktree holding the shared `HOME` locks the fixture
+servers contend for. Load was 4.4 at one attempt and 9.8 at another, so load is not the variable; the
+live sibling is. Round 13 lost the same way with three concurrent same-name suites. The green came
+once the sibling suite had exited and this round's worktree was gone.
+
+No bar was lowered to get there: no `--test-threads=1`, no `#[ignore]`, no weakened assertion.
 
 ## 2026-12 round: re-measured at `8567e7414`, four tests, and one test that raced
 
