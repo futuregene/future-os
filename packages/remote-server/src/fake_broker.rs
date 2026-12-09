@@ -231,6 +231,22 @@ impl FakeBroker {
         }
     }
 
+    /// Drop every open connection and keep listening.
+    ///
+    /// This is what a relay restart looks like from the client side: each socket
+    /// ends because its writer half is dropped with the connection, and the
+    /// reconnect that follows lands on a broker that is still there. Nothing
+    /// outside the server can provoke it — the sockets are the server's — and both
+    /// halves of Remote need it: the bridge's health watcher has to see a dead
+    /// generation, and the phone's subscription has to end.
+    pub fn close_connections(&self) {
+        self.state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .connections
+            .clear();
+    }
+
     /// How many live connections hold a subscription to `pattern`.
     pub fn subscriptions(&self, pattern: &str) -> usize {
         self.state

@@ -1520,6 +1520,9 @@ mod catalog_delta_tests;
 mod departure_tests;
 
 #[cfg(test)]
+mod recovery_tests;
+
+#[cfg(test)]
 mod renewal_tests;
 
 #[cfg(test)]

@@ -23,6 +23,10 @@ pub(super) struct MemoryHost {
     /// that "cancelling" reached the platform at all.
     pub revoked_invitations: Mutex<Vec<String>>,
     pub catalog_reads: Mutex<Vec<String>>,
+    /// How many times the machine re-minted this device's grant. A rebuild goes
+    /// through `recovery_plan` -> `host.refresh`; a restart that skipped it would
+    /// present the same grant again, which is what the bug this guards did.
+    pub refreshes: std::sync::atomic::AtomicU64,
     /// Answers the next `refresh` calls hand back, oldest first.
     pub refresh_answers: Mutex<std::collections::VecDeque<Result<PairingCreds, crate::Error>>>,
     /// Whether the host's catalogue has changed since the last read. A fixture
@@ -105,6 +109,8 @@ impl PairingHost for MemoryHost {
         })
     }
     fn refresh(&self, creds: PairingCreds) -> BoxFuture<'_, Result<PairingCreds, crate::Error>> {
+        self.refreshes
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         // A queued answer is how a test drives the renewal policy: a mint that
         // comes back renewed, one that comes back expired, one the platform
         // refuses. An empty queue is the ordinary host, which hands back what it
@@ -335,6 +341,42 @@ impl TaskExecutor for BridgeExecutor {
     /// The broker fixture listens in plaintext on loopback, which production
     /// refuses: a pairing's endpoint must be TLS unless the relay declared
     /// plaintext for a self-hosted control plane.
+    fn connection_options(&self) -> crate::connection::ConnectionOptions {
+        crate::connection::ConnectionOptions::default().for_loopback_fixture()
+    }
+}
+
+/// [`BridgeExecutor`] with automatic recovery on, and the same fast cadence.
+///
+/// Every other fixture runs with recovery off (`automatic_recovery: false`), so
+/// the paths that rebuild a generation after it dies — `watch_generation`,
+/// `spawn_runtime_reconnect`, `restart_slot` and the retirement fence a
+/// replacement has to close before it publishes — never execute, and a test that
+/// wanted them had to reach for a seam. This is that switch, not a new runtime:
+/// the executor is the production one with the one option turned on.
+pub(super) struct RecoveringExecutor;
+impl TaskExecutor for RecoveringExecutor {
+    fn spawn(&self, future: BoxFuture<'static, ()>) {
+        tokio::spawn(future);
+    }
+    fn spawn_native(&self, job: Box<dyn FnOnce() + Send + 'static>) {
+        std::thread::spawn(job);
+    }
+    fn options(&self) -> RuntimeOptions {
+        RuntimeOptions {
+            publisher: PublisherTiming::new(
+                std::time::Duration::from_millis(20),
+                std::time::Duration::from_millis(20),
+            )
+            .expect("a nonzero fixture cadence"),
+            refresh_tick: std::time::Duration::from_secs(30),
+            expired_retry: std::time::Duration::from_secs(30),
+            transfer_cleanup: std::time::Duration::from_secs(30),
+            reply_ttl: std::time::Duration::from_secs(30),
+            automatic_recovery: true,
+            revoke_cleanup: false,
+        }
+    }
     fn connection_options(&self) -> crate::connection::ConnectionOptions {
         crate::connection::ConnectionOptions::default().for_loopback_fixture()
     }
