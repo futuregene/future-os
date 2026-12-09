@@ -533,6 +533,19 @@ test("edits a yearly trigger's month, day and time", async () => {
   }));
 });
 
+
+test("a day unit is stored as its minutes, like the hours beside it", async () => {
+  await openTask();
+  await act(async () => chip("tasks.triggerMode.interval").props.onPress());
+  await act(async () => input("tasks.form.every").props.onChangeText("2"));
+  await act(async () => chip("tasks.form.unit.d").props.onPress());
+  await act(async () => button("tasks.form.save").props.onPress());
+  expect(mockRemote.updateTask).toHaveBeenLastCalledWith("tsk_1", expect.objectContaining({
+    triggerKind: "schedule",
+    trigger: { mode: "interval", every_minutes: 2880 },
+  }));
+});
+
 // Intervals read in the largest unit that divides them exactly, and a one-off
 // whose stored date cannot be turned into an instant is printed back as stored
 // rather than as a blank or "Invalid Date".
@@ -555,6 +568,91 @@ test("reads intervals in hours and days, and falls back on an unusable date", as
   expect(text).not.toContain("Invalid Date");
 });
 
+
+/**
+ * An interval opens in the unit it was stored in, not in minutes: 720 stored
+ * minutes is an interval of twelve hours to the person who typed it, and a
+ * cadence under a minute keeps its seconds because the scheduler honours them.
+ * A trigger that is not an interval yet starts at the old default cadence.
+ */
+test("opens a stored interval in the unit it was saved with", async () => {
+  rows = [
+    taskRow({ id: "sec", name: "seconds", trigger: { mode: "interval", every_seconds: 5 } }),
+    taskRow({ id: "day", name: "days", trigger: { mode: "interval", every_minutes: 1440 } }),
+    taskRow({ id: "hour", name: "hours", trigger: { mode: "interval", every_minutes: 120 } }),
+    taskRow({ id: "min", name: "minutes", trigger: { mode: "interval", every_minutes: 90 } }),
+    taskRow({ id: "none", name: "no cadence", trigger: { mode: "interval" } }),
+    taskRow({ id: "junk", name: "junk cadence", trigger: { mode: "interval", every_minutes: "later" } }),
+  ];
+  // Each row opens its own task: the desktop answers `get_task` by id.
+  mockRemote.getTask.mockImplementation(async (id: string) => ({
+    ...taskDetail(),
+    ...rows.find(row => row.id === id)!,
+  }));
+  let goBackLevel: () => boolean = () => false;
+  await remount({
+    onBackLevel: (handle: SettingsPageBack | null) => {
+      goBackLevel = handle ? () => handle.goBack() : () => false;
+    },
+  });
+
+  const openNamed = async (name: string) => {
+    await act(async () => rowFor(name).props.onPress());
+    await act(async () => settingsToggle().props.onPress());
+  };
+  const draft = () => ({
+    value: input("tasks.form.every").props.value,
+    unit: ["s", "m", "h", "d"].find(unit => tree.root
+      .findAll(node => node.props.accessibilityRole === "radio")
+      .some(node => node.findAllByType(Text).some(text => text.props.children === `tasks.form.unit.${unit}`)
+        && node.props.accessibilityState?.selected === true)),
+  });
+
+  // The row's own summary names seconds, which is the one unit the label has a
+  // sentence for.
+  expect(texts().join(" ")).toContain("tasks.trigger.everySeconds");
+
+  await openNamed("seconds");
+  expect(draft()).toEqual({ value: "5", unit: "s" });
+
+  // Back to the list, then the next one: each task's own draft.
+  // Back from the form is the task, and back from the task is the list.
+  await act(async () => { expect(goBackLevel()).toBe(true); });
+  await act(async () => { expect(goBackLevel()).toBe(true); });
+  await act(async () => rowFor("days").props.onPress());
+  await act(async () => settingsToggle().props.onPress());
+  expect(draft()).toEqual({ value: "1", unit: "d" });
+
+  await act(async () => { expect(goBackLevel()).toBe(true); });
+  await act(async () => { expect(goBackLevel()).toBe(true); });
+  await act(async () => rowFor("hours").props.onPress());
+  await act(async () => settingsToggle().props.onPress());
+  expect(draft()).toEqual({ value: "2", unit: "h" });
+
+  await act(async () => { expect(goBackLevel()).toBe(true); });
+  await act(async () => { expect(goBackLevel()).toBe(true); });
+  await act(async () => rowFor("minutes").props.onPress());
+  await act(async () => settingsToggle().props.onPress());
+  expect(draft()).toEqual({ value: "90", unit: "m" });
+
+  // A trigger switched to an interval but never given a cadence, and one whose
+  // stored number is unusable, both start at an hour in minutes.
+  await act(async () => { expect(goBackLevel()).toBe(true); });
+  await act(async () => { expect(goBackLevel()).toBe(true); });
+  await act(async () => rowFor("no cadence").props.onPress());
+  await act(async () => settingsToggle().props.onPress());
+  expect(draft()).toEqual({ value: "60", unit: "m" });
+
+  await act(async () => { expect(goBackLevel()).toBe(true); });
+  await act(async () => { expect(goBackLevel()).toBe(true); });
+  await act(async () => rowFor("junk cadence").props.onPress());
+  await act(async () => settingsToggle().props.onPress());
+  expect(draft()).toEqual({ value: "60", unit: "m" });
+
+  // Every other case in this file opens the same task: the by-id answer is this
+  // test's own fixture.
+  mockRemote.getTask.mockImplementation(async () => ({ ...detail }));
+});
 test("offers the desktop's workspaces as a working directory for a workspace conversation", async () => {
   await remount();
   await openTask();
