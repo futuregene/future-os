@@ -249,6 +249,217 @@ mod tests {
     }
 
     use super::*;
+    use serde_json::json;
+
+    /// One step record as the agent writes it: the projection reads `status`,
+    /// `failure_kind`, `error`, `phase`, `participant`, `attempt` and `model`.
+    fn step(phase: &str, participant: &str, status: &str, attempt: i64) -> Value {
+        step_of("future/glm-5.3-flash", phase, participant, status, attempt)
+    }
+
+    fn step_of(model: &str, phase: &str, participant: &str, status: &str, attempt: i64) -> Value {
+        json!({
+            "model": model,
+            "phase": phase,
+            "participant": participant,
+            "status": status,
+            "attempt": attempt,
+            "started_at": attempt,
+        })
+    }
+
+    /// A frozen discussion configuration with `panel` as its participant list.
+    fn configuration(panel: &[&str]) -> Value {
+        let panel: Vec<Value> = panel
+            .iter()
+            .map(|model| json!({"model": model, "thinking_level": "high"}))
+            .collect();
+        json!({
+            "version": 3,
+            "moderator": {"model": "future/deepseek-flash", "thinking_level": "high"},
+            "panel": panel,
+            "step_timeout_secs": 0,
+            "run_timeout_secs": 0,
+        })
+    }
+
+    fn state_name(step: &Value) -> String {
+        format!("{:?}", state(step))
+    }
+
+    /// Every status the agent can write has its own projection, and the two
+    /// failure reasons are told apart by what the provider said.
+    #[test]
+    fn every_step_status_and_failure_reason_projects_its_own_state() {
+        for (status, want) in [
+            ("starting", "FusionThinking"),
+            ("running", "FusionThinking"),
+            ("completed", "FusionThought"),
+            ("skipped", "FusionSkipped"),
+            ("cancelled", "FusionStopped"),
+            ("interrupted", "FusionThinkInterrupted"),
+            ("failed", "FusionThinkFailed"),
+            ("something-new", "FusionWaiting"),
+        ] {
+            let got = state_name(&json!({"status": status}));
+            assert_eq!(got, want, "status {status} should project {want}, got {got}");
+        }
+        // `budget_reserved` wins over the status: the step never started, so
+        // it is skipped even though it is still marked running.
+        let reserved = json!({"status": "running", "failure_kind": "budget_reserved"});
+        assert_eq!(state_name(&reserved), "FusionSkipped", "a reserved step is skipped");
+        // A provider timeout can arrive as the frozen kind, as a sentence, or
+        // only as the phrase "timeout" — all three are the same state.
+        for failed in [
+            json!({"status": "failed", "failure_kind": "timeout"}),
+            json!({"status": "failed", "error": "upstream timed out after 60s"}),
+            json!({"status": "failed", "error": "request timeout"}),
+        ] {
+            let got = state_name(&failed);
+            assert_eq!(got, "FusionTimeout", "{failed} should project FusionTimeout, got {got}");
+        }
+        // An output limit is the *other* failure kind, by kind or by phrase.
+        for limited in [
+            json!({"status": "failed", "failure_kind": "output_limit"}),
+            json!({"status": "failed", "error": "provider said output_limit"}),
+            json!({"status": "failed", "error": "finish_length reached"}),
+        ] {
+            let got = state_name(&limited);
+            assert_eq!(
+                got, "FusionOutputLimit",
+                "{limited} should project FusionOutputLimit, got {got}"
+            );
+        }
+    }
+
+    /// Each phase name is a row of its own, and an unknown one falls back to
+    /// "preparing" rather than printing the raw token.
+    #[test]
+    fn each_phase_paints_its_own_label() {
+        for (phase, want) in [
+            ("preflight", t(Language::En, Key::FusionChecking)),
+            ("analyzing", t(Language::En, Key::FusionAnalyzing)),
+            ("issue_mapping", t(Language::En, Key::FusionMapping)),
+            ("reviewing", t(Language::En, Key::FusionReviewing)),
+            ("synthesizing", t(Language::En, Key::FusionSummarizing)),
+            ("preparing", t(Language::En, Key::FusionPreparing)),
+            ("not-a-phase", t(Language::En, Key::FusionPreparing)),
+        ] {
+            let data = json!({"run": {"status": "running", "phase": phase}});
+            let text = progress(&data, Language::En);
+            let head = format!("{want}  [");
+            assert!(
+                text.starts_with(&head),
+                "phase {phase} should open with {head:?}, got {text:?}"
+            );
+            assert!(!text.contains("not-a-phase"), "the raw phase token leaked: {text:?}");
+        }
+    }
+
+    /// The bar is four cells, one per phase, and each cell says whether that
+    /// phase was skipped, finished, is the one running, or is still ahead.
+    #[test]
+    fn the_bar_marks_skipped_finished_running_and_pending_phases() {
+        let data = json!({
+            "run": {
+                "status": "running",
+                "phase": "reviewing",
+                "report": {
+                    "completed_phases": ["analyzing"],
+                    "skipped_phases": ["issue_mapping"],
+                },
+            },
+        });
+        let text = progress(&data, Language::En);
+        let want = "[==== .... >>>> ----]";
+        assert!(text.contains(want), "the bar should read {want:?}, got {text:?}");
+
+        // A terminal run with no report at all is fully past: every cell is a
+        // finished one, none is "running".
+        let done = progress(&json!({"run": {"status": "completed", "phase": "synthesizing"}}), Language::En);
+        let want = "[==== ==== ==== ====]";
+        assert!(done.contains(want), "a finished run should read {want:?}, got {done:?}");
+    }
+
+    /// A frozen configuration is what names the panel: its own models, its own
+    /// roles, and an unknown model keeps the name the provider gave it.
+    #[test]
+    fn a_frozen_configuration_names_its_participants() {
+        let data = json!({
+            "run": {
+                "status": "running",
+                "phase": "analyzing",
+                "configuration": configuration(&["future/glm-5.3-flash", "vendor/custom"]),
+            },
+        });
+        let text = progress(&data, Language::En);
+        for want in [
+            "Moderator · DeepSeek Flash · Waiting",
+            "Participant 1 · GLM 5.3 Flash · Waiting",
+            "Participant 2 · vendor/custom · Waiting",
+        ] {
+            assert!(text.contains(want), "the panel should hold {want:?}, got {text:?}");
+        }
+        // The three legacy names belong to the no-configuration fallback only.
+        assert!(
+            !text.contains("Qwen 3.7 Plus"),
+            "a configured panel must not gain a legacy row: {text:?}"
+        );
+    }
+
+    /// Without a configuration the projection still names the three legacy
+    /// panel models — that is what a discussion recorded before `configuration`
+    /// existed can be read from.
+    #[test]
+    fn a_run_without_a_configuration_falls_back_to_the_legacy_panel() {
+        let text = progress(&json!({"run": {"status": "running", "phase": "analyzing"}}), Language::En);
+        for want in ["DeepSeek Flash", "GLM 5.3 Flash", "Qwen 3.7 Plus"] {
+            assert!(text.contains(want), "the legacy panel should hold {want:?}, got {text:?}");
+        }
+        assert!(
+            !text.contains("Participant 1"),
+            "a legacy row carries no participant role: {text:?}"
+        );
+    }
+
+    /// A step that has not reached the running phase yet is "waiting", not the
+    /// state of the phase it did reach.
+    #[test]
+    fn a_participant_with_nothing_in_the_running_phase_is_waiting() {
+        let data = json!({
+            "run": {"status": "running", "phase": "reviewing"},
+            "steps": [step("analyzing", "P2", "completed", 0)],
+        });
+        let text = progress(&data, Language::En);
+        let want = "GLM 5.3 Flash · Waiting";
+        assert!(
+            text.contains(want),
+            "analyzing is past, reviewing has no step: {want:?} expected, got {text:?}"
+        );
+        assert!(!text.contains("Thinking complete"), "the earlier phase leaked into this one: {text:?}");
+    }
+
+    /// A stopped run must not leave rows saying "thinking": a live step is
+    /// projected as stopped, and one that was never filed as interrupted.
+    #[test]
+    fn a_cancelled_run_turns_its_live_rows_into_stopped() {
+        let data = json!({
+            "run": {
+                "status": "cancelled",
+                "phase": "reviewing",
+                "configuration": configuration(&["future/glm-5.3-flash"]),
+            },
+            "steps": [step("reviewing", "P1", "running", 0)],
+        });
+        let text = progress(&data, Language::En);
+        for want in [
+            "Moderator · DeepSeek Flash · Stopped",
+            "Participant 1 · GLM 5.3 Flash · Stopped",
+        ] {
+            assert!(text.contains(want), "a cancelled run should read {want:?}, got {text:?}");
+        }
+    }
+
     #[test]
     fn failed_participant_is_visible_in_a_completed_discussion() {
         let data = serde_json::json!({"run":{"status":"completed","phase":"synthesizing","completeness":"partial"},"steps":[{"model":"future/glm-5.3-flash","phase":"reviewing","participant":"P2","status":"failed","error":"Fusion model timed out","attempt":0,"started_at":1}]});
@@ -266,5 +477,123 @@ mod tests {
         assert!(text.contains("本次未产出综合结论。"));
         assert!(text.contains("主持人不可用，未自动更换模型。"));
         assert!(text.contains("已有分析与降级原因已保留"));
+    }
+
+    /// An interrupted moderator has no "partly complete" reading: the run has
+    /// no conclusion to belong to, so the row says the thinking failed.
+    #[test]
+    fn an_interrupted_moderator_is_reported_as_a_failure() {
+        let data = json!({
+            "run": {
+                "status": "running",
+                "phase": "analyzing",
+                "configuration": configuration(&["future/glm-5.3-flash"]),
+            },
+            "steps": [step_of("future/deepseek-flash", "analyzing", "moderator", "interrupted", 0)],
+        });
+        let text = progress(&data, Language::En);
+        let want = "Moderator · DeepSeek Flash · Thinking failed";
+        assert!(text.contains(want), "an interrupted moderator should read {want:?}, got {text:?}");
+    }
+
+    /// A participant whose running phase finished still reads "partially
+    /// complete" when an earlier attempt of it failed — the row must not claim
+    /// a clean result for a model that lost a phase.
+    #[test]
+    fn a_participant_that_lost_an_earlier_phase_is_partially_complete() {
+        let data = json!({
+            "run": {
+                "status": "completed",
+                "phase": "analyzing",
+                "configuration": configuration(&["future/glm-5.3-flash"]),
+            },
+            "steps": [
+                step("analyzing", "P1", "completed", 1),
+                step("reviewing", "P1", "failed", 0),
+            ],
+        });
+        let text = progress(&data, Language::En);
+        let want = "Participant 1 · GLM 5.3 Flash · Partially complete";
+        assert!(text.contains(want), "a lost phase should read {want:?}, got {text:?}");
+
+        // A phase that was stopped rather than failed is the same loss: the
+        // row must not read as a clean thought either.
+        let stopped = json!({
+            "run": {
+                "status": "completed",
+                "phase": "analyzing",
+                "configuration": configuration(&["future/glm-5.3-flash"]),
+            },
+            "steps": [
+                step("analyzing", "P1", "completed", 1),
+                step("reviewing", "P1", "cancelled", 0),
+            ],
+        });
+        let text = progress(&stopped, Language::En);
+        assert!(text.contains(want), "a stopped phase should read {want:?}, got {text:?}");
+    }
+
+    /// Every degradation code the report can carry has a sentence of its own;
+    /// the codes that only say "fewer participants" share one.
+    #[test]
+    fn every_degradation_code_reaches_its_own_notice() {
+        for (code, key) in [
+            ("moderator_unavailable", Key::FusionModeratorFailed),
+            ("moderator_failed", Key::FusionModeratorFailed),
+            ("no_participants", Key::FusionNoParticipants),
+            ("provider_unavailable", Key::FusionProviderUnavailable),
+            ("single_participant", Key::FusionSingleParticipant),
+            ("participant_failed", Key::FusionReducedParticipation),
+            ("participant_unavailable", Key::FusionReducedParticipation),
+            ("participants_reduced", Key::FusionReducedParticipation),
+            ("reviews_reduced", Key::FusionReducedParticipation),
+            ("no_reviews", Key::FusionReducedParticipation),
+            ("report_unvalidated", Key::FusionReportUnvalidated),
+            ("report_truncated", Key::FusionReportUnvalidated),
+            ("summary_budget_reserved", Key::FusionBudgetReserved),
+            ("mapping_invalid", Key::FusionDirectReview),
+        ] {
+            let data = json!({
+                "run": {
+                    "status": "running",
+                    "phase": "synthesizing",
+                    "report": {"degradations": [{"code": code}]},
+                },
+            });
+            let text = progress(&data, Language::En);
+            let want = t(Language::En, key);
+            assert!(text.contains(want), "degradation {code} should render {want:?}, got {text:?}");
+        }
+    }
+
+    /// A report with no degradations of its own still speaks when the run is
+    /// incomplete: "some models did not finish" is the fallback sentence, and
+    /// it is not repeated once a specific degradation has said it.
+    #[test]
+    fn an_incomplete_run_without_degradations_says_what_is_missing() {
+        let plain = progress(
+            &json!({"run": {"status": "completed", "phase": "synthesizing", "completeness": "partial"}}),
+            Language::En,
+        );
+        let want = t(Language::En, Key::FusionPartial);
+        assert!(plain.contains(want), "an incomplete run should read {want:?}, got {plain:?}");
+
+        let explained = progress(
+            &json!({
+                "run": {
+                    "status": "completed",
+                    "phase": "synthesizing",
+                    "completeness": "partial",
+                    "report": {"degradations": [{"code": "no_reviews"}]},
+                },
+            }),
+            Language::En,
+        );
+        let said = t(Language::En, Key::FusionReducedParticipation);
+        assert!(explained.contains(said), "the specific notice should be there: {explained:?}");
+        assert!(
+            !explained.contains(want),
+            "a named degradation replaces {want:?}, got {explained:?}"
+        );
     }
 }
