@@ -743,11 +743,23 @@ impl MockAgent {
     /// prompts — the failure mode that made an unscripted phase intermittently
     /// succeed when another test ran before it.
     pub fn script_phase_reject(&self, needle: &str, error: &str) {
+        self.script_phase_reject_with_status(needle, "failed", error);
+    }
+
+    /// The same, with the child's reported run status left **non-terminal**. The
+    /// prompt still fails, so the step must fence the child it started: this is
+    /// the shape that reaches the "never submit a second paid attempt while the
+    /// previous one may still run" path.
+    pub fn script_phase_reject_while_running(&self, needle: &str, error: &str) {
+        self.script_phase_reject_with_status(needle, "running", error);
+    }
+
+    fn script_phase_reject_with_status(&self, needle: &str, status: &str, error: &str) {
         let mut state = self.state.lock().unwrap();
         let queue = state.phases.entry(needle.to_string()).or_default();
         queue.clear();
         queue.push_back(PhaseAnswer {
-            status: "failed".to_string(),
+            status: status.to_string(),
             text: String::new(),
             error: Some(error.to_string()),
         });

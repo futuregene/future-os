@@ -33,6 +33,10 @@ struct Admission {
 impl Admission {
     fn new(tag: &str) -> Self {
         let home = HomeGuard::new(tag);
+        // The health cache and cooldowns are process-global with a 60 s TTL, so
+        // a run's readiness probe would otherwise be decided by whichever test
+        // reached the same moderator a moment earlier.
+        super::resilience::forget_health();
         init_store();
         let agent = ensure_mock_agent();
         agent.clear_scripts();
@@ -395,6 +399,21 @@ impl Admission {
         self.script_report(ANALYSIS);
     }
 
+    /// A moderator whose mapping turn fails while its child keeps running: the
+    /// failure must be fenced before anything else is submitted.
+    fn script_mapping_that_keeps_running(&self) {
+        const ANALYSIS: &str = "Keep the report cache on disk; measure before changing it.";
+        self.agent
+            .script_phase(super::fixture::FusionFixture::PREFLIGHT_PROMPT, "READY");
+        self.agent
+            .script_phase(super::fixture::FusionFixture::ANALYSIS_PROMPT, ANALYSIS);
+        self.agent.script_phase_reject_while_running(
+            super::fixture::FusionFixture::MAPPING_PROMPT,
+            "moderator mapping stream died",
+        );
+        self.script_report(ANALYSIS);
+    }
+
     fn status(&self, id: &str) -> String {
         self.store.get(id).expect("the run row").status
     }
@@ -578,6 +597,64 @@ async fn an_admitted_row_that_refuses_at_preflight_is_marked_failed() {
     );
 }
 
+/// A mapping step that fails while its child is still running must be fenced
+/// before the moderator is asked again — and the run then degrades to
+/// `analysis_only` through the generic failure arm rather than the two arms that
+/// match a specific kind.
+#[tokio::test]
+async fn a_mapping_that_fails_while_its_child_runs_is_fenced_before_any_retry() {
+    let _lock = mock_agent_lock();
+    let fx = Admission::new("serve_mapping_running");
+    let (stop, handle, _canary) = started(&fx).await;
+    let run = fx.prepare("call-running-map");
+    fx.capture_snapshot(&run);
+    fx.script_handshake(&run, "db-1");
+    fx.script_mapping_that_keeps_running();
+    fx.ready(&run);
+
+    let deadline = Instant::now() + Duration::from_secs(180);
+    let mut last = String::new();
+    while Instant::now() < deadline {
+        let row = fx.store.get(&run.id).expect("the run row");
+        last = format!(
+            "status={} phase={} error={:?}",
+            row.status, row.phase, row.error
+        );
+        if row.status != "queued" && row.status != "claimed" && row.status != "running" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let status = fx.store.get(&run.id).expect("the run row").status;
+
+    stop.store(true, Ordering::Release);
+    handle
+        .await
+        .expect("the loop returns")
+        .expect("admission stops cleanly");
+
+    // The child never reached a terminal state, so the fence gave up and the
+    // step was reported unfenced instead of being retried blindly.
+    let steps = fx.store.steps(&run.id).expect("steps");
+    let mapping: Vec<&_> = steps
+        .iter()
+        .filter(|step| step.phase == "issue_mapping")
+        .collect();
+    assert!(
+        mapping.iter().all(|step| step.status != "completed"),
+        "no mapping step may be recorded as completed: {mapping:?}"
+    );
+    assert!(
+        mapping.iter().any(|step| step
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("stream died"))),
+        "the rejection is what failed the step: {mapping:?}"
+    );
+    // Degrading is not failing: the analyses survive and the run is delivered.
+    assert_eq!(status, "delivering", "observed: {last}");
+}
+
 /// A moderator that never reports stops the run at the readiness probe, and
 /// every participant it would have consulted is recorded as skipped rather than
 /// dispatched into a known outage.
@@ -585,10 +662,6 @@ async fn an_admitted_row_that_refuses_at_preflight_is_marked_failed() {
 async fn an_unreachable_moderator_skips_every_participant_it_would_consult() {
     let _lock = mock_agent_lock();
     let fx = Admission::new("serve_moderator_silent");
-    // The health cache is process-global and lives 60 s: without this the
-    // readiness probe is skipped whenever another test just reached the same
-    // moderator, and the arm this test exists for never runs.
-    super::resilience::forget_health();
     let (stop, handle, _canary) = started(&fx).await;
     let run = fx.prepare("call-silent");
     fx.capture_snapshot(&run);
