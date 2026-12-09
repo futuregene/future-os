@@ -11184,11 +11184,34 @@ mod tests {
     /// refusal is the notice.
     #[tokio::test]
     async fn the_fusion_log_verb_pages_the_discussion_and_reports_a_refusal() {
-        // A first page that says where the next one starts: one read is not the
-        // log, and the second read is what the loop is for.
-        let page = r#"{"transcript":"line one\n","next_offset":9,"total_bytes":40}"#;
-        let (mut live, seen) =
-            live_and_seen(&[("get_state", r#"{"sessionId":"s1"}"#), ("get_fusion", page)]).await;
+        // Two pages, the second starting where the first said it would: the walk
+        // is the loop and the cursor it carries is the agent's own. This mock
+        // answers per offset — a table keyed by command type alone hands every
+        // page of a walk the same body, which is why the advancing arm and the
+        // failing-page arm had no fixture.
+        let (mock, seen) = crate::rpc::grpc_client::tests::api_mock_per_page(
+            &[
+                ("get_state", r#"{"sessionId":"s1"}"#),
+                ("get_session_entries", r#"{"entries":[]}"#),
+            ],
+            &[
+                (
+                    "get_fusion",
+                    0,
+                    r#"{"transcript":"line one\n","next_offset":9,"total_bytes":40}"#,
+                ),
+                (
+                    "get_fusion",
+                    9,
+                    r#"{"transcript":"line two\n","next_offset":40,"total_bytes":40}"#,
+                ),
+            ],
+            &[],
+        );
+        let addr = crate::rpc::grpc_client::tests::spawn_api_mock(mock).await;
+        let (mut live, _events) = Live::attach(&addr, Some("s1"), false, None)
+            .await
+            .expect("attach to the mock agent");
         live.command("/fusion-log run-7").await;
         assert!(live.notice.is_none(), "{:?}", live.notice);
         let printed = live
@@ -11197,9 +11220,25 @@ mod tests {
             .map(|message| message.content.clone())
             .unwrap_or_default();
         assert!(
-            printed.contains("line one"),
-            "the transcript did not print: {printed:?}"
+            printed.contains("line one") && printed.contains("line two"),
+            "the log is one message and both pages are in it: {printed:?}"
         );
+        let reads = seen
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|kind| *kind == "get_fusion")
+            .count();
+        assert_eq!(reads, 2, "the walk costs one read per page ({reads})");
+        live.client.disconnect();
+
+        // A cursor that comes back where it was is the agent saying "that is
+        // it": the walk stops instead of reading the same page for ever.
+        let page = r#"{"transcript":"line one\n","next_offset":9,"total_bytes":40}"#;
+        let (mut live, seen) =
+            live_and_seen(&[("get_state", r#"{"sessionId":"s1"}"#), ("get_fusion", page)]).await;
+        live.command("/fusion-log run-7").await;
+        assert!(live.notice.is_none(), "{:?}", live.notice);
         let reads = seen
             .lock()
             .unwrap()
@@ -11208,7 +11247,58 @@ mod tests {
             .count();
         assert_eq!(
             reads, 2,
-            "a page that does not advance is the end of the log, not a spin ({reads} reads)"
+            "a stuck cursor is read once more, then left alone"
+        );
+        live.client.disconnect();
+
+        // A page *after* the first that fails is reported inside the log the
+        // reader already has: half a discussion is still the discussion, and the
+        // sentence says which half is missing.
+        let (mock, _seen) = crate::rpc::grpc_client::tests::api_mock_per_page(
+            &[
+                ("get_state", r#"{"sessionId":"s1"}"#),
+                ("get_session_entries", r#"{"entries":[]}"#),
+            ],
+            &[(
+                "get_fusion",
+                0,
+                r#"{"transcript":"line one\n","next_offset":9,"total_bytes":40}"#,
+            )],
+            &[("get_fusion", 9, "the discussion was rotated away")],
+        );
+        let addr = crate::rpc::grpc_client::tests::spawn_api_mock(mock).await;
+        let (mut live, _events) = Live::attach(&addr, Some("s1"), false, None)
+            .await
+            .expect("attach to the mock agent");
+        live.command("/fusion-log run-7").await;
+        let printed = live
+            .chat
+            .last_message()
+            .map(|message| message.content.clone())
+            .unwrap_or_default();
+        assert!(
+            printed.contains("line one") && printed.contains("the discussion was rotated away"),
+            "the page that worked and the page that failed are both in the log: {printed:?}"
+        );
+        live.client.disconnect();
+
+        // A page with no transcript at all is still an answer: the verb prints
+        // what it got rather than an empty message with a silent gap.
+        let (mut live, _seen) = live_and_seen(&[
+            ("get_state", r#"{"sessionId":"s1"}"#),
+            ("get_fusion", r#"{"next_offset":4,"total_bytes":4}"#),
+        ])
+        .await;
+        live.command("/fusion-log run-7").await;
+        assert!(live.notice.is_none(), "{:?}", live.notice);
+        let printed = live
+            .chat
+            .last_message()
+            .map(|message| message.content.clone())
+            .unwrap_or_default();
+        assert!(
+            printed.contains("next_offset"),
+            "a page with no transcript printed nothing of it: {printed:?}"
         );
         live.client.disconnect();
 
