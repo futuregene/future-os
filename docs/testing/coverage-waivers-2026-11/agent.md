@@ -1314,6 +1314,20 @@ does reach the legacy source fails loudly instead of silently widening the gap.
 reason this lane's 120 s verify still cannot pass, and the reason a red run here is only readable
 after re-running the named tests alone.
 
+### The consultation's own probes (r12: `fusion.rs` 170 → 128)
+
+`inner_tools()` — the four read-only probes a consulting model may call (`read`, `ls`, `glob`, `grep`)
+— and the `query` closure behind them had **no test at all**: nothing in the crate called
+`inner_tools()`, so the whole surface and every refusal inside it were dark. Two tests close it:
+one asserts the surface is exactly those four names with the documented required fields (a fifth
+tool, or one that could write, is a scope change); the other calls each handler outside a
+consultation and asserts it reports *"Read-only Fusion context missing"* instead of reaching for
+the parent run's filesystem. Measured in isolation: all 41 rows 398–449 flip to covered, and the
+full lane confirms it — `r12` at `b62d404af`, **`DA:0` = 2205 of 97 836 (97.746 %)**, lib suite
+green (3255 passed, 152.91 s), wall 258 s. Per-file: `fusion.rs` **-42**, and +16 ambient elsewhere
+(`providers.rs` +9 again, `rules.rs` +2, `mcp_storage.rs` +3, `maintenance.rs` +1, `content/mod` +1),
+so the round is **-42 real against +16 ambient**, net -26.
+
 ### The flake was a shared home, not a slow suite
 
 `delete_session_reports_a_fusion_cleanup_storage_failure_as_delete_failed` drives the
