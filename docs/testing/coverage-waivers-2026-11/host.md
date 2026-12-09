@@ -1699,3 +1699,49 @@ The bucket split (switch/waived/open) is still not re-derived for this tree; the
 record in `host-lane.json` is unchanged, so `lane-check.py` continues to pass on
 the count it carries. Re-deriving it from a per-line inventory of
 `tip-full.info` remains the open accounting task.
+
+### Anchor at `1c8265f69` — the fixture, the seams and the fence are in it
+
+| | tip | suite | `host/src` DA:0 |
+|---|---|---|---:|
+| previous anchor | `278601c79` | 2 455 passed / 0 failed / 15 ignored | 3 969 |
+| **current** | **`1c8265f69`** | **2 464 passed / 0 failed / 15 ignored** (528.42 s) | **3 794** |
+
+**−175** at that tip, measured on a green pass: `coverage/2026-12/host9b/ledger.info`
+(lcov) with `suite.log` (`suite exit=0`), `report.log`, `progress.log`. Recipe and
+its three traps in `coverage/2026-12/host9b/README.md`. Recompute with
+`python3 /tmp/tot2.py coverage/2026-12/host9b/ledger.info` → `host/src 3794/84380`.
+
+What the −175 is made of, per file: `fusion.rs` 323 → **201** (the fixture plus
+`da26a4aa9`, the session-order fix), `fusion/deliberation.rs` 71 → **22** (the
+packet test), `serve_tests`/`execute_tests` new coverage. `fusion.rs` reads 214
+under the narrower `fusion::` filter, which omits `execute_tests` — the two
+numbers are not interchangeable.
+
+Two later commits (`d96ee9661`, citation rule for `deliberation.rs:377-386`,
+22 → 12) are **not** folded into 3 794; a full pass after them would read ~3 784.
+
+#### `fusion.rs` at this tip: what is left, and why it is OPEN
+
+`201` lines, largest ranges `879-889` (11), `866-875` (10), `361-369` (9),
+`417-424` (8), `850-857` (8), `1380-1387` (8), `133-139` (7), `180-186` (7),
+`733-739` (7), `1207-1213` (7), `1351-1357` (7).
+
+- `30-44` — `start()` owns the process-global `STARTED`/`STOPPING` pair. Needs the
+  same `start_until(&flag)` extraction `serve` got; **the last product seam** in
+  the file. OPEN, not waived.
+- `866-875` / `879-889` — provider-unavailable and budget-exhausted *inside* the
+  retry loop. Reachable with the reject seam in principle; not yet attempted.
+- `1207-1213` — the answer-only lineage sub-branch.
+- `121` — the "executor panicked" arm. `execute`'s only panics are mutex
+  `unwrap`s; nothing a fixture writes can poison them. OPEN until a `cfg(test)`
+  panicking-executor seam exists; a manufactured poisoned lock would measure the
+  harness, not the product.
+
+#### A load flake this lane found and does not own
+
+`tasks::tests::a_command_past_its_deadline_is_killed_and_reported_as_a_timeout`
+(`host/src/tasks.rs:1639`) gives a 1 s deadline a **3 s** bound. At load 23–30 the
+command's 5 s sleep outlives it: observed 5.36 s, run 1 red. It passes alone in
+1.02 s and passed in the two neighbouring runs. Recorded here because a lane that
+reports only its own diff's verdict would have called that run "unexplained red".
