@@ -3261,4 +3261,47 @@ mod tests {
             .await;
         assert!(!events.is_empty());
     }
+
+    /// A provider frozen without a request deadline is still a snapshot: it keeps
+    /// the generation it was taken from, so the copy cannot observe a thinking
+    /// level set after the freeze. The pair it builds is the only difference from
+    /// `snapshot`, and it must not turn the copy into a live view.
+    #[tokio::test]
+    async fn a_frozen_provider_without_a_request_deadline_keeps_the_generation_it_copied() {
+        let server = mock_server(|_| {
+            (
+                200,
+                "text/event-stream",
+                "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n".into(),
+            )
+        });
+        let mut target = protocol_target(
+            &server.base_url,
+            schema::ProtocolConfig::OpenAiChat(schema::OpenAiChatConfig {
+                reasoning: schema::ChatReasoningFormat::DeepSeek,
+                ..Default::default()
+            }),
+        );
+        target.generation.thinking_level = "low".into();
+        target.capabilities.max_output_tokens = 65_536;
+        target.capabilities.reasoning.supported = true;
+        let client = Client::from_target(target);
+        let frozen = client
+            .snapshot_without_request_deadline()
+            .unwrap()
+            .expect("a provider that can be frozen without the request deadline");
+        client.update_thinking("high", 9_000);
+        let _: Vec<_> = frozen
+            .stream_model(canonical_request())
+            .await
+            .unwrap()
+            .collect()
+            .await;
+        let requests = server.requests.lock().unwrap();
+        let body: Value = serde_json::from_str(&requests[0]).unwrap();
+        assert_eq!(
+            body["reasoning_effort"], "low",
+            "the frozen copy keeps the generation it was taken from"
+        );
+    }
 }

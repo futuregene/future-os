@@ -522,6 +522,57 @@ instrumentation on this tree, and on this machine it is not reproducibly green u
 at load >10 — a property of the machine and of a handful of load-sensitive tests written by other
 lanes, not of this change. CI is the arbiter for such a run.
 
+## 2026-12 round 8: the deadline-free snapshot, and a waiver that was the wrong shape to test
+
+Round 7 left two things named: `ByteCount::flush` (`observability.rs:656-658`) as a likely waiver,
+and the fact that the instrumented `--lib` run is the only reproducible full pass on this machine.
+Round 8 did the first and measured both.
+
+**Closed: `snapshot_without_request_deadline` (`llm/mod.rs:855-865`).** The provider-proxy copy that
+builds a *fresh* `HttpClientPair` instead of reusing the live one — the arm a retry takes when the
+caller's own deadline must not travel with it. Nothing called it, so ten rows were dark. The test
+(`llm::tests::a_frozen_provider_without_a_request_deadline_keeps_the_generation_it_copied`) reuses
+the existing `mock_server` + `protocol_target` + `Client::from_target` fixture, freezes a provider
+whose thinking level is `low`, sets `high` on the live client afterwards, and then asserts the
+**request the frozen copy actually sends** still carries `reasoning_effort: "low"`. That is the
+property the function exists for: a snapshot must not become a live view just because its HTTP pair
+is new. Asserting only `Some(...)` would have passed for a copy that shares the generation lock.
+
+Measured: rows `855-863` and `865` close (`864` is not an executable row). **Ten rows**, all from
+this test.
+
+**Waived: `ByteCount::flush` (`rpc/commands/observability.rs:656-658`, W17).** This is the same shape
+as row 12's `console.rs` mocks and is waived for the same reason, not for lack of effort:
+`std::io::Write::flush` is a **required** trait item with no default body, so deleting the body stops
+the crate compiling (`E0046`), and no product path calls it — `bootstrap_reply_bytes` serializes with
+`serde_json::to_writer`, which writes and never flushes. A test cannot execute it either without
+calling `flush` itself, which would be a test for the test. `waiver-check.py` re-derives exactly
+`[656, 657, 658]`, covered 0. Round 7 left this open on purpose so the category would be argued
+rather than assumed; the argument is row 12's, and it holds here unchanged.
+
+**Numbers.** `DA:0` for `agent/src` at `final8` is **2239** (executable 97916, hit 95677,
+**97.713 %**), against `final7`'s 2252. Per file: `llm/mod.rs` **−11** (`632`, `855-863`, `865`) and
+`sandbox/rules.rs` **−2** (`713`, `714`). `632` and `rules.rs:713,714` are **not** this round's work —
+they are flake rows that were dark in round 6, moved to `705,706` in round 7, and read covered here.
+So the honest decomposition of −13 is **ten rows closed by the new test, three rows of band**. Waived
+rows are now **205** by `waiver-check.py` (W1-W17) plus **7** by `arms-check.py`, so 2239 − 212 =
+**2027 open**, against 2043 after round 7.
+
+**The band, third measurement, and it now has a direction.** Round 6 saw `rules.rs:713,714` dark,
+round 7 saw them replaced by `705,706`, round 8 sees `713,714` covered. Whatever produces this is
+not a monotone drift: the same rows come back. That makes the earlier rule stricter than "±9 rows":
+between two runs, a row can flip **in either direction**, so a claim that a block closed N rows is
+sound only when N is well outside the band **and** the closing rows were dark in the immediately
+preceding run of the same file. Both conditions hold for this round's ten.
+
+**Gate.** `cargo fmt -p future-agent --check` and
+`cargo clippy -p future-agent --all-targets -- -D warnings` are green (Homebrew 1.96.0). The
+instrumented full `--lib` run behind `final8.info` reports **3249 passed, 0 failed, 7 ignored,
+240.89 s, rc=0** — one more test than round 7, as expected. A plain `--lib` run was also started on
+the same tree; the machine was at load 17-68 during this round (other lanes), which is the round-6
+stall regime, so whatever it says is recorded rather than relied on. CI remains the arbiter for a
+plain run: round 7's dispatch finished with `Rust Linux test / agent` **success**.
+
 ## 2026-12 round: re-measured at `8567e7414`, four tests, and one test that raced
 
 **The baseline moved because the tree did.** `agent/src` at this commit holds **2672** `DA:0` rows
@@ -630,12 +681,12 @@ is therefore always answered by the early `return repair_tool_pairs(messages)` t
 3. Re-derive `rpc/session_prompt.rs`'s rows before reusing the 2026-11 note ("mid-run transcript
    write"): the December sessions renumbered that file, so the old ranges cannot be quoted as is.
 
-## Waived (209 rows, re-derived from `final7.info`)
+## Waived (212 rows, re-derived from `final8.info`)
 
 The header number is no longer the sum of the `lines` column: it is what the two checkers read out of
-the lcov. `waiver-check.py` re-derives **202** dark rows across W1–W16 and `arms-check.py`
-re-derives **7** for the assertion-arm class (row 11), so 202 + 7 = **209** of 2252 `DA:0` rows are
-exempted on macOS and **2043** are open. Round 5 retired four rows and re-anchored one; round 6 added
+the lcov. `waiver-check.py` re-derives **205** dark rows across W1–W17 and `arms-check.py`
+re-derives **7** for the assertion-arm class (row 11), so 205 + 7 = **212** of 2239 `DA:0` rows are
+exempted on macOS and **2027** are open. Round 5 retired four rows and re-anchored one; round 6 added
 one waiver (W16, `compaction_ops.rs`, 68 rows) and retired nothing — the round-5 and round-6 sections
 say why, each with what evidence.
 
