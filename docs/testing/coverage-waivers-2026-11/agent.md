@@ -1044,23 +1044,16 @@ Rows 17–19 (`fork.rs`) are tabulated in the round-5 section and rows 20–22 (
 the round-6 section, because each waiver's argument belongs next to the measurement that supports
 it; this table keeps the earlier entries and the category vocabulary.
 
-> **Audited against the current measurement, not the 2026-11 tree.** On `r5.info`
-> (`test/cov2-agent-fusion` @ `d5ce2a2c0`, 12 targets, `DA:0` 2341 of 97 481) the script
-> `coverage/2026-12/agent2r5/waiver_audit.py` (run it against `r5.info` in the same directory)
-> reports:
+> **Waiver audit, re-run after the round-5 retirement** (`r6.info`,
+> `test/cov2-agent-fusion` @ `32cd4f385`, 12 targets, `DA:0` 2255 of 97 738). Every window this
+> table still declares measures exactly what it claims — 3/3, 24/24, 1/1, 6/6, 12/12, 7/7, 6/6,
+> 1/1 — and the live *still `DA:0` at `c06bd5e1a`* table shows **0 count drift** across its eight
+> windows (`coverage/2026-12/agent2r5/live_audit.py` against `r6.info`, same directory). The four
+> rows the round-5 section retired and the one it re-anchored are consistent with that: nothing in
+> this table is stale and nothing points at vacated lines.
 >
-> - **rows 4, 7 and 9 are fully covered** — `sandbox/mod.rs` (0 of 1 executable row `DA:0`),
->   `rpc/session_prompt.rs` (0 of 8), `rpc/commands/providers.rs` (0 of 7). The newer
->   *still `DA:0` at `c06bd5e1a`* table above already **deletes** all three; this one still lists
->   them.
-> - **rows 10 and 12 anchor to nothing** — `llm/mod.rs:439` and `console.rs:335-337,593-595` hold
->   **no executable rows at all**: the code moved (the `tx.is_closed()` arm now lives at
->   `llm/mod.rs:631`, the two mock `flush` bodies at `console.rs:414-416,783-785`, per the same
->   table). A waiver pointing at vacated lines is an unmeasured exemption.
-> - Together that is **≥ 20 declared rows overstated** by the 145-line heading.
->
-> The live list is the *still `DA:0` at `c06bd5e1a`* table, not this one; this section is kept as
-> the history that produced the twelve waivers, and its rows must not be counted twice.
+> The two checkers are the authority for the total (`waiver-check.py` 134 + `arms-check.py` 7 =
+> 141); this table is the row-by-row evidence behind them, not a second arithmetic.
 
 Category names follow `.future/memory/coverage-llvm-cov.md` (W1 cfg(windows) · W2 defensive
 dead arm · W3 OS failure injection · W4 race window · W5 attribution artifact · W6 ghost line
@@ -1263,6 +1256,12 @@ targets, every one `rc=0`; lcov `/tmp/agent2r5/r5.info`, driver `/tmp/agent2r5/m
 logs `/tmp/agent2r5/r5.*.log`, wall 402 s. Two independent parsers agree on the count
 (`coverage/tools/lcov-missed.py` prints `hit: 95140` of `97481`, and a plain `SF:`/`DA:` recount
 prints the same 2341).
+
+**Re-measured after the rebase onto `2173ce299`** (which brought in the round-5 lane's work):
+`32cd4f385`, 12 targets `rc=0`, wall **376 s**, **`DA:0` = 2255 of 97 738 (97.693 %), 210 files**
+— lcov `/tmp/agent2r5/r6.info`, logs `r6.*.log`, recounted independently to the same 2255. The
+five files that dominate what is left: `fusion.rs` 178, `agent/run_loop.rs` 173,
+`rpc/session_prompt.rs` 169, `session/manager/fork.rs` 82, `session/compaction_ops.rs` 68.
 
 ### The flake was a shared home, not a slow suite
 
