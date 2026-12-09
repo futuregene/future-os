@@ -3640,22 +3640,20 @@ mod driver_tests {
         /// Attach to a mock agent that answers `pairs` (and nothing else), the way
         /// `run` attaches to a real one.
         pub async fn attach(pairs: &[(&str, &str)]) -> Self {
-            let (mock, seen) = crate::rpc::grpc_client::tests::api_mock_answering(pairs);
-            let seen_sessions = mock.seen_sessions.clone();
-            let addr = crate::rpc::grpc_client::tests::spawn_api_mock(mock).await;
-            let mut driver = Self::attach_at(&addr).await;
-            driver.seen = seen;
-            driver.seen_sessions = seen_sessions;
-            driver
+            Self::attach_paced(pairs, None, true).await
         }
 
-        /// The same, against an agent that takes `delay_ms` to answer any
-        /// command: the loaded machine whose round trips are seconds long.
-        pub async fn attach_slow(pairs: &[(&str, &str)], delay_ms: u64) -> Self {
-            let (mock, seen) = crate::rpc::grpc_client::tests::api_mock_slow(pairs, delay_ms);
+        /// The one body behind `attach` and the driverless variant below: one
+        /// mock, one address, and whether the loop is wired to receive the reads
+        /// the surface starts.
+        async fn attach_paced(pairs: &[(&str, &str)], delay_ms: Option<u64>, wire: bool) -> Self {
+            let (mock, seen) = match delay_ms {
+                Some(delay) => crate::rpc::grpc_client::tests::api_mock_slow(pairs, delay),
+                None => crate::rpc::grpc_client::tests::api_mock_answering(pairs),
+            };
             let seen_sessions = mock.seen_sessions.clone();
             let addr = crate::rpc::grpc_client::tests::spawn_api_mock(mock).await;
-            let mut driver = Self::attach_at(&addr).await;
+            let mut driver = Self::attach_at_with(&addr, wire).await;
             driver.seen = seen;
             driver.seen_sessions = seen_sessions;
             driver
@@ -3702,6 +3700,15 @@ mod driver_tests {
             Self::attach_conversation_holding(cwd, r#"{"entries":[]}"#).await
         }
 
+        /// The same conversation on a surface with **no driver behind it** — the
+        /// frame tests and the demos: `Live` never receives the channel the loop
+        /// answers on, so every read it would hand over (a page, a panel) it takes
+        /// itself. That is the arm `run`'s own comments call "never in the running
+        /// app", and it is only reachable by not wiring the channel.
+        pub async fn attach_conversation_in_without_a_driver(cwd: &std::path::Path) -> Self {
+            Self::attach_conversation_paced(cwd, r#"{"entries":[]}"#, None, false).await
+        }
+
         /// The same conversation with a **transcript the agent already holds**.
         ///
         /// `/copy` reads `last_assistant_text` and the chat cursor walks the
@@ -3711,20 +3718,21 @@ mod driver_tests {
         /// with no such message above it, drops the text (measured — the copy
         /// then reports "nothing to copy" however much was streamed).
         pub async fn attach_conversation_holding(cwd: &std::path::Path, entries: &str) -> Self {
-            Self::attach_conversation_paced(cwd, entries, None).await
+            Self::attach_conversation_paced(cwd, entries, None, true).await
         }
 
         /// The same conversation, against an agent that takes `delay_ms` to
         /// answer each command: the loaded machine, where a submission's first
         /// round trip is long enough for the reader to think the key was lost.
         pub async fn attach_conversation_slow(cwd: &std::path::Path, delay_ms: u64) -> Self {
-            Self::attach_conversation_paced(cwd, r#"{"entries":[]}"#, Some(delay_ms)).await
+            Self::attach_conversation_paced(cwd, r#"{"entries":[]}"#, Some(delay_ms), true).await
         }
 
         async fn attach_conversation_paced(
             cwd: &std::path::Path,
             entries: &str,
             delay_ms: Option<u64>,
+            wire: bool,
         ) -> Self {
             let cwd =
                 serde_json::to_string(&cwd.to_string_lossy()).expect("a workspace path serialises");
@@ -3751,12 +3759,19 @@ mod driver_tests {
                 ),
             ];
             match delay_ms {
-                Some(delay) => Self::attach_slow(&pairs, delay).await,
-                None => Self::attach(&pairs).await,
+                Some(delay) => Self::attach_paced(&pairs, Some(delay), wire).await,
+                None => Self::attach_paced(&pairs, None, wire).await,
             }
         }
 
         pub async fn attach_at(addr: &str) -> Self {
+            Self::attach_at_with(addr, true).await
+        }
+
+        /// The loop's wiring, with `wire` saying whether the surface may hand its
+        /// reads over. A surface that may not is the one whose clicks and pages
+        /// are answered inside the call (`Live::begin_*` returns `false`).
+        async fn attach_at_with(addr: &str, wire: bool) -> Self {
             let (mut live, agent_stream) = Live::attach(addr, None, false, None)
                 .await
                 .expect("attach to the mock agent");
@@ -3767,7 +3782,9 @@ mod driver_tests {
             // this channel instead of inside the loop. Without it a step opens
             // nothing, which is what made this driver's first version look like
             // the surface ignoring the key.
-            live.set_load_sender(load_tx.clone());
+            if wire {
+                live.set_load_sender(load_tx.clone());
+            }
             let dir = tempfile::tempdir().expect("tempdir");
             let settings_path = dir.path().join("settings.json");
             let mut terminal = crate::terminal::driver_terminal();
@@ -4861,6 +4878,123 @@ mod driver_tests {
                 "the row under the cursor was never read"
             );
             assert!(frames(&painted) >= 1);
+        }
+
+        /// A throwaway repository whose log is **longer than one page**.
+        ///
+        /// One `fast-import` stream writes `git_panel::COMMIT_LIMIT + extra`
+        /// empty commits as a single process: the same history through `git
+        /// commit` would cost a few hundred spawns, which is why the panel's
+        /// "there is another page" arm had no fixture. The stream is the only
+        /// input fast-import needs — no file, no worktree.
+        fn repo_with_a_long_log(extra: usize) -> tempfile::TempDir {
+            use std::io::Write as _;
+
+            let dir = tempfile::tempdir().expect("a temp directory");
+            // Pinned, not `git` from `PATH` — see `repo_with_two_commits`.
+            let git_program = crate::test_env::absolute_tool("git");
+            let run = |args: &[&str]| {
+                let output = std::process::Command::new(&git_program)
+                    .arg("-C")
+                    .arg(dir.path())
+                    .args(args)
+                    .output()
+                    .expect("run git");
+                assert!(
+                    output.status.success(),
+                    "git {args:?}: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+            };
+            run(&["init", "-q", "-b", "main"]);
+            let mut stream = String::new();
+            for index in 0..crate::workbench::git_panel::COMMIT_LIMIT + extra {
+                let message = format!("c-{index:05}");
+                stream.push_str(&format!(
+                    "commit refs/heads/main\nmark :{mark}\ncommitter TUI test \
+                     <tui@example.invalid> {stamp} +0000\ndata {len}\n{message}\n",
+                    mark = index + 1,
+                    stamp = 1_700_000_000 + index as u64,
+                    len = message.len(),
+                ));
+            }
+            let mut child = std::process::Command::new(&git_program)
+                .arg("-C")
+                .arg(dir.path())
+                .args(["fast-import", "--quiet"])
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .expect("spawn fast-import");
+            child
+                .stdin
+                .take()
+                .expect("fast-import reads a stream")
+                .write_all(stream.as_bytes())
+                .expect("write the commit stream");
+            let output = child.wait_with_output().expect("fast-import finishes");
+            assert!(
+                output.status.success(),
+                "fast-import: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            dir
+        }
+
+        /// A surface with **no driver behind it** reads the repository itself.
+        ///
+        /// Two arms of `run` are unreachable while `Live` has somewhere to hand a
+        /// read: the panel's own read when the page was never started
+        /// (`open_git_panel`'s `!started`), and the next page of the log when
+        /// `GitMore` cannot be given to a loop. Both are the demo and frame-test
+        /// path — the comment says "never in the running app", which is exactly
+        /// why a test has to build the app without the channel instead of
+        /// assuming the arm is dead.
+        #[allow(clippy::await_holding_lock)]
+        #[tokio::test]
+        async fn a_surface_with_no_driver_reads_the_log_and_its_next_page_itself() {
+            let _env = a_peer_may_not_swap_the_environment();
+            let repo = repo_with_a_long_log(50);
+            let mut driver = Driver::attach_conversation_in_without_a_driver(repo.path()).await;
+            assert!(!driver.quit_key("ctrl+g").await, "ctrl+g does not leave");
+            // No `wait_for`: there is nothing to wait for. The read happens
+            // inside the step that asked for it, and the rows are installed
+            // before the frame is painted.
+            let first = driver
+                .live
+                .git()
+                .cloned()
+                .expect("the surface read the panel itself");
+            assert!(
+                first.error.is_none(),
+                "the workspace is a repository: {:?}",
+                first.error
+            );
+            assert_eq!(
+                first.rows.len(),
+                crate::workbench::git_panel::COMMIT_LIMIT,
+                "one page of a long log"
+            );
+            assert!(first.more, "a log past one page says there is more");
+            assert_eq!(driver.workbench.overlay, Some(Overlay::Git));
+
+            // The bottom of the page: the key asks for the next one, and with no
+            // driver there is nobody else to read it.
+            let last = first.rows.len() - 1;
+            driver.workbench.workflow_index = last;
+            assert!(!driver.quit_key("down").await, "down does not leave");
+            let second = driver.live.git().cloned().expect("still a view");
+            assert!(
+                second.rows.len() > first.rows.len(),
+                "the next page was not appended ({} rows)",
+                second.rows.len()
+            );
+            assert!(!second.more, "the second page ends the log");
+            assert_eq!(
+                driver.workbench.workflow_index, last,
+                "paging moved the cursor out from under the reader"
+            );
         }
 
         /// A parked approval owns `y`/`n`/`enter` on the base surface: `enter`
