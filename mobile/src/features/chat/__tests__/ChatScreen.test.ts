@@ -69,7 +69,7 @@ const mockRemote = {
         text: "Short answer",
       },
     ],
-  },
+  } as { items: TimelineItem[] },
   canLoadOlderTimeline: true,
   loadingOlderTimeline: false,
   loadOlderTimeline: jest.fn<Promise<false | string[]>, []>(),
@@ -1093,6 +1093,35 @@ describe("ChatScreen wiring", () => {
       act(() => screen.update(createElement(ChatScreen)));
       const card = view().findAllByType("TimelineCard" as never)[0]!;
       expect(card.props.isLatestAssistant).toBe(false);
+    } finally {
+      mockRemote.timeline = original;
+    }
+  });
+
+  test("a divider below the newest reply does not take its closing card away", () => {
+    // A standalone compaction is drawn as a divider-only row and carries the
+    // assistant role, so reading "the last message row" made it the thread's
+    // newest reply: the reply above it wore a read-only card with nothing
+    // drawn underneath (measured on a phone, 2026-12-09).
+    const original = mockRemote.timeline;
+    try {
+      mockRemote.timeline = {
+        items: [
+          { id: "u", kind: "message", role: "user", text: "Q" },
+          { id: "a", kind: "message", role: "assistant", text: "答完了。", durationMs: 111_000 },
+          {
+            id: "c",
+            kind: "message",
+            role: "assistant",
+            text: "",
+            segments: [{ id: "s", kind: "compaction", status: "completed", checkpointId: "ck_1" }],
+          },
+        ],
+      };
+      act(() => screen.update(createElement(ChatScreen)));
+      const rows = view().findAllByType("TimelineCard" as never);
+      const replyCard = rows.find(row => row.props.item?.id === "a");
+      expect(replyCard?.props.isLatestAssistant).toBe(true);
     } finally {
       mockRemote.timeline = original;
     }
