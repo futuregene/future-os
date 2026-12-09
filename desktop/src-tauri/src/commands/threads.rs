@@ -247,20 +247,6 @@ mod tests {
     use super::*;
     use crate::auth_store::test_support::HomeGuard;
 
-    /// The storage timing event (`desktop_storage_completed`) is a `debug!`,
-    /// and its field values are only *evaluated* when a subscriber has that
-    /// level enabled. The subscriber the app installs process-wide is at
-    /// `info!`, so the call is covered while its two field lines are not. A
-    /// thread-local default at DEBUG, for the one call, executes them.
-    fn debug_events() -> tracing::subscriber::DefaultGuard {
-        tracing::subscriber::set_default(
-            tracing_subscriber::fmt()
-                .with_max_level(tracing::Level::DEBUG)
-                .with_writer(std::io::sink)
-                .finish(),
-        )
-    }
-
     fn init(label: &str) -> HomeGuard {
         let home = HomeGuard::new(label);
         crate::store::initialize_app_store().expect("init store");
@@ -417,7 +403,6 @@ mod tests {
     async fn the_store_backed_thread_commands_forward_their_arguments() {
         let _home = init("cmd_threads_wave");
 
-        let _debug = debug_events();
         let created = create_thread(store::CreateThreadInput {
             mode: "chat".into(),
             title: Some("Created".into()),
