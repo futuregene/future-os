@@ -1271,6 +1271,20 @@ providers rows are the ambient class this ledger already calls noise (they were 
 dark in `r7` on an unchanged file), so the honest reading of the round is **-11 real rows (-8
 fusion, -3 sandbox/shutdown) against +9 ambient**, i.e. a net -3.
 
+**Then `428f222a9` drove the compaction receipt machine** — `session/compaction_ops.rs` was the
+only file in `agent/src` with every executable row dark, because `claim_compaction` /
+`finish_compaction` / `fail_compaction` had no caller in any test. The seven existing
+`compaction_ops_tests` all run on a *segmented* session, so the legacy branch (the one that keeps
+its own `compaction_operations` rows) was never entered. Three tests now walk that branch:
+`New → indeterminate → Cached` with the original operation id preserved, a failed receipt that
+reports its own reason and a receipt whose history moved (`compaction_input_changed`), and the two
+"nothing to act on" refusals. `r8` at that head, 12 targets `rc=0`, wall **301 s**, **`DA:0` =
+2234 of 97 738 (97.714 %)**. Per-file delta against `r7`: `session/compaction_ops.rs` **-14**
+(68 → 54), `rpc/commands/providers.rs` **-9** (its +9 from `r7` was the ambient flip, back), and
+`sandbox/mcp_storage.rs` +2, `sandbox/rules.rs` +2, `llm/mod.rs` +1 as new ambient noise — so the
+round is **-23 real rows against +5 ambient**, net -18. Two independent recounts
+(`coverage/tools/lcov-missed.py` and `delta78.py`) agree on 2234.
+
 ### The flake was a shared home, not a slow suite
 
 `delete_session_reports_a_fusion_cleanup_storage_failure_as_delete_failed` drives the
