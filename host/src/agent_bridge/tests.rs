@@ -3791,3 +3791,106 @@ mod first_paint_weight {
         );
     }
 }
+
+#[cfg(test)]
+mod queries_tests {
+    use super::test_support::{mock_agent, Reply, TestHome};
+    use super::*;
+
+    /// A page the Agent answers with nothing is still a page: the envelope keeps
+    /// its `messages` key, so a client that reads `messages.length` sees zero
+    /// rather than an undefined field. The reader asks for one page and this side
+    /// does not slice again — the offsets travel unchanged, which is the whole
+    /// point of letting the Agent page (it stopped ignoring them).
+    #[tokio::test]
+    async fn a_page_that_answers_with_nothing_still_reads_as_an_empty_page() {
+        let _home = TestHome::new("queries-page-empty");
+        let mock = mock_agent();
+
+        mock.push("get_messages", Reply::Data(String::new()));
+        let value = get_session_messages_page("sess-1".to_string(), 40, 20)
+            .await
+            .expect("an empty page is not an error");
+        assert_eq!(value, serde_json::json!({ "messages": [] }));
+
+        let asked = mock.requests_of("get_messages");
+        assert_eq!(asked.len(), 1, "{asked:?}");
+        assert_eq!(asked[0].offset, Some(40));
+        assert_eq!(asked[0].limit, Some(20));
+
+        // A page that has rows is passed through as the Agent shaped it.
+        mock.push_data(
+            "get_messages",
+            serde_json::json!({ "messages": [{"role": "user", "content": "hi"}] }),
+        );
+        let value = get_session_messages_page("sess-1".to_string(), 0, 50)
+            .await
+            .expect("page");
+        assert_eq!(value["messages"][0]["content"], "hi");
+        assert_eq!(
+            mock.requests_of("get_messages").len(),
+            2,
+            "one request per page: the page is not re-read or re-sliced here"
+        );
+    }
+
+    /// An unknown phase is refused *before* the Agent is asked: the maintenance
+    /// dialog drives three named steps, and a typo must not reach a sessionless
+    /// `organize_database` call that could start work nobody asked for.
+    #[tokio::test]
+    async fn an_unknown_database_phase_is_refused_before_the_agent_is_asked() {
+        let _home = TestHome::new("queries-organize-unknown");
+        let mock = mock_agent();
+
+        let error = organize_agent_database("compact".to_string(), None)
+            .await
+            .expect_err("an unknown phase is refused");
+        assert!(
+            error
+                .to_string()
+                .contains("Unknown database organization phase"),
+            "{error}"
+        );
+        assert!(
+            mock.requests_of("organize_database").is_empty(),
+            "nothing is sent for a phase this build does not run"
+        );
+    }
+
+    /// The phase is what the Agent dispatches on, so it travels in the
+    /// instructions field; `plan`/`finish` are sessionless (empty id) while
+    /// `session` carries the id the frozen list is walking.
+    #[tokio::test]
+    async fn each_database_phase_travels_in_the_instructions_field() {
+        let _home = TestHome::new("queries-organize-phases");
+        let mock = mock_agent();
+
+        mock.push_data("organize_database", serde_json::json!({ "planned": 3 }));
+        let value = organize_agent_database("plan".to_string(), None)
+            .await
+            .expect("plan");
+        assert_eq!(value["planned"], 3, "the Agent's step report is returned");
+        assert_eq!(
+            mock.requests_of("organize_database")[0].custom_instructions,
+            "plan"
+        );
+        assert_eq!(mock.requests_of("organize_database")[0].session_id, "");
+
+        mock.push_data("organize_database", serde_json::json!({ "organized": 1 }));
+        organize_agent_database("session".to_string(), Some("sess-9".to_string()))
+            .await
+            .expect("session");
+        let asked = &mock.requests_of("organize_database")[1];
+        assert_eq!(asked.custom_instructions, "session");
+        assert_eq!(asked.session_id, "sess-9");
+
+        mock.push_data("organize_database", serde_json::json!({ "done": true }));
+        organize_agent_database("finish".to_string(), None)
+            .await
+            .expect("finish");
+        assert_eq!(
+            mock.requests_of("organize_database")[2].custom_instructions,
+            "finish"
+        );
+    }
+}
