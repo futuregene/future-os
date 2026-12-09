@@ -645,11 +645,8 @@ mod tests {
         let rows = vec![link("https://example.com", "x")];
         let spans = cache.spans(&rows, &cwd.to_string_lossy(), 0, 80).to_vec();
         assert_eq!(spans.len(), 1);
-        assert!(
-            cache.exists.len() <= 1,
-            "cleared, not appended to: {}",
-            cache.exists.len()
-        );
+        let kept = cache.exists.len();
+        assert!(kept <= 1, "cleared, not appended to: {kept}");
     }
 
     /// An escape sequence that is not a hyperlink is skipped as a sequence, and
