@@ -169,4 +169,44 @@ mod tests {
             .message()
             .starts_with("TERMINALS_UNSUPPORTED: "));
     }
+
+    /// Every refusal a paired device can receive names its stable code, and the
+    /// message is that code plus the sentence a client may show — except the two
+    /// that carry their own coded sentence from the layer that knows why.
+    #[test]
+    fn every_refusal_names_its_code_and_the_sentence_beside_it() {
+        for (error, code) in [
+            (TerminalError::NotFound, "TERMINAL_NOT_FOUND"),
+            (TerminalError::ThreadNotWritable, "THREAD_READONLY"),
+            (TerminalError::Closed, "TERMINAL_CLOSED"),
+            (
+                TerminalError::Unusable("no shell".into()),
+                "TERMINAL_UNAVAILABLE",
+            ),
+            (
+                TerminalError::Capacity("at capacity".into()),
+                "CAPACITY_EXCEEDED",
+            ),
+            (TerminalError::Unavailable, "TERMINALS_UNSUPPORTED"),
+        ] {
+            assert_eq!(error.code(), code, "{error:?}");
+        }
+        assert_eq!(
+            TerminalError::ThreadNotWritable.message(),
+            "THREAD_READONLY: this conversation does not accept terminal tabs"
+        );
+        assert_eq!(
+            TerminalError::Closed.message(),
+            "TERMINAL_CLOSED: the shell has exited"
+        );
+        assert_eq!(
+            TerminalError::Unusable("no shell".into()).message(),
+            "no shell",
+            "a detail that already carries a coded sentence is not wrapped twice"
+        );
+        assert_eq!(
+            TerminalError::Capacity("at capacity".into()).message(),
+            "at capacity"
+        );
+    }
 }

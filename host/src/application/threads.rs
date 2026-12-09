@@ -749,6 +749,69 @@ mod tests {
         .expect("create thread")
     }
 
+    /// The read surface the conversation pages go through — page, pinned and
+    /// search — answers from the store the desktop wrote to, in the scope it was
+    /// asked for, and `restore_thread_tree` puts an archived conversation back
+    /// where the live list can see it.
+    #[test]
+    fn the_conversation_reads_answer_from_the_store() {
+        let home = init("cmd_thread_reads");
+        let thread = make_thread(&home, Some("sess-1"));
+
+        let page = list_threads_page("chat".into(), None, 10).expect("live page");
+        assert_eq!(
+            page.threads.len(),
+            1,
+            "the created chat is on the live page"
+        );
+        assert_eq!(page.threads[0].id, thread.id);
+        assert!(page.next_cursor.is_none(), "one row is the last page");
+        assert_eq!(page.total_roots, 1);
+
+        let searched = search_threads("Chat".into(), 10).expect("search");
+        assert_eq!(searched.active.len(), 1, "the title matches the search");
+        assert_eq!(searched.active[0].id, thread.id);
+        assert!(searched.archived.is_empty());
+
+        // A pin leaves the paged list and answers from its own read.
+        let path = std::path::Path::new(&std::env::var("HOME").expect("test home"))
+            .join(".future/app/app.db");
+        let conn = rusqlite::Connection::open(path).expect("open db");
+        conn.execute("UPDATE threads SET pinned = 1 WHERE id = ?1", [&thread.id])
+            .expect("pin");
+        drop(conn);
+        assert!(
+            list_threads_page("chat".into(), None, 10)
+                .expect("page without pins")
+                .threads
+                .is_empty(),
+            "a pinned row is hoisted out of the paged list"
+        );
+        let pinned = list_pinned_threads("chat".into()).expect("pinned");
+        assert_eq!(pinned.len(), 1);
+        assert_eq!(pinned[0].id, thread.id);
+
+        // Archived, it leaves the live page; restored, it returns.
+        store::archive_thread_tree(&thread.id, &[]).expect("archive");
+        assert!(
+            list_threads_page("chat".into(), None, 10)
+                .expect("page after archive")
+                .threads
+                .is_empty(),
+            "an archived conversation is not on the live page"
+        );
+        let restored = restore_thread_tree(thread.id.clone()).expect("restore");
+        assert_eq!(restored.id, thread.id);
+        assert_eq!(
+            list_threads_page("chat".into(), None, 10)
+                .expect("page after restore")
+                .threads
+                .len(),
+            1,
+            "a restored conversation is live again"
+        );
+    }
+
     /// A store failure while preparing one selection is reported against *that*
     /// thread and must not stop the others from being handled: the user asked
     /// for a batch, and the per-thread result is what the UI renders.

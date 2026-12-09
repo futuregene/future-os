@@ -1731,4 +1731,162 @@ mod tests {
             "the refused rename left the stored name alone"
         );
     }
+
+    /// The phone's command task, read from the payload the way every other
+    /// field is: absent keeps what the row carries, present sets it, and a
+    /// null/empty line is refused instead of being stored as a run that
+    /// executes nothing. A phone that has never heard of commands must not turn
+    /// a stored one back into a prompt task.
+    #[test]
+    fn a_command_task_is_read_from_the_payload_and_refuses_an_empty_line() {
+        use future_tasks::TaskAction;
+
+        let mut stored = task("nightly", future_tasks::SessionPolicy::New);
+        stored.action = TaskAction::Command {
+            command: "collect --day".into(),
+            timeout_secs: Some(30),
+        };
+        let base = Some(&stored);
+
+        let action = task_action_from_payload(
+            &json!({"action": "command", "command": "  make report  ", "commandTimeoutSecs": 90}),
+            base,
+        )
+        .expect("a command task with a line");
+        assert_eq!(
+            action,
+            TaskAction::Command {
+                command: "make report".into(),
+                timeout_secs: Some(90),
+            },
+            "the line is trimmed and the timeout is taken from the payload"
+        );
+
+        assert_eq!(
+            task_action_from_payload(&json!({}), base).expect("absent keeps the stored action"),
+            stored.action,
+            "an older phone that never mentions the action cannot demote a command task"
+        );
+
+        assert_eq!(
+            task_action_from_payload(&json!({"action": "prompt"}), base)
+                .expect("an explicit prompt"),
+            TaskAction::Prompt
+        );
+
+        for payload in [
+            json!({"action": "command", "command": null}),
+            json!({"action": "command", "command": 7}),
+        ] {
+            let error = task_action_from_payload(&payload, base)
+                .expect_err("a cleared command line is not storable")
+                .to_string();
+            assert!(error.contains("needs a command line"), "{payload}: {error}");
+        }
+        // Absent keeps the stored line; absent with nothing stored is empty, and
+        // refused for the same reason a cleared one is.
+        assert_eq!(
+            task_action_from_payload(&json!({"action": "command"}), base)
+                .expect("absent keeps the stored line"),
+            stored.action
+        );
+        assert!(task_action_from_payload(&json!({"action": "command"}), None).is_err());
+
+        // The stored timeout survives a payload that does not state one, and a
+        // zero is "not stated" rather than "no timeout".
+        assert_eq!(
+            task_action_from_payload(&json!({"action": "command", "command": "true"}), base)
+                .expect("stored timeout"),
+            TaskAction::Command {
+                command: "true".into(),
+                timeout_secs: Some(30),
+            }
+        );
+        assert_eq!(
+            task_action_from_payload(
+                &json!({"action": "command", "command": "true", "commandTimeoutSecs": 0}),
+                base
+            )
+            .expect("zero is not a timeout"),
+            TaskAction::Command {
+                command: "true".into(),
+                timeout_secs: None,
+            },
+            "a stated zero clears the timeout instead of inheriting the stored one"
+        );
+    }
+
+    /// A zone the payload states in a shape the host cannot read is a caller
+    /// error, not an instruction to clear the zone; a null asks for this host's
+    /// zone explicitly, and an absent field keeps the stored one.
+    #[test]
+    fn a_zone_the_payload_states_wrongly_keeps_the_stored_one() {
+        let mut stored = task("zoned", future_tasks::SessionPolicy::New);
+        stored.timezone = Some("Asia/Tokyo".into());
+
+        assert_eq!(
+            timezone_from_payload(&json!({"timezone": "Europe/Berlin"}), Some(&stored))
+                .expect("a named zone"),
+            Some("Europe/Berlin".to_string())
+        );
+        assert_eq!(
+            timezone_from_payload(&json!({}), Some(&stored)).expect("absent keeps"),
+            Some("Asia/Tokyo".to_string()),
+            "absent keeps what the row already carries"
+        );
+        assert_eq!(
+            timezone_from_payload(&json!({"timezone": null}), Some(&stored)).expect("null asks"),
+            Some(future_tasks::resolve_timezone(None)),
+            "an explicit null asks for this host's zone"
+        );
+        assert_eq!(
+            timezone_from_payload(&json!({"timezone": 7}), Some(&stored)).expect("wrong type"),
+            Some("Asia/Tokyo".to_string()),
+            "a wrong type is a caller error, not an instruction to clear the zone"
+        );
+    }
+
+    /// An empty prompt on a prompt task is a run that would ask the agent
+    /// nothing, so the write refuses it by name.
+    #[test]
+    fn a_prompt_task_with_no_text_is_refused_by_name() {
+        let error = task_from_payload(
+            &json!({"name": "blank", "prompt": "   ", "cwd": "/tmp/repo"}),
+            None,
+        )
+        .expect_err("an empty prompt is not a task")
+        .to_string();
+        assert!(error.contains("prompt is required"), "{error}");
+    }
+
+    /// A stored command task answers its own line and timeout in the detail
+    /// record; without both, the phone's editor would save the task back as a
+    /// prompt with an empty body.
+    #[test]
+    fn a_command_task_reports_its_line_and_timeout_in_the_detail_record() {
+        let _home = home("business-tasks-command-detail");
+        let store = open_store().expect("store");
+        let mut stored = task("nightly", future_tasks::SessionPolicy::New);
+        stored.action = future_tasks::TaskAction::Command {
+            command: "make nightly".into(),
+            timeout_secs: Some(600),
+        };
+        store.insert_task(&stored).expect("insert");
+
+        let detail = task_detail_view(&store, stored.clone());
+        assert_eq!(detail["action"], "command");
+        assert_eq!(detail["command"], "make nightly");
+        assert_eq!(detail["commandTimeoutSecs"], 600);
+
+        let mut prompt = task("morning", future_tasks::SessionPolicy::New);
+        prompt.action = future_tasks::TaskAction::Prompt;
+        let detail = task_detail_view(&store, prompt);
+        assert_eq!(detail["action"], "prompt");
+        assert_eq!(
+            detail["command"],
+            Value::Null,
+            "a prompt task carries no command line"
+        );
+        assert_eq!(detail["commandTimeoutSecs"], Value::Null);
+    }
 }

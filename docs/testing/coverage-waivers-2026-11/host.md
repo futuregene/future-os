@@ -1378,3 +1378,56 @@ one this lane has so far refused) rather than by picking another file.
 - `scripts/coverage/lane-check.py docs/testing/coverage-waivers-2026-11/host-lane.json` → `ok`,
   recommending nothing: the record, this file and `round13b-lcov.info` agree at
   **2370 (2016 / 97 / 257)**.
+
+## 14. Round 14 (2026-12) — the tree moved, so the numbers were re-measured, not carried
+
+The lane was re-cut from `origin/dev-huichen` at `8567e7414` and measured from a
+clean instrumented build before any edit. **The §1–§4 figures above describe
+`cc2f93d42` and do not describe this tree**, which gained whole product surfaces
+in between: the Fusion executor (`fusion.rs` + `fusion/*`, 1 359 `DA:0`), the
+remote latency probe (162, `#[ignore]`-only), the embedded-terminal service and
+the phone's Git sheet. Re-running the round-13 recipe on the new tree reads:
+
+| pass | suite | lane `DA:0` |
+|---|---|---:|
+| before (`8567e7414`) | 2388 passed / 1 failed (a flaky `verify_e2e` driver test) | 5 273 |
+| after (this round's two commits) | 2 401 passed / 0 failed | **5 177** |
+
+**97 lines closed, 1 added** (`test_support/agent.rs:145`, the mock's unscripted
+`get_session_storage_format` default — an order-dependent mover, not a gap).
+Buckets on the new tree: **5 177 = 1 621 switch lane + 179 `#[ignore]` bodies +
+3 377 open**. The full per-file table, the four falsification mutations and the
+A/B/C/D judgement are in `coverage/2026-12/host/report.md`.
+
+What this file adds below is only what this round **read and pinned**; the rest
+of §4 stays OPEN with the class the report gives it. The 97-waiver table of §3 is
+left as written — every one of its rows is still a `DA:0` line on this tree, only
+renumbered, and this round did not re-derive them.
+
+### 14.1 Waivers (mechanism, positive control, falsifier)
+
+| # | file:line | lines | class | construct | positive control | falsifier |
+|---|---|---:|---|---|---|---|
+| W23 | `host/src/remote_peer/system_name.rs:61,68` | 2 | C (OS) | the two `return None` arms of the macOS `computer_name()`: `SCDynamicStoreCopyComputerName` answering null, and `CFStringGetCString` refusing the conversion. Both need CoreFoundation to fail, which no fixture can arrange without breaking the machine it runs on | `remote_peer::runtime.rs:66` calls `device_name_from(super::system_name::computer_name(), …)` for every start, and the runtime tests drive it (the name reaches the pairing payload) | run on a machine whose computer name cannot be read (a container with no `SCDynamicStore`): 61 answers. The UTF-8 path below it is executed by the same call |
+| W24 | `host/src/remote/secure.rs:39-41` | 3 | D (test-side) | `fn error(_: impl Display) -> crate::Error`, the handshake fixture's named refusal. Every caller (`decode`, `key`) feeds it a **valid** credential, so a green suite never evaluates it | `remote::secure`'s five tests build every `PairingIdentity` through `decode`/`key` and reach their own assertions, so the lines around it execute | hand `decode("not base64")` or `key("short")` a malformed credential: both answer with `remote_secure_channel_invalid` instead of panicking |
+| W25 | `host/src/remote/mod.rs:122` | 1 | D (attribution) | the `if on { "on" } else { "off" }` argument of the `tracing::info!` callsite in `remember_switch`: a field expression is evaluated only inside the callsite's enabled block, and the region belongs to the macro's expansion | the same function's store write and its error arm execute (the switch tests drive `remember_switch` both ways and read the stored preference back) | install a subscriber and call `remember_switch(false, "window")`: the string is recorded as `off` (this is the W13 family — the line runs, the report calls it 0) |
+| W26 | `host/src/remote/diagnostics.rs:26,28`, `host/src/remote/supervisor/state.rs:37,48` | 4 | C (another lane) | the `fixture_mode() == false` arms. `fixture_mode()` is `cfg!(test) \|\| FIXTURE_MODE.load(…)` (`host/src/remote/mod.rs:72-80`), and this lane compiles the crate under `cfg(test)`, so the constant is `true` and the other arm has no input here | `remote::diagnostics`/`remote::supervisor` tests drive both functions on their fixture side, so the surrounding lines execute | `cargo llvm-cov -p future-host --tests`: the lib is linked *without* `cfg(test)`, `FIXTURE_MODE` starts `false`, and these four lines execute while the fixture arm reads 0 |
+
+### 14.2 Named OPEN, with the class and the missing input
+
+- `host/src/instance.rs:24` — `gui_identifier`'s no-override arm needs
+  `future_home_override()` to be `None`, i.e. a process in which no fixture ever
+  published `FUTURE_HOME`; one-way for a test binary. **B** (§1.2's mover class),
+  not waived: `53` and `80` are the attribution braces of the two
+  `if let Some(home)` blocks and could be waived as W6, but they are left open
+  with this note rather than given a row of their own.
+- `host/src/remote_host/business/prompt.rs:148-154` — the `accepted_rx.await`
+  `Err` arm; the `oneshot` is created inside the handler, so no fixture can drop
+  the sender. **B** — the one seam this lane would want, and a product decision.
+- `host/src/agent_bridge/{run_control.rs:99, agent_commands.rs:47}` — the
+  desktop's own command wrappers, called by the GUI and by no host test. **A**,
+  ~146 lines, one scripted-mock-agent test each: the largest remaining
+  no-seam block in this crate.
+- `host/src/fusion.rs` and `host/src/fusion/*` — 1 359 lines, **A** but
+  subsystem-sized: the executor needs a mock Agent and a fusion store, which is a
+  lane of its own rather than a line-level gap.

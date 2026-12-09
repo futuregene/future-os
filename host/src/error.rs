@@ -227,6 +227,12 @@ mod tests {
             Error::from(authorization),
             Error::RemoteAuthorization(_)
         ));
+        // A corrupt settings file keeps its JSON kind all the way to the wire:
+        // a client has to be able to tell it from a transport failure.
+        let invalid = serde_json::from_str::<i32>("not json").expect_err("invalid json");
+        let json: ServerError = Error::Json(invalid).into();
+        assert!(matches!(&json, ServerError::Json(_)), "{json:?}");
+        assert!(matches!(Error::from(json), Error::Json(_)));
         let business: ServerError = Error::AgentCommand {
             code: "fixture_code".into(),
             message: "fixture message".into(),
