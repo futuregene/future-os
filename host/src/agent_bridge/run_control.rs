@@ -375,24 +375,43 @@ pub async fn edit_queued_run_with_choice(
     message: &str,
     choice: Option<future_rpc::payloads::QueuedRunChoice>,
 ) -> Result<(), crate::Error> {
+    edit_queued_run_with_files(session_id, run_id, message, choice, Vec::new()).await
+}
+
+/// The same in-place edit, also carrying files the reader added to the row.
+///
+/// `attachments` are files already claimed on this machine (a phone's upload,
+/// copied into the conversation's attachment store). The Agent appends them to
+/// what the waiting prompt was accepted with, so the row keeps its place in the
+/// queue — a cancel and a re-send would have put the amended message behind
+/// everything the reader queued after it.
+pub async fn edit_queued_run_with_files(
+    session_id: &str,
+    run_id: &str,
+    message: &str,
+    choice: Option<future_rpc::payloads::QueuedRunChoice>,
+    attachments: Vec<crate::agent_commands::AttachmentInput>,
+) -> Result<(), crate::Error> {
     if run_id.trim().is_empty() {
         return Err("Run id is required to change a queued message.".into());
     }
     // An answer-only change still has to name the message it belongs to, but it
     // is a legitimate edit even when the message is nothing but the answer: the
     // row's text already carries `[question → answer]`, so an empty `message`
-    // here means the caller had nothing new to say about it.
-    if message.trim().is_empty() && choice.is_none() {
+    // here means the caller had nothing new to say about it. Files added to a row
+    // are the third such case: the words are where they were.
+    if message.trim().is_empty() && choice.is_none() && attachments.is_empty() {
         return Err("A queued message needs some text; remove it instead.".into());
     }
     let mut client = connect_agent().await?;
     super::verify_session_database(&mut client, session_id).await?;
     let response = client
-        .execute_command(crate::agent_commands::edit_queued_run_command_with_choice(
+        .execute_command(crate::agent_commands::edit_queued_run_command_with_files(
             run_id.to_string(),
             message.to_string(),
             session_id.to_string(),
             choice,
+            attachments,
         ))
         .await
         .map_err(|error| format!("Unable to change the queued message: {error}"))?

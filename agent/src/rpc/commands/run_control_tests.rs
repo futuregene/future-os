@@ -881,6 +881,62 @@ fn edit_queued_run_rewrites_the_text_and_keeps_the_order() {
     assert_eq!(queued[1].payload["message"], "queued 2, corrected");
 }
 
+/// Files the reader adds to a waiting message are appended by that same in-place
+/// edit, so adding a photo never cancels the row and sends it again — which put
+/// the amended message behind everything the reader queued after it (reported
+/// 2026-12-09: two waiting messages swapped places after a photo was added).
+#[test]
+fn edit_queued_run_appends_files_without_moving_the_row() {
+    let state = make_app_state();
+    let session = state.get_session("default").unwrap();
+    session
+        .read()
+        .runtime
+        .begin(Some("run-active"), Some("request-active"))
+        .unwrap();
+    for number in 1..=2 {
+        let mut prompt = make_cmd("prompt");
+        prompt.message = format!("queued {number}");
+        prompt.busy_policy = "enqueue_if_busy".to_string();
+        prompt.client_request_id = format!("request-{number}");
+        prompt.requested_run_id = format!("run-{number}");
+        assert_eq!(
+            parse_response(&handle_command_internal(&state, prompt))["success"],
+            true
+        );
+    }
+
+    let mut edit = make_cmd("edit_queued_run");
+    edit.run_id = "run-1".to_string();
+    // The words are restated, which is what the phone sends: the row already knows
+    // what it says, so adding a file cannot blank it.
+    edit.message = "queued 1".to_string();
+    edit.attachments = vec![crate::types::Attachment {
+        path: "/definitely/not/a/real/photo.png".to_string(),
+        kind: "image".to_string(),
+        name: "photo.png".to_string(),
+        ..Default::default()
+    }];
+    let response = parse_response(&handle_command_internal(&state, edit));
+    assert_eq!(response["success"], true, "{response}");
+
+    let queued = session.read().scheduler.queued();
+    assert_eq!(
+        queued
+            .iter()
+            .map(|run| run.run_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["run-1", "run-2"],
+        "adding a file does not move the row"
+    );
+    let attachments = queued[0].payload["attachments"]
+        .as_array()
+        .expect("the file is on the row");
+    assert_eq!(attachments.len(), 1);
+    assert_eq!(attachments[0]["name"], "photo.png");
+    assert_eq!(queued[0].payload["message"], "queued 1");
+}
+
 #[test]
 fn edit_queued_run_requires_a_run_id_and_some_text() {
     let state = make_app_state();

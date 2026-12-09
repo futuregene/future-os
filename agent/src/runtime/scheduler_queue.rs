@@ -803,21 +803,32 @@ impl InMemoryRunQueue {
         run_id: &str,
         message: &str,
     ) -> Result<ScheduledRunRequest, RunQueueError> {
-        self.edit_queued_with_choice(run_id, message, None)
+        self.edit_queued_with_choice(run_id, message, None, Vec::new())
     }
 
-    /// The same in-place edit, restating the answer the corrected words send.
+    /// The same in-place edit, restating the answer the corrected words send and
+    /// appending the files the reader just added.
     ///
     /// `None` leaves the payload's answer untouched — a words-only correction
     /// keeps the pick — and `Some` replaces it, which is what changing the answer
     /// on a waiting row does. The two cases travel through one function because
     /// they are one write: the queue must never hold a text and an answer that
     /// disagree about what will be sent.
+    ///
+    /// `append_attachments` is what makes adding a file to a waiting message the
+    /// same kind of write. The caller uploads the new files and names them as the
+    /// payload's own attachment records; they are appended to the list the prompt
+    /// was accepted with, which is why a client that never saw those earlier paths
+    /// can still add to a row without restating them. Appending — never replacing —
+    /// is also what keeps the two `+` cases apart: a phone that removes a file is
+    /// cancelling and sending again (see `cancel_queued`), because only a caller
+    /// holding the whole list may state it.
     pub fn edit_queued_with_choice(
         &self,
         run_id: &str,
         message: &str,
         choice: Option<future_rpc::payloads::QueuedRunChoice>,
+        append_attachments: Vec<Value>,
     ) -> Result<ScheduledRunRequest, RunQueueError> {
         let mut state = self.state.lock();
         let at = if let Some(index) = state.queued.iter().position(|run| run.run_id == run_id) {
@@ -841,7 +852,23 @@ impl InMemoryRunQueue {
             };
             (request.payload_bytes, fields)
         };
-        fields.insert("message".to_string(), Value::String(message.to_string()));
+        // Words are only written when there are words: a row that carries files
+        // and no text is a legitimate row, and an edit that adds a file to it must
+        // not blank the message it was accepted with.
+        if !message.trim().is_empty() {
+            fields.insert("message".to_string(), Value::String(message.to_string()));
+        }
+        if !append_attachments.is_empty() {
+            let entry = fields
+                .entry("attachments".to_string())
+                .or_insert_with(|| Value::Array(Vec::new()));
+            match entry {
+                Value::Array(items) => items.extend(append_attachments),
+                // A payload written by a build that stored no list at all: the new
+                // files are the list.
+                _ => *entry = Value::Array(append_attachments),
+            }
+        }
         // Restate the answer only when the caller sent one: a words-only edit
         // must not clear the pick, and an answer-only edit must not leave the
         // old sentence in the text (the caller derives both from one state).
@@ -1831,6 +1858,89 @@ mod tests {
             queue.next_startable().unwrap().run_id,
             "run-new",
             "editing is not the release that makes it startable"
+        );
+    }
+
+    /// A file added to a waiting message lands in the row that already waits.
+    ///
+    /// Adding is not a re-send: the amended message used to be cancelled and
+    /// sent again, which put it at the back of a queue the reader ordered by hand
+    /// (reported 2026-12-09: two waiting messages swapped places after a photo was
+    /// added to the first). The files the prompt was accepted with are still
+    /// there, and the new one is appended behind them.
+    #[test]
+    fn a_file_added_to_a_waiting_prompt_appends_in_its_place() {
+        let queue = queue();
+        for (request, run) in [("r1", "run-1"), ("r2", "run-2")] {
+            queue
+                .accept(
+                    request,
+                    Some(run),
+                    BusyPolicy::EnqueueCoalescing,
+                    serde_json::json!({
+                        "message": run,
+                        "attachments": [{"path": "/tmp/kept.png", "kind": "image", "name": "kept.png"}]
+                    }),
+                )
+                .unwrap();
+        }
+        let edited = queue
+            .edit_queued_with_choice(
+                "run-1",
+                "run-1",
+                None,
+                vec![serde_json::json!({"path": "/tmp/added.png", "kind": "image", "name": "added.png"})],
+            )
+            .expect("add the file in place");
+        assert_eq!(
+            edited.payload["attachments"]
+                .as_array()
+                .expect("a list")
+                .iter()
+                .map(|item| item["name"].as_str().unwrap_or_default())
+                .collect::<Vec<_>>(),
+            vec!["kept.png", "added.png"],
+            "the file it carried stays; the new one is appended behind it"
+        );
+        assert_eq!(
+            queue
+                .queued()
+                .iter()
+                .map(|run| run.run_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["run-1", "run-2"],
+            "the row kept the place it was given"
+        );
+    }
+
+    /// An edit that names only files must not blank the words already there: a
+    /// caller adding a photo to a row has nothing new to say about its text.
+    #[test]
+    fn adding_a_file_without_restating_the_words_keeps_them() {
+        let queue = queue();
+        queue
+            .accept(
+                "r1",
+                Some("run-1"),
+                BusyPolicy::EnqueueCoalescing,
+                serde_json::json!({"message": "look at this"}),
+            )
+            .unwrap();
+        let edited = queue
+            .edit_queued_with_choice(
+                "run-1",
+                "",
+                None,
+                vec![serde_json::json!({"path": "/tmp/added.png", "kind": "image", "name": "added.png"})],
+            )
+            .expect("add the file in place");
+        assert_eq!(edited.payload["message"], "look at this");
+        assert_eq!(
+            edited.payload["attachments"]
+                .as_array()
+                .expect("a list")
+                .len(),
+            1
         );
     }
 

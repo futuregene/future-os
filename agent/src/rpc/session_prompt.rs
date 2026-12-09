@@ -610,9 +610,31 @@ impl ServerSession {
         message: &str,
         choice: Option<future_rpc::payloads::QueuedRunChoice>,
     ) -> Result<()> {
+        self.edit_queued_run_with_attachments(run_id, message, choice, Vec::new())
+    }
+
+    /// The same in-place edit, also carrying files the reader just added.
+    ///
+    /// `attachments` are appended to the ones the prompt was accepted with, never
+    /// substituted for them: a client adding one photo to a waiting message does
+    /// not hold the paths of the files it already carried, so "add these" is the
+    /// only statement it can honestly make. The row keeps its place in the queue
+    /// — which is the point, because the cancel-and-send-again this replaces sent
+    /// the amended message to the back of an order the reader chose by hand.
+    pub fn edit_queued_run_with_attachments(
+        &mut self,
+        run_id: &str,
+        message: &str,
+        choice: Option<future_rpc::payloads::QueuedRunChoice>,
+        attachments: Vec<crate::types::Attachment>,
+    ) -> Result<()> {
+        let appended: Vec<serde_json::Value> = attachments
+            .iter()
+            .map(|attachment| serde_json::to_value(attachment).unwrap_or(serde_json::Value::Null))
+            .collect();
         let edited = self
             .scheduler
-            .edit_queued_with_choice(run_id, message, choice)?;
+            .edit_queued_with_choice(run_id, message, choice, appended)?;
         if self.ephemeral {
             return Ok(());
         }

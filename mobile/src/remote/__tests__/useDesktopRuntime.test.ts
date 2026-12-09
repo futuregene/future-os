@@ -115,7 +115,7 @@ const mockConversation = {
 };
 let conversationOptions: { setSelectedSessionId?: (id: string) => void; setDraft?: (value: boolean) => void } = {};
 
-const mockOutbox = { sending: false, sendMessage: jest.fn(async () => {}), continueRun: jest.fn(async () => {}) };
+const mockOutbox = { sending: false, sendMessage: jest.fn(async () => {}), continueRun: jest.fn(async () => {}), uploadAttachments: jest.fn(async () => []) };
 
 jest.mock("../useDesktopConnection", () => ({
   useDesktopConnection: (options: typeof connectionOptions) => {
