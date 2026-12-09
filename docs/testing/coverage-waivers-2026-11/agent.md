@@ -1232,12 +1232,79 @@ is therefore always answered by the early `return repair_tool_pairs(messages)` t
 3. Re-derive `rpc/session_prompt.rs`'s rows before reusing the 2026-11 note ("mid-run transcript
    write"): the December sessions renumbered that file, so the old ranges cannot be quoted as is.
 
-## Waived (218 rows, re-derived from `final16.info`)
+## 2026-12 round 17: three never-taken arms, and one fixture that had to be walked
+
+`DA:0` for `agent/src` went **2016 → 1985** (`final16` → `final17`, 98 886 executable rows,
+**97.993 %**). Fifteen of those rows are this round's; the rest is the band (below).
+
+**`llm/mod.rs` `426-433` (7 rows).** A route may carry extra headers (a proxy tag, a tenant id). It
+must not be able to restate the four the transport owns — the `Authorization` this route's key
+produces, the `Content-Type` the body needs, and the `anthropic-version` the adapter decided. The
+test asserts the **bytes that reached the socket** (`raw_requests`), not the built header map: a
+`x-tenant` survives, `authorization` is the route key's own, and none of the four reserved names
+appears a second time. A map-level assertion would pass on an implementation that copies extras in
+and lets the last writer win.
+
+**`llm/mod.rs` `359`, `366`, 2 rows — the two arms that refuse to retry.** `send_model_request`
+retries once without the reasoning effort when the provider says it refuses that value. Two
+conditions must stop it, and neither had ever run: the request carried **no** effort at all
+(`default` sends none, so a 400 naming `reasoning_effort` is about something else), and the retry
+body would be **identical** because our level travels as nothing on this provider's vocabulary (a
+level outside the product scale — a typo, or a spelling from another provider — has no rank, so it
+maps onto nothing). Both tests assert the request count stays at one and the payload really has no
+`reasoning_effort`; asserting only the message would pass on an implementation that sent the same
+body twice.
+
+**`llm/mod.rs` `2363-2368`, 6 rows — by extending an existing test, not by adding one.** Those rows
+are the 400 arm of the DeepSeek mock inside
+`deepseek_thinking_replays_reasoning_or_the_request_is_refused`. Its name promises both halves and
+it only ever replayed: the arm that refuses a follow-up whose assistant turn lost its
+`reasoning_content` was dead. Round 17 first added a separate test for the refusal, then deleted it
+once it was clear the arm belongs to the test that already owns the fixture — one test per
+behaviour, and the refusal is now asserted where the contract is stated (`HTTP 400` surfaced, the
+missing field named, exactly one turn sent).
+
+**Not waived, and worth writing down because an earlier note was wrong.** `llm/mod.rs` `178-186` and
+`209-214` (12 rows) are the `unwrap_or_else` fallbacks around `HttpClientPair::new`. An earlier
+pass noted them as "unreachable by construction: `client()` cannot fail". That is the wrong reason:
+`client()` **panics** (`.expect("initialize HTTP client")` out of `future-http`), so the fallback's
+outcomes are a panic or a pair whose "unverified" client is verified — never a silent success. They
+are dark because inducing `reqwest::ClientBuilder::build()` to fail needs a seam that does not exist
+(a build failure is a TLS-provider or resolver failure, not a request-shape error). Class B: the
+falsifier is an environment where `client_builder().build()` returns `Err` and `client()` does not
+panic — impossible, since `client()` builds from the same builder.
+
+**Line numbers had to be unmapped.** This round's edit inserts 23 rows in the middle of the file
+(extending the DeepSeek test), so a raw `final16` vs `final17` row diff reports `2603` closed and
+`2626` opened — the same row, relocated. Attribution was recomputed through the `git diff -U0`
+hunks (`coverage/2026-12/agent2r17/map17.py`): 15 closed, 1 self-inflicted (`3391`, a line inside
+the new test), 1 relocation. **A middle-of-file insert invalidates per-row comparison until the
+hunks are applied** — the next round should prefer appending tests, or map through the hunks as
+here.
+
+**The band, this round.** `providers.rs` 9 (`418-423`, `437-439`), `rules.rs` 4 (`705`, `706`,
+`713`, `714`), `shutdown.rs` 2 (`430`, `434`), `mcp_storage.rs` 3 closed / 1 opened (`458`, `460`,
+`462` / `655`) — 17 net rows in files this round did not touch. Nothing was subtracted from the
+count for them; the rounds above list the same rows flipping in both directions.
+
+**Gate.** `cargo fmt -p future-agent --check` rc=0 and
+`cargo clippy -p future-agent --all-targets -- -D warnings` rc=0 on Homebrew cargo **1.96.0**; plain
+`cargo test -p future-agent --lib` **3270 passed / 0 failed / 7 ignored / 191.68 s / rc=0** with
+`HOME` pointed at the worktree's `target/test-home` (a sibling lane's suite was running the same
+test binary from another worktree and the shared `HOME` locks stalled the first attempt at 1421
+tests). Instrumented `lib_bins` in the measurement: 3270 passed, 156.30 s, rc=0.
+
+**Rejected.** Asserting the header map instead of the bytes on the socket; keeping the separate
+DeepSeek refusal test next to an extended one (duplicate behaviour); waiving `178-186`/`209-214` on
+the "cannot fail" claim, which the `.expect()` above disproves; reporting the raw row diff (it would
+have claimed `2603` as closed and `2626` as a new hole).
+
+## Waived (218 rows, re-derived from `final17.info`)
 
 The header number is no longer the sum of the `lines` column: it is what the two checkers read out of
 the lcov. `waiver-check.py` re-derives **211** dark rows across W1–W18 and `arms-check.py`
-re-derives **7** for the assertion-arm class (row 11), so 211 + 7 = **218** of 2016 `DA:0` rows are
-exempted on macOS and **1798** are open. (The sentence had said "of 2239 ... 2027 are open" from
+re-derives **7** for the assertion-arm class (row 11), so 211 + 7 = **218** of 1985 `DA:0` rows are
+exempted on macOS and **1767** are open. (The sentence had said "of 2239 ... 2027 are open" from
 round 8 through round 13: each round updated this heading and its own section but not these two
 numbers, so the second one silently described `final8`. Round 14 re-read both from the lcov.) Round 5 retired four rows and re-anchored one; round 6 added
 one waiver (W16, `compaction_ops.rs`, 68 rows) and retired nothing — the round-5 and round-6 sections
