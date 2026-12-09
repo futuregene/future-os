@@ -643,11 +643,14 @@ struct ScriptedResponse {
 }
 
 /// What one attempt of a role reports: the accepted run's status and the text
-/// its session returns.
+/// its session returns. `error` makes the attempt fail outright, which is how a
+/// phase that never produces a report is expressed — an unscripted reply is not
+/// the same thing (another test's queue can answer it).
 #[derive(Clone, Debug)]
 struct PhaseAnswer {
     status: String,
     text: String,
+    error: Option<String>,
 }
 
 #[derive(Default)]
@@ -729,8 +732,25 @@ impl MockAgent {
             queue.push_back(PhaseAnswer {
                 status: (*status).to_string(),
                 text: (*text).to_string(),
+                error: None,
             });
         }
+    }
+
+    /// Bind a prompt to a phase that **fails** instead of answering it. The
+    /// phase's own `prompt` request returns `success = false` with this message,
+    /// so the step cannot be rescued by any reply still queued for other
+    /// prompts — the failure mode that made an unscripted phase intermittently
+    /// succeed when another test ran before it.
+    pub fn script_phase_reject(&self, needle: &str, error: &str) {
+        let mut state = self.state.lock().unwrap();
+        let queue = state.phases.entry(needle.to_string()).or_default();
+        queue.clear();
+        queue.push_back(PhaseAnswer {
+            status: "failed".to_string(),
+            text: String::new(),
+            error: Some(error.to_string()),
+        });
     }
 
     pub fn script_typed_for(&self, command: &str, session_id: &str, data: Value) {
@@ -922,6 +942,21 @@ impl AgentService {
                 })
                 .cloned();
             if let Some(answer) = role {
+                // A phase scripted to fail answers its own `prompt` with a
+                // rejection; the state queries below stay available so a caller
+                // inspecting a rejected attempt still sees what it reported.
+                if cmd.r#type == "prompt" {
+                    if let Some(error) = &answer.error {
+                        return future_rpc::proto::RpcResponse {
+                            id: cmd.id.clone(),
+                            r#type: "response".to_string(),
+                            command: cmd.r#type.clone(),
+                            success: false,
+                            error: error.clone(),
+                            ..Default::default()
+                        };
+                    }
+                }
                 let data = match cmd.r#type.as_str() {
                     "get_state" => Some(json!({
                         "requestedRun": {"status": answer.status},

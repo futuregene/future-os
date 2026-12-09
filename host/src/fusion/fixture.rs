@@ -172,6 +172,12 @@ impl FusionFixture {
         self.agent.script_phase_turns(needle, answers);
     }
 
+    /// Bind a phase that fails instead of answering, so the arm that handles a
+    /// moderator or participant which never reports is reachable deterministically.
+    pub fn script_phase_reject(&self, needle: &str, error: &str) {
+        self.agent.script_phase_reject(needle, error);
+    }
+
     /// Run the executor exactly the way `serve` does, and return its result.
     pub async fn execute(&self) -> Result<()> {
         super::execute(&self.store, OWNER, &self.run).await
