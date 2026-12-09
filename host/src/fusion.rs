@@ -15,6 +15,8 @@ mod quotes;
 mod reports;
 mod resilience;
 mod review;
+#[cfg(test)]
+mod serve_tests;
 use future_fusion::{failure, failure_kind, FailureKind};
 use resilience::{panel_timeout, wait_for_panel_timeout, IdleProgress, PanelDeadline, Runtime};
 use serde_json::{json, Value};
@@ -73,6 +75,16 @@ pub async fn update_settings(patch: Value) -> Result<Value, crate::Error> {
 }
 
 async fn serve() -> Result<()> {
+    serve_until(&STOPPING).await
+}
+
+/// The admission loop, with its stop flag supplied by the caller.
+///
+/// Production passes the process-global [`STOPPING`], which [`stop_admission`]
+/// sets. Passing the flag in lets a test stop admission without flipping the
+/// service's own switch, which would end the loop for every other test in the
+/// binary — the reason this body could not be exercised at all before.
+async fn serve_until(stop: &AtomicBool) -> Result<()> {
     let store = Store::open(&crate::future_home_root())?;
     // Old child requests may outlive a Host crash. Fence their consultation
     // before admission, then stop only internal Fusion sessions.
@@ -87,7 +99,7 @@ async fn serve() -> Result<()> {
     let mut active = tokio::task::JoinSet::new();
     let mut interval = tokio::time::interval(Duration::from_millis(500));
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    while !STOPPING.load(Ordering::Acquire) {
+    while !stop.load(Ordering::Acquire) {
         interval.tick().await;
         store.heartbeat(&owner)?;
         while let Some(result) = active.try_join_next() {
