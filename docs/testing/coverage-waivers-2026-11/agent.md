@@ -1296,6 +1296,18 @@ lanes running; each passes immediately in isolation, and `r8`'s lib target was g
 0 failed, 186.88 s) at load ~12. Treat a red full-suite run on this box as a load artifact only
 after re-running the named tests alone, never as a code result.
 
+### `manager/fork.rs` 343-402: the legacy fork source is never entered (measured, not assumed)
+
+Sixty rows of `LegacyForkSource` (`capture`, `check`, `page`, and the fallback commit) stay dark, and
+the reason is structural rather than untested. A probe test (`a_legacy_parent_forks_once_and_replays
+_its_own_request`) builds a parent whose content format really is 1 — the fixture deletes its
+`session_formats` row and asserts `storage_format == 1` — and then calls `create_fork`. The format is
+**1 before the call and 2 after it**: the entry point (`create_fork_identity` →
+`ensure_execution_allowed`) migrates the parent before `create_segmented_fork` chooses a source, so
+the `else` branch at `fork.rs:85` cannot run. `create_segmented_fork` is private and has exactly one
+caller, so there is no second route to it. The test asserts that migration, so a future change that
+does reach the legacy source fails loudly instead of silently widening the gap.
+
 ### The flake was a shared home, not a slow suite
 
 `delete_session_reports_a_fusion_cleanup_storage_failure_as_delete_failed` drives the

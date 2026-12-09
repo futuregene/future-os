@@ -10,11 +10,6 @@ use crate::session::{ForkPoint, ForkRequest};
 
 fn legacy_parent(tag: &str) -> (std::path::PathBuf, Manager) {
     let (dir, manager) = temp_manager(tag);
-    manager
-        .storage()
-        .unwrap()
-        .bind_legacy_events("p")
-        .expect("bind a legacy parent");
     let snapshot = crate::session::Session::snapshot(
         "p".to_string(),
         dir.to_string_lossy().to_string(),
@@ -27,6 +22,24 @@ fn legacy_parent(tag: &str) -> (std::path::PathBuf, Manager) {
         ],
     );
     manager.save(&snapshot).expect("save the parent");
+    // Saving a session stamps it with the current content format; a legacy
+    // parent is one that never got that stamp (`format` falls back to 1). Drop
+    // the stamp so this test walks the legacy fork source — the segmented source
+    // is covered by every other fork fixture.
+    manager
+        .storage()
+        .unwrap()
+        .db
+        .call(|db| {
+            db.execute("DELETE FROM session_formats WHERE session_id=?1", ["p"])?;
+            Ok(())
+        })
+        .expect("drop the format stamp");
+    assert_eq!(
+        manager.storage().unwrap().storage_format("p").unwrap(),
+        1,
+        "the parent must be a legacy (format 1) session"
+    );
     (dir, manager)
 }
 
@@ -47,10 +60,21 @@ fn request(id: &str, point: ForkPoint) -> ForkRequest {
 fn a_legacy_parent_forks_once_and_replays_its_own_request() {
     let (_dir, manager) = legacy_parent("fork-legacy");
 
+    let before = manager.storage().unwrap().storage_format("p").unwrap();
     let first = manager
         .create_fork(request("req-1", ForkPoint::LatestSettled))
         .expect("a fork of the legacy parent");
     assert!(first.created, "the first fork materializes");
+    // The fork entry point migrates a legacy parent before it chooses a source:
+    // the format is 1 going in and 2 coming out, which is why `LegacyForkSource`
+    // (fork.rs 343-402) is never entered through `create_fork` — the ledger
+    // waives those rows on this measurement rather than on an assumption.
+    let after = manager.storage().unwrap().storage_format("p").unwrap();
+    assert_eq!(before, 1, "the fixture is a legacy parent");
+    assert_eq!(
+        after, 2,
+        "forking migrated the parent, so the legacy source was not used"
+    );
     assert_ne!(first.session.id, "p", "the fork is a new session");
     let texts: Vec<serde_json::Value> = first
         .session
