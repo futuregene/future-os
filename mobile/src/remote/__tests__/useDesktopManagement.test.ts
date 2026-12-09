@@ -162,3 +162,33 @@ test("task commands address the desktop, with the phone never keeping a copy", a
     expect(h.requestRetry).toHaveBeenCalledWith({ type: "list_task_runs", taskId: "tsk_1", limit: 5 }, "settings");
   } finally { act(() => h.tree.unmount()); }
 });
+
+/**
+ * The fusion editor's two reads and the thinking-level probe.
+ *
+ * The probe is one level per call and lives on the *mutation* lane even though
+ * it only answers a question: the desktop waits for the provider's first stream
+ * frame, which outlives the ordinary command budget.
+ */
+test("the fusion editor reads and writes on the settings lane", async () => {
+  const h = mount();
+  try {
+    await h.api.getFusionSettings();
+    expect(h.requestRetry).toHaveBeenCalledWith({ type: "get_fusion_settings" }, "settings");
+    await h.api.updateFusionSettings({ enabled: true });
+    expect(h.request).toHaveBeenCalledWith(
+      { type: "update_fusion_settings", fusionSettings: { enabled: true } },
+      "settings",
+      60_000,
+    );
+    const outcome = { ok: false, level: "max", detail: "unsupported" };
+    h.request.mockResolvedValueOnce({ data: outcome });
+    await expect(h.api.probeThinkingLevel({ provider: "custom", model: "m", level: "max", baseUrl: "", apiKey: "" }))
+      .resolves.toEqual(outcome);
+    expect(h.request).toHaveBeenCalledWith(
+      { type: "probe_thinking_level", probe: { provider: "custom", model: "m", level: "max", baseUrl: "", apiKey: "" } },
+      "settings",
+      60_000,
+    );
+  } finally { act(() => h.tree.unmount()); }
+});
