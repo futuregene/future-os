@@ -1281,3 +1281,180 @@ mod replay_sample_tests {
         assert_eq!(sample_replay_charge(&store, "s", "missing-run", 6), (0, 0));
     }
 }
+
+/// The read handlers own two answers a caller cannot get from anywhere else: the
+/// message lowering that keeps a retired fact off the wire, and the refusal a
+/// cursor out of range earns. Both are driven through the handler itself, so the
+/// test covers what a client sees rather than the internals that produce it.
+#[cfg(test)]
+mod read_handler_tests {
+    use super::*;
+    use crate::{
+        agent::Loop,
+        llm::schema::{ModelRequest, ModelStreamEvent},
+        models::Registry,
+        rpc::{ApprovalGate, SseBroadcaster},
+        runtime::GlobalQueueBudget,
+        session::Manager,
+        types::{AgentMessage, LLMProvider},
+    };
+    use serde_json::json;
+    use tokio::sync::mpsc;
+    use tokio_stream::wrappers::ReceiverStream;
+
+    struct SilentProvider;
+
+    #[async_trait::async_trait]
+    impl LLMProvider for SilentProvider {
+        async fn stream_model(
+            &self,
+            _request: ModelRequest,
+        ) -> anyhow::Result<ReceiverStream<ModelStreamEvent>> {
+            let (_tx, rx) = mpsc::channel(1);
+            Ok(ReceiverStream::new(rx))
+        }
+    }
+
+    /// A session whose only role here is to carry a broadcaster; no run has ever
+    /// been replayed into it.
+    fn test_session(id: &str) -> Arc<parking_lot::RwLock<ServerSession>> {
+        let dir =
+            std::env::temp_dir().join(format!("futureos-obs-{}", crate::utils::generate_id()));
+        let cwd = std::env::temp_dir().to_string_lossy().to_string();
+        Arc::new(parking_lot::RwLock::new(
+            ServerSession::new_with_queue_budget(
+                id.to_string(),
+                Arc::new(tokio::sync::RwLock::new(Loop::new(
+                    Arc::new(SilentProvider),
+                    "mock",
+                ))),
+                Arc::new(Manager::new(dir)),
+                &cwd,
+                Arc::new(SseBroadcaster::new()),
+                ApprovalGate::default(),
+                Arc::new(parking_lot::RwLock::new(Registry::new())),
+                Arc::new(GlobalQueueBudget::defaults()),
+            ),
+        ))
+    }
+
+    /// A stored shell result carries the command twice — as the reserved fact it
+    /// once was, and as the tool arguments that are the real record. The wire
+    /// keeps the second only: a reader that trusted the retired fact would show a
+    /// command the run never ran after a retry rewrote the arguments.
+    #[test]
+    fn a_retired_shell_command_fact_does_not_reach_the_wire() {
+        let mut metadata = serde_json::Map::new();
+        metadata.insert("run_id".into(), json!("run-1"));
+        metadata.insert(
+            "shell_result".into(),
+            json!({"command": "rm -rf build", "exit_code": 0, "stdout": "done"}),
+        );
+        let stored = AgentMessage {
+            role: "tool".into(),
+            metadata: Some(metadata),
+            ..Default::default()
+        };
+
+        let wire = context_message(&stored);
+        assert_eq!(
+            wire.run_id.as_deref(),
+            Some("run-1"),
+            "the run a message belongs to is carried as its own field"
+        );
+        let facts = wire
+            .metadata
+            .as_ref()
+            .and_then(|metadata| metadata.get("shell_result"))
+            .expect("the shell result facts survive the lowering");
+        assert!(
+            facts.get("command").is_none(),
+            "the retired command fact is dropped, not forwarded: {facts}"
+        );
+        assert_eq!(
+            facts["exit_code"],
+            json!(0),
+            "the facts the envelope still means are kept verbatim"
+        );
+        assert_eq!(
+            facts["stdout"], "done",
+            "the output text is never rewritten"
+        );
+    }
+
+    /// A journal that cannot flush is not a run with nothing to replay: the read
+    /// fails and says so, because an empty page would tell the caller its events
+    /// are all accounted for while the writer still holds them.
+    #[test]
+    fn a_journal_that_cannot_flush_fails_the_replay_instead_of_emptying_it() {
+        let dir = std::env::temp_dir().join(format!(
+            "futureos-obs-flush-{}",
+            crate::utils::generate_id()
+        ));
+        let manager = Arc::new(Manager::new(dir));
+        manager.storage().unwrap().bind_legacy_events("s").unwrap();
+        let cwd = std::env::temp_dir().to_string_lossy().to_string();
+        let session = Arc::new(parking_lot::RwLock::new(
+            ServerSession::new_with_queue_budget(
+                "s".to_string(),
+                Arc::new(tokio::sync::RwLock::new(Loop::new(
+                    Arc::new(SilentProvider),
+                    "mock",
+                ))),
+                manager.clone(),
+                &cwd,
+                Arc::new(SseBroadcaster::new()),
+                ApprovalGate::default(),
+                Arc::new(parking_lot::RwLock::new(Registry::new())),
+                Arc::new(GlobalQueueBudget::defaults()),
+            ),
+        ));
+        session
+            .read()
+            .broadcaster
+            .configure_journal("s", &manager)
+            .expect("a canonical journal");
+        session.read().broadcaster.fail_next_flush();
+        let cmd: RpcCommand = serde_json::from_value(json!({
+            "type": "get_events_since",
+            "runId": "run-1",
+            "sinceIdx": 0,
+        }))
+        .expect("a replay command");
+
+        let reply = handle_get_events_since(&session, &cmd, "req-1");
+        assert!(
+            reply.contains("\"success\":false"),
+            "a flush that cannot land is a failed read: {reply}"
+        );
+        assert!(
+            !reply.contains("\"replay_window_changed\""),
+            "the cursor was never wrong, so it must not be blamed: {reply}"
+        );
+    }
+
+    /// A cursor below the first possible index is not a window: no event can sit
+    /// behind it, so the caller is told the window changed instead of being
+    /// handed an empty page it would mistake for "this run has nothing yet".
+    #[test]
+    fn a_cursor_out_of_range_is_refused_as_a_changed_window() {
+        let session = test_session("window-session");
+        let cmd: RpcCommand = serde_json::from_value(json!({
+            "type": "get_events_since",
+            "runId": "run-1",
+            "sinceIdx": 0,
+            "replayUntilIdx": -2,
+        }))
+        .expect("a replay command");
+
+        let reply = handle_get_events_since(&session, &cmd, "req-1");
+        assert!(
+            reply.contains("\"success\":false"),
+            "an unusable cursor is a failure, not an empty page: {reply}"
+        );
+        assert!(
+            reply.contains("replay_window_changed"),
+            "the caller must learn the window moved: {reply}"
+        );
+    }
+}
