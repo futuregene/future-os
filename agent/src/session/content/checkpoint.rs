@@ -104,7 +104,7 @@ fn receipt_entry(db: &Connection, session: &str, checkpoint: &CheckpointRef) -> 
             |row| row.get(0),
         )
         .optional()?;
-    if !cutoff.is_some_and(|cutoff| cutoff < position) {
+    if cutoff.is_none_or(|cutoff| cutoff >= position) {
         tracing::error!(
             checkpoint_entry = %checkpoint.entry_id,
             cutoff_entry = ?checkpoint.cutoff_entry_id,
