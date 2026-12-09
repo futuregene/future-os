@@ -1308,6 +1308,12 @@ the `else` branch at `fork.rs:85` cannot run. `create_segmented_fork` is private
 caller, so there is no second route to it. The test asserts that migration, so a future change that
 does reach the legacy source fails loudly instead of silently widening the gap.
 
+**The suite at `d8c43fdbb` (after the last rebase) ran green three times**: `3253 passed; 0 failed;
+7 ignored` in **174.50 s**, **138.64 s** and **202.34 s** (one earlier attempt was killed at the
+600 s tool cap while the box sat at load 30 — see the load note below). Those durations are the
+reason this lane's 120 s verify still cannot pass, and the reason a red run here is only readable
+after re-running the named tests alone.
+
 ### The flake was a shared home, not a slow suite
 
 `delete_session_reports_a_fusion_cleanup_storage_failure_as_delete_failed` drives the
