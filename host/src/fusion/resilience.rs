@@ -324,6 +324,22 @@ impl<'a> Runtime<'a> {
             .unwrap_or_else(|e| e.into_inner())
             .remove(&self.health_key);
     }
+}
+
+/// Forget every cached health verdict and cooldown.
+///
+/// Both maps are process-global and live for 60 s, so without this a test that
+/// needs the readiness probe to run is decided by whichever test marked the
+/// same moderator healthy a moment earlier — the probe is skipped, the run
+/// proceeds, and the arm under test never executes. Test-only, because the
+/// production cache is meant to outlive a run.
+#[cfg(test)]
+pub(super) fn forget_health() {
+    HEALTH.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    COOLDOWN.lock().unwrap_or_else(|e| e.into_inner()).clear();
+}
+
+impl<'a> Runtime<'a> {
     pub fn skip(
         &self,
         phase: &str,

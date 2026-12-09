@@ -366,6 +366,35 @@ impl Admission {
         self.script_report(ANALYSIS);
     }
 
+    /// Everything but a usable readiness probe: the moderator's own turn is
+    /// rejected, so the preflight fails before any participant is dispatched.
+    fn script_without_a_moderator(&self) {
+        const ANALYSIS: &str = "Keep the report cache on disk; measure before changing it.";
+        self.agent.script_phase_reject(
+            super::fixture::FusionFixture::PREFLIGHT_PROMPT,
+            "moderator offline",
+        );
+        let mapping = json!({
+            "consensus": [{
+                "point": "Keep the report cache on disk",
+                "sources": [
+                    {"participant": "P1", "quote": ANALYSIS},
+                    {"participant": "P2", "quote": ANALYSIS},
+                    {"participant": "P3", "quote": ANALYSIS},
+                ],
+            }],
+            "issues": [],
+            "excluded": [],
+            "review_focus": [],
+        })
+        .to_string();
+        self.agent
+            .script_phase(super::fixture::FusionFixture::ANALYSIS_PROMPT, ANALYSIS);
+        self.agent
+            .script_phase(super::fixture::FusionFixture::MAPPING_PROMPT, &mapping);
+        self.script_report(ANALYSIS);
+    }
+
     fn status(&self, id: &str) -> String {
         self.store.get(id).expect("the run row").status
     }
@@ -545,6 +574,74 @@ async fn an_admitted_row_that_refuses_at_preflight_is_marked_failed() {
             .iter()
             .any(|(command, _)| command == "new_session"),
         "{:?}",
+        fx.agent.requests()
+    );
+}
+
+/// A moderator that never reports stops the run at the readiness probe, and
+/// every participant it would have consulted is recorded as skipped rather than
+/// dispatched into a known outage.
+#[tokio::test]
+async fn an_unreachable_moderator_skips_every_participant_it_would_consult() {
+    let _lock = mock_agent_lock();
+    let fx = Admission::new("serve_moderator_silent");
+    // The health cache is process-global and lives 60 s: without this the
+    // readiness probe is skipped whenever another test just reached the same
+    // moderator, and the arm this test exists for never runs.
+    super::resilience::forget_health();
+    let (stop, handle, _canary) = started(&fx).await;
+    let run = fx.prepare("call-silent");
+    fx.capture_snapshot(&run);
+    fx.script_handshake(&run, "db-1");
+    fx.script_without_a_moderator();
+    fx.ready(&run);
+
+    let deadline = Instant::now() + Duration::from_secs(120);
+    let mut last = String::new();
+    while Instant::now() < deadline {
+        let row = fx.store.get(&run.id).expect("the run row");
+        last = format!(
+            "status={} phase={} error={:?}",
+            row.status, row.phase, row.error
+        );
+        if row.status != "queued" && row.status != "claimed" && row.status != "running" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let status = fx.store.get(&run.id).expect("the run row").status;
+
+    stop.store(true, Ordering::Release);
+    handle
+        .await
+        .expect("the loop returns")
+        .expect("admission stops cleanly");
+
+    assert_eq!(status, "failed", "observed: {last}");
+    // Nobody was dispatched: each participant the moderator would have
+    // consulted is recorded as skipped, and no analysis prompt ever left.
+    let steps = fx.store.steps(&run.id).expect("steps");
+    let skipped: Vec<&_> = steps
+        .iter()
+        .filter(|step| step.phase == "analyzing")
+        .collect();
+    assert_eq!(
+        skipped.len(),
+        3,
+        "one skipped row per participant: {steps:?}"
+    );
+    assert!(
+        skipped.iter().all(|step| step.status == "skipped"
+            && step.error.as_deref() == Some("moderator_unavailable")),
+        "every participant is skipped for the same reason: {skipped:?}"
+    );
+    assert!(
+        !fx.agent
+            .requests()
+            .iter()
+            .any(|(command, data)| command == "prompt"
+                && data.contains(super::fixture::FusionFixture::ANALYSIS_PROMPT)),
+        "the analysis prompt was never sent: {:?}",
         fx.agent.requests()
     );
 }
