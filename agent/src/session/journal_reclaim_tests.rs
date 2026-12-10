@@ -1454,3 +1454,102 @@ fn a_spent_budget_leaves_leftover_rows_for_the_next_call() {
     assert_eq!(raw_rows(&store), 0);
     assert_eq!(rest["quickCheck"], "ok");
 }
+
+/// A plan-visible pair the *fold's own* rule refuses stays pending instead of
+/// being counted as folded.
+///
+/// The plan and the fold ask different questions: the plan looks for adjacent
+/// fragments of one stream (cursor, byte offset, content id), while the fold
+/// additionally requires them to agree on the flags the writer stamps. A pair
+/// that satisfies the plan but not the fold must leave `pendingRows` where it
+/// found it; reporting it as folded would tell the next sweep there is nothing
+/// left to do while the rows are still there.
+#[test]
+fn a_fold_that_merges_nothing_is_not_counted_as_folded() {
+    use crate::session::content::journal::Writer;
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = SqliteStore::open(&dir.path().join("agent.db")).unwrap();
+    store.reserve_segmented("s").unwrap();
+    store
+        .replace(
+            "s",
+            vec![
+                json!({"id":"info","type":"session_info","timestamp":"2026-10-26T00:00:00Z",
+                        "content":{"cwd":".","model":"mock"}}),
+            ],
+        )
+        .unwrap();
+    store
+        .db
+        .call(|db| {
+            db.execute(
+                "INSERT OR IGNORE INTO runs(session_id,run_id,status,completed_at_ms)
+                 VALUES ('s','r','completed',1)",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    // Three fragments in three batches, so the writer cannot fold them itself.
+    let mut writer = Writer::default();
+    let mut offset = 0;
+    for (index, text) in ["one ", "two ", "three"].into_iter().enumerate() {
+        let event = json!({
+            "session_id":"s","run_id":"r","epoch":1,"idx":index as i64,"session_idx":-1,
+            "run_sequence":0,"event_id":format!("s:r:1:{index}"),
+            "timestamp":"2026-10-26T00:00:00Z","event_type":"text_chunk",
+            "data":json!({"entry_id":"m","content_key":"m:text:0","content_offset":offset,
+                          "content_bytes":text.len(),"text":text}).to_string(),
+        });
+        writer.persist(&store, "s", [&event]).unwrap();
+        offset += text.len();
+    }
+    let seal = json!({
+        "session_id":"s","run_id":"r","epoch":1,"idx":3,"session_idx":-1,"run_sequence":0,
+        "event_id":"s:r:1:3","timestamp":"2026-10-26T00:00:00Z","event_type":"text_end",
+        "data":json!({"entry_id":"m","content_key":"m:text:0","content_offset":offset,
+                      "content_bytes":0,"content_seal":true}).to_string(),
+    });
+    writer.persist(&store, "s", [&seal]).unwrap();
+    // Alternate the flag word by row id: neighbours in one stream then disagree,
+    // which is exactly the case the plus-folding does not cover. The plan pairs
+    // them by cursor, offset and content id, and only the fold compares flags. A
+    // row without a content body must keep flag 0, so the value stays within the
+    // column's `0..=7` guard.
+    store
+        .db
+        .call(|db| {
+            db.execute(
+                "UPDATE stream_changes SET flags = CASE WHEN content_id IS NULL THEN 0 ELSE id % 2 END",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    let pending_before = store.db.call(|db| plan_settled_folds(db)).unwrap();
+    assert!(
+        store.db.call(|db| plan_settled_folds(db)).unwrap().0 >= 1,
+        "the fixture must leave a plan-visible pair, or the fold is never asked"
+    );
+
+    let report = store
+        .reclaim_settled_journals(Duration::from_secs(30), false)
+        .unwrap();
+    assert_eq!(
+        report["settledFolds"]["foldedRuns"], 0,
+        "a fold that merged nothing is not a folded run: {report}"
+    );
+    assert!(
+        report["settledFolds"]["pendingRows"].as_i64().unwrap() > 0,
+        "the refused fragments are still pending: {report}"
+    );
+    assert_eq!(
+        report["settledFolds"]["rowsBefore"], report["settledFolds"]["rowsAfter"],
+        "no row may be reported deleted: {report}"
+    );
+    assert!(
+        pending_before.0 >= 1,
+        "precondition: the fixture left a plan-visible pair ({pending_before:?})"
+    );
+}
