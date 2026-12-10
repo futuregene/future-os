@@ -229,6 +229,65 @@ async fn a_device_that_proves_its_key_is_confirmed() {
     server.stop();
 }
 
+/// A legacy device is refused by name before it proves its key, and again when
+/// its command names a bridge generation this one replaced.
+#[tokio::test]
+async fn a_legacy_device_cannot_command_before_it_proves_itself() {
+    let broker = FakeBroker::start().await;
+    let creds = legacy_pairing(&broker, "pair_gate");
+    let server = serve(&broker, creds.clone()).await;
+    broker
+        .wait_for_sub("p.pair_gate.cmd.>", Duration::from_secs(10))
+        .await;
+    let client = async_nats::connect(broker.url()).await.unwrap();
+    let device = Device::new("dev_gate");
+
+    // Nothing but a handshake is accepted from a connection that has not proved
+    // the pairing's key — this is the gate that keeps a stolen JWT useless.
+    let refused = request(
+        &client,
+        &creds.pair_id,
+        json!({ "type": "prompt", "id": "early" }),
+    )
+    .await;
+    assert_eq!(refused["success"], false, "{refused}");
+    assert_eq!(refused["error"], "pairing_handshake_required");
+
+    let answer = request(&client, &creds.pair_id, handshake_command(&creds, &device)).await;
+    let desktop_nonce = answer["data"]["desktopNonce"].as_str().unwrap();
+    let bridge = answer["data"]["bridgeInstanceId"].as_str().unwrap();
+    let signed = transcript(&creds, bridge, &device, desktop_nonce);
+    let confirmed = request(
+        &client,
+        &creds.pair_id,
+        json!({
+            "type": "pair_handshake_confirm",
+            "pairId": creds.pair_id,
+            "deviceId": device.device_id,
+            "desktopNonce": desktop_nonce,
+            "clientSignature": URL_SAFE_NO_PAD.encode(device.key.sign(signed.as_bytes()).unwrap()),
+        }),
+    )
+    .await;
+    assert_eq!(confirmed["success"], true, "confirm refused: {confirmed}");
+
+    // A command that names another bridge instance belongs to a generation this
+    // machine has replaced: answering it would act on a stale view.
+    let refused = request(
+        &client,
+        &creds.pair_id,
+        json!({
+            "type": "prompt",
+            "id": "stale",
+            "bridgeInstanceId": "a_bridge_that_was_replaced",
+        }),
+    )
+    .await;
+    assert_eq!(refused["success"], false, "{refused}");
+    assert_eq!(refused["error"], "remote_access_changed");
+    server.stop();
+}
+
 /// Every refusal names what disagreed, and none of them makes the device present.
 #[tokio::test]
 async fn a_challenge_that_disagrees_is_refused_by_name() {
@@ -257,6 +316,29 @@ async fn a_challenge_that_disagrees_is_refused_by_name() {
     bad_nonce["clientNonce"] = json!("short");
     let refused = request(&client, &creds.pair_id, bad_nonce).await;
     assert_eq!(refused["success"], false);
+
+    // The remaining fields each have a name of their own, and a bridge that
+    // reported only "mismatch" would leave the user guessing which side of the
+    // pairing is stale.
+    let mut wrong_version = handshake_command(&creds, &device);
+    wrong_version["protocolVersion"] = json!(999);
+    let refused = request(&client, &creds.pair_id, wrong_version).await;
+    assert_eq!(refused["error"], "pairing_identity_mismatch");
+
+    let mut wrong_desktop = handshake_command(&creds, &device);
+    wrong_desktop["expectedDesktopId"] = json!("a desktop this bridge is not");
+    let refused = request(&client, &creds.pair_id, wrong_desktop).await;
+    assert_eq!(refused["error"], "pairing_identity_mismatch");
+
+    let mut bad_device = handshake_command(&creds, &device);
+    bad_device["deviceId"] = json!("not-a-device-id");
+    let refused = request(&client, &creds.pair_id, bad_device).await;
+    assert_eq!(refused["error"], "pairing_identity_mismatch");
+
+    let mut bad_client_key = handshake_command(&creds, &device);
+    bad_client_key["clientPublicKey"] = json!("not-a-user-nkey");
+    let refused = request(&client, &creds.pair_id, bad_client_key).await;
+    assert_eq!(refused["error"], "pairing_identity_mismatch");
 
     // A confirmation for a challenge this bridge never issued.
     let refused = request(
