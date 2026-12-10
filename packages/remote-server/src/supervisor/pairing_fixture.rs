@@ -243,6 +243,15 @@ impl Phone {
     /// it cannot go through [`Phone::request`]; everything else about the round
     /// trip — the seal, the reply context, the open — is the same.
     pub async fn request_on(&mut self, subject: &str, plain: &[u8]) -> Value {
+        let plain = self.request_bytes(subject, plain).await;
+        serde_json::from_slice(&plain).expect("the reply is JSON")
+    }
+
+    /// One sealed request whose answer is bytes rather than a document.
+    ///
+    /// A read page has two carriers — a JSON body and a binary frame — and only
+    /// the reader can say which one arrived, so the reply cannot be parsed here.
+    pub async fn request_bytes(&mut self, subject: &str, plain: &[u8]) -> Vec<u8> {
         let wire = self
             .channel
             .seal(subject, plain)
@@ -253,11 +262,9 @@ impl Phone {
             .request(subject.to_string(), wire.into())
             .await
             .expect("the desktop answers the command");
-        let plain = self
-            .channel
+        self.channel
             .open(&context, &response.payload)
-            .expect("open the reply");
-        serde_json::from_slice(&plain).expect("the reply is JSON")
+            .expect("open the reply")
     }
 
     /// One sealed publish with no reply subject: the shape a fire-and-forget

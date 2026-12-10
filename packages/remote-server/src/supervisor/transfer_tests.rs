@@ -138,6 +138,18 @@ async fn a_malformed_transfer_is_refused_by_name_and_never_reaches_the_host() {
         "{refused}"
     );
 
+    // …and so is a pull naming a transfer this host has never heard of.
+    let refused = phone
+        .request_on("p.pair_files.xfer.up.xfer_missing.pull.0", b"")
+        .await;
+    assert_eq!(refused["success"], false);
+    assert!(
+        refused["error"]
+            .as_str()
+            .is_some_and(|error| error.contains("no such transfer")),
+        "{refused}"
+    );
+
     server.shutdown(Duration::from_secs(2)).await.unwrap();
 }
 

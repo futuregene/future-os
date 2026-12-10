@@ -72,11 +72,28 @@ pub(super) const FIXTURE_CHUNK: usize = 4;
 impl BusinessHost for MemoryHost {
     fn execute<'a>(
         &'a self,
-        _: future_remote_protocol::IncomingCmd,
+        cmd: future_remote_protocol::IncomingCmd,
         reply: &'a dyn ReplySink,
     ) -> BoxFuture<'a, ()> {
         self.business_calls.fetch_add(1, Ordering::AcqRel);
         Box::pin(async move {
+            // A read page is the one business answer with a second carrier: a
+            // fixture that can only `send` could never exercise `send_binary`,
+            // which is the arm the declared `read_binary_v1` selects.
+            if cmd.cmd_type == "get_read_chunk" {
+                reply
+                    .send_binary(
+                        serde_json::json!({ "readChunk": {
+                            "id": cmd.id,
+                            "offset": 0,
+                            "nextOffset": 5,
+                            "totalBytes": 9,
+                        }}),
+                        b"hello".to_vec(),
+                    )
+                    .await;
+                return;
+            }
             reply
                 .send(false, Value::Null, Some("unused fixture business".into()))
                 .await;
