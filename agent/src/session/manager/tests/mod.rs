@@ -28,11 +28,13 @@ fn temp_manager(tag: &str) -> (std::path::PathBuf, Manager) {
     (dir, manager)
 }
 
+mod compaction_ops;
 mod compactor_lifecycle;
 mod display_cache;
 mod encoding;
 mod equivalence;
 mod fork_validation;
+mod legacy_fork;
 mod legacy_state;
 mod message_page;
 mod metadata;

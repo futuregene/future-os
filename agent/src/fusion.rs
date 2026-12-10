@@ -2500,3 +2500,454 @@ mod inner_tool_tests {
         );
     }
 }
+
+/// A Fusion child run carries the consultation's identity in its own metadata,
+/// and `inner_execution` is the only place that identity is checked. Every
+/// refusal below is a way an unrelated session could otherwise inherit another
+/// consultation's model, thinking level or tool scope.
+#[cfg(test)]
+mod inner_execution_tests {
+    use super::*;
+    use crate::test_support::TestHome;
+
+    fn admit(store: &Store, workspace: &std::path::Path, tool: &str) -> String {
+        let parent = future_fusion::Parent {
+            database_id: "db".into(),
+            session_id: "sess".into(),
+            run_id: "parent-run".into(),
+            tool_call_id: tool.into(),
+        };
+        let input = future_fusion::ConsultationInput {
+            question: "Which way?".into(),
+            goal: "decide".into(),
+            background: "because".into(),
+            constraints: vec![],
+            parent_request: None,
+            answer_only: false,
+            legacy_options: vec![],
+            evidence: vec![],
+            read_scope: vec![],
+        };
+        let (run, created) = store.prepare(parent, input, workspace).unwrap();
+        assert!(created, "a first consultation is admitted, not replayed");
+        store.ready(&run.id).unwrap();
+        let claimed = store.claim("test-owner").unwrap().expect("a queued run");
+        assert_eq!(claimed.id, run.id);
+        assert_eq!(claimed.status, "running");
+        run.id
+    }
+
+    fn settings(thinking: &str, report_revision: u32) -> future_fusion::StepSettings {
+        future_fusion::StepSettings {
+            thinking_level: thinking.into(),
+            max_output_tokens: 1024,
+            context_window: 8_000,
+            max_public_bytes: 8_000,
+            user_image_limit: 0,
+            report_revision,
+            timeout_ms: 60_000,
+            idle_timeout_ms: None,
+            retry_reason: None,
+        }
+    }
+
+    fn step(run: &str, id: &str, phase: &str, thinking: &str) -> future_fusion::Step {
+        future_fusion::Step {
+            id: id.into(),
+            fusion_run_id: run.into(),
+            phase: phase.into(),
+            model: "model-a".into(),
+            participant: "participant-a".into(),
+            attempt: 0,
+            input: String::new(),
+            session_id: "sess".into(),
+            agent_run_id: "child-run".into(),
+            status: "running".into(),
+            output: String::new(),
+            error: None,
+            started_at: 0,
+            finished_at: None,
+            usage: serde_json::json!({}),
+            settings: Some(settings(thinking, 0)),
+            failure_kind: None,
+            report_quality: None,
+        }
+    }
+
+    /// A manifest whose recorded root is the manifest's own directory: what
+    /// `Snapshot::load` verifies before a child may read any file.
+    fn write_snapshot(root: &std::path::Path, workspace: &std::path::Path) {
+        std::fs::create_dir_all(root).unwrap();
+        let canonical = root.canonicalize().unwrap();
+        std::fs::write(
+            root.join("manifest.json"),
+            serde_json::json!({
+                "workspace": workspace.to_str().unwrap(),
+                "root": canonical.to_str().unwrap(),
+                "files": [{"path": "notes.txt", "bytes": 5, "sha256": "unchecked"}],
+                "directories": [""],
+                "excluded": [],
+                "capture_started_at": 0,
+                "capture_finished_at": 1,
+            })
+            .to_string(),
+        )
+        .unwrap();
+    }
+
+    fn meta(run: Option<&str>, step_id: Option<&str>) -> Value {
+        match (run, step_id) {
+            (Some(run), Some(step)) => serde_json::json!({"fusionRunId": run, "stepId": step}),
+            (Some(run), None) => serde_json::json!({"fusionRunId": run}),
+            _ => serde_json::json!({}),
+        }
+    }
+
+    fn refusal(meta: &Value, session: &str, agent_run: &str, thinking: &str) -> String {
+        match inner_execution(meta, session, agent_run, "model-a", thinking) {
+            Ok(None) => panic!("the child resolved to no execution instead of being refused"),
+            Ok(Some(_)) => panic!("the child was admitted where it must be refused"),
+            Err(error) => format!("{error:#}"),
+        }
+    }
+
+    #[test]
+    fn a_child_run_must_match_the_step_the_store_admitted() {
+        let _home = TestHome::new();
+        let home = crate::utils::future_home();
+        let store = Store::open(&home).unwrap();
+        let current = store.settings().unwrap();
+        store
+            .update_settings(future_fusion::SettingsPatch {
+                expected_revision: current.revision,
+                enabled: Some(true),
+                configuration: None,
+            })
+            .unwrap();
+        let workspace = home.join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let run = admit(&store, &workspace, "tool-1");
+
+        // An ordinary child run carries no Fusion identity and is not affected.
+        assert!(
+            inner_execution(&meta(None, None), "sess", "child-run", "model-a", "high")
+                .unwrap()
+                .is_none()
+        );
+
+        assert!(refusal(
+            &meta(Some("fus_unknown"), None),
+            "sess",
+            "child-run",
+            "high"
+        )
+        .contains("Fusion run not found"));
+        assert!(
+            refusal(&meta(Some(&run), None), "sess", "child-run", "high")
+                .contains("step identity is missing")
+        );
+        assert!(refusal(
+            &meta(Some(&run), Some("step-missing")),
+            "sess",
+            "child-run",
+            "high"
+        )
+        .contains("Fusion step not found"));
+
+        // A cancelled consultation is not active, even for its own step.
+        let cancelled = admit(&store, &workspace, "tool-cancelled");
+        store
+            .record_step(&step(&cancelled, "cancelled-step", "analyzing", "high"))
+            .unwrap();
+        store.cancel(&cancelled).unwrap();
+        assert!(
+            refusal(
+                &meta(Some(&cancelled), Some("cancelled-step")),
+                "sess",
+                "child-run",
+                "high"
+            )
+            .contains("Fusion is not active"),
+            "a cancelled run must not serve its own step"
+        );
+
+        store
+            .record_step(&step(&run, "step-1", "analyzing", "high"))
+            .unwrap();
+        assert!(refusal(
+            &meta(Some(&run), Some("step-1")),
+            "other-session",
+            "child-run",
+            "high"
+        )
+        .contains("differs from recorded step"));
+        assert!(refusal(
+            &meta(Some(&run), Some("step-1")),
+            "sess",
+            "other-run",
+            "high"
+        )
+        .contains("differs from recorded step"));
+        assert!(refusal(
+            &meta(Some(&run), Some("step-1")),
+            "sess",
+            "child-run",
+            "low"
+        )
+        .contains("thinking level differs"));
+
+        let mut legacy = step(&run, "step-legacy", "analyzing", "high");
+        legacy.settings = None;
+        store.record_step(&legacy).unwrap();
+        assert!(refusal(
+            &meta(Some(&run), Some("step-legacy")),
+            "sess",
+            "child-run",
+            "high"
+        )
+        .contains("generation settings are missing"));
+    }
+
+    #[test]
+    fn an_admitted_child_reads_only_the_snapshot_its_run_recorded() {
+        let _home = TestHome::new();
+        let home = crate::utils::future_home();
+        let store = Store::open(&home).unwrap();
+        let current = store.settings().unwrap();
+        store
+            .update_settings(future_fusion::SettingsPatch {
+                expected_revision: current.revision,
+                enabled: Some(true),
+                configuration: None,
+            })
+            .unwrap();
+        let workspace = home.join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let run = admit(&store, &workspace, "tool-1");
+        store
+            .record_step(&step(&run, "step-1", "analyzing", "high"))
+            .unwrap();
+
+        let recorded = store.get(&run).unwrap();
+        let root = std::path::PathBuf::from(&recorded.snapshot_root);
+        // Before the snapshot exists the child is refused, not given a scope.
+        assert!(
+            inner_execution(
+                &meta(Some(&run), Some("step-1")),
+                "sess",
+                "child-run",
+                "model-a",
+                "high"
+            )
+            .is_err(),
+            "a run without a snapshot must not admit a child"
+        );
+
+        write_snapshot(&root, &workspace);
+        let execution = inner_execution(
+            &meta(Some(&run), Some("step-1")),
+            "sess",
+            "child-run",
+            "model-a",
+            "high",
+        )
+        .unwrap()
+        .expect("the matching child runs");
+        assert_eq!(execution.settings.thinking_level, "high");
+        assert_eq!(
+            execution.snapshot.root,
+            root.canonicalize().unwrap().to_str().unwrap()
+        );
+        // An unscoped consultation offers no file tools, and the preflight
+        // phase is the only one that withholds the parent's images.
+        assert!(
+            !execution.file_tools,
+            "no read scope means no investigation"
+        );
+        assert!(
+            execution.include_user_images,
+            "analysis sees the parent's images"
+        );
+    }
+
+    #[test]
+    fn investigation_tools_require_a_scope_a_first_report_and_an_investigating_phase() {
+        assert!(file_tools_allowed("analyzing", true, 0));
+        assert!(file_tools_allowed("reviewing", true, 0));
+        assert!(
+            !file_tools_allowed("analyzing", false, 0),
+            "no scope, no tools"
+        );
+        assert!(
+            !file_tools_allowed("moderating", true, 0),
+            "a moderator stage never investigates"
+        );
+        assert!(
+            !file_tools_allowed("reviewing", true, 1),
+            "a report repair loses investigation"
+        );
+    }
+}
+
+/// The file tools are scoped to a captured snapshot, and only a consultation
+/// creates one. A parent run reaches the same helpers through the tool
+/// registry, so the refusal is asserted where it is enforced.
+#[cfg(test)]
+mod inner_tool_scope_tests {
+    use super::*;
+    use crate::test_support::TestHome;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::Arc;
+
+    fn parent() -> Parent {
+        Parent {
+            database_id: "db:0".into(),
+            session_id: "sess".into(),
+            run_id: "parent-run".into(),
+            tool_call_id: "tool".into(),
+        }
+    }
+
+    fn input() -> future_fusion::ConsultationInput {
+        future_fusion::ConsultationInput {
+            question: "Which way?".into(),
+            goal: "decide".into(),
+            background: "because".into(),
+            constraints: vec![],
+            parent_request: None,
+            answer_only: false,
+            legacy_options: vec![],
+            evidence: vec![],
+            read_scope: vec![],
+        }
+    }
+
+    fn scope(store: Store, parent: Parent, workspace: std::path::PathBuf) -> ContextScope {
+        ContextScope::Parent {
+            parent,
+            parent_request: None,
+            user_images: Arc::new(future_fusion::UserImages::default()),
+            answer_only: false,
+            workspace,
+            store,
+            sandbox: Arc::new(crate::sandbox::ResolvedSandbox::default()),
+            cancelled: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    fn running_run(store: &Store, workspace: &std::path::Path) -> String {
+        let current = store.settings().unwrap();
+        store
+            .update_settings(future_fusion::SettingsPatch {
+                expected_revision: current.revision,
+                enabled: Some(true),
+                configuration: None,
+            })
+            .unwrap();
+        let (run, _) = store.prepare(parent(), input(), workspace).unwrap();
+        store.ready(&run.id).unwrap();
+        let claimed = store.claim("test-owner").unwrap().expect("a queued run");
+        assert_eq!(claimed.id, run.id);
+        run.id
+    }
+
+    async fn snapshot_fixture(
+        store: &Store,
+        home: &std::path::Path,
+    ) -> Arc<future_fusion::Snapshot> {
+        let run = running_run(store, home);
+        let recorded = store.get(&run).unwrap();
+        let root = std::path::PathBuf::from(&recorded.snapshot_root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("notes.txt"), "hello").unwrap();
+        let canonical = root.canonicalize().unwrap();
+        std::fs::write(
+            root.join("manifest.json"),
+            serde_json::json!({
+                "workspace": recorded.workspace,
+                "root": canonical.to_str().unwrap(),
+                "files": [{"path": "notes.txt", "bytes": 5, "sha256": "an-ls-does-not-verify-it"}],
+                "directories": [""],
+                "excluded": [],
+                "capture_started_at": 0,
+                "capture_finished_at": 1,
+            })
+            .to_string(),
+        )
+        .unwrap();
+        Arc::new(future_fusion::Snapshot::load(&root).unwrap())
+    }
+
+    #[tokio::test]
+    async fn a_parent_run_cannot_reach_the_file_tools_and_a_child_cannot_deliver() {
+        let _home = TestHome::new();
+        let home = crate::utils::future_home();
+        let store = Store::open(&home).unwrap();
+        let snapshot = snapshot_fixture(&store, &home).await;
+
+        let listing = CONTEXT
+            .scope(ContextScope::Inner(Arc::clone(&snapshot)), async {
+                query("ls", serde_json::json!({})).await
+            })
+            .await
+            .expect("a captured snapshot answers an ls");
+        assert!(
+            listing.contains("notes.txt"),
+            "the listing names the captured file: {listing}"
+        );
+
+        let refusal = CONTEXT
+            .scope(scope(store.clone(), parent(), home.clone()), async {
+                query("ls", serde_json::json!({})).await
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            format!("{refusal:#}").contains("only available inside a consultation"),
+            "a parent run must not reach the file tools: {refusal:#}"
+        );
+
+        let refusal = CONTEXT
+            .scope(ContextScope::Inner(snapshot), async {
+                record_delivery(&serde_json::json!({"conclusion": "not a delivery"}).to_string())
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            format!("{refusal:#}").contains("Invalid Fusion delivery context"),
+            "a child run cannot deliver a conclusion: {refusal:#}"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_fusion_tool_refuses_recursion_and_an_unscoped_parent() {
+        let _home = TestHome::new();
+        let home = crate::utils::future_home();
+        let store = Store::open(&home).unwrap();
+        let snapshot = snapshot_fixture(&store, &home).await;
+
+        // With a real store on disk the answer is the stored setting, not the
+        // "no fusion.db means enabled" shortcut.
+        assert!(
+            settings_enabled().unwrap(),
+            "an enabled store reports enabled"
+        );
+
+        let refusal = invoke(serde_json::json!({})).await.unwrap_err();
+        assert!(
+            format!("{refusal:#}").contains("Fusion unavailable outside an explicitly enabled"),
+            "an unscoped parent cannot invoke fusion: {refusal:#}"
+        );
+
+        let refusal = CONTEXT
+            .scope(ContextScope::Inner(snapshot), async {
+                invoke(serde_json::json!({})).await
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            format!("{refusal:#}").contains("Recursive Fusion is prohibited"),
+            "a consultation cannot start another one: {refusal:#}"
+        );
+    }
+}

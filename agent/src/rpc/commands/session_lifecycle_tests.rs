@@ -32,6 +32,10 @@ fn switch_session_reports_an_unreadable_store_as_retryable() {
 
 #[test]
 fn delete_session_refuses_while_compaction_holds_the_session() {
+    // Deletion reaches the Fusion store through `future_home()`, so this test
+    // has to hold the home lock: another test that replaces the ambient home
+    // (see `TestHome`) would otherwise decide which `fusion.db` it opens.
+    let _home = TestHome::new();
     let state = make_app_state();
     let session = state.sessions.read().get("default").cloned().unwrap();
     session
@@ -162,6 +166,7 @@ fn cross_session_history_search_dispatches_without_a_session() {
 
 #[test]
 fn delete_session_fences_admission_and_reclaims_queued_snapshots() {
+    let _home = TestHome::new();
     let state = make_app_state();
     let session = state.get_session("default").unwrap();
     session
@@ -205,6 +210,7 @@ fn delete_session_fences_admission_and_reclaims_queued_snapshots() {
 
 #[test]
 fn delete_idle_session_removes_the_live_runtime() {
+    let _home = TestHome::new();
     let state = make_app_state();
     let session = state.get_session("default").unwrap();
     assert!(state.sessions.read().contains_key("default"));
@@ -229,6 +235,7 @@ fn delete_idle_session_removes_the_live_runtime() {
 /// instead of showing a conversation the Agent can no longer load.
 #[test]
 fn delete_session_publishes_global_session_deleted() {
+    let _home = TestHome::new();
     let state = make_app_state();
     let mut rx = state.control_plane.global_events_broadcaster().subscribe();
 
@@ -300,6 +307,7 @@ fn refused_delete_session_does_not_announce_removal() {
 
 #[test]
 fn delete_reclaims_taskless_persistence_degraded_session() {
+    let _home = TestHome::new();
     let state = make_app_state();
     let session = state.get_session("default").unwrap();
     let lease = session
@@ -583,6 +591,7 @@ fn switch_session_validates_and_succeeds() {
 
 #[test]
 fn delete_session_requires_session_id() {
+    let _home = TestHome::new();
     let state = make_app_state();
     let cmd = make_cmd_for("delete_session", "");
     let resp = parse_response(&handle_command_internal(&state, cmd));
@@ -595,6 +604,7 @@ fn delete_session_requires_session_id() {
 
 #[test]
 fn delete_session_reports_unremovable_disk_file() {
+    let _home = TestHome::new();
     let state = make_app_state();
     save_via(
         &state,
@@ -2157,6 +2167,7 @@ fn list_sessions_reports_enumeration_error() {
 
 #[test]
 fn delete_session_with_active_run_returns_deleting() {
+    let _home = TestHome::new();
     let state = make_app_state();
     let session = state.get_session("default").unwrap();
     session
@@ -2335,6 +2346,7 @@ fn fork_and_clone_report_save_errors() {
 
 #[test]
 fn delete_session_reports_close_failure() {
+    let _home = TestHome::new();
     let state = make_app_state();
     state
         .get_session("default")
@@ -3044,6 +3056,137 @@ fn delete_session_reports_a_fusion_cleanup_storage_failure_as_delete_failed() {
     let message = resp["error"].as_str().unwrap();
     assert!(message.contains("Fusion cleanup failed"), "{resp}");
     assert!(message.contains("(sqlite code 26)"), "{resp}");
+}
+
+/// A parent whose consultation still has children cannot be deleted yet. The
+/// cascade cancels each child run and deletes its child sessions first, and
+/// refuses the parent when a child could not be stopped — as `session_busy`
+/// with `retryable`, because nothing of the parent was destroyed and the next
+/// attempt finishes the delete once the child is free. Silently deleting the
+/// parent here would orphan a live consultation.
+#[test]
+fn delete_refuses_a_parent_while_its_fusion_children_cannot_be_stopped() {
+    let _home = TestHome::new();
+    let state = make_app_state();
+    // The child is the live startup session, held mid-compaction: the one state
+    // in which a child session cannot be stopped.
+    let child = state.sessions.read().get("default").cloned().unwrap();
+    child
+        .read()
+        .compaction_in_progress
+        .store(true, std::sync::atomic::Ordering::Release);
+    save_via(
+        &state,
+        "parent",
+        "mock",
+        vec![crate::session::SessionEntry::new_user(
+            "user",
+            serde_json::json!("ask"),
+        )],
+    );
+    let identity = state
+        .session_manager
+        .storage()
+        .unwrap()
+        .storage_identity()
+        .unwrap();
+
+    let store = future_fusion::Store::open(&crate::utils::future_home()).expect("open the store");
+    let current = store.settings().expect("read settings");
+    store
+        .update_settings(future_fusion::SettingsPatch {
+            expected_revision: current.revision,
+            enabled: Some(true),
+            configuration: None,
+        })
+        .expect("enable fusion");
+    let (run, _) = store
+        .prepare(
+            future_fusion::Parent {
+                database_id: format!("{}:0", identity.database_id),
+                session_id: "parent".into(),
+                run_id: "parent-run".into(),
+                tool_call_id: "call-1".into(),
+            },
+            future_fusion::ConsultationInput {
+                question: "Which way?".into(),
+                goal: "decide".into(),
+                background: "because".into(),
+                constraints: vec![],
+                parent_request: None,
+                answer_only: false,
+                legacy_options: vec![],
+                evidence: vec![],
+                read_scope: vec![],
+            },
+            &crate::utils::future_home(),
+        )
+        .expect("admit the consultation");
+    // The step names a live child session, which is what makes the cascade have
+    // something to stop.
+    store
+        .record_step(&future_fusion::Step {
+            id: "step-1".into(),
+            fusion_run_id: run.id.clone(),
+            phase: "analyzing".into(),
+            model: "model-a".into(),
+            participant: "participant-a".into(),
+            attempt: 0,
+            input: "the participant's private prompt".into(),
+            session_id: "default".into(),
+            agent_run_id: "child-run".into(),
+            status: "running".into(),
+            output: String::new(),
+            error: None,
+            started_at: 0,
+            finished_at: None,
+            usage: serde_json::json!({}),
+            settings: None,
+            failure_kind: None,
+            report_quality: None,
+        })
+        .expect("record the step");
+
+    let resp = parse_response(&handle_command_internal(
+        &state,
+        make_cmd_for("delete_session", "parent"),
+    ));
+
+    assert_eq!(resp["success"], false, "{resp}");
+    assert_eq!(resp["error_code"], "session_busy", "{resp}");
+    assert_eq!(resp["error_data"]["retryable"], true, "{resp}");
+    assert!(
+        resp["error"]
+            .as_str()
+            .unwrap()
+            .contains("Fusion child runs are stopping"),
+        "{resp}"
+    );
+    assert!(
+        state.session_manager.load("parent").is_ok(),
+        "a refused cascade leaves the parent in place: {resp}"
+    );
+    // The child run was cancelled on the way, so a retry finds it settled rather
+    // than live: the refusal is about the child session, not about the run.
+    let after = store.get(&run.id).expect("the run still exists");
+    assert_ne!(after.status, "running", "the cascade cancels the child run");
+    assert!(
+        state.sessions.read().contains_key("default"),
+        "a refused cascade deletes no child"
+    );
+
+    // Once the child is free the same request goes through, and the parent's
+    // Fusion retention rows go with it rather than waiting for a later sweep.
+    child
+        .read()
+        .compaction_in_progress
+        .store(false, std::sync::atomic::Ordering::Release);
+    let resp = parse_response(&handle_command_internal(
+        &state,
+        make_cmd_for("delete_session", "parent"),
+    ));
+    assert_eq!(resp["success"], true, "{resp}");
+    assert_eq!(resp["data"]["deleted"], true, "{resp}");
 }
 
 // ── whole-history read of a session the canonical writer never touched ──

@@ -1559,3 +1559,83 @@ fn a_restored_checkpoint_reports_coverage_from_a_raw_entry() {
     // assistant tool call and the tool result are not text originals.
     assert_eq!(committed.protected_entry_ids, vec!["u1"]);
 }
+
+/// A message the journal never stamped with an entry id can sit exactly at the
+/// compaction boundary. The checkpoint's own `cutoff_entry_id` then names the
+/// summary entry rather than a raw row, so the boundary has to be resolved from
+/// the raw transcript instead -- and when the message it lands on carries no id,
+/// the compaction refuses rather than writing a cutoff no reader can resolve.
+#[test]
+fn a_boundary_message_without_a_journal_id_refuses_instead_of_writing_an_unresolvable_cutoff() {
+    fn unstamped(role: &str, text: String) -> AgentMessage {
+        AgentMessage {
+            role: role.into(),
+            content: vec![ContentBlock::text(text)],
+            ..Default::default()
+        }
+    }
+    let text = |repeats: usize| ContentBlock::text("keep this requirement ".repeat(repeats));
+    // `u0` is covered by the restored checkpoint, so the projection is the
+    // summary followed by everything from `mid` on. `mid` is a runtime-built
+    // user message: it reaches the projection without a journal entry id.
+    let mid_text = "keep this requirement ".repeat(400);
+    let raw = vec![
+        message("u0", "user", vec![text(60)]),
+        unstamped("user", mid_text.clone()),
+        message("u2", "user", vec![text(120)]),
+        message("a2", "assistant", vec![call("y", "notes.md")]),
+        message("t2", "tool", vec![result("y", "done", false)]),
+    ];
+    let restored = checkpoint("ck", "u0", &[]);
+    let projected = crate::compaction::project_prompt_context(&raw, Some(&restored), None, 8_000);
+    assert_eq!(
+        projected
+            .messages
+            .iter()
+            .map(|item| item.message.journal_entry_id())
+            .collect::<Vec<_>>(),
+        vec![Some("ck"), None, Some("u2"), Some("a2"), Some("t2")],
+        "precondition: the unstamped message survives into the projection without an id"
+    );
+    // `keep_recent_tokens` admits exactly the `u2` turn, so the plan removes the
+    // summary and `mid` -- the shape where the cutoff has to come from `raw`.
+    let manager = ContextManager {
+        enabled: true,
+        reserve_tokens: 1600,
+        keep_recent_tokens: 1_500,
+        context_window: 8_000,
+        model: "m".into(),
+    };
+    let prepare_with = |raw: &[AgentMessage]| {
+        prepare(
+            &manager,
+            crate::compaction::project_prompt_context(raw, Some(&restored), None, 8_000),
+            raw,
+            CompactionTrigger::Manual,
+            CompactionPhase::Standalone,
+            None,
+            &AtomicBool::new(false),
+            None,
+        )
+    };
+    assert!(
+        matches!(prepare_with(&raw), Err(ContextError::NoValidBoundary)),
+        "an unstamped boundary message must refuse, not emit an id no reader can resolve"
+    );
+
+    // Control: the same fixture with the id stamped succeeds, and the boundary it
+    // writes is that message. Nothing else about the plan changes, so the refusal
+    // above is about the missing id and not about the budget.
+    let mut stamped = raw.clone();
+    stamped[1] = message("mid", "user", vec![ContentBlock::text(mid_text)]);
+    let ContextPreparation::Compacted { checkpoint, .. } =
+        prepare_with(&stamped).expect("the stamped transcript compacts")
+    else {
+        panic!("checkpoint expected")
+    };
+    assert_eq!(
+        checkpoint.cutoff_entry_id.as_deref(),
+        Some("mid"),
+        "the boundary names the last removed raw entry"
+    );
+}
