@@ -172,3 +172,102 @@ async fn a_runtime_reconnect_is_not_started_without_automatic_recovery() {
         "and no generation is installed"
     );
 }
+
+/// Replacing an installed generation retires its command loop through the
+/// retirement fence, not by aborting the task.
+///
+/// The difference is observable: `start_slot` only returns after the previous
+/// loop has been told to stop, queued its `UNSUB` and completed, so a
+/// replacement that skipped the fence would leave the old loop's subscription on
+/// the broker while the new generation advertises itself as the only one.
+#[tokio::test]
+async fn a_replacement_retires_the_installed_command_loop() {
+    let broker = FakeBroker::start().await;
+    let (creds, _) = super::pairing_fixture::pairing(&broker, "pair_retire", "desktop_retire");
+    let (_, server) = paired_host(creds.clone());
+    server.start_requested.store(true, Ordering::Release);
+    let epoch = server.access.current();
+    server
+        .start_slot(plan(creds.clone()), epoch, true, false)
+        .await
+        .expect("the first generation is served");
+    let first = server.state.lock().unwrap()["pair_retire"].generation_id;
+    assert!(
+        server.state.lock().unwrap()["pair_retire"]
+            .command_retire
+            .is_some(),
+        "a started generation carries the retirement sender the handoff will use"
+    );
+    broker
+        .wait_for_sub("p.pair_retire.cmd.>", Duration::from_secs(10))
+        .await;
+
+    server
+        .start_slot(plan(creds), epoch, true, false)
+        .await
+        .expect("the replacement is served");
+    let second = server.state.lock().unwrap()["pair_retire"].generation_id;
+    assert!(
+        second > first,
+        "the second start installed a replacement, not a no-op"
+    );
+    assert_eq!(
+        server.state.lock().unwrap().len(),
+        1,
+        "one device, one generation: the replacement replaced rather than stacked"
+    );
+    server.stop();
+    server.shutdown(Duration::from_secs(2)).await.unwrap();
+}
+
+/// A minute of healthy laps clears the runtime reconnect budget, and the
+/// watcher does it on its own — no user reconnect, no restart.
+///
+/// This is a real wait: the cadence is the product's one-second health lap and
+/// the threshold is its sixty-second constant (`RUNTIME_HEALTHY_RESET_SECS`),
+/// so the test pays the minute rather than the counter being injected from
+/// outside. A paused clock would be cheaper, but the fixture would then have to
+/// drive a paused NATS client through the start as well, and this lane has no
+/// such hook.
+#[tokio::test]
+async fn a_generation_healthy_for_a_minute_clears_its_reconnect_budget() {
+    let broker = FakeBroker::start().await;
+    let (creds, _) = super::pairing_fixture::pairing(&broker, "pair_healthy", "desktop_healthy");
+    let host = Arc::new(MemoryHost::default());
+    host.slots.lock().unwrap().push(creds.clone());
+    let server = Supervisor::new(host, Arc::new(RecoveringExecutor));
+    server.start_requested.store(true, Ordering::Release);
+    let epoch = server.access.current();
+    server
+        .start_slot(plan(creds.clone()), epoch, true, false)
+        .await
+        .expect("the generation is served");
+    broker
+        .wait_for_sub("p.pair_healthy.cmd.>", Duration::from_secs(10))
+        .await;
+    server
+        .runtime_reconnect_attempts
+        .store(3, Ordering::Release);
+    server
+        .runtime_failure_window_started
+        .store(now_secs() as u64 * 1000, Ordering::Release);
+
+    // One lap per second; sixty healthy laps are the reset. The extra six
+    // seconds cover the lap boundary and the possibility that the first laps
+    // see the freshly started generation's tasks settling.
+    tokio::time::sleep(Duration::from_secs(66)).await;
+    assert_eq!(
+        server.runtime_reconnect_attempts.load(Ordering::Acquire),
+        0,
+        "a generation healthy for the full window starts its next outage with a fresh budget"
+    );
+    assert_eq!(
+        server
+            .runtime_failure_window_started
+            .load(Ordering::Acquire),
+        0,
+        "and its failure window has been cleared with it"
+    );
+    server.stop();
+    server.shutdown(Duration::from_secs(2)).await.unwrap();
+}

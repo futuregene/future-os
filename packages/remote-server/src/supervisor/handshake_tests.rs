@@ -6,7 +6,7 @@
 //! payloads are plain JSON until a channel exists — so the test speaks the wire
 //! form a client actually sends, not the sealed record a paired device uses
 //! later.
-use super::test_support::{paired_host, MemoryHost};
+use super::test_support::{paired_host, BridgeExecutor, MemoryHost};
 use super::*;
 use crate::fake_broker::FakeBroker;
 use crate::secure::PairingIdentity;
@@ -537,6 +537,108 @@ async fn the_first_confirmation_of_an_invitation_takes_an_unowned_machine() {
         );
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
+    server.stop();
+    server.shutdown(Duration::from_secs(2)).await.unwrap();
+}
+
+/// A confirmation the credential store refuses is answered with the store's own
+/// words, and the device stays unconfirmed.
+///
+/// The refusal is the store's, not the lane's: `save_binding` runs inside the
+/// generation's access epoch and hands the error straight back to the phone. A
+/// confirmation that is silently swallowed would leave a device believing it is
+/// paired while the next process start no longer knows its slot.
+#[tokio::test]
+async fn a_confirmation_the_store_refuses_is_answered_with_the_store_error() {
+    let broker = FakeBroker::start().await;
+    let creds = legacy_pairing(&broker, "pair_store");
+    let host = Arc::new(MemoryHost::default());
+    host.slots.lock().unwrap().push(creds.clone());
+    let server = Supervisor::new(host.clone(), Arc::new(BridgeExecutor));
+    server.start_requested.store(true, Ordering::Release);
+    let epoch = server.access.current();
+    server
+        .start_slot(
+            SlotPlan {
+                creds: creds.clone(),
+                // An unconfirmed invitation: the slot is paired but nobody has
+                // proved the device yet, which is the state in which the
+                // confirmation is what writes the binding.
+                pairing_code: Some(
+                    "futureos://remote/pair?pairId=pair_store&secret=fixture".to_string(),
+                ),
+                pairing_code_expires_at: Some(now_secs() + 600),
+            },
+            epoch,
+            true,
+            false,
+        )
+        .await
+        .expect("the bridge is served");
+    broker
+        .wait_for_sub("p.pair_store.cmd.>", Duration::from_secs(10))
+        .await;
+
+    // The challenge never writes; only the confirmation does.
+    let client = async_nats::connect(broker.url()).await.unwrap();
+    let device = Device::new("dev_store");
+    let answer = request(&client, &creds.pair_id, handshake_command(&creds, &device)).await;
+    assert_eq!(answer["success"], true, "challenge refused: {answer}");
+    let desktop_nonce = answer["data"]["desktopNonce"]
+        .as_str()
+        .expect("a desktop nonce");
+    let bridge = answer["data"]["bridgeInstanceId"]
+        .as_str()
+        .expect("the challenge names the generation");
+    let signed = transcript(&creds, bridge, &device, desktop_nonce);
+
+    assert_eq!(
+        host.saves.load(Ordering::Acquire),
+        0,
+        "nothing has written the binding before the confirmation"
+    );
+    host.save_fails.store(true, Ordering::Release);
+    let confirmed = request(
+        &client,
+        &creds.pair_id,
+        json!({
+            "type": "pair_handshake_confirm",
+            "pairId": creds.pair_id,
+            "deviceId": device.device_id,
+            "desktopNonce": desktop_nonce,
+            "clientSignature": URL_SAFE_NO_PAD.encode(
+                device.key.sign(signed.as_bytes()).expect("a seed-derived key signs")
+            ),
+        }),
+    )
+    .await;
+    assert_eq!(
+        confirmed["success"],
+        json!(false),
+        "a store that cannot write must not answer as if it had: {confirmed}"
+    );
+    assert_eq!(
+        confirmed["error"],
+        json!("the fixture credential store is read-only"),
+        "the phone is given the store's reason, not a generic refusal"
+    );
+    let unconfirmed = server
+        .state
+        .lock()
+        .unwrap()
+        .get(&creds.pair_id)
+        .map(|state| state.pairing_confirmed.load(Ordering::Acquire))
+        .expect("the generation is still installed");
+    assert!(
+        !unconfirmed,
+        "a confirmation that was not saved must not mark the device confirmed"
+    );
+    assert_eq!(
+        host.saves.load(Ordering::Acquire),
+        1,
+        "the refusal is the store's answer to a write that was actually attempted"
+    );
+    host.save_fails.store(false, Ordering::Release);
     server.stop();
     server.shutdown(Duration::from_secs(2)).await.unwrap();
 }

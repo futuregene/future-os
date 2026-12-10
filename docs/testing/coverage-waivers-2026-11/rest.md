@@ -812,6 +812,60 @@ flaky (2 of 3) because whether a buffered packet is seen by the drain or by the
 parked read is a network race, and a test that asserts on the winner measures the
 race, not the loop.
 
+## 3.10 Round 10 — the store-refused binding, the retirement fence and the healthy reset (12 rows)
+
+Round 9 named the states behind three of its open rows; round 10 builds them
+instead of describing them. Every test drives the production path with a real
+`FakeBroker`: a `MemoryHost` whose credential store refuses the write, a second
+`start_slot` with `replace_existing` (so the handoff must use the retirement
+fence), and a generation left healthy for the product's own one-minute
+threshold.
+
+| snapshot | path | crates | raw `DA:0` | executable |
+|---|---|---|---:|---:|
+| before | `target/cov10/before-scoped.info` (tree `531707a59`) + round 9's `r9-final.info` for the lane | 16 | 1720 | 90 268 |
+| after | `target/cov10/r10-final.info` (clean target, §3.6) | 16 | **1709** | 90 287 |
+
+| crate | r9 | r10 | production r9 → r10 | executable |
+|---|---:|---:|---:|---:|
+| `packages/remote-client` | 258 | **258** | 258 / 3 414 → **258 / 3 414** | 3 414 |
+| `packages/remote-server` | 597 | **586** | 564 / 7 626 → **553 / 7 626** | 7 626 |
+| **lane** | **1720** | **1709** | 1 597 / 54 101 → **1 586 / 54 115 (97.069 %)** | 90 287 |
+
+The round-9 merge recorded the server at 564; this round's own scoped baseline
+on the same tree `531707a59` reads **565**, so the delta is quoted against 565
+and the lane delta is quoted against round 9's clean full snapshot (`r9-final`,
+1 597 production misses). The extra row is `supervisor/start.rs:1021`, which
+llvm-cov attributes to a region only under this run's scheduling — the one-row
+emission noise this lane has named in every round since §3.6.
+
+The executable count rose 19 (90 268 → 90 287): 14 production rows and 5
+test-only rows, all from the new test modules, every one executed. The snapshot
+was taken before the healthy-reset test's wait was widened from 62 s to 66 s for
+margin; that edit changes one integer literal in a `#[cfg(test)]` module and no
+`DA` row. Recompute
+(the campaign's command names `coverage/tools/line-classes.py`; in this checkout
+the tool is `scripts/coverage/line-classes.py`):
+
+```bash
+cd /Users/geilige/future-os/.worktrees/cov2-rest10
+python3 scripts/coverage/line-classes.py --default target/cov10/r10-final.info \
+    --filter packages/remote-client --repo .      # 258 / 3414
+python3 scripts/coverage/line-classes.py --default target/cov10/r10-final.info \
+    --filter packages/remote-server --repo .      # 553 / 7626
+python3 scripts/coverage/line-classes.py --default target/cov10/r10-final.info
+                                                  # 1586 / 54115
+```
+
+### What closed, by what drove it
+
+| file | r9 | r10 | driven by |
+|---|---:|---:|---|
+| `remote-server/src/commands.rs:1397–1399` | 3 | **0** | `handshake_tests::a_confirmation_the_store_refuses_is_answered_with_the_store_error`: an unconfirmed invitation (a paired slot whose confirmed flag is still false), `MemoryHost::save_fails` set after the challenge, then the signed confirmation. The reply is `success: false` carrying the store's own message, `saves` is 1 (the write was attempted), and the slot stays unconfirmed. |
+| `remote-server/src/supervisor/start.rs:740` | 1 | **0** | `start_guards_tests::a_replacement_retires_the_installed_command_loop`: the first generation carries `command_retire: Some(..)` (asserted before the replacement), the second `start_slot` replaces it, and `start_slot` returns only after the handoff sent the retire and the old loop completed. The `else { abort() }` arm is not what ran. |
+| `remote-server/src/supervisor/start.rs:1204–1210` | 7 | **0** | `start_guards_tests::a_generation_healthy_for_a_minute_clears_its_reconnect_budget`: a **real ~66-second wait** on the product's one-second health lap, with the budget primed to 3 and the failure window primed to now. Both are 0 afterwards. No clock is injected: the crate has no paused-time seam, and faking the lap would not be measuring the loop. |
+| `remote-server/src/supervisor/start.rs:1021` | 1 | **0** | a side effect of the same round — the restart projection's success arm ran while the replacement/health tests drove the handoff; it is reported as a flip the round observed, not as work aimed at it. |
+
 ## 4. Residual rows, by class
 
 ### 4.1 `error-edge` — 173 lines (round-1 classification, not re-run since)
@@ -1073,6 +1127,51 @@ the new ones are mostly `peer_not_connected` guards and cleanup-timeout arms.
 None of these rows is waived for being "hard to reach": they are all reachable in
 principle by a state the fixtures do not yet build, and the mechanism needed is
 named here so the next round starts from the state, not from the line.
+
+## 4.12 Round 10's final rulings, and the seam decision this round was given
+
+### `commands.rs:1396` and `:517` stay open or C-exempt — not waived for being hard
+
+| file:line | text | class | mechanism | control |
+|---|---|---|---|---|
+| `commands.rs:1396` | `None => return` in `match state.access.commit(epoch, confirm)` | error-edge | the commit refuses because the access epoch moved between the command loop's `access_current()` check and the confirmation's commit — a stop that lands inside the signature verification. Reaching it needs a hook between the check and the commit; none exists in the crate, and adding one to manufacture a race would be a seam built to light a line. | the non-racing case is measured: the loop guard (`commands.rs:530`) drops a command after a stop, and `supervisor/context.rs::binding_persistence_uses_the_callers_existing_commit_boundary` measures `commit` itself |
+| `commands.rs:517` | `None => std::future::pending::<()>().await` in the retirement select | **C (feature-only)** | the supervisor always passes `Some(retire)` (`supervisor/transport.rs:68`), so only the unused `command_loop` wrapper (itself feature-only, no caller) reaches the `None` arm | `supervisor/start_guards_tests::a_replacement_retires_the_installed_command_loop` drives the `Some` arm through a real replacement |
+
+### `supervisor/transport.rs` — 4 rows, final
+
+| file:line | text | class | mechanism | control |
+|---|---|---|---|---|
+| `transport.rs:95` | `let _ = entered.send(());` | C (feature-only) | the readiness-pause hook is behind `#[cfg(any(test, feature = "test-support"))]` and only the host lane drives it; this lane's fixtures never pause readiness | `host/src/remote/tests.rs:905` (`stop_during_readiness_cancels_candidate_before_a_new_start`) waits on `entered_rx`; that wait **is** this line |
+| `transport.rs:96` | `let _ = release.await;` | error-edge | the release half: the host test cancels the readiness future at this await, so the line is entered and never completes; no test in the workspace releases it and production has no caller of the hook | the same test asserts `release_tx.send(())` is `Err`; the row stays OPEN in the host lane, not unreachable |
+| `transport.rs:112` | `serde_json::to_vec(..)?` | error-edge | the `?` on serialising a `Value`, which cannot fail (no NaN/Infinity, no non-string keys); llvm-cov gives the error region its own zero count at the call's line while the call runs every time | `:111` and `:114` are both at 100 hits in `r10-final.info` |
+| `transport.rs:169` | `}` closing `if let Some(installed)` | span-end | the block and the loop after it run; the brace gets its own region at 0 | `:165` 144, `:167` 1, `:171` 417 in the same snapshot |
+
+### `transfer.rs` — 4 rows, final
+
+| file:line | text | class | mechanism | control |
+|---|---|---|---|---|
+| `transfer.rs:68` | `remote_log!("{line}")` in `failures.recovered()` | error-edge | the transfer lane **returns** on a subscription failure (`:64`), so a later loop only sees `recovered()` after the lane is rebuilt with the failure still recorded; no fixture can fail a `queue_subscribe` without failing the broker for every other lane | `:67` evaluated 101 times with the body at 0; the command lane's equivalent recovery is measured in `renewal_tests` |
+| `transfer.rs:83` | `}` closing the concurrency arm's `if let` | span-end | the arm runs (5 times); the brace is a zero-count region | `:81`, `:82` at 5 |
+| `transfer.rs:137` | `reply_to(..)` in the final drain | error-edge | the `while let` after the select loop only has items when downloads queued faster than one was consumed and the subscription then ended; the fixture answers each request inline, so the queue never holds a second item at exit | `:136` evaluated 3 times with no item; the select arm `:86–88` is the measured single-download path |
+| `transfer.rs:163` | `}` closing `if let Ok(wire)` | span-end | the seal-and-publish arm runs (8 publishes); the brace is a zero-count region | `:162` at 8, `:164` at 17 |
+
+Nothing is left "to be decided" in `transport.rs` or `transfer.rs`: each of the
+eight rows now has a class and a measured control.
+
+### The seam decision: C exemption, no deletion
+
+§4.11 named `contains_command`, `command_loop`, `forget_chunk` and the
+`apply_visible_lane` wrapper as "deletion candidates". **That recommendation is
+withdrawn**, by the campaign owner's ruling for this round: the `*_for_test`
+forwarders and the `#[cfg(feature = "test-support")]` accessors are compiled
+into the crate and ship with the feature, so they are production code. Deleting
+them to raise a percentage is deleting production lines, which this campaign
+forbids; calling them from this lane to light their rows is the coverage theatre
+§5 rejects. They stay, and their rows stay **C-exempt** with the mechanism
+recorded in §4.11. The same applies to the fixture modules listed there
+(`commands/test_support.rs`, `fake_broker.rs`, `services.rs`, `lean.rs`,
+`supervisor/test_support.rs`): production rows, C/D-exempt by mechanism, never
+silently excluded from the denominator.
 
 ## 5. What was deliberately not done
 
