@@ -73,6 +73,8 @@ pub(crate) fn has_presentation() -> bool {
 }
 
 pub fn publish(event: Event<'_>) {
+    #[cfg(test)]
+    test_recorder::record(&event);
     publish_to(SINK.get().copied(), event);
 }
 
@@ -88,6 +90,61 @@ fn publish_to(sink: Option<Sink>, event: Event<'_>) {
     if let Some(sink) = sink {
         sink(event);
     }
+}
+
+/// What a test can observe about this outlet.
+///
+/// `attach` succeeds once per process, and the desktop's sink (or the one
+/// `observer`'s tests install) owns it — a second module cannot see the
+/// outlet's traffic by attaching, and must not try: it would steal the sink
+/// from whoever attached first. This recorder sits *beside* the sink at
+/// [`publish`], so it sees every event whichever sink owns the outlet, and it
+/// is thread-local so one module's events do not land in another's drains —
+/// the suite runs these tests in parallel.
+#[cfg(test)]
+mod test_recorder {
+    use super::Event;
+    use std::cell::RefCell;
+
+    thread_local! {
+        static EVENTS: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
+    }
+
+    pub(super) fn record(event: &Event<'_>) {
+        EVENTS.with(|events| events.borrow_mut().push(name(event)));
+    }
+
+    /// Everything published on this thread since the last call, in order.
+    pub fn take() -> Vec<&'static str> {
+        EVENTS.with(|events| std::mem::take(&mut *events.borrow_mut()))
+    }
+
+    /// The event's variant, which is what an assertion names.
+    fn name(event: &Event<'_>) -> &'static str {
+        match event {
+            Event::CloseThreadTerminals(_) => "CloseThreadTerminals",
+            Event::AgentSettings { .. } => "AgentSettings",
+            Event::ReviewUpdated(_) => "ReviewUpdated",
+            Event::RemoteActivity(_) => "RemoteActivity",
+            Event::ThreadsUpdated => "ThreadsUpdated",
+            Event::ArchiveChanged => "ArchiveChanged",
+            Event::TasksUpdated => "TasksUpdated",
+            Event::ThreadActivity { .. } => "ThreadActivity",
+            Event::ThreadRuntimeUpdated { .. } => "ThreadRuntimeUpdated",
+            Event::ApprovalsUpdated { .. } => "ApprovalsUpdated",
+            Event::ControlClaimed => "ControlClaimed",
+            Event::Notification { .. } => "Notification",
+        }
+    }
+}
+
+/// Drain the events this thread published since the last call.
+///
+/// Test-only: the outlet itself has one sink ([`attach`]) and no subscribers,
+/// so a test that needs to see what a code path announced must start here.
+#[cfg(test)]
+pub fn test_take_events() -> Vec<&'static str> {
+    test_recorder::take()
 }
 
 pub fn emit_review_updated(thread_id: &str) {
