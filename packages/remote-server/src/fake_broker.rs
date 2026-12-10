@@ -284,6 +284,22 @@ impl FakeBroker {
         self.close_connections();
     }
 
+    /// Refuse a grant from now on, the way a relay treats an expired or rotated
+    /// away one: every `CONNECT` presenting this JWT is answered with
+    /// `-ERR 'Authorization Violation'` and its socket closed.
+    ///
+    /// The refusal is on the *credential*, not on the address: the broker keeps
+    /// listening, so a client presenting anything else still connects. That is
+    /// what makes `AU001` — a mint refused in the instant it was presented —
+    /// reachable without a second relay.
+    pub fn revoke(&self, jwt: &str) {
+        self.state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .revoked
+            .insert(jwt.to_string());
+    }
+
     /// How many live connections hold a subscription to `pattern`.
     pub fn subscriptions(&self, pattern: &str) -> usize {
         self.state
