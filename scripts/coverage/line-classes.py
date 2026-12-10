@@ -5,7 +5,8 @@ production lines that only an `#[ignore]` run ever reached.
 The rule this implements (decided 2026-12-10, `docs/testing/coverage-metric.md`):
 
 * The **main metric** measures production code reached by the tests the default
-  run executes. `#[cfg(test)]` code, test modules, benchmarks and cost meters,
+  run executes. `#[cfg(test)]` code (any cfg that *requires* `test`, e.g.
+  `#[cfg(all(test, not(miri)))]`), test modules, benchmarks and cost meters,
   and the bodies of `#[ignore]` functions are **test-only**: they leave the
   denominator whether or not they were executed.
 * A **production line** that only an `#[ignore]` / `--include-ignored` run
@@ -45,8 +46,8 @@ import sys
 import tempfile
 from pathlib import Path
 
-ATTR_CFG_TEST = re.compile(r"^\s*#\[cfg\(test\)\]")
-ATTR_IGNORE = re.compile(r"^\s*#\[ignore")
+ATTR_CFG = re.compile(r"#\[\s*cfg\s*\(")
+ATTR_IGNORE = re.compile(r"^\s*#\[ignore", re.M)
 ATTR_ITEM = re.compile(r"^\s*(pub(\([^)]*\))?\s+)?(async\s+)?(unsafe\s+)?"
                        r"(mod|fn|impl|struct|enum|union|trait|const|static|type|use)\b")
 
@@ -61,6 +62,85 @@ TS_TEST_DIR = re.compile(r"^(?:src/)?test/")
 def ts_test_only(rel: str) -> bool:
     """True when the whole TypeScript file at repo-relative `rel` is test code."""
     return bool(TS_TEST_FILE.search(rel) or TS_TEST_DIR.match(rel))
+
+
+def _cfg_args(expr: str) -> list[str]:
+    """Top-level comma-separated arguments of an already-unwrapped cfg body."""
+    args: list[str] = []
+    depth = 0
+    cur = ""
+    for ch in expr:
+        if ch in "([":
+            depth += 1
+        elif ch in ")]":
+            depth -= 1
+        if ch == "," and depth == 0:
+            args.append(cur.strip())
+            cur = ""
+        else:
+            cur += ch
+    if cur.strip():
+        args.append(cur.strip())
+    return args
+
+
+def _cfg_requires_test(expr: str) -> bool:
+    """True when the predicate can only hold with `test` set.
+
+    `test` is required under `all(test, ...)` and under any nesting of `all`.
+    Under `any(test, feature = "x")` it is optional — the item also compiles in
+    a production build — and under `not(test)` it is excluded, so both stay
+    production. Erring that way keeps the denominator larger, never smaller.
+    """
+    expr = expr.strip()
+    if expr == "test":
+        return True
+    if expr.startswith("all(") and expr.endswith(")"):
+        return any(_cfg_requires_test(a) for a in _cfg_args(expr[4:-1]))
+    return False
+
+
+def cfg_is_test_only(attr: str) -> bool:
+    """True when a `#[cfg(...)]` attribute requires `test` (so: test-only code).
+
+    Covers `#[cfg(test)]`, `#[cfg(all(test, not(miri)))]` and friends. Bare
+    `#[cfg(test)]` was the only accepted spelling until a rest-lane round found
+    a `#[cfg(all(test, not(miri)))]` test module counted as production code.
+    """
+    m = ATTR_CFG.search(attr)
+    if not m:
+        return False
+    i = m.end()
+    depth = 1
+    body = ""
+    while i < len(attr) and depth:
+        ch = attr[i]
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                break
+        body += ch
+        i += 1
+    return _cfg_requires_test(body)
+
+
+def _attr_run(lines: list[str], start: int) -> tuple[str, int]:
+    """Text of the attribute run beginning at `start`, and the index after it.
+
+    Multi-line attributes (`#[cfg(all(\n    test,\n    not(miri),\n))]`) are
+    accumulated until their brackets balance, so the predicate is read whole.
+    """
+    text = ""
+    i = start
+    while i < len(lines) and lines[i].lstrip().startswith("#["):
+        text += lines[i] + "\n"
+        while text.count("[") > text.count("]") and i + 1 < len(lines):
+            i += 1
+            text += lines[i] + "\n"
+        i += 1
+    return text, i
 
 
 def _brace_region(lines: list[str], start: int) -> tuple[int, int]:
@@ -89,13 +169,21 @@ def _brace_region(lines: list[str], start: int) -> tuple[int, int]:
 
 
 def test_only_spans(path: Path) -> list[tuple[int, int]]:
-    """1-based inclusive spans of `#[cfg(test)]` items and `#[ignore]` fns."""
+    """1-based inclusive spans of test-only items and `#[ignore]` fns."""
     lines = path.read_text(encoding="utf-8").split("\n")
     spans: list[tuple[int, int]] = []
-    for i, line in enumerate(lines):
-        if ATTR_CFG_TEST.match(line) or ATTR_IGNORE.match(line):
+    i = 0
+    while i < len(lines):
+        if not lines[i].lstrip().startswith("#["):
+            i += 1
+            continue
+        run, after = _attr_run(lines, i)
+        # `#[ignore]` may sit after other attributes (`#[test]\n#[ignore]`), so the
+        # whole run is searched, not just its first line.
+        if cfg_is_test_only(run) or ATTR_IGNORE.search(run):
             a, b = _brace_region(lines, i)
             spans.append((a + 1, b + 1))
+        i = after
     return spans
 
 
@@ -252,17 +340,41 @@ mod tests {
         assert_eq!(production(), 10);
     }
 }
+
+#[cfg(all(test, not(miri)))]
+mod non_miri_tests {
+    fn a_fixture_only_for_tests() -> u32 {
+        7
+    }
+}
+
+#[cfg(any(test, feature = "instrumented"))]
+pub fn also_ships_when_the_feature_is_on() -> u32 {
+    8
+}
 '''
 
-# Line map of FIXTURE_SRC (1-based):
-#   1-7   production fn
-#   9-30  #[cfg(test)] mod tests
-#  16-18  a_default_case body
-#  20-24  a_meter (ignored) body  -> 23 is `let meter = production();`
-#  26-30  an_ignored_case body
-PRODUCTION_LINE = 4          # only the ignored cases would reach it
-METER_BODY_LINE = 23         # an ignored test's own body
-DEFAULT_CASE_LINE = 17       # an ordinary test body
+def _line_of(needle: str, nth: int = 1) -> int:
+    """1-based line of the `nth` occurrence of `needle` in FIXTURE_SRC.
+
+    The line map used to be written out by hand beside the fixture, and it had
+    drifted: two constants pointed at blank lines inside `mod tests`, so both
+    "must be test-only" checks passed for a reason that had nothing to do with
+    the case they claimed to test. Deriving them keeps the check pointed at the
+    line it names.
+    """
+    hits = [i for i, l in enumerate(FIXTURE_SRC.split("\n"), 1) if needle in l]
+    if len(hits) < nth:
+        raise SystemExit(f"self-test fixture lost the line {needle!r}")
+    return hits[nth - 1]
+
+
+PRODUCTION_LINE = _line_of("let c = 3;")
+DEFAULT_CASE_LINE = _line_of("assert_eq!(production(), 10);", 1)
+METER_BODY_LINE = _line_of("let meter = production();")
+IGNORED_CASE_LINE = _line_of("assert_eq!(production(), 10);", 2)
+ALL_TEST_LINE = _line_of("        7")
+ANY_TEST_LINE = _line_of("    8")
 
 
 def self_test(repo: Path) -> int:
@@ -281,17 +393,19 @@ def self_test(repo: Path) -> int:
     # ignored bodies are dark too. The with-ignored run lights line 4.
     default = lcov("default.info", {
         PRODUCTION_LINE: 0,
-        5: 1,
+        PRODUCTION_LINE + 1: 1,
         DEFAULT_CASE_LINE: 3,
         METER_BODY_LINE: 0,
-        26: 0, 27: 0,
+        IGNORED_CASE_LINE: 0,
+        IGNORED_CASE_LINE + 1: 0,
     })
     with_ign = lcov("ignored.info", {
         PRODUCTION_LINE: 2,
-        5: 1,
+        PRODUCTION_LINE + 1: 1,
         DEFAULT_CASE_LINE: 3,
         METER_BODY_LINE: 1,
-        26: 1, 27: 1,
+        IGNORED_CASE_LINE: 1,
+        IGNORED_CASE_LINE + 1: 1,
     })
 
     got = report(default, "src", tmp, with_ign, per_file=False)
@@ -317,8 +431,21 @@ def self_test(repo: Path) -> int:
     prod17, test17 = classes(src, [DEFAULT_CASE_LINE])
     if test17 != [DEFAULT_CASE_LINE] or prod17:
         failures.append("the default case body was not recognised as test code")
+    # `#[cfg(all(test, _))]` requires `test`, so it is test-only too...
+    prod35, test35 = classes(src, [ALL_TEST_LINE])
+    if test35 != [ALL_TEST_LINE] or prod35:
+        failures.append(
+            f"`#[cfg(all(test, not(miri)))]` line {ALL_TEST_LINE} was counted as "
+            "production code")
+    # ...but `#[cfg(any(test, feature = ...))]` compiles without `test`, so the
+    # fixture must stay in the denominator: excluding it would shrink the metric.
+    prod41, test41 = classes(src, [ANY_TEST_LINE])
+    if prod41 != [ANY_TEST_LINE] or test41:
+        failures.append(
+            f"`#[cfg(any(test, feature = ...))]` line {ANY_TEST_LINE} was excluded "
+            "as test-only")
     # And a covered production line must not be reported as missed.
-    if 5 in row["missed_lines"]:
+    if PRODUCTION_LINE + 1 in row["missed_lines"]:
         failures.append("a covered production line was reported as missed")
     if got["production_exec"] != 2:
         failures.append(f"production denominator is {got['production_exec']}, expected 2")
