@@ -732,4 +732,77 @@ mod tests {
         refresh_future_catalogue_if_signed_in().await;
         refresh_future_catalogue_if_signed_in().await;
     }
+    /// The store watcher is the only path that can notice a catalogue write
+    /// made by another process sharing this home, and the window answers it by
+    /// re-reading two streams. This asserts the whole pass against the real
+    /// store: the first poll only primes, a write by "someone else" announces
+    /// both streams, and a quiet poll says nothing at all.
+    #[tokio::test]
+    async fn an_outside_write_reaches_the_window_and_a_quiet_poll_does_not() {
+        use crate::auth_store::test_support::HomeGuard;
+        use crate::store::test_support::{seed_thread, seed_workspace};
+
+        let home = HomeGuard::new("store-watch-pass");
+        drop(crate::store::test_support::open_schema_connection());
+        let workspace = seed_workspace(&home.path().join("workspaces"), "ws");
+        let _thread = seed_thread(&workspace.id, Some("sess-watch"));
+
+        // Nothing announced by an earlier pass in this process may leak into
+        // the assertions below.
+        crate::events::test_take_events();
+
+        store_watch_pass().await;
+        assert!(
+            crate::events::test_take_events().is_empty(),
+            "the priming poll records the catalogue without announcing it"
+        );
+
+        // Stands in for another process: this poll's own connection did not
+        // make this write.
+        let _second = seed_thread(&workspace.id, Some("sess-watch-2"));
+        store_watch_pass().await;
+        assert_eq!(
+            crate::events::test_take_events(),
+            ["ThreadsUpdated", "ArchiveChanged"],
+            "the live list and the archived shelf are separate streams: a shelf \
+             change is not visible as a threads-updated re-list"
+        );
+
+        store_watch_pass().await;
+        assert!(
+            crate::events::test_take_events().is_empty(),
+            "a poll that finds the same catalogue announces nothing"
+        );
+    }
+
+    /// A pass that cannot read the catalogue announces nothing: the window
+    /// would only re-list against the store that just failed.
+    #[tokio::test]
+    async fn a_pass_that_cannot_read_the_catalogue_announces_nothing() {
+        use crate::auth_store::test_support::HomeGuard;
+
+        let home = HomeGuard::new("store-watch-pass-error");
+        drop(crate::store::test_support::open_schema_connection());
+        let db = home.path().join(".future").join("app").join("app.db");
+        assert!(
+            db.is_file(),
+            "the schema connection must have created the database first"
+        );
+
+        // A pooled connection would answer from the file this test just moved
+        // aside, so it has to be released before the store can fail to open.
+        crate::store::close_pool();
+        std::fs::rename(&db, home.path().join("app.db.kept")).expect("move the database aside");
+        std::fs::create_dir_all(&db).expect("a directory where the database was");
+
+        crate::events::test_take_events();
+        store_watch_pass().await;
+        assert!(
+            crate::events::test_take_events().is_empty(),
+            "a failed poll must not ask the window to re-list"
+        );
+
+        std::fs::remove_dir(&db).expect("remove the stand-in directory");
+        std::fs::rename(home.path().join("app.db.kept"), &db).expect("put the database back");
+    }
 }
