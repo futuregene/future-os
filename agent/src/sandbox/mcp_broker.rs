@@ -405,4 +405,80 @@ mod tests {
             "an error that fits the frame is passed through unchanged"
         );
     }
+
+    /// The capability the Agent injects into an OS-sandboxed shell names exactly
+    /// one FutureOS home. Every entry point a shell has — the no-socket home
+    /// check, the liveness probe, and the registry mutation — must resolve that
+    /// marker and refuse a marker minted for a *different* home **before** it
+    /// opens a socket, or a shell would be able to write into another home's
+    /// registry.
+    #[tokio::test]
+    async fn the_injected_capability_reaches_only_the_home_it_names() {
+        let home = crate::test_support::TestHome::new();
+        let root = crate::utils::future_home();
+        std::fs::create_dir_all(&root).unwrap();
+        let broker = McpBroker::start(root.clone()).await.unwrap();
+        let previous = std::env::var_os(SANDBOX_MCP_BROKER_ENV);
+
+        // A shell the Agent has not handed a capability has none: no marker, no
+        // home, and nothing to reach.
+        std::env::remove_var(SANDBOX_MCP_BROKER_ENV);
+        assert_eq!(
+            verify_mcp_broker().await.unwrap_err(),
+            "the FutureOS sandbox MCP broker is unavailable"
+        );
+        assert!(!sandbox_mcp_broker_for_home(&root));
+
+        std::env::set_var(SANDBOX_MCP_BROKER_ENV, broker.env_value());
+        assert!(
+            sandbox_mcp_broker_for_home(&root),
+            "the marker names the home the broker was started for"
+        );
+        let unrelated = home.path().join("another-home");
+        std::fs::create_dir_all(&unrelated).unwrap();
+        assert!(
+            !sandbox_mcp_broker_for_home(&unrelated),
+            "the marker must not verify a different home"
+        );
+        // The liveness probe carries no body: reaching the broker at all is the
+        // whole answer.
+        verify_mcp_broker().await.unwrap();
+
+        // A mutation travels the same path and lands in this home's registry.
+        mutate_mcp_via_broker(McpMutation::Add {
+            name: "from-shell".into(),
+            spec: Box::new(
+                serde_json::from_value(serde_json::json!({ "command": "shell-program" })).unwrap(),
+            ),
+        })
+        .await
+        .unwrap();
+        let registry = std::fs::read_to_string(root.join("mcp").join("mcp.json")).unwrap();
+        assert!(registry.contains("shell-program"));
+
+        // A marker that belongs to another home is refused as a home mismatch,
+        // not attempted against this home's broker.
+        let other = McpBroker::start(unrelated.clone()).await.unwrap();
+        std::env::set_var(SANDBOX_MCP_BROKER_ENV, other.env_value());
+        assert_eq!(
+            verify_mcp_broker().await.unwrap_err(),
+            "the FutureOS sandbox MCP broker belongs to a different FutureOS home"
+        );
+        assert_eq!(
+            mutate_mcp_via_broker(McpMutation::Remove {
+                name: "from-shell".into(),
+            })
+            .await
+            .unwrap_err(),
+            "the FutureOS sandbox MCP broker belongs to a different FutureOS home"
+        );
+        assert!(
+            std::fs::read_to_string(root.join("mcp").join("mcp.json"))
+                .unwrap()
+                .contains("shell-program"),
+            "a foreign marker must not remove from this home's registry"
+        );
+
+        crate::test_support::restore_env(SANDBOX_MCP_BROKER_ENV, &previous);
+    }
 }
