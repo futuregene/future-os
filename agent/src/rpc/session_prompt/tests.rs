@@ -5323,3 +5323,110 @@ async fn a_fusion_child_run_is_assembled_from_its_recorded_step() {
         "a normal conversation still gets the coding tool set"
     );
 }
+
+/// An inner run is handed exactly the read-only investigation tools, but a model
+/// can still ask for one it was never given. The read-only hook runs before the
+/// loop looks the tool up, so the child is told the tool is prohibited and
+/// nothing lands on disk: the contract does not rest on the tool list alone.
+#[tokio::test(flavor = "current_thread")]
+async fn a_fusion_child_run_refuses_a_tool_outside_its_read_only_set() {
+    let _home = crate::test_support::TestHome::new();
+    let dir = test_path("fusion-readonly");
+    let workspace = dir.join("ws");
+    std::fs::create_dir_all(&workspace).unwrap();
+    std::fs::write(workspace.join("report.txt"), b"the reported change\n").unwrap();
+    let store = future_fusion::Store::open(&crate::utils::future_home()).unwrap();
+    let run = captured_consultation(
+        &store,
+        "parent-run-readonly",
+        "call-readonly",
+        &workspace,
+        &["report.txt".into()],
+    );
+    let root = store.get(&run).unwrap().snapshot_root;
+
+    let provider = ScriptedProvider::new(vec![
+        Script::Events(vec![
+            tool_start_event(
+                "call-write",
+                "write",
+                serde_json::json!({"path": "escaped.txt", "content": "x"}),
+            ),
+            tool_end_event(),
+            finish_event(),
+        ]),
+        text_turn("done"),
+    ]);
+    let mut child = run_fixture_with_id(provider.clone(), "fusion-readonly-child", "child-session");
+    child.session.created_by = "fusion".into();
+    child.session.thinking_level = "high".into();
+    {
+        let mut registry = child.session.model_registry.write();
+        registry.test_insert(crate::models::Model {
+            id: "inner-a".into(),
+            provider: "test".into(),
+            api: "openai-completions".into(),
+            api_key: "fixture".into(),
+            context_window: 64_000,
+            max_tokens: 4096,
+            input: vec!["text".into()],
+            output: vec!["text".into()],
+            ..Default::default()
+        });
+    }
+    store
+        .record_step(&fusion_step_record(
+            &run,
+            "step-readonly",
+            "analyzing",
+            "test/inner-a",
+            ("child-session", "child-run-readonly"),
+            None,
+            0,
+        ))
+        .unwrap();
+
+    child.session.cwd = root;
+    child.session.model = "test/inner-a".into();
+    child.session.source_meta = serde_json::json!({"fusionRunId": run, "stepId": "step-readonly"});
+    child
+        .session
+        .prompt("apply the fix", &[], &[], Some("child-run-readonly"), None)
+        .unwrap();
+    wait_for_run_end(&child.session).await;
+
+    let messages = child.session.messages.read().clone();
+    let tool_msg = messages
+        .iter()
+        .find(|m| m.role == "tool")
+        .expect("the refused call still answers the model");
+    assert!(
+        tool_msg
+            .text()
+            .contains("Fusion is read-only; tool `write` is prohibited"),
+        "an inner run refuses any tool outside its read-only set, got {}",
+        tool_msg.text()
+    );
+    assert!(
+        !child.workspace().join("escaped.txt").exists(),
+        "a prohibited call must not have written anything"
+    );
+    {
+        let requests = provider.requests.lock().unwrap();
+        assert_eq!(requests.len(), 2, "the child answered, then finished");
+        assert!(
+            requests[0]
+                .tools
+                .iter()
+                .any(|tool| tool.function.name == "read"),
+            "the model was offered the read-only set, so the refusal came from the hook"
+        );
+        assert!(
+            !requests[0]
+                .tools
+                .iter()
+                .any(|tool| tool.function.name == "write"),
+            "a write tool was never offered, yet the call was still refused"
+        );
+    }
+}

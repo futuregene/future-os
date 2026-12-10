@@ -1377,6 +1377,285 @@ server: `commands.rs` 343, 676; `events.rs` 78–79; `coalesce.rs` 224;
 4. **Nothing was faked.** No `assert!(true)`, no `#[ignore]`, no seam added to
    make a line reachable, no `*_for_test` call to light a forwarder.
 
+## 4.14 Round 12: the frame carrier, the stale pointer, and the seven hundred and forty-five
+
+Round 12 was given the A class by per-file rank and a terminal class for
+everything it did not close. A was §4.5's name for a row that is *reachable but
+blocked on one fixture capability that does not exist yet*. Every row this round
+closed was exactly that: `Reply::Page` is what the server sends when an answer
+does not fit an inline body, and the client could not be handed those bytes
+because the fixture's only answer shape was an inline JSON document. The round
+built that capability — `Desktop::frames` in `broker_fixture_tests.rs`, answered
+by `serve_frames()` through `future_remote_protocol::json::encode_binary_frame`
+and `future_remote_server::reply::encode_binary_reply_payload_with_gzip`, the two
+calls `commands::encode_page_frame` itself makes — and closed the rows behind it.
+**A is now empty**: no row in this lane waits on a fixture capability. What
+remains is B (reachable with today's fixtures, not yet written: 92 rows, each
+named below), C, D, OL, NC, EE and SE.
+
+The frame capability is also why the numbers moved the way they did, and why
+`before` had to be re-measured instead of carried over (§1 is the rule): round 11
+ended at 1 552 / 54 142, this worktree's own `before` reads 1 551 / 54 142.
+
+| snapshot | path | raw `DA:0` | executable | wall |
+|---|---|---:|---:|---:|
+| round 11 final | `target/cov11/r11-final2.info` | 1 675 | 90 314 | — |
+| round 12 before (`1410ff16f`, pristine source) | `target/cov12/before.info` | **1 674** | 90 314 | 431 s |
+| round 12 final (clean `target/llvm-cov-target`) | `target/cov12/final.info` | **1 643** | 90 337 | 322 s |
+
+Production metric (`scripts/coverage/line-classes.py --default`, classifier
+untouched), before and after:
+
+| crate | after | before |
+|---|---:|---:|
+| `remote-client` | **231 / 3 437** | 258 / 3 414 |
+| `remote-server` | **514 / 7 653** | 518 / 7 653 |
+| lane | **1 520 / 54 165 = 97.194 %** | 1 551 / 54 142 = 97.137 % |
+
+Test-only excluded 123 missed / 36 172 executable in both snapshots. Files with
+any miss 86 in both.
+
+**One artifact, stated rather than hidden.** The production denominator grew by
+23 lines. They are the new cases in `remote-client/src/session.rs`, whose test
+module is `#[cfg(all(test, not(miri)))]` — `line-classes.py` recognises a bare
+`#[cfg(test)]` only, so that module is *production* under the rule this lane
+publishes. The 23 rows are executed (they add no miss), so the ratio moves in the
+metric's own terms; the rule, not the round, decides that, and §4.10 is why a
+round does not quietly widen the classifier while quoting a number.
+
+**The `before` column is measured on pristine source.** `line-classes.py` reads
+the file on disk at the `SF:` path to find `#[cfg(test)]` spans, so classifying an
+old snapshot against an edited tree silently re-splits the same rows. The
+procedure, which anyone can repeat:
+
+```bash
+for f in broker_fixture_tests.rs read_page_tests.rs runtime_broker_tests.rs session.rs; do
+  cp packages/remote-client/src/$f /tmp/keep/$f; done
+cp packages/remote-server/src/supervisor/handshake_tests.rs /tmp/keep/
+git checkout -- packages/remote-client/src/{broker_fixture_tests,read_page_tests,runtime_broker_tests,session}.rs \
+    packages/remote-server/src/supervisor/handshake_tests.rs
+python3 scripts/coverage/line-classes.py --default target/cov12/before.info --repo .   # 1 551 / 54 142
+python3 scripts/coverage/line-classes.py --default target/cov12/before.info --repo . \
+    --filter packages/remote-client                                                  # 258 / 3 414
+cp /tmp/keep/*.rs back; git status --short                                              # the same five M files
+```
+
+### What closed (31 rows, `opened=0`)
+
+Every row is inside the two package crates; no other file in the lane changed a
+zero. `diffdark.py` prints `TOTAL closed=31 opened=0`, so no line moved into the
+dark set while these left it.
+
+| test | file | rows it closed |
+|---|---|---|
+| `a_frame_carried_page_is_reassembled_from_bytes_that_stay_out_of_the_json` | `read_page_tests.rs` | client `runtime.rs:904` (the `Some(bytes)` arm of the page decode), `session.rs:907–914` (header JSON + body bytes out of the frame) |
+| `a_frame_without_a_page_address_is_refused` | `read_page_tests.rs` | none — pins a contract (a frame that names no page is refused); the refusal rows were already covered, and the test exists so the capability cannot be widened silently |
+| `a_continuation_that_disagrees_about_the_page_size_is_refused` | `read_page_tests.rs` | `runtime.rs:950` — the guard needs a *full* first chunk, so the test builds `page_of_chunks(2)` and declares `totalBytes = len + PAGE_CHUNK_BYTES` |
+| `a_run_scoped_page_names_its_run_on_every_continuation` | `read_page_tests.rs` | `runtime.rs:3179` — `runId` is stamped on every continuation, not only the first |
+| `a_page_reply_reports_its_bytes_and_keeps_them_out_of_its_debug` | `session.rs` (tests) | `session.rs:963, 971, 982, 991–1000` — `Reply::Page`'s `data()`, `into_data()`, `into_page()` and `Debug`; the bytes are reported and `Debug` prints a byte count, not the body |
+| `a_second_connect_retires_the_generation_it_replaced` | `runtime_broker_tests.rs` | `runtime.rs:1908` (the `None` arm of the replaced-session lookup), `1959` (`close_socket` of the generation it replaced) |
+| `a_connection_without_an_emitter_installs_no_push_stream` | `runtime_broker_tests.rs` | none — pins the no-emitter contract |
+| `an_unreadable_device_seed_is_refused_before_the_handshake` | `runtime_broker_tests.rs` | `session.rs:1244–1245` — a stored seed that does not decode is refused before anything is presented (`presented_jwts().is_empty()`; the fixture host holds one connection of its own) |
+| `a_first_confirmation_displaces_a_pointer_that_names_a_device_this_machine_lost` | `supervisor/handshake_tests.rs` | server `commands.rs:1428` (the confirm reply's presence), `1451` (the displaced pointer is published a `standby`), `supervisor.rs:562` (`held_by_another` answers through `device_is_known`), `1269` (that `standby` lands on nobody) |
+
+### Per-file, before and after
+
+Rows are `DA:0` in the production metric. The class columns are the ledger of the
+next subsection, counted per file (`target/cov12/final_classes.py` — it asserts
+that every dark row carries exactly one class, so the table cannot drift from the
+total).
+
+| file | before | after | closed | C | D | OL | NC | EE | SE | B |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| client `host.rs` | 15 | 15 | 0 | | | | 15 | | | |
+| client `runtime.rs` | 132 | **127** | 5 | 81 | | | | 40 | 6 | |
+| client `session.rs` | 69 | **47** | 22 | 26 | | | | 19 | 2 | |
+| client `tasks.rs` | 6 | 6 | 0 | | | | | | 1 | 5 |
+| client `transfer.rs` | 36 | 36 | 0 | 20 | | | | | | 16 |
+| server `commands.rs` | 54 | **52** | 2 | 30 | | | | 17 | 2 | 3 |
+| server `commands/test_support.rs` | 92 | 92 | 0 | | 92 | | | | | |
+| server `connection.rs` | 11 | 11 | 0 | 4 | | | | 7 | | |
+| server `diagnostics.rs` | 8 | 8 | 0 | 5 | | | 3 | | | |
+| server `error.rs` | 3 | 3 | 0 | | | | 3 | | | |
+| server `events.rs` | 15 | 15 | 0 | | | | | 13 | 2 | |
+| server `events/coalesce.rs` | 16 | 16 | 0 | | | | | | 1 | 15 |
+| server `fake_broker.rs` | 28 | 28 | 0 | | 28 | | | | | |
+| server `lean.rs` | 14 | 14 | 0 | | 14 | | | | | |
+| server `lifecycle.rs` | 21 | 21 | 0 | 20 | | | | | 1 | |
+| server `reply.rs` | 2 | 2 | 0 | | | | | 2 | | |
+| server `secure.rs` | 12 | 12 | 0 | 9 | | | | 3 | | |
+| server `services.rs` | 26 | 26 | 0 | | 26 | | | | | |
+| server `supervisor.rs` | 34 | **32** | 2 | 17 | | 3 | | 12 | | |
+| server `supervisor/context.rs` | 12 | 12 | 0 | 12 | | | | | | |
+| server `supervisor/runtime.rs` | 24 | 24 | 0 | 7 | | | | 17 | | |
+| server `supervisor/shutdown.rs` | 37 | 37 | 0 | | | 4 | | 33 | | |
+| server `supervisor/start.rs` | 75 | 75 | 0 | | | | | 30 | | 45 |
+| server `supervisor/test_support.rs` | 10 | 10 | 0 | | 10 | | | | | |
+| server `supervisor/transport.rs` | 4 | 4 | 0 | 2 | | | | 2 | | |
+| server `tasks.rs` | 10 | 10 | 0 | | | | | 2 | | 8 |
+| server `transfer.rs` | 4 | 4 | 0 | | | | | 2 | 2 | |
+| server `wire_limits.rs` | 6 | 6 | 0 | | | 6 | | | | |
+| **total** | **776** | **745** | **31** | **233** | **170** | **13** | **21** | **199** | **17** | **92** |
+
+### C — re-audited, and three corrections
+
+The audit is mechanical (`cfg_audit.py` walks each dark row's attribute ancestry);
+the manual part is only where a row is *outside* a gate and still unreachable.
+Round 12 re-ran it on the final snapshot: 223 rows sit inside a
+`#[cfg(any(test, feature = "test-support"))]` item or the bare `feature =
+"test-support"` form (`lifecycle.rs:63–84`), plus 10 C-by-reachability rows =
+**233**. Four of `lean.rs`'s gated rows are counted under D because the whole
+file is fixture code — the same treatment `fake_broker.rs` and `services.rs` get.
+
+| file | rows | count | mechanism |
+|---|---|---:|---|
+| `commands.rs` | 75–77, 423–439 | 20 | `contains_command` and the `command_loop` wrapper, feature-only. **Correction:** the wrapper is not this lane's seam — its only caller is `host/src/remote/commands.rs:42`, so these rows are C *and* OL |
+| `commands.rs` (reachability) | 517, 593, 599, 635, 638, 1393, 1396, 1636–1638 | 10 | see below |
+| `supervisor/context.rs` | 205–216 | 12 | `record_client_identity` behind the feature |
+| `supervisor.rs` | 1119–1137 | 17 | the `RemoteSlotRef` Borrow/`Option` shims, feature-only |
+| `supervisor/runtime.rs` | 247–252, 262 | 7 | `spawn_fixture_task`, `reset_after_shutdown_for_test` |
+| `supervisor/transport.rs` | 95–96 | 2 | the readiness-pause hook; the host lane drives it |
+| `connection.rs` | 23–26 | 4 | `with_root_bundle` |
+| `diagnostics.rs` | 268–272 | 5 | `reset_for_test` |
+| `lifecycle.rs` | 63–84 | 20 | `clear`/`dump` behind the bare feature form |
+| `secure.rs` | 206–212, 245, 537 | 9 | pre-key open, `is_active`, seal passthrough |
+| client `runtime.rs` | 1094–1124, 1487–1521, 1577–1579, 3310–3329, 3358–3364, 3971–3979 | 81 | `*_for_test` accessors and forwarders |
+| client `session.rs` | 577–604, 1590–1596 | 26 | `for_test`, `client_for_test`, `exchange_for_test` |
+| client `transfer.rs` | 533–553 | 20 | `*_for_test` |
+| **total** | | **233** | |
+
+**Correction 1 (§4.13 called six of these B).** `commands.rs:593, 599, 635, 638`
+and `1393, 1396` are the `None` arms of `match state.access_epoch`. `access_epoch`
+is written in exactly one place — `with_access` (`commands.rs:380`, `Some(epoch)`)
+— and the only production construction of a `HandshakeState` is
+`context.rs:180 new_handshake_state` → `HandshakeState::new` (`access_epoch:
+None`) **immediately followed** by `.with_access(epoch)` at
+`supervisor/start.rs:601–607`. A deployed state therefore always carries `Some`;
+reaching these arms would require building one without an epoch, which is the
+§5 seam. They are C by reachability, not B.
+
+**Correction 2.** `commands.rs:1636–1638` is *not* feature-gated: it is the
+`segmented_content` trait default, and every implementor overrides it. It stays C
+by the same reachability argument §4.10 gave it.
+
+**Correction 3 (a row the audit mis-places).** `session.rs:189` is reported inside
+a gate attribute, but it is the closing `}` of the `if let Some(object)` in
+`command_plaintext`; its statement (`:188`) is counted, and the row is a span end.
+It is SE, and the session's C count is the 26 rows §4.13 listed.
+
+The wrappers and forwarders above are the same ones `host` and
+`tests/remote-interop` call (§4.6); nothing was deleted to move a number.
+
+### The other 512 rows, by class
+
+**OL — 13.** `supervisor.rs:591–593` (`forget_device`; `host/src/remote/mod.rs:92`,
+`remote/commands.rs:5599`), `shutdown.rs:253–255, 257`
+(`notify_mobile_disconnect`; `host/src/remote/supervisor/shutdown.rs:41`, reached
+from `desktop/src-tauri/src/{windows,macos,linux}_power.rs`), `wire_limits.rs:20–25`
+(`messages_vec`; `host/src/business/history.rs:178`).
+
+**NC — 21.** `diagnostics.rs:262–264` (`impl Default`, every caller uses `new()`),
+`error.rs:26–28` (`impl From<String>`, no `?` on a `String` in the crate), client
+`host.rs:19–28, 40–44` (the redacting `Debug` impls of `Claimed`/`Refreshed`; the
+§4.13 grep found no formatter in the workspace). §4.13 summed these three groups
+as 10; 3 + 3 + 15 is 21, and the groups themselves are unchanged.
+
+**SE — 17.** server `commands.rs` 343, 676; `events.rs` 78–79; `coalesce.rs` 224;
+`lifecycle.rs:161`; `transfer.rs` 83, 163; client `runtime.rs` 1646, 2059, 2341,
+3078, 3221, 3444; `session.rs` 189, 626; `tasks.rs:42`. Each is a brace or the
+span end of an `if`/match arm whose statement is counted — `session.rs:626` is
+`matches!(`'s continuation line, the macro-attribution artifact §4.13 names.
+
+**EE — 199**, clustered (each cluster's control is the sibling row in the same
+function that *is* counted):
+
+| file:rows | count | mechanism |
+|---|---:|---|
+| client `runtime.rs` 479–483, 725–731 | 10 | `attach_stream` / `apply_visible_lane` stream-error arms: a broker that accepts the attach and then fails the subscription |
+| client `runtime.rs` 1248, 1267, 3450 | 3 | `peer_not_connected` guards in `transfer_session`, `check_transfer`, `request_at` — the call above them already required a live session |
+| client `runtime.rs` 1324–1369 (9 of 9) | 9 | the shutdown budget's three timeouts and the `cleanup_timed_out` error: needs a task that does not end or a socket that does not close |
+| client `runtime.rs` 1856–1858, 2878–2880 | 6 | `clear_secret` / `leave` failure log lines |
+| client `runtime.rs` 2037, 2079, 2127, 2153, 2289, 2343 | 6 | rotation-worker early returns: an attempt in flight at the moment of the fold, a book that lost a live host, a stopped generation |
+| client `runtime.rs` 2380, 2391, 2442, 2620, 2625 | 5 | `spawn_supervisor` / `spawn_event_stream_capped` races with a stop |
+| client `runtime.rs` 2921 | 1 | `unpair` on a store that no longer holds the record |
+| client `session.rs` 683–684, 746–747 | 4 | subscription-flush and publish timeouts |
+| client `session.rs` 1266, 1280–1288, 1301–1308, 1482–1484 | 15 | a configured root bundle, the non-loopback test-endpoint refusal, the transient/non-transient connect mapping, the handshake's `remote_secure_channel_invalid` |
+| server `commands.rs` 138, 215, 541, 707, 736, 739, 887, 966, 1010, 1448, 1536–1559 | 17 | the §4.13 arms, unchanged: identity/presence without a device id, an epoch that moves between the claim and the check (`707`, `1448`), the resubscribe budget, early returns another arm answers, the reply-slot subscriber vanishing |
+| `connection.rs` 114, 130–138 | 7 | connect failure after a TLS bundle is applied; the transient mapping |
+| `events.rs` 100–132, 163–170 | 13 | publisher window timeout, channel closed mid-batch, a broker that refuses the publish |
+| `supervisor.rs` 381, 612, 631, 649, 696–701, 1230–1233, 1279 | 12 | catalogue-delivery guard, `controlling_pair` with an empty map, claim/control-writer/publish arms a guard already excluded, holder payload with identity |
+| `supervisor/runtime.rs` 49–51, 116, 138–148, 168–170, 205 | 17 | bind-validation default, duplicate-pairing cleanup, revoke-cleanup log, closed-runtime spawn |
+| `supervisor/shutdown.rs` 86, 122, 240–247, 325–359, 417, 461–480 | 33 | revoke queue failure, stop re-entry, the system-resume path (needs an OS power notification), re-pair failures |
+| `supervisor/start.rs` 140–158, 175–195, 219–224, 269–270, 1229–1258 | 30 | admission refused, the cancelled arm, stop/suspend under the lock, `start_failure`, and the cooldown waits (an hour cap or a 60 s+ clock) |
+| `tasks.rs` 43, 128 | 2 | the completion watch ending |
+| `transfer.rs` 68, 137 | 2 | publish failure / reply-to failure in the server's transfer lane |
+| `reply.rs` 100, 103 | 2 | `write_all` / `finish` on a `Vec` writer: a serializer that cannot fail |
+| `transport.rs` 112, 169 | 2 | transport build error edge; the refresh loop's tail |
+
+**B — 92, named** (reachable with today's fixtures; the only class this ledger
+still calls work):
+
+| file | rows | count | state needed |
+|---|---|---:|---|
+| client `transfer.rs` | 179–181 | 3 | chunk publish failure in `send_chunk` (`record_transfer_failure`) |
+| client `transfer.rs` | 212–213 | 2 | a chunk the peer never answers (`remote_download_chunk_missing`) |
+| client `transfer.rs` | 409–413 | 5 | a fetch whose bytes disagree with `info.size` |
+| client `transfer.rs` | 523–528 | 6 | `finish_download` refused after the transfer started (cancel + error) |
+| client `tasks.rs` | 57, 59, 85–87 | 5 | a task whose future panics; the completion watch closing |
+| server `commands.rs` | 710 | 1 | a takeover whose displaced holder is a stale pointer: announce `standby`, then `active` |
+| server `commands.rs` | 761, 815 | 2 | the singleflight path: two commands with the same id in flight |
+| server `events/coalesce.rs` | 275–277, 279, 301, 327–336 | 15 | same-offset fragments; a stall that merges |
+| server `supervisor/start.rs` | 69, 202, 276–277, 295 | 5 | a start with no carried invitation; a non-replace start atop an active runtime; an empty plan; the log line of a refused slot |
+| server `supervisor/start.rs` | 338, 357, 390 | 3 | add-device generation arms |
+| server `supervisor/start.rs` | 429–436 | 8 | a carried invitation on the slot plan (creds from the invitation, code + expiry) |
+| server `supervisor/start.rs` | 583, 621, 653–660, 675 | 10 | `start_slot`'s early returns and the surface it spawns |
+| server `supervisor/start.rs` | 714, 736, 778–779, 806 | 6 | retirement receipt ended; the retiring task; a surface that is `None` |
+| server `supervisor/start.rs` | 864, 874–875 | 3 | `spawn_start_retry` exhausting |
+| server `supervisor/start.rs` | 954, 990, 1010–1014 | 6 | re-arm / restart arms, including `invalid_remote_credential` |
+| server `supervisor/start.rs` | 1077, 1081, 1101, 1105 | 4 | web-reconnect arms (needs `validation_enabled()` + a failing `bind_validation`) |
+| server `supervisor/start.rs` | 1154 | 1 | pinned: `pairing::error_code` maps only five variants (§4.11) |
+| server `supervisor/start.rs` | 1177, 1185 | 2 | generation-watch re-entry |
+| server `tasks.rs` | 57–58, 81–83, 91–93 | 8 | a task that panicked; the watcher closed before the join |
+
+### What this ledger claims
+
+1. **Every one of the 745 rows has exactly one class**, and the assignment is
+   checked by the script that prints the table (`final_classes.py` exits non-zero
+   on a row with no class or two), not by a prose reading of row lists.
+2. **A is empty.** The one missing capability this round needed is in the fixture,
+   and the 31 rows behind it are closed with `opened=0`. The remaining classes are
+   C (233), D (170), OL (13), NC (21), EE (199), SE (17) and B (92).
+3. **B is the only work left, and it is named by state**, not by line: 21 rows on
+   the client side (transfer failures, a panicking task) and 71 on the server
+   (slot-plan and start arms, singleflight, duplicate replies, coalescing).
+   Nothing was relabelled to make the ledger look closed: six rows moved from
+   §4.13's B to C this round *with* the constructor evidence above, and the other
+   92 stayed B rather than being called EE.
+4. **Nothing was faked.** No `assert!(true)`, no `#[ignore]`, no `--test-threads=1`,
+   no relaxed assertion, no production seam added to light a row. The new fixture
+   capability is exercised by nine tests that assert behaviour a device can
+   observe: bytes that stay off the JSON, a continuation that disagrees about the
+   page size, a run id on every continuation, a replaced generation whose socket
+   closes, an unreadable seed refused before the handshake, and a first
+   confirmation that displaces a pointer nobody serves.
+
+Recompute (all paths relative to this worktree):
+
+```bash
+export PATH=/Users/geilige/.rustup/toolchains/1.99.1-aarch64-apple-darwin/bin:$PATH
+bash target/cov12/lane.sh final                    # after rm -rf target/llvm-cov-target
+python3 target/cov12/count.py target/cov12/final.info            # 1643 / 90337
+python3 scripts/coverage/line-classes.py --default target/cov12/final.info --repo .
+python3 scripts/coverage/line-classes.py --default target/cov12/final.info --repo . \
+    --filter packages/remote-client
+python3 scripts/coverage/line-classes.py --default target/cov12/final.info --repo . \
+    --filter packages/remote-server
+python3 target/cov12/diffdark.py target/cov12/before.info target/cov12/final.info \
+    remote-client/src,remote-server/src                            # closed=31 opened=0
+python3 target/cov12/cfg_audit.py target/cov12/final.info . remote-client/src,remote-server/src
+python3 target/cov12/final_classes.py                             # the table above
+```
+
 ## 5. What was deliberately not done
 
 - **No `assert!(true)`, no `#[ignore]`, no `--test-threads=1`, no relaxed
@@ -1441,3 +1720,22 @@ test that closed zero lines because `async-nats` replays subscriptions on
   `coverage/2026-12/` and nothing was merged or pushed from this session. The
   snapshots it quotes (`target/cov8/before.info`, `target/cov8/r8-final.info`)
   are gitignored and live with the worktree.
+
+- Round 12 did **not** chase the 92 B rows, although each is reachable with the
+  fixtures as they stand. They were named by state instead (transfer failures, a
+  panicking task, the slot-plan arms, singleflight, duplicate replies, coalescing):
+  a round that closes thirty-one A rows by building one fixture capability should
+  not also spend its budget on sixteen unrelated states, and the next round starts
+  from the states rather than from a diff.
+- Round 12 did **not** relabel B as EE to make the ledger read "closed". Six rows
+  moved B → C, with the constructor evidence in §4.14 (`access_epoch` has one
+  writer, and the only production construction is followed by `.with_access`); the
+  rest stayed B.
+- Round 12 did **not** edit the classifier or `docs/testing/coverage-metric.md`,
+  and it did not delete a `*_for_test` forwarder: those are the host lane's call
+  sites (§4.6), and removing them again would be the merge-time break round 5
+  already measured.
+- Round 12's write set was `.worktrees/cov2-rest12`: the nine tests, the fixture's
+  `FrameAnswer` seam, and this ledger. The snapshots it quotes
+  (`target/cov12/{before,final}.info`, `cfg-final.txt`) are gitignored and live
+  with the worktree.

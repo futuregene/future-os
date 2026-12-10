@@ -481,4 +481,134 @@ mod tests {
 
         crate::test_support::restore_env(SANDBOX_MCP_BROKER_ENV, &previous);
     }
+
+    /// A marker is accepted only in the shape the Agent writes it. Anything
+    /// else — a short token pair, a home of the wrong width, a port wider than
+    /// five digits, or port zero — is not a capability at all, and saying so
+    /// here keeps a malformed marker from ever reaching a socket.
+    #[test]
+    fn a_marker_is_accepted_only_in_the_shape_the_agent_writes() {
+        let home = [5u8; HOME_ID_LEN];
+        let tokens = [6u8; TOKEN_LEN * 2];
+        let good = format!(
+            "7000:{}:{}",
+            URL_SAFE_NO_PAD.encode(home),
+            URL_SAFE_NO_PAD.encode(tokens)
+        );
+        let parsed = BrokerAddress::parse(&good).expect("the Agent's own marker parses");
+        assert_eq!(parsed.port, 7000);
+        assert_eq!(parsed.home_id, home);
+        assert_eq!(parsed.tokens, tokens);
+
+        let (port, rest) = good.split_once(':').unwrap();
+        let (home_text, token_text) = rest.split_once(':').unwrap();
+        assert!(
+            BrokerAddress::parse(&format!(
+                "{port}:{home_text}:{}",
+                &token_text[..token_text.len() - 1]
+            ))
+            .is_none(),
+            "a token pair one byte short is not a marker"
+        );
+        assert!(
+            BrokerAddress::parse(&format!(
+                "{port}:{}:{token_text}",
+                &home_text[..home_text.len() - 1]
+            ))
+            .is_none(),
+            "a home one byte short is not a marker"
+        );
+        assert!(
+            BrokerAddress::parse(&format!("123456:{home_text}:{token_text}")).is_none(),
+            "a port wider than five digits is rejected before it is parsed"
+        );
+        assert!(
+            BrokerAddress::parse(&format!("0:{home_text}:{token_text}")).is_none(),
+            "port zero names no listener"
+        );
+    }
+
+    /// A shell torn down after the handshake but before its registration is
+    /// admitted must be told so, and the write must not land: the answer is the
+    /// refusal, not a silent success, so a caller can retry against a new shell.
+    #[tokio::test]
+    async fn a_shell_that_has_ended_is_told_so_instead_of_writing() {
+        let _home = crate::test_support::TestHome::new();
+        let root = crate::utils::future_home();
+        std::fs::create_dir_all(&root).unwrap();
+        let broker = McpBroker::start(root.clone()).await.unwrap();
+        let address = BrokerAddress::parse(broker.env_value().to_str().unwrap()).unwrap();
+
+        let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, address.port))
+            .await
+            .unwrap();
+        stream
+            .write_all(&address.tokens[..TOKEN_LEN])
+            .await
+            .unwrap();
+        let mut proof = [0; TOKEN_LEN];
+        stream.read_exact(&mut proof).await.unwrap();
+        assert!(token_matches(&proof, &address.tokens[TOKEN_LEN..]));
+        let mut broker_home = [0; HOME_ID_LEN];
+        stream.read_exact(&mut broker_home).await.unwrap();
+        assert_eq!(broker_home, address.home_id);
+
+        // The shell ends inside the window between the handshake and admission.
+        broker.active.store(false, Ordering::Release);
+        let body = serde_json::to_vec(&McpMutation::Remove {
+            name: "late".into(),
+        })
+        .unwrap();
+        stream.write_u32(body.len() as u32).await.unwrap();
+        stream.write_all(&body).await.unwrap();
+        let len = stream.read_u32().await.unwrap() as usize;
+        let mut error = vec![0; len];
+        stream.read_exact(&mut error).await.unwrap();
+        assert_eq!(
+            String::from_utf8(error).unwrap(),
+            "the FutureOS sandbox shell has ended"
+        );
+        assert!(
+            !root.join("mcp").join("mcp.json").exists(),
+            "the late registration was refused, not applied"
+        );
+    }
+
+    /// The answer frame is capped before it is read: a listener that announces
+    /// more than the protocol allows is a failed exchange, not a body the client
+    /// should try to consume.
+    #[tokio::test]
+    async fn an_answer_frame_past_the_limit_fails_the_exchange() {
+        let _home = crate::test_support::TestHome::new();
+        let root = crate::utils::future_home();
+        let home_id = home_id(&root);
+        let tokens = [3u8; TOKEN_LEN * 2];
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut supplied = [0; TOKEN_LEN];
+            stream.read_exact(&mut supplied).await.unwrap();
+            assert_eq!(&supplied[..], &tokens[..TOKEN_LEN]);
+            stream.write_all(&tokens[TOKEN_LEN..]).await.unwrap();
+            stream.write_all(&home_id).await.unwrap();
+            stream.write_u32((MAX_RESPONSE + 1) as u32).await.unwrap();
+        });
+
+        let previous = std::env::var_os(SANDBOX_MCP_BROKER_ENV);
+        std::env::set_var(
+            SANDBOX_MCP_BROKER_ENV,
+            format!(
+                "{port}:{}:{}",
+                URL_SAFE_NO_PAD.encode(home_id),
+                URL_SAFE_NO_PAD.encode(tokens)
+            ),
+        );
+        assert_eq!(
+            verify_mcp_broker().await.unwrap_err(),
+            "could not contact the FutureOS sandbox MCP broker"
+        );
+        server.await.unwrap();
+        crate::test_support::restore_env(SANDBOX_MCP_BROKER_ENV, &previous);
+    }
 }
