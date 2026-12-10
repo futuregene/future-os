@@ -429,6 +429,59 @@ async fn removals_report_what_the_agent_did() {
         .is_empty());
 }
 
+#[tokio::test]
+async fn provider_removal_distinguishes_an_unknown_id_a_refusal_and_a_success() {
+    let _guard = crate::test_env::lock_env().await;
+
+    let agent = MockAgent::respond("list_providers", VIEW);
+    let addr = spawn_mock(agent.clone()).await;
+    let _env = env_for(&addr);
+    let (out, _cap) = Output::memory();
+    let error = provider_remove(&["nosuch".to_string()], &out)
+        .await
+        .expect_err("an unknown provider is not removed");
+    assert_eq!(error, "provider `nosuch` is not configured.");
+    assert!(agent.seen_of("delete_provider").is_empty());
+    drop(_env);
+
+    let mut refused = MockAgent::respond("list_providers", VIEW);
+    refused.fail_types.insert("delete_provider".to_string());
+    let addr = spawn_mock(refused).await;
+    let _env = env_for(&addr);
+    let (out, _cap) = Output::memory();
+    let error = provider_remove(&["acme".to_string()], &out)
+        .await
+        .expect_err("the Agent refused the delete");
+    assert_eq!(error, "failed to remove `acme`: boom");
+    drop(_env);
+
+    let agent = MockAgent::respond("list_providers", VIEW);
+    let addr = spawn_mock(agent.clone()).await;
+    let _env = env_for(&addr);
+    let (out, cap) = Output::memory();
+    provider_remove(&["acme".to_string()], &out)
+        .await
+        .expect("the configured provider is removed");
+    let deleted = agent.seen_of("delete_provider");
+    assert_eq!(deleted.len(), 1, "{deleted:?}");
+    assert!(stdout(&cap).contains("acme"), "{}", stdout(&cap));
+}
+
+#[test]
+fn model_defaults_and_numeric_refusals_are_explicit() {
+    let bare = provider_model_from_view(&json!({"id": "bare"}));
+    assert_eq!(bare.modalities, ["text"]);
+    assert_eq!(bare.reasoning, Some(true));
+
+    let error = parse_positive_int("--context-window", "0").unwrap_err();
+    assert_eq!(error, "--context-window must be positive, got 0");
+    let error = parse_price("--input-cost", "-1").unwrap_err();
+    assert_eq!(
+        error,
+        "--input-cost must be a non-negative number, got `-1`"
+    );
+}
+
 /// An invented flag must fail loudly, never be dropped: the whole point of the
 /// shared parser is that a typo cannot look like a successful write.
 #[tokio::test]
