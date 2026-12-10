@@ -3932,11 +3932,6 @@ mod tests {
 pub mod testing {
     use super::*;
     pub const BACKLOG_CAPACITY: usize = EVENT_BACKLOG_CAPACITY;
-    pub async fn visibility_change(
-        visible: &mut tokio::sync::watch::Receiver<Option<String>>,
-    ) -> Option<String> {
-        super::visibility_change(visible).await
-    }
     pub async fn apply_visible_lane(
         lane: &session::EventLane,
         installed: &mut session::EventsSubscription,
