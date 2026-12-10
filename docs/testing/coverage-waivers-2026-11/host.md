@@ -2976,3 +2976,97 @@ panicked at `verify_e2e.rs:298` — `connect to the broker`, 0.02 s, both tests.
 Restarting the broker and re-running is the correct response. It is an ordering
 hazard in the recipe, not a defect in either test, and the recipe in
 `coverage/2026-12/host38/run.txt` now says so.
+
+---
+
+## 31. Round 30 — the "needs a DB snapshot" class, checked as a tool
+
+Round 19 filed `remote_host/catalog.rs` (83), `remote_host/session_files.rs` (66)
+and `remote/test_support.rs` (57) under "requires an isolated DB snapshot". That
+label is a statement about CI, not about the machine, and the same check as round
+29 settles it per file.
+
+### 31.1 Result
+
+| tree | executable | `DA:0` |
+|---|---|---|
+| host38 @ `5c119cf65` | 86 727 | 1 431 |
+| **host39 @ this round** | **86 757** | **1 346** |
+
+| file | exec | `DA:0` |
+|---|---|---|
+| `remote_host/catalog.rs` | 776 → 806 | 83 → **5** |
+| `remote_host/session_files.rs` | 507 → 507 | 66 → **58** |
+| `remote/test_support.rs` | 2149 → 2149 | 57 → 57 |
+
+`scheduler.rs` read 16 again this run on unchanged source — the OPEN row of §30.2,
+and the ±1 floor it puts on a single-run total.
+
+### 31.2 catalog: a harness, not a snapshot
+
+The 83 lines were one `#[ignore]`d test whose own doc says it seeds six hundred
+conversations and therefore belongs to a deliberate measurement. It needs nothing
+the module does not already build: run alone it prints
+
+```
+uncached n=200 median=22.6 ms   cached n=200 median=0.94 ms   (same checksum)
+uncached x8 n=400 median=185.9 ms   cached x8 n=400 median=6.3 ms
+```
+
+and passes in 14.83 s (`coverage/2026-12/host39/run.txt`). Seventy-seven lines
+close with it. The five that remain are named:
+
+- **`145`, `160`** — the snapshot is present but must not be served (another
+  pairing's entry, or one aged past `SNAPSHOT_REUSE`). Every leg in the existing
+  tests leaves a write pending when it reads last, and a pending write skips the
+  cache block, so the arm is reachable and unreached. The missing legs are one
+  `take_catalog_dirty()` before a read for another pairing, and — for workspaces —
+  the same plus a sleep past the window. **OPEN**, cheapest next round.
+- **`339`** — the shelved-read loop's continuation brace: needs one shelved page
+  of more than a hundred threads. **OPEN**.
+- **`894-895`** — the `assert!` message arguments of the window test. They
+  evaluate only on failure; covering them means breaking the invariant. **C**.
+
+A new test, `a_workspace_pull_reuses_the_tick_but_only_inside_its_window`, is what
+turned 160's sibling (the hit branch, `158`) and the post-write leg from dark to
+covered: `workspaces_cached` is the other half of the pull path and had no test at
+all.
+
+### 31.3 session_files: a test defect, found by asking why the lines were dark
+
+Two thirds of the 66 were the second harness, `plain_directory_first_page_cost`,
+which **fails four runs in five on this machine**: the page costs 5.15–5.28 ms
+against a readdir floor of 1.87–2.08 ms and the assertion is
+`big_ms <= floor_ms * 2.5`. A machine-relative budget tuned on a faster disk.
+Weakening it is what this lane forbids and citing it would mean citing a red run,
+so it is **C**, with the five-run distribution in `run.txt`, and a flake report for
+the lane that owns those.
+
+The other eight were not infrastructure at all.
+`a_large_directory_pages_without_repeating_or_skipping` walked with `first()`,
+which asks for `DEFAULT_PAGE_SIZE`; its directory holds 27 entries, so the first
+answer was the whole listing with `next_cursor: None`, the loop broke immediately,
+and both paging arms never ran. **The test named the paging contract and never
+paged** — it re-read the single-shot listing and compared it with itself. The walk
+now starts with `opening(&root, 7)`, so the first answer is a real page of seven
+and the cursor, last-page and concatenation checks run as written. No assertion was
+changed. What is left there: `302` (`file_type()` failing mid-readdir), `372` (a
+path that is neither file nor directory), and the ratio harness.
+
+### 31.4 test_support: priced, not chased
+
+All 57 lines are fixture surface: helpers with no caller in the suite
+(`current_fixture`, `access_diagnostics`, `RecordingSink::is_empty`), a
+supervisor-ownership arm (`230`), probe and session reply arms (`1170`,
+`1187-1262`), a recording ring's `pop_front` at capacity (`1550`), a truncation
+ellipsis (`1592`), a teardown `abort` (`2075-2076`), and four `assert!` message
+arguments. A test whose only subject is the test harness would raise the number and
+measure nothing.
+
+### 31.5 Recipe pitfall, recorded because it cost a re-run
+
+A source edit between the suite and the per-case runs invalidates the accumulated
+profiles: after adding one test and rebuilding, the old `.profraw` files no longer
+mapped to the new binary and `catalog.rs` read 83 → 405 until every `*.profraw`
+was deleted and the whole measurement re-run with a single binary. Never merge
+profiles across a rebuild.
