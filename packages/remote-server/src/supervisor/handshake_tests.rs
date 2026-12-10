@@ -642,3 +642,82 @@ async fn a_confirmation_the_store_refuses_is_answered_with_the_store_error() {
     server.stop();
     server.shutdown(Duration::from_secs(2)).await.unwrap();
 }
+
+/// The pending-challenge table is bounded, and the bound is answered with
+/// silence rather than by evicting a challenge a device is still holding.
+///
+/// A device that never confirms leaves its challenge behind for thirty seconds;
+/// a client that opens thirty-three of them must not make this machine hold more
+/// than the cap. The thirty-third is not refused by name — there is no field to
+/// name — so the assertion is the absence of an answer, and the control is that
+/// the challenges already held still confirm.
+#[tokio::test]
+async fn a_handshake_past_the_pending_cap_is_not_offered_a_challenge() {
+    const CAP: usize = 32;
+    let broker = FakeBroker::start().await;
+    let creds = legacy_pairing(&broker, "pair_cap");
+    let server = serve(&broker, creds.clone()).await;
+    broker
+        .wait_for_sub("p.pair_cap.cmd.>", Duration::from_secs(10))
+        .await;
+    let client = async_nats::connect(broker.url()).await.unwrap();
+
+    let mut held = None;
+    for index in 0..CAP {
+        let device = Device::new(&format!("dev_cap_{index}"));
+        let answer = request(&client, &creds.pair_id, handshake_command(&creds, &device)).await;
+        assert_eq!(
+            answer["success"], true,
+            "challenge {index} refused: {answer}"
+        );
+        let nonce = answer["data"]["desktopNonce"].as_str().unwrap().to_string();
+        let bridge = answer["data"]["bridgeInstanceId"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        held = Some((device, nonce, bridge));
+    }
+    let (held_device, held_nonce, held_bridge) = held.expect("the cap was filled");
+
+    let overflow_subject = "reply.cap.overflow";
+    let overflow = Device::new("dev_cap_overflow");
+    client
+        .publish_with_reply(
+            format!("p.{}.cmd.handshake", creds.pair_id),
+            overflow_subject.to_string(),
+            serde_json::to_vec(&handshake_command(&creds, &overflow))
+                .unwrap()
+                .into(),
+        )
+        .await
+        .expect("the fixture broker accepts the publish");
+    client.flush().await.expect("the publish is flushed");
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert!(
+        broker.published_on(overflow_subject).is_empty(),
+        "a handshake past the cap must not be answered at all"
+    );
+
+    // The control: a challenge the table already holds still confirms, so the
+    // silence above is the cap and not a dead command loop or a lost reply.
+    let signed = transcript(&creds, &held_bridge, &held_device, &held_nonce);
+    let confirmed = request(
+        &client,
+        &creds.pair_id,
+        json!({
+            "type": "pair_handshake_confirm",
+            "pairId": creds.pair_id,
+            "deviceId": held_device.device_id,
+            "desktopNonce": held_nonce,
+            "clientSignature": URL_SAFE_NO_PAD.encode(
+                held_device.key.sign(signed.as_bytes()).expect("a seed-derived key signs")
+            ),
+        }),
+    )
+    .await;
+    assert_eq!(
+        confirmed["success"], true,
+        "a challenge the table still holds must confirm: {confirmed}"
+    );
+    server.stop();
+}
