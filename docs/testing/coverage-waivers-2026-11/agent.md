@@ -3961,12 +3961,16 @@ not the result of running the delivered tree and classifier again. This round th
 before and after itself, on `1a4631ce7` and then on `443b74c90`, with rustc 1.99.1, macOS arm64,
 `HOME=target/test-home`, `ulimit -n 8192`, all `CARGO*` target overrides and `RUSTFLAGS` unset, and no
 ignored tests. Every quoted lcov was produced with `--repo` pointing at this worktree.
-The reproducibility artifacts are `target/cov37-before/{lib,all12}.{info,json}` and
-`target/cov37-final/{lib,all12}.{info,json}`; the complete suite logs are beside them, and the old-vs-new
-classifier controls are `target/cov37-before/*-oldclass.json` and
-`target/cov37-final/*-oldclass.json`. Recompute either current-classifier row with
-`python3 scripts/coverage/line-classes.py --default <after.info> --filter agent/src --repo
-/Users/geilige/future-os/.worktrees/cov2-agent37 --per-file --json <out.json>`.
+The original `target/cov37-before` and `target/cov37-final` raw files were removed by an external
+`target/` cleanup after the paired counts and row diffs above had been recorded; this section is the
+durable account of those sets. A later independent `--lib` repeat on the delivered tree is preserved
+outside `target/` as `coverage/2026-12/agent2r37/repeat-lib.{info,json,log}` and is green at 3 344
+passed / 0 failed / 7 ignored. It reads 1 532 / 51 692 (three rows of the known band above the paired
+after), and **all 35 directly attributable rows are covered in it**. Recompute that repeat with
+`python3 scripts/coverage/line-classes.py --default coverage/2026-12/agent2r37/repeat-lib.info
+--filter agent/src --repo /Users/geilige/future-os/.worktrees/cov2-agent37 --per-file --json
+coverage/2026-12/agent2r37/repeat-lib.json`. The repeat corroborates the named rows; it does not replace
+the paired before/after reading with a more convenient one.
 
 | reading | before | after | delta | coverage after |
 |---|---:|---:|---:|---:|
