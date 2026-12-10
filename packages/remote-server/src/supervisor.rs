@@ -1517,6 +1517,9 @@ mod catalog_tests;
 mod catalog_delta_tests;
 
 #[cfg(test)]
+mod catalog_loop_failure_tests;
+
+#[cfg(test)]
 mod departure_tests;
 
 #[cfg(test)]

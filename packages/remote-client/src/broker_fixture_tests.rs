@@ -89,6 +89,13 @@ pub(crate) struct Desktop {
     /// When set, a pull is answered with a refusal instead of bytes: the host
     /// declining to serve, which is what a transfer's release path exists for.
     pub pull_refusal: StdMutex<Option<String>>,
+    /// Command types this host accepts and then never answers.
+    ///
+    /// A host that is busy is not a host that is gone: the command is served by
+    /// the *connection*, and only the answer is missing. That is the state a
+    /// request deadline exists for, and the one a fixture that always replies
+    /// cannot produce.
+    pub silent: StdMutex<Vec<String>>,
 }
 
 impl Desktop {
@@ -195,6 +202,7 @@ impl Fixture {
             served: StdMutex::new(HashMap::new()),
             uploaded: StdMutex::new(HashMap::new()),
             pull_refusal: StdMutex::new(None),
+            silent: StdMutex::new(Vec::new()),
         });
 
         let mut lane = nats
@@ -313,6 +321,17 @@ impl Fixture {
                 if command["type"] == "secure_ready" {
                     let _ = answering.activate(&reply);
                 }
+                // A host this fixture was told to leave unanswered: the command
+                // reached it (it is recorded above) and no reply leaves.
+                if recorded
+                    .silent
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|silent| command["type"].as_str() == Some(silent.as_str()))
+                {
+                    continue;
+                }
                 let served = host(&recorded, &subject, &command)
                     .unwrap_or_else(|| json!({ "served": true }));
                 let body = json!({ "success": true, "data": served });
@@ -384,9 +403,26 @@ pub(crate) struct BrokerHost {
     pub upserted: AtomicUsize,
     /// A store that refuses the rotated grant: the retry rung's subject.
     pub refuse_updates: std::sync::atomic::AtomicBool,
+    /// A store that cannot write the rotated grant at all. Separate from
+    /// [`Self::refuse_updates`] because the two are different answers: `false`
+    /// is "another writer got there first" (the ordinary `Ok(_)` arm), and an
+    /// `Err` is a disk that could not be written — the arm that has to defer and
+    /// keep serving the old grant.
+    pub fail_updates: std::sync::atomic::AtomicBool,
+    /// A platform that cannot answer a mint. `None` is a platform that works,
+    /// which is every test that is not about the failure arm.
+    pub refresh_error: StdMutex<Option<String>>,
     /// Where a refresh says the relay is. The book's own address is not used:
     /// a fresh pairing refreshes *before* anything is stored.
     pub nats_url: StdMutex<String>,
+    /// A store that cannot be read at all, and how many reads were asked for.
+    ///
+    /// A locked or half-written credential file answers `Err` from `load`, and
+    /// the offline renewal pass is the one caller whose whole input is that
+    /// read: it has no grant to renew and nothing to compute from. The counter
+    /// is what tells "it looked and could not read" from "it never looked".
+    pub fail_load: std::sync::atomic::AtomicBool,
+    pub load_attempts: AtomicUsize,
 }
 
 impl BrokerHost {
@@ -410,7 +446,11 @@ impl BrokerHost {
             claimed: StdMutex::new(None),
             upserted: AtomicUsize::new(0),
             refuse_updates: std::sync::atomic::AtomicBool::new(false),
+            fail_updates: std::sync::atomic::AtomicBool::new(false),
+            refresh_error: StdMutex::new(None),
             nats_url: StdMutex::new(creds_url),
+            fail_load: std::sync::atomic::AtomicBool::new(false),
+            load_attempts: AtomicUsize::new(0),
         })
     }
 
@@ -437,6 +477,12 @@ impl ClientHost for BrokerHost {
         "cmd_fixture".into()
     }
     fn load(&self) -> Result<PeerBook, crate::Error> {
+        self.load_attempts.fetch_add(1, Ordering::SeqCst);
+        if self.fail_load.load(Ordering::SeqCst) {
+            return Err(crate::Error::Message(
+                "the fixture store cannot be read".into(),
+            ));
+        }
         Ok(self.book.lock().unwrap().clone())
     }
     fn upsert(&self, creds: PeerCreds) -> Result<(), crate::Error> {
@@ -454,6 +500,11 @@ impl ClientHost for BrokerHost {
     ) -> Result<bool, crate::Error> {
         self.updates.fetch_add(1, Ordering::SeqCst);
         *self.refreshed.lock().unwrap() = Some(fresh.clone());
+        if self.fail_updates.load(Ordering::SeqCst) {
+            return Err(crate::Error::Message(
+                "the fixture store cannot be written".into(),
+            ));
+        }
         if self.refuse_updates.load(Ordering::SeqCst) {
             return Ok(false);
         }
@@ -534,6 +585,9 @@ impl ClientHost for BrokerHost {
     fn refresh<'a>(&'a self, _: &'a PeerCreds) -> BoxFuture<'a, Result<Refreshed, crate::Error>> {
         async move {
             self.refreshes.fetch_add(1, Ordering::SeqCst);
+            if let Some(error) = self.refresh_error.lock().unwrap().clone() {
+                return Err(crate::Error::RemoteTransport(error));
+            }
             if let Some(answer) = self.refreshed_answer.lock().unwrap().clone() {
                 return Ok(answer);
             }
