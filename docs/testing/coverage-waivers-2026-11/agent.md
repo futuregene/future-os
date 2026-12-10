@@ -1611,12 +1611,55 @@ closed 6/opened 6, i.e. the same rows after the shift.
 168.53 s / rc=0. The first `fmt --check` failed inside the new test (a wrapped comment), fixed before
 the second pass — which is why the recorded gate run is the second one.
 
-## Waived (251 rows, re-derived from `final24.info`)
+## 2026-12 round 25: a claim refuted by measurement, then the arm that was really dark
+
+**The first target did not exist.** Round 24 left `807-815` dark as "the arm where `contains` itself
+fails". A test that shuts the session manager down does produce that failure deterministically —
+`storage_cancellable` asserts `!self.stopping` before returning the cached store — and the test passed.
+The directed instrumented run then reported `807-813` as **already 1**, and so did `final22` and
+`final23`: the full suite has covered that arm since round 22. The test was **deleted** (a green test
+that closes no row is exactly what this lane refuses to keep), and the state it used was kept only as a
+proof for the waiver below: a shutdown-raced call answers `session_storage_unavailable` from an earlier
+gate and never reaches line 1110.
+
+**The real dark block was the other side of the same command.** `get_session_entries` has two reads: a
+bounded page (its load-failure arm sits at `1098` and is covered) and the **unbounded compatibility
+read**, whose load-failure arm at `1127-1133` had never run. Closed `1127-1133` (7 rows).
+
+**The test cannot pass on an empty history.** An unreadable transcript reported as `entries: []` is
+indistinguishable from a silent session, so the assertions are: the format probe succeeds (the failure
+is the load, not the store), `success=false` with `session_history_unreadable`, the message names the
+load, and `data.entries` is absent rather than empty. The damage used is the one round 24 measured —
+`UPDATE entries SET metadata_json='[]'` — which is a torn write, not an invented state: the schema only
+requires valid JSON.
+
+**W23 (1 row) instead of a manufactured state.** `1115` is the `storage_format` probe's error arm. It
+fires only when `storage()` succeeded — store cached, manager not `stopping` — while `db.fence` failed.
+`Manager::shutdown` stores `stopping` *before* closing the worker, and the command's earlier gate answers
+first (measured above), so the only remaining window is a dead db worker under a live manager, which has
+no injection seam. Closing just the worker while leaving the manager alive would be a state production
+cannot reach, so the row is waived with a falsifier: any call returning `session_history_unreadable`
+with a store-level message while the manager is live.
+
+**Still dark in this file, classified rather than waived:** `849`, `998`, `1051`, `1074` are tracing
+argument rows (the class round 13 established: callsite interest is cached from the global dispatcher, so
+the field expressions are never built); `822` is the short-circuited second operand of `is_new && …`;
+`1058-1063` sit behind `nfs_creation`, which is now reachable — `StorageMode::read_home` reads
+`<home>/storage-mode` — so that block is a candidate for a future round, not a waiver.
+
+**Measurement.** `final25.info` (delivered tree) reads `DA:0` **1789** over 99505 executable rows with
+`session_lifecycle.rs` closed 7 `[1127-1133]`, opened 0. The band moved the other way — `mcp_storage.rs`
+closed 1 opened 3, `rules.rs` opened 4, `llm/mod.rs:634` and `maintenance.rs:154` opened — so **this
+round's attributable count is 7**. W23 makes the checkers read 245 dark rows + 7 assertion arms = **252**
+exempted, **1537** open.
+
+## Waived (252 rows, re-derived from `final25.info`)
 
 The header number is no longer the sum of the `lines` column: it is what the two checkers read out of
-the lcov. `waiver-check.py` re-derives **244** dark rows across W1–W22 and `arms-check.py`
-re-derives **7** for the assertion-arm class (row 11), so 244 + 7 = **251** of 1788 `DA:0` rows are
-exempted on macOS and **1537** are open. Round 24 added no waiver: its seven rows were closed by a test
+the lcov. `waiver-check.py` re-derives **245** dark rows across W1–W23 and `arms-check.py`
+re-derives **7** for the assertion-arm class (row 11), so 245 + 7 = **252** of 1789 `DA:0` rows are
+exempted on macOS and **1537** are open. Round 25 added W23 (1 row, the format probe behind a dead db
+worker) and closed 7 rows with a test. Round 24 added no waiver: its seven rows were closed by a test
 instead. Round 23 added W22 (8 rows, brace/continuation attribution); the three rows it deliberately
 left dark are named in its section. Round 22 pruned 24 rows that landed tests now cover (a waiver
 a test disproves is withdrawn) and added W21 (8 rows), so "declared" and "dark" are now the same set —
