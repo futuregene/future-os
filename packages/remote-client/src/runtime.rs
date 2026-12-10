@@ -1087,30 +1087,6 @@ impl Client {
             .store(true, std::sync::atomic::Ordering::Relaxed);
     }
     #[cfg(any(test, feature = "test-support"))]
-    pub async fn take_session_for_test(&self, desktop: &str) -> Option<Arc<PeerSession>> {
-        self.inner.state.lock().await.live.remove(desktop)
-    }
-    #[cfg(any(test, feature = "test-support"))]
-    pub async fn stamp_live_for_test(
-        &self,
-        desktop: &str,
-        data: Value,
-    ) -> Result<Value, crate::Error> {
-        self.stamp_live(desktop, data).await
-    }
-    #[cfg(any(test, feature = "test-support"))]
-    pub async fn stream_attaches_for_test(
-        &self,
-        session: &PeerSession,
-        emitter: Emitter,
-        desktop: &str,
-        visible: Option<&str>,
-    ) -> bool {
-        attach_stream(session, emitter, desktop, visible)
-            .await
-            .is_some()
-    }
-    #[cfg(any(test, feature = "test-support"))]
     pub async fn spawn_fixture_stream(
         &self,
         session: Arc<PeerSession>,
@@ -3979,3 +3955,7 @@ mod ownership_tests;
 #[cfg(test)]
 #[path = "runtime_policy_tests.rs"]
 mod policy_tests;
+
+#[cfg(all(test, not(miri)))]
+#[path = "runtime/push_backlog_tests.rs"]
+mod push_backlog_tests;
