@@ -9,11 +9,12 @@ main-thread driver `cargo llvm-cov -p futureos --test gui_main_thread_drive`. Th
 single target, so this is the whole crate's unit-test surface — there are no integration
 binaries beyond the driver.
 
-**Last measurement**: round 15 (2026-12-10) on branch `test/cov2-tauri6` at `fdcaa679c` + this
-round's tests — **600 → 560** `DA:0` (§11), both legs, `FUTUREOS_DRIVE_SETTLE_SECS=70` +
-`FUTUREOS_DRIVE_RECOVERY_SECS=45`. The 600 it starts from is round 14's 592 (§10) plus the eight
-`agent_supervisor.rs` quit-path lines §9.2/§10.1 name, dark again on this tree (§11.1) — the lane's
-numbers are comparable within one tree only. Round 13 (2026-12-09, `4a24f744d`) read **655 → 625** (§9); its 625 is 7 above this round's *before*
+**Last measurement**: round 16 (2026-12-10) on branch `test/cov2-tauri7` at `800abdd89` + this
+round's tests — **560 → 551** `DA:0` (§12), both legs, `FUTUREOS_DRIVE_SETTLE_SECS=70` +
+`FUTUREOS_DRIVE_RECOVERY_SECS=45`. The 560 it starts from is round 15's `final.info` line for line
+(§12.1), so this delta is code; §11.1's fluctuation (the eight `agent_supervisor.rs` quit-path lines)
+was dark in both runs and cancels. Round 15 (2026-12-10) read **600 → 560** (§11) from a 600
+baseline that sits 8 above round 14's 592 (§10) for those same eight lines. Round 13 (2026-12-09, `4a24f744d`) read **655 → 625** (§9); its 625 is 7 above this round's *before*
 on the same knob, for the two interleaving reasons §10.1 lists line for line. Round 12's span — the
 lane entered it at **689** and its ladder read 678 / 661 / 655 at the 2 s / 12 s / 70 s points — is
 §8.1. §6 also corrects the command below. The wave 6-11 numbers in §1-§5 came from
@@ -1416,3 +1417,179 @@ same tree, same knob.
 
 Nothing in this round is pushed: the commits stay on `test/cov2-tauri6` for the supervisor to
 merge.
+
+## 12. Round 16 (2026-12-10) — the command shims, and why the cheapest-looking file was the one that could not be driven
+
+Branch `test/cov2-tauri7`, cut `--no-track` from round 15's tip `800abdd89` (round 15 was unmerged:
+`origin/dev-huichen` was at `9025949bc`). Artifacts in `coverage/2026-12/tauri/r7/`: `before.info` /
+`final.info`, `measure.sh`, `gates.sh`, `da0diff.py` (text-aligned), `filezeros.py`, `da0lines.py`,
+and the logs named below.
+
+### 12.1 The baseline was 560, and two of the three `before` runs were not measurements
+
+`before.info` on `800abdd89` reads **560** `DA:0` (14 690 executable lines, 96.188 %) — line for
+line round 15's `final.info`, which is the point of cutting from that tip: the number is
+reproducible *on that tree*, so the round's delta is real and not a knob difference.
+
+Two earlier `before` runs were discarded, and both are worth recording because each has a different
+lesson:
+
+- **leg 2 exited 101 because the tree was dirty.** The first run started on the pristine tree, but
+  this session edited `app.rs`/`remote.rs`/`main.rs` while it was in flight; `cargo llvm-cov` recompiled
+  mid-leg and the new `main.rs` case failed in the headless leg (`dispatch_update_helper` is
+  `#[cfg(feature = "gui")]`, so without the feature the binary never reaches the worker and
+  `Launch::parse` takes over). Executable lines read 14 708 instead of 14 690 — the tree, not the
+  suite — which is how the contamination was caught. **Rule: nothing in `desktop/src-tauri` is
+  edited while `measure.sh` runs**, and the case now carries the `feature = "gui"` gate it was
+  missing.
+- **leg 1 exited 101 on the pristine tree**, 397 passed / 1 failed:
+  `commands::agent::tests::sandbox_maintenance_commands_parse_agent_results` panicked at
+  `commands/agent.rs:417` with `Invalid sandbox probe response: missing field 'available'`. The
+  product `probe_sandbox()` was answered by a mock that did not carry the field, i.e. **another
+  case's `script_mock_agent` answered this one** — the process-wide mock slot the agent-mock
+  fixtures share, the same shape §10.5 records for `remote_peer`. Round 15 measured the same
+  commit green twice, so it is intermittent, not a regression; the log is kept as
+  `before-run.flaked.log`. No assertion was weakened for it: the third run passed and is the
+  measurement.
+
+### 12.2 What moved, by content
+
+`da0diff.py` against `800abdd89`: **cleared 9, newly dark 0** (560 → 551, 14 725 executable lines,
+96.258 %).
+
+| file | before | final | cleared |
+|---|---:|---:|---|
+| `commands/remote.rs` | 8 | **5** | the three device commands' `#[tauri::command]` attribute lines (57, 71, 115) |
+| `main.rs` | 7 | **3** | the update-worker dispatch (34, 36, 37, 38) |
+| `commands/update_journal.rs` | 11 | **9** | `confirm_startup`'s observer-lock open arm (269's guard, 270) |
+
+- **`remote.rs`** — `async_command_wrapper_rejects_malformed_body` listed only `remote_start`, so
+  `remote_unpair_device`, `remote_disconnect_device` and `remote_takeover` were never rejected and
+  their attribute lines (the macro's argument-deserialization `?`, class W5, see
+  `commands/ipc_harness.rs`'s header) stayed dark. The same fixture now covers all four; nothing
+  new was added, the list was completed.
+- **`main.rs`** — `a_malformed_update_worker_invocation_is_reported_by_the_entry_point` runs the
+  real launcher (`launcher_binary`, the fixture `main.rs`'s own tests already use) with
+  `--app-update-macos-worker` and no arguments: the worker refuses at
+  `commands/update_macos.rs:309-312` before touching the filesystem, so the entry point's dispatch
+  and its error arm (`console::eprintln!` + `ExitCode::FAILURE`) are executed, and the case also
+  asserts the data directory was never resolved.
+- **`update_journal.rs`** — `confirm_startup_reports_an_observer_lock_it_cannot_open` reuses the
+  `seed(...)` fixture the three existing `confirm_startup` cases use and turns `observer.lock` into
+  a **directory**: the open fails with `EISDIR`, whose raw code is not Windows' 32, so the generic
+  arm must report rather than return "nothing to confirm". The positive control is right beside it:
+  `latest_refuses_an_observer_lock_that_fails_for_an_unexpected_reason` drives the same arm in
+  `latest()`, and the new case's assertion is on the reported cause (`contains("directory")`), which
+  only that arm can produce.
+
+### 12.3 `commands/app.rs` — the file that looked cheapest and could not be driven at all
+
+`set_window_caption_colors` (39-52: signature, the non-Windows `Ok(())` and the closing brace) was
+this round's first target: a sync command, no side effects off Windows, and `commands/ipc_harness.rs`
+exists to invoke commands through real IPC. It does not work, and the compiler says why:
+the command takes **`tauri::AppHandle`** — the concrete `Wry` runtime — not `AppHandle<R>`, so
+`tauri::generate_handler![set_window_caption_colors]` on a `MockRuntime` app fails with
+`AppHandle: CommandArg<'_, MockRuntime>` unsatisfied (E0277). There is no `_with` body to call
+either: the non-Windows arm *is* the whole body.
+
+Positive control, and the reason this is a `C` row rather than a "no fixture" one: the commands that
+*are* generic over the runtime are drivable — `remote.rs`'s four were driven this round through the
+same harness — so the boundary is the concrete runtime type, not a missing harness.
+
+### 12.4 The judgements that stay dark
+
+**`commands/app.rs` 7 (39-43, 50, 52)** — as above: concrete `AppHandle`, E0277 from the compiler,
+no `_with` seam.
+
+**`main.rs` 3 (25, 35, 61)** — 25 is `dispatch_agent_helper` answering `Ok(())`: the only argv that
+enters it is `--linux-sandbox-helper`, and on macOS `future_agent::cli::run_from_args` refuses by
+design (the existing case asserts that refusal and its `FAILURE` exit), so the success half exists
+only on Linux where the same argv runs the real helper. 35 is the same shape for the update worker:
+`Ok(())` means a **privileged** hand-off completed. 61 is `futureos_lib::run()` returning `Ok` —
+a real GUI session that starts and quits cleanly; every test path is a refusal assertion.
+
+**`commands/remote.rs` 5 (29, 32, 33, 150, 151)** — 29-33 is `remote_start`'s uncategorized local
+fault: `remote::enable()` reports every failure it can produce as an `Ok` status carrying a
+`reason` (the `RemoteFailureReason` table), and `remote_start_surfaces_a_degraded_status` drives that
+categorized arm through this very command as the positive control. 150-151 is `open_url`'s opener
+closure: there is no injectable opener at this entry point, and the four existing calls
+(`remote.rs:222-225`) all fail the scheme guard *before* it — a validation-passing URL would hand a
+real `http(s)` URL to the user's browser during the suite.
+
+**`commands/update_journal.rs` 9.** 170-173 is `acquire_transaction_lease`'s non-`WouldBlock`
+failure: `transaction_lock()` opens the file first (so "directory instead of file" fails there, at
+145), and the remaining cause is a filesystem that refuses `flock` outright (`EOPNOTSUPP` on
+NFS/SMB) — APFS does not, which is why the code's own comment (158-162) describes the 2026-11 red
+run that made it report *which* failure it was. 237/284 are block terminators of the `save_record(...)?`
+tails; **419** sits behind an ordering wall that is worth stating precisely: any shape that breaks
+`write_json_atomic(<root>/latest.json)` at 415-419 also breaks an earlier step of the same
+function — `read_latest()` at 92-103 runs first and reads that very path (a directory there fails
+`fs::read`, a malformed file fails the record validation at 123-131), and `tempdir_in(root())` at
+388-390 fails on a root that cannot create files. 281 is the `warn!` of a failed
+`cleanup_confirmed`; 855 is the Windows half of a `cfg!(windows)` runtime branch in a test.
+
+**`menu.rs` 2 (59, 66)** — the `?` of `PredefinedMenuItem::hide` / `::quit` with a formatted title.
+Those constructors fail only if the OS refuses the menu item; no fixture makes AppKit refuse.
+
+**`commands/ipc_harness.rs` 1 (29)** — `"http://tauri.localhost"`, the Windows/Android half of a
+`cfg!` runtime branch; dead on macOS/Linux by platform, exactly like `update_journal.rs:855`.
+
+**`commands/skills.rs` 1 (70)** — already documented and *measured* in the file itself
+(`commands/skills.rs:87-92` in this tree): the only argument is `AppHandle<R>` and
+`AppHandle::from_command` is infallible, so no body reaches that error region — the harness's own
+assertion ("should reject a malformed body") fails for this command because the malformed body is
+accepted. The line moved 96 → 70 with the file; the row is unchanged.
+
+### 12.5 `history_transfer.rs` 30 and `terminal/server.rs` 66 — a class, not thirty judgements
+
+`history_transfer.rs`'s 30 dark lines are almost entirely the **field expressions of `tracing`
+events**: 22-25 inside `prune_expired`'s `tracing::debug!`, 76-80 (`admission_failed`), 84-86
+(`admitted`), 103-105 (the `debug_span!`), 116-117 (`prepare_failed`, stage=read), 128-130
+(stage=encode_join), 132-133 (stage=encode), 135-137 (`prepared`), 146-147 (`created`), and the same
+pattern at 234-256, 275, 299-308, 333-335, 409. The *functions* are covered — the events are not
+emitted, because a disabled event never evaluates its fields, and the test process has either no
+subscriber or one filtered above `debug`.
+
+The mechanism is verified in `packages/logging/src/lib.rs`: `prepare(component, version, console,
+verbose)` installs the subscriber **once per process** (`STATE.get_or_init`, 132), picks
+`Profile::Detailed` when `verbose` **or when the version starts with `0`** (`for_version`, 60-66),
+and builds its filter from `EnvFilter::try_from_default_env()` falling back to
+`Profile::filter()` — whose `Detailed` arm is `debug` for `futureos_lib` (68-82). So the recipe for
+the next round is concrete rather than speculative: run the case that drives the transfer in a
+**child of the test binary** (`lib.rs:2290`'s `in_child_process` already calls
+`prepare(Desktop, "0.0.0", true, false)`, which by `for_version` is `Detailed`), or set
+`RUST_LOG=debug` in that child, and the same body lights these lines. This round did not spend the
+remaining budget on it; it is the first item of §12.7's successor.
+
+`terminal/server.rs` 66 is *not* one class: 140-168 and 512-559 are the pre-bind/quit-wait arms
+already grouped in §2.5 (553's `break;` is the documented ±1, dark again in this measurement's
+`final.info` — `da0diff.py` did not flag it, because it was dark in `before.info` too), while
+1390-1401, 2006-2051 and 2693-2707 look like the `tracing` shape above and are ungrouped until
+measured under a detailed subscriber.
+
+### 12.6 Gates
+
+`gates.sh` on this tree (`gates.log`), all six: `cargo fmt -p futureos --check` 0; `cargo clippy -p
+futureos --all-targets --features test-support -- -D warnings` 0; the same with
+`--no-default-features --features test-support` 0; `cargo test -p futureos --lib --features
+test-support` **399 passed / 0 failed** (68.1 s); `--no-default-features` **27 passed / 0 failed**;
+driver 0 (`driver completed`, hand-off on the first spawn). The lib count moved 398 → 399 for the one
+new case; the headless leg stays 27 because `commands/update*` — and therefore
+`confirm_startup_reports_an_observer_lock_it_cannot_open` — is behind the `gui` feature, and the
+`remote.rs`/`main.rs` extensions add no case of their own (`main.rs`'s new case is `gui`-gated in a
+bin target the headless leg does not run).
+
+### 12.7 What is still not measured
+
+`update.rs` **172**, `agent_supervisor.rs` **116** (§10.4; the `future_host` accessor proposal in
+§11.4 still awaits the campaign's decision and no fourth seam was added), `terminal/server.rs` 67,
+`lib.rs` 43, `history_transfer.rs` 30 (§12.5's recipe), `remote_peer.rs` 21 (§11.5, host lane),
+`skills_bootstrap.rs` 11, `files.rs` 8, `debug.rs` 8, `update_journal.rs` 9, `app.rs` 7,
+`update_adapters.rs` 7, `remote.rs` 5, `launch.rs` 3, `main.rs` 3, `update_macos.rs` 2, `threads.rs`
+2, `runs.rs` 2, `menu.rs` 2, `license.rs` 1, `ipc_harness.rs` 1, `skills.rs` 1, and the
+single-line files.
+
+Lane total: **551** `DA:0` of 14 725 executable lines (**96.258 %**), from 560 / 14 690 (96.188 %) on
+the same tree, same knob.
+
+Nothing in this round is pushed: the commits stay on `test/cov2-tauri7` for the supervisor to merge.

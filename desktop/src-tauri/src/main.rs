@@ -152,4 +152,35 @@ mod tests {
         );
         path
     }
+    /// The update worker is dispatched by the real entry point, before `Launch::parse` and
+    /// before any startup: a malformed invocation must print the worker's own words and
+    /// exit 1, and it must touch no state. The worker validates its arguments first
+    /// (`commands/update_macos.rs:309-312`), so this measures the entry point's dispatch
+    /// arms, not the worker's work — the successful half needs a privileged hand-off.
+    /// Gated on `gui` because the dispatch itself is: without the feature the binary
+    /// never reaches it and `Launch::parse` takes over.
+    #[cfg(all(target_os = "macos", feature = "gui"))]
+    #[test]
+    fn a_malformed_update_worker_invocation_is_reported_by_the_entry_point() {
+        let home = tempfile::tempdir().unwrap();
+        let output = std::process::Command::new(launcher_binary("futureos"))
+            .arg("--app-update-macos-worker")
+            .env("HOME", home.path())
+            .env("USERPROFILE", home.path())
+            .env("FUTURE_HOME", home.path().join(".future"))
+            .env_remove("FUTURE_AGENT_SOCKET")
+            .stdin(std::process::Stdio::null())
+            .output()
+            .expect("run the entry point");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{stderr}");
+        assert!(
+            stderr.contains("Invalid macOS update worker arguments"),
+            "the entry point must report the worker's refusal, not something else: {stderr}"
+        );
+        assert!(
+            !home.path().join(".future").exists(),
+            "a worker dispatch must not resolve the data directory: {stderr}"
+        );
+    }
 }
