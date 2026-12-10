@@ -713,6 +713,25 @@ mod tests {
         );
     }
 
+    /// The *folder* fallback of a reveal: when the item is gone, the deepest folder that still
+    /// exists is opened instead — and when that folder has gone too, the OS's refusal is what the
+    /// user sees. Same shape as
+    /// [`revealing_a_path_that_vanished_reports_the_opens_own_words`], one branch over, and the
+    /// only arm of it a suite can enter: the success half hands a path to the OS file manager and
+    /// opens a window.
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn the_folder_fallback_reports_the_opens_own_words_when_the_folder_is_gone() {
+        let gone = std::path::Path::new("/futureos-no-such-root-cov100/gone");
+        let error = open_folder_with_system(gone).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .starts_with("Failed to open /futureos-no-such-root-cov100/gone:"),
+            "{error}"
+        );
+    }
+
     #[test]
     fn open_external_url_with_injects_the_opener_for_both_arms() {
         assert!(open_external_url_with("https://ok.example/", |_| Ok(())).is_ok());
