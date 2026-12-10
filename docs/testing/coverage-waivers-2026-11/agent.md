@@ -1834,13 +1834,55 @@ hypothesis is the per-state `Weak` streaming registry collapsing when a concurre
 session id; that is not proven, and the mechanism section is therefore marked as a hypothesis rather than
 a finding.
 
-## Waived (257 rows, re-derived from `quick30.info`)
+## 2026-12 round 31: the fence a reset needs, and the guard the dispatcher shadows
+
+**Two of the three arms of `session_reset.rs` closed; the third is a waiver with a mechanism.** The
+command's admission block refuses a reset while a run, a compaction, or another reset holds the session,
+then fences prior writes with `persistence.barrier()` + `flush_journal()`, then maps the manager's errors.
+Only the *first* of those layers had ever been executed by a test, and the fence and the manager-error
+mappings had not run at all.
+
+**`162-166`, closed (5 rows).** A reset that cannot fence must be refused *before* the store is asked to
+rewrite, and must hand the admission back — a failed reset that kept its flag would leave the session
+unable to start a run again. The test closes the session's persistence worker (what a reset racing a
+shutdown sees) and asserts `reset_failed` + the "could not fence prior session writes" message +
+`retryable: true`, the stored transcript byte-for-byte unchanged, no backup written, and
+`history_reset_in_progress` back to false.
+
+**`128-132`, closed (5 rows) — through a direct call, like its neighbour.** The dispatcher
+(`rpc/commands/mod.rs:423`) refuses `reset_session_history` with the *same* code and reason whenever
+`history_reset_in_progress` is set, so a command that reaches the handler cannot have the flag set from
+the start. It is not dead code: the dispatcher's read and the flag transition inside the handler are two
+separate steps, so a second reset that passed the dispatcher can still find the flag taken by the reset
+that won. The test therefore calls `handle_reset_session_history` directly and asserts the refusal plus
+that the winner's flag survives and nothing is rewritten, with a control showing the same direct call is
+admitted once the flag is released. This mirrors
+`the_handler_itself_refuses_a_reset_while_a_compaction_is_in_progress`, which does exactly this for the
+compaction arm: both layers of one two-layer design.
+
+**`184-188` → W27 (5 rows).** The handler's `nothing_retained` mapping needs `plan_reset` to see an empty
+retained set. I tried to build that through the handler: delete the record row from the store after
+hydration and reset with `all`. The reset **applied** — `entriesAfter: 1`, with a *fresh* record id — so
+the record is not read from that row at all: on a canonical store the transcript read derives the record
+from session metadata, and for a pre-canonical store hydration materialises it first. The handler always
+operates on a hydrated session, so `plan_reset` always sees a record and the bail cannot fire. Falsifier:
+a hydrated session whose plan bails "nothing would be left" (e.g. if the projection stops deriving the
+record, or hydration stops materialising it). The test I wrote for it closed **0 measured rows** and was
+deleted; its log is the waiver's evidence.
+
+**Measurement.** `final31.info` reads `DA:0` **1702** over 99858 executable rows, `hit` 98156,
+**98.296 %**; `rpc/commands/session_reset.rs` closed **10** `[128-132, 162-166]`, opened 0. Band:
+`llm/mod.rs:634` closed, `database/wal.rs:138` opened — untouched files — so **this round's attributable
+count is 10**, against a net of 10. Waivers 255 + arms 7 = **262**; **1440** open.
+
+## Waived (262 rows, re-derived from `final31.info`)
 
 The header number is no longer the sum of the `lines` column: it is what the two checkers read out of
-the lcov. `waiver-check.py` re-derives **250** dark rows (W1–W23 = 237, W24 = 9, W25 = 3, W26 = 1) and
-`arms-check.py` re-derives **7** for the assertion-arm class (row 11), so 250 + 7 = **257** of 1712
-`DA:0` rows are exempted on macOS and **1455** are open. W21 was withdrawn in round 28 because a landed
-test covers its eight rows. Round 26 added no waiver: its nine rows were closed by a test.
+the lcov. `waiver-check.py` re-derives **255** dark rows (W1–W23 = 237, W24 = 9, W25 = 3, W26 = 1,
+W27 = 5) and `arms-check.py` re-derives **7** for the assertion-arm class (row 11), so 255 + 7 = **262**
+of 1702 `DA:0` rows are exempted on macOS and **1440** are open. W21 was withdrawn in round 28 because a
+landed test covers its eight rows. Round 31 added W27 (5 rows, the handler's empty-plan refusal) and
+closed 10 rows with two tests. Round 26 added no waiver: its nine rows were closed by a test.
 Round 25 added W23 (1 row, the format probe behind a dead db
 worker) and closed 7 rows with a test. Round 24 added no waiver: its seven rows were closed by a test
 instead. Round 23 added W22 (8 rows, brace/continuation attribution); the three rows it deliberately
