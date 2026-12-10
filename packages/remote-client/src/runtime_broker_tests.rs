@@ -438,3 +438,124 @@ async fn a_transfer_request_on_a_replaced_connection_is_refused() {
     );
     client.client.disconnect(DESKTOP).await;
 }
+
+/// A second connect replaces the generation, and the one it replaced is closed.
+///
+/// Connecting is not refused while the host is live — the UI's button and the
+/// app's own liveness pass both reach it — so the swap has to retire what it
+/// displaces: the old socket belongs to a grant this handshake supersedes, and a
+/// socket nothing closes sits half-open until the process ends. Both halves are
+/// observable from the host's side: one subscription on the lane, one delivery
+/// per push.
+#[tokio::test]
+async fn a_second_connect_retires_the_generation_it_replaced() {
+    let fixture = Fixture::start().await;
+    let client = connected(&fixture).await;
+    let evt_lane = format!("p.{PAIR}.evt.>");
+
+    let summary = client
+        .client
+        .connect(DESKTOP)
+        .await
+        .expect("the host serves the phone a second time");
+    assert!(summary.connected);
+    fixture
+        .broker
+        .wait_for_sub(&evt_lane, Duration::from_secs(5))
+        .await;
+    assert_eq!(
+        fixture.broker.subscriptions(&evt_lane),
+        1,
+        "the retired socket must not hold a subscription of its own"
+    );
+
+    fixture
+        .desktop
+        .push(
+            &format!("p.{PAIR}.evt.sess_1"),
+            &json!({ "type": "text", "text": "once" }),
+        )
+        .await;
+    let event = crate::broker_fixture::wait_for(
+        &client.seen,
+        |event| event.payload["text"] == json!("once"),
+        Duration::from_secs(5),
+    )
+    .await;
+    assert_eq!(event.desktop_id, DESKTOP);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let deliveries = client
+        .seen
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|event| event.payload["text"] == json!("once"))
+        .count();
+    assert_eq!(deliveries, 1, "one push, one generation: {deliveries}");
+    client.client.disconnect(DESKTOP).await;
+}
+
+/// A connection made without an emitter answers commands and installs no push
+/// stream.
+///
+/// The internal entries (`ensure_connected`, a supervisor's resume) hand no
+/// emitter: nothing on this side is listening for pushes, and a lane nobody
+/// reads is a subscription the host pays for on every generation. The command
+/// lane is unaffected — that is what makes such a connection useful at all.
+#[tokio::test]
+async fn a_connection_without_an_emitter_installs_no_push_stream() {
+    let fixture = Fixture::start().await;
+    let (client, _host) = fixture.client();
+    let summary = client
+        .connect(DESKTOP)
+        .await
+        .expect("the fixture host serves the phone");
+    assert!(summary.connected);
+
+    let evt_lane = format!("p.{PAIR}.evt.>");
+    let state_lane = format!("p.{PAIR}.state.>");
+    assert_eq!(
+        fixture.broker.subscriptions(&evt_lane),
+        0,
+        "no emitter, no event lane"
+    );
+    assert_eq!(
+        fixture.broker.subscriptions(&state_lane),
+        0,
+        "no emitter, no state lane"
+    );
+
+    let reply = client
+        .request(DESKTOP, json!({ "type": "get_events" }), "sess_1")
+        .await
+        .expect("commands are answered on a connection with no emitter");
+    assert_eq!(reply["served"], json!(true));
+    client.disconnect(DESKTOP).await;
+}
+
+/// A store whose device seed cannot be read is refused by name, before a socket
+/// is opened.
+///
+/// The seed is the device's identity: an unreadable one cannot sign a nonce, so
+/// the failure has to be the store's (and name what is wrong with it) rather than
+/// a generic handshake refusal the user would read as "the desktop said no".
+#[tokio::test]
+async fn an_unreadable_device_seed_is_refused_before_the_handshake() {
+    let fixture = Fixture::start().await;
+    let (client, host) = fixture.client();
+    for record in &mut host.book.lock().unwrap().peers {
+        record.creds.nkey_seed = "not-a-seed".to_string();
+    }
+    let error = client
+        .connect(DESKTOP)
+        .await
+        .expect_err("a seed that cannot be read cannot connect");
+    assert!(
+        error.to_string().contains("Invalid stored device NKey"),
+        "the store's own words: {error}"
+    );
+    assert!(
+        fixture.broker.presented_jwts().is_empty(),
+        "no socket is opened for a device that cannot sign"
+    );
+}

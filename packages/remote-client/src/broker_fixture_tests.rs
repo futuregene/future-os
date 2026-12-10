@@ -96,9 +96,32 @@ pub(crate) struct Desktop {
     /// request deadline exists for, and the one a fixture that always replies
     /// cannot produce.
     pub silent: StdMutex<Vec<String>>,
+    /// Answers carried as a negotiated binary frame instead of a JSON document.
+    ///
+    /// This client declares `read_binary_v1` on every connection it opens
+    /// (`session::declared_features`), so a host with a page to send puts the
+    /// chunk's bytes *behind* the reply's header rather than base64 inside it.
+    /// The rest of this fixture answers JSON, which is the legacy carrier; a
+    /// hook here is what makes the negotiated one exist in a test at all.
+    pub frames: StdMutex<Option<FrameAnswer>>,
 }
 
+/// A command answered as `(header, body)`, or `None` to fall through to JSON.
+pub(crate) type FrameAnswer = Box<dyn Fn(&Value) -> Option<(Value, Vec<u8>)> + Send + Sync>;
+
 impl Desktop {
+    /// Answer commands with a binary frame rather than a JSON document.
+    ///
+    /// The frame is built exactly the way the host builds one
+    /// (`commands::encode_page_frame` is the shipping shape): a complete reply
+    /// envelope as the header, the carried bytes after it.
+    pub fn serve_frames(
+        &self,
+        answer: impl Fn(&Value) -> Option<(Value, Vec<u8>)> + Send + Sync + 'static,
+    ) {
+        *self.frames.lock().unwrap() = Some(Box::new(answer));
+    }
+
     /// Publish `payload` on `subject`, sealed for this pairing.
     ///
     /// This is the production push path (`Transport::seal` is what the bridge's
@@ -203,6 +226,7 @@ impl Fixture {
             uploaded: StdMutex::new(HashMap::new()),
             pull_refusal: StdMutex::new(None),
             silent: StdMutex::new(Vec::new()),
+            frames: StdMutex::new(None),
         });
 
         let mut lane = nats
@@ -330,6 +354,37 @@ impl Fixture {
                     .iter()
                     .any(|silent| command["type"].as_str() == Some(silent.as_str()))
                 {
+                    continue;
+                }
+                // A page this host sends on the carrier the client negotiated:
+                // the reply's header is JSON, the chunk's bytes follow it
+                // outside the document. Built the way `commands::encode_page_frame`
+                // builds one, so the reader is handed what production hands it.
+                let frame = recorded
+                    .frames
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .and_then(|answer| answer(&command));
+                if let Some((header, body)) = frame {
+                    let document = json!({
+                        "type": "response",
+                        "success": true,
+                        "data": header,
+                        "error": Value::Null,
+                    });
+                    let encoded = serde_json::to_vec(&document).expect("the header encodes");
+                    let frame = future_remote_protocol::json::encode_binary_frame(&encoded, &body)
+                        .expect("the frame fits the reply bound");
+                    let payload =
+                        future_remote_server::reply::encode_binary_reply_payload_with_gzip(
+                            frame, false,
+                        );
+                    if let Some(reply_to) = reply_to {
+                        if let Ok(sealed) = reply.seal(&payload) {
+                            let _ = nats.publish(reply_to, sealed.into()).await;
+                        }
+                    }
                     continue;
                 }
                 let served = host(&recorded, &subject, &command)

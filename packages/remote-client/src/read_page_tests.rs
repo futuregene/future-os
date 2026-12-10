@@ -94,7 +94,76 @@ async fn a_chunked_page_is_reassembled_into_the_document_the_host_meant() {
     client.client.disconnect(DESKTOP).await;
 }
 
-/// A snapshot past the host's own ceiling is refused instead of buffered.
+/// The carrier this client negotiates: a page whose bytes travel behind its JSON.
+///
+/// Every connection declares `read_binary_v1`, so a host with a page to send
+/// puts the chunk's bytes after the reply's header instead of base64 inside it.
+/// The rest of this file is served the legacy JSON carrier, so nothing here has
+/// ever read the one the client actually asks for.
+#[tokio::test]
+async fn a_frame_carried_page_is_reassembled_from_bytes_that_stay_out_of_the_json() {
+    let page = two_chunk_page();
+    let expected: Value = serde_json::from_slice(&page).expect("the page is JSON");
+    let fixture = Fixture::start().await;
+    let host_page = page.clone();
+    fixture.desktop.serve_frames(move |command| {
+        let (id, offset) = match command["type"].as_str()? {
+            "get_events" => ("page_1", 0),
+            "get_read_chunk" => ("page_1", command["offset"].as_u64()? as usize),
+            _ => return None,
+        };
+        let end = (offset + PAGE_CHUNK_BYTES).min(host_page.len());
+        let header = json!({
+            "readChunk": {
+                "id": id,
+                "totalBytes": host_page.len(),
+                "offset": offset,
+                "nextOffset": end,
+            }
+        });
+        Some((header, host_page[offset..end].to_vec()))
+    });
+    let client = connected(&fixture).await;
+
+    let reply = client
+        .client
+        .request(DESKTOP, json!({ "type": "get_events" }), "sess_1")
+        .await
+        .expect("both chunks arrive as frames and are joined");
+    assert_eq!(
+        reply, expected,
+        "the bytes behind the header are the page, not a base64 copy of it"
+    );
+    let fetches = fixture
+        .desktop
+        .commands()
+        .into_iter()
+        .filter(|(_, command)| command["type"] == "get_read_chunk")
+        .count();
+    assert_eq!(fetches, 1, "the second chunk was pulled by offset");
+    client.client.disconnect(DESKTOP).await;
+}
+
+/// A frame whose header carries no page address is refused as a page shape: the
+/// bytes would have nowhere to go, and returning the header alone would hand a
+/// caller a fragment it cannot see is a fragment.
+#[tokio::test]
+async fn a_frame_without_a_page_address_is_refused() {
+    let fixture = Fixture::start().await;
+    fixture.desktop.serve_frames(|command| {
+        (command["type"] == "get_events").then(|| (json!({ "events": [] }), b"body".to_vec()))
+    });
+    let client = connected(&fixture).await;
+    let error = client
+        .client
+        .request(DESKTOP, json!({ "type": "get_events" }), "sess_1")
+        .await
+        .unwrap_err();
+    assert_eq!(error.to_string(), "remote_read_invalid_chunk");
+    client.client.disconnect(DESKTOP).await;
+}
+
+/// A page past the host's own ceiling is refused instead of buffered.
 #[tokio::test]
 async fn a_page_past_the_ceiling_is_refused() {
     let fixture = Fixture::with_handler(|_, _, command| {
@@ -218,5 +287,86 @@ async fn a_page_that_fits_one_chunk_costs_one_round_trip() {
             .all(|(_, command)| command["type"] != "get_read_chunk"),
         "a page that fits is not fetched again"
     );
+    client.client.disconnect(DESKTOP).await;
+}
+
+/// A continuation that declares a different page size than the reply that
+/// opened it cannot be written into the buffer, so it is refused.
+///
+/// The allocation is the size the first chunk declared; a later chunk claiming
+/// more would have to grow it, and a chunk claiming less would leave the tail
+/// zeroed — either way the caller would be handed bytes the host never sent.
+#[tokio::test]
+async fn a_continuation_that_disagrees_about_the_page_size_is_refused() {
+    // Two whole chunks and a tail, so the continuation under test is a *full*
+    // chunk: a short one is refused by the hole check before the size is
+    // compared, which is a different guard.
+    let page = page_of_chunks(2);
+    let host_page = page.clone();
+    let fixture = Fixture::with_handler(move |_, _, command| {
+        let offset = match command["type"].as_str()? {
+            "get_events" => 0,
+            "get_read_chunk" => command["offset"].as_u64()? as usize,
+            _ => return None,
+        };
+        let mut chunk = chunk_of(&host_page, "page_1", offset, PAGE_CHUNK_BYTES);
+        if offset > 0 {
+            // The same bytes and a full chunk, under a page the host now says is
+            // a chunk bigger than the one the reply that opened it named.
+            chunk["readChunk"]["totalBytes"] = json!(host_page.len() + PAGE_CHUNK_BYTES);
+        }
+        Some(chunk)
+    })
+    .await;
+    let client = connected(&fixture).await;
+    let error = client
+        .client
+        .request(DESKTOP, json!({ "type": "get_events" }), "sess_1")
+        .await
+        .unwrap_err();
+    assert_eq!(error.to_string(), "remote_read_invalid_chunk");
+    client.client.disconnect(DESKTOP).await;
+}
+
+/// A page read for a run names that run on every chunk it pulls.
+///
+/// The continuation is a command of its own: the host resolves a run-scoped
+/// page by the run it was taken for, so a chunk fetched without the id is a
+/// chunk of whichever run the session happens to be on now.
+#[tokio::test]
+async fn a_run_scoped_page_names_its_run_on_every_continuation() {
+    let page = two_chunk_page();
+    let expected: Value = serde_json::from_slice(&page).expect("the page is JSON");
+    let fixture = Fixture::with_handler(move |_, _, command| {
+        let offset = match command["type"].as_str()? {
+            "get_events" => 0,
+            "get_read_chunk" => command["offset"].as_u64()? as usize,
+            _ => return None,
+        };
+        Some(chunk_of(&page, "page_1", offset, PAGE_CHUNK_BYTES))
+    })
+    .await;
+    let client = connected(&fixture).await;
+    let reply = client
+        .client
+        .request(
+            DESKTOP,
+            json!({ "type": "get_events", "sessionId": "sess_1", "runId": "run_7" }),
+            "sess_1",
+        )
+        .await
+        .expect("the page is fetched");
+    assert_eq!(reply, expected);
+
+    let fetches: Vec<_> = fixture
+        .desktop
+        .commands()
+        .into_iter()
+        .filter(|(_, command)| command["type"] == "get_read_chunk")
+        .map(|(_, command)| command)
+        .collect();
+    assert_eq!(fetches.len(), 1, "one further chunk: {fetches:?}");
+    assert_eq!(fetches[0]["runId"], json!("run_7"));
+    assert_eq!(fetches[0]["sessionId"], json!("sess_1"));
     client.client.disconnect(DESKTOP).await;
 }

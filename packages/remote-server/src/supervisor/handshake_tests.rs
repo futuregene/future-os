@@ -721,3 +721,86 @@ async fn a_handshake_past_the_pending_cap_is_not_offered_a_challenge() {
     );
     server.stop();
 }
+
+/// A first confirmation takes the machine even when the pointer names a device
+/// this machine no longer has.
+///
+/// A start reads the controller back from the credential store, and another
+/// writer (a second window, an unpaired device, a store restored from a backup)
+/// can leave that pointer naming a slot nobody serves. It cannot be in front of
+/// the computer — [`Supervisor::held_by_another`] is asked exactly this question
+/// — so the device that just paired takes the machine, and the pointer it
+/// displaced is told it is a standby on the lane that device would have had.
+#[tokio::test]
+async fn a_first_confirmation_displaces_a_pointer_that_names_a_device_this_machine_lost() {
+    let broker = FakeBroker::start().await;
+    let creds = legacy_pairing(&broker, "pair_stale");
+    let host = Arc::new(MemoryHost::default());
+    host.slots.lock().unwrap().push(creds.clone());
+    let server = Supervisor::new(host.clone(), Arc::new(BridgeExecutor));
+    // What `start` does with that store: adopt the pointer as it stands.
+    server.restore_active(Some("pair_gone".to_string()));
+    assert!(
+        !server.held_by_another("pair_stale"),
+        "a pointer with no slot behind it does not hold the machine"
+    );
+    server.start_requested.store(true, Ordering::Release);
+    let epoch = server.access.current();
+    server
+        .start_slot(
+            SlotPlan {
+                creds: creds.clone(),
+                pairing_code: Some(
+                    "futureos://remote/pair?pairId=pair_stale&secret=fixture".into(),
+                ),
+                pairing_code_expires_at: Some(now_secs() + 600),
+            },
+            epoch,
+            true,
+            false,
+        )
+        .await
+        .expect("the bridge is served");
+    broker
+        .wait_for_sub("p.pair_stale.cmd.>", Duration::from_secs(10))
+        .await;
+
+    let client = async_nats::connect(broker.url()).await.unwrap();
+    let device = Device::new("dev_stale");
+    let answer = request(&client, &creds.pair_id, handshake_command(&creds, &device)).await;
+    assert_eq!(answer["success"], true, "challenge refused: {answer}");
+    let desktop_nonce = answer["data"]["desktopNonce"]
+        .as_str()
+        .expect("a desktop nonce");
+    let bridge = answer["data"]["bridgeInstanceId"]
+        .as_str()
+        .expect("the challenge names the generation");
+    let signed = transcript(&creds, bridge, &device, desktop_nonce);
+    let confirmed = request(
+        &client,
+        &creds.pair_id,
+        json!({
+            "type": "pair_handshake_confirm",
+            "pairId": creds.pair_id,
+            "deviceId": device.device_id,
+            "desktopNonce": desktop_nonce,
+            "clientSignature": URL_SAFE_NO_PAD.encode(
+                device.key.sign(signed.as_bytes()).expect("a seed-derived key signs")
+            ),
+        }),
+    )
+    .await;
+    assert_eq!(confirmed["success"], true, "confirm refused: {confirmed}");
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while server.active_pair().as_deref() != Some("pair_stale") {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the first confirmation never displaced the stale pointer (active: {:?})",
+            server.active_pair()
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    server.stop();
+    server.shutdown(Duration::from_secs(2)).await.unwrap();
+}
