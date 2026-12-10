@@ -258,7 +258,9 @@ async fn a_standby_device_is_told_it_is_standby_and_cannot_command() {
 
     // A departure that gives no reason is still logged, as `unknown` rather
     // than as a blank field.
-    let left = b.request("cmd", json!({ "type": "client_disconnect" })).await;
+    let left = b
+        .request("cmd", json!({ "type": "client_disconnect" }))
+        .await;
     assert_eq!(left["success"], true, "{left}");
 
     server.shutdown(Duration::from_secs(2)).await.unwrap();

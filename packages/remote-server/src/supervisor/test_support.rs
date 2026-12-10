@@ -269,7 +269,9 @@ impl FileHost for MemoryHost {
             return Err(crate::Error::Message("unused fixture file".into()));
         };
         let Some(bytes) = files.get(transfer) else {
-            return Err(crate::Error::Message(format!("no such transfer: {transfer}")));
+            return Err(crate::Error::Message(format!(
+                "no such transfer: {transfer}"
+            )));
         };
         let start = (index as usize) * FIXTURE_CHUNK;
         if start >= bytes.len() {

@@ -67,7 +67,10 @@ async fn a_page_travels_as_the_carrier_the_connection_declared() {
     assert_eq!(header["success"], true, "{header}");
     assert_eq!(header["data"]["readChunk"]["id"], "read_a");
     assert_eq!(header["data"]["readChunk"]["nextOffset"], 5);
-    assert_eq!(frame.body, b"hello", "the chunk's bytes are the frame's tail");
+    assert_eq!(
+        frame.body, b"hello",
+        "the chunk's bytes are the frame's tail"
+    );
     assert!(
         header["data"]["readChunk"].get("data").is_none(),
         "the bytes do not also travel base64 inside the JSON: {header}"

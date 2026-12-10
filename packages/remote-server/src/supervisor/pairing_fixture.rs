@@ -252,10 +252,7 @@ impl Phone {
     /// A read page has two carriers — a JSON body and a binary frame — and only
     /// the reader can say which one arrived, so the reply cannot be parsed here.
     pub async fn request_bytes(&mut self, subject: &str, plain: &[u8]) -> Vec<u8> {
-        let wire = self
-            .channel
-            .seal(subject, plain)
-            .expect("seal the request");
+        let wire = self.channel.seal(subject, plain).expect("seal the request");
         let context = future_remote_crypto::reply_context(subject, &wire).expect("reply context");
         let response = self
             .client
@@ -270,10 +267,7 @@ impl Phone {
     /// One sealed publish with no reply subject: the shape a fire-and-forget
     /// writer uses, and the only way to reach the lane's no-answer branch.
     pub async fn publish_on(&mut self, subject: &str, plain: &[u8]) {
-        let wire = self
-            .channel
-            .seal(subject, plain)
-            .expect("seal the publish");
+        let wire = self.channel.seal(subject, plain).expect("seal the publish");
         self.client
             .publish(subject.to_string(), wire.into())
             .await

@@ -215,11 +215,14 @@ async fn an_account_authorization_refusal_stops_every_bridge() {
         .lock()
         .unwrap()
         .push_back(Ok(creds.clone()));
-    host.refresh_answers.lock().unwrap().push_back(Err(crate::Error::Remote {
-        status: 403,
-        code: Some("account_forbidden".to_string()),
-        message: "the account may not use remote access".to_string(),
-    }));
+    host.refresh_answers
+        .lock()
+        .unwrap()
+        .push_back(Err(crate::Error::Remote {
+            status: 403,
+            code: Some("account_forbidden".to_string()),
+            message: "the account may not use remote access".to_string(),
+        }));
     let server = Supervisor::new(host.clone(), Arc::new(RenewingExecutor));
 
     server.start().await.expect("the bridge starts");
@@ -254,9 +257,12 @@ async fn a_network_failure_during_renewal_is_retried_not_fatal() {
         .lock()
         .unwrap()
         .push_back(Ok(creds.clone()));
-    host.refresh_answers.lock().unwrap().push_back(Err(crate::Error::Message(
-        "the relay timed out".to_string(),
-    )));
+    host.refresh_answers
+        .lock()
+        .unwrap()
+        .push_back(Err(crate::Error::Message(
+            "the relay timed out".to_string(),
+        )));
     let server = Supervisor::new(host.clone(), Arc::new(RenewingExecutor));
 
     server.start().await.expect("the bridge starts");
