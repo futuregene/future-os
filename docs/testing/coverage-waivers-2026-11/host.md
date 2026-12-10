@@ -2420,3 +2420,43 @@ from while the 97 waiver rows are still unnumbered for this tree. The split abov
 is therefore recorded here, with its script, until someone re-derives the 97 rows
 — which is the one remaining accounting step, and a bigger job than a coverage
 round.
+
+## Round 20 — the same split at the live tip
+
+The round-19 anchor was taken at `87665219c`. By the time it landed, another
+lane had merged `agent_bridge/reconciliation.rs` (+91 lines), so the number was
+precisely stale rather than roughly so: `git diff 87665219c origin/dev-huichen --
+host/src` printed that one file and nothing else. Re-measured at the new tip:
+
+**Anchor at `ad1f912cb`** (worktree reset to origin before the pass): `host/src`
+**3 251 / 86 314**. Green instrumented pass **2 546 passed / 0 failed /
+15 ignored** in 481.25 s, both `#[ignore]` legs `1 passed`; plain run on the same
+tree **2 546 / 0 / 15 ignored** in 492.62 s — two consecutive greens.
+Artifacts `coverage/2026-12/host9b/{ledger11.info,ledger11.log}`.
+
+```
+host/src DA:0 = 3 251
+buckets       = 3 251   (switch 1 957 + ignored 179 + open 1 115)
+closure: OK
+```
+
+Against round 19 that is **+58 executable lines and −5 uncovered**. The whole
+delta is other lanes' work: the +91-line `reconciliation.rs` arrived with tests
+that reach it, so it added lines without adding debt, and the −5 is drift inside
+files I did not touch. Neither the switch bucket (1 957) nor the `ignored`
+bucket (179) moved, which is the expected shape — a bucket is a property of a
+file's own `#[ignore]` attributes, not of how much of the file runs.
+
+So the campaign's open debt for this lane is **1 115 lines**, and 60 % of the
+file's total residual (1 957 of 3 251) needs a broker, a live relay, an isolated
+DB snapshot or the perf runner to measure at all.
+
+### A ranking that keeps moving under the lane
+
+`tasks.rs` is the clearest case: it read **46** open in the round-19 split and
+reads **46** again at this tip, while the *file table* for the same artifact
+prints **114** for it. The difference is that the table counts every `DA:0` line
+in the file, including the 68 inside its two `#[ignore]` snapshot harnesses
+(2 882-2 920, 2 932-2 967) — the buckets put those in `ignored`, the table cannot.
+Two numbers for one file are not a contradiction, but only one of them is debt.
+Read the bucket, not the table, when choosing a target.
