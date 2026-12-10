@@ -2311,3 +2311,38 @@ Machine gate: `bash coverage/2026-12/tauri/verify-round.sh coverage/2026-12/taur
 - `remote_peer.rs` 21 — §16.5's decision, host lane.
 - `terminal/server.rs` 553 — the ±1 line: dark in this `final`, covered in `final-v1` and in `before`;
   the lane's total is quoted with it dark (66 in this file).
+
+## 18. The metric under the 2026-12-10 rule (`docs/testing/coverage-metric.md`)
+
+Every number in §9-§17 is the all-line reading: every `DA:0` in the lcov, test
+modules included. Re-anchored on the round-21 lcov
+(`coverage/2026-12/tauri/r12/final.info`, 14 874 executable rows):
+
+| | lines |
+|---|---:|
+| production executable (`desktop/src-tauri/src`) | 6 279 |
+| production `DA:0` | **431** |
+| production line coverage | **93.136 %** |
+| test-only executable (excluded) | 8 595 |
+| test-only `DA:0` (excluded, recorded) | 92 |
+| all-line `DA:0` of the same lcov (the old reading) | 523 |
+
+```sh
+python3 scripts/coverage/line-classes.py \
+    --default coverage/2026-12/tauri/r12/final.info \
+    --filter desktop/src-tauri/src --repo <a checkout of the measured SHA>
+```
+
+431 − 523 = the 92 test-only misses leave the denominator; no production line
+moves in the other direction, because this lane runs no `#[ignore]` case by hand
+— its ignored rows are the driver's `INSTALLED_APP` phase, which is part of the
+measurement build rather than a separate run.
+
+**The lane is at its ceiling for this campaign.** The remaining 431 are the
+classes §17.7 names: `update.rs`'s decision blocks (a native dialog and a commit
+on a half-downloaded bundle), `agent_supervisor.rs`'s wedged-but-working state
+(§17.4: needs an owned Agent with a streaming RPC against an endpoint that
+accepts and never answers the handshake), `lib.rs`'s callbacks the mock runtime
+never delivers, and the 41 `tracing` field continuations plus 23 macro heads that
+§13.2/§13.3 measured as uncountable. Each carries a mechanism, a `file:line` and
+a positive control in §9-§17; `remote_peer.rs`'s 21 belong to the host ledger.
