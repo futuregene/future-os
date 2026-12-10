@@ -71,6 +71,14 @@ pub fn load_mcp_config(home: &Path) -> Result<McpConfig, String> {
 /// Trusted callers migrate before listing or opening servers. A clean home
 /// stays untouched until the first registry mutation.
 pub fn prepare_mcp_config(home: &Path) -> Result<(), String> {
+    // Windows reports a child beneath a regular-file home as NotFound, so
+    // validate the home itself before probing the registry's children.
+    if fs::metadata(home).is_ok_and(|metadata| !metadata.is_dir()) {
+        return Err(read_error(
+            home,
+            invalid_path(home, "MCP home must be a directory"),
+        ));
+    }
     let shared = home.join(MCP_DIR);
     let legacy_user = home.join(CONFIG_FILE);
     let user_migration = metadata_if_present(&legacy_user)
@@ -1325,6 +1333,10 @@ mod tests {
         assert!(
             error.contains("could not read") || error.contains("Not a directory"),
             "the refusal must name the unreadable path, got {error}"
+        );
+        assert!(
+            error.contains(home.to_string_lossy().as_ref()),
+            "the refusal must identify the file home, got {error}"
         );
         assert!(home.is_file(), "the fixture file is left untouched");
         assert_eq!(fs::read(&home).unwrap(), b"not a directory");
