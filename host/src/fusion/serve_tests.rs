@@ -1775,6 +1775,24 @@ async fn a_failure_the_store_refuses_to_record_still_closes_the_steps_it_left() 
         error.unwrap_or_default().contains("another Agent database"),
         "the durable failure names the refusal"
     );
+    // The row is written *before* its steps are closed — the failure arm calls
+    // `store.fail` and only then interrupts what the run left open — so a step
+    // read taken the moment the row turns "failed" can still see the step
+    // "running". Wait for the close itself; the row's status is not that signal.
+    let store = fx.store.clone();
+    let id = recorded.id.clone();
+    tokio::task::spawn_blocking(move || {
+        wait_for("the recorded failure's step to be closed", || {
+            store
+                .steps(&id)
+                .ok()?
+                .iter()
+                .any(|step| step.status == "interrupted")
+                .then_some(())
+        })
+    })
+    .await
+    .expect("the step probe");
     let steps = fx.store.steps(&recorded.id).expect("steps");
     assert!(
         steps.iter().any(|step| step.status == "interrupted"),
