@@ -180,11 +180,7 @@ mod tests {
     use super::*;
 
     fn temp_dir(name: &str) -> PathBuf {
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let dir = std::env::temp_dir().join(format!("futureos-sandbox-paths-{name}-{stamp}"));
+        let dir = crate::test_support::unique_temp_path(&format!("sandbox-paths-{name}"));
         std::fs::create_dir_all(&dir).unwrap();
         // Canonicalize the way production does: `Path::canonicalize` returns
         // the Windows extended-length spelling (`\\?\C:\...`), which

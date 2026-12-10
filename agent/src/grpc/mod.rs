@@ -952,12 +952,7 @@ mod tests {
     }
 
     fn grpc_app_state(verbose: bool) -> AppState {
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let cwd = std::env::temp_dir()
-            .join(format!("futureos-grpc-test-{stamp}"))
+        let cwd = crate::test_support::unique_temp_path("grpc-test")
             .to_string_lossy()
             .to_string();
         let session_dir = std::env::temp_dir().join(format!(
