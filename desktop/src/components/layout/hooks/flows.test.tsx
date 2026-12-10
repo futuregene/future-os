@@ -318,6 +318,35 @@ describe("useWorkspaceDialogs", () => {
     harness.unmount();
   });
 
+  it("leaves the open dialog's summary alone when an earlier workspace answers late", async () => {
+    // Two summaries in flight (the reader switched rows before the first
+    // answered): the older one describes a workspace the dialog is no longer
+    // asking about, so it must not replace what is on screen.
+    let answerFirst!: (summary: { deletedThreads: number; keptThreads: number }) => void;
+    mocks.workspaceDeleteSummary
+      .mockReturnValueOnce(new Promise((resolve) => {
+        answerFirst = resolve;
+      }))
+      .mockResolvedValue({ deletedThreads: 3, keptThreads: 0 });
+    const harness = mount();
+    act(() => harness.current.openDelete(workspace("ws-1")));
+    act(() => harness.current.openDelete(workspace("ws-2")));
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    await act(async () => {
+      answerFirst({ deletedThreads: 9, keptThreads: 9 });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(harness.current.deleteDialog?.workspace.id).toBe("ws-2");
+    expect(harness.current.deleteDialog?.summary).toEqual({ deletedThreads: 3, keptThreads: 0 });
+    harness.unmount();
+  });
+
   it("does not reopen a dismissed dialog when the delete write fails late", async () => {
     let failWrite!: (error: Error) => void;
     mocks.deleteWorkspace.mockReturnValue(new Promise<void>((_resolve, reject) => {

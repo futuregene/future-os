@@ -378,10 +378,11 @@ describe("accountPage balance states", () => {
 });
 
 describe("accountPage refresh and community edition", () => {
-  it("treats an empty platform URL as unknown for the account link", async () => {
+  it("leaves the account button enabled but opens nothing for an empty platform URL", async () => {
     // The account row is gated on `environment.data` being present, so a
-    // resolved-but-empty platform root reaches the handler's own guard instead
-    // of being pre-empted by `disabled`.
+    // resolved-but-empty platform root reaches the row; the handler then has no
+    // address to open, and the assertion that matters is that nothing is opened
+    // behind the reader's back.
     mocks.getFutureEnvironment.mockResolvedValue({ environment: "custom", platformUrl: "" });
     const container = await renderPage({ balance: 5 });
 
@@ -529,5 +530,53 @@ describe("accountPage subscription", () => {
 
     expect(container.textContent).not.toContain("Subscription");
     expect(mocks.getFutureTokenPlan).not.toHaveBeenCalled();
+  });
+});
+
+describe("accountPage subscription links", () => {
+  it("opens the console's plan view, and reports it when the browser refuses", async () => {
+    mocks.getFutureTokenPlan.mockResolvedValue(ACTIVE_PLAN);
+    mocks.openExternalUrl.mockRejectedValueOnce(new Error("no browser"));
+    const container = await renderPage();
+
+    await act(async () => {
+      button(container, "Subscription details")!.click();
+    });
+    expect(mocks.openExternalUrl).toHaveBeenCalledExactlyOnceWith("https://platform.example.com/platform/#plan");
+    // A refused open is the reader's only feedback: the row would otherwise look
+    // like the click did nothing.
+    expect(alertText(container)).toContain("no browser");
+  });
+
+  it("opens the public plans page, and reports it when the browser refuses", async () => {
+    mocks.openExternalUrl.mockRejectedValueOnce(new Error("no browser"));
+    const container = await renderPage();
+
+    await act(async () => {
+      button(container, "Subscribe now")!.click();
+    });
+    expect(mocks.openExternalUrl).toHaveBeenCalledExactlyOnceWith("https://platform.example.com/plans");
+    expect(alertText(container)).toContain("no browser");
+  });
+
+  it("refuses to build either URL from an unknown platform root", async () => {
+    mocks.getFutureEnvironment.mockRejectedValue(new Error("agent offline"));
+    mocks.getFutureTokenPlan.mockResolvedValue(ACTIVE_PLAN);
+    const container = await renderPage();
+
+    const details = button(container, "Subscription details")!;
+    details.removeAttribute("disabled");
+    await act(async () => {
+      details.click();
+    });
+    expect(mocks.openExternalUrl).not.toHaveBeenCalled();
+  });
+
+  it("says a plan window was never recorded instead of inventing one", async () => {
+    // An active plan the platform has not opened a window for: there is no start
+    // or end to print, and the row says so rather than showing an empty range.
+    mocks.getFutureTokenPlan.mockResolvedValue({ ...ACTIVE_PLAN, windowEnd: undefined, windowResetsAt: undefined });
+    const container = await renderPage();
+    expect(container.textContent).toContain("No quota window recorded yet.");
   });
 });

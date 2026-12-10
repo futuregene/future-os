@@ -1578,3 +1578,95 @@ describe("a push this hook does not model", () => {
     expect(hook.current.error).toBe("ipc closed");
   });
 });
+
+/**
+ * Two paired hosts at once: a push names the machine it came from, and every
+ * other machine's catalogue in the same list has to be left exactly as it was.
+ */
+describe("pushes with more than one host on screen", () => {
+  async function twoHosts() {
+    listRemotePeers.mockResolvedValue([peer(), peer({ desktopId: "desktop_b", name: "MacBook" })]);
+    fetchRemoteSessions.mockImplementation(async desktopId => ({
+      desktopId,
+      sessions: [{ sessionId: `${desktopId}-sess` }],
+    }));
+    const hook = renderHook(() => useRemotePeers(true));
+    await settle();
+    return hook;
+  }
+
+  it("leaves the other host's catalogue alone when a delta arrives", async () => {
+    const hook = await twoHosts();
+    pushKind("catalog", "desktop_a", {
+      domain: "sessions_delta",
+      version: { epoch: "epoch_1", revision: 1 },
+      rows: [{ sessionId: "desktop_a-sess", title: "Renamed" }],
+      removed: ["gone", 7],
+    });
+    await settle();
+
+    const byId = new Map(hook.current.catalogs.map(catalog => [catalog.desktopId, catalog]));
+    expect(byId.get("desktop_a")!.sessions[0]!.title).toBe("Renamed");
+    // A non-string id in `removed` is not an id: the packet is read, not obeyed.
+    expect(byId.get("desktop_b")!.sessions[0]!.sessionId).toBe("desktop_b-sess");
+    hook.unmount();
+  });
+
+  it("restarts the reader's place on a full packet, and only on the sender's host", async () => {
+    const hook = await twoHosts();
+    await act(async () => {
+      await hook.current.loadMoreSessions();
+    });
+    pushKind("catalog", "desktop_a", {
+      domain: "sessions_delta",
+      version: { epoch: "epoch_1", revision: 2 },
+      rows: [],
+      full: true,
+      nextCursor: "50:x",
+    });
+    await settle();
+
+    const [a, b] = hook.current.catalogs;
+    // The pages an earlier connection carried are gone with the connection.
+    expect(a!.pagedIds).toEqual([]);
+    expect(a!.pageCursor).toBe("50:x");
+    expect(b!.desktopId).toBe("desktop_b");
+    hook.unmount();
+  });
+
+  it("patches the matching host on a snapshot and keeps the other one", async () => {
+    const hook = await twoHosts();
+    pushKind("catalog", "desktop_a", {
+      domain: "sessions",
+      version: { epoch: "epoch_1", revision: 3 },
+      sessions: [{ sessionId: "fresh" }],
+    });
+    await settle();
+
+    const byId = new Map(hook.current.catalogs.map(catalog => [catalog.desktopId, catalog]));
+    expect(byId.get("desktop_a")!.sessions.map(row => row.sessionId)).toEqual(["fresh"]);
+    expect(byId.get("desktop_b")!.sessions.map(row => row.sessionId)).toEqual(["desktop_b-sess"]);
+    hook.unmount();
+  });
+});
+
+it("stops paging when the host refuses the next page", async () => {
+  // A page that fails is not a page that is empty: the rows already read stay,
+  // and the remainder is still there to ask for again.
+  fetchRemoteSessions.mockResolvedValueOnce({
+    desktopId: "desktop_a",
+    sessions: [{ sessionId: "a" }],
+    nextCursor: "100:a",
+    totalRoots: 3,
+  });
+  const hook = renderHook(() => useRemotePeers(true));
+  await settle();
+  const before = hook.current.catalogs[0]!.sessions.length;
+
+  fetchRemoteSessions.mockRejectedValueOnce(new Error("peer dropped"));
+  await act(async () => {
+    await hook.current.loadMoreSessions();
+  });
+  expect(hook.current.catalogs[0]!.sessions).toHaveLength(before);
+  hook.unmount();
+});

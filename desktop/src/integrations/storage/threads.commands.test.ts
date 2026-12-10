@@ -6,6 +6,7 @@ import {
   listActiveThreads,
   listPinnedThreads,
   listPinnedWorkspaces,
+  listThreadsPage,
   listWorkspacesPage,
   restoreThreadTree,
   restoreWorkspace,
@@ -100,6 +101,12 @@ const CASES: Case[] = [
     command: "list_pinned_threads",
     run: () => listPinnedThreads("workspace"),
     what: "pinned conversations are asked for per scope",
+  },
+  {
+    args: { cursor: null, limit: 50, scope: "recent" },
+    command: "list_threads_page",
+    run: () => listThreadsPage("recent"),
+    what: "a page of conversations carries its scope, a null cursor and the page size",
   },
   {
     command: "list_active_threads",

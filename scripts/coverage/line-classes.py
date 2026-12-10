@@ -12,6 +12,13 @@ The rule this implements (decided 2026-12-10, `docs/testing/coverage-metric.md`)
   reaches stays `DA:0` in the main metric. Running such a case by hand is
   auxiliary evidence, reported separately — never folded into the metric.
 
+The same rule, expressed for a TypeScript lane (vitest/lcov, no `#[cfg(test)]`
+as the unit): there, test code is a *whole file*, so `*.test.ts(x)`,
+`*.spec.ts(x)`, anything under a `__tests__/` or `__mocks__/` directory, and the
+`test/` support directory beside the sources are test-only in full — every line
+they carry leaves the denominator. A production `.ts`/`.tsx` file has no
+test-only span, so all of its lines stay in.
+
 So the tool takes the lane's **default** run (which never executes ignored
 tests) as the metric, and optionally the **with-ignored** run to name the
 production lines the ignored run alone reaches.
@@ -42,6 +49,18 @@ ATTR_CFG_TEST = re.compile(r"^\s*#\[cfg\(test\)\]")
 ATTR_IGNORE = re.compile(r"^\s*#\[ignore")
 ATTR_ITEM = re.compile(r"^\s*(pub(\([^)]*\))?\s+)?(async\s+)?(unsafe\s+)?"
                        r"(mod|fn|impl|struct|enum|union|trait|const|static|type|use)\b")
+
+TS_SUFFIXES = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs")
+# A test *module* (`.test.ts`) or a test *directory* (`__tests__/`, `__mocks__/`).
+TS_TEST_FILE = re.compile(r"(^|/)(__tests__|__mocks__)/|\.(test|spec)\.[cm]?[jt]sx?$")
+# The support directory beside the sources (`src/test/**`): setup files, render
+# helpers, fixtures — test code that no product import reaches.
+TS_TEST_DIR = re.compile(r"^(?:src/)?test/")
+
+
+def ts_test_only(rel: str) -> bool:
+    """True when the whole TypeScript file at repo-relative `rel` is test code."""
+    return bool(TS_TEST_FILE.search(rel) or TS_TEST_DIR.match(rel))
 
 
 def _brace_region(lines: list[str], start: int) -> tuple[int, int]:
@@ -146,17 +165,22 @@ def report(lcov: Path, filt: str, repo: Path, with_ignored: Path | None,
         src = anchor(sf, filt, repo)
         if src is None:
             continue
-        # The `.exp`-style pseudo files llvm-cov emits carry no source.
-        if src.suffix not in (".rs",):
+        rel = str(src.relative_to(repo)) if str(src).startswith(str(repo)) else sf
+        if src.suffix == ".rs":
+            prod, test = classes(src, sorted(hits))
+        elif src.suffix in TS_SUFFIXES:
+            # No `#[cfg(test)]` in TypeScript: the file is the unit.
+            numbers = sorted(hits)
+            prod, test = ([], numbers) if ts_test_only(rel) else (numbers, [])
+        else:
+            # The `.exp`-style pseudo files llvm-cov emits carry no source.
             continue
-        prod, test = classes(src, sorted(hits))
         out["production_exec"] += len(prod)
         out["test_only_exec"] += len(test)
         pm = [n for n in prod if hits[n] == 0]
         tm = [n for n in test if hits[n] == 0]
         out["production_missed"] += len(pm)
         out["test_only_missed_excluded"] += len(tm)
-        rel = str(src.relative_to(repo)) if str(src).startswith(str(repo)) else sf
         only = []
         ident = filt.rstrip("/") + "/" + sf[sf.rfind(filt.rstrip("/") + "/") + len(filt.rstrip("/")) + 1:] \
             if (filt.rstrip("/") + "/") in sf else sf
@@ -180,6 +204,11 @@ def report(lcov: Path, filt: str, repo: Path, with_ignored: Path | None,
                 print(f"{f['production_missed']:5d}  {rel}")
     print(f"production  : {out['production_missed']} missed / {out['production_exec']} executable")
     print(f"test-only   : {out['test_only_missed_excluded']} missed / {out['test_only_exec']} executable (excluded)")
+    if not out["files"]:
+        # A `--repo` that is not the tree the run measured anchors nothing, and
+        # "0 missed / 0 executable" would read as perfect coverage. Say so.
+        print(f"error: no lcov record under --filter {filt!r} was found in --repo "
+              f"{repo}; the filter path is relative to that tree", file=sys.stderr)
     if with_ignored:
         n = len(out["ignored_only_production"])
         print(f"ignored-only: {n} production line(s) reached only by the ignored run (kept DA:0)")
@@ -304,6 +333,71 @@ def self_test(repo: Path) -> int:
     return 0
 
 
+TS_FIXTURE = {
+    # production: one dark line (2) and two covered ones
+    "src/lib/theme.ts": {1: 4, 2: 0, 3: 4},
+    # a test module: every line is test code, and dark here
+    "src/lib/theme.test.ts": {1: 0, 2: 0, 3: 0},
+    # a test directory
+    "src/__tests__/helper.ts": {1: 0, 2: 0},
+    # the support directory beside the sources
+    "src/test/i18nTestSetup.ts": {1: 0},
+}
+
+
+def ts_self_test() -> int:
+    """The TypeScript half of the rule: test files leave the denominator whole.
+
+    Falsifiable in one direction only, which is the direction that matters: if
+    the file classifier returned False, the test files would be counted as
+    production and the dark lines inside them would land in `missed_lines` — the
+    failure below fires exactly then.
+    """
+    tmp = Path(tempfile.mkdtemp(prefix="line-classes-ts-"))
+    for rel in TS_FIXTURE:
+        p = tmp / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("// fixture source; only the lcov line map matters\n" * 8,
+                     encoding="utf-8")
+    body = ""
+    for rel, hits in TS_FIXTURE.items():
+        body += f"SF:{tmp / rel}\n"
+        body += "".join(f"DA:{n},{h}\n" for n, h in sorted(hits.items()))
+        body += "end_of_record\n"
+    lcov = tmp / "ts.info"
+    lcov.write_text("TN:\n" + body, encoding="utf-8")
+
+    got = report(lcov, "src/", tmp, None, per_file=False)
+    prod_row = got["files"]["src/lib/theme.ts"]
+    test_row = got["files"]["src/lib/theme.test.ts"]
+    failures: list[str] = []
+    if prod_row["production_missed"] != 1:
+        failures.append(
+            f"the production file reports {prod_row['production_missed']} missed, expected 1")
+    if test_row["production_exec"] != 0:
+        failures.append("a `.test.ts` file was counted as production code")
+    if test_row["test_only_missed_lines"] != [1, 2, 3]:
+        failures.append(
+            f"`theme.test.ts` test-only lines are {test_row['test_only_missed_lines']}, "
+            "expected [1, 2, 3]")
+    for rel in ("src/__tests__/helper.ts", "src/test/i18nTestSetup.ts"):
+        if got["files"][rel]["production_exec"] != 0:
+            failures.append(f"{rel} was counted as production code")
+    if got["production_exec"] != 3:
+        failures.append(f"production denominator is {got['production_exec']}, expected 3")
+    if got["test_only_exec"] != 6:
+        failures.append(f"test-only denominator is {got['test_only_exec']}, expected 6")
+
+    if failures:
+        print("TS SELF-TEST FAILED")
+        for f in failures:
+            print("  -", f)
+        return 1
+    print("ts self-test ok: `.test.ts`, `__tests__/` and `test/` files are test-only "
+          "in full; a production `.ts` keeps its dark line in the metric")
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -318,7 +412,7 @@ def main() -> int:
     repo = Path(args.repo).resolve() if args.repo else Path(__file__).resolve().parents[2]
 
     if args.self_test:
-        return self_test(repo)
+        return self_test(repo) or ts_self_test()
     if not args.default:
         ap.error("--default is required (or use --self-test)")
 
@@ -328,7 +422,7 @@ def main() -> int:
     if args.json:
         Path(args.json).write_text(json.dumps(out, indent=1, ensure_ascii=False) + "\n",
                                    encoding="utf-8")
-    return 0
+    return 0 if out["files"] else 2
 
 
 if __name__ == "__main__":
