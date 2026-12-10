@@ -55,6 +55,10 @@ impl FusionFixture {
         let agent = ensure_mock_agent();
         agent.clear_scripts();
         agent.clear_requests();
+        // Role bindings outlive the test that made them and child session ids are
+        // deterministic, so a previous test's answer would otherwise be served to
+        // this one's participant.
+        agent.clear_phases();
         let dir = tempfile::tempdir().expect("a temp store root");
         let workspace = dir.path().join("workspace");
         std::fs::create_dir_all(&workspace).expect("a workspace");
@@ -192,6 +196,14 @@ impl FusionFixture {
     /// The durable state after a run, as the UI would read it.
     pub fn finished(&self) -> Consultation {
         self.store.get(&self.run.id).expect("the run row")
+    }
+}
+
+/// Drop the role bindings with the fixture: a session id this test bound must
+/// not answer the next test's participant.
+impl Drop for FusionFixture {
+    fn drop(&mut self) {
+        self.agent.clear_phases();
     }
 }
 

@@ -1308,11 +1308,7 @@ mod tests {
     }
 
     fn test_path(name: &str) -> PathBuf {
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        std::env::temp_dir().join(format!("futureos-tools-{name}-{stamp}"))
+        crate::test_support::unique_temp_path(&format!("tools-{name}"))
     }
 
     #[tokio::test]

@@ -374,6 +374,43 @@ pub(super) async fn install_host_with_creds(
     if !real_agent {
         ensure_mock_agent();
     }
+    if real_agent {
+        // A shipping host learns whether the Agent is there inside its presence
+        // loop (`publisher::presence_loop` → `DesktopHost::monitor_agent`). The
+        // fixture's presence task is a pending future, so without this the
+        // bridge would publish `agentAvailable: false` against a live Agent and
+        // a cross-process client's first handshake would report the desktop as
+        // "preparing" forever.
+        //
+        // `agent_client` runs the shared channel's connect/verify on an
+        // entry-owned runtime, and in a lib test the test *is* the entry: the
+        // Desktop installs one at startup, so the fixture does the same, with
+        // the same shape (a parked one-worker runtime — a test-scoped handle
+        // would take the h2 driver down with it). The comment in
+        // `remote_host/sync_measurement.rs` records the first time this hole
+        // produced "Entry must configure the Agent channel runtime".
+        let _ = crate::agent_client::provide_channel_runtime("realnet-agent-channel", || {
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(1)
+                .enable_all()
+                .thread_name("realnet-agent-channel")
+                .build()
+                .expect("build the cross-process host's Agent channel runtime")
+        });
+        tokio::spawn(crate::remote_host::availability::monitor());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        while !crate::remote_host::availability::available() && std::time::Instant::now() < deadline
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        // A `real_agent` fixture whose Agent never answers would otherwise run
+        // on with `agentAvailable: false` and fail somewhere less legible.
+        assert!(
+            crate::remote_host::availability::available(),
+            "the live Agent at {} never answered the availability probe",
+            crate::agent_client::raw_agent_addr()
+        );
+    }
     let slot = install_slot(creds, &broker, true).await;
     // The fixture is the machine's only device, so it is the controller; the
     // command gate is real and would otherwise refuse every command.

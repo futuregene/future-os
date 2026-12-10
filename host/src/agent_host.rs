@@ -895,6 +895,34 @@ mod block_fixtures {
 
     const CASE: &str = "FUTURE_AGENT_HOST_BLOCK_CASE";
 
+    /// Whether an absent Agent is a refusal or a restart turns on this one
+    /// predicate, so it is asserted on its own rather than through a launch.
+    ///
+    /// `bind` means this host serves the endpoint somebody else connects to: an
+    /// Agent that is not there yet has to come back. Every other mode (and the
+    /// default) talks to an endpoint it does not own, where the same absence is
+    /// the caller's answer to report. An unrecognised mode is not a mode at all
+    /// — it surfaces as an error instead of being read as one of the two.
+    #[test]
+    fn only_the_serving_launch_mode_owns_its_endpoint() {
+        for (mode, owns) in [("bind", true), ("external", false), ("auto", false)] {
+            let _guard = StartModeGuard::set(mode);
+            assert_eq!(
+                serves_explicit_endpoint().expect("a known mode resolves"),
+                owns,
+                "mode {mode}"
+            );
+        }
+
+        let _guard = StartModeGuard::set("sideways");
+        let error = serves_explicit_endpoint().expect_err("an unknown mode is refused");
+        let message = error.to_string();
+        assert!(
+            message.contains("auto, external or bind"),
+            "the refusal lists what the launch does accept: {message}"
+        );
+    }
+
     #[test]
     fn a_stopping_desktop_refuses_a_start_before_any_worker_exists() {
         run_case("stopping");

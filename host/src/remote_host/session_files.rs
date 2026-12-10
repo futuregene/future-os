@@ -533,7 +533,13 @@ mod tests {
         let mut pages = 0;
         loop {
             let listing = match &cursor {
-                None => first(&root),
+                // The walk has to *start* on a bounded page. `first` asks for the
+                // default page size, and this directory is smaller than one, so its
+                // answer is the whole listing with no cursor — the loop then exits
+                // on its first pass and the paging arms below never run. Asking for
+                // seven entries is what makes this the paging contract it claims to
+                // be, rather than a second reading of the single-shot listing.
+                None => opening(&root, 7),
                 Some(cursor) => page(&root, cursor, 7),
             };
             pages += 1;

@@ -1408,16 +1408,333 @@ warnings` rc=0 on Homebrew cargo **1.96.0**, plain `cargo test -p future-agent -
 0 failed / 7 ignored / 158.56 s / rc=0. `waiver-check.py final18.info` now sums **242**, and
 `arms-check.py` **7**.
 
-## Waived (249 rows, re-derived from `final18.info`)
+## 2026-12 round 20: the four reasons a compaction fence starts nothing
+
+`DA:0` for `agent/src` goes **1994 → 1974**. Five of those rows are this round's; the other fifteen
+closed in three files this round never touched (`providers.rs` 9, `mcp_storage.rs` 4, `rules.rs` 2 —
+all flippers the ledger already tracks), so the round is **5 rows**, not 20.
+
+**`on_compaction_finished` (`rpc/session.rs:615-640`) — five early returns, none ever executed.**
+The function's contract is in its own doc comment: the fence of a finished manual compaction starts
+the prompt that was held while the summary ran, and *"nothing to do when a run already took the slot,
+when another compaction claimed the session first, or when the session is shutting down — the queue
+keeps its place and the next boundary starts it."* The success path had two tests; all four refusals
+had none, so nothing measured whether a refusal actually preserves the queue.
+
+- **620** (another compaction holds the flag) and **639** (a run already holds the slot) were added to
+  the existing `a_superseding_prompt_during_compaction_appends_instead_of_replacing` rather than
+  written as new tests: it already owns this scenario end to end, and it already builds the state both
+  arms need. It now calls the boundary once while the summary still owns the transcript (nothing
+  starts, both prompts still queued) and once more while the first prompt's run is going (the active
+  run is unchanged and the second prompt keeps its place) — the two places a second fence could
+  wrongly disturb work that is already correct.
+- **627-630** (persistence unavailable) and **633** (the service is closing) are new tests, each with
+  its own state. `a_compaction_boundary_holds_the_prompt_while_persistence_is_unavailable` arms
+  `broadcaster.fail_persistence`, asserts nothing started and the durable receipt survives, then runs
+  the **same prompt on a healthy session** and asserts it does start — so the hold is the persistence
+  error, not the fixture. `a_compaction_boundary_during_shutdown_starts_nothing` closes
+  `service_work` and asserts the same quiet.
+
+**A measurement fact this round established, which explains two earlier rounds' "self-inflicted
+cost".** `cargo llvm-cov` in this lane reports **210 of the 325** `.rs` files under `agent/src`: the
+60 `*_tests.rs` files and the 55 files under a `*/tests/` directory are outside the metric (along with
+`agent/events.rs`), so **a fixture in a `*_tests.rs` file adds zero executable rows** — structurally,
+not because the fixture happens to run. That is why r12's helper cost 12 dark rows (inline
+`#[cfg(test)] mod tests` in `run_loop.rs`) while r14's and this round's cost nothing. Tests written
+inline still count; tests written in the sibling `*_tests.rs` file do not.
+
+**Left open deliberately**: `rpc/session_prompt.rs:1915-1932` (18 rows, the `!segmented_storage`
+control-plane block) needs a full prompt run on a session whose broadcaster is not segmented. Round 6
+showed a legacy session is migrated to format 2 *before* the run begins, so that block may be
+unreachable rather than merely untested; establishing which is an investigation, not a test, and this
+round did not gamble on it.
+
+**Gate.** `cargo fmt -p future-agent --check` rc=0 and `cargo clippy -p future-agent --all-targets --
+-D warnings` rc=0 on Homebrew cargo **1.96.0**; plain `cargo test -p future-agent --lib` **3276
+passed / 0 failed / 7 ignored / 181.73 s / rc=0** (one earlier attempt hit the known
+`session::maintenance` "database is locked" flake and the retry passed). `waiver-check.py
+final20.info` sums **242** and `arms-check.py` **7**.
+
+## 2026-12 round 21: a run on a session that is still on the legacy journal
+
+`DA:0` for `agent/src` goes **1974 → 1956**. Twenty-six of the closed rows are this round's, all in
+`rpc/session_prompt.rs`; the remaining six are band (two closed in `session/content/journal.rs`, which
+this round never touched, and ten opened: `providers.rs` 9, `llm/mod.rs:632`). Round 20 closed with
+this file's `1915-1932` *left open deliberately*, judging it possibly unreachable; it was reachable.
+
+**The `!segmented_storage` control-plane block (`rpc/session_prompt.rs:1915-1932`, 18 rows — the
+whole block was dark).** A session whose broadcaster is bound to the legacy journal keeps no `cwd`,
+thinking level or parent link in the transcript, so the run's own `session_info` has to carry them or
+a reload loses them. No test had ever run a prompt on such a session, so all eighteen rows were dark
+in `final20.info`.
+
+- **Round 20's hypothesis was wrong.** It read round 6's "a legacy session is migrated to format 2
+  before the run begins" as "this block is unreachable". A temporary probe at the capture site showed
+  `segmented_storage = false` for the legacy fixture: the *store* is canonical while the *journal
+  binding* is legacy, and the block keys off the latter. Reachable, and now driven.
+- **Fixture.** `test_support::make_legacy_app_state_with_provider` (the existing legacy fixture with a
+  provider the test controls — the run has to settle before its snapshot is written) plus a one-shot
+  provider that emits one text delta and stops.
+- **Provenance comes from the session, not the command.** `created_by` / `creator_id` /
+  `source_meta` are stamped when a session is created (`session_lifecycle.rs:913-918`), and the block
+  reads `self.*`. A first attempt set them on the prompt command and the two value arms stayed dark;
+  the test now sets them on the live session, which is also what a real caller does.
+- **The assertion is on the projection, not on the fields.** The record this block builds is
+  committed through the canonical store, whose run metadata is a fixed allowlist
+  (`session/content/metadata.rs::run_fields`: counters plus `session_name`). So the control-plane
+  fields are *deliberately not* written into a canonical run record — asserting their presence in the
+  transcript would assert something the store is designed to drop. The test instead pins what is
+  true and attributable: the counters survive the commit and the control-plane keys do not. The arms
+  themselves are evidenced by the measurement, not by the assertion, and the section says so.
+
+**Bonus rows on the same path.** The run also executes `1460-1466` (the pre-run metadata assembly)
+and `2168`/`2170` (its usage-baseline write), 8 further rows in the same file — verified against a
+directed instrumented run of this single test, not inferred from the round diff.
+
+**A measurement accident worth recording.** A scripted splice deleted the neighbouring test
+`delete_session_reports_a_fusion_cleanup_storage_failure_as_delete_failed`, and the first measurement
+of this round (`DA:0` **1978**) was taken on that broken tree: nine rows of `session_lifecycle.rs`
+went dark and the headline *rose*. Restoring the file from `HEAD` and appending instead of splicing
+brought `session_lifecycle.rs` back to its stable 46 dark rows and the round to 1956. **After any
+scripted edit to a test file, diff the function list against `HEAD`** (`git show HEAD:<file> | grep
+-oE '^(async )?fn [a-z_0-9]+' | sort`); a round diff cannot show a deleted test.
+
+**Left open deliberately**: the remaining 18 rows of `session_lifecycle.rs` (455-468, 491-493,
+797-803, 1058-1063 …) sit in fork/child paths and are not this round's target.
+
+**Gate.** `cargo fmt -p future-agent --check` rc=0 and `cargo clippy -p future-agent --all-targets --
+-D warnings` rc=0 on Homebrew cargo **1.96.0**; plain `cargo test -p future-agent --lib` **3277 passed /
+0 failed / 7 ignored / 162.16 s / rc=0** (eight tests over the 60 s marker but the suite finished).
+`waiver-check.py final21.info` sums **242** and `arms-check.py` **7**.
+
+## 2026-12 round 22: the frame limit, and an arm the barrier makes unreachable
+
+**Two guards that fire before any socket.** `mutate_mcp_via_broker` refuses a registration the broker's
+64 KiB frame cannot carry, and does it *before* `request_from_shell` — which is what makes the refusal
+observable at all, because the shell only has the broker it was handed. The test runs with **no broker
+running**: if the size check came after the lookup, the error would name the missing broker instead, so
+the assertion on `MCP registration request is too large` pins the order. Closed `199-202,205`.
+
+**The error frame is clamped as a whole message, not truncated.** `send_response` writes a
+length-prefixed body, so handing a client the first 4 KiB of a longer error gives it a sentence cut in
+the middle. The test drives it over a real socket pair: a `MAX_RESPONSE + 1` error becomes the stable
+`the FutureOS MCP registry update failed`, and — the control — an error of exactly `MAX_RESPONSE` is
+passed through unchanged, which is what separates a clamp from a constant. Closed `192`.
+
+**W21: the post-barrier re-check is unreachable, and the barrier is why.** `flush_journal_async` bails
+when `persistence_error()` is already set, and re-checks after the durability barrier; so a successful
+barrier means the error was clear *at the fence*. The read at `1749` can therefore only see `Some` if a
+concurrent writer failure lands between the barrier acknowledgment and that read. No deterministic seam
+produces it. **Falsifier:** a run whose journal error is recorded in that window (the row is hit by any
+test that observes `1750-1756` non-zero). The tempting way to manufacture it — a memory journal plus
+`fail_persistence`, which skips the barrier on `is_ephemeral` — is a state production never reaches, and
+this lane does not count that as coverage. Before accepting the waiver the *other* arm was tried and
+**deleted**: a gated provider plus `fail_persistence` closes 0 rows, because a sticky error makes the
+barrier itself fail and the run returns at `1746`. A test that closes nothing is theatre.
+
+**Twenty-four stale waiver rows were withdrawn.** The declared ranges held 260 rows, of which 24 were
+**already covered** by landed tests — `settings.rs:553-557,562-566` (the "probe failure, no seam" claim
+no longer holds) and `compaction_ops.rs:46-52,82,96-100,111` (legacy-compaction tests now execute those
+receipts). A waiver a test disproves is withdrawn, not re-labelled. `waiver-check.py` now reports
+**0** declared-but-live rows, so "declared" and "dark" are finally the same set.
+
+**Gate.** `cargo fmt -p future-agent --check` rc=0 and `cargo clippy -p future-agent --all-targets --
+-D warnings` rc=0 on Homebrew cargo **1.96.0**; plain `cargo test -p future-agent --lib` **3302 passed /
+0 failed / 7 ignored / 170.81 s / rc=0** (after one attempt stalled at 32 tests over 60 s while a sibling
+lane ran the same binary), and the instrumented suite in `final22.lib_bins.1.log` **3302 passed /
+0 failed / 7 ignored / 164.89 s / rc=0** on its first attempt. `waiver-check.py final22.info` sums
+**236** and `arms-check.py` **7**.
+
+## 2026-12 round 23: eight rows llvm attributes to a brace, and three that are statements
+
+The round's first target was `session_lifecycle.rs:797-803`, the error arm of `new_session` over an id
+that already exists on disk. A test for the *success* half was written and passed — and closed **0**
+rows: `793-796` were already covered (41 / 38 / 2 / 2 hits), and `797-803` is the `Err` arm, reached only
+when a session `contains` reports cannot be parsed by `load`. Both go through the same SQLite handle, so
+producing it needs a hand-inserted corrupt entry row. That state is reachable in principle, so it is *not*
+waived here — it is left dark and named for the next round. The success-path test was **deleted** rather
+than kept: green while measuring nothing is the theatre this lane forbids.
+
+**W22 (8 rows) — a closing brace or call continuation whose statement *is* counted.** In
+`rpc/session.rs`, `705`, `872`, `894-896`, `930`, `939` and `1073` are `}` or `)?;` lines reported as 0
+while the statement they close is counted: `938` (`return Ok(())`) reads **8** and `939` (`}`) reads
+**0**; `929` reads 1 and `930` reads 0; `893` and `897` read 1 while `894-896` read 0; `871` and `873`
+read 1 around `872`. A brace cannot be reached without the statement inside it, so the 0 is line
+attribution, not missing coverage. **Falsifier:** a neighbour pair reading 0/0 means real code went
+unexecuted and this waiver is withdrawn; a waived row reading >0 later means the mapping moved and it is
+re-anchored. Deliberately **not** included: `34` (the `return;` of a `let ... else`, which needs the
+idle releaser to race a dropped session) and `659` (`continue;`) are statements, and `655` is a tracing
+field row — unexecuted branches stay dark.
+
+**Measurement.** What ships carries no `agent/src` change — `git diff 3e7284aa5 HEAD -- agent/src/` is
+empty — and `final23.info` reads `DA:0` **1792** against `final22`'s 1799: all seven of those rows are
+the noise band (`mcp_storage.rs:458,460,462`, `rules.rs:705,706,713,714`), files this round did not
+touch, so **this round's attributable row count is zero**. What moved is the ledger: 236 + 8 = **244**
+dark rows plus 7 assertion arms = **251** exempted of 1792, **1541** open.
+
+## 2026-12 round 24: a session that exists but cannot be read
+
+**The arm.** `new_session` over an id that already exists on disk — a fork's shape — loads that
+transcript and restores it. If the id `contains` reports cannot be *read*, the create must fail rather
+than start a fresh, empty session in its place: the alternative silently destroys a conversation and is
+indistinguishable from success. Closed `797-803` (7 rows).
+
+**The state is reachable, and finding the right damage took one wrong guess.** The first attempt
+corrupted `content_json` with `{"tool_calls":5}` and `load` returned `Ok`: content bodies are opaque to
+the reader. A probe then showed what each kind of damage does — `content_json` wrong shape → `Ok(1)`,
+`metadata_json='[]'` → `Err("entry metadata is not an object")`, no `entries` rows →
+`Err("session has no entries or was not imported")`. Since the schema only demands *valid* JSON, a
+shape-wrong `metadata_json` is exactly what a partial write leaves behind, and it is enough.
+
+**The assertions are the contract, not the message.** Premise first (`contains` true **and** `load`
+errs, so the test cannot pass on a merely missing session), then `success=false` with
+`error_code=session_storage_unavailable`, then the side effects that must not happen: the row is still
+there, and **the torn transcript was not replaced by an empty one** — asserted by re-reading and getting
+the same error again. A refused create that had already truncated the session would satisfy the error
+code and fail this.
+
+**Still dark, deliberately:** `807-815`, the arm where `contains` *itself* fails (the storage handle
+cannot be opened at all). Producing it means making SQLite unopenable between two adjacent statements;
+that attempt was not made this round, so the rows are left dark rather than waived on a story.
+
+**Measurement.** `DA:0` 1792 → **1784** on the round's base (`83afce04b`); `session_lifecycle.rs`
+closed 7 `[797-803]`, opened 0. The band moved too (`mcp_storage.rs:655` opened,
+`maintenance.rs:141,142,144` closed and `154` opened) in files this round did not touch, so **this
+round's attributable count is 7**. On the delivered tree — three upstream commits landed while this
+round ran, moving lines in `lib.rs` and `session.rs` and adding two rows in `database/slow.rs` —
+`final24.info` reads `DA:0` **1788** over 99408 executable rows, with the same seven rows closed and
+zero opened in `session_lifecycle.rs`; the `lib.rs` / `session.rs` pairs are closed 3/opened 3 and
+closed 6/opened 6, i.e. the same rows after the shift.
+
+**Gate.** `fmt --check` rc=0, `clippy --all-targets -D warnings` rc=0 (Homebrew cargo 1.96.0), plain
+`--lib` **3303 passed / 0 failed / 7 ignored / 175.52 s / rc=0**; instrumented `lib_bins` 3303 passed /
+168.53 s / rc=0. The first `fmt --check` failed inside the new test (a wrapped comment), fixed before
+the second pass — which is why the recorded gate run is the second one.
+
+## 2026-12 round 25: a claim refuted by measurement, then the arm that was really dark
+
+**The first target did not exist.** Round 24 left `807-815` dark as "the arm where `contains` itself
+fails". A test that shuts the session manager down does produce that failure deterministically —
+`storage_cancellable` asserts `!self.stopping` before returning the cached store — and the test passed.
+The directed instrumented run then reported `807-813` as **already 1**, and so did `final22` and
+`final23`: the full suite has covered that arm since round 22. The test was **deleted** (a green test
+that closes no row is exactly what this lane refuses to keep), and the state it used was kept only as a
+proof for the waiver below: a shutdown-raced call answers `session_storage_unavailable` from an earlier
+gate and never reaches line 1110.
+
+**The real dark block was the other side of the same command.** `get_session_entries` has two reads: a
+bounded page (its load-failure arm sits at `1098` and is covered) and the **unbounded compatibility
+read**, whose load-failure arm at `1127-1133` had never run. Closed `1127-1133` (7 rows).
+
+**The test cannot pass on an empty history.** An unreadable transcript reported as `entries: []` is
+indistinguishable from a silent session, so the assertions are: the format probe succeeds (the failure
+is the load, not the store), `success=false` with `session_history_unreadable`, the message names the
+load, and `data.entries` is absent rather than empty. The damage used is the one round 24 measured —
+`UPDATE entries SET metadata_json='[]'` — which is a torn write, not an invented state: the schema only
+requires valid JSON.
+
+**W23 (1 row) instead of a manufactured state.** `1115` is the `storage_format` probe's error arm. It
+fires only when `storage()` succeeded — store cached, manager not `stopping` — while `db.fence` failed.
+`Manager::shutdown` stores `stopping` *before* closing the worker, and the command's earlier gate answers
+first (measured above), so the only remaining window is a dead db worker under a live manager, which has
+no injection seam. Closing just the worker while leaving the manager alive would be a state production
+cannot reach, so the row is waived with a falsifier: any call returning `session_history_unreadable`
+with a store-level message while the manager is live.
+
+**Still dark in this file, classified rather than waived:** `849`, `998`, `1051`, `1074` are tracing
+argument rows (the class round 13 established: callsite interest is cached from the global dispatcher, so
+the field expressions are never built); `822` is the short-circuited second operand of `is_new && …`;
+`1058-1063` sit behind `nfs_creation`, which is now reachable — `StorageMode::read_home` reads
+`<home>/storage-mode` — so that block is a candidate for a future round, not a waiver.
+
+**Measurement.** `final25.info` (delivered tree) reads `DA:0` **1789** over 99505 executable rows with
+`session_lifecycle.rs` closed 7 `[1127-1133]`, opened 0. The band moved the other way — `mcp_storage.rs`
+closed 1 opened 3, `rules.rs` opened 4, `llm/mod.rs:634` and `maintenance.rs:154` opened — so **this
+round's attributable count is 7**. W23 makes the checkers read 245 dark rows + 7 assertion arms = **252**
+exempted, **1537** open.
+
+## 2026-12 round 26: the one arm that reads a run id out of a transcript
+
+**The arm.** A client retry carries `client_request_id` and `requested_run_id`. Admission asks three
+sources whether that run already exists: the event log, the transcript index, and the durable receipt
+ledger. For a **pre-block-array** session the transcript index cannot answer — the broadcaster is bound
+legacy-way — so a fourth path deserialises the transcript and matches an entry's `content.run_id`.
+Closed `session_prompt.rs:331-339` (9 rows).
+
+**The contract is a refusal, not an admission.** The first version of the test asserted
+`acceptedState: existing` and failed with `run_id ... already exists in this Agent instance` — which is
+the answer this arm produces: a run whose history is already on disk must not run again, and the
+caller must learn that rather than receive a second execution. The test now asserts
+`error_code=scheduler_error`, the run id and "already exists" in the message, and that neither the
+queue nor the runtime state changed.
+
+**Only the flag distinguishes the arms.** `has_transcript_run` also matches an entry's `content.run_id`,
+so both readers find this run and the segmented arm would answer identically. The discriminating premise
+is therefore `!broadcaster.uses_segmented_storage()` (`make_legacy_app_state` binds the journal the legacy
+way), and attribution comes from the directed instrumented run, which reads `331-339` as 1 while
+`321-325` — the segmented arm — stays 0 in that same run.
+
+**An excluded test already stated this contract.** `session_prompt/tests.rs` has
+`a_legacy_transcript_answers_a_replayed_run_id_without_a_journal`, but its fixture's broadcaster is
+segmented, so it drives the index arm; the legacy arm stayed dark even though a test names it. Naming a
+behaviour is not reaching it — the same lesson as round 25's already-covered arm, from the other side.
+
+**Measurement.** `final26.info` reads `DA:0` **1774** over 99505 executable rows with
+`session_prompt.rs` closed 9 `[331-339]`, opened 0. The band moved in the same direction this time
+(`mcp_storage.rs` closed 3, `rules.rs` closed 2, `database/slow.rs` closed 2, `history/paging.rs:661`
+opened), so **this round's attributable count is 9**, not the 15-row net. Waivers unchanged at 245 + 7 =
+**252**; **1522** open. The new test lives in `run_control_tests.rs`, which `cargo llvm-cov` does not
+measure, so the fixture's self-cost is structurally zero (`grep -c run_control_tests.rs final26.info` =
+0).
+
+## 2026-12 round 27: an admission that must be handed back
+
+**The arm.** `organize_database` is invoked phase by phase from a caller that keeps its own loop. The
+`session` phase pauses a live session's history (`history_reset_in_progress`), flushes its journal and
+persistence barrier, then runs the organizer; the `Admission` guard it drops is what releases the pause.
+Nothing had ever driven that branch: the only live-session call in the suite made the session busy first,
+so the guard was never built and never dropped. Closed `database_maintenance.rs:10-12` (the guard's
+`Drop`) and `47-56` (build the guard, barrier, journal flush), plus `17-21` and `41-44`.
+
+**The pause is a lease, not a flag.** Both new tests assert the end state, not the call: after the step
+returns the session must *not* look paused (a stuck flag freezes every later prompt), and a session that
+is already paused for someone else must stay paused — the probe must not release an admission it does not
+own. The busy predicate's later alternatives (`41-44`, after `is_streaming`) are driven by the second
+test, which pauses history without streaming.
+
+**Two measurements, both about shared state, changed the test.**
+1. Holding the process-wide `STEP` mutex in a test to reach the contention reply makes concurrent tests
+   read the *contention* answer instead of their own — the pre-existing test in this file failed with
+   `skipped` where it expects `failed`. That test was deleted, not serialised.
+2. `busy_session` resolves a session id through the `sessions` table; an id storage has never seen
+   collapses to the shared unknown key, so organizing `default` in one test made a concurrent test's
+   `missing` probe report busy. The test now creates a session first (`new_session`) and organizes that,
+   and it runs the `finish` phase so the operation row it opened is closed.
+
+**Attribution.** `final27.info` reads `DA:0` **1751** over 99549 executable rows, with
+`database_maintenance.rs` closed **22** and opened 0; the file's only dark rows are `24-27` (W24). The
+17-21 arm closed in the full run because some concurrent test held the step while another probed — that is
+the suite's real timing, not something this round schedules, and no assertion depends on it. My own test
+body (68 rows, all inside the measured inline module) is fully hit: **self-cost 0**. Waivers 249 + arms 7
+= **256**; **1495** open.
+
+## Waived (256 rows, re-derived from `final27.info`)
 
 The header number is no longer the sum of the `lines` column: it is what the two checkers read out of
-the lcov. `waiver-check.py` re-derives **211** dark rows across W1–W18 and `arms-check.py`
-re-derives **7** for the assertion-arm class (row 11), so 242 + 7 = **249** of 1994 `DA:0` rows are
-exempted on macOS and **1745** are open. Round 19 re-anchored W1 (3 → 28 gated rows, all of them
-already claimed but pointed at stale line numbers) and added W19/W20 (6 rows). (The sentence had said "of 2239 ... 2027 are open" from
-round 8 through round 13: each round updated this heading and its own section but not these two
-numbers, so the second one silently described `final8`. Round 14 re-read both from the lcov.) Round 5 retired four rows and re-anchored one; round 6 added
-one waiver (W16, `compaction_ops.rs`, 68 rows) and retired nothing — the round-5 and round-6 sections
+the lcov. `waiver-check.py` re-derives **245** dark rows across W1–W23 and `arms-check.py`
+re-derives **7** for the assertion-arm class (row 11), so 245 + 7 = **252** of 1774 `DA:0` rows are
+exempted on macOS and **1522** are open. Round 26 added no waiver: its nine rows were closed by a test.
+Round 25 added W23 (1 row, the format probe behind a dead db
+worker) and closed 7 rows with a test. Round 24 added no waiver: its seven rows were closed by a test
+instead. Round 23 added W22 (8 rows, brace/continuation attribution); the three rows it deliberately
+left dark are named in its section. Round 22 pruned 24 rows that landed tests now cover (a waiver
+a test disproves is withdrawn) and added W21 (8 rows), so "declared" and "dark" are now the same set —
+before that the ranges held 260 rows of which 24 were live. Round 19 re-anchored W1 (3 → 28 gated rows,
+all of them already claimed but pointed at stale line numbers) and added W19/W20 (6 rows). (The
+sentence had said "of 2239 ... 2027 are open" from round 8 through round 13: each round updated this
+heading and its own section but not these two numbers, so the second one silently described `final8`.
+Round 14 re-read both from the lcov.) Round 5 retired four rows and re-anchored one; round 6 added
+one waiver (W16, `compaction_ops.rs`) and retired nothing — the round-5 and round-6 sections
 say why, each with what evidence.
 
 Rows 17–19 (`fork.rs`) are tabulated in the round-5 section and rows 20–22 (`compaction_ops.rs`) in

@@ -1086,10 +1086,15 @@ impl Client {
             .inject_connection_lost
             .store(true, std::sync::atomic::Ordering::Relaxed);
     }
+    /// Take the live session for a desktop out of the serving path.
+    ///
+    /// `host/src/remote_peer/runtime.rs` uses this so a test owns the `SecureChannel` (it is not
+    /// `Clone`) and, in the same step, removes the desktop from what the runtime would serve.
     #[cfg(any(test, feature = "test-support"))]
     pub async fn take_session_for_test(&self, desktop: &str) -> Option<Arc<PeerSession>> {
         self.inner.state.lock().await.live.remove(desktop)
     }
+    /// Stamps `data` into the live entry for a desktop, as an inbound event would.
     #[cfg(any(test, feature = "test-support"))]
     pub async fn stamp_live_for_test(
         &self,
@@ -1098,6 +1103,13 @@ impl Client {
     ) -> Result<Value, crate::Error> {
         self.stamp_live(desktop, data).await
     }
+    /// Whether a stream can attach for this pair, without asking the fixture to own the
+    /// production path's bookkeeping: `attach_stream` is what a real connection runs, so the
+    /// answer here is the answer the caller would get.
+    ///
+    /// `host/src/remote_peer/runtime.rs` calls this to prove the peer runtime refuses a second
+    /// stream for an already-attached desktop; it is not dark surface, it is the fixture side of
+    /// a refusal the host lane measures. Removing it breaks that crate's test build.
     #[cfg(any(test, feature = "test-support"))]
     pub async fn stream_attaches_for_test(
         &self,
@@ -3956,11 +3968,6 @@ mod tests {
 pub mod testing {
     use super::*;
     pub const BACKLOG_CAPACITY: usize = EVENT_BACKLOG_CAPACITY;
-    pub async fn visibility_change(
-        visible: &mut tokio::sync::watch::Receiver<Option<String>>,
-    ) -> Option<String> {
-        super::visibility_change(visible).await
-    }
     pub async fn apply_visible_lane(
         lane: &session::EventLane,
         installed: &mut session::EventsSubscription,
@@ -3979,3 +3986,7 @@ mod ownership_tests;
 #[cfg(test)]
 #[path = "runtime_policy_tests.rs"]
 mod policy_tests;
+
+#[cfg(all(test, not(miri)))]
+#[path = "runtime/push_backlog_tests.rs"]
+mod push_backlog_tests;

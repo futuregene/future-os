@@ -1131,6 +1131,80 @@ mod dispatch_tests {
         );
     }
 
+    /// A card the user answered has to be dismissable; a card whose dismissal
+    /// the store refuses must not be reported as dismissed.
+    ///
+    /// `dismissed: true` is what makes the client drop the card, so confirming a
+    /// write that never happened takes away the only affordance for the answer —
+    /// the reply still stands, but nothing on screen says it is waiting. The
+    /// mark lives on the run row, and the trigger bites only that column, so the
+    /// thread lookup that precedes it still answers normally.
+    #[tokio::test]
+    async fn a_choice_the_store_refuses_to_dismiss_is_not_reported_as_dismissed() {
+        use crate::remote::test_support::{init_store, raw_store_connection, HomeGuard};
+        let _home = HomeGuard::new("catalog-dismiss-refused");
+        init_store();
+        let thread = crate::store::create_thread(crate::store::CreateThreadInput {
+            mode: "chat".to_string(),
+            title: Some("Phone".to_string()),
+            workspace_id: None,
+            workspace_path: None,
+            workspace_name: None,
+            agent_session_id: Some("sess-catalog-dismiss-refused".to_string()),
+        })
+        .expect("create the thread whose card is dismissed");
+        let run = crate::store::create_run(crate::store::CreateRunInput {
+            id: Some("run_catalog_dismiss_refused".to_string()),
+            thread_id: thread.id.clone(),
+            trigger_message_id: None,
+            model_provider: None,
+            model_id: None,
+        })
+        .expect("create the offering run");
+        {
+            let conn = raw_store_connection();
+            conn.execute(
+                "UPDATE runs SET offers_choice = 1 WHERE id = ?1",
+                rusqlite::params![run.id],
+            )
+            .expect("mark the run as offering a choice");
+            conn.execute_batch(
+                "CREATE TRIGGER refuse_choice_dismissal BEFORE UPDATE OF offers_choice ON runs
+                 BEGIN SELECT RAISE(ABORT, 'choice dismissal refused'); END;",
+            )
+            .expect("install the failing-write fixture");
+        }
+
+        let sink = crate::remote::test_support::RecordingSink::default();
+        execute(
+            &IncomingCmd {
+                cmd_type: "dismiss_choice".into(),
+                thread_id: thread.id.clone(),
+                ..Default::default()
+            },
+            &sink,
+        )
+        .await;
+
+        let (success, _data, error) = sink.last();
+        assert!(
+            !success,
+            "a dismissal the store refused must not be confirmed"
+        );
+        let message = error.expect("a failed dismissal carries the store's reason");
+        assert!(
+            message.contains("refused"),
+            "the store's own error is surfaced: {message}"
+        );
+        assert!(
+            crate::store::latest_run_infos(std::slice::from_ref(&thread.id))
+                .expect("read the run back")
+                .first()
+                .is_some_and(|info| info.offers_choice),
+            "the refused dismissal must leave the card on the row"
+        );
+    }
+
     /// Shelving a conversation from another machine is the host's own tree
     /// archive, addressed by thread id — and restoring it brings the tree back.
     ///

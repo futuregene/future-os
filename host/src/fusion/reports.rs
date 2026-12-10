@@ -207,6 +207,97 @@ mod tests {
             Err(failure(FailureKind::OutputLimit, "exhausted"))
         }
     }
+    #[test]
+    fn every_capacity_cut_lands_on_a_character_boundary() {
+        // Ten ASCII bytes followed by 2-byte characters, swept across every capacity from
+        // just-above-the-notice upwards: several of those cuts land on an odd byte offset,
+        // which is not a char boundary. Without the backoff loop in fit_text the slice
+        // would panic, so a clean sweep is itself the evidence that the loop ran.
+        let text = format!("{}{}", "a".repeat(10), "é".repeat(200));
+        let notice_len = forwarded_bytes("analyzing", "\n[Report shortened to fit context; remaining material is retained in the discussion record.]")
+            .unwrap();
+        let mut cut_somewhere = 0;
+        for capacity in notice_len..=400 {
+            let fitted = fit_text(&text, capacity)
+                .unwrap_or_else(|error| panic!("capacity {capacity} failed: {error}"));
+            let body = fitted
+                .strip_suffix("\n[Report shortened to fit context; remaining material is retained in the discussion record.]")
+                .expect("the notice must be present");
+            assert!(
+                text.starts_with(body),
+                "capacity {capacity}: the fitted body must be a prefix of the original"
+            );
+            assert!(
+                forwarded_bytes("analyzing", &fitted).unwrap() <= capacity,
+                "capacity {capacity}: the fitted text must fit"
+            );
+            if body.len() < text.len() {
+                cut_somewhere += 1;
+            }
+        }
+        assert!(
+            cut_somewhere > 50,
+            "the sweep must actually cut, not just pass the original through: {cut_somewhere} cuts"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_repair_keeps_the_original_report_and_says_why() {
+        // The first report fails validation, then the single repair attempt dies with
+        // InvalidOutput: the host must keep the original text (so the work is not lost)
+        // and record the reason on the report rather than failing the step.
+        struct RepairDies {
+            calls: usize,
+        }
+        impl ReportSession for RepairDies {
+            async fn generate(&mut self, _: String, report_only: bool) -> Result<String> {
+                self.calls += 1;
+                if report_only {
+                    Err(failure(
+                        FailureKind::InvalidOutput,
+                        "repair returned nothing",
+                    ))
+                } else {
+                    Ok("draft without the required field".into())
+                }
+            }
+        }
+        for phase in ["analyzing", "reviewing"] {
+            let mut session = RepairDies { calls: 0 };
+            let report = collect(&mut session, "Task".into(), phase, 100, |text| {
+                ensure!(
+                    text.contains("COMPLETE"),
+                    "the report is missing its required marker"
+                );
+                Ok(text.to_owned())
+            })
+            .await
+            .unwrap();
+            assert_eq!(session.calls, 2, "one generation plus one repair attempt");
+            assert_eq!(report.text, "draft without the required field");
+            assert_eq!(report.generation, 0);
+            assert_eq!(
+                report.validation_errors.len(),
+                1,
+                "{:?}",
+                report.validation_errors
+            );
+            let recorded = &report.validation_errors[0];
+            assert!(
+                recorded.contains("the report is missing its required marker"),
+                "the first failure must stay visible: {recorded}"
+            );
+            assert!(
+                recorded.contains("Report repair did not complete"),
+                "the repair failure must be named: {recorded}"
+            );
+            assert!(
+                recorded.contains("repair returned nothing"),
+                "the underlying error must be quoted: {recorded}"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn output_limit_ends_step_without_a_second_host_submission() {
         for phase in ["analyzing", "issue_mapping", "reviewing", "synthesizing"] {

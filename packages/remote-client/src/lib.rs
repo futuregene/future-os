@@ -32,6 +32,9 @@ mod runtime_broker_tests;
 mod runtime_recovery_tests;
 
 #[cfg(all(test, not(miri)))]
+mod runtime_lane_death_tests;
+
+#[cfg(all(test, not(miri)))]
 mod runtime_push_tests;
 
 #[cfg(all(test, not(miri)))]

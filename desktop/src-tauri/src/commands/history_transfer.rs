@@ -708,9 +708,15 @@ mod tests {
             .expect("the owner releases");
         assert_eq!(ACTIVE.clone().available_permits(), active);
         assert_eq!(
-            refusal(read_session_history_transfer(window, mine.id, 0).await),
+            refusal(read_session_history_transfer(window.clone(), mine.id.clone(), 0).await),
             "history_transfer_expired"
         );
+        // Releasing it again is not an error and retires nothing: the second release takes
+        // the `else` arm — the one that records a release of an unknown id — and answers
+        // `Ok`. A frontend unmount and a user action can both fire it for the same id, so
+        // the second one must be silent rather than a refusal the panel would surface.
+        let retired = mine.id.clone();
+        release_session_history_transfer(window, retired).expect("a repeated release is a no-op");
     }
 
     /// The command the history panel calls: it reads one page through the host, publishes the

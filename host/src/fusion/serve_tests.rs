@@ -646,6 +646,9 @@ async fn the_service_refuses_a_second_start_and_can_start_again_once_its_loop_en
     wait_for("the second production loop to stop", || {
         (!super::STARTED.load(Ordering::Acquire)).then_some(())
     });
+    // The production stop is process-global; do not leak it into the next
+    // serialized admission fixture.
+    super::STOPPING.store(false, Ordering::Release);
 }
 
 #[tokio::test]
@@ -1449,5 +1452,164 @@ async fn a_sealed_follow_up_may_check_its_answer_against_the_previous_request() 
     assert_eq!(
         row.status, "delivering",
         "the previous request is a source for the follow-up's checks; last seen {last}"
+    );
+}
+
+/// A run stopped **while its readiness round trip is in flight** must be
+/// refused at the budget check, not executed.
+///
+/// `execute` reads the Agent's policy, and only then asks whether it still has
+/// budget (`fusion.rs:185`). The row can therefore go terminal inside that one
+/// round trip — a client aborting a discussion it has changed its mind about —
+/// and the executor has to notice: it stops before any panel prompt, leaves the
+/// cancellation as the row's outcome rather than overwriting it, and does not
+/// get to write its "budget reserved" note, because the store refuses writes to
+/// a terminal run.
+///
+/// That last refusal is the whole point of the assertion: it is why the arm's
+/// `return Err(error)` line is unreachable — the note write fails first, so the
+/// error that surfaces is the store's, not the timeout's.
+#[tokio::test]
+async fn a_run_stopped_during_its_readiness_round_trip_is_refused_at_the_budget_check() {
+    let _lock = mock_agent_lock();
+    let fx = Admission::new("serve_stopped_in_flight");
+    let run = fx.prepare("call-stopped");
+    fx.capture_snapshot(&run);
+    fx.script_handshake(&run, "db-1");
+    fx.script_whole_run();
+    fx.ready(&run);
+    let owner = "owner-stopped-in-flight";
+    let claimed = fx
+        .store
+        .claim(owner)
+        .expect("claim the queued row")
+        .expect("a queued row");
+    assert_eq!(
+        claimed.id, run.id,
+        "the loop claims the run it will execute"
+    );
+    // Hold the readiness answer so the cancellation lands inside the round trip
+    // rather than before or after it.
+    fx.agent
+        .delay_command("get_fusion_status", Duration::from_millis(600));
+    let stop = async {
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        fx.store.cancel(&run.id).expect("stop the run");
+    };
+    let (result, ()) = tokio::join!(super::execute(&fx.store, owner, &run), stop);
+    let error = result.expect_err("a stopped run is not executed");
+    assert!(
+        error.to_string().contains("Fusion stopped"),
+        "the stop is what refuses it: {error}"
+    );
+    let row = fx.store.get(&run.id).expect("the row");
+    assert_eq!(
+        row.status, "cancelled",
+        "the executor does not overwrite the stop with a failure"
+    );
+    let degradations = row
+        .report
+        .as_ref()
+        .map(|report| report.degradations.clone())
+        .unwrap_or_default();
+    assert!(
+        !degradations
+            .iter()
+            .any(|entry| entry.code == "summary_budget_reserved"),
+        "a stopped run's report is not rewritten: {degradations:?}"
+    );
+    assert!(
+        !fx.agent
+            .requests()
+            .iter()
+            .any(|(command, _)| command == "prompt"),
+        "no panel prompt may be sent for a run that stopped at preflight"
+    );
+}
+
+#[tokio::test]
+async fn a_panel_past_its_configured_deadline_stops_the_participants_it_waits_for() {
+    let _lock = mock_agent_lock();
+    let configuration = future_fusion::Configuration {
+        panel_timeout_secs: Some(5),
+        ..Default::default()
+    };
+    let fx = Admission::new_with("serve_panel_deadline", configuration);
+    let (stop, handle, _canary) = started(&fx).await;
+    let run = fx.prepare("call-deadline");
+    fx.capture_snapshot(&run);
+    fx.script_handshake(&run, "db-1");
+    fx.script_whole_run();
+    // The panel clock starts before its workers create their child sessions.
+    // Keep a slow setup in the fixture: with the old one-second budget this
+    // reproduces the Windows failure on every host, before any prompt is sent.
+    fx.agent
+        .delay_command("new_session", Duration::from_millis(1200));
+    // Only the analysis prompts need to outlive the deadline. Delaying the
+    // preflight and synthesis prompts adds suite time without changing the arm.
+    fx.agent.delay_prompt_containing(
+        super::fixture::FusionFixture::ANALYSIS_PROMPT,
+        Duration::from_millis(4500),
+    );
+    fx.ready(&run);
+
+    let deadline = Instant::now() + Duration::from_secs(120);
+    let mut last = String::new();
+    while Instant::now() < deadline {
+        let row = fx.store.get(&run.id).expect("the run row");
+        last = format!(
+            "status={} phase={} error={:?}",
+            row.status, row.phase, row.error
+        );
+        if row.status != "queued" && row.status != "claimed" && row.status != "running" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let row = fx.store.get(&run.id).expect("the run row");
+
+    stop.store(true, Ordering::Release);
+    handle
+        .await
+        .expect("the loop returns")
+        .expect("admission stops cleanly");
+
+    let steps = fx.store.steps(&run.id).expect("steps");
+    let dump: Vec<String> = steps
+        .iter()
+        .map(|s| {
+            format!(
+                "{}/{} err={:?} kind={:?}",
+                s.phase, s.participant, s.error, s.failure_kind
+            )
+        })
+        .collect();
+    // The stop itself leaves no trace in the durable row — the participants'
+    // answers were already in flight and the drain accepted them — so what this
+    // test pins is the contract the drain exists for: a deadline that fires
+    // mid-prompt neither loses an accepted answer nor fails the run. That
+    // `fusion.rs:739-745` executed is proven by the line measurement recorded in
+    // the lane ledger, not by this assertion.
+    assert_eq!(
+        row.status, "delivering",
+        "a panel deadline does not fail the run it interrupts: {last}"
+    );
+    for participant in ["P1", "P2", "P3"] {
+        assert!(
+            steps.iter().any(|step| step.phase == "analyzing"
+                && step.participant == participant
+                && step.error.is_none()),
+            "the drained answer from {participant} is kept: {dump:#?}"
+        );
+    }
+    let report = row.report.expect("the durable execution report");
+    assert_eq!(
+        report.strategy, "direct_synthesis",
+        "synthesis ran on the drained analyses: {report:?}"
+    );
+    assert!(
+        report.degradations.is_empty(),
+        "a deadline is not recorded as a participant failure: {:?}",
+        report.degradations
     );
 }

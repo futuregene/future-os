@@ -177,11 +177,26 @@ mod tests {
     use super::*;
     use crate::auth_store::test_support::HomeGuard;
 
+    /// Every command whose body is reported across an `await`: the malformed body must be
+    /// refused *by the wrapper's generated deserialization*, which is the arm the
+    /// `#[tauri::command]` attribute line carries (W5). `remote_start` was the only one
+    /// listed, so the three device commands' attribute lines were never executed — their
+    /// bodies call into `remote::`, which is covered, but the rejection path was not.
     #[test]
     fn async_command_wrapper_rejects_malformed_body() {
         crate::commands::ipc_harness::assert_all_reject_bad_body(
-            tauri::generate_handler![remote_start],
-            &["remote_start"],
+            tauri::generate_handler![
+                remote_start,
+                remote_unpair_device,
+                remote_disconnect_device,
+                remote_takeover
+            ],
+            &[
+                "remote_start",
+                "remote_unpair_device",
+                "remote_disconnect_device",
+                "remote_takeover",
+            ],
         );
     }
 

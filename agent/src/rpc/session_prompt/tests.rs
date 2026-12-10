@@ -119,11 +119,7 @@ fn tool_start_event(
 }
 
 fn test_path(name: &str) -> PathBuf {
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    std::env::temp_dir().join(format!("futureos-session-{name}-{stamp}"))
+    crate::test_support::unique_temp_path(&format!("session-{name}"))
 }
 
 #[tokio::test]
@@ -3709,6 +3705,134 @@ fn rewrite_snapshot_reinserts_compaction_checkpoints() {
         .entries
         .iter()
         .any(|e| e.entry_type == ENTRY_TYPE_COMPACTION && e.id == legacy_cp.id));
+}
+
+/// A rewrite is a repair of the journal, not permission to erase run history —
+/// but it must not carry a stale terminal for the run being rewritten, which
+/// would say that run finished before it started. Earlier runs keep their
+/// markers; the current run gets a fresh `run_started` because its own was
+/// dropped with it.
+#[test]
+fn a_rewrite_drops_only_the_current_runs_terminal() {
+    use crate::session::{Session, SessionEntry, ENTRY_TYPE_RUN_STARTED, ENTRY_TYPE_RUN_TERMINAL};
+
+    let dir = test_path("rewrite-run-markers");
+    std::fs::create_dir_all(&dir).unwrap();
+    let manager = crate::session::Manager::new(dir.join("sessions"));
+
+    let user_entry = SessionEntry::new_user("user", serde_json::json!("hello"));
+    let old = Session::snapshot(
+        "s1".into(),
+        dir.to_string_lossy().to_string(),
+        "model".into(),
+        "session".into(),
+        String::new(),
+        vec![
+            user_entry,
+            SessionEntry::run_started("run-0", 0),
+            SessionEntry::run_terminal("run-0", "completed", 1, 1, None),
+            SessionEntry::run_started("run-1", 2),
+            SessionEntry::run_terminal("run-1", "completed", 3, 3, None),
+        ],
+    );
+    manager.save(&old).unwrap();
+
+    let mut msg = crate::types::AgentMessage::new_user("hello", serde_json::json!("hello"));
+    msg.metadata = Some(
+        [(
+            crate::types::AgentMessage::JOURNAL_ENTRY_ID_KEY.to_string(),
+            serde_json::Value::String("entry-a".into()),
+        )]
+        .into_iter()
+        .collect(),
+    );
+    let info_entry =
+        SessionEntry::session_info(serde_json::json!({}), "model".into(), "high".into());
+    let run_started = SessionEntry::run_started("run-1", 10);
+    let terminal = SessionEntry::run_terminal("run-1", "completed", 11, 11, None);
+    let (fresh_start, fresh_terminal) = (
+        serde_json::to_value(&run_started).unwrap(),
+        serde_json::to_value(&terminal).unwrap(),
+    );
+
+    let rebuilt = crate::rpc::ServerSession::build_rewrite_snapshot(
+        &manager,
+        "s1",
+        dir.to_string_lossy().as_ref(),
+        "model",
+        "session",
+        "",
+        &[msg],
+        info_entry,
+        run_started,
+        terminal,
+    );
+
+    let run_of = |entry: &SessionEntry| -> String {
+        entry
+            .content
+            .as_ref()
+            .and_then(|content| content.get("run_id"))
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_string()
+    };
+    let started: Vec<String> = rebuilt
+        .entries
+        .iter()
+        .filter(|e| e.entry_type == ENTRY_TYPE_RUN_STARTED)
+        .map(&run_of)
+        .collect();
+    let terminals: Vec<String> = rebuilt
+        .entries
+        .iter()
+        .filter(|e| e.entry_type == ENTRY_TYPE_RUN_TERMINAL)
+        .map(&run_of)
+        .collect();
+
+    // The finished earlier run keeps both markers: erasing them would lose the
+    // only record that it ever ran.
+    assert!(started.contains(&"run-0".to_string()), "{started:?}");
+    assert!(terminals.contains(&"run-0".to_string()), "{terminals:?}");
+    // The run being rewritten starts exactly once and has no terminal yet.
+    assert_eq!(
+        started.iter().filter(|id| *id == "run-1").count(),
+        1,
+        "{started:?}"
+    );
+    // Exactly one terminal for the current run — the one this write is about —
+    // and exactly one start — the fresh one. The stale pair from the old journal
+    // is gone: its presence would say the run ended before it began.
+    let current_terminals: Vec<&SessionEntry> = rebuilt
+        .entries
+        .iter()
+        .filter(|e| e.entry_type == ENTRY_TYPE_RUN_TERMINAL && run_of(e) == "run-1")
+        .collect();
+    assert_eq!(current_terminals.len(), 1, "{terminals:?}");
+    assert_eq!(
+        serde_json::to_value(current_terminals[0]).unwrap(),
+        fresh_terminal,
+        "the surviving terminal is the one this write carries"
+    );
+    let current_starts: Vec<&SessionEntry> = rebuilt
+        .entries
+        .iter()
+        .filter(|e| e.entry_type == ENTRY_TYPE_RUN_STARTED && run_of(e) == "run-1")
+        .collect();
+    assert_eq!(current_starts.len(), 1, "{started:?}");
+    // The kept start is the run's *original* one, not the marker this write
+    // carries: a resumed run keeps the moment it began, and the fresh marker is
+    // not appended beside it.
+    assert_ne!(
+        serde_json::to_value(current_starts[0]).unwrap(),
+        fresh_start,
+        "a resumed run keeps its original start rather than gaining a second"
+    );
+    assert_eq!(
+        current_starts[0].content.as_ref().unwrap()["epoch"],
+        serde_json::json!(2),
+        "the original start survives with its own epoch"
+    );
 }
 
 // ── run callbacks: the wiring `prompt_internal` installs ───────────────────
