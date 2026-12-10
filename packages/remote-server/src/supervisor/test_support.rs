@@ -61,6 +61,13 @@ pub(super) struct MemoryHost {
     pub files: Mutex<Option<std::collections::HashMap<String, Vec<u8>>>>,
     /// Every chunk this host was asked to store, in arrival order.
     pub uploads: Mutex<Vec<(String, u64, Vec<u8>)>>,
+    /// How long a download read takes.
+    ///
+    /// A fixture that answers instantly can never fill the transfer lane's
+    /// four-slot window: the read is finished before the next pull is decoded.
+    /// `None` is the ordinary host and keeps every other check's timing as it
+    /// was.
+    pub download_delay: Mutex<Option<std::time::Duration>>,
 }
 
 /// How many bytes one fixture chunk answers with.
@@ -264,6 +271,12 @@ impl FileHost for MemoryHost {
         Ok(serde_json::json!({ "index": index }))
     }
     fn download_chunk(&self, transfer: &str, index: u64) -> Result<Vec<u8>, crate::Error> {
+        // Applied before the file lock: the point of the delay is a read that is
+        // still in flight, and holding the catalogue while it sleeps would make
+        // the fixture's other readers wait on it too.
+        if let Some(delay) = *self.download_delay.lock().unwrap() {
+            std::thread::sleep(delay);
+        }
         let files = self.files.lock().unwrap();
         let Some(files) = files.as_ref() else {
             return Err(crate::Error::Message("unused fixture file".into()));

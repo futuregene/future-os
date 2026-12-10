@@ -1529,6 +1529,9 @@ mod start_recovery_tests;
 mod lane_heal_tests;
 
 #[cfg(test)]
+mod lane_giveup_tests;
+
+#[cfg(test)]
 mod publish_arms_tests;
 
 #[cfg(test)]

@@ -9,7 +9,7 @@ use super::test_support::{MemoryHost, RenewingExecutor};
 use super::*;
 use crate::fake_broker::FakeBroker;
 use crate::secure::PairingIdentity;
-use crate::types::RemotePhase;
+use crate::types::{RemoteFailureReason, RemotePhase};
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
@@ -438,5 +438,65 @@ async fn a_renewal_whose_transport_cannot_be_built_leaves_the_old_generation_ser
         "a transport that cannot be built is not a failed mint"
     );
     server.hooks.inject_build_failure.store(0, Ordering::SeqCst);
+    server.shutdown(Duration::from_secs(2)).await.unwrap();
+}
+
+/// The relay refuses the grant the platform just minted.
+///
+/// A stale relay-side cache refuses a credential that is perfectly valid, and no
+/// amount of presenting it again can succeed. The generation records the
+/// verdict by name (`service_authorization`) and hands the decision to the
+/// supervisor's rebuild budget instead of spending the loop on a credential the
+/// relay has already answered.
+#[tokio::test]
+async fn a_minted_grant_the_relay_refuses_ends_the_renewal_without_retrying() {
+    let broker = FakeBroker::start().await;
+    let creds = due_pairing(&broker, "pair_refused");
+    let host = Arc::new(MemoryHost::default());
+    host.slots.lock().unwrap().push(creds.clone());
+    let mut refused = renewed(&creds);
+    refused.user_jwt = "refused.jwt".to_string();
+    // The relay accepts the grant it is serving under and refuses the mint.
+    broker.revoke(&refused.user_jwt);
+    // The start's own refresh first, then the renewal lane's refused mint.
+    host.refresh_answers
+        .lock()
+        .unwrap()
+        .push_back(Ok(creds.clone()));
+    host.refresh_answers
+        .lock()
+        .unwrap()
+        .push_back(Ok(refused.clone()));
+    let server = Supervisor::new(host.clone(), Arc::new(RenewingExecutor));
+
+    let status = server.start().await.expect("the bridge starts");
+    assert_eq!(status.phase, RemotePhase::Ready, "{status:?}");
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    while server.status_focused(Some("pair_refused")).reason
+        != Some(RemoteFailureReason::ServiceAuthorization)
+    {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the refused mint was never reported: {:?}",
+            server.status_focused(Some("pair_refused"))
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    // The refusal was presented exactly once: a retrying lane would present it
+    // again on its next tick.
+    let presented = broker
+        .presented_jwts()
+        .iter()
+        .filter(|jwt| *jwt == &refused.user_jwt)
+        .count();
+    assert_eq!(presented, 1, "the refused grant was presented again");
+    assert!(
+        !server.credential_refreshing.load(Ordering::Acquire),
+        "the renewal lane kept running on a credential the relay refused"
+    );
+    let status = server.status_focused(Some("pair_refused"));
+    assert_eq!(status.phase, RemotePhase::Failed, "{status:?}");
+
     server.shutdown(Duration::from_secs(2)).await.unwrap();
 }
