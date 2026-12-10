@@ -81,10 +81,15 @@ function AppContent() {
   }
   if (screen === "desktops") return <DesktopsScreen onAdd={() => setScreen("pair")} onBack={() => setScreen("main")} onOpenConversation={openFromDevices} />;
   if (screen === "pair") return <PairingScreen onBack={showDesktops} onPaired={() => setScreen("main")} />;
-  // No saved pair starts pairing. Saved pairs without a usable active choice
-  // start in the picker; only a restored credential enters its session list.
+  // No saved pair starts pairing. A phone with machines always has one open
+  // (see `usePairedDesktops`), so the chooser is left to the one state that is
+  // genuinely about choosing: nothing selected at all. Deciding this from the
+  // *selection* rather than from the credential is what keeps a machine whose
+  // credential is gone (or not read yet) inside the app: its own pages say
+  // what happened and offer the way out, while the chooser has no back arrow
+  // and nothing behind it — the reported "删除配对后返回按钮消失".
   if (remote.desktops.length === 0) return <PairingScreen />;
-  if (!remote.credentials) return <DesktopsScreen onAdd={() => setScreen("pair")} />;
+  if (!remote.activeDesktopId) return <DesktopsScreen onAdd={() => setScreen("pair")} />;
   const inChat = !!remote.credentials && remote.connectionPresentation.level !== "disconnected" && Boolean(remote.selectedSessionId || remote.draft);
   return (
     <View style={styles.fill}>
