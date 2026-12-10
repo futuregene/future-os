@@ -1523,6 +1523,9 @@ mod departure_tests;
 mod recovery_tests;
 
 #[cfg(test)]
+mod start_recovery_tests;
+
+#[cfg(test)]
 mod lane_heal_tests;
 
 #[cfg(test)]
