@@ -869,12 +869,16 @@ mod tests {
     /// signature made once, elsewhere, can be replayed over its own fixed payload. The payload is
     /// `test` because that is what this vector signs, so the run stops at the next real boundary
     /// (a four-byte upload is not a bundle), which is the line this case exists to reach.
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     const SIGNED_DOWNLOAD_PUBKEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEE0OUVGNDc0NkZBNkU2RDcKUldUWDVxWnZkUFNlcERHV2cyYno4bjZBclFuQk13Z1FLMWdlVm9zb3JjYkx6Y3VuRCtLSitjWWU=";
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     const SIGNED_DOWNLOAD_SIGNATURE: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUWDVxWnZkUFNlcFBGMnpzanZQL0wvVFF0QkxSbldSdmFxKzRvbUsxVUV1Z3RRcC9VU3JHaUkxdjc2MnNEeTNpZDNhb3I3YlJDOUVUeWVvdDZsTUhIcldvWjVoalVNMVFjPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzkxNjQ5MDUxCWZpbGU6cGF5bG9hZAl2ZXJzaW9uOjIuMC4wCkREcTJDTE9FbDVjUW1DMmVKUkhsblpQVlZpT1pzdTFDanBQS1FvZWk0QS9YQmZrRHFHTzBCK1FNcmNySGdFUTVxVjNtbmU3NXRkRldoSnBxVVhoOUFBPT0=";
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     const SIGNED_DOWNLOAD_PAYLOAD: &[u8] = b"test";
 
     /// [`mock_app_with_updater`] with a pinned key that a published signature actually verifies
     /// against, instead of the `dummy` that no signature can match.
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     fn mock_app_with_signed_updater(endpoints: &[&str]) -> tauri::App<tauri::test::MockRuntime> {
         let mut context = tauri::test::mock_context(tauri::test::noop_assets());
         context.config_mut().plugins.0.insert(
@@ -888,6 +892,7 @@ mod tests {
     }
 
     /// [`manifest_json`] with a signature that belongs to the payload the mock serves.
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     fn signed_manifest_json(version: &str, download_url: &str) -> Vec<u8> {
         let platform = json!({
             "url": download_url,
