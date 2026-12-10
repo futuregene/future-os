@@ -443,3 +443,57 @@ it("stops at the page it has when the peer cannot page, and says so", async () =
   expect(container.querySelector("[data-git-load-more]")).toBeNull();
   expect(container.textContent).toContain("The oldest commits are not shown.");
 });
+
+it("re-reads the history when the reader asks for it again", async () => {
+  // The refresh is the only way to see a commit made since the panel opened;
+  // it re-reads the first page and drops the pages read past it.
+  listLocal.mockResolvedValueOnce(listing(COMMITS, { truncated: true, cursor: "at:eee555" }));
+  listLocal.mockResolvedValueOnce(listing([
+    { decorations: "", graph: "│ o  ", short: "fff666", subject: "older work", when: "7 hours ago", who: "Jun" },
+  ]));
+  await mount({ kind: "local", path: "/Users/reader/repo" });
+  await act(async () => {
+    container.querySelector<HTMLButtonElement>("[data-git-load-more]")!.click();
+  });
+  await flush();
+  expect(rows()).toHaveLength(COMMITS.length + 1);
+
+  listLocal.mockResolvedValue(listing(COMMITS));
+  await act(async () => {
+    container.querySelector<HTMLButtonElement>("button[aria-label='Refresh history']")!.click();
+  });
+  await flush();
+  // The first page again, not the appended rows: a refresh is not a page.
+  expect(rows()).toHaveLength(COMMITS.length);
+  expect(container.textContent).not.toContain("older work");
+});
+
+it("reads one page when the reader double-clicks, not two", async () => {
+  // The button's `disabled` only exists after the next render, so two clicks in
+  // one tick both arrive. The second must be ignored: the cursor it would send
+  // is the same one, and two pages would splice the log onto itself.
+  listLocal.mockResolvedValueOnce(listing(COMMITS, { truncated: true, cursor: "at:eee555" }));
+  listLocal.mockResolvedValueOnce(listing([
+    { decorations: "", graph: "│ o  ", short: "fff666", subject: "older work", when: "7 hours ago", who: "Jun" },
+  ]));
+  await mount({ kind: "local", path: "/Users/reader/repo" });
+  const more = container.querySelector<HTMLButtonElement>("[data-git-load-more]")!;
+  await act(async () => {
+    more.click();
+    more.click();
+  });
+  await flush();
+  expect(listLocal).toHaveBeenCalledTimes(2);
+  expect(rows()).toHaveLength(COMMITS.length + 1);
+});
+
+it("shows why a patch could not be read instead of an empty diff", async () => {
+  getLocal.mockRejectedValue(new Error("patch too large"));
+  await mount({ kind: "local", path: "/Users/reader/repo" });
+  await act(async () => {
+    rows()[0]!.click();
+  });
+  await flush();
+  expect(container.textContent).toContain("patch too large");
+  expect(container.querySelector("[data-patch-role]")).toBeNull();
+});

@@ -90,4 +90,23 @@ describe("useFutureSubscription", () => {
     expect(hook.current).toBeNull();
     hook.unmount();
   });
+
+  it("gives up the plan it knew when the post-run re-read fails", async () => {
+    // The re-read after a run is forced because the window may have been spent,
+    // and a platform that cannot answer must leave the picker unlocked: keeping
+    // the old plan would grey out models on the strength of a stale record.
+    getFutureTokenPlan.mockResolvedValue(plan(true));
+    const hook = renderHook(() => useFutureSubscription(true));
+    await flushAsync();
+    expect(hook.current).toMatchObject({ active: true });
+
+    getFutureTokenPlan.mockRejectedValue(new Error("platform unreachable"));
+    await act(async () => {
+      emit("agent_end");
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(hook.current).toBeNull();
+    hook.unmount();
+  });
 });

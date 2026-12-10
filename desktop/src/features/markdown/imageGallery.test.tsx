@@ -50,10 +50,11 @@ function click(element: Element | null) {
 }
 
 const TWO_IMAGES = "![first](https://example.com/first.png)\n\n![second](https://example.com/second.png)";
+const THREE_IMAGES = `${TWO_IMAGES}\n\n![third](https://example.com/third.png)`;
 
-function openFirst(container: HTMLElement) {
+function openFirst(container: HTMLElement, expected = 2) {
   const triggers = container.querySelectorAll<HTMLButtonElement>("button[aria-haspopup=dialog]");
-  expect(triggers).toHaveLength(2);
+  expect(triggers).toHaveLength(expected);
   click(triggers[0]!);
   return document.querySelector<HTMLElement>("[role=dialog]")!;
 }
@@ -118,7 +119,21 @@ describe("stepping through a drawing's pictures", () => {
     expect(shown(dialog)).toBe("https://example.com/second.png");
   });
 
-  it("keeps a single picture a single picture: no arrows, no counter", () => {
+  it("takes one step per deliberate swipe, not one per wheel event", () => {
+    // A trackpad delivers a trail of horizontal wheel events for a single flick;
+    // without the 320ms window the drawing would run through its set on one
+    // gesture. Two events in the same tick are the same flick.
+    const container = mount(<MarkdownContent content={THREE_IMAGES} />);
+    const dialog = openFirst(container, 3);
+
+    act(() => {
+      dialog.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaX: 80, deltaY: 2 }));
+      dialog.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaX: 80, deltaY: 2 }));
+    });
+    expect(shown(dialog)).toBe("https://example.com/second.png");
+  });
+
+  it("keeps a single picture a single picture: no arrows, no counter, no step", () => {
     const container = mount(<MarkdownContent content="![only](https://example.com/only.png)" />);
     const trigger = container.querySelector<HTMLButtonElement>("button[aria-haspopup=dialog]")!;
     click(trigger);
@@ -126,5 +141,9 @@ describe("stepping through a drawing's pictures", () => {
     expect(shown(dialog)).toBe("https://example.com/only.png");
     expect(dialog.querySelector(`button[aria-label="Next image"]`)).toBeNull();
     expect(dialog.querySelector(`button[aria-label="Previous image"]`)).toBeNull();
+    // The arrows are gone, but the key handler still answers them: stepping a
+    // one-picture ring has nowhere to go and must not re-render into a blank.
+    act(() => dialog.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "ArrowRight" })));
+    expect(shown(dialog)).toBe("https://example.com/only.png");
   });
 });
