@@ -865,6 +865,37 @@ mod tests {
         );
     }
 
+    /// The sandbox probe flags are sessionless maintenance commands: each one
+    /// answers and returns before the instance lock or the server exists, which
+    /// is what lets Settings and the installer ask a running Agent's home for a
+    /// probe result.
+    #[test]
+    fn sessionless_sandbox_probes_answer_without_starting_the_agent() {
+        let _home = crate::test_support::TestHome::new();
+        run_from_args(&["--probe-sandbox".to_string()])
+            .expect("the platform probe prints its product and returns");
+        // A host without the Windows restricted runner reports
+        // `platform_not_windows` and still succeeds: "this host cannot run it"
+        // is a result, not a failure of the command.
+        run_from_args(&["--probe-windows-sandbox".to_string()])
+            .expect("an unavailable Windows host probe is still a printed result");
+    }
+
+    /// Resetting Windows capability state is a Windows command. Elsewhere the
+    /// flag must fail rather than print a count it never revoked — the count is
+    /// what the installer reports to the user.
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn resetting_windows_capabilities_is_refused_off_windows() {
+        let _home = crate::test_support::TestHome::new();
+        let error = run_from_args(&["--reset-windows-sandbox".to_string()])
+            .expect_err("this host has no Windows capability state to revoke");
+        assert!(
+            error.to_string().contains("only available on Windows"),
+            "unexpected error: {error}"
+        );
+    }
+
     /// `agent-instance.json` is a convenience for the installer, never a
     /// requirement: when it cannot be written the Agent must still start and do
     /// its job (the lock is what makes it a singleton).

@@ -1059,6 +1059,25 @@ fn a_cancellation_before_the_first_poll_is_reported_as_a_failed_start() {
             },
             cancellation: cancellation.clone(),
         };
+        // The identity a host publishes is the one this handle carries: the
+        // state's instance id and version, and the address the listener
+        // *actually* bound. Port zero must report the assigned port, because a
+        // client cannot connect to the requested `0`.
+        let identity = running.identity();
+        assert_eq!(identity.agent_instance_id, state.agent_instance_id);
+        assert_eq!(identity.version, state.welcome_version);
+        match &identity.endpoint {
+            AgentEndpoint::Tcp(addr) => {
+                assert_ne!(
+                    addr.port(),
+                    0,
+                    "the identity must report the bound port, not the requested one"
+                );
+            }
+            AgentEndpoint::Local(label) => {
+                panic!("a TCP listener reports a TCP endpoint, not {label}")
+            }
+        }
         let (ready_tx, _ready_rx) = tokio::sync::oneshot::channel();
 
         // Hot before serving begins: this is the arrangement that decides the
@@ -1119,6 +1138,76 @@ fn a_cancellation_before_the_first_poll_is_reported_as_a_failed_start() {
         window_hits + stopped_cleanly,
         ATTEMPTS,
         "every attempt must resolve one way or the other"
+    );
+}
+
+/// `serve`'s **abandoned** arm: when the stop decides the graceful drain must
+/// end, the serving future drops the server instead of waiting for a client
+/// that never finishes. Dropping it is what releases the endpoint without
+/// leaving the listener, its port and the instance lock held for the life of
+/// the process — so the outcome here is a clean `Ok`, not the drain's timeout.
+#[test]
+fn an_abandoned_listener_drain_ends_serving_without_waiting() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join(".future");
+    let config = AgentConfig {
+        future_home: home.clone(),
+        ..AgentConfig::default()
+    };
+    let mut file =
+        instance::InstanceFile::open(home.join("agent").join("agent-instance.lock")).unwrap();
+    let guard = file.acquire(&home).unwrap();
+    let service = AgentService {
+        config,
+        preparation_started: AtomicBool::new(false),
+        startup_cleanup_started: AtomicBool::new(false),
+        work: Arc::new(work::ServiceWork::default()),
+        handle: parking_lot::Mutex::new(None),
+        _instance: guard,
+    };
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    crate::test_support::ensure_fd_headroom();
+    let state = crate::rpc::service_test_state();
+    let listener = runtime
+        .block_on(crate::grpc::AgentListener::bind_tcp("127.0.0.1", 0))
+        .unwrap();
+    let endpoint = listener.endpoint();
+    let handle = AgentHandle {
+        state: state.clone(),
+        shutdown: Arc::new(shutdown::ShutdownShared::default()),
+    };
+    let running = RunningAgent {
+        _owner: &service,
+        handle,
+        state: state.clone(),
+        listener,
+        ready: AgentReady {
+            agent_instance_id: state.agent_instance_id.clone(),
+            version: state.welcome_version.clone(),
+            endpoint,
+        },
+        cancellation: StartupCancellation::default(),
+    };
+
+    // The stop's own verdict, from the thread that would otherwise be waiting
+    // for the drain deadline.
+    let work = state.service_work.clone();
+    let abandoner = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(30));
+        work.abandon_listener();
+    });
+    let outcome = runtime.block_on(async {
+        tokio::time::timeout(Duration::from_secs(5), running.serve(None)).await
+    });
+    abandoner.join().unwrap();
+    assert!(
+        matches!(outcome, Ok(Ok(()))),
+        "an abandoned drain is a clean stop, not a hang or an error: {:?}",
+        outcome.map(|result| result.err().map(|error| format!("{error:#}")))
     );
 }
 
@@ -1249,4 +1338,92 @@ fn a_distinct_cleanup_failure_is_still_reported_alongside_the_host_error() {
     let combined = format!("{:#}", describe_host_and_cleanup_failure(host, cleanup));
     assert!(combined.contains("disk is full"), "{combined}");
     assert!(combined.contains("not drained"), "{combined}");
+}
+
+/// A scoped service can be prepared once. A second `prepare` on the same scope
+/// is refused rather than building a second store/AppState under one instance
+/// lock; a restart needs a new scope after the host tore the old work down.
+#[test]
+fn a_borrowed_scope_cannot_start_initialization_twice() {
+    // `prepare` re-validates the environment, so the scope must own the home it
+    // was configured for: an isolated home is the only one a test can claim.
+    let _home = crate::test_support::TestHome::new();
+    let config = AgentConfig {
+        future_home: crate::utils::future_home(),
+        ..AgentConfig::default()
+    };
+    let mut file =
+        instance::InstanceFile::open(config.future_home.join("agent").join("agent-instance.lock"))
+            .unwrap();
+    let guard = file.acquire(&config.future_home).unwrap();
+    let service = AgentService {
+        config,
+        preparation_started: AtomicBool::new(false),
+        startup_cleanup_started: AtomicBool::new(false),
+        work: Arc::new(work::ServiceWork::default()),
+        handle: parking_lot::Mutex::new(None),
+        _instance: guard,
+    };
+
+    let prepared = service
+        .prepare(StartupCancellation::default())
+        .expect("the first preparation on a fresh scope is allowed");
+    drop(prepared);
+    let error = match service.prepare(StartupCancellation::default()) {
+        Ok(_) => panic!("a second preparation must be refused, not served"),
+        Err(error) => error,
+    };
+    assert!(
+        error
+            .to_string()
+            .contains("initialization has already been started"),
+        "{error}"
+    );
+    // The refused call must not have advanced the startup stages either: the
+    // swap happens before any progress is reported.
+    assert!(service.preparation_started.load(Ordering::Acquire));
+    // `prepare` registers the registry-sync callback (`serve` drops it again).
+    // A test that stops before serving has to restore the process-global slot.
+    let _ = crate::models::set_future_models_sync_callback(None);
+}
+
+/// The retirement evidence is what a host holds to decide that the instance may
+/// be released: it reads incomplete for as long as the service's work is live,
+/// and complete once that work is retired.
+#[test]
+fn retirement_evidence_is_complete_only_after_the_work_is_retired() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join(".future");
+    let config = AgentConfig {
+        future_home: home.clone(),
+        ..AgentConfig::default()
+    };
+    let mut file =
+        instance::InstanceFile::open(home.join("agent").join("agent-instance.lock")).unwrap();
+    let guard = file.acquire(&home).unwrap();
+    let service = AgentService {
+        config,
+        preparation_started: AtomicBool::new(false),
+        startup_cleanup_started: AtomicBool::new(false),
+        work: Arc::new(work::ServiceWork::default()),
+        handle: parking_lot::Mutex::new(None),
+        _instance: guard,
+    };
+
+    let retirement = service.retirement();
+    assert!(
+        !retirement.is_complete(),
+        "a scope that has not drained reports incomplete retirement evidence"
+    );
+    // Cloning the evidence shares the same work, so a host can hand the handle
+    // on while it keeps watching the same retirement.
+    let cloned = retirement.clone();
+    service
+        .finish_scope()
+        .expect("a service that never served drains immediately");
+    assert!(
+        retirement.is_complete(),
+        "the drained scope reports a complete retirement"
+    );
+    assert!(cloned.is_complete(), "every clone sees the same verdict");
 }

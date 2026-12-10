@@ -1242,3 +1242,215 @@ fn the_sweep_moves_a_tool_calls_arguments_into_a_body() {
         "the encoded arguments are no longer pending"
     );
 }
+
+/// Deterministic, incompressible-looking text: uniform over `'#'..='~'` without
+/// the backslash, so the same generator also serves as a JSON string body.
+///
+/// The gzip guard in the body paths compares the encoded body against the
+/// original field, so a fixture that wants to exercise the *refusal* needs a
+/// field gzip cannot shrink below 90 % of. Uniform printable ASCII is the
+/// densest valid UTF-8 this can be: 6.5 bits per byte against gzip's 8, plus
+/// the 18-byte stream header, which is what keeps a ~512-byte field marginally
+/// above the guard. Generating it from a fixed splitmix64 stream makes the
+/// fixture reproducible instead of dependent on a random source.
+fn incompressible_text(len: usize) -> String {
+    let mut state = 0x2545_F491_4F6C_DD1D_u64;
+    (0..len)
+        .map(|_| {
+            state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = state;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^= z >> 31;
+            let offset = (z % 91) as u8;
+            char::from(0x23 + offset + u8::from(offset >= 0x5C - 0x23))
+        })
+        .collect()
+}
+
+/// A block whose text does not pay for a body row keeps that text inline.
+///
+/// The guard exists so the sweep cannot make a block *bigger*: 520 bytes of
+/// text plus an encoding that does not shrink it is exactly the case where a
+/// stored body would be waste. The projection is the same either way, so the
+/// assertion that matters is that nothing moved — no body row, the inline text
+/// intact — rather than that the numbers came back empty.
+#[test]
+fn a_block_that_does_not_pay_for_a_body_keeps_its_inline_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SqliteStore::open(&dir.path().join("agent.db")).unwrap();
+    settled_run(&store, "run", 0);
+    let text = incompressible_text(520);
+    // The fixture only reaches the guard if gzip really fails to pay for this
+    // text, so the premise is asserted rather than assumed.
+    let encoded = crate::session::content::compress::encode(text.as_bytes()).unwrap();
+    assert!(
+        encoded.len() * 10 >= text.len() * 9,
+        "the fixture must be incompressible: {} bytes of body for {} bytes of text",
+        encoded.len(),
+        text.len()
+    );
+    let seeded = text.clone();
+    store
+        .db
+        .call(move |db| {
+            db.execute(
+                "INSERT INTO entries(session_id,position,entry_id,entry_type,role,run_id,
+                                     timestamp_ms,metadata_json,content_json)
+                 VALUES ('s',0,'e0','tool','tool','run',1,'{}',NULL)",
+                [],
+            )?;
+            db.execute(
+                "INSERT INTO message_blocks(session_id,entry_position,ordinal,kind,text,
+                                            arguments_json,metadata_json)
+                 VALUES ('s',0,0,'tool_result',?1,NULL,'{}')",
+                [seeded],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(
+        store.db.call(|db| super::plan_block_bodies(db)).unwrap().0,
+        1,
+        "the block is a candidate by size alone"
+    );
+
+    let (moved, before, after) = store
+        .db
+        .call(|db| super::compress_block_bodies(db, 8))
+        .unwrap();
+    assert_eq!(
+        (moved, before, after),
+        (0, 0, 0),
+        "a field that does not pay for itself must not be moved"
+    );
+    let inline: Option<String> = store
+        .db
+        .call(|db| {
+            Ok(db.query_row("SELECT text FROM message_blocks", [], |r| {
+                r.get::<_, Option<String>>(0)
+            })?)
+        })
+        .unwrap();
+    assert_eq!(
+        inline,
+        Some(text.clone()),
+        "the inline copy is untouched, not cleared"
+    );
+    let bodies = |db: &mut rusqlite::Connection| -> anyhow::Result<i64> {
+        Ok(
+            db.query_row("SELECT count(*) FROM message_block_bodies", [], |r| {
+                r.get(0)
+            })?,
+        )
+    };
+    let bodies = store.db.call(bodies).unwrap();
+    assert_eq!(bodies, 0, "no body row was written");
+    let projected = |db: &mut rusqlite::Connection| -> anyhow::Result<String> {
+        Ok(db.query_row(
+            "SELECT text FROM resolved_message_blocks WHERE session_id='s'",
+            [],
+            |row| row.get(0),
+        )?)
+    };
+    assert_eq!(
+        store.db.call(projected).unwrap(),
+        text,
+        "the projection still returns the text"
+    );
+}
+
+/// The same refusal on the entry-envelope path: a metadata document gzip cannot
+/// shrink keeps its column instead of gaining a body row.
+#[test]
+fn an_entry_envelope_that_does_not_pay_for_a_body_stays_inline() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SqliteStore::open(&dir.path().join("agent.db")).unwrap();
+    settled_run(&store, "run", 0);
+    let metadata = format!(r#"{{"p":"{}"}}"#, incompressible_text(510));
+    let encoded = crate::session::content::compress::encode(metadata.as_bytes()).unwrap();
+    assert!(
+        encoded.len() * 10 >= metadata.len() * 9,
+        "the fixture must be incompressible: {} bytes of body for {} bytes of metadata",
+        encoded.len(),
+        metadata.len()
+    );
+    let seeded = metadata.clone();
+    store
+        .db
+        .call(move |db| {
+            db.execute(
+                "INSERT INTO entries(session_id,position,entry_id,entry_type,role,run_id,
+                                     timestamp_ms,metadata_json,content_json)
+                 VALUES ('s',0,'e0','message','user','run',1,?1,'[]')",
+                [seeded],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(
+        store.db.call(|db| super::plan_entry_bodies(db)).unwrap().0,
+        1,
+        "the envelope is a candidate by size alone"
+    );
+
+    let (moved, before, after) = store
+        .db
+        .call(|db| super::compress_entry_bodies(db, 8))
+        .unwrap();
+    assert_eq!(
+        (moved, before, after),
+        (0, 0, 0),
+        "an envelope that does not pay for itself must not be moved"
+    );
+    let kept = |db: &mut rusqlite::Connection| -> anyhow::Result<String> {
+        Ok(db.query_row("SELECT metadata_json FROM entries", [], |r| r.get(0))?)
+    };
+    let kept = store.db.call(kept).unwrap();
+    assert_eq!(kept, metadata, "the column keeps the whole document");
+    let bodies = |db: &mut rusqlite::Connection| -> anyhow::Result<i64> {
+        Ok(db.query_row("SELECT count(*) FROM entry_bodies", [], |r| r.get(0))?)
+    };
+    let bodies = store.db.call(bodies).unwrap();
+    assert_eq!(bodies, 0, "no body row was written");
+}
+
+/// A spent budget stops the leftover retirement before its first slice, and the
+/// rows are still there for the next call: an interrupted sweep must never
+/// report rows deleted that it did not delete.
+#[test]
+fn a_spent_budget_leaves_leftover_rows_for_the_next_call() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SqliteStore::open(&dir.path().join("agent.db")).unwrap();
+    settled_run(&store, "run", 5);
+    store.compact_run("s", "run").unwrap();
+    // The state a crash between slices leaves: published snapshot plus raw rows.
+    store
+        .db
+        .call(|db| {
+            db.execute(
+                "INSERT INTO run_events(session_id,run_id,epoch,idx,payload)
+                 VALUES ('s','run',0,99,'{}')",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(raw_rows(&store), 1);
+
+    let report = store
+        .reclaim_settled_journals(Duration::ZERO, false)
+        .unwrap();
+    assert_eq!(report["leftoverRuns"], 0, "no leftover run was completed");
+    assert_eq!(report["reclaimedEvents"], 0, "nothing was reported deleted");
+    assert_eq!(raw_rows(&store), 1, "the leftover row is still there");
+
+    // The next call, with a budget, retires it.
+    let rest = store
+        .reclaim_settled_journals(Duration::from_secs(30), false)
+        .unwrap();
+    assert_eq!(rest["leftoverRuns"], 1);
+    assert_eq!(rest["leftoverEvents"], 1);
+    assert_eq!(raw_rows(&store), 0);
+    assert_eq!(rest["quickCheck"], "ok");
+}
