@@ -2681,3 +2681,83 @@ same class as the SIGABRT in 22.3. The instrumented pass on the same tree is
 green with no abort, so the tree is sound; what this lane cannot claim is two
 consecutive plain greens at this tip.
 
+
+---
+
+## 23. Round 23 — the panel's own deadline (2026-12-10, tip `33ab793cc`)
+
+### 23.1 What gated the arm, and the lever that un-gated it
+
+`fusion.rs:739-745` is the poll timer's `Err` branch: the panel computed a
+wake-up, nothing arrived by it, and the stop is signalled from the timer rather
+than by a worker. Reaching it needs a participant that outlasts the wake with
+none finished.
+
+`PanelDeadline::cutoff` (`resilience.rs:95-108`) makes the unconfigured route
+useless for a test: `PANEL_MINIMUM_RUNTIME` is **30 minutes** (`:41`), so a
+silent worker would be waited for for half an hour. The lever is
+`panel_timeout_secs`: set it and `phase_deadline` is real, `cutoff` becomes
+`min(legacy, phase_deadline)`, and the wake is that deadline rather than the
+15-second poll.
+
+Round 22's `delay_command` supplies the rest: hold every `prompt` past the
+deadline and no participant can finish first. The test uses a one-second
+deadline and a 1.8-second hold, and the arm runs: **739-745 all hit**, measured
+in `coverage/2026-12/host4/paneldl{1,2,3,4}.info`.
+
+`fusion.rs` **159 → 152** (−7).
+
+### 23.2 What the arm does *not* leave behind — and the assertion that follows
+
+Firing the deadline does not fail the run. The three participants had already
+submitted, and the drain the loop performs after signalling
+(`748-751`) accepts their answers: the run reaches `delivering`, all three
+`analyzing` steps carry no error, synthesis runs on the drained analyses, and
+`report.degradations` is empty. A probe run printed exactly that — no
+degradation, no failed step, `strategy=direct_synthesis`, `skipped=["reviewing"]`.
+
+So there is no durable trace of the stop, and the test must not pretend there
+is. It asserts the drain contract instead, which is a real guarantee: a
+deadline that fires mid-prompt neither loses an accepted answer nor fails the
+run. A regression that synthesised immediately after `send_replace(true)`,
+without draining, would drop participants and fail these assertions. That
+`739-745` executed is established by the line measurement, not by the test —
+stated in the test's comment so the next reader does not over-read it.
+
+### 23.3 Cost, stated because it is not free
+
+This test costs **8 s** of suite time for seven lines — the most expensive
+line-per-second in the lane so far (compare `deliberation.rs`: 49 lines for
+0.03 s). The 8 s is six held prompts (preflight, panel, mapping, synthesis),
+because `delay_command` is per command name and every phase submits `prompt`.
+Narrowing the hold below the margin between the one-second deadline and the
+1.8-second delay would make the arm's *execution* timing-dependent, which is
+how a coverage test turns into a flake — so the margin stays.
+
+### 23.4 Discovery log (what the first two attempts measured)
+
+| attempt | what it did | outcome |
+|---|---|---|
+| 1 | deadline 1 s, hold 1.8 s, assert the run fails | run delivered — assumption wrong |
+| 2 | same, print the durable row + steps | all participants `err=None`, `degradations=[]` |
+| 3 | scoped measurement of the assertion version | **739-745 hit**; nothing left to assert but the drain |
+
+Also worth recording: `Admission::config(&run)` takes the consultation (the
+configuration is snapshotted onto the row), so a probe that calls `config()`
+does not compile — the same "read the signature" trap the review ledger
+records for `packet`.
+
+### 23.5 Anchor and split at this tip
+
+| | value |
+|---|---|
+| `host/src` DA:0 | **3 187 / 86 701** (from 3 242 / 86 354) |
+| instrumented pass | **2 565 passed / 0 failed / 15 ignored**, 528 s; both legs `1 passed` |
+| buckets | switch **1 957** + ignored **179** + open **1 051** = 3 187, `closure: OK` |
+| `fusion.rs` | **159 → 152** (152 scoped and on the full suite) |
+
+The denominator grew **347** executable lines from other lanes in the same
+window — the largest single-window jump recorded in this ledger — so the honest
+statement is: **open fell 1 106 → 1 051 (−55), 7 of it this round's arm**, on a
+tree 347 lines larger. `switch` and `ignored` are unchanged, as they must be:
+those are properties of `#[ignore]` attributes, not of how much runs.
