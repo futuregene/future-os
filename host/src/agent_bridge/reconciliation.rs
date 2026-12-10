@@ -1658,10 +1658,17 @@ mod settled_run_tests {
 
     /// The scan costs one `get_state` per call, so it must not pay for calls it
     /// cannot use: a conversation with nothing running is answered from the
-    /// store alone, and an Agent that cannot be reached leaves every row exactly
-    /// as it was rather than settling rows on an absence it never observed.
+    /// store alone, and a row that cannot even be looked up is left exactly as
+    /// it was rather than settled on an absence the scan never observed.
+    ///
+    /// What this pins, measured: the store read failing (`list_runs`) is the arm
+    /// this drives — with `HOME` removed the scan cannot list the conversation's
+    /// runs at all, so it gives up before asking anyone. The Agent-side arms of
+    /// the same function (`connect_agent` failing, `execute_command` failing, a
+    /// `success: false` reply) need a socket path that points nowhere instead of
+    /// a missing `HOME`, and stay OPEN until one is built.
     #[tokio::test]
-    async fn a_quiet_conversation_and_an_unreachable_agent_settle_nothing() {
+    async fn a_quiet_conversation_and_an_unreadable_store_settle_nothing() {
         let home = TestHome::new("settle-queued-quiet");
         let workspace = seed_workspace(home.path(), "ws");
         let quiet = seed_thread(&workspace.id, Some("sess-quiet"));
