@@ -1572,13 +1572,48 @@ the noise band (`mcp_storage.rs:458,460,462`, `rules.rs:705,706,713,714`), files
 touch, so **this round's attributable row count is zero**. What moved is the ledger: 236 + 8 = **244**
 dark rows plus 7 assertion arms = **251** exempted of 1792, **1541** open.
 
-## Waived (251 rows, re-derived from `final23.info`)
+## 2026-12 round 24: a session that exists but cannot be read
+
+**The arm.** `new_session` over an id that already exists on disk — a fork's shape — loads that
+transcript and restores it. If the id `contains` reports cannot be *read*, the create must fail rather
+than start a fresh, empty session in its place: the alternative silently destroys a conversation and is
+indistinguishable from success. Closed `797-803` (7 rows).
+
+**The state is reachable, and finding the right damage took one wrong guess.** The first attempt
+corrupted `content_json` with `{"tool_calls":5}` and `load` returned `Ok`: content bodies are opaque to
+the reader. A probe then showed what each kind of damage does — `content_json` wrong shape → `Ok(1)`,
+`metadata_json='[]'` → `Err("entry metadata is not an object")`, no `entries` rows →
+`Err("session has no entries or was not imported")`. Since the schema only demands *valid* JSON, a
+shape-wrong `metadata_json` is exactly what a partial write leaves behind, and it is enough.
+
+**The assertions are the contract, not the message.** Premise first (`contains` true **and** `load`
+errs, so the test cannot pass on a merely missing session), then `success=false` with
+`error_code=session_storage_unavailable`, then the side effects that must not happen: the row is still
+there, and **the torn transcript was not replaced by an empty one** — asserted by re-reading and getting
+the same error again. A refused create that had already truncated the session would satisfy the error
+code and fail this.
+
+**Still dark, deliberately:** `807-815`, the arm where `contains` *itself* fails (the storage handle
+cannot be opened at all). Producing it means making SQLite unopenable between two adjacent statements;
+that attempt was not made this round, so the rows are left dark rather than waived on a story.
+
+**Measurement.** `DA:0` 1792 → **1784**; `session_lifecycle.rs` closed 7 `[797-803]`, opened 0. The
+band moved too (`mcp_storage.rs:655` opened, `maintenance.rs:141,142,144` closed and `154` opened) in
+files this round did not touch, so **this round's attributable count is 7**.
+
+**Gate.** `fmt --check` rc=0, `clippy --all-targets -D warnings` rc=0 (Homebrew cargo 1.96.0), plain
+`--lib` **3303 passed / 0 failed / 7 ignored / 175.52 s / rc=0**; instrumented `lib_bins` 3303 passed /
+168.53 s / rc=0. The first `fmt --check` failed inside the new test (a wrapped comment), fixed before
+the second pass — which is why the recorded gate run is the second one.
+
+## Waived (251 rows, re-derived from `base24.info`)
 
 The header number is no longer the sum of the `lines` column: it is what the two checkers read out of
 the lcov. `waiver-check.py` re-derives **244** dark rows across W1–W22 and `arms-check.py`
-re-derives **7** for the assertion-arm class (row 11), so 244 + 7 = **251** of 1792 `DA:0` rows are
-exempted on macOS and **1541** are open. Round 23 added W22 (8 rows, brace/continuation attribution);
-the three rows it deliberately left dark are named in its section. Round 22 pruned 24 rows that landed tests now cover (a waiver
+re-derives **7** for the assertion-arm class (row 11), so 244 + 7 = **251** of 1784 `DA:0` rows are
+exempted on macOS and **1533** are open. Round 24 added no waiver: its seven rows were closed by a test
+instead. Round 23 added W22 (8 rows, brace/continuation attribution); the three rows it deliberately
+left dark are named in its section. Round 22 pruned 24 rows that landed tests now cover (a waiver
 a test disproves is withdrawn) and added W21 (8 rows), so "declared" and "dark" are now the same set —
 before that the ranges held 260 rows of which 24 were live. Round 19 re-anchored W1 (3 → 28 gated rows,
 all of them already claimed but pointed at stale line numbers) and added W19/W20 (6 rows). (The
