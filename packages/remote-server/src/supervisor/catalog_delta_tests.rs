@@ -64,7 +64,22 @@ fn session_subject(pair: &str) -> String {
     format!("p.{pair}.state.sessions")
 }
 
-/// Wait for one more packet on `subject` than `seen` already saw, and open it.
+/// Wait for the next packet that tells this reader something, in the order the
+/// bridge published them.
+///
+/// The newest packet was the wrong thing to read. At connect the bridge publishes
+/// the whole snapshot and then, on the following tick, a packet that names no
+/// change at all — its window signature is re-read against the snapshot it has
+/// just delivered. Idle, that second packet lands after the first assertion has
+/// read the snapshot; on a loaded runner both are already there, and `full ==
+/// true` was asserted against the empty delta. That is the flake that failed
+/// `Rust {Linux,Windows,macOS} test / remote`.
+///
+/// Consuming in publication order, and stepping over a packet that names nothing
+/// changed, takes publication timing out of which packet an assertion reads
+/// without changing what any of them asserts: every wait in this file is for a
+/// snapshot, a row, a removal, a workspace or a window edge. A wait that wants
+/// the *absence* of a packet is `maybe_packet`, which is untouched.
 async fn next_packet(
     broker: &FakeBroker,
     phone: &mut Phone,
@@ -74,9 +89,12 @@ async fn next_packet(
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     loop {
         let packets = broker.published_on(subject);
-        if packets.len() > *seen {
-            *seen = packets.len();
-            return phone.open_published(subject, &packets[packets.len() - 1].payload);
+        while *seen < packets.len() {
+            let packet = phone.open_published(subject, &packets[*seen].payload);
+            *seen += 1;
+            if !says_nothing_changed(&packet) {
+                return packet;
+            }
         }
         assert!(
             std::time::Instant::now() < deadline,
@@ -84,6 +102,18 @@ async fn next_packet(
         );
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
+}
+
+/// A delta that carries no news: no row, no removal, no workspace, no cursor for
+/// the reader to move.
+fn says_nothing_changed(packet: &Value) -> bool {
+    packet["full"] == serde_json::json!(false)
+        && ids(packet, "rows").is_empty()
+        && ids(packet, "removed").is_empty()
+        && packet
+            .get("workspaces")
+            .and_then(Value::as_array)
+            .is_none_or(Vec::is_empty)
 }
 
 /// Wait for another packet, returning `None` if none arrives in the guard.

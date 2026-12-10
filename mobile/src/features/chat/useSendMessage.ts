@@ -148,6 +148,14 @@ export function sendFailureText(error: unknown, holder: string | undefined): Fai
   // timed out or lost its socket is the same story.
   if (code === "not_connected" || code === "pairing_changed"
     || code === "remote_access_changed") return { key: "chat.sendOffline" };
+  // The link is up but the paired desktop has not proven it is there (its presence
+  // lapsed, or it said its Agent is unavailable): the client refuses every request
+  // with this code until the next heartbeat. The outbox keeps a send made under it
+  // and delivers it on the next readiness edge, so it is "not yet" rather than
+  // "failed" — and it used to reach the reader as the bare code, which names
+  // nothing they can act on (reported 2026-12-09, after a photo was added to a
+  // waiting message over a phone link).
+  if (code === "communication_frozen") return { key: "chat.sendOffline" };
   // The client was closed under the send (a generation swap, the app handing the
   // connection over): nothing was delivered, and it is not the text's fault.
   if (code === "client_closed") return { key: "chat.sendOffline" };

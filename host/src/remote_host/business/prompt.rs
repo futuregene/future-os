@@ -70,18 +70,32 @@ pub(super) async fn execute(cmd: &IncomingCmd, sink: &dyn ReplySink) {
             .await
         }
         "edit_queued_run" => {
-            reply_unit(
-                sink,
-                crate::agent_bridge::edit_queued_run_with_choice(
-                    &cmd.session_id,
-                    &cmd.run_id,
-                    &cmd.message,
-                    parse_command_choice(cmd.choice.as_ref()),
-                )
-                .await
-                .map(|_| ()),
+            // Files the reader added to a waiting message ride on this same
+            // command (see `claim_added_attachments`): they are claimed here and
+            // appended by the Agent, so the row keeps the place it was given
+            // instead of being cancelled and sent again at the back of the queue.
+            let appended = match claim_added_attachments(&cmd.session_id, &cmd.attachments) {
+                Ok(items) => items,
+                Err(error) => {
+                    reply(sink, false, Value::Null, Some(&error.to_string())).await;
+                    return;
+                }
+            };
+            let result = crate::agent_bridge::edit_queued_run_with_files(
+                &cmd.session_id,
+                &cmd.run_id,
+                &cmd.message,
+                parse_command_choice(cmd.choice.as_ref()),
+                appended.clone(),
             )
-            .await
+            .await;
+            // A refused edit leaves the row as it was, so the copies made for it
+            // belong to nothing: remove them rather than leave a file no prompt
+            // will ever read.
+            if result.is_err() {
+                crate::remote_host::files::rollback_claimed(&appended);
+            }
+            reply_unit(sink, result.map(|_| ())).await
         }
         "get_prompt_receipt" => match remote_prompt_receipt(&cmd.prompt_id) {
             Ok(receipt) => reply(sink, true, receipt.unwrap_or(Value::Null), None).await,
@@ -169,6 +183,29 @@ pub(super) async fn execute(cmd: &IncomingCmd, sink: &dyn ReplySink) {
         }
         _ => unreachable!("prompt handler received {}", cmd.cmd_type),
     }
+}
+
+/// Claim the files a phone added to one of its waiting messages.
+///
+/// The bytes are already on this machine — a chunked upload into the transfer
+/// store — so claiming copies them into the conversation's attachment store and
+/// hands the Agent the absolute paths it reads at run time, exactly as a prompt's
+/// attachments are claimed. An edit that names no files claims nothing: that is
+/// the words-only (and answer-only) path every build already served.
+pub(crate) fn claim_added_attachments(
+    session_id: &str,
+    references: &[crate::remote_host::files::UploadReference],
+) -> Result<Vec<crate::agent_commands::AttachmentInput>, crate::Error> {
+    if references.is_empty() {
+        return Ok(Vec::new());
+    }
+    let thread = crate::store::find_thread_by_agent_session(session_id)?.ok_or_else(|| {
+        crate::Error::Message(format!(
+            "{UNKNOWN_SESSION_CODE}: this conversation is not on this desktop. \
+             Open it from the machine that owns it, or start a new conversation."
+        ))
+    })?;
+    crate::remote_host::files::claim_uploads(references, &thread.id)
 }
 
 async fn acknowledge_prepared(
@@ -612,6 +649,40 @@ pub(crate) fn derive_thread_title(content: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Files named by an edit are claimed against the conversation they are added
+    /// to — and an edit that names none claims nothing, which is the words-only
+    /// path every build already served.
+    ///
+    /// A conversation this desktop does not have is refused with the code the
+    /// phone maps to a sentence, rather than copying a file into the attachment
+    /// store of a session that will never read it.
+    #[test]
+    fn an_edit_claims_files_against_its_own_conversation_only() {
+        use crate::remote::test_support::HomeGuard;
+
+        let _home = HomeGuard::new("business-prompt-edit-attachments");
+        crate::remote::test_support::init_store();
+
+        assert!(
+            claim_added_attachments("sess_missing", &[])
+                .expect("nothing to claim")
+                .is_empty(),
+            "a words-only edit claims no files"
+        );
+        let error = claim_added_attachments(
+            "sess_missing",
+            &[crate::remote_host::files::UploadReference {
+                upload_id: "upload-1".to_string(),
+            }],
+        )
+        .expect_err("a conversation this desktop does not have cannot take the file")
+        .to_string();
+        assert!(
+            error.starts_with(UNKNOWN_SESSION_CODE),
+            "the phone maps this token to its own sentence: {error}"
+        );
+    }
 
     /// A policy a client names is a decision the Agent acts on, so the three
     /// values are passed through and nothing else is guessed at.

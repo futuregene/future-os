@@ -384,9 +384,36 @@ pub fn edit_queued_run_command_with_choice(
     session_id: String,
     choice: Option<future_rpc::payloads::QueuedRunChoice>,
 ) -> RpcCommand {
+    edit_queued_run_command_with_files(run_id, message, session_id, choice, Vec::new())
+}
+
+/// The same edit, also carrying files the reader added to the waiting message.
+///
+/// The files travel the way a prompt's do — by absolute path, never by bytes — and
+/// the Agent *appends* them to the attachments the prompt was accepted with. That
+/// is what lets a phone add one photo to a waiting message without holding (or
+/// re-uploading) the files it already carried, and without taking the row out of
+/// the queue it was placed in.
+pub fn edit_queued_run_command_with_files(
+    run_id: String,
+    message: String,
+    session_id: String,
+    choice: Option<future_rpc::payloads::QueuedRunChoice>,
+    attachments: Vec<AttachmentInput>,
+) -> RpcCommand {
+    let attachments = attachments
+        .into_iter()
+        .map(|item| Attachment {
+            path: item.path,
+            kind: item.kind,
+            name: item.name,
+            thumbnail: item.thumbnail.unwrap_or_default(),
+        })
+        .collect();
     RpcCommand {
         run_id,
         message,
+        attachments,
         choice: choice.map(queued_choice_to_proto),
         ..base_command("edit_queued_run", session_id)
     }
@@ -954,5 +981,49 @@ mod tests {
             "None means the edit does not touch the answer, got {:?}",
             none.choice
         );
+        assert!(
+            none.attachments.is_empty(),
+            "a words-only edit adds no files to the row"
+        );
+    }
+
+    /// Files the reader added ride on the edit itself, by path, and only the new
+    /// ones: the Agent appends them to what the prompt was accepted with, so the
+    /// phone never has to restate a path it does not necessarily hold.
+    #[test]
+    fn an_edit_that_adds_files_carries_their_paths_and_nothing_else_changes() {
+        let cmd = edit_queued_run_command_with_files(
+            "run-12".into(),
+            "look".to_string(),
+            "sess-6".into(),
+            None,
+            vec![AttachmentInput {
+                path: "/tmp/added.png".into(),
+                kind: "image".into(),
+                name: "added.png".into(),
+                thumbnail: None,
+            }],
+        );
+        assert_eq!(
+            (
+                cmd.r#type.as_str(),
+                cmd.run_id.as_str(),
+                cmd.session_id.as_str()
+            ),
+            ("edit_queued_run", "run-12", "sess-6"),
+            "adding a file is the same in-place verb as correcting the words"
+        );
+        // The words stay where they were: this edit has nothing new to say about
+        // them, and blanking them would send a quieter message than the reader wrote.
+        assert_eq!(cmd.message, "look");
+        assert_eq!(
+            cmd.attachments
+                .iter()
+                .map(|item| (item.path.as_str(), item.kind.as_str(), item.name.as_str()))
+                .collect::<Vec<_>>(),
+            vec![("/tmp/added.png", "image", "added.png")],
+            "only the file just added travels — the kept ones are already on the row"
+        );
+        assert!(cmd.choice.is_none(), "and the accepted answer is untouched");
     }
 }

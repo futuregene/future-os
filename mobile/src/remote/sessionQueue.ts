@@ -76,6 +76,17 @@ export interface SessionQueueChoice {
   selectedIds: string[];
 }
 
+/**
+ * One file already uploaded to the desktop, named by the id it answered with.
+ *
+ * This is what a "+" on a waiting row sends: the bytes went up first, and then
+ * the edit names them. Only the id travels — the desktop already holds the file,
+ * and it copies it into the conversation's attachment store when the edit lands.
+ */
+export interface QueuedAttachmentUpload {
+  uploadId: string;
+}
+
 /** Whether a row is parked rather than about to run by itself. */
 export function isParkedSessionQueueRow(row: SessionQueueRow): boolean {
   return row.state.startsWith("stale");
@@ -281,12 +292,19 @@ export async function releaseSessionQueuedRun(
 }
 
 /**
- * Correct one waiting message's words, in the place it already holds.
+ * Correct one waiting message, in the place it already holds.
  *
  * The desktop edits the accepted prompt in place: same row, same position, and
  * the files it carries stay attached. A cancel and a re-send would have entered
  * the queue at the back, so a typo fixed in the second of four waiting messages
  * would have been sent after the fourth.
+ *
+ * `attachments` are files the phone just uploaded, meant to be ADDED to the row
+ * (`queued_attachments_v1`). They ride on this same command because they are part
+ * of the same statement: the words that will be sent, the answer it carries, and
+ * the files it brings. Cancelling and sending again — what a phone without that
+ * capability still does — re-uploaded every file the row already had and put the
+ * amended message behind everything queued after it (reported 2026-12-09).
  */
 export async function editSessionQueuedRun(
   client: RemoteClient,
@@ -294,13 +312,22 @@ export async function editSessionQueuedRun(
   runId: string,
   message: string,
   choice?: SessionQueueChoice,
+  attachments?: readonly QueuedAttachmentUpload[],
 ): Promise<void> {
   await client.requestRetry<null>(
     // `choice` rides with the words because they are one statement: the words
     // are what the run sends, and an absent answer means "leave the accepted one
     // alone" — so a text-only edit keeps its pick, and a pick change restates
-    // both (see the desktop's `editAgentQueuedRunChoice`).
-    { type: "edit_queued_run", runId, message, sessionId, ...(choice ? { choice } : {}) },
+    // both (see the desktop's `editAgentQueuedRunChoice`). An absent attachment
+    // list is the words-only edit every build already served.
+    {
+      type: "edit_queued_run",
+      runId,
+      message,
+      sessionId,
+      ...(choice ? { choice } : {}),
+      ...(attachments?.length ? { attachments: attachments.map(item => ({ uploadId: item.uploadId })) } : {}),
+    },
     sessionId,
   );
 }

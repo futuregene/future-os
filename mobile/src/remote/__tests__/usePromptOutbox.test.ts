@@ -410,6 +410,46 @@ describe("usePromptOutbox readiness edges", () => {
     await act(async () => h.renderer.unmount());
   });
 
+  it("uploads files for a waiting row without taking the prompt lane", async () => {
+    // A "+" on a waiting message uploads and then edits; it is not a send. A
+    // message already on its way must not answer it with "the previous message is
+    // still sending" — the sentence a reader got for a photo that had nothing to
+    // do with that message (reported 2026-12-09).
+    mockedUploadAttachments.mockResolvedValue([{ ...attachment, uploadId: "upload-1" }]);
+    const send = deferred<never>();
+    const requestRetry = jest.fn(() => send.promise);
+    const h = await mountEdges({ requestRetry });
+    let sending!: Promise<void>;
+    await act(async () => { sending = h.result.sendMessage("live message"); });
+
+    let uploaded!: Awaited<ReturnType<typeof h.result.uploadAttachments>>;
+    await act(async () => { uploaded = await h.result.uploadAttachments([attachment]); });
+    expect(uploaded).toEqual([{ uploadId: "upload-1" }]);
+    // The send it ran beside is untouched: still holding the lane, still waiting.
+    expect(h.result.sending).toBe(true);
+    expect(requestRetry).toHaveBeenCalledTimes(1);
+
+    await act(async () => { send.resolve({ data: ack() } as never); await sending; });
+    await flush();
+    await act(async () => h.renderer.unmount());
+  });
+
+  it("an upload whose pairing changed under it is reported, not sent on", async () => {
+    // The bytes belong to the machine that answered them: a link re-paired
+    // mid-transfer leaves an upload on another desktop, and the edit that would
+    // name it belongs to neither.
+    const pending = deferred<MobileAttachment[]>();
+    mockedUploadAttachments.mockReturnValue(pending.promise);
+    const h = await mountEdges({ requestRetry: jest.fn() });
+    let uploaded!: Promise<unknown>;
+    await act(async () => { uploaded = h.result.uploadAttachments([attachment]); });
+    const rejected = expect(uploaded).rejects.toThrow("pairing_changed");
+    h.credentialsRef.current = { ...credentials, pairId: "another-pair" };
+    pending.resolve([{ ...attachment, uploadId: "upload-1" }]);
+    await act(async () => { await rejected; });
+    await act(async () => h.renderer.unmount());
+  });
+
   it("shares one recovery pass between overlapping readiness edges", async () => {
     await savedPrompt();
     const probe = deferred<{ data: unknown }>();
