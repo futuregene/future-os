@@ -98,11 +98,31 @@ export function usePairedDesktops({
   const revokesRunningRef = useRef(false);
   const revokeTerminalRef = useRef(new Set<string>());
 
+  /**
+   * Re-read the registry, and keep a machine open while there are machines.
+   *
+   * The selection is *which machine the screens read*, and every screen behind
+   * the app's shell needs one: its conversations, its connection state, its
+   * settings. A dangling pointer — the machine it named was removed, or the
+   * desktop ended that pairing — therefore moves to the first machine that is
+   * left rather than to nothing. "Nothing selected" used to strand the phone on
+   * the startup chooser, whose rows are a choice rather than a way back into the
+   * app: with the pairing the reader had just lost, that page had no back arrow
+   * and no screen behind it (reported as "删除配对后返回按钮消失，无法返回").
+   * Only an empty registry has no selection, and that is the scan screen.
+   */
   const refreshDesktops = useCallback(async () => {
     const stored = await loadPairedDesktops();
     setDesktops(stored);
-    setActiveDesktopId((current) =>
-      current && stored.some((item) => item.desktopId === current) ? current : null);
+    const storedActive = await loadActiveDesktopId().catch(() => null);
+    const next = storedActive && stored.some((item) => item.desktopId === storedActive)
+      ? storedActive
+      : stored[0]?.desktopId ?? null;
+    // Persisted, so the next launch opens the same machine: a selection derived
+    // on every launch but never written would flip back to "the first one" after
+    // any registry write that reads the store.
+    if (next && next !== storedActive) await setActiveDesktop(next).catch(() => undefined);
+    setActiveDesktopId(next);
     return stored;
   }, []);
 
@@ -147,19 +167,11 @@ export function usePairedDesktops({
     void (async () => {
       try {
         void drainRevokes();
-        // Resolve the registry before the active selection: an empty
-        // installation and an unselected desktop are different states, and the
-        // app renders a different screen for each.
-        const stored = await refreshDesktops();
+        // Resolve the registry before anything else: `refreshDesktops` also
+        // settles which machine is open (a phone with machines always has one),
+        // and an empty installation is the only state with no selection at all.
+        await refreshDesktops();
         if (!active) return;
-        if (stored.length > 0) {
-          const storedActive = await loadActiveDesktopId();
-          if (!active) return;
-          // A dangling pointer is not an error: the picker is where the user
-          // chooses, and a stale name must not be reported as a broken pairing.
-          if (storedActive && stored.some((item) => item.desktopId === storedActive))
-            setActiveDesktopId(storedActive);
-        }
       } catch (nextError) {
         if (!active) return;
         setError(nextError instanceof Error ? nextError.message : String(nextError));
