@@ -3118,3 +3118,108 @@ fn a_legacy_session_is_served_whole_once_and_materialized_by_that_read() {
         "an unmaterialized revision is not cached under the materialized one"
     );
 }
+
+/// A session still bound to the legacy journal keeps its workspace, thinking
+/// level and parent link out of the transcript, so a run on it records them in
+/// its own `session_info` — otherwise reloading the transcript loses them.
+///
+/// The record it builds is committed through the canonical (format 2) store,
+/// whose run metadata is a fixed allowlist (`session/content/metadata.rs::
+/// run_fields`). So this scenario drives the control-plane arms and pins the
+/// projection that follows them: the run-owned counters survive the commit while
+/// the control-plane fields stay in the legacy transcript.
+struct OneShotProvider;
+
+#[async_trait::async_trait]
+impl crate::types::LLMProvider for OneShotProvider {
+    async fn stream_model(
+        &self,
+        _request: crate::llm::schema::ModelRequest,
+    ) -> anyhow::Result<tokio_stream::wrappers::ReceiverStream<crate::llm::schema::ModelStreamEvent>>
+    {
+        let (tx, rx) = tokio::sync::mpsc::channel(4);
+        tx.send(crate::llm::schema::ModelStreamEvent::TextDelta {
+            id: "text".into(),
+            text: "ok".to_string(),
+        })
+        .await
+        .expect("the channel is open");
+        tx.send(crate::llm::schema::ModelStreamEvent::Finish {
+            reason: crate::llm::schema::FinishReason::Stop,
+            usage: None,
+        })
+        .await
+        .expect("the channel is open");
+        drop(tx);
+        Ok(tokio_stream::wrappers::ReceiverStream::new(rx))
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_run_on_a_segmentless_session_records_its_control_plane() {
+    let state = make_legacy_app_state_with_provider(std::sync::Arc::new(OneShotProvider));
+    let session = state.get_session("default").unwrap();
+    std::fs::create_dir_all(&session.read().cwd).unwrap();
+    assert!(
+        !session.read().broadcaster.uses_segmented_storage(),
+        "the fixture is the legacy, segment-less shape"
+    );
+
+    // Provenance is stamped when the session is created, not by the prompt
+    // command, so a legacy session carries it from its own record.
+    {
+        let mut live = session.write();
+        live.created_by = "desktop".to_string();
+        live.creator_id = "creator-1".to_string();
+        live.source_meta = serde_json::json!({"threadId": "t-1"});
+    }
+
+    let mut cmd = make_cmd("prompt");
+    cmd.message = "legacy prompt".to_string();
+    cmd.busy_policy = "enqueue_if_busy".to_string();
+    cmd.client_request_id = "legacy-control-plane".to_string();
+    let resp = parse_response(&handle_command_internal(&state, cmd));
+    assert_eq!(resp["success"], true, "{resp}");
+
+    // The snapshot is written when the run settles, not when it starts.
+    let mut settled = false;
+    for _ in 0..200 {
+        if session.read().scheduler.active().is_none() {
+            settled = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(settled, "the one-shot run settles");
+
+    let entries = state
+        .session_manager
+        .storage()
+        .unwrap()
+        .entries("default")
+        .unwrap();
+    let stored = entries
+        .iter()
+        .rfind(|entry| entry["type"] == "session_info")
+        .expect("the settled run writes a session_info snapshot");
+    let content = stored["content"]
+        .as_object()
+        .expect("run metadata is an object");
+    for kept in [
+        "tokens_in",
+        "tokens_out",
+        "total_cost",
+        "cost_split_complete",
+    ] {
+        assert!(
+            content.contains_key(kept),
+            "{kept} survives the run commit: {stored}"
+        );
+    }
+    for projected in ["cwd", "created_by", "creator_id", "source_meta"] {
+        assert!(
+            !content.contains_key(projected),
+            "{projected} belongs to the legacy transcript, not to canonical run metadata: {stored}"
+        );
+    }
+}
