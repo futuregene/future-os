@@ -1507,16 +1507,57 @@ scripted edit to a test file, diff the function list against `HEAD`** (`git show
 0 failed / 7 ignored / 162.16 s / rc=0** (eight tests over the 60 s marker but the suite finished).
 `waiver-check.py final21.info` sums **242** and `arms-check.py` **7**.
 
-## Waived (249 rows, re-derived from `final21.info`)
+## 2026-12 round 22: the frame limit, and an arm the barrier makes unreachable
+
+**Two guards that fire before any socket.** `mutate_mcp_via_broker` refuses a registration the broker's
+64 KiB frame cannot carry, and does it *before* `request_from_shell` — which is what makes the refusal
+observable at all, because the shell only has the broker it was handed. The test runs with **no broker
+running**: if the size check came after the lookup, the error would name the missing broker instead, so
+the assertion on `MCP registration request is too large` pins the order. Closed `199-202,205`.
+
+**The error frame is clamped as a whole message, not truncated.** `send_response` writes a
+length-prefixed body, so handing a client the first 4 KiB of a longer error gives it a sentence cut in
+the middle. The test drives it over a real socket pair: a `MAX_RESPONSE + 1` error becomes the stable
+`the FutureOS MCP registry update failed`, and — the control — an error of exactly `MAX_RESPONSE` is
+passed through unchanged, which is what separates a clamp from a constant. Closed `192`.
+
+**W21: the post-barrier re-check is unreachable, and the barrier is why.** `flush_journal_async` bails
+when `persistence_error()` is already set, and re-checks after the durability barrier; so a successful
+barrier means the error was clear *at the fence*. The read at `1749` can therefore only see `Some` if a
+concurrent writer failure lands between the barrier acknowledgment and that read. No deterministic seam
+produces it. **Falsifier:** a run whose journal error is recorded in that window (the row is hit by any
+test that observes `1750-1756` non-zero). The tempting way to manufacture it — a memory journal plus
+`fail_persistence`, which skips the barrier on `is_ephemeral` — is a state production never reaches, and
+this lane does not count that as coverage. Before accepting the waiver the *other* arm was tried and
+**deleted**: a gated provider plus `fail_persistence` closes 0 rows, because a sticky error makes the
+barrier itself fail and the run returns at `1746`. A test that closes nothing is theatre.
+
+**Twenty-four stale waiver rows were withdrawn.** The declared ranges held 260 rows, of which 24 were
+**already covered** by landed tests — `settings.rs:553-557,562-566` (the "probe failure, no seam" claim
+no longer holds) and `compaction_ops.rs:46-52,82,96-100,111` (legacy-compaction tests now execute those
+receipts). A waiver a test disproves is withdrawn, not re-labelled. `waiver-check.py` now reports
+**0** declared-but-live rows, so "declared" and "dark" are finally the same set.
+
+**Gate.** `cargo fmt -p future-agent --check` rc=0 and `cargo clippy -p future-agent --all-targets --
+-D warnings` rc=0 on Homebrew cargo **1.96.0**; plain `cargo test -p future-agent --lib` **3302 passed /
+0 failed / 7 ignored / 170.81 s / rc=0** (after one attempt stalled at 32 tests over 60 s while a sibling
+lane ran the same binary), and the instrumented suite in `final22.lib_bins.1.log` **3302 passed /
+0 failed / 7 ignored / 164.89 s / rc=0** on its first attempt. `waiver-check.py final22.info` sums
+**236** and `arms-check.py` **7**.
+
+## Waived (243 rows, re-derived from `final22.info`)
 
 The header number is no longer the sum of the `lines` column: it is what the two checkers read out of
-the lcov. `waiver-check.py` re-derives **211** dark rows across W1–W18 and `arms-check.py`
-re-derives **7** for the assertion-arm class (row 11), so 242 + 7 = **249** of 1956 `DA:0` rows are
-exempted on macOS and **1707** are open. Round 19 re-anchored W1 (3 → 28 gated rows, all of them
-already claimed but pointed at stale line numbers) and added W19/W20 (6 rows). (The sentence had said "of 2239 ... 2027 are open" from
-round 8 through round 13: each round updated this heading and its own section but not these two
-numbers, so the second one silently described `final8`. Round 14 re-read both from the lcov.) Round 5 retired four rows and re-anchored one; round 6 added
-one waiver (W16, `compaction_ops.rs`, 68 rows) and retired nothing — the round-5 and round-6 sections
+the lcov. `waiver-check.py` re-derives **236** dark rows across W1–W21 and `arms-check.py`
+re-derives **7** for the assertion-arm class (row 11), so 236 + 7 = **243** of 1799 `DA:0` rows are
+exempted on macOS and **1556** are open. Round 22 pruned 24 rows that landed tests now cover (a waiver
+a test disproves is withdrawn) and added W21 (8 rows), so "declared" and "dark" are now the same set —
+before that the ranges held 260 rows of which 24 were live. Round 19 re-anchored W1 (3 → 28 gated rows,
+all of them already claimed but pointed at stale line numbers) and added W19/W20 (6 rows). (The
+sentence had said "of 2239 ... 2027 are open" from round 8 through round 13: each round updated this
+heading and its own section but not these two numbers, so the second one silently described `final8`.
+Round 14 re-read both from the lcov.) Round 5 retired four rows and re-anchored one; round 6 added
+one waiver (W16, `compaction_ops.rs`) and retired nothing — the round-5 and round-6 sections
 say why, each with what evidence.
 
 Rows 17–19 (`fork.rs`) are tabulated in the round-5 section and rows 20–22 (`compaction_ops.rs`) in
