@@ -81,8 +81,14 @@ mod tests {
     use super::*;
     use crate::rpc::commands::test_support::{make_app_state, make_cmd, parse_response};
 
+    /// `STEP` is process-wide on purpose ("another step in progress"), so two
+    /// cases in this file would otherwise read each other's `skipped` arm and
+    /// fail on an assertion that has nothing to do with what they exercise.
+    static STEP_TESTS: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+
     #[test]
     fn sessionless_steps_skip_busy_runtime_report_failures_and_release_admission() {
+        let _serialized = STEP_TESTS.lock();
         let state = make_app_state();
         let live = state.sessions.read()["default"].clone();
         live.read().is_streaming.store(true, Ordering::Release);
@@ -114,6 +120,7 @@ mod tests {
     /// itself fails — a stuck flag would freeze every later prompt.
     #[test]
     fn an_idle_session_is_admitted_and_handed_back() {
+        let _serialized = STEP_TESTS.lock();
         let state = make_app_state();
         // A session that exists in storage has its own row; an id storage has
         // never seen collapses to the shared "unknown" key, and a concurrent
@@ -162,6 +169,7 @@ mod tests {
     /// a streaming one is, and the probe must not clear someone else's admission.
     #[test]
     fn a_paused_history_reset_makes_the_session_busy_without_clearing_it() {
+        let _serialized = STEP_TESTS.lock();
         let state = make_app_state();
         let live = state.sessions.read()["default"].clone();
         live.read()
