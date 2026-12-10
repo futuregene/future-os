@@ -81,6 +81,17 @@ pub(crate) fn make_legacy_app_state() -> AppState {
     )
 }
 
+/// The legacy fixture with a provider the test controls: a run that has to settle
+/// before its `session_info` snapshot is written needs one that finishes.
+pub(crate) fn make_legacy_app_state_with_provider(provider: Arc<dyn LLMProvider>) -> AppState {
+    make_app_state_with_format(
+        provider,
+        test_session_dir(),
+        Arc::new(crate::runtime::GlobalQueueBudget::defaults()),
+        true,
+    )
+}
+
 fn make_app_state_with_format(
     provider: Arc<dyn LLMProvider>,
     session_dir: std::path::PathBuf,
