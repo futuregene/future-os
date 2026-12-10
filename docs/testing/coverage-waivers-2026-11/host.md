@@ -3238,3 +3238,195 @@ The 988 excluded test-only misses are mostly the 15 `#[ignore]` harnesses'
 bodies plus test-module arms the default suite leaves dark; they are recorded
 here only so the arithmetic from the old reading closes, and they never appear in
 the metric.
+
+## 34. Round 32 — the default run is the metric; three files' arms closed, 19 lines (2026-12-10)
+
+Measured on `007ef2ded` (round 31's tip) plus this round's tests, tip `6a5525e74`.
+Ledger `coverage/2026-12/host41/default.info`, metric `…/metric.json`, recipe
+`…/run.txt`. **A default run, nothing by hand**: `cargo llvm-cov -p future-host
+--lib --no-report`, **2 573 passed / 15 ignored / 0 failed in 520.27 s**, fresh
+`CARGO_LLVM_COV_TARGET_DIR`, no `--include-ignored`.
+
+| | lines |
+|---|---:|
+| production executable | 36 091 |
+| production `DA:0` | **2 187** |
+| production line coverage | **93.940 %** |
+| test-only executable (excluded) | 50 829 |
+| test-only `DA:0` (excluded, recorded) | 1 000 |
+| ignored-only production (auxiliary, kept `DA:0`) | 1 282 |
+
+The `46a80ec12` anchor read 2 208 / 36 135 under the same rule; this tree is
+round 31's, which added 40 production lines to `catalog.rs` and closed ~105
+lines overall, so the difference is tree drift plus the 19 below and is not
+attributable to one round. What *is* attributable is a line-set diff against
+`host40/ledger.info`, which measured the same production tree (round 31's tip)
+and which names **no** line of the three files below in its `ignored_only` set —
+so the comparison is not a rule change:
+
+| file | production `DA:0` | closed by |
+|---|---:|---|
+| `tasks.rs` | 16 → **13** | 367, 979, 994 |
+| `git_history.rs` | 39 → **29** | 276, 579, 582, 804-806, 810-811, 877, 891 |
+| `terminal/pty.rs` | 12 → **6** | 178-183 |
+
+19 closed, **no new dark line in any of the three**. `tasks.rs`'s *file-table*
+number is 119 (`13` production + `106` test-only), up from 114: the test-only
+side grew by the new harness lines, which the metric excludes.
+
+The 1 282 ignored-only production lines are the network family plus four
+±1 races — the same decomposition §33 found, re-read on this tree:
+
+| file | lines only the ignored run reaches |
+|---|---:|
+| `remote/real_network.rs` | 708 |
+| `remote/download_tiers_network.rs` | 365 |
+| `remote/verify_e2e.rs` | 95 |
+| `remote/relay_e2e.rs` | 67 |
+| `remote/test_support.rs` | 42 |
+| `remote_host/catalog.rs` | 2 |
+| `remote_host/pairing.rs`, `remote_peer/transfer.rs`, `scheduler.rs` | 1 each |
+
+### 34.1 `tasks.rs` — 119 lines, classified
+
+Production, still dark (13):
+`366`, `389`, `416-418`, `422`, `741`, `778`, `784`, `946`, `1036`, `1094-1095`.
+
+- `366` `Ok(false) => {}` — the reap meets a run that settled between
+  `running_run_owners()` and the write. Two statements in one call, no await and
+  no seam; positive control: `358` (`Ok(true)`) is what the dead-host test hits.
+- `389` — the tick's warn for a *failed* reconciliation. The reconciler's only
+  failure route is the `task_runs` read the rest of the tick needs, so there is
+  no construction where only that statement fails: the arm cannot be separated
+  from propagating it. OPEN.
+- `416-418` — `Store::open` failing inside the spawned executor: the database
+  must become unopenable between the claim and the spawn (race, or a
+  filesystem we cannot inject). OPEN.
+- `422` — `execute` returning `Err`, i.e. its own settle write was refused. A
+  value-gated trigger *can* refuse it (the technique §34.2 uses), but the arm's
+  only observable is a log line: the row then reads `running`, exactly as if the
+  process had died, so no assertion can tell the arm from its absence.
+- `741`, `778` — the empty-conversation teardown's refusal and the session-delete
+  refusal. Both need the mock to answer one command with an error and the rest
+  normally; the session/stream scripts do not carry that shape. OPEN (fixture).
+- `784`, `946` — closing braces of blocks that *did* run (their bodies are
+  covered); region artefacts, not arms.
+- `1036` — the `debug!` for a stored model id that already names a catalogue
+  model: the catalogue is the Agent's, so only the `#[ignore]` harness reaches
+  it, and that harness is test-only under the metric. OPEN.
+- `1094-1095` — the thread row vanishing (or erroring) between
+  `create_new_session` and `get_thread`: an await apart, no seam. Race.
+
+Test-only (106, excluded): the two `#[ignore]` snapshot harnesses (`2882-2888`,
+`2896-2920`, `2923-2980` region) whose bodies are excluded by definition, their
+`#[cfg(test)]` arms (`1746`, `1801`, `2823`, `3176`, `3241`, `4129-4138`), and
+the new tests' unexecuted halves (`4185-4186`, `4278`).
+
+### 34.2 What closed, and the two shapes that needed a measurement first
+
+- **`a_refused_reap_is_retried_on_the_next_tick`** (`367-372`): a value-gated
+  trigger — `BEFORE UPDATE ON task_runs WHEN NEW.status='failed' AND
+  OLD.status='running'` — refuses exactly the settle. The first pass returns
+  `Ok([])` and leaves the row `Running`; the same pass with the trigger dropped
+  settles it as `Failed`/`interrupted`. That is the doc's promise ("a failed
+  write is retried here") as an assertion, not a comment.
+- **`a_run_with_no_captured_pipe_has_no_output`** (`979`): `drain(None)` is the
+  no-pipe case — no output, no read, and the bounded drain agrees.
+- **The grandchild pipe** (`994`): the drain's timeout arm, left to
+  `drain_bounded` by a `sleep` that holds the write end past `DRAIN_GRACE`. The
+  output is lost, the run is not; measured at 2.02 s, `DRAIN_GRACE` + 0.
+
+### 34.3 `git_history.rs` — 39 → 29, and what each remainder needs
+
+Closed: `276` (a `for-each-ref` that ran and refused), `579` (the else-if
+condition, now evaluated by the broken-ref case), `582` (a walk that failed for
+a reason other than an unborn branch), `804-806`/`810-811` (the second layout
+pass and its fresh-edge set), `877` (the edge of a lane that never drew a
+commit), `891` (the covered-edge skip on the pass after).
+
+Two constructions were measured before they were written, because both are
+things porcelain refuses to create:
+
+- **a merge whose second parent the first already reaches.** `git merge --no-ff
+  <ancestor>` answers "Already up to date" and writes **no commit** (Git 2.50.1),
+  so `…draws_no_empty_lane`'s "merge two" has been a no-op since it was written
+  and the arm it names stayed dark. The new test writes the commit with
+  `git commit-tree`, which is a DAG a tool other than `git merge` can produce —
+  and the page must draw it: the link is dropped, no column is invented, and all
+  four commits stay on the page (`M`, `o`, `o`, `o`).
+- **a ref that names no object**: a loose `.git/refs/heads/broken` holding
+  `1234` makes `git log --branches` exit 128 with `fatal: bad object broken` —
+  not the "does not have any commits" sentence — so the listing reports git's
+  own words instead of an empty page.
+
+Still dark (29), with the mechanism each needs:
+
+| line(s) | why it is dark |
+|---|---|
+| `273` | `Command::spawn` failing: the only route here is a missing `git` on `PATH`, a process-wide mutation the 30 real-git tests in the same binary cannot run under. `describe()` is unit-tested; `276` is its covered sibling. |
+| `353`, `356`, `360-362`, `367-368`, `373` | the deadline break, the stopping flag, `try_wait` erroring, and the 8 MiB output cap. A wedged `git` needs a fake binary on `PATH` (same global mutation); the flag is a process global; `try_wait` failing is OS injection; the cap needs a >8 MiB log (~10⁵ commits). |
+| `385-394` | `reap_quietly`, reachable only from those arms. |
+| `478` | `inside == false` with a *successful* exit. Measured: `git rev-parse --is-inside-work-tree --show-toplevel` inside `.git` exits **128**, which `471` already handles. |
+| `580` | the "does not have any commits" body: a compatibility arm for gits that error on an unborn branch (measured in §21; 2.50.1 exits 0 and that is the covered side). |
+| `652` | `ref_tips` failing while the log succeeded — needs a ref read that fails independently of the walk above it. |
+| `694` | `detail`'s spawn error after `repository()` succeeded: the same window `273` needs, one call later. |
+| `827-828` | trailing empty lanes at the end of `graph`: `draw` pops trailing `None`s after every row, so the vector can never end empty. Dead defensive. |
+| `857`, `898` | a *free column in the middle* — a lane ending at a root while a lane to its right is alive, then a new tip or an extra parent. Constructible with the `commit-tree` fixture (parent order puts the root between two continuing lines); not attempted this round, recorded as the next shape rather than as unreachable. |
+| `879-880` | braces of the arm `877` now covers — region artefacts. |
+| `1005` | `lanes.resize`: an opened column is always `< lanes.len()`. |
+| `1035` | `junction` with a horizontal and no vertical: needs a horizontal passing a column no lane occupies; no fixture produced one yet. |
+
+### 34.4 `terminal/pty.rs` — 12 → 6
+
+`178-183` is the `PATH` prepend: `apply_environment` asks the *running*
+executable, so the test plants the sidecar beside the test binary itself (only if
+absent, removed after) and asserts the first child `PATH` entry is that
+directory. The six that remain are `cfg!(windows)` arms — `158` (`future.exe`)
+and the ConPTY UTF-8 block `193-197` — unreachable on macOS/Linux by
+construction.
+
+### 34.5 The gate's red runs were a counter, not coverage
+
+The first two plain gate runs failed the same test, `plain_files_are_never_resolved`
+(`session_files.rs:689`), with `left: 10, right: 0` — **both times exactly 10**,
+while the instrumented run of the same tree was green. The cause is in the test's
+instrument, not in its subject: `ENTRY_RESOLUTIONS` was a process-wide
+`AtomicUsize`, and the test compares a delta taken around one page, so the delta
+carried whatever the tests running beside it resolved (this module lists
+directories in parallel). Run alone, the module is green; two full runs apart, it
+is red — nothing about the page changed, only which neighbour overlapped it.
+
+Fixed in `6a5525e74` by making the counter **thread-local and `cfg(test)`-only**:
+it now answers the question the test asks, and production no longer pays an
+atomic increment per entry for a number nothing reads. Falsified rather than
+assumed: with `resolve_entry` called for every entry the same test fails, and
+with only the intended change it passes the module (14 tests) and the suite.
+No assertion was widened, nothing was ignored or serialised.
+
+### 34.6 Recompute
+
+    python3 scripts/coverage/line-classes.py \
+        --default coverage/2026-12/host41/default.info \
+        --with-ignored coverage/2026-12/host40/ledger.info \
+        --filter host/src --repo <the worktree at 6a5525e74> --per-file
+    # per-file line sets, before (host40) vs after (host41):
+    python3 - <<'PY'
+    import json
+    m=json.load(open('coverage/2026-12/host41/metric.json'))
+    b=json.load(open('coverage/2026-12/host41/baseline-mixed.json'))
+    for k in ('host/src/tasks.rs','host/src/git_history.rs','host/src/terminal/pty.rs'):
+        a=set(m['files'][k]['missed_lines']); o=set(b['files'][k]['missed_lines'])
+        print(k, len(o), '->', len(a), sorted(o-a), sorted(a-o))
+    PY
+
+`baseline-mixed.json` is `host40/ledger.info` put through the same classifier;
+`--repo` must point at the tree the run measured, and the count moves by tens of
+lines if it points at a checkout that has since gained production code (§33).
+
+One branch-scope note: `make check-docs` on this task branch flags the
+`scripts/coverage/line-classes.py` reference above as a missing path. The branch
+was cut from `007ef2ded`, and the classifier landed on `dev-huichen` afterwards
+(`c1f813af0`); the reference resolves the moment this branch is merged, and this
+round did not merge `dev-huichen` in — it moved +256 production lines in
+`host/src` since the branch point, which would have made the measurement above
+stale for no gain. The suite, `fmt` and `clippy` are green on this tree.
