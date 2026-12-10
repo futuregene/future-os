@@ -3482,3 +3482,235 @@ what the crash-recovery tests exercise.
 - **`cfg(unix)`/`target_os = "linux"` lines are *reachable* on this host** and are therefore
   `open`, not platform waivers — the generator was changed to say so after it first classified
   them as W1.
+
+## 2026-12 round 35: the lane adopts the production metric — 1 536 → 1 498 production rows, and the ignored account is one line
+
+**The rule this round is measured under** is `docs/testing/coverage-metric.md` (decided
+2026-12-10): the metric counts **production** lines only (`#[cfg(test)]` items and `#[ignore]`
+function bodies are test-only and leave the denominator whether or not a run executed them), and
+**only the default run** feeds it — a production line that only an `#[ignore]` case reaches stays
+`DA:0`, and running that case by hand is auxiliary evidence reported beside the number, never added
+to it. The classifier is `scripts/coverage/line-classes.py` (tracked); its falsifying self-test was
+run before the numbers below were believed:
+
+```
+$ python3 scripts/coverage/line-classes.py --self-test | tail -2
+production  : 1 missed / 2 executable
+test-only   : 3 missed / 4 executable (excluded)
+ignored-only: 1 production line(s) reached only by the ignored run (kept DA:0)
+    src/lib.rs:4
+self-test ok: ignored-only production line stays DA:0 (and is listed separately); ignored fn body is test-only and excluded
+```
+
+**What was measured.** Base `f025b308f`, worktree `.worktrees/cov2-agent34`, rustc **1.99.1**
+(`rust-toolchain.toml`), macOS arm64, `HOME=target/test-home`, `ulimit -n 8192`, every `CARGO*`
+unset, `RUSTFLAGS`/`RUST_TEST_THREADS`/`RUSTC_WRAPPER` unset. Two default runs, because the lane's
+previous reading was not made in the `--lib` shape the instruction asks for:
+
+| run | command (after `cargo llvm-cov clean`) | tests | suite | wall |
+|---|---|---|---:|---:|
+| **A** metric, `--lib` | `cargo llvm-cov -p future-agent --lib --no-report` → `report --lcov` | 3 317 passed, 7 ignored, 0 failed | 150.07 s | 244 s |
+| **C** comparable, 12 targets | `--lib --bins`, then `--test` for `cli_smoke`, `compaction_persist`, `linux_sandbox_smoke`, `sandbox_smoke`, `seatbelt_security`, `service_startup`, `session_load_test`, `shutdown_bounded`, `sqlite_startup`, `sqlite_storage` | 3 383 passed, 16 ignored | 153.51 s (lib) | 258 s |
+| **D** A+C again after this round's tests | same two runs | 3 320 passed (+3 new), 7 ignored | 213.96 s | 541 s |
+| **F** `--lib` again after `cargo fmt` | clean + `--lib` only | 3 320 passed, 7 ignored | 165.72 s | 250 s |
+| **E/G** with-ignored (auxiliary) | `--lib -- --include-ignored` | 3 326 passed, **1 failed** | 203.72 s | 404 s |
+
+`--include-ignored` was **never** part of A, C, D or F. Nothing in this round touched a product
+line, so these runs differ only by this round's tests, by `cargo fmt` rewriting lines inside the
+appended `#[cfg(test)]` module (F — the last measurement follows the last source change), and by the
+flipper band the header documents.
+
+**The numbers.**
+
+| reading | production `DA:0` | production executable | coverage | test-only excluded | all-lines `DA:0` |
+|---|---:|---:|---:|---:|---:|
+| old headline (`final28.info` @ r28) | — | — | — | — | **1 737** / 99 646 |
+| the same lcov under the rule | **1 536** | 51 718 | 97.029 % | 201 / 47 928 | 1 737 |
+| A (`--lib`, before this round's tests) | 1 670 | 51 714 | 96.771 % | 197 / 48 136 | 1 867 |
+| D (`--lib`, after the tests) | 1 672 | 51 714 | 96.767 % | 197 / 48 190 | 1 869 |
+| **F (`--lib`, after fmt — the metric)** | **1 671** | **51 714** | **96.769 %** | 197 / 48 189 | 1 868 |
+| C (12 targets, before the tests) | 1 507 | 51 718 | 97.086 % | 201 / 48 140 | 1 708 |
+| **D (12 targets)** | **1 498** | **51 718** | **97.104 %** | 201 / 48 194 | 1 699 |
+
+Recompute (the two that produced the table):
+
+```
+$ python3 scripts/coverage/line-classes.py --default coverage/2026-12/agent2r34/lib-postfmt.info \
+      --filter agent/src --repo . --json coverage/2026-12/agent2r34/lib-postfmt.json
+production  : 1671 missed / 51714 executable
+test-only   : 197 missed / 48189 executable (excluded)
+
+$ python3 scripts/coverage/line-classes.py --default coverage/2026-12/agent2r34/crate-final.info \
+      --filter agent/src --repo . --json coverage/2026-12/agent2r34/crate-final.json
+production  : 1498 missed / 51718 executable
+test-only   : 201 missed / 48194 executable (excluded)
+```
+
+D and F disagree by one row — `mcp_storage.rs:655` and `skills/manager.rs:358` closed, `llm/mod.rs:634`
+opened, none of them in a file this round touched — which is why the ledger quotes F (the run after the
+last source change) and calls 1 671 ± the band the metric.
+
+**Why two numbers, and which one to quote.** The instruction names `--lib`, so **1 671 / 51 714
+(96.769 %)** is this lane's metric reading and the number a cross-lane total should take. The 12-target
+run reads **1 498 / 51 718** because the ten integration binaries reach **163** production rows the
+`--lib` target never executes (`diff-classes.py lib-default.json crate-default.json`, same tree, no
+band between them):
+
+| rows | file | | rows | file |
+|---:|---|---|---:|---|
+| 76 | `cli.rs` | | 9 | `skills/manager.rs` |
+| 22 | `service/mod.rs` | | 8 | `service/work.rs` |
+| 12 | `service/shutdown.rs` | | 5 | `logfile.rs` |
+| 11 | `service/startup.rs` | | 3 | `session/manager/mod.rs` |
+| 11 | `session/legacy_import.rs` | | 2 | `service/lifecycle.rs` |
+
+The two readings are **not** interchangeable: the lane's whole 2026-12 series (1 737 → 1 704) was
+measured in the 12-target shape, so 1 498 is the number that compares with it, and 1 671 is the number
+the rule asks for.
+
+**The difference against 1 737, in the two directions the rule moves rows.**
+
+*Rows that leave the denominator (they were 201 of the 1 737).* The classifier puts **201** rows in
+49 measured files inside test-only spans — the bodies of `#[cfg(test)]` items and of `#[ignore]`
+functions — and 47 928 executable rows leave with them (99 646 → 51 718). Not a single one of those
+201 rows is a product line, and they are the same 201 in `final28`, `final32` and D (the diff between
+the two ends of the series prints `test-only dark 201 -> 201`):
+
+| rows | file | what they are |
+|---:|---|---|
+| 24 | `sandbox/linux/glob_scan.rs:613-634,636,639` | the `#[ignore]`d 100 000-entry acceptance case in full (W2) |
+| 14 | `agent/run_loop.rs` | ten inline-module rows blind to the product path |
+| 11 | `lib.rs` | the module-tree test helpers |
+| 10 | `fusion.rs` | this file's own fixtures |
+| 9 | `console.rs:414-416,512,516-517,783-785` | the two mock `flush` bodies (W12) |
+| 8 | `session/database/schema.rs` | migration test helpers |
+| 6+6+6 | `rpc/session.rs`, `rpc/mod.rs`, `llm/adapters/openai_chat.rs` | test-only arms |
+| 5×6 | `skills/manager.rs`, `skill_reco/mod.rs`, `broadcaster/journal_writer.rs`, `llm/probe.rs`, `llm/mod.rs`, `compaction/semantic.rs` | test-only arms |
+
+Thirty of the 262 rows this ledger declares as waived are in that set (W2's 24, W12's 6), and six of
+the seven assertion arms (`cli/shutdown.rs:261`, `glob_scan.rs:624,633`, `plan.rs:807,817`,
+`fragment_cache.rs:251`) are too: they sit in test modules. Those rows need no waiver any more —
+they are not product lines. The re-derivation (`coverage/2026-12/agent2r34/waiver-split.py`) reads
+**225 production + 30 test-only** out of `waiver-check.py`'s 255, and **1 production + 6 test-only**
+out of the seven arms, so the metric's waiver account is **226 production rows**, and the open
+production set is **1 498 − 226 = 1 272**, not the 1 442 the all-lines section states.
+
+*Rows that turn OPEN (they were counted covered before).* Exactly **one**: `session/sqlite_store/mod.rs:113`,
+the closing brace of `commit_terminal_entries`' canonical branch, whose fall-through runs only when a
+terminal commit lands on a **pre-canonical** session. No default-run test does that; the `#[ignore]`d
+synthetic legacy/canonical workload does (see below). Under rule 2 it is OPEN and stays OPEN until the
+default suite reaches it. This lane's downgrade is one row, not the host lane's 1 300, because this
+lane's ignored harnesses mostly exercise *test-only* code — the `#[ignore]`d acceptance workloads are
+themselves the code they cover.
+
+**The ignored account (auxiliary evidence, never folded in).** The with-ignored lcov is paired with the
+default run of the **same tree** — pairing it with a run that also executed the ten integration
+binaries reports those binaries as "ignored-only" (179 phantom rows on `cli.rs` alone), and pairing it
+with a *later* default run reports the flipper band. Two proper pairings were taken:
+
+| pairing | default lcov | with-ignored lcov | ignored-only production |
+|---|---|---|---|
+| A + B (before this round's tests) | `lib-default.info` | `lib-ignored.info` | **1**: `session/sqlite_store/mod.rs:113` |
+| F + G (after them) | `lib-postfmt.info` | `lib-ignored-postfmt.info` | **2**: the same `113`, plus `llm/mod.rs:634` |
+
+```
+$ python3 scripts/coverage/line-classes.py --default coverage/2026-12/agent2r34/lib-postfmt.info \
+      --with-ignored coverage/2026-12/agent2r34/lib-ignored-postfmt.info \
+      --filter agent/src --repo . --json coverage/2026-12/agent2r34/metric.json
+production  : 1671 missed / 51714 executable
+test-only   : 197 missed / 48189 executable (excluded)
+ignored-only: 2 production line(s) reached only by the ignored run (kept DA:0)
+    agent/src/llm/mod.rs:634
+    agent/src/session/sqlite_store/mod.rs:113
+```
+
+`llm/mod.rs:634` is the header's documented flipper: it opened between F and G in a file nothing
+touched, so it is band, not ignored coverage. **`session/sqlite_store/mod.rs:113`** is the real one —
+the closing brace of `commit_terminal_entries`' canonical branch, whose fall-through runs only when a
+**terminal commit lands on a pre-canonical session**, which no default-run test does. `E1` isolates the
+case that reaches it: `cargo llvm-cov -p future-agent --lib --no-report -- --include-ignored
+storage_space_and_constant_finish_workload` then `report --lcov`, and `e1-directed.info` reads
+
+```
+session/sqlite_store/mod.rs 103 233
+session/sqlite_store/mod.rs 104 231
+session/sqlite_store/mod.rs 113 2
+session/sqlite_store/mod.rs 114 38
+```
+
+— the only run accumulated in that profraw set was that ignored case, so the two hits are its legacy
+half. The run is **red and that is structural**: of the seven `#[ignore]`d `--lib` cases one is
+`session::manager::tests::equivalence::legacy_reads_match_the_whole_transcript_reads`, which panics with
+`set FUTURE_EQUIV_DB to a copy of a real agent.db (see this module's docs)` on a machine that has no
+such copy; the other six run. G additionally lost `session::database::connection_tests::
+a_non_busy_transaction_failure_is_returned_instead_of_retried` to load (it passes 3/3 alone in 0.02-0.04 s
+and in every default run of this round); neither failure touches the metric, because neither run feeds it.
+
+**What closed this round: four production rows, one file, no product change.** `fusion.rs` went
+**18 → 14** (`58, 323, 331-340, 342, 375` remain):
+
+| rows closed | test (where it lives) | the assertion that earns them |
+|---|---|---|
+| `901` | `only_a_reasoning_only_turn_is_replayed_as_bounded_text` (inline `continuation_tests`, test-only) | `take_continuation_reasoning` returns the segment for a reasoning-only turn (its control) and `None` for a turn that called a tool — tool-bound thinking already travels natively — and for one that already spoke |
+| `614-615` | `a_transcript_page_never_splits_a_character` (`rpc/commands/fusion_tests.rs`) | a 32 KiB page whose window lands inside a three-byte character ends earlier (`next_offset < 32768`), and the text it serves is exactly the bytes its cursor claims |
+| `85` | `a_settings_patch_without_a_panel_keeps_the_stored_one` (`rpc/commands/dispatcher_tests.rs`) | a toggle-only patch (`configuration` absent) is stored and leaves the stored panel identical — a switch that wiped the panel would break every later consultation |
+
+Fusion's row set went `18 → 14` and **nothing opened in that file** — the round's attributable count is
+**4**. The `--lib` headline moved 1 670 → 1 671 (A → F) because the band opened `rules.rs:705-706`,
+`mcp_storage.rs:458,460,462` and `llm/mod.rs:634` and closed `skills/manager.rs:358` in four files this
+round never opened. The 12-target reading moved 1 507 → 1 498 (C → D): the same four rows, plus the
+band closing `mcp_storage` `458,460,462`, `rules.rs` `713-714` and `history/paging.rs:661` and opening
+`mcp_storage.rs:655`.
+
+**Nothing was closed by a product change.** The three tests are appended (`git diff --stat` is three
+test files, no `agent/src/**` product hunk), which is also why the line numbers in this section are
+stable between A, C and D: `#[cfg(test)]` spans take the added rows out of the denominator and
+appending at EOF moves no measured line. Self-cost: `fusion.rs`'s addition is inside `#[cfg(test)]`
+(its new executable rows are excluded); the other two live in `*_tests.rs` files, which
+`cargo llvm-cov` does not instrument at all (209 of the 329 `.rs` files under `agent/src` appear in
+this lcov).
+
+**What this round deliberately did not do, in the order the instructions gave.**
+
+1. `fusion.rs` is now **14** rows (`58, 323, 331-340, 342, 375`) and each remaining class is named,
+   not unknown: `58` is `to_value`'s error edge on a `Value` that cannot fail to serialize, `375` the
+   `?` edge of `store.fail`, an infallible store call with no injectable seam, `323` the `if created`
+   closing brace, which needs the *reuse* path (`prepare_with_revisit` returning `created=false`), and
+   **`331-342`** (11 rows) the deadline `else` arm, which runs only for a run *snapshotted before
+   generation policy v3* (`inactivity_timeout_secs()` is `Some` for every version ≥ 3, and
+   `upgrade_generation_policy` upgrades **saved settings only** —
+   `orchestration/fusion/src/config.rs:66` "historical run snapshots remain unchanged", with the
+   crate's own control at `config.rs:275-297` proving a v2 snapshot keeps
+   `inactivity_timeout_secs() == None`). No store writer produces such a run: the state exists in the
+   store only because `orchestration/fusion/src/store.rs:1086-1095` UPDATEs
+   `fusion_runs SET data=…` **by hand** in the fusion crate's test suite. Reaching it from this lane
+   therefore needs the same hand UPDATE plus the reuse path, which is a fixture decision rather than a
+   branch no code path takes. It is left **OPEN with the route named**, not waived: a waiver here would
+   be the "no code path takes it" claim, and this is a forward-compatibility arm that a real pre-v3
+   installation does take.
+2. `rpc/session_prompt.rs` is the lane's largest file at **116** rows and its biggest cluster is
+   `1281-1341` (**30 rows**): the whole `fusion_inner` arm of a child participant's prompt — `inner_execution`
+   lookup, the live-window capacity guard, the workspace-vs-snapshot identity guard, the file-tool and
+   user-image policy, the deadline-free and retry-free config. It needs a **Host that spawns a child
+   session for a consultation**, i.e. the cross-process seam the host lane measures from its own side;
+   the remaining 86 rows are scattered error arms of the same request path (`1006-1030` the image
+   candidate closures, `2028-2042` the legacy healing rewrite, `1772-1780` abandonment on a persistence
+   error). Class B/D, none of them waived.
+3. `run_loop.rs`'s **45** production rows were re-read at current numbers, not closed: `363-364`,
+   `735-737`, `756`, `758` are `tracing!` argument rows (they evaluate only with a subscriber *and*
+   `verbose`), `609` keeps `projected` when an automatic semantic summary fails (`SummaryFailed` from
+   the provider), `658` appends the first-action reminder when the user turn's last block is an image
+   rather than text, `824` returns on a `[FUSION_STAGE_TIMEOUT]` stream error, `964` fails the recovery
+   ticket when a provider-limit compaction makes no progress. The admission/compaction arms are one
+   provider failure each — class B, not a branch.
+4. `session/manager/fork.rs` is **unchanged at 82 rows** (71 of them W15's unreachable legacy source,
+   re-derived as still dark by `waiver-check.py`; 11 named as open in round 5). Nothing this round
+   measured moved them, and `443` (`fork_lock`'s reuse arm) still needs two overlapping callers.
+
+**One sentence for a cross-lane total.** the agent lane, under the 2026-12-10 rule, reads **1 671
+production `DA:0` of 51 714** in the `--lib` shape the instruction names (**96.769 %**), and
+**1 498 of 51 718** in the 12-target shape every earlier reading used (**97.104 %**), with **226**
+of those rows waived with a mechanism and **1 272** open, plus **one** production line
+(`session/sqlite_store/mod.rs:113`) that only an `#[ignore]`d acceptance case reaches and that is
+reported as auxiliary evidence.
+
