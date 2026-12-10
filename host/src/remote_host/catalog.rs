@@ -686,6 +686,12 @@ mod tests {
             "a pull after a write must read the store, not the snapshot taken before it"
         );
 
+        // The tick consumes the flag a write sets (`take_catalog_dirty` on the
+        // publisher's own tick). A pull that lands after that tick is answered
+        // against the snapshot again — which is why the pairing has to be part
+        // of the key rather than assumed.
+        crate::store::take_catalog_dirty();
+
         // A pairing this machine does not serve asks its own question: the cache
         // is keyed by pairing, and an answer addressed to another device must
         // never be handed to this one. Last, because it replaces the entry the
@@ -745,7 +751,9 @@ mod tests {
 
         // Past the window the snapshot is not served even with nothing pending:
         // the signature has to be recomputed from the store, and the answer is
-        // still the whole list.
+        // still the whole list. The tick consumed the flag of the write above,
+        // so this read is the aged-snapshot arm rather than another dirty miss.
+        crate::store::take_catalog_dirty();
         std::thread::sleep(SNAPSHOT_REUSE + std::time::Duration::from_millis(50));
         let (aged, aged_signature) = workspaces_cached().expect("store readable");
         assert_eq!(
@@ -753,6 +761,63 @@ mod tests {
             "an aged read answers the same store the write left behind"
         );
         assert_eq!(aged_signature, after_signature);
+    }
+
+    /// The shelf is not the list a window bounds, so it is never truncated.
+    ///
+    /// A shelved conversation is reached through the archived view, which draws
+    /// exactly what it is sent — there is no "show more" on that side. The read
+    /// walks the shelf in pages to keep each query bounded, so the size of the
+    /// shelf must not be capped by the size of that page: one more shelved
+    /// conversation than the walk reads at a time still rides with the page.
+    #[test]
+    fn a_windowed_catalogue_carries_a_shelf_larger_than_one_read() {
+        let _home = crate::remote::test_support::HomeGuard::new("catalog-shelf-pages");
+        crate::remote::test_support::init_store();
+
+        // One more than the page the shelf is read in, so the cursor walk needs
+        // a second iteration instead of ending on its first.
+        const SHELVED: usize = 101;
+        for index in 0..SHELVED {
+            let thread = new_thread(&format!("sess-shelf-{index}"), &format!("Shelved {index}"));
+            crate::store::archive_thread(&thread.id).expect("shelve the conversation");
+        }
+        let live = new_thread("sess-shelf-live", "Live");
+        crate::store::take_catalog_dirty();
+
+        let page = sessions_catalog_window("pair_shelf", None, 1).expect("first page");
+        let rows = page.payload["sessions"].as_array().expect("rows");
+        let archived = rows
+            .iter()
+            .filter(|row| row["archived"] == json!(true))
+            .count();
+        assert_eq!(
+            archived, SHELVED,
+            "every shelved conversation rides with the first page, whatever the \
+             shelf's size — a truncated shelf is silently incomplete"
+        );
+        let mut ids: Vec<&str> = rows
+            .iter()
+            .map(|row| row["sessionId"].as_str().expect("session id"))
+            .collect();
+        let listed = ids.len();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(
+            ids.len(),
+            listed,
+            "a row is named once: the shelf read and the page can both reach one"
+        );
+        assert_eq!(
+            listed,
+            SHELVED + 1,
+            "the shelf plus the one live root this page windows"
+        );
+        assert!(
+            rows.iter()
+                .any(|row| row["sessionId"] == json!(live.agent_session_id.as_deref())),
+            "the live root of the page is there beside the shelf"
+        );
     }
 
     /// A windowed catalogue: the newest conversations now, a cursor for the rest.
