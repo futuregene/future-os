@@ -9,8 +9,23 @@ main-thread driver `cargo llvm-cov -p futureos --test gui_main_thread_drive`. Th
 single target, so this is the whole crate's unit-test surface — there are no integration
 binaries beyond the driver.
 
-**Last measurement**: round 10 (2026-12-09) on branch `test/cov2-tauri` at `8567e7414` — see
-§6, which also corrects the command below. The wave 6-11 numbers in §1-§5 came from
+**Last measurement**: round 18 (2026-12-10) on branch `test/cov2-tauri9` at `e38482177` + this
+round's tests — **551 → 544** `DA:0` (§14), both legs, `FUTUREOS_DRIVE_SETTLE_SECS=70` +
+`FUTUREOS_DRIVE_RECOVERY_SECS=45`. That 551 is round 17's 550 plus the `terminal/server.rs:553`
+fluctuation, because this tree contains round 17's test; §14.1 does the accounting line for line, and
+also records that the rebase's five `#[cfg]` attribute lines in `update.rs` were measured as
+non-executable. Round 17 (2026-12-10) read **551 → 550** `DA:0` (§13) and re-measured 550 by its
+machine gate. The 551 it starts from is
+round 16's `final.info` line for line (§13.1), so the delta is code. §13.2 corrects §12.5: the
+`tracing` field line is a region-attribution artifact (41 of the lane's 550, measured), not a disabled
+event. Round 16 (2026-12-10) read **560 → 551** (§12), both legs, `FUTUREOS_DRIVE_SETTLE_SECS=70` +
+`FUTUREOS_DRIVE_RECOVERY_SECS=45`. The 560 it starts from is round 15's `final.info` line for line
+(§12.1), so this delta is code; §11.1's fluctuation (the eight `agent_supervisor.rs` quit-path lines)
+was dark in both runs and cancels. Round 15 (2026-12-10) read **600 → 560** (§11) from a 600
+baseline that sits 8 above round 14's 592 (§10) for those same eight lines. Round 13 (2026-12-09, `4a24f744d`) read **655 → 625** (§9); its 625 is 7 above this round's *before*
+on the same knob, for the two interleaving reasons §10.1 lists line for line. Round 12's span — the
+lane entered it at **689** and its ladder read 678 / 661 / 655 at the 2 s / 12 s / 70 s points — is
+§8.1. §6 also corrects the command below. The wave 6-11 numbers in §1-§5 came from
 `test/tauri-cov2`, rustc **1.99.1** (`rust-toolchain.toml`), `ulimit -n 8192`, raw profiles
 deleted first (`--no-report` accumulates). Artifacts (gitignored) in `coverage/2026-11/tauri/`:
 `wave14-lcov.info` (the numbers quoted below; wave 13 re-measures wave 11's tests on the base
@@ -54,7 +69,9 @@ cargo test -p futureos --test gui_main_thread_drive --features test-support
 
 The lane is **not** at per-line 0 and does not claim to be. What it does claim: every remaining
 line in the files this table covers is either registered below or named as a work item in §4;
-nothing in §2 is claimed as "covered".
+nothing in §2 is claimed as "covered". **The per-file table below is the wave-17/round-9 state;
+§10 now records `update.rs` 172, `update_adapters.rs` 7 and `update_macos.rs` 2 on the current
+tree.**
 
 | file | `DA:0` | disposition |
 |---|---:|---|
@@ -193,12 +210,17 @@ things this crate cannot inject begin:
 
 1. **`update.download()` verifies a minisign signature.** `mock_app_with_updater` pins
    `pubkey: "dummy"`, and `minisign-verify` is verify-only — there is no signing crate anywhere in
-   `Cargo.lock`, so no fixture can produce a payload that passes. The closest existing arm,
+   `Cargo.lock`. The closest existing arm,
    `install_app_update_downloads_and_fails_signature_verification`, stops exactly at 1801.
+   **Corrected in round 14 (§10.2):** the two premises hold but "no fixture can pass" does not —
+   a signature made *once, elsewhere* can be replayed over its own fixed payload, and the updater
+   plugin ships exactly such a vector. The wall falls without a seam; the binding wall is
+   `adapters::prepare`'s `current_exe()` lookup, not this one.
 2. **Past `prepare`, the flow blocks on a native dialog.** `confirmation_app.dialog()…
    .blocking_show()` (1839-1848) needs the dialog plugin's real native handle; the mock runtime's
    sentinel is precisely what `agent_supervisor::prepare_quit_confirmation` keeps out of `rfd`
-   (`lib.rs:2803-2805`). The result is a hang, not a failure.
+   (`lib.rs:2803-2805`). The result is a hang, not a failure. (§10.2: this is behind wall 1′ —
+   a successful `prepare` — so it is not the next wall a round meets.)
 3. **Past the dialog, `adapters::commit` performs a real platform installation** of the running
    bundle — a test binary is not inside one (`T1`), and driving it from one would be destructive.
 
@@ -747,3 +769,1106 @@ as more.
 
 Nothing in this round is pushed: the three commits stay on `test/cov2-tauri` for the supervisor to
 merge.
+
+## 9. Round 13 (2026-12-09) — the watchdog's absence, and a class for every remaining line
+
+Branch `test/cov2-tauri`, worktree `.worktrees/cov2-tauri4`, base `353e7b785`, rustc 1.99.1,
+`ulimit -n 8192`, `HOME` isolated to `<worktree>/target/test-home`, both legs with
+`--features test-support`. Script `coverage/2026-12/tauri/r4/measure.sh` — round 12's shape plus
+one environment variable (`FUTUREOS_DRIVE_RECOVERY_SECS`), and `classify.py` in the same
+directory is the ledger's judgement table checked against the profile: it refuses to print a
+file whose classes do not add up to that file's measured count.
+
+Round 12 took the lane **689 → 655** (its base's number → the 70 s point of §8.1's ladder) and
+left it with two blocks marked "waiting for a product decision". This
+round answered that by measurement rather than by more cases, and closed what the answer
+allowed:
+
+| | round 12 (70 s settle) | round 13 (+ the recovery phase) |
+|---|---:|---:|
+| lane `DA:0` | 655 | **625** |
+| executable lines | 14 521 | 14 540 |
+| line coverage | 95.489 % | **95.702 %** |
+| `agent_supervisor.rs` | 140 | **124** |
+| `commands/files.rs` | 29 | **15** |
+| `update.rs`, `terminal/server.rs`, `lib.rs`, `history_transfer.rs`, `remote_peer.rs` | 186 / 66 / 43 / 30 / 21 | unchanged |
+
+Wall clock: the first run rebuilt the instrumented tree (10 m 27 s, `run.log` 12:17:30→12:27:57);
+the run that produced the numbers above is a warm one (4 m 20 s, `run3.log`
+12:35:58→12:40:18), of which the driver is 89.5 s — 70 s settle plus the 19 s the loss window
+needs before the watchdog may act.
+
+### 9.1 The judgement, before the code: none of the 485 remaining lines is class `A`
+
+`classify.py` over the seven largest files (485 of the lane's 625) gives this split. `A` is
+empty on purpose: an `A` row is "an existing harness can execute and assert this", and after
+twelve rounds there is no such row left in these files — every one of them needs something that
+does not exist yet (`B`), a platform or lane (`C`), or is unreachable by construction or already
+waived (`D`, `T4`-`T6`).
+
+| file | `DA:0` | A | B | C | D | T4 | T5 | T6 | what `B` needs |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| `commands/update.rs` | 186 | 0 | **128** | 4 | 42 | 4 | 7 | 1 | three seams: `download`, `confirm`, `commit` (§2.8.1) |
+| `agent_supervisor.rs` | 124 | 0 | **71** | 34 | 3 | 5 | 8 | 3 | a busy spell (owned Agent reporting work), a give-up episode, a shutdown while the driver runs |
+| `terminal/server.rs` | 66 | 0 | 0 | 11 | 0 | 3 | 44 | 8 | — (nothing: the reachable lines are covered; §2.5's ±1) |
+| `lib.rs` | 43 | 0 | 0 | 0 | **37** | 2 | 1 | 3 | — (the `Wry`-only global and the listener bodies the mock runtime discards) |
+| `commands/history_transfer.rs` | 30 | 0 | **4** | 0 | 0 | 19 | 4 | 3 | a failing `get_session_entries_page`; a page over the 16 MiB budget |
+| `commands/remote_peer.rs` | 21 | 0 | **19** | 0 | 0 | 2 | 0 | 0 | a history read and a thinking-level probe the host's *own* Agent answers (§8.5) |
+| `commands/files.rs` | 15 | 0 | 0 | 7 | 0 | 0 | 8 | 0 | — (the OS arms launch a file manager) |
+
+The `B` rows are not one shape, and the difference is the whole point of this section:
+
+* **update.rs's 128** are behind a *product* decision. §2.8.1's three seams are still the only
+  way in, and nothing in this round found a fourth: the block is `install_app_update_inner` from
+  `.map_err("Failed to download and verify")` to its end, and its three walls (a minisign
+  signature no fixture can produce, a native dialog answer, a real platform installation) are
+  properties of the product, not of the harness.
+* **agent_supervisor.rs's 71** are behind a *harness* decision, and this round spent 24 of them
+  (§9.3). What remains needs an Agent that misbehaves in ways a clean stop does not: an owned
+  Agent that reports work while unresponsive (`BusyDecision::Wait`, 489-515, and `Stall`,
+  522-538), a give-up episode (three attempts and their cooldowns → 542-546, 606, 621-643,
+  662-676), or a shutdown that starts while the driver is still alive (378).
+* **remote_peer.rs's 19** are behind a *defect*, not a fixture: §8.5 measured that the in-process
+  bridge answers neither mock, and that a forwarded `get_session_entries` aborts the test
+  process with a stack overflow. The round-3 fixture the work list named for this block is the
+  fixture that already fails; another one cannot help until that recursion is located inside
+  `future_host`.
+
+### 9.2 What closed: 30 lines, and the 8 that moved the other way
+
+`agent_supervisor.rs` 140 → 124 closed exactly the recovery branch:
+`419, 422-423, 439, 444-447, 452, 461-462, 468, 473, 485-487, 541, 547, 551-554, 566, 568`.
+`files.rs` 29 → 15 closed the command wrapper (232-234) and the macOS OS layer's failure arm
+(350-360).
+
+Eight lines read `DA:0` in this run that read `DA>0` in round 12's `settle70`:
+`972-978, 982` — `request_quit`'s exit-cleanup failure and its `QUIT_PENDING` reset. No source
+change touches that path; it is the same interleaving sensitivity §8.1 recorded for
+`agent_supervisor.rs` (150 → 158 at a fixed settle between rounds), and this round's own two
+runs show it again: `gated-recovery` reads 116 for the file, `gated-recovery3` 124, and the
+only difference between the dumps is that same 972-983 region. **The watchdog closure is stable
+across both runs; the quit path is not.** A future round should quote the run, as §2.5 says.
+
+### 9.2.1 One run is discarded, and the flake it exposed
+
+`gated-recovery2` is **not** a measurement and its 1063 is not a number to quote: leg 1 failed,
+`cargo llvm-cov` stops at a failed test binary, the driver never ran, and the report covers a
+suite that did not finish. The failure was
+`commands::agent::tests::sandbox_maintenance_commands_parse_agent_results` —
+`Invalid Windows sandbox reset response.` at `commands/agent.rs:423`, i.e. the scripted mock
+answering the default script between `script_mock_agent(...)` and the call. It passed alone, and
+it passed in two full `--lib` runs at 393 tests (85 s and 117 s) on this same tree, so it is a
+**flake under the instrumented suite's load**, not a regression: the same class this lane has
+recorded before (§2.9's `±1`, §8.1's 150 → 158). Seen once in three instrumented runs; worth a
+watch, not a fix on this evidence.
+
+### 9.3 `agent_supervisor.rs` — 140 → 124, and why the shared lock was the wrong instrument
+
+The work list asked whether these lines could be taken "by holding one lock so a sibling fixture
+cannot rewrite the process-global state between two polls" — the round-5 rework of
+`the_recovery_poll_reports_the_same_phase_as_the_plain_poll`, which flaked to
+`left="ready" right="incompatible"` under the parallel suite. **They could not, and the reason
+is structural, not a matter of locking:** every line in that block is `#[cfg(not(test))]`. The
+lib leg does not compile the watchdog at all, so no lock across two reads can execute it; the
+lock fixes a *different* test (a lib-leg case over `agent_status`'s poll), and that case is
+green this round without any change to it.
+
+What the block needed was **an absence**. `spawn_agent_watchdog` is the only code in the crate
+that acts on a dead Agent, and until this round the one host that runs it — the main-thread
+driver — never let the Agent die: `probe_local_agent` answered `Attached` on every look, so
+`ReadinessLoss::confirmed` (≥3 failed probes **and** ≥15 s) never returned true.
+
+The seam is `test_support::stop_agent_for_tests`: the production `AgentHost::stop` (the same
+full cleanup `quit` runs), not a simulated absence. The driver grows one opt-in phase
+(`FUTUREOS_DRIVE_RECOVERY_SECS`, unset in every ordinary run) that stops the Agent and waits for
+the replacement, and the assertion is the replacement — `agent_phase_for_tests()` must read
+`Ready` again, so a watchdog that logged a restart without performing one fails rather than
+passing on its own log line. That failure is a **panic in the driver**, not a printed warning:
+the phase's non-recovery arms `assert!`/`panic!`, so the run exits non-zero and the target is
+red. (The first cut printed instead and would have passed a non-recovery; caught while
+re-reading §9.6 against the code, corrected in the same round.) The phase lives in the driver's
+own test file, which the lane does not instrument — none of the 58 `SF:` records is under
+`tests/` — so making the failure loud costs the lane no lines. Measured, from
+`gated-recovery3-leg1.log`:
+
+```
+Agent readiness loss confirmed: … state="startable" failures=6 lost_for_ms=15024
+Agent recovery: the Agent is gone; starting a replacement (attempt 1/3)
+embedded Agent ready                                       (+47 ms)
+gui_main_thread_drive: the watchdog confirmed the loss and recovered the Agent within 45s
+```
+
+Two details the numbers show that the code comments predicted: `430-431` (the "did not finish
+its cleanup" notice) stays `DA:0` **while 436-439, the branch it lives in, closed** — the branch
+ran and its 30 s rate limit suppressed the line, because `last_notice` had been set 15 s earlier
+by the loss confirmation; and `468`/`473` closed although the loss was confirmed, because the
+first two looks of the spell were unconfirmed and took the `continue`.
+
+### 9.4 `commands/files.rs` — 29 → 15
+
+Two cases, both asserting a refusal rather than a launch:
+
+* `the_reveal_command_refuses_a_blank_path_before_the_file_manager` calls the *command*
+  (`reveal_in_file_manager`), not its injectable seam — the wrapper the webview reaches, which
+  no test had ever called. A blank path is refused by the shared validation before the OS layer
+  is consulted, so nothing opens.
+* `revealing_a_path_that_vanished_reports_the_opens_own_words` runs the macOS OS arm against a
+  path that is gone. `open -R` answers with an error and opens no window (`The file … does not
+  exist.`), which is what a user's "Show in folder" reports for a moved file. The file already
+  had this shape (`open_path_runs_the_real_os_fallback_chain`), so it is not a new kind of case.
+
+What is left is the two arms that *succeed* at opening something — `open_folder_with_system`
+(286-289) and the `native_separators` (306-308) it calls — i.e. `C`: they launch the OS file
+manager, and the wrapper takes the OS layer as a parameter only for its callers, not for
+itself. Eight assertion-failure closures are `T5`.
+
+### 9.5 The blocks this round did not move, and what each is waiting for
+
+* `terminal/server.rs` **66**: `classify.py` assigns **44 of them to `T5`** — the end-to-end
+  fixtures' own socket readers and DSR responders (a `Message::Text` arm the server never sends,
+  the frame decoder). The production rows are `T6` (a listener that cannot register, a transient
+  accept error) and `C` (a client that vanishes mid-stream, a `Lagged` subscriber). Nothing here
+  is "a case nobody wrote": §2.5's ±1 is the whole story of this file's number.
+* `lib.rs` **43**: 37 `D` (the process-global `APP_HANDLE`, the menu/window listener bodies the
+  mock runtime discards, `run_with`'s five failure arms), which is §2.6 unchanged.
+* `history_transfer.rs` **30**: 19 `T4` — 17 field lines plus the two `#[tauri::command]`
+  attribute lines — with §8.4's per-line table and §8.6's falsification still the evidence.
+  The 4 `B` rows need a failing page read or an over-budget page, i.e. a host Agent that fails.
+* `remote_peer.rs` **21**: 19 `B`, all behind §8.5's defect.
+* `update.rs` **186**: unchanged, and §9.1 says why. The file's 42 `D` rows include the 33-line
+  `acknowledge_update_repair` (concrete `AppHandle<Wry>` and a blocking native dialog), whose
+  only alternative is a product seam as large as the ones §2.8.1 lists.
+
+### 9.6 What these cases assert, and what they do not
+
+| case | assertion | a mutation that would still pass |
+|---|---|---|
+| the driver's recovery phase | the host reaches `Ready` again after a production `stop`, having logged both the confirmation and the attempt; otherwise the phase `assert!`/`panic!`s, so a watchdog that only logged fails the run. This is the driver's **only** failing arm: `report_checks` states the target's contract is "never fail", which holds for every environment-dependent observation it reports (the update-installation rows print `MISMATCH` and pass). The exception is safe because the phase cannot run without `FUTUREOS_DRIVE_RECOVERY_SECS`, so no default suite run reaches it — and a measurement run that reported a failed recovery while exiting 0 would be quoted as a recovery | `host.recover` replaced by a no-op *that also* left the phase `Ready`; it does not, which is why this one is an assertion and not a log scrape |
+| `the_reveal_command_refuses_a_blank_path_before_the_file_manager` | the command's own wrapper refuses before the OS layer (the seam's `unreachable!` closures are not on this path) | none that matters: the line it closes is one call |
+| `revealing_a_path_that_vanished_reports_the_opens_own_words` | `open -R`'s non-zero status becomes the message the user sees | a path that exists: the case would then open a window, so the input is the assertion |
+
+### 9.7 What is still not measured
+
+`update.rs` **186** (§2.8.1's three seams), `agent_supervisor.rs` **124** (§9.1's three harness
+shapes), `terminal/server.rs` 66, `lib.rs` 43, `history_transfer.rs` 30, `remote_peer.rs` 21
+(§8.5's defect), `update_adapters.rs` 15, `launch.rs` 14, `license.rs` 12, `update_journal.rs`
+11, `skills_bootstrap.rs` 11, `desktop_shutdown.rs` 10, `files.rs` 15, `remote.rs` 8, `app.rs`
+7, `main.rs` 7, `update_macos.rs` 5, `update_recovery.rs` 5, `debug.rs` 8, `threads.rs` 2,
+`runs.rs` 2, `scheduler/mod.rs` 3, `tasks.rs` 4, and the single-line files.
+
+Nothing in this round is pushed: the commits stay on `test/cov2-tauri` for the supervisor to
+merge.
+
+### 9.8 A caveat this round measured about earlier rounds' evidence
+
+Re-running the driver to verify §9.3's phase printed, on this host, mismatches in a scenario an
+**earlier** round used as evidence:
+
+```
+gui_main_thread_drive: update installation ran the real worker against temporary bundles
+  (5/10) derived values match; failed: the real worker announces READY, takes COMMIT and
+  completes the install, a successful install reports no restore, so the old bundle stays
+  staged, the installed bundle now carries the candidate, the bundle it replaced is retained
+  beside it, for rollback, the worker records the install as awaiting validation
+```
+
+This is by design, and the design predates this round: `report_checks` states the driver's
+contract is to "never fail this target — its contract is that it adds no red to a suite whose
+subject is not its own code". So the target passed with five of ten derived values disagreeing.
+The consequence for the ledger is narrow but real: **lines closed by the driver's
+update-installation scenarios are closed by *execution*, not by agreement** — the code ran, and
+the run said the install did not do what the scenario expected. Anyone reading §2/§7's install
+rows as "behaviour verified" should read them as "reached, and the probe currently disagrees".
+
+Not fixed here (it is not this round's block, and the mismatch may be an artefact of the
+headless fixture rather than a product defect — `Candidate executable probe timed out` appears
+in the same output, which points at the environment). It is the first thing a round that touches
+the install path should re-measure.
+
+### 9.9 A run this round does not count: `ENOENT` on re-exec under load, not a red lane
+
+Verifying the commit after the assertion change, one `cargo test -p futureos` run exited **101**
+with three (and in that run, five) lib tests failing at the same line:
+
+```
+thread '…terminal_server_info_reports_not_ready_before_bind' panicked at
+  desktop/src-tauri/src/commands/terminal.rs:60:14:
+  spawn the isolated test process: Os { code: 2, kind: NotFound, message: "No such file or directory" }
+```
+
+Every one is the same failure: the "isolated environment" helper re-execs `current_exe()` and the
+**spawn** fails with `ENOENT` — no assertion, no product code under test. At that moment the host
+was at **load 28.7** with four sibling lanes compiling (`future-agent` ×2, `future-host` ×2), and
+the worktree's `target/debug/deps/` came back empty afterwards, so `cargo` had to relink for the
+next invocation.
+
+What settles it as environmental, measured rather than assumed:
+
+- the same three tests pass alone on the same tree (`3 passed; 390 filtered out`, 0.10 s);
+- three full `cargo test -p futureos` runs on the same commit are green — 393 + 2 + 2, exit 0,
+  142 s / 112 s / 107 s — including one immediately after the red run;
+- the red run's wall clock was *shorter* (80 s) because it died early, and its failures are
+  spawn errors, while the three green runs' lib leg finished in 107.70 / 82.65 / 83.88 s.
+
+So: **a lane run that reports `spawn … NotFound` is not a lane result.** Re-run it; do not touch
+the tests and do not treat it as a regression. (Same family as §9.2.1's mock-script flake, but
+this one is the filesystem, not a fixture script.)
+
+## 10. Round 14 (2026-12-10) — the download wall falls, and the three files it was hiding
+
+Branch `test/cov2-tauri5`, worktree `.worktrees/cov2-tauri5`, base `36f8a65ef`, rustc 1.99.1,
+`ulimit -n 8192`, `HOME` isolated to `<worktree>/target/test-home`, both legs with
+`--features test-support` (`cargo llvm-cov --no-report … --lib` then `--no-default-features
+--features test-support`, one merged `cargo llvm-cov report`). Script
+`coverage/2026-12/tauri/r5/measure.sh <tag> 70 45`; every number below is from this tree, measured
+in this round — no artifact from an earlier round is quoted. Files: `before.info` (before the
+code change), `final.info` (after), the per-line diffs `da0diff.py` / `spans.py` in the same
+directory, and `gates.log` + `gate-*.log` for the checks.
+
+| | `DA:0` | executable lines | line coverage |
+|---|---:|---:|---:|
+| round 13 (doc §9), 70 s + 45 s | 625 | 14 540 | 95.702 % |
+| **this round, before** (same knob, current tree) | **618** | 14 542 | 95.750 % |
+| **this round, final** | **592** | 14 604 | **95.946 %** |
+
+The executable-line count rises by 62 because the round's own case is 62 executable lines; the
+lane counts what it adds, as every round does.
+
+| file | before | final | what moved |
+|---|---:|---:|---|
+| `commands/update.rs` | 186 | **172** | the download-success path (§10.2) |
+| `commands/update_adapters.rs` | 15 | **7** | `prepare`'s facade — nobody had ever called it (§10.2) |
+| `commands/update_macos.rs` | 5 | **2** | `Prepared::new`'s first three lines (§10.2) |
+| `terminal/server.rs` | 67 | 66 | `553` closed; §2.5's ±1, see §10.1 |
+| `agent_supervisor.rs`, `lib.rs`, `history_transfer.rs`, `files.rs`, `remote_peer.rs` | 116 / 43 / 30 / 15 / 21 | unchanged | §10.4, §10.5 |
+
+### 10.1 Why `before` reads 618 and not round 13's 625
+
+`da0diff.py ../r4/gated-recovery3.info before.info` prints exactly two rows, and both are
+fluctuations that round 13 documented about itself:
+
+* `agent_supervisor.rs` 124 → 116: **972-978 and 982 closed** — `request_quit`'s exit-cleanup
+  failure report and its `QUIT_PENDING` reset. §9.2 already recorded that these eight lines read
+  `DA:0` in that round's quoted run and `DA>0` in its sibling, with no source change between them.
+  This run took the covered side.
+* `terminal/server.rs` 66 → 67: **553 opened** — §2.5's ±1.
+
+Nothing else differs, per file or in total. So the content of the branch's base and of round 13's
+is the same and the two numbers are two looks at it; **618 is what this tree reads at this knob**,
+and the round's own delta is quoted against it.
+
+### 10.2 `update.rs` — the wall that was said to be unclimbable, climbed
+
+`§2.8.1` filed 129 lines behind three walls and called the first one a property of the product:
+
+> **`update.download()` verifies a minisign signature.** `mock_app_with_updater` pins
+> `pubkey: "dummy"`, and `minisign-verify` is verify-only — there is no signing crate anywhere in
+> `Cargo.lock`, so no fixture can produce a payload that passes.
+
+Both premises are true. The conclusion is not: `tauri-plugin-updater` 2.14.1 ships, in its own
+`src/updater.rs` `mod offline_tests`, a throwaway key pair and the signature it made **of the
+four-byte payload `test` for version 2.0.0** (`PUBLIC_KEY` / `SIGNATURE`, "generated with
+`tauri signer generate`"). A fixture needs no signing code to use it — a signature made once,
+elsewhere, can be replayed over its own fixed payload. That is what
+`install_app_update_carries_a_verified_download_into_preparation` does: it pins that public key
+(`mock_app_with_signed_updater`), serves `test` as the download body and that signature in the
+manifest (`signed_manifest_json`), and `install_app_update_impl` then walks the production path
+past the line that used to be the end of the world.
+
+What the case asserts, in the order the run reaches them:
+
+| assertion | what it pins |
+|---|---|
+| the error does **not** contain `Failed to download and verify the update` | the signature check passed — the one thing the payload and the pinned key prove |
+| the error contains `Update preparation failed; current services are still running` | the run continued through both stage records, the `spawn_blocking`, the join, and stopped at `adapters::prepare`, which refuses the four bytes |
+| `journal::latest()` reads `targetVersion == "2.0.0"`, `outcome == "failed"`, and a diagnostic carrying that same refusal | the record's version can only come from the manifest the check accepted, and the refusal is what was persisted — a journal that never reached `downloading` cannot produce it |
+
+**What closed: 26 lines, 25 of them behind the download wall and one interleaving line.**
+
+| lines (post-change numbering) | n | what they are |
+|---|---:|---|
+| `update.rs` 1930-1942, 1944 | 14 | `stage("verified")`, `stage("preparing")`, the operation and signature clones, the `spawn_blocking` closure and its `adapters::prepare` call, the join `map_err`, and the two-line preparation `map_err` |
+| `update_adapters.rs` 10-16, 25, 31 | 8 | `prepare`'s own signature, the `let _ = signature` line, the `Prepared::new(bytes, operation)` macOS dispatch and the closing brace. **No case had ever called this facade**: its only caller is `install_app_update_inner`, so the wall was hiding the adapter too |
+| `update_macos.rs` 86-88 | 3 | `Prepared::new` — the first three lines of the chain's entry |
+
+The surprise is the second row. A "product decision" was masking an *untested facade* in a
+different file; a judgement written from reading the blocked region alone would have kept saying
+so. That is the general lesson for this ledger: when a wall falls, re-read the *callers* the wall
+was hiding, not just the block behind it.
+
+**What it does not close, and where the next wall actually is.** `1945` (`stage("prepared")`) and
+everything after it — the confirmation block (`1948-1982`) and the install worker
+(`1985-2104`) — stay dark, and the reason is sharper than §2.8.1 had it. Wall 2 is not "the flow
+blocks on a native dialog *after* `prepare`"; it is `prepare` itself:
+
+```
+Prepared::new(bytes, operation) → Self::prepare_at(…, bundle()?)
+bundle()  = extract_path_from_executable(std::env::current_exe())     update_macos.rs:12-17
+```
+
+A test binary is not inside an `.app`, so `bundle()` refuses **before the payload is looked at**.
+A successful `prepare` therefore needs a bundle-shaped `current_exe()` that the lane can be
+*installed into* — a production-shaped fixture, not a payload. So:
+
+* the native dialog (`1951-1955`'s `blocking_show`, wall 2 of §2.8.1) is no longer the binding
+  wall; it is behind one that is harder to move;
+* `adapters::commit` (wall 3) is untouched: `update_adapters.rs` 32-35, 42-43, 45 are the seven
+  lines of the refusal to install, and they need a real platform installation to run.
+
+The three-line seam table in §2.8.1 stays a **product decision** for the remaining 103 lines, with
+one correction: the `download` row of that table would close 14 lines *for free*, without any
+seam, which is what this round did.
+
+### 10.3 The remaining `update.rs` lines, class `C` where they are class `C`
+
+`§2.8`'s per-cluster table is unchanged for every group it lists — the `#[tauri::command]`
+attributes (`1761`, `1817`), the `T5` panic arms of the restart cases (`1438`, `1554`, `1569`),
+the platform-unmeasured `relaunch` set (`1603-1605`), `check_app_update`'s wrapper and body
+(`454-457`, `460-461`), the platform gate (`479`), and the `T5` install closure (`760-763`). The
+remaining 172 lines group as follows, all in this round's numbering:
+
+| lines | n | class | mechanism | positive control |
+|---|---:|---|---|---|
+| `1844-1851`, `1854-1855`, `1857-1879` | 33 | `T1` | `acknowledge_update_repair`: a concrete `AppHandle<Wry>` (`tauri::test` only builds `MockRuntime`) and a body that opens a blocking native dialog — §2.8's row, unchanged | `journal::acknowledge_repair`, the only thing the body changes, has the `update_journal.rs` cases |
+| `1945`, `1948-1962`, `1964-1983`, `1986-2132` | **119** | product decision (§2.8.1) | a **successful `prepare`** — which needs `current_exe()` inside an installed `.app` (§10.2) — and past it `adapters::commit`'s real platform installation. The confirmation block in between is reachable only behind that same `prepare`, so it is not the binding wall it was called | `adapters::prepare`'s refusal is now asserted end to end (§10.2); `install_after_cleanup`'s restore / no-restore arms have their own cases |
+| `159` | 1 | `T6` | `confirm_update_startup`'s `journal::confirm_startup` **failure** report: the journal write succeeds in the fixture | the call itself is covered by the driver's `Stable` arm (§2.9.1) |
+
+### 10.4 `agent_supervisor.rs` — 116 lines, and the judgement the work list asked for
+
+The work list asked for a ruling on the arms this file has been calling "waiting for a product
+decision" since round 12. The ruling is: **not a product decision, and not drivable by a test
+either.** Every remaining block that is not `T1`/`T4`/`T5`/`T6` needs a *state the host cannot be
+put in from the driver*, so those lines are `C` — a lane the harness does not have — and the busy
+spell's 29 would need a **fourth seam in `future_host`**, which this campaign has not approved
+(§3 lists the three that were).
+
+| lines | n | class | mechanism (why the driver cannot get there) | positive control |
+|---|---:|---|---|---|
+| `489-490`, `492-493`, `497-498`, `501-502`, `504`, `508-510`, `512-515` | 16 | `C` | `BusyDecision::Wait`'s logging. The decision needs `busy.observe(work, activity, now)` to see **work in flight while the probe is unconfirmed**: `host.owned_work_reading()` (`agent_supervisor.rs:485` → `host/src/agent_host.rs:384`) reads the live Agent, so a stopped Agent reports no work and a running one answers the probe. An RPC that answers while the handshake times out is a wedged Agent the driver cannot manufacture | `BusyWatch`'s own cases (`agent_supervisor.rs:1020-1094`) pin `Wait` / `Stalled` / `NotBusy` and the no-progress limit; only the *rendering* of that struct is unmeasured |
+| `524-525`, `529`, `532-533`, `536`, `538` | 7 | `C` | `BusyDecision::Stalled`'s log: the same reading after `BUSY_NO_PROGRESS_LIMIT` with nothing moved. Same seam | same |
+| `542-546`, `606`, `621-624`, `630-643`, `662-670`, `672`, `676` | 35 | `C` | the give-up episode: three restart attempts, their cooldowns, then `give_up`. Round 13's recovery phase performs **one** recovery; a give-up needs three *failures* — a replacement Agent that starts and dies again, three times, across wall-clock cooldowns — and the driver's own assertions would then run on a host that is deliberately dead | `RestartBudget`'s own cases (`packages/rpc/src/supervision.rs`) and the reference phase's single recovery (§9.3) |
+| `378` | 1 | `C` | `if crate::desktop_shutdown::is_stopping() { return; }` inside the loop: the driver would have to be *quitting* for a whole 3 s look, and everything the run exists to measure is gone once it is | the stopping check's other call sites are covered by the quit cases |
+| `393`, `395-396` | 3 | `C` | the busy spell's *end* notice — needs a spell to have started, i.e. the seam above | `busy.clear()`'s return is asserted by `BusyWatch`'s cases |
+| `415-416` | 2 | `C` | `LocalAgentState::Blocked`'s notice: an Agent that answers the RPC and fails the readiness handshake | `agent_status_requires_the_running_agent_version_to_match` covers the status side |
+| `430-431`, `436-438` | 5 | `C` / `T4` | the "did not finish its cleanup" notice and its 30 s rate limit. Measured again: the branch (`436-439`) closes in the recovery run while `430-431` stay dark, because `last_notice` was set 15 s earlier by the loss confirmation — §9.3's finding, unchanged | the recovery run itself |
+| `851-858`, `979-981`, `983` | 12 | `T1` | `confirm_quit`'s and `request_quit`'s dialog-answer closures: they run only when a native dialog is **answered** | `a_quit_confirmation_is_asked_once_and_the_second_request_answers_it` covers the call and the armed flags behind them |
+| `365-367`, `908`, `912-913`, `919-920`, `988-990` | 11 | `T6` | the watchdog's `tokio` runtime build failing, `force_exit_process`'s body (compiled to `std::process::exit` under `#[cfg(not(test))]`) and the two `thread::Builder::spawn` failure arms | their `Ok` halves are what every driver run and every quit case does |
+| `108`, `457`, `556-557`, `563-564`, `567` | 7 | `T4` | a pattern alternative no value selects (`Unresponsive(detail)`) and `tracing` field-expression lines of events that do run | the events are captured and parsed by §2.9's cases |
+| `713-715`, `723-725`, `1029`, `1066`, `1127`, `1596-1598`, `1600-1601`, `1635`, `1785-1786` | 17 | `T5` | the fixtures' own failure-only arms and assertion-message expressions: they execute only when a case fails | every green run is their `Ok` half |
+
+So: **nothing in this file is a product decision**; 69 of its 116 lines are class `C`, and 29 of
+those (the busy spell's wait and its end) would become reachable with **one** seam in
+`future_host` — a probe result that fails while the activity read still reports work in flight.
+The other 40 `C` lines need a looped failure (the give-up episode), a quit that lasts a look, or an
+Agent that answers one RPC and not the other; the remaining 47 are `T1`/`T4`/`T5`/`T6` as §2.9
+classified them. Whether to add the fourth seam is a decision for the campaign, not for a test
+writer.
+
+### 10.5 `commands/remote_peer.rs` — the overflow reproduces on this tree; the arm stays OPEN
+
+§8.5 left `159`, `169-173` as `B` because the fixture it named aborted the process. This round
+measured both halves of that sentence again, and got a cleaner answer than either the ledger or
+the work list had:
+
+* **The arm runs when *some* Agent mock is up.** A `get_session_entries` forwarded through
+  `remote_peer_request` in the peer fixture answered
+  `{"offset":0,"nextOffset":0,"total":0,"hasMore":false,"entries":[]}`, and the profile of that
+  (failed, see below) run reads **`159`, `169`, `170`, `171`, `172`, `173` all `DA>0`** — the lease,
+  the request and the `remote_reply` hand-off. The lines are not unreachable; they are
+  *unreliably* reachable, because which mock answers depends on what else the process is running.
+* **The abort also reproduces, from a case that owns its mock.** Alone, without a sibling's mock,
+  the same request answered
+  `Err("unable to connect to Future Agent (unix:///tmp/future-501/…sock: transport error)")` —
+  no abort. With `mock_agent_lock()` + `ensure_mock_agent()` + `script_mock_agent` answering
+  `get_session_entries` (the fixture §8.5 named), the process died exactly as §8.5 recorded:
+
+  ```
+  thread 'tokio-rt-worker' has overflowed its stack
+  fatal runtime error: stack overflow, aborting
+  … (signal: 6, SIGABRT: process abort signal)
+  ```
+
+  Same base, same crate, same command; the recursion is still unlocated and still inside
+  `future_host`'s forwarding path.
+
+Therefore **no case is committed for this arm**: one that owns the mock aborts the suite, and one
+that does not is green or red depending on which sibling test happens to be running — the
+non-determinism §9.2.1 and §2.9 warn about, in its worst form. `159`, `169-173` stay `B`, and
+`186-198` (`remote_peer_probe_thinking_level`) with them. The next useful check is unchanged from
+§8.5 and does not belong to this lane: reproduce the overflow inside `future_host`'s own bridge
+test, where the Agent mock is reachable without the peer fixture, and fix the recursion.
+
+The run that produced the line evidence above is **not a measurement**: leg 1 exited 101 on the
+case that answered (it had been written to assert the error), `cargo llvm-cov` stopped there, and
+`after2.info` covers a suite that did not finish — the failure mode §9.2.1 documents. Its profile
+is quoted for **individual `remote_peer.rs` lines only**, never as a lane total (`1032` there is
+not a number to quote; the round's number is `final.info`'s 592).
+
+### 10.6 Gates
+
+`gates.log` on this tree: `cargo fmt -p futureos --check` **0**, `cargo clippy -p futureos
+--all-targets --features test-support -- -D warnings` **0**, the same clippy with
+`--no-default-features` **0**, `cargo test -p futureos --lib --features test-support` **394 passed
+/ 0 failed** (66.9 s), `cargo test -p futureos --lib --no-default-features --features test-support`
+**25 passed / 0 failed**, `cargo test -p futureos --test gui_main_thread_drive --features
+test-support` **0** (its own reported contract, at the default 2 s settle). One earlier gate run in
+this round failed on `fmt` (the new assertion's line exceeded rustfmt's 100-column width) — fixed
+before the run whose logs are quoted, and the failing log was overwritten.
+
+### 10.7 What is still not measured
+
+`update.rs` **172** (103 behind §2.8.1's two remaining walls, 11 a `C` download-failure report),
+`agent_supervisor.rs` **116** (§10.4), `terminal/server.rs` 66, `lib.rs` 43, `history_transfer.rs`
+30, `remote_peer.rs` 21 (§10.5), `update_adapters.rs` 7, `launch.rs` 14, `license.rs` 12,
+`update_journal.rs` 11, `skills_bootstrap.rs` 11, `desktop_shutdown.rs` 10, `files.rs` 15,
+`remote.rs` 8, `debug.rs` 8, `app.rs` 7, `main.rs` 7, `update_macos.rs` 2 (187, 285),
+`update_recovery.rs` 5, `threads.rs` 2, `runs.rs` 2, `scheduler/mod.rs` 3, `tasks.rs` 4, and the
+single-line files.
+
+Nothing in this round is pushed: the commits stay on `test/cov2-tauri5` for the supervisor to
+merge.
+
+## 11. Round 15 (2026-12-10) — four fixtures that had only ever been entered from one side
+
+Branch `test/cov2-tauri6`, cut `--no-track` from round 14's tip `fdcaa679c` (round 14 was still
+unmerged when this round started: `origin/dev-huichen` was at `1b65c249a`). Artifacts in
+`coverage/2026-12/tauri/r6/`: `before.info` / `final.info` (the numbers below), `measure.sh` (the
+two-leg runner; it fails if either leg fails, §9.2.1), `gates.sh`, `da0lines.py`, `filezeros.py`,
+`da0diff.py` (line-set diff **by source text**, not by number).
+
+### 11.1 The baseline was 600, not the 592 the previous round reported
+
+`before.info` on this tree with no source change reads **600** `DA:0` (14 604 executable lines,
+95.892 %). §10's `final.info` read 592. The difference is the same eight lines §9.2 and §10.1
+already name: `agent_supervisor.rs` 972-978 and 982 — the quit-request region whose dialog callback
+runs or does not run depending on how the driver's quit lands — here **dark again**, so
+`agent_supervisor.rs` reads 124 (final: 116). This is the third observation of that same
+fluctuation and the reason a lane number is only comparable within one tree: `da0diff.py` against
+`fdcaa679c` reports those eight lines as *cleared* with no code change anywhere (their texts are
+`.buttons(MessageDialogButtons::OkCancelCustom(...))`, `if !FORCE_QUIT_REQUESTED.load(...)`, …).
+
+So this round measures **600 → 560**, and the eight quit-path lines are counted as what they are:
+a measurement artifact, not progress. Subtracting them, the code-only improvement is 600 − 8 −
+560 = **32** lines.
+
+A second run of the same tree (the machine gate re-running `measure.sh final 70 45` after the
+ledger was written) reads **561**: the extra line is `terminal/server.rs:553`, a `break;` in the
+quit-wait loop — the single-line interleaving §2.5 already documents, which flips between runs on
+unchanged code. `da0diff.txt` is that run's diff and reports it as the *only* newly dark line
+(`terminal/server.rs: dark 66 -> 67, NEW DARK x1: break;`), so the lane number for this tree is
+**560-561**, and the round's progress is stated against the same-tree `before` of 600 either way.
+
+### 11.2 What moved, by content
+
+`da0diff.py` (text-aligned: it reads each dark line's source text out of `fdcaa679c` and the
+working tree, so a test inserted above a dark line does not read as a change) reports **cleared 40,
+newly dark 0**:
+
+| file | before | final | what the cleared lines are |
+|---|---:|---:|---|
+| `license.rs` | 12 | **1** | `refresh_from`'s commercial write (31, 33-42) |
+| `launch.rs` | 14 | **3** | `apply_relay_from_argv`'s two flag arms and `_ => {}` (93-102, 104) |
+| `commands/files.rs` | 15 | **8** | `open_folder_with_system` and the non-Windows `native_separators` (286-289, 306-308) |
+| `desktop_shutdown.rs` | 10 | **7** | `perform_stop`'s runtime-build-failure arm (37-39) |
+| `agent_supervisor.rs` | 124 | 116 | the §11.1 fluctuation — no code |
+
+The four cases, each one a fixture path that had only ever been entered from its *other* side:
+
+- `license::tests::an_undecided_installation_records_what_the_endpoint_answers` — the existing
+  `explicit_editions_do_not_send_a_request` covers `refresh_from`'s early return (`edition.is_some()`),
+  so the request, the community answer and the commercial write had never run. Same one-shot HTTP
+  fixture, state left null: a `community` answer must leave the installation **undecided** (that is
+  the module header's "a later launch asks again"), a `commercial` answer must be written down.
+- `launch::tests::the_relay_flags_on_the_command_line_reach_this_launch` — `apply_relay_from_argv`
+  reads `std::env::args()`, which a body cannot forge; the case re-execs the test binary with
+  `-- --relay http://relay.test:1234 --relay-ca /tmp/relay-ca.pem` (the `in_child_process` pattern
+  `lib.rs:2290` uses) and asserts both getters. **Negative control run**: with the expected
+  endpoint deliberately changed to `http://WRONG.test:9` the child fails at the assertion, printing
+  `left: Some("http://relay.test:1234")` — proof the child really executes these lines and the
+  flag really arrives (a test that passes without the child would be worthless here). The
+  environment is cleared inside the child because `relay::endpoint()` and `ca_path()` both let
+  `FUTURE_RELAY_*` win over the flags.
+- `commands::files::tests::the_folder_fallback_reports_the_opens_own_words_when_the_folder_is_gone`
+  — `reveal_falls_back_to_the_nearest_existing_folder` covers the successful fallback; the arm
+  where the *folder* has gone too was unentered. Calls the private `open_folder_with_system` on a
+  path under `/futureos-no-such-root-cov100` (verified: `open` exits 1, "does not exist", opens no
+  window) and asserts the message prefix.
+- `desktop_shutdown::coordinator::tests::a_stop_without_a_cleanup_runtime_still_completes` — the
+  `build` closure is already a parameter of `begin_with`, so no seam was needed: pass a builder
+  that returns `Err`, then assert the stop still reaches the end of its work
+  (`wait_for_worker_for_test`) and that the snapshot carries
+  `Desktop cleanup runtime unavailable: …`. That text can only exist if this arm ran, which is the
+  positive control; the contract it pins is "a quit does not hang because the OS refused a thread".
+
+One line was made dark *by* this round and removed again: the first version of the launch case
+built its failure report lazily, and `String::from_utf8_lossy(&output.stderr)` inside an
+`assert!` message is a line no passing run evaluates. The report is now hoisted before the
+assertion, the same rule `skills_bootstrap.rs:408`'s comment states, and `da0diff.py` reports
+**newly dark 0**.
+
+### 11.3 The judgements that stay dark
+
+Each row states the mechanism, the `file:line`, and a positive control — a line that *is* executed
+and would change if the mechanism were different.
+
+**`update_adapters.rs` 7 (32-35, 42-43, 45) — `C`, the `commit` façade.** `commit` takes a
+`Prepared`, and the only producer is `prepare` (20-21), which reaches
+`Prepared::new → bundle() → extract_path_from_executable(current_exe())` (`update_macos.rs:12-17`,
+86-88): the test executable is not inside an installed `.app`, so it refuses before unpacking.
+Positive control: `Prepared::commit` itself is covered by the `gui_main_thread_drive` driver's
+`prepare_and_commit` path, so the arm is not "never executed code" — it is code whose *only*
+entrance needs a bundle-shaped `current_exe()`. Building one (copy the binary into a fake
+`.app/Contents/MacOS`) would make the app believe it is installed while the bundle has no
+`Info.plist`-declared payload, and the packaging path that consumes it is what the product
+decision covers, not the test.
+
+**`update.rs` 172 — product decision, unchanged from §10.** 103 lines sit behind the same bundle
+wall and 11 are the `C` download-failure report. Nothing in this round moved them.
+
+**`update_journal.rs` 11.** 170-173 is the lease-acquisition `Err` arm (a lock file that cannot be
+created or locked); 269 is Windows-only (`raw_os_error() == Some(32)`, a sharing violation) and
+270 the generic open error, both for `observer.lock`; 281 is the `warn!` for a failed
+`cleanup_confirmed`; 419 is the `?` at the end of the journal constructor's `write_json_atomic`
+call; 237/284 are block terminators whose regions are the `save_record(...)?` tail; 855 is the
+Windows half of a `cfg!(windows)` **runtime** branch in a test — on macOS/Linux it is dead by
+platform, not by logic. Positive control: 853 (`expect_err("a directory can never be opened as
+the lock file")`) is executed in this run and proves the "directory in place of the lock file"
+shape the 269-270/170-173 rows would need; it is applied to a *different* function, and reaching
+those three needs the journal's own constructor path with that shape, which no entry point exposes
+without also failing the earlier `latest.json` write (419).
+
+**`skills_bootstrap.rs` 11.** 51-53: `kill()` on a child that `is_some()` — std's `Child::kill`
+succeeds on a zombie and only errors once the pid is reaped, and the reaping path clears the slot
+this arm tests, so no schedule lands there without a seam. 111: the `_ => {}` that
+`#[non_exhaustive]` on `CommandEvent` requires — unreachable while the released enum has no further
+variants (the comment above it says so). 240/273/301: the `None` arm of a `PATH` restore in three
+**test** fixtures — reachable only in a process whose `PATH` was already unset. 405: the
+`if !finished { child.kill() }` timeout arm. 478: an `assert!` message argument, evaluated only on
+failure. 623-624: `panic!("unknown case {case}")` for a case id the same test's `match` cannot
+produce. Positive control: 404/407 (`child.wait_with_output().unwrap()`, the finished path) run in
+this measurement, so the *loop* is exercised and only its timeout arm is dark.
+
+**`desktop_shutdown.rs` 7 (33, 47-52).** `#[cfg(all(feature = "gui", not(test)))]`: in the lib
+**test** build `cfg(test)` is set, so these lines are not compiled at all; they exist only in the
+driver's non-test compilation of the same crate, and the function that owns them (`perform_stop`,
+26) is module-private, called from `coordinator.rs:24` — the driver cannot reach it. Positive
+control: 37-39 in the same function are now executed by §11.2's case, so the function is measured
+in both compilations and only the `not(test)` arm is out of reach. Making it reachable would mean
+exporting the terminal-manager freeze/shutdown to a non-test build, i.e. a `pub` seam whose only
+consumer is a test — the thing §10.4's rule forbids.
+
+**`commands/files.rs` 8 (604, 612, 625, 626, 645, 660, 682, 683).** Every one is a `panic!` or
+`unreachable!` *closure* passed into an already-covered function by an existing test — e.g. 645
+`|_| panic!("a missing file must not be revealed as-is")` inside
+`reveal_falls_back_to_the_nearest_existing_folder`. They are the tests' own failure branches: they
+run only if the code under test does the wrong thing. Positive control: the sibling arm on the same
+call (the `|folder| { … }` closure at 646-659, executed) covers the same call site.
+
+**`launch.rs` 3 (136-138) and `license.rs` 1 (12).** `interactive_terminal()` returns "stdin *and*
+stdout is a terminal". Under `cargo test` the answer depends on whether the suite was started from
+a terminal, so any assertion bakes the developer's shell into the result; the deterministic half
+(redirect both to pipes) would pass even if the function dropped one conjunct, so it cannot
+discriminate the mutation it would claim to catch. `license.rs:12` is `refresh()`'s
+`tracing::warn!` for a failed `refresh_from` — `refresh()` pins the production URL (`LICENSE_URL`,
+8) and is called by the launcher, so driving it means a real request to `dl.future-os.cn` and the
+assertion would be "a network failure was logged": environment-dependent, and the ten-second
+timeout it can spend is worth more than the line. Positive control for both: the *covered* siblings
+(`launch.rs:104` now executed; `license.rs:31-42` now executed) show the surrounding function runs.
+
+### 11.4 The busy seam — proposal only, not applied
+
+§10.4 lists 29 `agent_supervisor.rs` lines that need the supervisor to observe an agent that is
+already busy. This round adds no fourth seam (the rule §9 set). The proposal for the campaign's
+decision:
+
+> **Where**: `host/src/agent_host.rs:384` (`owned_work_reading`) — the existing reading of "this
+> host has owned work in flight". **What**: expose that reading through the bridge the desktop
+> already holds (one accessor on the client side, returning the same boolean the host computes),
+> so `agent_supervisor` can ask "is the agent busy" through a path a test can answer without
+> starting an agent. **Why one seam and not a test hook**: the supervisor's busy branch is the
+> product behaviour that keeps a restart from killing a running turn; a `#[cfg(test)]` override
+> would measure the override, while an accessor that production also uses measures the real
+> reading. **Cost**: one public method plus its wiring; four supervisor arms (489-515) become
+> drivable. **Blast radius**: `host/` public surface — hence the campaign's call, not this lane's.
+
+### 11.5 `commands/remote_peer.rs` 21 — still OPEN, and now with a smaller recipe
+
+Unchanged from §10.5 and **not** worked around: the forwarded `get_session_entries` over
+`mock_agent_lock` + `script_mock_agent` reproduces `thread 'tokio-rt-worker' has overflowed its
+stack` (SIGABRT) on this tree, so the fixture cannot produce a *deterministic* pass — the arm is
+reached, the process dies. Without a mock the same request answers `Err(unable to connect to
+Future Agent)`, which the lane's failure run already profiles (the six executable lines have a
+count there). The overflow belongs to the host lane's stack depth, not to this crate's tests.
+
+### 11.6 Gates
+
+`gates.sh` on this tree (`gates.log`): `cargo fmt -p futureos --check` **0**; `cargo clippy -p
+futureos --all-targets --features test-support -- -D warnings` **0**; the same clippy with
+`--no-default-features --features test-support` **0**; `cargo test -p futureos --lib --features
+test-support` **398 passed / 0 failed** (78.3 s); `--no-default-features` **27 passed / 0 failed**;
+`cargo test -p futureos --test gui_main_thread_drive --features test-support` **0**. The two legs
+count 394 → 398 and 25 → 27 because this round adds four cases (two of them gui-only: the child
+re-exec, which needs the real argv plumbing, and the shutdown case).
+
+### 11.7 What is still not measured
+
+`update.rs` **172**, `agent_supervisor.rs` **116** (§10.4 + §11.4), `terminal/server.rs` 66,
+`lib.rs` 43, `history_transfer.rs` 30, `remote_peer.rs` 21 (§11.5), `update_journal.rs` 11,
+`skills_bootstrap.rs` 11, `files.rs` 8, `debug.rs` 8, `remote.rs` 8, `desktop_shutdown.rs` 7,
+`update_adapters.rs` 7, `app.rs` 7, `main.rs` 7, `launch.rs` 3, `update_macos.rs` 2, `threads.rs`
+2, `runs.rs` 2, `license.rs` 1, `menu.rs` 2, `ipc_harness.rs` 1, `skills.rs` 1, and the
+single-line files.
+
+Lane total: **560** `DA:0` of 14 690 executable lines (**96.188 %**; the machine gate's re-run of
+the same tree reads 561 — `terminal/server.rs:553`, §11.1), from 600 / 14 604 (95.892 %) on the
+same tree, same knob.
+
+Nothing in this round is pushed: the commits stay on `test/cov2-tauri6` for the supervisor to
+merge.
+
+## 12. Round 16 (2026-12-10) — the command shims, and why the cheapest-looking file was the one that could not be driven
+
+Branch `test/cov2-tauri7`, cut `--no-track` from round 15's tip `800abdd89` (round 15 was unmerged:
+`origin/dev-huichen` was at `9025949bc`). Artifacts in `coverage/2026-12/tauri/r7/`: `before.info` /
+`final.info`, `measure.sh`, `gates.sh`, `da0diff.py` (text-aligned), `filezeros.py`, `da0lines.py`,
+and the logs named below.
+
+### 12.1 The baseline was 560, and two of the three `before` runs were not measurements
+
+`before.info` on `800abdd89` reads **560** `DA:0` (14 690 executable lines, 96.188 %) — line for
+line round 15's `final.info`, which is the point of cutting from that tip: the number is
+reproducible *on that tree*, so the round's delta is real and not a knob difference.
+
+Two earlier `before` runs were discarded, and both are worth recording because each has a different
+lesson:
+
+- **leg 2 exited 101 because the tree was dirty.** The first run started on the pristine tree, but
+  this session edited `app.rs`/`remote.rs`/`main.rs` while it was in flight; `cargo llvm-cov` recompiled
+  mid-leg and the new `main.rs` case failed in the headless leg (`dispatch_update_helper` is
+  `#[cfg(feature = "gui")]`, so without the feature the binary never reaches the worker and
+  `Launch::parse` takes over). Executable lines read 14 708 instead of 14 690 — the tree, not the
+  suite — which is how the contamination was caught. **Rule: nothing in `desktop/src-tauri` is
+  edited while `measure.sh` runs**, and the case now carries the `feature = "gui"` gate it was
+  missing.
+- **leg 1 exited 101 on the pristine tree**, 397 passed / 1 failed:
+  `commands::agent::tests::sandbox_maintenance_commands_parse_agent_results` panicked at
+  `commands/agent.rs:417` with `Invalid sandbox probe response: missing field 'available'`. The
+  product `probe_sandbox()` was answered by a mock that did not carry the field, i.e. **another
+  case's `script_mock_agent` answered this one** — the process-wide mock slot the agent-mock
+  fixtures share, the same shape §10.5 records for `remote_peer`. Round 15 measured the same
+  commit green twice, so it is intermittent, not a regression; the log is kept as
+  `before-run.flaked.log`. No assertion was weakened for it: the third run passed and is the
+  measurement.
+
+### 12.2 What moved, by content
+
+`da0diff.py` against `800abdd89`: **cleared 9, newly dark 0** (560 → 551, 14 725 executable lines,
+96.258 %).
+
+| file | before | final | cleared |
+|---|---:|---:|---|
+| `commands/remote.rs` | 8 | **5** | the three device commands' `#[tauri::command]` attribute lines (57, 71, 115) |
+| `main.rs` | 7 | **3** | the update-worker dispatch (34, 36, 37, 38) |
+| `commands/update_journal.rs` | 11 | **9** | `confirm_startup`'s observer-lock open arm (269's guard, 270) |
+
+- **`remote.rs`** — `async_command_wrapper_rejects_malformed_body` listed only `remote_start`, so
+  `remote_unpair_device`, `remote_disconnect_device` and `remote_takeover` were never rejected and
+  their attribute lines (the macro's argument-deserialization `?`, class W5, see
+  `commands/ipc_harness.rs`'s header) stayed dark. The same fixture now covers all four; nothing
+  new was added, the list was completed.
+- **`main.rs`** — `a_malformed_update_worker_invocation_is_reported_by_the_entry_point` runs the
+  real launcher (`launcher_binary`, the fixture `main.rs`'s own tests already use) with
+  `--app-update-macos-worker` and no arguments: the worker refuses at
+  `commands/update_macos.rs:309-312` before touching the filesystem, so the entry point's dispatch
+  and its error arm (`console::eprintln!` + `ExitCode::FAILURE`) are executed, and the case also
+  asserts the data directory was never resolved.
+- **`update_journal.rs`** — `confirm_startup_reports_an_observer_lock_it_cannot_open` reuses the
+  `seed(...)` fixture the three existing `confirm_startup` cases use and turns `observer.lock` into
+  a **directory**: the open fails with `EISDIR`, whose raw code is not Windows' 32, so the generic
+  arm must report rather than return "nothing to confirm". The positive control is right beside it:
+  `latest_refuses_an_observer_lock_that_fails_for_an_unexpected_reason` drives the same arm in
+  `latest()`, and the new case's assertion is on the reported cause (`contains("directory")`), which
+  only that arm can produce.
+
+### 12.3 `commands/app.rs` — the file that looked cheapest and could not be driven at all
+
+`set_window_caption_colors` (39-52: signature, the non-Windows `Ok(())` and the closing brace) was
+this round's first target: a sync command, no side effects off Windows, and `commands/ipc_harness.rs`
+exists to invoke commands through real IPC. It does not work, and the compiler says why:
+the command takes **`tauri::AppHandle`** — the concrete `Wry` runtime — not `AppHandle<R>`, so
+`tauri::generate_handler![set_window_caption_colors]` on a `MockRuntime` app fails with
+`AppHandle: CommandArg<'_, MockRuntime>` unsatisfied (E0277). There is no `_with` body to call
+either: the non-Windows arm *is* the whole body.
+
+Positive control, and the reason this is a `C` row rather than a "no fixture" one: the commands that
+*are* generic over the runtime are drivable — `remote.rs`'s four were driven this round through the
+same harness — so the boundary is the concrete runtime type, not a missing harness.
+
+### 12.4 The judgements that stay dark
+
+**`commands/app.rs` 7 (39-43, 50, 52)** — as above: concrete `AppHandle`, E0277 from the compiler,
+no `_with` seam.
+
+**`main.rs` 3 (25, 35, 61)** — 25 is `dispatch_agent_helper` answering `Ok(())`: the only argv that
+enters it is `--linux-sandbox-helper`, and on macOS `future_agent::cli::run_from_args` refuses by
+design (the existing case asserts that refusal and its `FAILURE` exit), so the success half exists
+only on Linux where the same argv runs the real helper. 35 is the same shape for the update worker:
+`Ok(())` means a **privileged** hand-off completed. 61 is `futureos_lib::run()` returning `Ok` —
+a real GUI session that starts and quits cleanly; every test path is a refusal assertion.
+
+**`commands/remote.rs` 5 (29, 32, 33, 150, 151)** — 29-33 is `remote_start`'s uncategorized local
+fault: `remote::enable()` reports every failure it can produce as an `Ok` status carrying a
+`reason` (the `RemoteFailureReason` table), and `remote_start_surfaces_a_degraded_status` drives that
+categorized arm through this very command as the positive control. 150-151 is `open_url`'s opener
+closure: there is no injectable opener at this entry point, and the four existing calls
+(`remote.rs:222-225`) all fail the scheme guard *before* it — a validation-passing URL would hand a
+real `http(s)` URL to the user's browser during the suite.
+
+**`commands/update_journal.rs` 9.** 170-173 is `acquire_transaction_lease`'s non-`WouldBlock`
+failure: `transaction_lock()` opens the file first (so "directory instead of file" fails there, at
+145), and the remaining cause is a filesystem that refuses `flock` outright (`EOPNOTSUPP` on
+NFS/SMB) — APFS does not, which is why the code's own comment (158-162) describes the 2026-11 red
+run that made it report *which* failure it was. 237/284 are block terminators of the `save_record(...)?`
+tails; **419** sits behind an ordering wall that is worth stating precisely: any shape that breaks
+`write_json_atomic(<root>/latest.json)` at 415-419 also breaks an earlier step of the same
+function — `read_latest()` at 92-103 runs first and reads that very path (a directory there fails
+`fs::read`, a malformed file fails the record validation at 123-131), and `tempdir_in(root())` at
+388-390 fails on a root that cannot create files. 281 is the `warn!` of a failed
+`cleanup_confirmed`; 855 is the Windows half of a `cfg!(windows)` runtime branch in a test.
+
+**`menu.rs` 2 (59, 66)** — the `?` of `PredefinedMenuItem::hide` / `::quit` with a formatted title.
+Those constructors fail only if the OS refuses the menu item; no fixture makes AppKit refuse.
+
+**`commands/ipc_harness.rs` 1 (29)** — `"http://tauri.localhost"`, the Windows/Android half of a
+`cfg!` runtime branch; dead on macOS/Linux by platform, exactly like `update_journal.rs:855`.
+
+**`commands/skills.rs` 1 (70)** — already documented and *measured* in the file itself
+(`commands/skills.rs:87-92` in this tree): the only argument is `AppHandle<R>` and
+`AppHandle::from_command` is infallible, so no body reaches that error region — the harness's own
+assertion ("should reject a malformed body") fails for this command because the malformed body is
+accepted. The line moved 96 → 70 with the file; the row is unchanged.
+
+### 12.5 `history_transfer.rs` 30 and `terminal/server.rs` 66 — a class, not thirty judgements
+
+> **Corrected by §13.2.** The class is real and the recipe below runs, but its conclusion is wrong:
+> with `debug` enabled the event *is* emitted and the field lines still count 0 — the mechanism is
+> region attribution through the uninstrumented `tracing` crate, so those lines are unmeasurable
+> (41 lane-wide, §13.3). Read §13.2 before acting on this section.
+
+`history_transfer.rs`'s 30 dark lines are almost entirely the **field expressions of `tracing`
+events**: 22-25 inside `prune_expired`'s `tracing::debug!`, 76-80 (`admission_failed`), 84-86
+(`admitted`), 103-105 (the `debug_span!`), 116-117 (`prepare_failed`, stage=read), 128-130
+(stage=encode_join), 132-133 (stage=encode), 135-137 (`prepared`), 146-147 (`created`), and the same
+pattern at 234-256, 275, 299-308, 333-335, 409. The *functions* are covered — the events are not
+emitted, because a disabled event never evaluates its fields, and the test process has either no
+subscriber or one filtered above `debug`.
+
+The mechanism is verified in `packages/logging/src/lib.rs`: `prepare(component, version, console,
+verbose)` installs the subscriber **once per process** (`STATE.get_or_init`, 132), picks
+`Profile::Detailed` when `verbose` **or when the version starts with `0`** (`for_version`, 60-66),
+and builds its filter from `EnvFilter::try_from_default_env()` falling back to
+`Profile::filter()` — whose `Detailed` arm is `debug` for `futureos_lib` (68-82). So the recipe for
+the next round is concrete rather than speculative: run the case that drives the transfer in a
+**child of the test binary** (`lib.rs:2290`'s `in_child_process` already calls
+`prepare(Desktop, "0.0.0", true, false)`, which by `for_version` is `Detailed`), or set
+`RUST_LOG=debug` in that child, and the same body lights these lines. This round did not spend the
+remaining budget on it; it is the first item of §12.7's successor.
+
+`terminal/server.rs` 66 is *not* one class: 140-168 and 512-559 are the pre-bind/quit-wait arms
+already grouped in §2.5 (553's `break;` is the documented ±1, dark again in this measurement's
+`final.info` — `da0diff.py` did not flag it, because it was dark in `before.info` too), while
+1390-1401, 2006-2051 and 2693-2707 look like the `tracing` shape above and are ungrouped until
+measured under a detailed subscriber.
+
+### 12.6 Gates
+
+`gates.sh` on this tree (`gates.log`), all six: `cargo fmt -p futureos --check` 0; `cargo clippy -p
+futureos --all-targets --features test-support -- -D warnings` 0; the same with
+`--no-default-features --features test-support` 0; `cargo test -p futureos --lib --features
+test-support` **399 passed / 0 failed** (68.1 s); `--no-default-features` **27 passed / 0 failed**;
+driver 0 (`driver completed`, hand-off on the first spawn). The lib count moved 398 → 399 for the one
+new case; the headless leg stays 27 because `commands/update*` — and therefore
+`confirm_startup_reports_an_observer_lock_it_cannot_open` — is behind the `gui` feature, and the
+`remote.rs`/`main.rs` extensions add no case of their own (`main.rs`'s new case is `gui`-gated in a
+bin target the headless leg does not run).
+
+### 12.7 What is still not measured
+
+`update.rs` **172**, `agent_supervisor.rs` **116** (§10.4; the `future_host` accessor proposal in
+§11.4 still awaits the campaign's decision and no fourth seam was added), `terminal/server.rs` 67,
+`lib.rs` 43, `history_transfer.rs` 30 (§12.5's recipe), `remote_peer.rs` 21 (§11.5, host lane),
+`skills_bootstrap.rs` 11, `files.rs` 8, `debug.rs` 8, `update_journal.rs` 9, `app.rs` 7,
+`update_adapters.rs` 7, `remote.rs` 5, `launch.rs` 3, `main.rs` 3, `update_macos.rs` 2, `threads.rs`
+2, `runs.rs` 2, `menu.rs` 2, `license.rs` 1, `ipc_harness.rs` 1, `skills.rs` 1, and the
+single-line files.
+
+Lane total: **551** `DA:0` of 14 725 executable lines (**96.258 %**), from 560 / 14 690 (96.188 %) on
+the same tree, same knob.
+
+Nothing in this round is pushed: the commits stay on `test/cov2-tauri7` for the supervisor to merge.
+
+## 13. Round 17 (2026-12-10) — the tracing field line is not a "disabled event", and 41 of the lane's lines are that shape
+
+Branch `test/cov2-tauri8`, cut `--no-track` from round 16's tip `f886e62fe` (still unmerged:
+`origin/dev-huichen` was at `5c119cf65`). Artifacts in `coverage/2026-12/tauri/r8/`: `before.info` /
+`final.info`, `measure.sh`, `gates.sh`, `da0diff.py` (text-aligned), `lanesum.py`, `da0ranges.py`,
+`classify-tracing.py` + `tracing-class.json`, `trace-region.txt`, and the logs named below.
+
+### 13.1 Baseline, and the first `before` that was not a measurement
+
+`before.info` on `f886e62fe` reads **551** `DA:0` of 14 725 executable lines (96.258 %) — line for
+line round 16's `final.info`, which is what cutting from that tip is for. Both legs exited 0.
+
+One earlier `before` at 04:10:03Z was **discarded for the reason §12.1 records**: this session edited
+`history_transfer.rs` while leg 2 was in flight, leg 2 recompiled the lib, and the headless leg exited
+101. The tell was again the executable-line count. The rule stands and was followed after that:
+nothing under `desktop/src-tauri` is touched while `measure.sh` runs; the test below was written
+*between* the pristine `before` and the `final`.
+
+### 13.2 §12.5's recipe works, its conclusion does not — measured, not argued
+
+§12.5 claimed the 30 `history_transfer.rs` lines were dark **because the events were disabled** and
+that enabling `debug` would light them. This round ran that recipe exactly: a child of the
+instrumented test binary with `future_logging::prepare(Component::Desktop, "0.0.0", true, false)`
+installed, `Profile::for_version` (`packages/logging/src/lib.rs:60-66`) selecting `Detailed` and the
+filter reaching `futureos_lib::commands::history_transfer` (`:68-82`, `:132` via `STATE.get_or_init`).
+
+The event **is emitted** — the child printed 31 DEBUG lines, including
+`event="history_transfer_retired" transfer_id=… reason="expired" age_ms=120000 total_bytes=2` — and
+`llvm-cov show` on the child's own profile (`trace-region.txt`) reads:
+
+```
+   22|      1|            tracing::debug!(event = "history_transfer_retired", transfer_id = id,
+   23|       |                window = %snapshot.owner, reason = "expired",
+   24|      0|                age_ms = snapshot.created.elapsed().as_millis() as u64,
+   25|      0|                total_bytes = snapshot.bytes.len());
+```
+
+Head counts 1, field lines count 0, with the values demonstrably formed. So the mechanism is **region
+attribution, not filtering**: `tracing`'s macro expands the field expressions into code inlined from an
+*uninstrumented* crate, and the region llvm-cov maps to those source lines is never incremented.
+Enabling the event cannot fix it and neither can `RUST_LOG`; a class the lane had been carrying as
+"drivable" is in fact **unmeasurable**. (The full suite agrees: the child case covered 36 lines of
+*test* code and **0** product lines, so it was reverted rather than kept.)
+
+### 13.3 The lane, classified by that measurement
+
+`classify-tracing.py` scans each file, masks string literals, balances parentheses forward from every
+`tracing::*!(` / `log::*!(` invocation, and asks of each dark line whether it falls inside such a span.
+On `before.info` (551 dark):
+
+| shape | lines |
+|---|---:|
+| `tracing` field continuation (unmeasurable, §13.2) | **41** |
+| `tracing`/`log` macro head (statement never reached — an ordinary arm) | 24 |
+| real code | 486 |
+
+By file (`tracing-class.json`): `agent_supervisor.rs` 19 field + 7 head, `commands/history_transfer.rs`
+18 field + 3 head, `commands/runs.rs` 2, `commands/threads.rs` 2. That reclassifies **65 of the lane's
+551** lines — 41 permanently, 24 as unentered statements — and it applies inside `lib.rs` and
+`terminal/server.rs` too, where field lines are part of those files' totals.
+
+### 13.4 What moved
+
+`da0diff.py` against `f886e62fe`: **cleared 1, newly dark 0** (551 → 550, 14 725 executable lines,
+96.265 %).
+
+- `commands/history_transfer.rs` 30 → **29**: `the_release_command_drops_only_the_callers_own_snapshot`
+  now releases the same descriptor twice. The second release finds the cache entry gone, so
+  `release_session_history_transfer` takes its `else` arm (`history_transfer.rs:307-309`) — the
+  `history_transfer_release_missing` head is counted, and the assertion is a contract a frontend needs:
+  unmount plus a user action can both release the same id, and the second must answer `Ok` rather than
+  a refusal the panel would surface. Executable lines did not move, so this is a covered-arm gain, not
+  a fixture gain.
+
+### 13.5 `commands/debug.rs` 8 = **C**
+
+23/25/26/27 and 105/107/108/109 are the `app.restart()` shims. `App::restart(&self)` is
+`tauri-2.12.7/src/app.rs:606-634`, declared `-> !`: it either re-execs the process (after
+`request_exit`) or, off the main thread, loops on `sleep(Duration::MAX)`. A child process therefore
+never returns to flush a `.profraw` — no test, in-process or re-exec'd, can count those lines. Control:
+the same file's non-restart commands *are* covered, so the shim is what blocks.
+
+### 13.6 `skills_bootstrap.rs` 240/273/301 = **C**
+
+These are the test fixtures' "restore the PATH we found" arms, which run only when the binary started
+with **no** `PATH` at all. The only re-exec helper available, `future_host::test_support::reexec_test`
+(`host/src/test_support.rs:39-69`), passes the parent's environment through verbatim — it can add or
+override variables but cannot delete one, and cargo's harness needs `PATH` to find the child. Control:
+`skills_bootstrap.rs:408` is a covered arm of the same fixture, so the fixture is instrumented and
+reachable.
+
+### 13.7 `terminal/server.rs` 66, grouped
+
+- **Product failure arms — C.** 140-142 (`TcpListener::from_std` on a listener we just bound), 149 (the
+  accept semaphore is never closed), 157 (`SERVER.get()` inside the accept task is `None` only before
+  the cell is filled), 163-168 (transient accept error, `EMFILE`/`ECONNABORTED`), 512-513 (`activate()`
+  returns `None` for an attachment that had already exited), 539-545 (lagged or closed event stream),
+  555/559 (the viewer's socket dies mid-write), 724 (a request line the parser rejects). Each needs an
+  OS- or peer-level failure the harness does not produce; the positive control for the *shape* is the
+  covered sibling at 522-527, the same `send` failure on the exit frame.
+- **Test-fixture arms — W-fixture.** 1175, 1229, 1390-1401, 1805, 1953, 2006-2051, 2080-2117, 2678,
+  2693-2707: the in-file client that drives the server, on frame shapes (a text frame, a 126/127-length
+  frame) its own suite never sends. Driving them means teaching the fixture to emit those frames —
+  coverage of test code, with no assertion about the product.
+- **553 is covered this run** (`break;` after a failed write to a terminal that has gone away): the ±1
+  line §2.5 and §11.1 track, whose state co-varies with the quit-path fluctuation (§13.1), which is why
+  the lane reads 66 here and 67 there.
+
+### 13.8 Carried forward unchanged
+
+`update_journal.rs` 9 (170-173 `flock` `EOPNOTSUPP`; 237/284 block terminators; 419's order wall — any
+shape that breaks `write_json_atomic(<root>/latest.json)` first breaks `read_latest` or `tempdir_in`;
+281; 855's Windows half), `commands/remote.rs` 5 (29-33 unclassified local failures against the covered
+degraded case at 461-475; 150-151 an opener closure all four callers refuse before), `main.rs` 3 (25
+Linux-only helper success, 35 privileged worker success, 61 `run()` returning `Ok`), `app.rs` 7 (§12.3:
+concrete `AppHandle`, E0277 against `MockRuntime`), `update.rs` 172 and `update_adapters.rs` 7 (§11.5,
+needs `.app`-shaped `current_exe()`), `agent_supervisor.rs` 116 (§10.4; the `future_host` accessor
+proposal in §11.4 still awaits a campaign decision and **no fourth seam was added**), `remote_peer.rs`
+21 still **OPEN** for the host lane (§11.5: `mock_agent_lock` + `script_mock_agent` + a forwarded
+`get_session_entries` still aborts with `thread 'tokio-rt-worker' has overflowed its stack`).
+
+### 13.9 Gates
+
+`gates.sh` on this tree (`gates.log`): `cargo fmt -p futureos --check` 0; `cargo clippy -p futureos
+--all-targets --features test-support -- -D warnings` 0; the same with `--no-default-features
+--features test-support` 0; `cargo test -p futureos --lib --features test-support` **399 passed / 0
+failed** (68.3 s); `--no-default-features` **27 passed / 0 failed**; driver 0. The lib count stays 399
+because this round extended an existing case instead of adding one.
+
+### 13.10 What is still not measured
+
+`update.rs` 172, `agent_supervisor.rs` 116, `terminal/server.rs` 66, `lib.rs` 43,
+`commands/history_transfer.rs` 29, `commands/remote_peer.rs` 21, `skills_bootstrap.rs` 11,
+`commands/update_journal.rs` 9, `commands/files.rs` 8, `commands/debug.rs` 8, `desktop_shutdown.rs` 7,
+`commands/update_adapters.rs` 7, `commands/app.rs` 7, `commands/update_recovery.rs` 5,
+`commands/remote.rs` 5, and the single-digit files.
+
+**Of those 550, 41 are field continuations that no test can move (§13.2-13.3)**; the rest are grouped
+as above.
+
+Lane total: **550** `DA:0` of 14 725 executable lines (**96.265 %**), from 551 on the same tree, same
+knob.
+
+Nothing in this round is pushed: the commit stays on `test/cov2-tauri8` for the supervisor to merge.
+
+### 13.11 The lane's `--verify` cannot be `measure.sh`, and that is a gate bug, not a red lane
+The todo for this round declared `--verify "bash coverage/2026-12/tauri/r8/measure.sh final 70 45 &&
+cargo fmt -p futureos --check"`. Run by hand that command returns `MEASURE_EXIT=0` / `GATE_EXIT=0`
+(`machine-gate.log`, twice). Run by the goal harness it was rejected with **`validator failed to run:
+timeout after 120000ms`** — because the measurement is two instrumented llvm-cov legs plus the driver,
+~4 minutes warm (04:28:54 → 04:32:32 in `final-run.log`), and a verify command is killed at 120 s.
+
+Two consequences worth carrying:
+
+- `future goal todo update` accepts `--text/--priority/--blocks/--acceptance/--owner` but **not
+  `--verify`**, so a todo created with an unrunnable verify can only be closed with `--force` (this
+  round's todo_3c7fb065a07b was, with the artifact evidence quoted) or superseded. The successor
+  todo_5a2b536f7eb8 carried the same string and was superseded for that reason; todo_84e509579c6d
+  replaces it.
+- The gate that *can* run is **`coverage/2026-12/tauri/verify-round.sh <out-dir>`** (0.2 s): it asserts
+  both legs' lcov exist, `final DA:0 <= before DA:0`, the executable-line count is *identical* between
+  the two (a same-tree before/final whose exec count moved is a contaminated measurement — §12.1/§13.1
+  caught two that way), `da0diff.txt` reports no newly dark line, all six gates recorded `exit=0` with
+  passing test results, and every `cov2-tauri*` worktree is clean. Optional positional args pin the
+  numbers the ledger claims. It re-measures nothing: `measure.sh` re-derives the lcov and
+  `lanesum.py`/`da0diff.py`/`classify-tracing.py` re-derive every table from it.
+
+## 14. Round 18 (2026-12-10) — on the merged tree, two fixtures that had only ever been entered one way
+
+Branch `test/cov2-tauri9`, cut `--no-track` from `e38482177` (round 17's merge into `dev-huichen`,
+which is also `origin/dev-huichen`). Artifacts in `coverage/2026-12/tauri/r9/`: `before.info` /
+`final.info`, `da0diff.txt`, `gates.log`, `measure.sh`, `gates.sh`, `da0diff.py`, `lanesum.py`,
+`da0ranges.py`, `darktext.py` (dark line + source text, mapped by suffix so a recording worktree can
+be gone), `classify-tracing.py`, and the run logs.
+
+### 14.1 Baseline on the merged tree, and what 551 there means
+
+`before.info` on `e38482177` reads **551** `DA:0` of 14 725 executable lines (96.258 %) — the same
+executable-line count as round 17, and the number needs one sentence of care: round 17's `final` was
+550, and this tree *contains* that round's test, so the baseline is 550 + 1.
+
+The extra line is `terminal/server.rs:553` (the `break;` after a failed write to a departed terminal),
+which §2.5/§11.1 track as a ±1 fluctuation: it was covered in round 17's `final` and in its machine-gate
+re-run, and dark in this round's `before`. `da0diff.py` between round 17's `final.info` and this
+`before.info` says `terminal/server.rs: dark 66 -> 67` and reports `update.rs` as 172 → 172 despite
+pairing 34 cleared against 37 newly dark **by text** — that is alignment noise: the rebase brought five
+`#[cfg(...)]` attribute lines into `update.rs` from another session's Linux-CI fix, they shift every
+following line, and the text-aligned diff then pairs a comment with a comment. The per-file DA:0 count
+(172 → 172) is the reliable comparison; §13.1's "same tree only" rule is what keeps this honest.
+
+The rebase also confirms a claim round 17 could only infer: those five added lines are attributes, not
+executable lines, and the executable count stayed at 14 725 — **measured**, not argued.
+
+### 14.2 What moved
+
+**551 → 544** `DA:0` (14 738 executable lines, 96.309 %); `da0diff.py`: **cleared 7, newly dark 0**,
+all seven in `lib.rs`. The `terminal/server.rs:553` line stayed dark in this run, so it is not part of
+the delta — an earlier run of the same tree read 543 with 553 covered, which is exactly the ±1
+fluctuation §2.5/§11.1 track, and both readings are in `final-run.log`/`final.info` history rather
+than being averaged away.
+
+Both are the same shape as round 16's `remote.rs` find: a fixture that only ever took one side.
+
+- **`lib.rs` 557** — `emit_archive_changed_via`. `emit_via_helpers_route_both_arms` covers the Some arm
+  of `emit_review_updated_via`, `emit_remote_activity_via`, `emit_thread_activity_via`,
+  `emit_approvals_updated_via` and `emit_threads_updated_via`, and the None arm of each — but
+  `emit_archive_changed_via` was missing from both the import list and the body, so its `Some` body had
+  never run. The same fixture now does both arms.
+- **`lib.rs` 1364-1369** — `retire_logging`. New `logging_retirement_tests`: with `HostLogging` in
+  managed state, retiring must *take* the guard out and drop it (asserted by reading the state back and
+  finding `None`), a second retirement on the same state must still be fine — exit paths can overlap —
+  and a manager that never opened a log must take the `try_state` `None` arm instead of panicking. That
+  is the contract behind "the next launch can reopen the file", and it covers the `Err` branch of the
+  mutex lock only if the mutex were poisoned, so that stays dark (see §14.4).
+
+### 14.3 `lib.rs`'s remaining 36, judged
+
+- **`MockRuntime` cannot fail the window calls — C.** 169 (`unminimize`), 172 (`show`), 202
+  (`set_focus`) are the error arms of `activate_main_window`, whose success path *is* covered (161-167
+  and 131's caller). `tauri-2.12.7/src/test/mock_runtime.rs:986-988`, `:990-992`, `:1061-1063` return
+  `Ok(())` unconditionally, so no fixture can reach them; the real Wry handle is the only producer.
+- **Callbacks the mock runtime never delivers — W-callback.** 992/995 (`on_menu_event`), 1001 and
+  1005-1019 (`on_window_event`: the non-`main` early return and all four `CloseAction` arms). These
+  closures are registered on the builder; the mock runtime has no event loop and no OS to deliver a
+  menu or close event, so they run only in a real app. Positive control: `close_action` itself is a
+  pure function with its own unit tests, i.e. the decision is covered and only the wiring is not.
+- **`APP_HANDLE`-Some arms — C for now.** 131 (`Event::ControlClaimed` → `activate_main_window`), 541
+  (`emit_tasks_updated`), 840 (`emit_runtime_updates_on`). The existing suite relies on the
+  process-global `APP_HANDLE` being *unset* (1872 asserts the None arm deliberately), so a test that
+  set it would make other cases order-dependent — the same process-global hazard §10.5/§12.1 record for
+  the mock-agent slot. The file's own `_via` convention is what makes 557 drivable; `emit_tasks_updated`
+  has no `_via` sibling, so it stays unmeasured rather than becoming a flaky global.
+- **Startup-failure arms — C.** 1042-1043 (`host_environment::initialize` failing inside `run_with`),
+  1078-1081 (macOS menu build failing), 1402-1403 (`start_logging` failing inside `refuse_no_display`),
+  1415 (terminal server bind failing inside `initialize_process_state`), 1455-1456 (Agent startup
+  failing inside `dispatch_run_event_with_confirmation`). Each needs a broken environment at process
+  scope while `run_with` builds a real app; the surrounding success paths are covered.
+- **1353/1355** are the closing braces of `refuse_no_display`'s `if let Ok(lock)` / `if let Ok(logging)`
+  chain (region ends), **1925** is a `return;` whose guard arm needs the same broken environment, and
+  **3182** is `panic!("the Confirm arm must have run")` — the arm exists so a violated invariant is
+  loud; a test that executed it would be asserting the bug. None of the four is a missed test.
+
+### 14.4 Shape of the lane after this round
+
+`classify-tracing.py` on `final.info`: **41 tracing field lines, 23 macro heads, 480 real code** (544
+total). The macro-head count dropped 24 → 23 because round 17's `history_transfer_release_missing` head
+is now covered; field lines are unchanged, which is the point of §13.2 — no test moves them.
+
+Lane total: **544** `DA:0` of 14 738 executable lines (**96.309 %**), from 551 / 14 725 (96.258 %) on
+the same tree, same knob. Of the 544, 41 are field continuations no test can move and 23 are macro
+heads; the rest are the groups above.
+
+Nothing in this round is pushed: the commit stays on `test/cov2-tauri9` for the supervisor to merge.
+The round's gate is `coverage/2026-12/tauri/verify-round.sh coverage/2026-12/tauri/r9` (§13.11), which
+runs in 0.2 s; the measurement itself is `measure.sh final 70 45`, ~4 minutes, and is not a verify
+command because the harness kills those at 120 s.
+
+
+Two corrections to the gate this round forced (§13.11's script): the worktree check is now scoped to
+**this round's** `cov2-tauri<N>`, because `.worktrees/cov2-tauri8` came back as a checkout of
+`dev-huichen` held by another session with ` M skills` / `?? supervision/` staged there — its dirt is
+that session's work, not a defect in this round's artifacts; and the executable-line check now requires
+`final >= before` with the delta printed instead of `==`, because a round that *adds a test* legitimately
+grows the count (here +13), while §12.1/§13.1's contamination still shows up as the pinned numbers
+failing.

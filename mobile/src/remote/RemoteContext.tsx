@@ -58,6 +58,17 @@ interface RemoteContextValue extends ReturnType<typeof useDesktopManagement> {
   phase: ConnectionPhase;
   error: string | null;
   credentials: RemoteCredentials | null;
+  /**
+   * The machine the screens read.
+   *
+   * The *selection*, not the connection: a phone with machines always has one
+   * (see `usePairedDesktops`), so this is null only when nothing is paired at
+   * all. The screens that must draw a machine before its credentials have been
+   * read — a bootstrap, or a pairing whose credential is unusable — read this
+   * rather than `credentials`, or they would show the chooser to a phone that
+   * has already chosen.
+   */
+  activeDesktopId: string | null;
   desktops: PairedDesktop[];
   /** Read another paired desktop. Instant: its runtime is already connected. */
   switchDesktop(desktopId: string): Promise<void>;
@@ -1214,7 +1225,7 @@ export function RemoteProvider({ children }: PropsWithChildren) {
 
   const value = useMemo<RemoteControls>(() => {
     // A selected desktop whose runtime has not reported yet is *starting*, not
-    // absent: the picker is for "which desktop", asked because there is none.
+    // absent: nothing being selected is the state that asks "which desktop".
     const fallbackPhase: ConnectionPhase = pairing.booting
       ? "booting"
       : activeDesktopId
@@ -1231,6 +1242,7 @@ export function RemoteProvider({ children }: PropsWithChildren) {
         clearError: pairing.clearError,
       }),
       credentials,
+      activeDesktopId,
       desktops: pairing.desktops,
       switchDesktop,
       renameDesktop: pairing.renameDesktop,

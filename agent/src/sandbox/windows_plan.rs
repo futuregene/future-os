@@ -178,11 +178,7 @@ mod tests {
     use crate::sandbox::{SandboxPolicy, SandboxTier};
 
     fn temp_workspace() -> String {
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let dir = std::env::temp_dir().join(format!("futureos-winplan-{stamp}"));
+        let dir = crate::test_support::unique_temp_path("winplan");
         std::fs::create_dir_all(&dir).unwrap();
         dir.to_string_lossy().to_string()
     }

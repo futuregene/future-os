@@ -1242,3 +1242,70 @@ fn edit_queued_run_refuses_text_past_the_queue_byte_budget() {
         "a refused edit leaves the queued words alone"
     );
 }
+
+/// A client that retries a run recorded only in a **pre-block-array** transcript
+/// must be refused as a duplicate rather than executed twice.
+///
+/// Legacy sessions have no run index and no per-run journal row, so this is the
+/// one arm that decides from an entry's `content.run_id`. It is deliberately an
+/// error, not an admission: the caller learns the run exists, and nothing new
+/// starts.
+#[test]
+fn a_legacy_retry_is_refused_from_the_transcript_run_id() {
+    let state = make_legacy_app_state();
+    state
+        .session_manager
+        .seed_legacy_fixture(&crate::session::Session::snapshot(
+            "default".into(),
+            state.welcome_cwd.clone(),
+            "mock".into(),
+            String::new(),
+            String::new(),
+            vec![crate::session::SessionEntry::new_assistant(
+                serde_json::json!({"run_id": "run-legacy", "message": "already answered"}),
+                vec![],
+            )],
+        ))
+        .unwrap();
+    let store = state.session_manager.storage().unwrap();
+    // Premises: only the transcript can answer, and only the legacy scan can
+    // read it — the segmented index and the event log both come up empty.
+    assert!(
+        !state
+            .get_session("default")
+            .unwrap()
+            .read()
+            .broadcaster
+            .uses_segmented_storage(),
+        "premise: this session reads its transcript the legacy way"
+    );
+    assert!(
+        !store.has_events("default", "run-legacy").unwrap(),
+        "premise: the event log cannot answer for this run"
+    );
+    // (Both readers can see this run — `has_transcript_run` also matches an
+    // entry's `content.run_id` — so the flag above is what decides which arm
+    // runs, and the directed measurement is what proves it.)
+
+    let mut cmd = make_cmd("prompt");
+    cmd.message = "retry".to_string();
+    cmd.busy_policy = "enqueue_if_busy".to_string();
+    cmd.requested_run_id = "run-legacy".to_string();
+    cmd.client_request_id = "request-retry".to_string();
+    let resp = parse_response(&handle_command_internal(&state, cmd));
+    assert_eq!(resp["success"], false, "{resp}");
+    assert_eq!(resp["error_code"], "scheduler_error", "{resp}");
+    let error = resp["error"].as_str().unwrap_or_default();
+    assert!(error.contains("run-legacy"), "{error}");
+    assert!(error.contains("already exists"), "{error}");
+    let session = state.get_session("default").unwrap();
+    let session = session.read();
+    assert!(
+        session.scheduler.queued().is_empty(),
+        "a refused replay must not queue work"
+    );
+    assert!(
+        session.runtime.snapshot().is_none(),
+        "a refused replay must not start a run"
+    );
+}

@@ -694,6 +694,67 @@ mod tests {
         assert_eq!(other.payload["pairId"], "pair_other");
     }
 
+    /// The workspace pull reuses the tick's snapshot — inside its window, and
+    /// never across a write.
+    ///
+    /// The sessions cache above has these three legs; this is the other half of
+    /// the pull path. Both of its interesting arms were unmeasured: the branch
+    /// that answers from the snapshot, and the branch where the snapshot has
+    /// aged out of `SNAPSHOT_REUSE` and the store is read again. A regression
+    /// that served a workspace list past the window, or one that ignored a
+    /// pending write, had no test to fail.
+    #[test]
+    fn a_workspace_pull_reuses_the_tick_but_only_inside_its_window() {
+        let _home = crate::remote::test_support::HomeGuard::new("catalog-workspaces-cache");
+        crate::remote::test_support::init_store();
+        let add = |name: &str, path: &str| {
+            crate::store::create_workspace(crate::store::CreateWorkspaceInput {
+                path: path.into(),
+                name: Some(name.into()),
+                description: None,
+                create_directory: Some(true),
+            })
+            .expect("create a workspace under the test HOME");
+        };
+        add("First", "/tmp/catalog-cache-a");
+        // Stand in for the tick having consumed the flag of that write.
+        crate::store::take_catalog_dirty();
+
+        let (first, first_signature) = workspaces_cached().expect("store readable");
+        // A second pull inside the window is the same snapshot, not a second read.
+        let (again, again_signature) = workspaces_cached().expect("store readable");
+        assert_eq!(again_signature, first_signature);
+        assert_eq!(again, first);
+
+        // A write in the window must be visible immediately, not one tick later.
+        add("Second", "/tmp/catalog-cache-b");
+        assert!(
+            crate::store::catalog_dirty_peek(),
+            "a write marks the catalogue dirty; the cache must consult this"
+        );
+        let (after_write, after_signature) = workspaces_cached().expect("store readable");
+        assert_ne!(
+            after_signature, first_signature,
+            "a pull after a write must read the store, not the snapshot taken before it"
+        );
+        assert_eq!(
+            after_write["workspaces"].as_array().map(Vec::len),
+            Some(2),
+            "the write that invalidated the snapshot is in the answer"
+        );
+
+        // Past the window the snapshot is not served even with nothing pending:
+        // the signature has to be recomputed from the store, and the answer is
+        // still the whole list.
+        std::thread::sleep(SNAPSHOT_REUSE + std::time::Duration::from_millis(50));
+        let (aged, aged_signature) = workspaces_cached().expect("store readable");
+        assert_eq!(
+            aged, after_write,
+            "an aged read answers the same store the write left behind"
+        );
+        assert_eq!(aged_signature, after_signature);
+    }
+
     /// A windowed catalogue: the newest conversations now, a cursor for the rest.
     ///
     /// The whole list is what a machine with hundreds of conversations used to

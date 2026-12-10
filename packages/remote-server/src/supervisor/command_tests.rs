@@ -229,6 +229,43 @@ async fn a_departing_device_gives_up_the_machine() {
     server.shutdown(Duration::from_secs(2)).await.unwrap();
 }
 
+/// A standby device is served its own liveness and nothing else: it may not run
+/// a business command, and the machine's catalogue is not handed to it.
+#[tokio::test]
+async fn a_standby_device_is_told_it_is_standby_and_cannot_command() {
+    let broker = FakeBroker::start().await;
+    let (_host, server, _a, mut b, _id_a, _id_b) = two_devices(&broker, "pair_a").await;
+
+    // The business arm stops before any handler: a standby device has no
+    // authority over this machine, and that is decided here, not by the phone.
+    let refused = b
+        .request("cmd", json!({ "type": "prompt", "id": "standby_prompt" }))
+        .await;
+    assert_eq!(refused["success"], false, "{refused}");
+    assert_eq!(refused["error"], "superseded");
+
+    // Asking for presence is one of the commands a standby device may speak —
+    // and the answer is the light one: who holds the machine, with no
+    // catalogue attached.
+    let presence = b.request("cmd", json!({ "type": "get_presence" })).await;
+    assert_eq!(presence["success"], true, "{presence}");
+    assert_eq!(presence["data"]["control"], "standby");
+    assert_eq!(presence["data"]["holder"]["pairId"], "pair_a");
+    assert!(
+        presence["data"].get("sessions").is_none(),
+        "the catalogue belongs to the machine, not to a device sitting beside it: {presence}"
+    );
+
+    // A departure that gives no reason is still logged, as `unknown` rather
+    // than as a blank field.
+    let left = b
+        .request("cmd", json!({ "type": "client_disconnect" }))
+        .await;
+    assert_eq!(left["success"], true, "{left}");
+
+    server.shutdown(Duration::from_secs(2)).await.unwrap();
+}
+
 /// Unpairing from the phone removes that device — not the machine, and not the
 /// other paired device.
 #[tokio::test]

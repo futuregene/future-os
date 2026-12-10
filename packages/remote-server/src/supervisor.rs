@@ -1520,6 +1520,24 @@ mod catalog_delta_tests;
 mod departure_tests;
 
 #[cfg(test)]
+mod recovery_tests;
+
+#[cfg(test)]
+mod start_recovery_tests;
+
+#[cfg(test)]
+mod lane_heal_tests;
+
+#[cfg(test)]
+mod lane_giveup_tests;
+
+#[cfg(test)]
+mod publish_arms_tests;
+
+#[cfg(test)]
+mod singleflight_tests;
+
+#[cfg(test)]
 mod renewal_tests;
 
 #[cfg(test)]
@@ -1533,3 +1551,12 @@ mod ownership_tests;
 
 #[cfg(test)]
 mod reconnect_tests;
+
+#[cfg(test)]
+mod transfer_tests;
+
+#[cfg(test)]
+mod reply_carrier_tests;
+
+#[cfg(test)]
+mod status_tests;

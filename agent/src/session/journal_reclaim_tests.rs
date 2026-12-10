@@ -1144,3 +1144,101 @@ fn the_sweep_encodes_every_pending_body_it_finds() {
         "same text, one row"
     );
 }
+
+/// Step 7 sweeps a block's two oversized fields independently, and its existing
+/// fixture only ever seeds one of them: a `tool_result` whose *text* is large.
+/// A tool call keeps its arguments in `arguments_json`, so the arm that clears
+/// that column after the arguments move into a body had never run -- the sweep
+/// could stop encoding arguments and every other assertion would still pass.
+#[test]
+fn the_sweep_moves_a_tool_calls_arguments_into_a_body() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SqliteStore::open(&dir.path().join("agent.db")).unwrap();
+    store.reserve_segmented("s").unwrap();
+    store
+        .replace(
+            "s",
+            vec![
+                json!({"id":"info","type":"session_info","timestamp":"2026-10-26T00:00:00Z",
+                        "content":{"cwd":".","model":"mock"}}),
+            ],
+        )
+        .unwrap();
+
+    // Compressible, and over `BLOCK_BODY_MIN_BYTES`: a real tool call with a
+    // large query, not padding invented to cross the threshold.
+    let arguments = format!(
+        "{{\"query\":\"{} \",\"limit\":20}}",
+        "repeated argument text".repeat(40)
+    );
+    assert!(
+        arguments.len() >= 512,
+        "precondition: the arguments are above the block threshold ({} bytes)",
+        arguments.len()
+    );
+    let seeded = arguments.clone();
+    store
+        .db
+        .call(move |db| {
+            db.execute(
+                "INSERT INTO entries(session_id,position,entry_id,entry_type,role,run_id,
+                                     timestamp_ms,metadata_json,content_json)
+                 VALUES ('s',700,'e700','message','assistant','r',1,'{}','[]')",
+                [],
+            )?;
+            db.execute(
+                "INSERT INTO message_blocks(session_id,entry_position,ordinal,kind,text,
+                                            arguments_json,metadata_json)
+                 VALUES ('s',700,0,'tool_use',NULL,?1,'{}')",
+                [seeded],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(
+        store.db.call(|db| plan_block_bodies(db)).unwrap().0,
+        1,
+        "precondition: the arguments are pending"
+    );
+
+    let report = store
+        .reclaim_settled_journals(Duration::from_secs(30), false)
+        .unwrap();
+    assert_eq!(
+        report["blockEncoding"]["compressedBlocks"], 1,
+        "the sweep encodes a block that only carries arguments: {report}"
+    );
+
+    // The column is cleared and the body decodes back to the same JSON: the
+    // reader is expected to look the arguments up, so a stub left behind would
+    // hide them rather than shrink them.
+    let (arguments_json, field, body): (Option<String>, String, Vec<u8>) = store
+        .db
+        .call(|db| {
+            Ok(db.query_row(
+                "SELECT m.arguments_json,b.field,b.body FROM message_blocks m
+                   JOIN message_block_bodies b
+                     ON b.session_id=m.session_id AND b.entry_position=m.entry_position
+                    AND b.ordinal=m.ordinal
+                  WHERE m.session_id='s' AND m.entry_position=700 AND m.ordinal=0",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )?)
+        })
+        .unwrap();
+    assert!(
+        arguments_json.is_none(),
+        "the moved arguments leave no copy in the row: {arguments_json:?}"
+    );
+    assert_eq!(field, "args", "the body is filed under the arguments field");
+    assert_eq!(
+        crate::session::content::compress::decompress(&body).unwrap(),
+        arguments,
+        "the stored body is the arguments, byte for byte"
+    );
+    assert_eq!(
+        store.db.call(|db| plan_block_bodies(db)).unwrap().0,
+        0,
+        "the encoded arguments are no longer pending"
+    );
+}

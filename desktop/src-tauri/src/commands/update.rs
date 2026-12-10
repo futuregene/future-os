@@ -859,6 +859,61 @@ mod tests {
         .into_bytes()
     }
 
+    /// A **published** minisign vector: a throwaway key pair the updater plugin itself ships for
+    /// its own offline tests (`tauri-plugin-updater` `src/updater.rs`, `mod offline_tests`), and
+    /// the signature it made of the four-byte payload `test` for version 2.0.0.
+    ///
+    /// This is what makes the download's signature check passable from a fixture. `§2.8.1` said no
+    /// fixture could produce a payload that verifies because `minisign-verify` is verify-only and
+    /// no signing crate is in `Cargo.lock`; both are true, and neither is the whole story — a
+    /// signature made once, elsewhere, can be replayed over its own fixed payload. The payload is
+    /// `test` because that is what this vector signs, so the run stops at the next real boundary
+    /// (a four-byte upload is not a bundle), which is the line this case exists to reach.
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    const SIGNED_DOWNLOAD_PUBKEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEE0OUVGNDc0NkZBNkU2RDcKUldUWDVxWnZkUFNlcERHV2cyYno4bjZBclFuQk13Z1FLMWdlVm9zb3JjYkx6Y3VuRCtLSitjWWU=";
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    const SIGNED_DOWNLOAD_SIGNATURE: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUWDVxWnZkUFNlcFBGMnpzanZQL0wvVFF0QkxSbldSdmFxKzRvbUsxVUV1Z3RRcC9VU3JHaUkxdjc2MnNEeTNpZDNhb3I3YlJDOUVUeWVvdDZsTUhIcldvWjVoalVNMVFjPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzkxNjQ5MDUxCWZpbGU6cGF5bG9hZAl2ZXJzaW9uOjIuMC4wCkREcTJDTE9FbDVjUW1DMmVKUkhsblpQVlZpT1pzdTFDanBQS1FvZWk0QS9YQmZrRHFHTzBCK1FNcmNySGdFUTVxVjNtbmU3NXRkRldoSnBxVVhoOUFBPT0=";
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    const SIGNED_DOWNLOAD_PAYLOAD: &[u8] = b"test";
+
+    /// [`mock_app_with_updater`] with a pinned key that a published signature actually verifies
+    /// against, instead of the `dummy` that no signature can match.
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    fn mock_app_with_signed_updater(endpoints: &[&str]) -> tauri::App<tauri::test::MockRuntime> {
+        let mut context = tauri::test::mock_context(tauri::test::noop_assets());
+        context.config_mut().plugins.0.insert(
+            "updater".to_string(),
+            json!({ "endpoints": endpoints, "pubkey": SIGNED_DOWNLOAD_PUBKEY }),
+        );
+        tauri::test::mock_builder()
+            .plugin(tauri_plugin_updater::Builder::new().build())
+            .build(context)
+            .expect("mock app with signed updater")
+    }
+
+    /// [`manifest_json`] with a signature that belongs to the payload the mock serves.
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    fn signed_manifest_json(version: &str, download_url: &str) -> Vec<u8> {
+        let platform = json!({
+            "url": download_url,
+            "signature": SIGNED_DOWNLOAD_SIGNATURE,
+        });
+        json!({
+            "version": version,
+            "platforms": {
+                "darwin-aarch64": platform.clone(),
+                "darwin-x86_64": platform.clone(),
+                "linux-x86_64": platform.clone(),
+                "linux-x86_64-deb": platform.clone(),
+                "linux-aarch64": platform.clone(),
+                "linux-aarch64-deb": platform.clone(),
+                "windows-x86_64": platform,
+            }
+        })
+        .to_string()
+        .into_bytes()
+    }
+
     #[test]
     fn updater_error_formats_context_and_error() {
         let error = updater_error("Failed to check", "boom");
@@ -1312,6 +1367,69 @@ mod tests {
             .contains("Failed to download and verify the update"));
         assert!(!crate::desktop_shutdown::is_stopping());
         assert_eq!(crate::agent_host::host().phase(), phase);
+    }
+
+    /// The download itself succeeds — the payload is the one the published signature above was
+    /// made over — so the run continues past `download()` into the two stage records and the
+    /// preparation step, and stops there, because four bytes are not a bundle.
+    ///
+    /// Why this is worth a case at all: `§2.8.1` filed these lines as unreachable *by
+    /// construction* — the download's signature check being one of the three walls. The wall is
+    /// real for a fixture that must **sign**, and irrelevant to one that **replays a published
+    /// signature over its own fixed payload**. What the case proves is that wall 1 falls without
+    /// touching production code, and that the next wall (a successful `prepare`, which needs
+    /// `current_exe()` inside an installed `.app`) is the one that actually holds.
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[tokio::test]
+    async fn install_app_update_carries_a_verified_download_into_preparation() {
+        let _home = crate::auth_store::test_support::HomeGuard::new("update-signed-download");
+        let _root = journal::CaseRoot::bind();
+        let download_url = serve_once(
+            "200 OK",
+            "application/octet-stream",
+            SIGNED_DOWNLOAD_PAYLOAD.to_vec(),
+        );
+        let manifest_url = serve_once(
+            "200 OK",
+            "application/json",
+            signed_manifest_json("2.0.0", &download_url),
+        );
+        let app = mock_app_with_signed_updater(&[&manifest_url]);
+        let error = install_app_update_impl(
+            app.handle().clone(),
+            BuildChannel::Release,
+            true,
+            &manifest_url,
+            "1.0.0",
+            None,
+        )
+        .await
+        .unwrap_err();
+        let message = error.to_string();
+        assert!(
+            !message.contains("Failed to download and verify"),
+            "the published signature did not verify: {message}"
+        );
+        assert!(
+            message.contains("Update preparation failed"),
+            "the run did not reach preparation: {message}"
+        );
+        // The journal is the positive control: its target version can only come from the manifest
+        // the check accepted, and the preparation refusal is what it recorded as the outcome.
+        let record = journal::latest()
+            .expect("read the journal")
+            .expect("a record for this run");
+        assert_eq!(record.target_version.as_deref(), Some("2.0.0"));
+        assert_eq!(record.outcome.as_deref(), Some("failed"));
+        assert!(
+            record
+                .diagnostic
+                .as_deref()
+                .is_some_and(|d| d.contains("Update preparation failed")),
+            "{:?}",
+            record.diagnostic
+        );
+        assert!(!crate::desktop_shutdown::is_stopping());
     }
 
     #[test]

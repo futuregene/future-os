@@ -199,19 +199,22 @@ pub(crate) mod test_support {
         true
     }
 
-    /// Unique temp path for a test fixture: timestamp plus a process-wide
-    /// atomic sequence. The macOS clock ticks at ~µs granularity, so bare
-    /// nanosecond stamps collide when two parallel tests draw the same
+    /// Unique temp path for a test fixture: timestamp, process ID, and a
+    /// process-wide atomic sequence. The macOS clock ticks at ~µs granularity,
+    /// so bare nanosecond stamps collide when two parallel tests draw the same
     /// tick — a shared path breaks tests that assume exclusive use of the
-    /// directory (one creates it while another assumes it never exists).
+    /// directory (one creates it while another assumes it never exists). The
+    /// sequence distinguishes calls within a process; the process ID
+    /// distinguishes nextest's independent test processes.
     pub(crate) fn unique_temp_path(tag: &str) -> std::path::PathBuf {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let stamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        let pid = std::process::id();
         let seq = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        std::env::temp_dir().join(format!("futureos-{tag}-{stamp}-{seq}"))
+        std::env::temp_dir().join(format!("futureos-{tag}-{pid}-{stamp}-{seq}"))
     }
 
     /// An absolute path in the *host's* spelling from a POSIX-spelled

@@ -24,6 +24,8 @@ pub(super) mod test_support;
 #[cfg(test)]
 mod dispatcher_tests;
 #[cfg(test)]
+mod fusion_tests;
+#[cfg(test)]
 mod observability_tests;
 #[cfg(test)]
 mod providers_tests;
