@@ -112,8 +112,10 @@ const CHILD_BUDGET: Duration = Duration::from_secs(20);
 /// the phase and nothing else (no app, no window). Unset — every suite run — the phase costs
 /// nothing, the same shape as [`RECOVERY_ENV`]: what it buys is one measurement's worth of
 /// lines, not a reason to copy a 200 MB binary in every `cargo test`.
+#[cfg(feature = "test-support")]
 const INSTALLED_APP_ENV: &str = "FUTUREOS_DRIVE_INSTALLED_APP";
 /// The value that marks the re-executed copy.
+#[cfg(feature = "test-support")]
 const INSTALLED_APP_CHILD: &str = "child";
 
 /// The latency that distinguishes a hand-off from its absence.
