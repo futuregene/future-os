@@ -618,7 +618,15 @@ impl Loop {
                     .estimated_input_tokens
                     .max(prompt.usage.input_tokens.unwrap_or(0));
                 if !manager.admits(&prompt.usage, local_total) {
-                    return Err(anyhow!("context input exceeds model capacity after reserving system/tools and output; reduce input or compact history"));
+                    let message = if active_checkpoint.is_some() {
+                        crate::compaction::post_compaction_admission_message(
+                            local_total,
+                            manager.input_limit(&prompt),
+                        )
+                    } else {
+                        "context input exceeds model capacity after reserving system/tools and output; reduce input or compact history".to_string()
+                    };
+                    return Err(anyhow!(message));
                 }
             }
             // The request about to be sent, for the provider's usage to pair with
@@ -8321,6 +8329,63 @@ mod tests {
             error.to_string().contains("exceeds model capacity"),
             "{error}"
         );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn post_compaction_admission_failure_recommends_reset_or_fork() {
+        let provider = ScriptedProvider::new(vec![]);
+        let mut loop_ = Loop::new(provider.clone(), "mock");
+        loop_.context_manager = Some(crate::compaction::ContextManager {
+            enabled: false,
+            reserve_tokens: 1,
+            keep_recent_tokens: 1,
+            context_window: 8_192,
+            model: "mock".into(),
+        });
+        *loop_.active_checkpoint.lock() = Some(crate::compaction::ContextCheckpoint {
+            entry_id: "checkpoint-entry".into(),
+            checkpoint_id: "cp-existing".into(),
+            covered_from_entry_id: None,
+            cutoff_entry_id: None,
+            summary: vec![ContentBlock::text("an earlier compaction")],
+            protected_entry_ids: Vec::new(),
+            tokens_before: 100,
+            tokens_after: 50,
+            trigger: crate::compaction::CompactionTrigger::Manual,
+            phase: Some(crate::compaction::CompactionPhase::Standalone),
+            algorithm_version: "test".into(),
+            summary_outcome: None,
+            model: "mock".into(),
+            context_window: 8_192,
+            created_at: chrono::Utc::now(),
+        });
+
+        let error = loop_
+            .run_streaming_with_messages(
+                compactable_messages(400_000),
+                &StreamContext::default(),
+                noop_on_text,
+                |_| {},
+                None,
+            )
+            .await
+            .unwrap_err();
+        let message = error.to_string();
+        assert!(
+            message.contains("context remains too large after compaction"),
+            "{message}"
+        );
+        assert!(
+            message.contains("fork from an earlier message"),
+            "{message}"
+        );
+        assert!(message.contains("reset the session"), "{message}");
+        assert!(message.contains("start a new session"), "{message}");
+        assert!(
+            !message.contains("reduce input or compact history"),
+            "{message}"
+        );
+        assert!(provider.requests.lock().is_empty());
     }
 
     /// A handoff summary is a billed model call: its final usage chunk must reach
