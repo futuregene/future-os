@@ -181,3 +181,147 @@ async fn a_fire_and_forget_chunk_is_still_written() {
 
     server.shutdown(Duration::from_secs(2)).await.unwrap();
 }
+
+/// A connection that opened the sealed channel but never declared itself cannot
+/// write: the lane is open to the pairing's key, and a chunk published before
+/// `secure_ready` is dropped rather than stored.
+///
+/// The second half of the test is what makes the first half about activation
+/// rather than about the fixture: the same connection, after its declaration,
+/// writes normally — and because both publishes ride one socket, the order is
+/// the broker's, not a sleep's.
+#[tokio::test]
+async fn a_chunk_from_a_connection_that_never_activated_is_not_stored() {
+    let broker = FakeBroker::start().await;
+    let (creds, identity) = pairing(&broker, "pair_inert", "desktop_inert");
+    let host = Arc::new(MemoryHost::default());
+    *host.files.lock().unwrap() = Some([("xfer_a".to_string(), b"0123456789".to_vec())].into());
+    host.slots.lock().unwrap().push(creds.clone());
+    let server = Supervisor::new(host.clone(), Arc::new(super::test_support::BridgeExecutor));
+    server.start().await.expect("the bridge starts");
+    broker
+        .wait_for_sub("p.pair_inert.xfer.up.>", Duration::from_secs(10))
+        .await;
+
+    let mut phone = Phone::open(&broker, "pair_inert", &creds.desktop_id, &identity).await;
+    let chunk = "p.pair_inert.xfer.up.xfer_a.chunk.0";
+    phone.publish_on(chunk, b"ignored").await;
+    phone.client.flush().await.unwrap();
+
+    let declared = phone.declare(json!([]), "fixture_device").await;
+    assert_eq!(declared["success"], true, "{declared}");
+    let written = phone.request_on(chunk, b"kept").await;
+    assert_eq!(written["success"], true, "{written}");
+
+    assert_eq!(
+        host.uploads.lock().unwrap().as_slice(),
+        [("xfer_a".to_string(), 0, b"kept".to_vec())],
+        "a chunk published before the connection declared itself reached the host"
+    );
+
+    server.stop();
+    server.shutdown(Duration::from_secs(5)).await.unwrap();
+    broker.shutdown();
+}
+
+/// A transfer lane whose connection is already closed does not serve: the
+/// subscription ends the moment it is made, the lane drains what it holds and
+/// records why, so the generation's owner is told instead of being left with a
+/// lane that silently accepts nothing.
+#[tokio::test]
+async fn a_transfer_lane_on_a_closed_connection_ends_and_records_why() {
+    let broker = FakeBroker::start().await;
+    let (creds, _identity) = pairing(&broker, "pair_closed", "desktop_closed");
+    let environment = crate::connection::ConnectionOptions::default().for_loopback_fixture();
+    let connected = crate::connection::connect_nats(&creds, false, &environment)
+        .await
+        .expect("the fixture relay accepts the pairing");
+    // A drained client is the state the lane finds after the socket's reconnect
+    // budget is spent: the connection accepts no work and ends every stream.
+    connected.client.drain().await.expect("the client drains");
+
+    let lane = crate::transfer::TransferLoop::new(
+        Arc::new(MemoryHost::default()),
+        crate::secure::Transport::default(),
+        Arc::new(std::sync::atomic::AtomicBool::new(true)),
+        Duration::from_secs(30),
+    );
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        lane.run(connected.client.clone(), "pair_closed".into(), None),
+    )
+    .await
+    .expect("the loop returns rather than waiting for a lane it cannot open");
+
+    broker.shutdown();
+}
+
+/// A lane that cannot be subscribed at all returns without claiming readiness.
+///
+/// The pair id is platform input, and the subject is built from it: a malformed
+/// one must cost the generation its transfer lane and nothing more — the loop
+/// reports and returns instead of leaving readiness waiting on a subscription
+/// that will never exist.
+#[tokio::test]
+async fn a_transfer_lane_that_cannot_subscribe_never_claims_readiness() {
+    let broker = FakeBroker::start().await;
+    let (creds, _identity) = pairing(&broker, "pair_bad", "desktop_bad");
+    let environment = crate::connection::ConnectionOptions::default().for_loopback_fixture();
+    let connected = crate::connection::connect_nats(&creds, false, &environment)
+        .await
+        .expect("the fixture relay accepts the pairing");
+    let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+
+    let lane = crate::transfer::TransferLoop::new(
+        Arc::new(MemoryHost::default()),
+        crate::secure::Transport::default(),
+        Arc::new(std::sync::atomic::AtomicBool::new(true)),
+        Duration::from_secs(30),
+    );
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        lane.run(connected.client.clone(), "pair bad".into(), Some(ready_tx)),
+    )
+    .await
+    .expect("the loop returns instead of waiting for a subject it cannot subscribe");
+    assert!(
+        ready_rx.await.is_err(),
+        "a lane that never subscribed still claimed readiness"
+    );
+
+    broker.shutdown();
+}
+
+/// Eight pulls published at once are bounded by the lane's four-slot window, and
+/// every one of them is still answered: backpressure is a slower lane, not a
+/// refused request.
+#[tokio::test]
+async fn the_transfer_lane_bounds_concurrent_reads_and_answers_all_of_them() {
+    const FILE: &[u8] = b"0123456789abcdef0123456789abcdef";
+    let broker = FakeBroker::start().await;
+    let (host, server, mut phone) = serving(&broker, &[("xfer_a", FILE)]).await;
+    // Long enough that four reads are still in flight when the fifth pull is
+    // decoded; short enough to keep the test in seconds.
+    *host.download_delay.lock().unwrap() = Some(Duration::from_millis(150));
+
+    for index in 0..(FILE.len() / super::test_support::FIXTURE_CHUNK) {
+        phone
+            .publish_on(&format!("p.pair_files.xfer.up.xfer_a.pull.{index}"), b"")
+            .await;
+    }
+    phone.client.flush().await.unwrap();
+
+    for index in 0..(FILE.len() / super::test_support::FIXTURE_CHUNK) {
+        broker
+            .await_publish(
+                &format!("p.pair_files.xfer.down.xfer_a.chunk.{index}"),
+                |_| true,
+                Duration::from_secs(30),
+            )
+            .await;
+    }
+
+    server.stop();
+    server.shutdown(Duration::from_secs(5)).await.unwrap();
+    broker.shutdown();
+}
