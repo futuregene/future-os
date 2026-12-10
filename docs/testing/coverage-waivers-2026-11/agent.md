@@ -1796,12 +1796,50 @@ and the "did not advance" guard), `850-851` (mapping a replayed event fails) and
 filter returning false). The first is the known harness class; the middle ones are `spawn_blocking`
 failure arms without an injectable seam; `469` and `864` are the two real candidates left.
 
-## Waived (256 rows, re-derived from `final29.info`)
+## 2026-12 round 30: the merge a legacy run commit owes the user
+
+**The arm.** A run commits the `session_info` it froze at run *start*, so a setting changed while the run
+was in flight (model, thinking level, name, cwd, auto-compaction, the system prompts) is silently reverted
+on disk unless the commit re-merges the authoritative row first. The canonical format does not need that
+merge — `commit_run_entries_synced` projects the entry through the run-metadata whitelist and patches the
+thin metadata — so the merge exists only for stores written before the canonical format, and it had never
+run: every earlier test of this contract used a canonical fixture. Closed `persistence.rs:757-765` (9
+rows).
+
+**The assertion is the user-visible guarantee, on both formats.** The test seeds a pre-canonical store
+(`seed_legacy_fixture` + `bind_legacy_events`), commits a stale run-start `session_info` beside a terminal
+marker, and asserts the written row carries the mid-run values **and** the commit's own token counters.
+A control runs the same scenario on a canonical store and asserts the same guarantee — reached by the other
+route. That control is what caught my first draft: I had written it to assert the arms *differ*
+(`thinking_level` staying `"low"` on canonical), and it failed with `"high"`. The canonical commit does not
+merge history, but the user-visible outcome is identical, so the honest claim is the guarantee, not a
+difference; the falsifier for "this arm is legacy-only" is the `storage_format` premise the test asserts
+outright (`!= FORMAT_VERSION`, and `==` for the control).
+
+**W26 (1 row).** `766` closes the `if let Some(target_info)` arm; `763-765` and `767` read 1 in the same
+run. Registered as a brace artifact with the falsifier that a 0/0 pair around it, or a body reading 1 with
+the brace still 0 after a re-anchor, means the mapping moved.
+
+**Measurement.** `quick30.info` reads `DA:0` **1712** over 99858 executable rows, `hit` 98146, **98.286 %**;
+`session/persistence.rs` closed **9** `[757-765]`, opened 0. Band: `mcp_storage.rs:655` and
+`database/wal.rs:138` closed, `llm/mod.rs:634` opened — untouched files — so **this round's attributable
+count is 9**, against a net of 10. Waivers 250 + arms 7 = **257**; **1455** open.
+
+**A flake I could not pin, and did not pin on myself.** Round 29 reported
+`session_lifecycle_tests::session_lists_do_not_wait_for_a_busy_session_command_lock` failing under sibling
+load. This round it did not fail in two consecutive full-suite runs at load 10-22 (155.05 s and 167.51 s,
+3315 passed). Reproduction matrix so far: 0/12 standalone, 0/6 with that module alone, 0/2 full suite
+under load, but 3 failures across the round-29 runs including one with my change stashed. The live
+hypothesis is the per-state `Weak` streaming registry collapsing when a concurrent test registers the same
+session id; that is not proven, and the mechanism section is therefore marked as a hypothesis rather than
+a finding.
+
+## Waived (257 rows, re-derived from `quick30.info`)
 
 The header number is no longer the sum of the `lines` column: it is what the two checkers read out of
-the lcov. `waiver-check.py` re-derives **249** dark rows (W1–W23 = 237, W24 = 9, W25 = 3) and
-`arms-check.py` re-derives **7** for the assertion-arm class (row 11), so 249 + 7 = **256** of 1722
-`DA:0` rows are exempted on macOS and **1481** are open. W21 was withdrawn this round because a landed
+the lcov. `waiver-check.py` re-derives **250** dark rows (W1–W23 = 237, W24 = 9, W25 = 3, W26 = 1) and
+`arms-check.py` re-derives **7** for the assertion-arm class (row 11), so 250 + 7 = **257** of 1712
+`DA:0` rows are exempted on macOS and **1455** are open. W21 was withdrawn in round 28 because a landed
 test covers its eight rows. Round 26 added no waiver: its nine rows were closed by a test.
 Round 25 added W23 (1 row, the format probe behind a dead db
 worker) and closed 7 rows with a test. Round 24 added no waiver: its seven rows were closed by a test

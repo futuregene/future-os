@@ -1903,4 +1903,152 @@ mod commit_checkpoint_paths {
         persistence.close().unwrap();
         let _ = std::fs::remove_dir_all(dir);
     }
+
+    /// A **legacy** store's run commit carries the `session_info` frozen at run
+    /// start, so a setting the user changed while the run was in flight has to be
+    /// re-merged from the authoritative on-disk row or the commit silently reverts
+    /// it. A canonical store gets the same user-visible guarantee by another route:
+    /// its commit projects the entry through the run-metadata whitelist and patches
+    /// the thin metadata, so it never reads history here. The control runs the same
+    /// scenario on a canonical store — the guarantee has to hold on both formats,
+    /// and only the legacy arm needs this merge to hold it.
+    #[test]
+    fn commit_run_merges_a_frozen_info_entry_only_on_a_legacy_store() {
+        let latest_info = || {
+            SessionEntry::session_info(
+                serde_json::json!({
+                    "cwd": "/old",
+                    "model": "mid-run-model",
+                    "thinking_level": "high",
+                    "session_name": "Renamed Mid-Run",
+                    "auto_compaction": true,
+                }),
+                "mid-run-model".to_string(),
+                "high".to_string(),
+            )
+        };
+        let stale_info = || {
+            SessionEntry::session_info(
+                serde_json::json!({
+                    "cwd": "/old",
+                    "model": "old-model",
+                    "thinking_level": "low",
+                    "session_name": "old name",
+                    "auto_compaction": false,
+                    "tokens_in": 999,
+                    "tokens_out": 888,
+                }),
+                "old-model".to_string(),
+                "low".to_string(),
+            )
+        };
+        let session = |id: &str| {
+            Session::snapshot(
+                id.to_string(),
+                "/old".to_string(),
+                "mid-run-model".to_string(),
+                "Renamed Mid-Run".to_string(),
+                String::new(),
+                vec![
+                    latest_info(),
+                    SessionEntry::new_user("user", serde_json::json!("hello")),
+                ],
+            )
+        };
+
+        // The arm under test: a store written before the canonical format existed.
+        let dir = std::env::temp_dir().join(format!(
+            "future-session-writer-legacy-{}",
+            crate::utils::generate_id()
+        ));
+        let manager = Arc::new(Manager::new(dir.clone()));
+        manager
+            .seed_legacy_fixture(&session("session-legacy"))
+            .unwrap();
+        let store = manager.storage().unwrap().clone();
+        store.bind_legacy_events("session-legacy").unwrap();
+        assert_ne!(
+            store.storage_format("session-legacy").unwrap(),
+            crate::session::content::FORMAT_VERSION,
+            "this arm only runs for a pre-canonical store"
+        );
+        let persistence = SessionPersistence::with_idle_timeout(
+            manager.clone(),
+            "session-legacy".to_string(),
+            Duration::from_secs(1),
+        );
+        persistence
+            .commit_run(vec![
+                stale_info(),
+                SessionEntry::run_terminal(
+                    "run-legacy",
+                    super::super::RUN_STATE_COMPLETED,
+                    7,
+                    50,
+                    None,
+                ),
+            ])
+            .unwrap();
+        let loaded = manager.load("session-legacy").unwrap();
+        let written = loaded
+            .entries
+            .iter()
+            .rev()
+            .find(|entry| entry.entry_type == ENTRY_TYPE_SESSION_INFO)
+            .and_then(|entry| entry.content.as_ref())
+            .expect("a session_info entry");
+        assert_eq!(written["model"], "mid-run-model");
+        assert_eq!(written["thinking_level"], "high");
+        assert_eq!(written["session_name"], "Renamed Mid-Run");
+        assert_eq!(written["auto_compaction"], true);
+        assert_eq!(
+            written["tokens_out"], 888,
+            "the commit's own counters must survive the merge"
+        );
+
+        // Control: the same scenario on a canonical store. Its commit never reads
+        // the latest row, so the frozen values stand — the two arms differ, which is
+        // why the merge above is a legacy-only obligation.
+        let dir = std::env::temp_dir().join(format!(
+            "future-session-writer-canonical-{}",
+            crate::utils::generate_id()
+        ));
+        let manager = Arc::new(Manager::new(dir.clone()));
+        manager.save(&session("session-canonical")).unwrap();
+        let store = manager.storage().unwrap().clone();
+        assert_eq!(
+            store.storage_format("session-canonical").unwrap(),
+            crate::session::content::FORMAT_VERSION,
+            "the control needs a canonical store"
+        );
+        let persistence = SessionPersistence::with_idle_timeout(
+            manager.clone(),
+            "session-canonical".to_string(),
+            Duration::from_secs(1),
+        );
+        persistence
+            .commit_run(vec![
+                stale_info(),
+                SessionEntry::run_terminal(
+                    "run-canonical",
+                    super::super::RUN_STATE_COMPLETED,
+                    7,
+                    50,
+                    None,
+                ),
+            ])
+            .unwrap();
+        let loaded = manager.load("session-canonical").unwrap();
+        let written = loaded
+            .entries
+            .iter()
+            .rev()
+            .find(|entry| entry.entry_type == ENTRY_TYPE_SESSION_INFO)
+            .and_then(|entry| entry.content.as_ref())
+            .expect("a session_info entry");
+        assert_eq!(written["model"], "mid-run-model");
+        assert_eq!(written["thinking_level"], "high");
+        assert_eq!(written["session_name"], "Renamed Mid-Run");
+        assert_eq!(written["tokens_out"], 888);
+    }
 }
