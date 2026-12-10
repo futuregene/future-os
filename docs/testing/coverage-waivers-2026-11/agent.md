@@ -3950,3 +3950,166 @@ those files carrying a class, a mechanism and a positive control; the home-redir
 both sides — RAII restore under one process-wide lock, and a refusal fixture whose uncondition holds
 whatever a concurrent sibling does — with the withdrawn fusion assertion restored and three
 consecutive green `--lib` runs behind it.
+
+
+## 2026-12 round 37: 35 attributable rows, with the baseline re-anchored before subtraction
+
+### 1. The r36 headline and the delivered classifier are not the same measurement
+
+The starting instruction quoted **1 409 / 51 718**. That is r36's 12-target reading at `63f87109d`,
+not the result of running the delivered tree and classifier again. This round therefore measured
+before and after itself, on `1a4631ce7` and then on `443b74c90`, with rustc 1.99.1, macOS arm64,
+`HOME=target/test-home`, `ulimit -n 8192`, all `CARGO*` target overrides and `RUSTFLAGS` unset, and no
+ignored tests. Every quoted lcov was produced with `--repo` pointing at this worktree.
+The original `target/cov37-before` and `target/cov37-final` raw files were removed by an external
+`target/` cleanup after the paired counts and row diffs above had been recorded; this section is the
+durable account of those sets. A later independent `--lib` repeat on the delivered tree is preserved
+outside `target/` as `coverage/2026-12/agent2r37/repeat-lib.{info,json,log}` and is green at 3 344
+passed / 0 failed / 7 ignored. It reads 1 532 / 51 692 (three rows of the known band above the paired
+after), and **all 35 directly attributable rows are covered in it**. Recompute that repeat with
+`python3 scripts/coverage/line-classes.py --default coverage/2026-12/agent2r37/repeat-lib.info
+--filter agent/src --repo /Users/geilige/future-os/.worktrees/cov2-agent37 --per-file --json
+coverage/2026-12/agent2r37/repeat-lib.json`. The repeat corroborates the named rows; it does not replace
+the paired before/after reading with a more convenient one.
+
+| reading | before | after | delta | coverage after |
+|---|---:|---:|---:|---:|
+| **`--lib`, current classifier (the main metric)** | **1 563 / 51 692** | **1 529 / 51 692** | **−34** | **97.042 %** |
+| 12 targets, current classifier (comparable with r36's shape) | 1 394 / 51 696 | 1 360 / 51 696 | −34 | 97.369 % |
+| 12 targets, r36's archived classifier | 1 395 / 51 718 | 1 361 / 51 718 | −34 | 97.369 % |
+
+The default `--lib` runs were complete and green: before **3 335 passed, 0 failed, 7 ignored**; after
+**3 344 passed, 0 failed, 7 ignored**. All ten integration targets and `--bins` were also green in both
+12-target runs. No `--include-ignored` run feeds any number above.
+
+The baseline discrepancy has two mechanical parts. First, `63f87109d..1a4631ce7` changed the
+classifier: `cfg(all(test, ...))` and attribute runs are now read in full. On **the same new before
+lcov**, the old classifier reads 1 395 / 51 718 and the current one 1 394 / 51 696; their missed-line
+sets differ only by `session/database/mod.rs:109`, which is test-only, and 22 executable rows leave
+the production denominator with that span. Reclassification is not coverage and is not in the 35-row
+claim below.
+
+Second, that commit range added tests after r36's measurement: the broker marker/shell/response cases
+close `mcp_broker.rs:46,50,164,246`, and the child participant case closes
+`session_prompt.rs:1560-1565`. Those ten rows are already covered in this round's **before** set and
+receive no round-37 credit. The remaining four rows between the historical 1 409 and the
+old-classifier before 1 395 cannot be compared line for line because `r36f2.info` is not present in
+this checkout or the other project-local coverage directories searched. They are reported as an
+unreproduced historical band, not silently called closures. The arithmetic is explicit:
+**1 409 − 10 post-measurement rows − 4 unreproduced historical rows − 34 measured net rows = 1 361**
+under the old classifier.
+
+### 2. What the new default-run tests close
+
+There are **35 directly attributable rows**. The whole-lane before/after sets contain 38 closed and
+four opened rows; the other three closures are not claimed, and the four openings remain OPEN. The
+35-row claim is the following named set, not `38 - 4` reverse-engineered from the headline.
+
+| rows | count | default test and behaviour asserted |
+|---|---:|---|
+| `sandbox/mcp_storage.rs:585-587,589` | 4 | `removing_a_legacy_registry_twice_is_idempotent`: the second unlink accepts `NotFound`; `a_legacy_registry_directory_is_not_unlinked_as_a_file`: a directory at `mcp.json` returns the other OS error and is left intact |
+| `agent/run_loop.rs:1152-1153` | 2 | `run_fills_empty_tool_id_for_segmented_storage`: an empty start id is regenerated, and the tool result joins that id |
+| `agent/run_loop.rs:2078` | 1 | `a_fusion_only_parent_preserves_its_question_as_an_answer_only_run`: cancellation after the closed fusion call returns the interrupted result |
+| `rpc/session.rs:1019` | 1 | `an_ephemeral_edit_updates_the_queue_without_a_durable_receipt`: stopping the ephemeral run creates no stop-marker thread |
+| `rpc/session_prompt.rs:639` | 1 | the same test corrects the in-memory queued run and proves no durable receipt exists |
+| `rpc/session_prompt.rs:1365` | 1 | `a_fusion_only_parent_preserves_its_question_as_an_answer_only_run`: with only the fusion tool, the store records `input.answer_only=true` and the preserved parent question |
+| `rpc/session_prompt.rs:1984` | 1 | `a_reply_with_a_choice_card_marks_the_run_terminal`: a completed reply ending in a valid card writes `offers_choice=true` |
+| `session/compaction_ops.rs:18-23,26,28-29` | 9 | `legacy_finish_refuses_changed_input_and_a_non_pending_receipt`: every legacy input entry feeds the digest and a changed digest cannot commit |
+| `session/compaction_ops.rs:101-106,108-110` | 9 | the same test refuses non-pending state; `legacy_finish_commits_entry_and_receipt_then_replays_without_duplicating`: entry plus receipt commit atomically and replay is idempotent |
+| `session/compaction_ops.rs:118-123` | 6 | `legacy_fail_marks_the_started_receipt_failed`: the started legacy row becomes failed and keeps the provider's reason |
+
+`run_fills_empty_tool_id_from_delta` remains as a separate non-segmented positive control for
+`run_loop.rs:1316`. An intermediate version had replaced rather than supplemented it, opening 1316;
+the final tree restores it and the final line set does not contain that regression.
+
+The four non-attributed openings are `mcp_storage.rs:458,460,462` (the temp-file creation diagnostic
+closure) and `session/content/journal.rs:399` (the `stage_named(...)?` continuation). The three
+non-attributed closures are `mcp_storage.rs:655` and `session/content/stream.rs:172-173`. No test in
+this round targets those six mechanisms; they are the lane's known attribution band. In particular,
+`journal.rs:399` stays OPEN with `prompt_text_run_completes_and_persists` as the ordinary successful
+staging control, and the three `mcp_storage` rows stay in the C table below.
+
+### 3. Terminal state of the named sandbox rows
+
+Everything below is **C and still OPEN**: C records a mechanism and a positive control, not a waiver
+and not coverage. The marker arms and the stat-side 16 MiB arm were already closed before this round,
+so they are not in the table.
+
+| `file:line` | mechanism | positive-control default test |
+|---|---|---|
+| `sandbox/mcp_broker.rs:109` | closing brace of the listener task; the accept/request body is covered and only the block attribution is dark | `authenticates_calls_and_registers_in_the_supplied_home` |
+| `sandbox/mcp_storage.rs:229` | `Err(error) => return Err(error)` while opening the registry directory; no injected open error | `a_home_that_is_a_regular_file_cannot_hold_a_registry` |
+| `sandbox/mcp_storage.rs:282,284,286-287` | `format!` argument rows for `could not remove migrated registry …`; evaluated only when unlink fails | `a_legacy_registry_directory_is_not_unlinked_as_a_file` |
+| `sandbox/mcp_storage.rs:302-303` | truncated legacy-path/error arguments of the migration warning; lazy diagnostic evaluation | `an_unreadable_legacy_sandbox_registry_is_retained_and_reported` |
+| `sandbox/mcp_storage.rs:419` | `unreachable!("MCP registrations cannot exhaust alias suffixes")`; the unbounded suffix space makes this a construction guard | `migration_preserves_both_sandbox_layouts_and_their_collisions` |
+| `sandbox/mcp_storage.rs:458,460,462` | temp-file creation `map_err` closure and its path argument rows; no failing temp-file seam | `mutations_share_one_file_and_protect_ordinary_registrations` |
+| `sandbox/mcp_storage.rs:470,472,474` | registry-directory `sync_all` `map_err` closure and its path argument rows; no failing sync seam | `mutations_share_one_file_and_protect_ordinary_registrations` |
+| `sandbox/mcp_storage.rs:514` | the directory must be swapped for a non-directory between provisioning and `RegistryDirectory::open` | `a_directory_named_through_its_own_parent_component_is_refused` |
+| `sandbox/mcp_storage.rs:535` | **second** oversize guard: stat said at most 16 MiB, but the file grows before/during `take(limit+1).read_to_end`; the existing sparse-file test drives only `metadata.len() > limit` at 531 | `a_legacy_registry_above_the_byte_cap_is_refused_without_reading_it` |
+| `sandbox/mcp_storage.rs:656` | directory creation fails with something other than `AlreadyExists`; no race-free permission-independent injection | `a_home_that_is_a_regular_file_cannot_hold_a_registry` |
+
+### 4. Terminal state of `rpc/session_prompt.rs` — 48 OPEN rows
+
+| `file:line` | mechanism | positive-control default test |
+|---|---|---|
+| `rpc/session_prompt.rs:525` | closing brace after the successful supersede cancellation block | `supersede_interrupts_active_run_and_queues_successor` |
+| `rpc/session_prompt.rs:657,661` | `replace_queued_receipt_input` returned a persistence error and the warning must retain the older durable words; no failure seam on this call | `an_edited_queued_prompt_is_corrected_where_it_waits` |
+| `rpc/session_prompt.rs:703,706-709` | `queued_runs_parked` info call and lazily collected run ids require both an interested subscriber and a nonempty automatic `park_stale` result | `a_parked_prompt_starts_only_when_released` |
+| `rpc/session_prompt.rs:799,802` | activation failed **and** cancelling its durable receipts failed; the closing brace is attributed to that cold arm | `enqueue_prompt_releases_active_when_scheduled_start_fails` |
+| `rpc/session_prompt.rs:1028` | closing brace of the parent-image candidate closure after a successful image add | `a_fusion_parent_freezes_the_images_its_panel_may_need` |
+| `rpc/session_prompt.rs:1139` | closing brace of the nonempty coalesced-id metadata arm | `coalescing_follow_ups_fold_into_one_run_in_queue_order` |
+| `rpc/session_prompt.rs:1151` | `None => (None, None)` when no queued user message exists; ordinary submissions take `Some` | `prompt_text_run_completes_and_persists` |
+| `rpc/session_prompt.rs:1425` | segmented save callback returns immediately because persistence already failed | `a_run_abandoned_by_persistence_still_sends_a_terminal` |
+| `rpc/session_prompt.rs:1432` | `_ => None` inside the tool-result block search; fixture tool messages contain only the matching `ToolResult`, so this closure arm has no input | `prompt_tool_run_executes_and_records_tool_result` |
+| `rpc/session_prompt.rs:1442` | closing brace of the successful tool-result entry-id handoff | `prompt_tool_run_executes_and_records_tool_result` |
+| `rpc/session_prompt.rs:1479,1487` | segmented and legacy append-failure logging rows; successful append paths are covered, and the error-only attribution is not | `prompt_persist_failure_aborts_run_with_error` |
+| `rpc/session_prompt.rs:1772-1778,1780` | `abandon_run_for_persistence` plus its return after the run has completed with a stored persistence error | `a_run_abandoned_by_persistence_still_sends_a_terminal` |
+| `rpc/session_prompt.rs:2007` | closing brace of terminal-content assembly after all token fields were inserted | `prompt_text_run_completes_and_persists` |
+| `rpc/session_prompt.rs:2023-2024` | canonical `commit_run` failure returns `canonical run commit failed …`; the warning is in the cold error arm | `a_failed_durability_fence_marks_run_degraded_without_compaction` |
+| `rpc/session_prompt.rs:2028-2039,2041-2042` | the full-history healing rewrite requires a **pre-canonical** session whose append-only commit was refused; current admission migrates first | `prompt_mid_run_append_failure_heals_via_full_rewrite` |
+| `rpc/session_prompt.rs:2116-2117` | `publish_committed_terminal` fails after the durable commit, causing persistence degradation and an error log | `prompt_text_run_completes_and_persists` |
+| `rpc/session_prompt.rs:2126` | settled event-worker retirement returns either join or worker error | `later_runs_retire_the_journals_of_settled_older_runs` |
+| `rpc/session_prompt.rs:2191` | the final journal drain itself fails and emits `could not drain the event journal at completion` | `a_failed_durability_fence_marks_run_degraded_without_compaction` |
+| `rpc/session_prompt.rs:2702` | `JoinError::is_cancelled()` selects `TerminalCommitAbort::Cancelled`; test cancellation is currently recognized before `from_join`, while the panic arm is the positive control | `prompt_persistence_commit_panic_marks_degraded` |
+
+### 5. Terminal state of `agent/run_loop.rs` — 39 OPEN rows
+
+| `file:line` | mechanism | positive-control default test |
+|---|---|---|
+| `agent/run_loop.rs:363-364,735-737,756,758,1387-1388,1431-1432,1494-1495,1687-1688,1969-1970,2041-2042,2052-2053,2066-2068,2070-2071,2141-2142` (28 rows) | tracing argument/closure rows evaluated only for an interested subscriber with the corresponding field enabled; this is lazy-field attribution, not 28 separate behaviours | `verbose_log_fields_are_evaluated_for_a_tool_turn_and_a_final_turn`; `run_verbose_completion_logs_usage_details` |
+| `agent/run_loop.rs:609` | automatic semantic summary returns `InvalidSummary`/`SummaryFailed`, so the current projection is retained | `automatic_c3_falls_back_to_evidence_when_the_summary_fails` |
+| `agent/run_loop.rs:660` | first-action reminder must be appended as a new block because the user's last block is not text | `fusion_policy_reaches_the_provider_and_does_not_leak_to_an_ordinary_run` |
+| `agent/run_loop.rs:824` | `stream_model` itself returns an error containing `[FUSION_STAGE_TIMEOUT]`; the ordinary retry path does not take this return | `a_silent_fusion_stage_fails_as_a_stage_timeout` |
+| `agent/run_loop.rs:964` | provider-limit compaction returns `Unchanged` with a live recovery ticket, so `ticket.fail("no progress after provider limit")` runs | `provider_limit_unchanged_with_empty_messages_fails_no_progress` |
+| `agent/run_loop.rs:1997` | closed-fusion routing completes without exactly one required fusion call and returns `[FUSION_ROUTING_FAILED]` | `a_closed_run_refuses_to_restart_its_discussion_with_tool_calls` |
+| `agent/run_loop.rs:2122` | closing brace of the optional delivered-message save callback | `a_closed_fusion_run_delivers_the_moderator_answer_as_its_own_turn` |
+| `agent/run_loop.rs:2347,2349-2350,2353-2354` | a provider reports cached tokens above prompt tokens, so the warning fields and debug assertion evaluate; all fixtures keep the invariant | `one_request_reporting_usage_three_times_is_counted_once` |
+
+### 6. Terminal state of `session/compaction_ops.rs` — 30 OPEN rows
+
+| `file:line` | mechanism | positive-control default test |
+|---|---|---|
+| `session/compaction_ops.rs:53-81` (29 rows) | the old claim body after the existence check. `claim_compaction` first calls `ensure_execution_allowed`; a real legacy session is migrated to `FORMAT_VERSION` and takes `claim_segmented_checkpoint`, while an unknown session reaches only `session does not exist` at 52. Consequently the legacy hash/key/cache/failed/indeterminate/insert continuation has no current production caller | `claiming_a_legacy_session_converts_it_before_choosing_a_receipt_store`; `claiming_an_unknown_session_and_finishing_nothing_are_refused` |
+| `session/compaction_ops.rs:107` | closing brace of `if let Some(entry)` after the successful legacy insert; lines 106 and 108 are covered and only the brace is dark | `legacy_finish_commits_entry_and_receipt_then_replays_without_duplicating` |
+
+The legacy finish/fail rows outside this table are covered by real database state and production method
+calls, not by a `*_for_test` forwarder. No production line was deleted and no test-support seam was
+removed.
+
+### 7. Terminal state of `rpc/commands/settings.rs` — 42 OPEN rows
+
+| `file:line` | mechanism | positive-control default test |
+|---|---|---|
+| `rpc/commands/settings.rs:12-14,17-19` | `probe_unavailable` and `windows_probe_unavailable` are serialization fallbacks; both probe products are scalar-only structs whose `serde_json::to_value` cannot fail | `sandbox_probe_commands_answer_with_the_host_product` |
+| `rpc/commands/settings.rs:28-31` | `handle_probe_sandbox` error arm. On this macOS build `platform_sandbox_probe_product` constructs `Ok` unconditionally | `sandbox_probe_commands_answer_with_the_host_product` |
+| `rpc/commands/settings.rs:40` | Windows host probe diagnostic warning. The non-Windows product is `platform_not_windows` with `diagnostic()==None` | `sandbox_probe_commands_answer_with_the_host_product` |
+| `rpc/commands/settings.rs:48-51` | Windows probe `Err` arm; only the Windows cached probe can produce it | `sandbox_probe_commands_answer_with_the_host_product` |
+| `rpc/commands/settings.rs:58-61` | successful Windows capability reset; non-Windows deterministically returns `Unsupported` and takes the covered error arm | `sandbox_probe_commands_answer_with_the_host_product` |
+| `rpc/commands/settings.rs:357-359,363-367` | `std::thread::Builder::spawn` fails for manual compaction, so flags/request state are reset and the error is returned; no safe deterministic OS-resource failure injection | `compact_empty_session_returns_async_ack` |
+| `rpc/commands/settings.rs:627-631` | sandbox-tier request fails because the platform probe itself failed; unavailable on this macOS probe implementation | `set_sandbox_policy_applies_tier` |
+| `rpc/commands/settings.rs:634-641` | non-sandbox policy receives the synthetic `probe_failed` result after the same probe error | `set_sandbox_policy_downgrades_automatic_review_without_future_account` |
+| `rpc/commands/settings.rs:649-650` | requested sandbox tier falls back to manual because `/usr/bin/sandbox-exec` is absent; this host reports it available | `set_sandbox_policy_applies_tier` |
+
+No row in sections 3–7 is marked covered by this prose. They are the explicit OPEN residue after the
+35 test-earned closures, with no `#[ignore]` execution, production deletion or test-only forwarder used
+to improve the metric.

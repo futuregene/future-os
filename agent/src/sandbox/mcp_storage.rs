@@ -1203,6 +1203,36 @@ mod tests {
         assert!(legacy.exists(), "a refused registry is not deleted");
     }
 
+    /// Unlinking the migrated legacy file is idempotent: a concurrent cleaner
+    /// may already have removed it, and that is the same end state, not an
+    /// error. The second call is the positive control for the `NotFound` arm.
+    #[test]
+    fn removing_a_legacy_registry_twice_is_idempotent() {
+        let fixture = tempfile::tempdir().unwrap();
+        let path = fixture.path().join(CONFIG_FILE);
+        fs::write(&path, b"{\"servers\":{}}").unwrap();
+        let directory = RegistryDirectory::open(fixture.path()).unwrap();
+
+        directory.remove_config_file().unwrap();
+        assert!(!path.exists());
+        directory.remove_config_file().unwrap();
+    }
+
+    /// `NotFound` is harmless, but a directory occupying the filename is an
+    /// operator-visible error: unlinking it as though it were the migrated
+    /// registry must neither succeed nor recursively remove that directory.
+    #[test]
+    fn a_legacy_registry_directory_is_not_unlinked_as_a_file() {
+        let fixture = tempfile::tempdir().unwrap();
+        let path = fixture.path().join(CONFIG_FILE);
+        fs::create_dir(&path).unwrap();
+        let directory = RegistryDirectory::open(fixture.path()).unwrap();
+
+        let error = directory.remove_config_file().unwrap_err();
+        assert_ne!(error.kind(), io::ErrorKind::NotFound, "{error}");
+        assert!(path.is_dir(), "the unexpected directory is left alone");
+    }
+
     /// Migration re-reads the legacy body before deleting it. A writer that got
     /// there first must not lose its registration: the difference is reported so
     /// the next migration imports both.
