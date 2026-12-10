@@ -2761,3 +2761,17 @@ window — the largest single-window jump recorded in this ledger — so the hon
 statement is: **open fell 1 106 → 1 051 (−55), 7 of it this round's arm**, on a
 tree 347 lines larger. `switch` and `ignored` are unchanged, as they must be:
 those are properties of `#[ignore]` attributes, not of how much runs.
+
+### 23.6 The closing pair, and this time it held
+
+| run | result |
+|---|---|
+| `p16-2.log` | **2 565 passed / 0 failed / 15 ignored**, 507.10 s |
+| `p16-3.log` | **2 565 passed / 0 failed / 15 ignored**, 523.60 s |
+
+Two consecutive plain greens at this tip, after last round's single green and
+one red in another lane's reconnect test. Recorded because the difference
+matters: the earlier red was not "load" in the abstract — it was a test that
+waits for an event, and this pair is the evidence that the tree can deliver it
+twice running. The instrumented pass on the same tree is also green with no
+abort, so all three full-suite runs at `33ab793cc` agree.
