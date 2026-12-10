@@ -383,7 +383,9 @@ async fn an_event_published_while_the_relay_is_down_is_dropped_not_queued() {
         .expect("the event lane carries what was published after the relay returned");
     assert_eq!(body["sessionId"], json!("sess_live"), "{body}");
     assert!(
-        broker.published_on("p.pair_outage.evt.sess_dark").is_empty(),
+        broker
+            .published_on("p.pair_outage.evt.sess_dark")
+            .is_empty(),
         "an event published during the outage was buffered and published after it"
     );
 
