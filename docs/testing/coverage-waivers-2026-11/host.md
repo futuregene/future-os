@@ -3070,3 +3070,97 @@ profiles: after adding one test and rebuilding, the old `.profraw` files no long
 mapped to the new binary and `catalog.rs` read 83 → 405 until every `*.profraw`
 was deleted and the whole measurement re-run with a single binary. Never merge
 profiles across a rebuild.
+
+## 32. Round 31 — the measurement harnesses, measured (2026-12-10, tip `129cd8d2c`)
+
+**host/src 1 346 → 1 241 DA:0** (86 757 → 86 801 executable), measured on
+`HEAD:host` = `2818f462c63b24d3dfc432d775d832596dc607c2`, the tree §31 described.
+Ledger: `coverage/2026-12/host40/ledger.info`; recipe, ports and the profiling
+traps: `coverage/2026-12/host40/run.txt`.
+
+| file | exec | DA:0 | closed by |
+|---|---:|---:|---|
+| `remote_host/catalog.rs` | 806 → 839 | 5 → 2 | 145, 160, 339 |
+| `remote_host/latency_probe.rs` | 536 | 53 → 1 | the probe run for real |
+| `remote_host/session_files.rs` | 507 → 508 | 58 → 57 | 372 |
+| `remote_host/sync_measurement.rs` | 648 | 49 → 0 | the served probe, profiled on exit |
+
+### 32.1 The two cache legs the tests could not reach
+
+`145` and `160` close `if let Some(...)` in `sessions_catalog_cached` and
+`workspaces_cached`. Both are reached only when a snapshot exists and is **not
+served**. The existing tests had the legs — another pairing, and an aged read —
+but every read after their write leg saw a pending write: `sessions_catalog` and
+`workspaces` do **not** consume `CATALOG_DIRTY`, only the publisher's tick does
+(`remote_host/mod.rs:163`), so `catalog_dirty_peek()` was true and the cache
+block was skipped wholesale. One line each — take the flag where the tick takes
+it — and the assertions stay as they were.
+
+### 32.2 The shelf is never truncated
+
+`339` is the cursor walk's brace, reached only when the first shelf page still
+names a successor: more than the 100 rows one read carries.
+`a_windowed_catalogue_carries_a_shelf_larger_than_one_read` seeds 101 archived
+conversations and asserts each rides with the page, no row twice, and the page's
+live root is there. 1.31 s for the module.
+
+### 32.3 session_files 372: the link to a pipe
+
+The existing FIFO case creates the pipe directly (the non-symlink arm). 372 is
+the **symlink** arm: the link resolves inside the root, the escape check passes,
+and the target has no kind to report. Added to the same test; assertions
+unchanged.
+
+### 32.4 A server-shaped harness needs an exit, and that is a tool too
+
+`sync_measurement::serve_real_snapshot` accepts until stopped, and its runner
+stops it with SIGTERM (`scripts/measure/measure-sync-browser.py`,
+`probe.wait(timeout=1800)` then `terminate()`). Three mechanisms were measured
+before one worked:
+
+1. default disposition — the `.profraw` is **0 bytes** before and after SIGTERM:
+   the write runs at exit, and there is no exit;
+2. continuous mode (`-%c.profraw`, also with
+   `LLVM_PROFILE_SYNC_INTERVAL_SECONDS=5`) — the 2.5 MB file merges to **0 %**;
+3. an injected `__llvm_profile_write_file()` — cannot bind: `nm` shows
+   `t ___llvm_profile_write_file`, a **local** symbol.
+
+What works: a `DYLD_INSERT_LIBRARIES` shim whose SIGTERM handler calls `exit(0)`,
+so libc's atexit chain performs the write a normal exit would
+(`scripts/measure/flush-profile-on-term.c`, 30 lines, tracked so the
+recipe outlives `/tmp`). The binary, the harness and every
+assertion are unchanged; that run alone covers 922/1102 lines of the file, and
+merged it is **0 dark**. The same shim is what makes any long-running probe
+measurable, so it belongs in the recipe beside `cargo llvm-cov`.
+
+`latency_probe::measure_real_snapshot` needed no shim — it exits — but two
+preconditions: `RUST_MIN_STACK=33554432` (a debug build overflows the test
+thread otherwise, rc=134; the module's own `with_big_stack` comment says release
+frames are smaller, which is why the documented flow never saw it) and a command
+list the isolated store can answer. `measure_once` calls `business::execute` in
+**process**, so no Agent is involved; the address variable is asserted loopback
+only.
+
+### 32.5 What is left in these four files (all C)
+
+- `catalog.rs:959-960` — `assert_eq!` message parameters: evaluated on failure only.
+- `session_files.rs:302` — `DirEntry::file_type()` returned `Err`; fails only when
+  `d_type` is unknown **and** the follow-up stat fails. Not injectable through
+  `std::fs`; the same shape as line 300's `let Ok(entry) = entry else`. Positive
+  control: the other two skip paths in
+  `entries_that_are_neither_files_nor_directories_are_skipped` are measured.
+- `session_files.rs:882-963` — the `plain_directory_first_page_cost` ratio
+  harness, **4 of 5 runs red on this machine** (5.15-5.28 ms against a 1.87-2.08 ms
+  floor, bound 2.5x). Not widened; with the flaky lane (§31 C).
+- `latency_probe.rs:282` — an event whose `data` is not a JSON string. The Agent
+  only writes that field as a string, so reaching it needs a fabricated reply;
+  the parse is inline in `derive_content_request`. Positive control: the sibling
+  `continue`s (284, 287) are measured in the same loop.
+
+### 32.6 Two OPEN lines that trade places
+
+`agent_bridge/global_loop.rs:65` (`previous.stop()` when a second `begin` finds a
+live task) is dark in this run and was covered in §31's; `scheduler.rs:227` is the
+reverse. Both are timing races between a task's lifetime and the next call, so a
+single ledger carries one of them ±1. Neither is a regression and neither is
+fixed: they are OPEN, and a future run that shows both covered is luck, not work.
