@@ -165,11 +165,11 @@ async fn the_drain_reads_presence_and_control_channels_too() {
         }
     }
     assert!(
-        kinds.iter().any(|kind| *kind == super::PRESENCE_LANE),
+        kinds.contains(&super::PRESENCE_LANE),
         "the drain never took the presence lane: {kinds:?}"
     );
     assert!(
-        kinds.iter().any(|kind| *kind == super::STATE_LANE),
+        kinds.contains(&super::STATE_LANE),
         "the drain never took the state lane: {kinds:?}"
     );
     broker.shutdown();
