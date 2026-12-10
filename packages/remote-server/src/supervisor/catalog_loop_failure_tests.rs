@@ -114,9 +114,22 @@ async fn relay_gone(broker: &FakeBroker, client: &async_nats::Client) {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
     // The library reports the loss before it gives up its one reconnect, and a
-    // publish handed over in that window is buffered rather than refused. The
-    // state under test is the one after it: a socket nobody will reopen.
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    // publish handed over in that window is buffered rather than refused. A
+    // change-driven lane would record that packet as delivered and have no later
+    // publish on which to observe the final failure. Wait for the terminal
+    // condition itself: the handler has exited and its command queue refuses a
+    // send. A fixed delay cannot establish that on every platform.
+    while client
+        .publish("p.fixture.relay_gone", Vec::new().into())
+        .await
+        .is_ok()
+    {
+        assert!(
+            Instant::now() < deadline,
+            "the client kept accepting publishes after the relay went away"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
 }
 
 /// Wait until the lane has ended, which is what every `Err` arm of a publish in
