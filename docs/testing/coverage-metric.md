@@ -43,14 +43,21 @@ splits every `DA:` row into production and test-only:
 # the metric (default run only)
 python3 scripts/coverage/line-classes.py \
     --default coverage/2026-12/host-metric/default.info \
-    --filter host/src --json coverage/2026-12/host-metric/metric.json --per-file
+    --filter host/src --repo <a checkout of the measured SHA> \
+    --json coverage/2026-12/host-metric/metric.json --per-file
 
 # the auxiliary evidence: which production lines only the ignored run reached
 python3 scripts/coverage/line-classes.py \
     --default coverage/2026-12/host-metric/default.info \
     --with-ignored coverage/2026-12/host39/ledger.info \
-    --filter host/src --json coverage/2026-12/host-metric/ignored-only.json
+    --filter host/src --repo <a checkout of the measured SHA> \
+    --json coverage/2026-12/host-metric/ignored-only.json
 ```
+
+`--repo` matters: the classifier reads *source*, so it must read the tree the
+run measured, not whatever the checkout has become. Pointing it at a tree that
+moved after the run shifts the count (it cost 3 lines and 43 executable lines in
+the host re-anchor).
 
 `--filter` matches the lcov `SF:` path as a substring, exactly like
 `lcov-missed.py`. `SF:` paths point at whatever tree the run measured, so the
@@ -85,7 +92,20 @@ misclassifications it exists to catch is not a check.
 
 ## Lane numbers under this rule
 
-See the section *The metric under the 2026-12-10 rule* in each lane ledger
-(`docs/testing/coverage-waivers-2026-11/{host,tui}.md`), which carries the
-before/after set diffs and the run recipes. Lanes not yet re-anchored keep their
-previous numbers, labelled with the rule they were measured under.
+The two lanes that had grown apart are re-anchored; each ledger carries the run
+recipe and the set diff.
+
+| lane | old reading | metric (production `DA:0`) | production executable | coverage | test-only excluded | ignored-only production |
+|---|---|---:|---:|---:|---:|---:|
+| host (`46a80ec12`) | 1 346 (mixed run, all lines) | **2 208** | 36 135 | 93.890 % | 988 | 1 300 |
+| tui (`tui5/finalA.info`) | 872 all lines / 710 minus meters | **576** | 30 492 | 98.111 % | 296 | 0 |
+
+Host's number goes **up** because 1 300 production lines the round-29 hand-run
+ignored cases lit up are OPEN in the default suite — that is rule 2 working, not
+a regression. tui's number goes **down** because 296 of its 872 were test code,
+162 of them the meters it had already excluded and 134 ordinary test-module
+lines that the old arithmetic left in.
+
+Lanes not yet re-anchored (agent, rest, cli, tauri, web, mobile) keep their
+previous numbers, labelled with the rule they were measured under; they adopt
+this one at their next round, and a cross-lane total must not mix the two.

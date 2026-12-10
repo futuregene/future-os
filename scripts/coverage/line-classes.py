@@ -312,9 +312,10 @@ def main() -> int:
     ap.add_argument("--filter", default="src")
     ap.add_argument("--json")
     ap.add_argument("--per-file", action="store_true")
+    ap.add_argument("--repo", help="the tree the run measured (default: this checkout)")
     ap.add_argument("--self-test", action="store_true")
     args = ap.parse_args()
-    repo = Path(__file__).resolve().parents[2]
+    repo = Path(args.repo).resolve() if args.repo else Path(__file__).resolve().parents[2]
 
     if args.self_test:
         return self_test(repo)
