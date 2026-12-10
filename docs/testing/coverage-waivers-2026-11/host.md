@@ -2460,3 +2460,90 @@ in the file, including the 68 inside its two `#[ignore]` snapshot harnesses
 (2 882-2 920, 2 932-2 967) — the buckets put those in `ignored`, the table cannot.
 Two numbers for one file are not a contradiction, but only one of them is debt.
 Read the bucket, not the table, when choosing a target.
+
+## Round 21 — four OPEN rows turned into evidence, and the one that stayed open honestly
+
+Four arms this lane has carried as `OPEN — needs X` for many rounds were read
+against the code that gates them. Three are **unreachable by construction** and
+are now recorded as such, with the mechanism and the line that enforces it; one
+is reachable only through a race and stays open with its partner named.
+
+### `fusion.rs` 186-192, 366-377, 486-498, 1043-1051 — dead under policy v3
+
+Every one of these is the `Err` arm of `ctx.timeout(..)` / `step_timeout(..)`,
+and `Runtime::timeout` (`fusion/resilience.rs:241-250`) has exactly two ways to
+fail:
+
+1. `ensure!(!self.store.get(..)?.terminal(), "Fusion stopped")` — the row went
+   terminal between the claim and the call;
+2. `future_fusion::phase_timeout_ms` returning `Err`.
+
+Route 2 cannot happen at `GENERATION_POLICY_VERSION = 3`:
+
+- `phase_timeout_ms` (`orchestration/fusion/src/resilience.rs:254-261`) returns
+  `Ok(None)` on its **first** line whenever `config.inactivity_timeout_secs()`
+  is `Some`;
+- `inactivity_timeout_secs` (`orchestration/fusion/src/config.rs:79-81`) is
+  `(self.version >= 3).then_some(..)` — so at v3 it is *always* `Some`;
+- reaching the budget arithmetic needs `version < 3`, and `validate()`
+  (`config.rs:88-93`) refuses any non-zero `step_timeout_secs`/`run_timeout_secs`,
+  which is the only way `available` can reach zero;
+- a v2 configuration cannot be persisted to reach it either: `update_settings`
+  calls `upgrade_generation_policy()` **then** `validate()`
+  (`orchestration/fusion/src/store.rs:104-105`), which rewrites v2 to v3;
+- and a historical v2 row that escaped that rewrite fails `config.validate()?`
+  at `host/src/fusion.rs:161`, before `Runtime::new` exists — so it never
+  reaches a `timeout` call at all.
+
+That leaves route 1 for all five ranges: the run must go terminal inside a
+window that begins after the claim and ends at the next `timeout` call, with one
+`rpc(get_fusion_status)` await (line 162) as the only suspension point between
+them. A test cannot hit it without a seam that delays a reply until the test has
+cancelled the row — and a delayed reply is not something this lane's mock
+can express (`MockScript` has no per-command delay; `script_phase_reject*`
+answers immediately). So these rows are recorded as **unreachable without a
+delayed-reply seam**, which is a test-support gap, not product debt. That is
+narrower and more useful than the "budget reserve" wording they carried before:
+at v3 there is no wall deadline to reserve budget *for*.
+
+### `git_history.rs` 579-580 — a git-version arm, measured
+
+The `else if output.stderr.contains("does not have any commits")` fallback runs
+only if `git log --branches --remotes --tags` **fails** on an unborn branch.
+Measured on this machine (`git version 2.50.1 (Apple Git-155)`):
+
+```
+$ git init -q --initial-branch=main && git log --decorate=short --date-order \
+    --max-count=11 --pretty=format:%x1e%h --branches --remotes --tags --
+rc=0   stdout=0 bytes   stderr=(empty)
+```
+
+It **succeeds with empty output**, so `output.success` is true and the fallback
+is skipped. The row is therefore a compatibility arm for gits that error here,
+not dead code — and the behaviour it guards (an unborn branch reads as an empty
+log) is already asserted by `a_fresh_repository_has_a_name_and_no_commits`
+(`git_history/tests.rs:237`), which passes through the *success* side. It stays
+OPEN as version-conditional, with this measurement as the evidence.
+
+### `shadow_review/snapshot.rs` 458-461 — post-filter race
+
+`StageFailure::Ignored` is produced when `git add`'s stderr names ignored paths.
+`capture` runs `filter_ignored` first (`snapshot.rs:390`), so a path that is
+already ignored is dropped before staging; the arm is reachable only when a path
+becomes ignored **between** the check and the add — which is exactly what
+`396-402` exists to merge (a named path that the re-check did not see is added to
+`dropped`). A deterministic test would have to change `.gitignore` inside that
+window; the merge at 396-402 is the product's own answer to it and is covered by
+the round-trip tests. Recorded as a race pair, not a gap.
+
+### What was *not* taken, and why
+
+`remote/test_support.rs` 99 stays unclassified-but-named rather than covered:
+42 of its lines are `reconnect_secure_channel` (a NATS handshake that needs a
+broker and is exercised from the relay e2e harness), and the rest are the mock's
+own verb answers — a test that calls a mock and asserts its canned reply
+measures the harness. `fusion.rs` 1342-1346 and 1357-1363 (the `activeRun` and
+`modelOutputProgress` progress arms) are reachable only by making the phase
+binding report an `activeRun` that a *completed* prompt does not have — a lie in
+the fixture rather than a state the product produces — so they are left dark
+rather than bought with an inaccurate mock.
