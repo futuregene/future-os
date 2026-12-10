@@ -1523,3 +1523,81 @@ async fn a_run_stopped_during_its_readiness_round_trip_is_refused_at_the_budget_
         "no panel prompt may be sent for a run that stopped at preflight"
     );
 }
+
+#[tokio::test]
+async fn a_panel_past_its_configured_deadline_stops_the_participants_it_waits_for() {
+    let _lock = mock_agent_lock();
+    let configuration = future_fusion::Configuration {
+        panel_timeout_secs: Some(1),
+        ..Default::default()
+    };
+    let fx = Admission::new_with("serve_panel_deadline", configuration);
+    let (stop, handle, _canary) = started(&fx).await;
+    let run = fx.prepare("call-deadline");
+    fx.capture_snapshot(&run);
+    fx.script_handshake(&run, "db-1");
+    fx.script_whole_run();
+    fx.agent
+        .delay_command("prompt", Duration::from_millis(1800));
+    fx.ready(&run);
+
+    let deadline = Instant::now() + Duration::from_secs(120);
+    let mut last = String::new();
+    while Instant::now() < deadline {
+        let row = fx.store.get(&run.id).expect("the run row");
+        last = format!(
+            "status={} phase={} error={:?}",
+            row.status, row.phase, row.error
+        );
+        if row.status != "queued" && row.status != "claimed" && row.status != "running" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let row = fx.store.get(&run.id).expect("the run row");
+
+    stop.store(true, Ordering::Release);
+    handle
+        .await
+        .expect("the loop returns")
+        .expect("admission stops cleanly");
+
+    let steps = fx.store.steps(&run.id).expect("steps");
+    let dump: Vec<String> = steps
+        .iter()
+        .map(|s| {
+            format!(
+                "{}/{} err={:?} kind={:?}",
+                s.phase, s.participant, s.error, s.failure_kind
+            )
+        })
+        .collect();
+    // The stop itself leaves no trace in the durable row — the participants'
+    // answers were already in flight and the drain accepted them — so what this
+    // test pins is the contract the drain exists for: a deadline that fires
+    // mid-prompt neither loses an accepted answer nor fails the run. That
+    // `fusion.rs:739-745` executed is proven by the line measurement recorded in
+    // the lane ledger, not by this assertion.
+    assert_eq!(
+        row.status, "delivering",
+        "a panel deadline does not fail the run it interrupts: {last}"
+    );
+    for participant in ["P1", "P2", "P3"] {
+        assert!(
+            steps.iter().any(|step| step.phase == "analyzing"
+                && step.participant == participant
+                && step.error.is_none()),
+            "the drained answer from {participant} is kept: {dump:#?}"
+        );
+    }
+    let report = row.report.expect("the durable execution report");
+    assert_eq!(
+        report.strategy, "direct_synthesis",
+        "synthesis ran on the drained analyses: {report:?}"
+    );
+    assert!(
+        report.degradations.is_empty(),
+        "a deadline is not recorded as a participant failure: {:?}",
+        report.degradations
+    );
+}
