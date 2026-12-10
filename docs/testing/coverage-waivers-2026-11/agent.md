@@ -4113,3 +4113,242 @@ removed.
 No row in sections 3–7 is marked covered by this prose. They are the explicit OPEN residue after the
 35 test-earned closures, with no `#[ignore]` execution, production deletion or test-only forwarder used
 to improve the metric.
+
+## 2026-12 round 38: 30 attributable rows, and six rows that flip as a block
+
+### 1. The measurement, and the quoted baseline re-anchored on the delivered tree
+
+Base `1eb36bc68` (`origin/dev-huichen`), delivered `aba194099` (`test/cov2-agent38`), rustc 1.99.1
+from `rust-toolchain.toml`, macOS arm64, `HOME=target/home-gate`, `CARGO_HOME` pointing at the
+developer's cargo home, `env -u FUTURE_HOME`, `ulimit -n 8192`, no `--include-ignored` input
+anywhere. The isolated `HOME` is a requirement, not a preference: the developer's own Agent holds
+`~/.future/agent/agent-instance.lock`, and a `--lib` run against the real home presents as dozens of
+"has been running for over 60 seconds" timeouts at once.
+
+```
+$ export PATH=/Users/geilige/.rustup/toolchains/1.99.1-aarch64-apple-darwin/bin:$PATH
+$ cargo llvm-cov clean -p future-agent && rm -rf target/llvm-cov-target
+$ HOME=$PWD/target/home-gate CARGO_HOME=/Users/geilige/.cargo env -u FUTURE_HOME \
+      cargo llvm-cov -p future-agent --lib --no-fail-fast --no-report
+$ cargo llvm-cov report --lcov --output-path coverage/2026-12/agent2r38/<before|after>.info
+$ python3 scripts/coverage/line-classes.py --default coverage/2026-12/agent2r38/before.info \
+      --filter agent/src --repo "$PWD" --per-file --json coverage/2026-12/agent2r38/before.json
+production  : 1531 missed / 51698 executable
+test-only   : 202 missed / 48542 executable (excluded)
+$ python3 scripts/coverage/line-classes.py --default coverage/2026-12/agent2r38/after.info \
+      --filter agent/src --repo "$PWD" --per-file --json coverage/2026-12/agent2r38/after.json
+production  : 1499 missed / 51698 executable
+test-only   : 202 missed / 48556 executable (excluded)
+```
+
+| reading | production `DA:0` | production executable | coverage | test-only excluded | suite |
+|---|---:|---:|---:|---:|---|
+| before (`1eb36bc68`) | **1 531** | **51 698** | 97.039 % | 202 / 48 542 | 3 344 passed, 0 failed, 7 ignored, 147.85 s |
+| after (`aba194099`) | **1 499** | **51 698** | 97.100 % | 202 / 48 556 | 3 353 passed, 0 failed, 7 ignored, 147.32 s |
+| delta | **−32** | 0 | +0.061 pt | | +9 tests |
+
+**The quoted baseline.** The instruction carried r37's delivered reading, 1 532 / 51 692. This tree's
+base is one commit later: `91816d78f` *fix(agent): refuse an MCP home that is a regular file on
+Windows* adds 12 lines to `agent/src/sandbox/mcp_storage.rs`. Measured before is **1 531 / 51 698**:
+−1 missed, +6 executable against the quote. r37's `agent2r37/repeat-lib.json` is not in this
+checkout, so the two row sets cannot be compared line for line; the executable shift is what a
+12-line guard looks like, and the one-row difference sits inside the band §2 documents
+(`mcp_storage.rs:466,468,470,663`), never in a file this round edited for effect. **No row of the
+30-row claim below depends on that difference**, and the round is measured before → after on its own
+trees rather than against the quote.
+
+**One denominator detail worth recording.** The classifier re-anchors on the tree it reads
+(`--repo`), so the *same* before lcov reads 51 698 against the base tree and 51 699 against the
+delivered tree: this round appended 31 lines of tests to `agent/src/cli.rs` and one covered
+production row of that file changes class with the span boundary (`production_exec` 278 → 279). The
+missed set is byte-identical in both readings, so nothing in the row-level diff depends on the
+choice; the delivered-tree reading is archived as `before-on-delivered-tree.json` and the reported
+pair uses each lcov against its own tree.
+
+`coverage/` is excluded by `.gitignore:75` (`/coverage/`). r37 lost its paired before lcov to an
+external `target/` cleanup, so this round keeps the whole set here (`before.info`, `after.info`,
+their json, and both run logs) **and** force-adds the gzipped lcov plus the small json files to this
+branch — the archive is the durable record, the json is what a re-classification needs.
+
+### 2. Six rows that flip as a block, and are not claimed
+
+Two runs of nearly the same tree, 4 minutes apart: A is `after1` (eight of the nine new tests), B is
+`after` (adds the fold test). Neither test touches any of these mechanisms.
+
+| `file:line` | run A | run B |
+|---|---|---|
+| `sandbox/mcp_storage.rs:466,468,470` | `DA:0` | covered |
+| `sandbox/mcp_storage.rs:663` | covered | `DA:0` |
+| `sandbox/mod.rs:934` | `DA:0` | covered |
+| `llm/mod.rs:634` | covered | `DA:0` |
+
+The rows are `persist_file`'s temp-file `map_err` arguments (lazily evaluated, only on failure), one
+closing brace in `sandbox/mod.rs`, and the `if tx.is_closed() { return; }` of the SSE decoder — the
+same family r35 reported (`llm/mod.rs:634`, `mcp_storage.rs:655`) as a flipper band. They invert as
+a group between two runs of the same test set, so the before → after arithmetic contains **−2 rows
+of band** on top of the 30 named closures: 1 531 − 30 = 1 501 would be the count with the named
+closures alone, and the measured 1 499 contains those two band rows. This round claims the 30, not
+the 32.
+
+```
+$ python3 target/diff.py coverage/2026-12/agent2r38/before.json coverage/2026-12/agent2r38/after.json
+agent/src/cli.rs: 97 -> 88  closed [238, 239, 240, 243, 244, 246, 247, 248, 251]  opened []
+agent/src/llm/mod.rs: 20 -> 21  closed []  opened [634]
+agent/src/sandbox/mcp_storage.rs: 18 -> 15  closed [466, 468, 470]  opened []
+agent/src/service/mod.rs: 45 -> 33  closed [135, 136, 137, 169, 170, 171, 296, 419, 420, 421, 485, 488]  opened []
+agent/src/service/work.rs: 8 -> 5  closed [131, 132, 133]  opened []
+agent/src/session/journal_reclaim.rs: 46 -> 40  closed [351, 433, 445, 514, 728, 772]  opened []
+total closed 33 opened 1
+```
+
+### 3. The 30 attributable rows
+
+| rows | count | default test and what it drives |
+|---|---:|---|
+| `cli.rs:238,239,240` | 3 | `sessionless_sandbox_probes_answer_without_starting_the_agent`: `--probe-sandbox` prints the platform product and returns before the instance lock or the server exists |
+| `cli.rs:243,244,246,247,248` | 5 | the same test's `--probe-windows-sandbox` leg: a host without the restricted runner reports `platform_not_windows` and still succeeds — "cannot run it here" is a result, not a command failure |
+| `cli.rs:251` | 1 | `resetting_windows_capabilities_is_refused_off_windows`: `--reset-windows-sandbox` propagates `only available on Windows` instead of printing a count it never revoked (252–253 stay OPEN, §4) |
+| `service/mod.rs:135,136,137` | 3 | `retirement_evidence_is_complete_only_after_the_work_is_retired`: `ServiceRetirement::is_complete` reads false while work is live and true after `retire()` |
+| `service/mod.rs:169,170,171` | 3 | the same test takes the evidence through the real `AgentService::retirement()` and clones it: two handles watch one retirement |
+| `service/mod.rs:296` | 1 | `a_borrowed_scope_cannot_start_initialization_twice`: a second `prepare` on one scope is refused with `initialization has already been started`, the flag is already set, and the process-global registry-sync slot is restored |
+| `service/mod.rs:419,420,421` | 3 | `a_cancellation_before_the_first_poll_is_reported_as_a_failed_start` gained the `running.identity()` assertion: the published identity carries the state's instance id/version and the address the listener actually bound (port 0 reports the assigned port) |
+| `service/mod.rs:485,488` | 2 | `an_abandoned_listener_drain_ends_serving_without_waiting`: `ServiceWork::abandon_listener` during `serve` makes the serving future drop the server and return `Ready(Ok(()))` instead of waiting for a client that never finishes |
+| `service/work.rs:131,132,133` | 3 | the same test is the first caller of `abandon_listener`'s body (`self.abandoned.send_replace(true)`); every earlier test only subscribed to the channel |
+| `journal_reclaim.rs:433,445` | 2 | `a_block_that_does_not_pay_for_a_body_keeps_its_inline_text`: a gzip that does not shrink the body leaves the row exactly as it was (the `body.len()*10 >= value.len()*9` guard), measured with incompressible text |
+| `journal_reclaim.rs:514` | 1 | `an_entry_envelope_that_does_not_pay_for_a_body_stays_inline`: the entry-envelope guard, reached with metadata that still satisfies `json_valid` |
+| `journal_reclaim.rs:728,772` | 2 | `a_spent_budget_leaves_leftover_rows_for_the_next_call`: a zero-budget sweep leaves the leftover rows for the next call; 772 is the block-attribution brace of that entry, which runs a second time with a second leftover |
+| `journal_reclaim.rs:351` | 1 | `a_fold_that_merges_nothing_is_not_counted_as_folded`: rows that satisfy the plan's adjacency (cursor, offset, content id) but not the fold's flags leave `foldedRuns == 0` with `pendingRows > 0`, which is what stops the next sweep from believing there is nothing left to do |
+
+No production line was deleted, no `*_for_test` forwarder was added or used, no assertion was
+weakened, and no `#[ignore]` case was run to earn any of these. 772 is a brace that came with its
+test, not a separate behaviour, and is listed because the ledger has to account for every row that
+left the set.
+
+### 4. Terminal state of `agent/src/cli.rs` — 88 OPEN rows
+
+This file's residual is almost entirely **OL**: an agent that serves, profiles or writes a log is a
+spawned process, so the rows are driven by the `agent/tests/*` integration lane and the `--lib`
+target this metric reads never enters them. `C`/`EE`/`NC` rows are named as such.
+
+| `file:line` | class | mechanism | exercised by (other lane where marked) |
+|---|---|---|---|
+| `cli.rs:231` | C | `mode.apply()` for `--storage-mode` publishes a process-wide `FUTURE_STORAGE_MODE` (`packages/rpc/src/storage.rs:65-67`). The same call is covered at 236 from the environment, so this row is a flag page, not a behaviour gap; a test that flipped it would change storage mode for every concurrent store open in the binary | `sessionless_sandbox_probes_answer_without_starting_the_agent` (236) |
+| `cli.rs:245` | EE | `tracing::debug!` field of the Windows probe product; the non-Windows product is `platform_not_windows` and `diagnostic()` is `None` | `sessionless_sandbox_probes_answer_without_starting_the_agent` |
+| `cli.rs:252,253` | EE | success print of `--reset-windows-sandbox`; off Windows the `?` at 251 returns `Unsupported` before it | `resetting_windows_capabilities_is_refused_off_windows` |
+| `cli.rs:291,292,294,296` | NC | the `--retry-session-recovery` dispatch: no caller in any lane (no lib test, no integration test; the flag is documented at `docs/architecture/sqlite-migration.md:44`), and the in-process route needs `AgentService::with_instance`, whose single data root the lib binary already installs | — |
+| `cli.rs:299,304,305,306,308,309` | OL | `--retry-session-import` and its "still skipped" refusal | `agent/tests/sqlite_startup.rs::maintenance_reports_skips_and_retries_without_touching_sources` |
+| `cli.rs:320,321,323,325,335,336,337` | OL | `--log-file` selection (empty path vs explicit) and the `future_logging::open` failure arm | `agent/tests/cli_smoke.rs::agent_log_file_and_heap_flag_paths` |
+| `cli.rs:376` | EE | `is_dir()` belt-and-braces after `create_dir_all`: creation cannot succeed on an existing file, so only a path swapped between the two calls reaches it. Stated as F-11 in the module record rather than "fixed" — the message is user-visible | `a_home_path_that_is_a_file_fails_at_creation_and_names_the_input` |
+| `cli.rs:387,388,389` | OL | `profiler_fail_at`, the `cfg(not(windows))` env seam for the three profiler error arms | `FUTURE_TEST_PROFILER_FAIL_AT` legs at `cli_smoke.rs:762,790,815` |
+| `cli.rs:434` | OL | implied `agent-profile.svg` when `--profile-seconds` is set without `--profile` | `agent_grpc_addr_forms_and_profile_default_path` |
+| `cli.rs:447,448,450,452,454,455` | OL | the unusable-destination warning that keeps a doomed sampler from starting | `agent_survives_unwritable_profile_path` |
+| `cli.rs:462,463,464,465,466,468,469,470,471,473,474,475,476,477` | OL | profiler guard construction (997 Hz, blocklist) and its failure arm | `agent_starts_serves_and_shuts_down_via_profile_timer`; `agent_profiler_build_failure_continues_without_profiling` |
+| `cli.rs:507` | OL | `--profile-heap` on a build without `dhat-heap` | `agent_log_file_and_heap_flag_paths` |
+| `cli.rs:537-539,541,543,544,551-553,555,557,558,560,561,563,564,567,569,570` (19) | OL | flamegraph report build, write, size log and both failure arms | `agent_starts_serves_and_shuts_down_via_profile_timer`; `agent_profiler_report_failure_is_logged_and_ignored`; `agent_profiler_write_failure_is_logged_and_ignored` |
+| `cli.rs:545,546,547,548,549,550` | EE | `std::fs::File::create` of the flamegraph failing **at write time**; the pre-check at 447 already rejects a destination that cannot be written, so this needs the path to disappear mid-run | — |
+| `cli.rs:612-615,619-627,641,642,649` (16) | OL | the `--profile-seconds` timer task, its oneshot, and the third `select!` arm that wakes on it | `agent_starts_serves_and_shuts_down_via_profile_timer` |
+
+Class totals: **C 1, EE 10, NC 4, OL 73** = 88.
+
+### 5. Terminal state of `agent/src/session/manager/fork.rs` — 80 OPEN rows
+
+| `file:line` | class | mechanism | positive-control default test |
+|---|---|---|---|
+| `fork.rs:85-104` (17) | C | the legacy arm of `create_segmented_fork`: `if store.storage_format(&parent_id)? == FORMAT_VERSION` else `LegacyForkSource::capture(store, &parent_id)` plus the page loop that rebuilds entries and source headers. `create_fork` migrates the parent **before** choosing a source, so no current production caller reaches it | `a_legacy_parent_forks_once_and_replays_its_own_request` proves exactly that: the fixture is format 1 going in and format 2 coming out, and it asserts it; `fork_validation.rs::a_legacy_parent_is_copied_intact_and_materialized_by_the_fork_entry`; `content/fork_tests.rs::legacy_parent_migrates_and_forks_without_changing_history` |
+| `fork.rs:206` | C | `ForkSource::Legacy(_) => Default::default()` — no pinned fields for a legacy source | the same three |
+| `fork.rs:331` | C | `Self::Legacy(source) => source.check(db)` in `ForkSource::check` | the same three |
+| `fork.rs:343-402` (52) | C | all of `LegacyForkSource::{capture,check,page}`: revision pin, storage identity, `coalesce(max(position),-1)` bound, and the `READ_BYTES`-bounded page | the same three |
+| `fork.rs:213,223` | SE | the `)?;` tails of `prepare_shared_fork_pinned(...)` and of the hidden-state `query_row` in the chunk transaction; their leading and argument rows execute on every chunk (28 chunk writes across the fixture set) | `a_long_fork_copies_every_entry_across_chunk_and_page_boundaries`; `manager_create_fork_is_atomic_idempotent_and_preserves_the_turn` |
+| `fork.rs:240-244` | EE | the publication-failure cleanup: `discard_hidden_fork(&child_id)` + `request_space_reclamation()` after the inner closure returned `Err`. Needs a chunk write to fail after the durable receipt; there is no seam, and `check.check(&tx)?` only fails on a concurrent change | `manager_create_fork_is_atomic_idempotent_and_preserves_the_turn` (the success path skips it) |
+| `fork.rs:299` | SE | closing brace of the chunk `while start < items.len()` loop | the same test |
+| `fork.rs:443` | EE | the cached-lock hit in `fork_lock`: needs a second `Manager::create_fork` on the same database while the first lock is still alive, and the lock is dropped inside one call | `a_fork_request_needs_its_own_id_and_a_parent_session` (two sequential forks take the insert path instead) |
+
+Class totals: **C 71, SE 3, EE 6** = 80.
+
+### 6. Terminal state of `agent/src/tools/shell/execution.rs` — 44 OPEN rows
+
+Every row here is an error edge, a platform arm, or both; the ordinary shell paths are covered.
+
+| `file:line` | class | mechanism | positive-control default test |
+|---|---|---|---|
+| `execution.rs:9,10,11` | EE | `start_mcp_broker`'s `Err` arm when `McpBroker::start(home)` fails; no injection point, and the broker is started per wrapped command | `a_sandboxed_run_announces_the_wrapper_and_reports_process_facts` |
+| `execution.rs:412,414,416` | EE | the fallback `ShellAttempt` status when the task-local `PROCESS` slot is empty: `Cancelled`, `TimedOut` and `ExecutionFailed` statuses. Exactly one of these runs per test (411/414/416 evaluate, only 418 `LaunchFailed` is taken) | `launch_failure_has_no_exit_code`; `cancellation_before_launch_has_no_exit_code_or_effects` |
+| `execution.rs:517,518,519` | EE | the abort check **after** sandbox preparation and **before** spawn returns `Shell command interrupted by abort before execution`; needs the interrupt to land inside that window, and every fixture cancels either before preparation or after the child exists | `cancelled_gate_outcome_outranks_the_process_status` |
+| `execution.rs:526` | EE | `*retry = ShellRetry::Blocked` for a bubblewrap backend — Linux only | `a_sandboxed_run_announces_the_wrapper_and_reports_process_facts` (seatbelt on this host) |
+| `execution.rs:705-712` (7) | EE | the `Ok(Err(error))` read/wait edge: kill the process group, record `ExecutionFailed` with the drained output, return the error. The comment at 701-702 records that `outcome?` was folded into this arm precisely so it keeps one line; no fixture makes a pipe read fail | `timeout_retains_partial_output_without_fabricated_exit` (takes the `Err(_elapsed)` sibling at 714) |
+| `execution.rs:725,726,727` | EE | `untrusted_output` on the timeout drain when `expects_report` — the Linux bubblewrap path | the same test (non-bubblewrap branch at 728-729) |
+| `execution.rs:762-791` (24) | EE | the helper-report leg: `HelperReport::read` refusal/missing-channel arms, `ClassifyOutput` vs `Blocked`, and the violation markers appended per event | `a_sandboxed_run_announces_the_wrapper_and_reports_process_facts` |
+
+Class totals: **EE 44** = 44. Nothing here is `B`: the two arms that a test could in principle
+construct (412/414/416 and 517-519) need a status the fallback only produces when the slot is empty,
+which is a race with the recording task, not a knob.
+
+### 7. Terminal state of `agent/src/session/journal_reclaim.rs` — 40 OPEN rows
+
+| `file:line` | class | mechanism | positive-control default test |
+|---|---|---|---|
+| `journal_reclaim.rs:152,161,191,235,252,282,314,376,485,556,566,709` (12) | SE | the `)?`/`)?;` tails of the report and plan queries (`table_journal`, `largest_raw_run`, `settled_uncompacted`, `plan_snapshot_bodies`, `compress_snapshot_bodies`' candidate cache, `plan_settled_folds`, `plan_block_bodies`, `plan_entry_bodies`, `journal_stats`' body/largest-run reads, and the leftover cache) | `stats_report_rows_the_largest_run_and_durable_evidence`; `the_sweep_encodes_every_pending_body_it_finds`; `the_sweep_retires_settled_journals_and_checks_integrity` |
+| `journal_reclaim.rs:268,271,272` | EE | `compress_snapshot_bodies`' `Err` arm: one unencodable fold logs and `continue`s so it cannot end the pass; `store_run_snapshot_body` refuses only for a body it cannot encode | `the_sweep_encodes_every_pending_body_it_finds` (success arm at 267) |
+| `journal_reclaim.rs:352,355` | EE | `fold_settled_journals`' `Err` arm: an unfoldable run stays as it is for a later sweep | `a_fold_that_merges_nothing_is_not_counted_as_folded` (the `Ok(_)` arm at 351, closed this round); `the_sweep_folds_a_truncated_stream_once_its_run_has_settled` |
+| `journal_reclaim.rs:744,748,749` | EE | the leftover-chunk deletion error: report "leftover raw rows remain for a later sweep" and `break` rather than failing the sweep on a locked database | `leftover_rows_of_an_interrupted_retirement_are_retired` |
+| `journal_reclaim.rs:757` | SE | closing brace of the `if !dry_run { loop { … } }` leftover block; its body executes twice in the default run | the same test |
+| `journal_reclaim.rs:918-920,979-981,1001-1003,1025-1027,1047-1049,1068-1071` (19) | EE | the six stage-failure closures of `run_sweep` (`unwrap_or_else`): folding, block bodies, entry bodies, stream retirement, display-projection purge, legacy conversion. Each needs its stage's `call_as` to fail, i.e. a broken or locked database | `the_sweep_retires_settled_journals_and_checks_integrity`; `an_unretirable_run_does_not_keep_the_sweep_looping` |
+
+Class totals: **SE 13, EE 27** = 40. `journal_reclaim.rs:772` left this table this round (§3).
+
+### 8. Terminal state of `agent/src/service/mod.rs` — 33 OPEN rows
+
+| `file:line` | class | mechanism | positive-control default test |
+|---|---|---|---|
+| `service/mod.rs:103` | SE | the `)?;` tail of `connection.progress_handler(...)`; the registration itself runs on every store open (1 606 times) | any store-opening test, e.g. `the_sweep_retires_settled_journals_and_checks_integrity` |
+| `service/mod.rs:175-187` (11) | OL | `with_local_start`: endpoint check, home equality, `permit.recheck()`, then `with_instance`. Its callers are the host's `host/src/agent_host.rs:648` and, in the integration lane, `agent/tests/service_startup.rs` (`gated-auto-addr`, `gated-race`) | `agent/tests/service_startup.rs::connection_gate_blocks_held_locks_and_startup_races_before_storage` |
+| `service/mod.rs:202` | SE | the `)?;` tail of `instance::InstanceFile::open(...)` | `unbootable_instance_metadata_does_not_stop_startup` |
+| `service/mod.rs:226` | EE | `(Ok(_), Err(cleanup))` — the host returned successfully but the drain failed, so the cleanup error becomes the result. Every failing drain in the fixtures also has a failing host | `a_distinct_cleanup_failure_is_still_reported_alongside_the_host_error` (the `(Err, Err)` arm at 228) |
+| `service/mod.rs:227` | OL | `(Err(error), Ok(()))` — host error, clean drain | `agent/tests/service_startup.rs::a_host_error_is_preserved_when_cleanup_drains` |
+| `service/mod.rs:232` | OL | `Err(panic) => resume_unwind` after `catch_unwind`: the instance has already been released | `agent/tests/service_startup.rs::a_panicking_host_is_resumed_and_leaves_the_instance_reusable` |
+| `service/mod.rs:281` | EE | exit repair calls `cleanup_windows_sandbox_on_exit()` only when the scope never built a handle **and** `finish_scope()` succeeded. The two `run_with_cleanup` executions in the default run (279-283 execute twice) both hold a handle, so `initialized` is true; the shape that reaches it is `prepared.initialize()` failing after a clean drain | `a_cut_short_drain_is_reported_instead_of_a_clean_stop` (its two legs are the 2 executions at 278-283) |
+| `service/mod.rs:312-328` (16) | EE | the Future-models sync callback body registered before the cold registry build: needs a landed platform fetch after the state exists, then takes the provider lock, rewrites the registry, reconciles references and publishes `models_synced` | `a_borrowed_scope_cannot_start_initialization_twice` registers the same callback (and restores the slot to `None`); the body itself has no fixture because the fetch needs a real platform endpoint |
+
+Class totals: **SE 2, OL 13, EE 18** = 33.
+
+### 9. `agent/src/service/work.rs` — the five rows of the restart path
+
+`131-133` left this round (§3, `abandon_listener`). The residue is `install`'s
+`if let Some(previous) = active.as_ref()` arm — **EE**, no test anywhere in either lane:
+
+```
+196  if let Some(work) = previous.work.upgrade() {
+197      anyhow::ensure!(work.state.lock().retired, "another Agent service still owns this process; …");
+201  anyhow::ensure!(previous.home == home, "Agent data root cannot change within this process");
+```
+
+`install` runs three times in the default run and `previous` is `None` every time, because each of
+them is the first (and only) install in its own process: the lib binary installs one data root
+(`cli.rs:279`'s single `with_instance`, spent by
+`unbootable_instance_metadata_does_not_stop_startup`) and the two other executions belong to the two
+`a_cut_short_drain_is_reported_instead_of_a_clean_stop` children. A second in-process install is
+exactly what the invariant forbids, so the arm is the guard that keeps the rest of this lane's
+`with_instance` work honest: positive control `retirement_evidence_is_complete_only_after_the_work_is_retired`
+(193-195 and 206-210 execute, 196-202 do not).
+
+### 10. The ranked files this round did not touch
+
+`rpc/session_prompt.rs` (48), `rpc/commands/settings.rs` (42) and `agent/run_loop.rs` (39) are
+unchanged row-for-row between this tree and r37, so their terminal states stay **r37 §4, §5 and §7**
+— a mechanism and a positive-control test per row. Verified rather than assumed: the row lists those
+sections enumerate were compared with this measurement's sets and they match exactly
+(48/48, 39/39, 42/42; `session/compaction_ops.rs` likewise 30/30 against r37 §6). Their residual is
+tracing-field attribution, platform arms and closed-fusion/cold-start edges — nothing this round
+learned changes a single classification.
+
+### 11. What is not claimed
+
+- The band (§2): six rows that invert as a block between two runs of the same set. Not coverage.
+- `cli.rs:291-296`: the `--retry-session-recovery` dispatch has no test in either lane. It is
+  reported as NC rather than closed by a test that would have to change the storage-mode or the data
+  root of the whole binary.
+- Nothing was closed by `#[ignore]` execution, by deleting production code, or by a `*_for_test`
+  forwarder; §6 and §8 name the arms that a forwarder would have been the only way to reach, and they
+  stay OPEN.
+- 1 499 is the delivered metric reading; **1 501** is what the 30 named closures alone predict, and
+  the two-row difference is the band above.
