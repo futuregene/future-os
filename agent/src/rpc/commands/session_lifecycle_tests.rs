@@ -3425,3 +3425,62 @@ fn new_session_refuses_to_replace_an_existing_session_it_cannot_read() {
         "a refused create must not replace the torn transcript with an empty one"
     );
 }
+
+/// An unbounded compatibility read must report an unreadable transcript as an
+/// error, not as an empty history — an empty array is a valid answer, so a
+/// client cannot tell "this session said nothing" from "we could not read it".
+#[test]
+fn an_unbounded_read_reports_a_transcript_it_cannot_load() {
+    let state = make_app_state();
+    state
+        .session_manager
+        .seed_legacy_fixture(&crate::session::Session::snapshot(
+            "legacy-broken".into(),
+            state.welcome_cwd.clone(),
+            "mock".into(),
+            String::new(),
+            String::new(),
+            vec![crate::session::SessionEntry::new_user(
+                "user",
+                serde_json::json!("question"),
+            )],
+        ))
+        .unwrap();
+    // A torn write: still valid JSON (the schema's only requirement), but no
+    // longer an object, so the reader cannot reconstruct the entry.
+    state
+        .session_manager
+        .test_execute("UPDATE entries SET metadata_json='[]' WHERE session_id='legacy-broken'");
+    assert!(
+        state.session_manager.load("legacy-broken").is_err(),
+        "premise: the transcript cannot be reconstructed"
+    );
+    assert!(
+        state
+            .session_manager
+            .storage()
+            .unwrap()
+            .storage_format("legacy-broken")
+            .is_ok(),
+        "premise: the format itself is readable, so the failure is the load"
+    );
+
+    let resp = parse_response(&handle_command_internal(
+        &state,
+        make_cmd_for("get_session_entries", "legacy-broken"),
+    ));
+    assert_eq!(resp["success"], false, "{resp}");
+    assert_eq!(resp["error_code"], "session_history_unreadable", "{resp}");
+    assert!(
+        resp["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("Unable to load session history"),
+        "{resp}"
+    );
+    assert_eq!(resp["error_data"]["sessionId"], "legacy-broken");
+    assert!(
+        resp["data"].get("entries").is_none() || resp["data"]["entries"].is_null(),
+        "an unreadable transcript must not be reported as an empty one: {resp}"
+    );
+}
