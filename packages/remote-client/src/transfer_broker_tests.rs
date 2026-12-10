@@ -550,3 +550,53 @@ async fn a_prepare_without_a_name_leaves_the_field_empty() {
     tokio::time::sleep(Duration::from_millis(10)).await;
     client.client.disconnect(DESKTOP).await;
 }
+
+/// The desktop's two host-facing entry points run the same halves `download` and
+/// `upload` do. They exist so the host can ask for a file without saving it and
+/// open an upload before streaming it, and a forwarder that drifted from the real
+/// half would be a second protocol.
+#[tokio::test]
+async fn the_host_facing_half_openers_run_the_real_transfer() {
+    use crate::transfer::DownloadInfo;
+
+    let file = b"forwarded bytes";
+    let chunk = 8_u64;
+    let fixture = Fixture::with_handler(move |_, _, command| match command["type"].as_str() {
+        Some("download_prepare") => Some(prepared(file, chunk)),
+        Some("upload_init") => Some(json!({ "uploadId": "up_9", "chunkBytes": 4 })),
+        _ => None,
+    })
+    .await;
+    serve(&fixture, file, chunk);
+    let client = connected(&fixture).await;
+
+    let info = DownloadInfo {
+        transfer_id: "xfer_1".into(),
+        name: "notes.txt".into(),
+        size: file.len() as u64,
+        content_hash: digest(file),
+        chunk_bytes: chunk,
+    };
+    let fetched = client
+        .client
+        .fetch_download_for_test(DESKTOP, &info)
+        .await
+        .expect("the fetch half pulls every chunk");
+    assert_eq!(fetched, file.to_vec(), "the bytes are the host's file");
+
+    client
+        .client
+        .begin_upload_for_test(DESKTOP, "notes.txt", file.len() as u64)
+        .await
+        .expect("the upload half opens a record");
+    let opened: Vec<_> = fixture
+        .desktop
+        .commands()
+        .into_iter()
+        .filter(|(_, command)| command["type"] == "upload_init")
+        .collect();
+    assert_eq!(opened.len(), 1, "one record, opened for this file");
+    assert_eq!(opened[0].1["originalSize"], json!(file.len() as u64));
+
+    client.client.disconnect(DESKTOP).await;
+}

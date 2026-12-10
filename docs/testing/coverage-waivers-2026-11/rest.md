@@ -1814,6 +1814,280 @@ python3 target/cov13/diffdark.py target/cov13/before.info target/cov13/final.inf
 python3 target/cov13/zeros.py target/cov13/final.info remote-server/src/supervisor/start.rs
 ```
 
+## 4.16 Round 14: the audit, and the lane's terminal state
+
+Round 14 was given the **audit**, not a feature: every one of the 672 dark rows had
+to sit in exactly one class with its mechanism, its `file:line` and a positive
+control, and no test was to be written unless the audit proved a row was actually
+reachable. It did, for 52 rows of product code. The lane's production DA:0 now
+reads **620**:
+
+| snapshot | lane | `packages/remote-client` | `packages/remote-server` |
+|---|---:|---:|---:|
+| before (`41163d6bb`) | **672** / 10 858 | **210** / 3 205 | **462** / 7 653 |
+| after | **620** / 10 858 | **184** / 3 205 | **436** / 7 653 |
+| delta | −52 | −26 | −26 |
+
+The final snapshot is `target/cov14/final.info`: clean `target/llvm-cov-target`,
+one `cargo llvm-cov -p future-remote-client -p future-remote-server` invocation,
+147 s, exit 0, 2 targets, 520 passed / 0 failed. `fake_broker.rs:601` is dark in
+this run and was not in the round-13 run — the ±1 fixture-scheduling noise
+§4.15.1 already documents — and `start.rs:295`, dark at the start and named in
+§4.15.3, is covered now. The 52 closed rows below are this round's measured diff,
+not a re-statement of §4.15.
+
+### 4.16.1 What closed, by test
+
+Fourteen tests (thirteen new, one extended) closed 52 production rows. The
+measured delta is the same 52 because `fake_broker.rs:601`, a fixture row, went
+the other way by scheduling. Every test drives a state a device produces; none
+calls a forwarder to light its own body.
+
+| test | file | rows closed |
+|---|---|---:|
+| `a_projection_event_whose_data_is_not_a_string_is_left_in_place` | server `lean.rs` | 500 |
+| `a_command_bearing_payload_that_cannot_be_reshaped_is_forwarded` | server `lean.rs` | 188, 198 |
+| `a_shell_attempt_that_is_not_an_object_is_kept_verbatim` | server `lean.rs` | 703 |
+| `an_oversized_opening_is_refused_before_parsing` | server `secure.rs` | 291 |
+| `a_plaintext_fixture_endpoint_off_this_machine_is_refused` | client `broker_tests.rs` | 1280–1282 |
+| `a_wake_with_remote_access_off_starts_nothing` | server `lifecycle_tests.rs` | 325 |
+| `a_wake_whose_rebuild_fails_asks_for_a_reconnect` | server `lifecycle_tests.rs` | 350–359 |
+| `a_wake_whose_rebuild_hits_the_network_arms_the_retry` | server `lifecycle_tests.rs` | 340–344 |
+| `a_start_parked_at_readiness_reports_it_and_waits_for_the_release` | server `lifecycle_tests.rs` | `transport.rs` 95–96 |
+| `a_catalogue_push_that_was_not_delivered_is_not_counted` | server `lifecycle_tests.rs` | `supervisor.rs` 381 |
+| `a_start_that_recovers_from_a_network_failure_says_so` | server `lifecycle_tests.rs` | `start.rs` 295 |
+| `the_host_facing_half_openers_run_the_real_transfer` | client `transfer_broker_tests.rs` | `transfer.rs` 533–553 (20) |
+| `a_plaintext_token_url_connects_without_tls_and_an_https_one_requires_it` | client `broker_fixture_tests.rs` | `session.rs` 1285–1286, 1288 |
+| `a_web_listener_that_binds_first_time_is_installed_by_the_start` (extended) | server `start_recovery_tests.rs` | `shutdown.rs` 417 |
+
+`fake_broker.rs:601` (one fixture line) went dark by scheduling alone and is not
+claimed by any test. `start.rs:295` is in the table but absent from the lcov
+diff below because the round-13 roster carried it unassigned.
+
+### 4.16.2 The audit table
+
+620 rows, seven classes, and the mechanism each class stands on. The row lists are
+machine-checked: the appendix at the end of this section assigns every dark row
+exactly once and the checker refuses a stale or missing line (see 4.16.6).
+
+| class | rows | mechanism (why the default suite does not reach it) | evidence | positive control |
+|---|---:|---|---|---|
+| **C** | 202 | Feature-only seam: the row is inside `#[cfg(any(test, feature = "test-support"))]` (or the bare feature form), or it is a trait default every implementor overrides. Compiled by the lane, but the only callers are the host lane's tests, or no fixture can construct the state. | Appendix A per line; §4.13 C roster; §4.16.3 corrections | Host callers greped: `host/src/remote_peer/{runtime,session,transfer,testing}.rs`, `host/src/remote/commands.rs`; trait defaults overridden at `host/src/remote_host/mod.rs:148,165`, `host/src/remote_host/command_diagnostics.rs:93`, `packages/remote-server/src/commands.rs:1578`, `supervisor/test_support.rs:229,264` |
+| **D** | 129 | Fixture code under the test-support gate: `commands/test_support.rs` (92), `fake_broker.rs` (27), `supervisor/test_support.rs` (10). Dark rows are fixture paths no test happens to take (an unserved scripted answer, a counter no assertion reads). | Appendix A; module gates `lib.rs:18–19`, `commands/test_support.rs:1`, `supervisor.rs:1502` | The same files serve the 500+ lane tests: e.g. every `paired_host` test goes through `fake_broker.rs`; `supervisor/test_support.rs:483 paired_host` is used by 40+ tests |
+| **EE** | 190 | Error/edge arm whose trigger this lane's fixtures cannot produce: a race with a stop (epoch moves between two commits or between a guard poll and its body), a broker that dies mid-handoff, a publish that fails, a delivery in flight. | Appendix A; per-cluster mechanisms in §4.13 EE table, still valid for these lines | Each row's **sibling arm is covered**: e.g. `commands.rs:707` race vs the covered non-race takeover (§4.15.1, `:710`); `events.rs:116` vs `:128–132`; client `runtime.rs:1248` (`stopped` guard) vs `:1246` (`peer_not_connected`, covered by `a_transfer_without_a_live_connection_reports_it`); `start.rs:653/714` vs their non-epoch-moving twins |
+| **NC** | 60 | No caller anywhere in the workspace (the §4.13 NC sense), or an impl nothing formats. | Appendix A; greps in §4.16.3 | `grep -rn <name> --include=*.rs .`: zero call sites for `stamp_live_for_test`, `forget_chunk`, `PeerSession::for_test`; no `{:?}`/`format!` of `Claimed`/`Refreshed`/`Invitation`; no `?` on a `String` for `impl From<String> for Error` |
+| **OL** | 22 | Production code whose only caller is the host lane (`host/src/…`), which this metric does not run. | Appendix A; caller `file:line` each: `connection.rs:23–26` → `host/src/remote/supervisor/state.rs:32`; `wire_limits.rs:20–25` → `host/src/remote_host/business/history.rs:178`; `supervisor.rs:591–593` → `host/src/remote/{mod,commands}.rs:92,5599`; `shutdown.rs:253–257` → `host/src/remote/supervisor/shutdown.rs:41` + `desktop/src-tauri/src/*_power.rs`; `services.rs:39–41` → `host/src/terminal/mod.rs:67`; `lean.rs:130,132` → `host/src/agent_bridge/queries.rs:649` + `remote_host/business/history.rs:230,291` | Those call sites exist and compile; the lines are production (not gated) |
+| **SE** | 17 | Span end / brace / macro-entry line: the block runs, LLVM attributes this line its own zero count. | Appendix A; each line read as `}`, `});`, or the first line of a multi-line `matches!` (`session.rs:626`) | The enclosing block's other rows are covered — e.g. `commands.rs:343` closes `wants_presence` whose body is covered; `tasks.rs:42` is now EE (reclassified, §4.16.3) |
+
+**Nothing is OPEN.** A row that could not be evidenced would have been marked
+OPEN; the audit found none. The three instructions from round 12/13 that this
+round revoked were A rows mislabelled as C/B — and they are now tests, not
+waivers.
+
+### 4.16.3 Corrections the audit made to §4.13–§4.15
+
+Each is a row that was in the wrong class, verified against the source it lives
+in, not relabelled to shrink a count.
+
+1. **`services.rs` is production, not `D`.** It was listed as fixture code in
+   §4.13's D tally. Its trait defaults are production surface in a **non-gated**
+   file. `send_binary` (20–23), `sessions_catalog_page` (62–70) and
+   `session_still_exists` (87–89) are **C**: every implementor in the workspace
+   overrides them (`host/src/remote_host/mod.rs:148,165`,
+   `host/src/remote_host/command_diagnostics.rs:93`,
+   `packages/remote-server/src/commands.rs:1578`,
+   `supervisor/test_support.rs:229,264`), so no path can reach the default.
+   `set_terminal_available` (39–41) is **OL** (`host/src/terminal/mod.rs:67`);
+   `Debug for Invitation` (155–161) is **NC** (nothing formats it).
+2. **`lean.rs` is four classes, not `D`.** `enabled()` (130,132) is **OL**
+   (host callers above); `135–136` is the `#[cfg(not(any(test, feature)))]`
+   fallback, a build variant the lane never compiles — **NC**; `set_enabled`
+   (147–149) and the `LEAN_EVENTS` stores (595, 684, 694) are **C** (fixture-only
+   writers).
+3. **`connection.rs:23–26` is OL, not C.** It was double-counted in round 12's C
+   and OL tallies. `with_root_bundle` is ungated production with exactly one
+   caller, `host/src/remote/supervisor/state.rs:32`.
+4. **`supervisor.rs:381` was EE, is now closed.** `note_catalogue_delivery`'s
+   `delivered == false` guard is a state a fixture can drive: the new test hands
+   it an undelivered `Pushed` and asserts no delivery record is created.
+5. **`start.rs:140` was B, is EE.** Line 140 is `return false;` in the admission
+   closure — the supervisor closing between the initial `closed` check and the
+   commit. A race, not a log arm.
+6. **`start.rs:295` was B, is closed.** The recovery log's `if let Some(line)` is
+   reached by a start that failed on the network and succeeded next time
+   (`a_start_that_recovers_from_a_network_failure_says_so`).
+7. **The client's plaintext/TLS arms (`session.rs:1285–1286,1288`) were EE, were
+   A.** A pairing whose token URL is `http://` connects without TLS; the same
+   relay is refused once the pairing demands TLS. The new test drives
+   `session::connect` with the fixture's own credentials and a non-loopback
+   `ConnectionOptions`, so the arm is a configuration state, not a race.
+8. **`shutdown.rs:325–359` was "needs an OS power notification", was B.** The
+   resume path is public and takes no OS event: `handle_system_resume()` is
+   already called from `ownership_tests.rs:256` and `lifecycle_tests.rs:187`.
+   Rows 325 (remote access off), 340–344 (retryable rebuild) and 350–359 (failed
+   rebuild) are now four tests; 332 is a brace and stays SE.
+9. **`shutdown.rs:417` was EE, was A.** `stop_slot` clears `web_owner` when the
+   departing slot owns the browser surface; the validation fixture already
+   installs that ownership, so the test that asserts it now stops the slot.
+10. **Client `tasks.rs:42` was SE, is EE.** It is `break` on a closed completion
+    watch — the §4.13 EE mechanism, not a brace.
+11. **Three client seams with zero callers are NC, not C.**
+    `stamp_live_for_test` (`runtime.rs:1099–1105`), `forget_chunk`
+    (`runtime.rs:3358–3364`) and `PeerSession::for_test` (`session.rs:589–604`)
+    have no call site in the workspace, which is the NC definition §4.13 sets;
+    leaving them as C would have called a dead surface a live exemption.
+
+`transport.rs:95–96` and client `transfer.rs:533–553` were C and are **closed
+here**, not reclassified: the readiness pause is reachable from the crate's own
+tests (`cfg(test)` compiles it, and the host's use is a state, not a forwarder),
+and the two transfer entry points run the real `fetch`/`begin_upload` halves.
+
+### 4.16.4 Spot checks
+
+Four or five rows per class, verified against the source this round rather than
+copied from the previous ledger.
+
+- **C** — (a) client `transfer.rs:533–553`: read; closed by driving `fetch` and
+  `begin_upload`. (b) server `transport.rs:95–96`: read; closed by parking a
+  start at the readiness gate and releasing it. (c) `services.rs` defaults:
+  greped every implementor of the three traits; all override. (d)
+  `commands.rs:517`: the only production caller (`transport.rs:68–76`) passes
+  `Some(command_retired)`; the test-support `command_loop` passes `None`, so the
+  line executes only where the host lane calls it. (e) `runtime.rs:1094–1096`:
+  the seam's one call site is `host/src/remote_peer/runtime.rs:518`.
+- **D** — (a) `fake_broker.rs:32–36` (`Published::json`) no assertion reads it.
+  (b) `fake_broker.rs:329–340` (scripted frames) only the coalescer tests use the
+  frame seam. (c) `commands/test_support.rs:6–29` is the gzip/scope wrapper, one
+  host test uses it. The module gates were re-read (`lib.rs:18–19`,
+  `supervisor.rs:1502`).
+- **EE** — (a) `events.rs:116`: a `publish_batch` failure on the closed-channel
+  flush; the non-error flush at `:128–132` is covered. (b) client
+  `runtime.rs:1248`: a transfer naming a desktop that was stopped while a live
+  session remains; the `live`-missing sibling at `:1246` is covered. (c)
+  `commands.rs:707`: `access_current()` after `claim_control_soon` — a stop
+  landing inside the takeover; the non-race takeover is covered. (d)
+  `start.rs:653`: epoch moved between the web-owner claim and its publish. (e)
+  `shutdown.rs:461–465`: a re-pair whose platform call fails; the success path is
+  covered by the re-pair test.
+- **NC** — (a) client `host.rs:19–28` (`Debug for Claimed`) has no formatter in
+  the workspace, re-greped. (b) `error.rs:26–28`: no `?` on a `String` in the
+  crate. (c) `diagnostics.rs:262–264`: `DropCounters::default` has no caller;
+  every site calls `new()`. (d) `services.rs:155–161`: nothing formats
+  `Invitation`. (e) the three moved seams above: zero call sites.
+- **OL** — (a) `connection.rs:23–26` → host state.rs:32. (b) `wire_limits.rs:20–25`
+  → host history.rs:178. (c) `supervisor.rs:591–593` → host
+  `remote/{mod,commands}.rs:92,5599`. (d) `services.rs:39–41` → host
+  `terminal/mod.rs:67`. (e) `lean.rs:130,132` → host `agent_bridge/queries.rs:649`.
+- **SE** — (a) `commands.rs:343` and `:676` close blocks whose bodies are
+  covered. (b) `events.rs:78–79` is the closing brace of `cap_event_data`'s early
+  return, with `:76–77` covered. (c) `transport.rs:169` closes the retirement
+  `if`. (d) client `transfer.rs:527` closes the `if let Ok(transfer)` arm (the
+  arm itself is covered). `session.rs:626` is the `matches!(` entry line of
+  `is_connected`, whose arms are covered.
+
+### 4.16.5 What each class needs to go green
+
+- **C**: nothing this lane can do without measuring the host lane — those rows
+  run in `future-host`'s tests under `test-support`; deleting a seam is a
+  workspace-wide call (§4.6), not a coverage fix.
+- **D**: a fixture path no test has a reason to take; the metric counts fixture
+  code as production only because it ships under the feature.
+- **EE**: a fixture that can hold a clock still (a pause between the guard poll
+  and its commit), kill a broker mid-handoff, or refuse a publish on demand — the
+  same three capabilities §4.15 named, and the races are precisely what those
+  fixtures would manufacture.
+- **NC**: a caller (or a formatter) that does not exist; nothing to write in this
+  crate.
+- **OL**: run the host lane's tests (they already cover these lines) — this
+  metric's rule is default-run-only for the two crates.
+- **SE**: nothing; these lines are already "executed, attributed 0" and a
+  different LLVM version may flip them.
+
+### 4.16.6 The map, and how to recheck it
+
+`target/cov14/classes14.py` builds the per-line map from the round-13 roster,
+applies the closures and corrections above, and validates it against
+`target/cov14/zeros14.txt` (generated by `prodzeros.py`): it prints one line per
+`UNASSIGNED` / `STALE` / `DOUBLE` row and then the class totals. The current run
+prints none and reports `C 202, D 129, EE 190, NC 60, OL 22, SE 17, sum 620`.
+
+```bash
+export PATH=/Users/geilige/.rustup/toolchains/1.99.1-aarch64-apple-darwin/bin:$PATH
+rm -rf target/llvm-cov-target
+bash target/cov14/lane.sh                                   # -> target/cov14/final.info
+python3 target/cov14/prodzeros.py target/cov14/final.info > target/cov14/zeros14.txt
+python3 target/cov14/classes14.py --per-file                # validates the map, prints the counts
+python3 scripts/coverage/line-classes.py --default target/cov14/final.info --repo . \
+    --filter packages/remote-client
+python3 scripts/coverage/line-classes.py --default target/cov14/final.info --repo . \
+    --filter packages/remote-server
+```
+
+Appendix A (`target/cov14/R14.py`, reproduced here as the audit's row list):
+
+```python
+R = {
+  ('remote-client/src/host.rs', 'NC'): ['19-28,40-44'],
+  ('remote-client/src/runtime.rs', 'C'): ['1094-1096,1114-1124,1487-1492,1500-1505,1511-1516,1518-1521,1577-1579,3310-3327,3329,3971-3979'],
+  ('remote-client/src/runtime.rs', 'EE'): ['479-480,483,725-731,1248,1324-1325,1356-1357,1362-1363,1367-1369,1856-1858,2037,2079,2127,2153,2289,2343,2380,2391,2442,2620,2625,2878-2880,2921,3450'],
+  ('remote-client/src/runtime.rs', 'NC'): ['1099-1105,3358-3364'],
+  ('remote-client/src/runtime.rs', 'SE'): ['1646,2059,2341,3078,3221,3444'],
+  ('remote-client/src/session.rs', 'C'): ['577-579,1590-1596'],
+  ('remote-client/src/session.rs', 'EE'): ['683-684,746-747,1266,1301-1302,1304,1306,1308,1482-1484'],
+  ('remote-client/src/session.rs', 'NC'): ['589-604'],
+  ('remote-client/src/session.rs', 'SE'): ['189,626'],
+  ('remote-client/src/tasks.rs', 'EE'): ['42'],
+  ('remote-client/src/transfer.rs', 'SE'): ['527'],
+  ('remote-server/src/commands.rs', 'C'): ['75-77,423-439,517,593,599,635,638,1393,1396,1636-1638'],
+  ('remote-server/src/commands.rs', 'EE'): ['138,215,541,707,736,739,761,815,887,966,1010,1448,1536,1540,1551,1554,1557-1559'],
+  ('remote-server/src/commands.rs', 'SE'): ['343,676'],
+  ('remote-server/src/commands/test_support.rs', 'D'): ['6-29,35-68,74-107'],
+  ('remote-server/src/connection.rs', 'EE'): ['114,130-132,134,136,138'],
+  ('remote-server/src/connection.rs', 'OL'): ['23-26'],
+  ('remote-server/src/diagnostics.rs', 'C'): ['268-272'],
+  ('remote-server/src/diagnostics.rs', 'NC'): ['262-264'],
+  ('remote-server/src/error.rs', 'NC'): ['26-28'],
+  ('remote-server/src/events.rs', 'EE'): ['100-102,109,116,122,132,163,166-170'],
+  ('remote-server/src/events.rs', 'SE'): ['78-79'],
+  ('remote-server/src/fake_broker.rs', 'D'): ['32-36,215,329,331-340,379,400,430,486-487,561,580,589,593,597'],
+  ('remote-server/src/lean.rs', 'C'): ['147-149,595,684,694'],
+  ('remote-server/src/lean.rs', 'NC'): ['135-136'],
+  ('remote-server/src/lean.rs', 'OL'): ['130,132'],
+  ('remote-server/src/lifecycle.rs', 'C'): ['63-68,71-84'],
+  ('remote-server/src/lifecycle.rs', 'SE'): ['161'],
+  ('remote-server/src/reply.rs', 'EE'): ['100,103'],
+  ('remote-server/src/secure.rs', 'C'): ['206-212,245,537'],
+  ('remote-server/src/secure.rs', 'EE'): ['81,375'],
+  ('remote-server/src/services.rs', 'C'): ['20-23,62-70,87-89'],
+  ('remote-server/src/services.rs', 'NC'): ['155-161'],
+  ('remote-server/src/services.rs', 'OL'): ['39-41'],
+  ('remote-server/src/supervisor.rs', 'C'): ['1119-1133,1136-1137'],
+  ('remote-server/src/supervisor.rs', 'EE'): ['612,631,649,696-697,701,1230-1233,1279'],
+  ('remote-server/src/supervisor.rs', 'OL'): ['591-593'],
+  ('remote-server/src/supervisor/context.rs', 'C'): ['205-216'],
+  ('remote-server/src/supervisor/runtime.rs', 'C'): ['247-252,262'],
+  ('remote-server/src/supervisor/runtime.rs', 'EE'): ['49-51,116,138,141-148,168-170,205'],
+  ('remote-server/src/supervisor/shutdown.rs', 'EE'): ['86,122,240,243,245-247,332,461-463,465,475-477,480'],
+  ('remote-server/src/supervisor/shutdown.rs', 'OL'): ['253-255,257'],
+  ('remote-server/src/supervisor/start.rs', 'C'): ['276-277,1154'],
+  ('remote-server/src/supervisor/start.rs', 'EE'): ['140,157-158,175-176,190-191,193,195,222-224,269-270,357,390,621,653,714,778-779,806,874-875,954,1081,1101,1229-1231,1233,1235-1236,1238,1241-1242,1246,1248-1249,1251,1256,1258'],
+  ('remote-server/src/supervisor/test_support.rs', 'D'): ['242-249,293,310'],
+  ('remote-server/src/supervisor/transport.rs', 'EE'): ['112'],
+  ('remote-server/src/supervisor/transport.rs', 'SE'): ['169'],
+  ('remote-server/src/tasks.rs', 'EE'): ['43,91-93,128'],
+  ('remote-server/src/transfer.rs', 'EE'): ['68,137'],
+  ('remote-server/src/transfer.rs', 'SE'): ['83,163'],
+  ('remote-server/src/wire_limits.rs', 'OL'): ['20-25'],
+}
+```
+
+**The lane is terminal.** All 620 remaining rows sit in C/D/EE/NC/OL/SE with the
+mechanism and control above; the B class is empty. The terminal decision is
+`--no-follow-up`: the next round that would move these rows needs one of the
+three fixture capabilities named in 4.16.5 (a pauseable clock, a broker that dies
+mid-handoff, a refusal on demand) or the host lane's default run — not another
+pass over this diff.
+
 ## 5. What was deliberately not done
 
 - **No `assert!(true)`, no `#[ignore]`, no `--test-threads=1`, no relaxed
@@ -1920,3 +2194,18 @@ test that closed zero lines because `async-nats` replays subscriptions on
   new hooks and its five transfer tests, the coalescer's tests, and this ledger.
   The snapshots it quotes (`target/cov13/{before,final}.info`, `scoped*.info`)
   are gitignored and live with the worktree.
+- Round 14 did **not** manufacture the races that remain in EE. Its closing tests
+  are states a device produces (a wake with remote access off, a relay that is
+  away at wake, a failed rebuild, an undelivered catalogue push, a recovery from
+  a network fault); every race §4.15 named is still a race, and is why the class
+  stays EE instead of being "finished" with a fabricated clock.
+- Round 14 did **not** delete a test-support seam. It found three with no caller
+  anywhere (`stamp_live_for_test`, `forget_chunk`, `PeerSession::for_test`) and
+  reclassified them NC rather than deleting them: §4.6's workspace call still
+  governs, and a host test may legitimately want them.
+- Round 14's write set was `.worktrees/cov2-rest14`: thirteen new tests (three in
+  `lean.rs`, one in `secure.rs`, one in client `broker_tests.rs`, six in
+  `lifecycle_tests.rs`, one in client `transfer_broker_tests.rs`, one in client
+  `broker_fixture_tests.rs`), one extended test in `start_recovery_tests.rs`, and
+  this ledger. The snapshots it quotes (`target/cov14/{final.info,zeros14.txt,
+  R14.py,classes14.py}`) are gitignored and live with the worktree.

@@ -1173,6 +1173,32 @@ mod tests {
         );
     }
 
+    /// The raw opening body is bounded before it is parsed: a payload past the
+    /// 16 KiB cap is refused by size, and one byte under the cap is parsed and
+    /// refused for its contents — the two reasons stay distinguishable.
+    #[test]
+    fn an_oversized_opening_is_refused_before_parsing() {
+        let transport = make_transport(&creds());
+        let oversized = vec![b' '; 16_385];
+        assert_eq!(
+            transport
+                .handshake(&oversized, "bridge_secure")
+                .unwrap_err()
+                .to_string(),
+            format!("{REFUSED} (oversized)")
+        );
+        // One byte under the cap is parsed: its refusal is about the contents,
+        // not the size, so the two reasons stay distinguishable.
+        let under = vec![b' '; 16_384];
+        assert_eq!(
+            transport
+                .handshake(&under, "bridge_secure")
+                .unwrap_err()
+                .to_string(),
+            format!("{REFUSED} (malformed)")
+        );
+    }
+
     /// An opening that names no `type` — or a type this transport does not
     /// implement — is refused with the two distinct reasons the phone's console
     /// prints. A client whose body was cut mid-write sends the empty one.

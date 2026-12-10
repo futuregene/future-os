@@ -771,3 +771,33 @@ pub(crate) struct Connect {
     pub seen: Arc<StdMutex<Vec<PeerEvent>>>,
     pub summary: crate::PeerSummary,
 }
+
+/// A self-hosted relay whose pairing token URL is plaintext connects over
+/// plaintext; a platform pairing (https) still demands TLS, and says so.
+#[tokio::test]
+async fn a_plaintext_token_url_connects_without_tls_and_an_https_one_requires_it() {
+    let fixture = Fixture::start().await;
+    let plain = crate::session::connect(
+        &fixture.phone,
+        &ConnectionOptions::new("Fixture Phone", "computer"),
+    )
+    .await
+    .map(|_| ());
+    assert!(
+        plain.is_ok(),
+        "a plaintext pairing's token URL is what permits an unencrypted relay: {plain:?}"
+    );
+
+    let mut tls = fixture.phone.clone();
+    tls.token_url = "https://127.0.0.1:1/client/v1/remote/auth/token".to_string();
+    let refused =
+        crate::session::connect(&tls, &ConnectionOptions::new("Fixture Phone", "computer"))
+            .await
+            .map(|_| ());
+    assert!(
+        refused.is_err(),
+        "the same plaintext relay is refused once the pairing demands TLS"
+    );
+
+    fixture.broker.shutdown();
+}

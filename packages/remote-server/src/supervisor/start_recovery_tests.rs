@@ -664,6 +664,15 @@ async fn a_web_listener_that_binds_first_time_is_installed_by_the_start() {
         "the one listener the process has is owned by this slot"
     );
 
+    // Losing the slot loses the ownership with it, or the next slot to bind
+    // would be told the surface is taken.
+    server.stop_slot("pair_web_ok");
+    assert_eq!(
+        server.web_owner.lock().unwrap().as_deref(),
+        None,
+        "stopping the owning slot releases the browser surface"
+    );
+
     server.stop();
     server.shutdown(Duration::from_secs(5)).await.unwrap();
 }
