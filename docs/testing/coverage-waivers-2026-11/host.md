@@ -2775,3 +2775,118 @@ matters: the earlier red was not "load" in the abstract — it was a test that
 waits for an event, and this pair is the evidence that the tree can deliver it
 twice running. The instrumented pass on the same tree is also green with no
 abort, so all three full-suite runs at `33ab793cc` agree.
+
+## Round 29 (2026-12) — the four network files, run instead of waived
+
+Anchor `36f8a65ef` + one commit (`b66cc2267`), ledger
+`coverage/2026-12/host37/ledger.info`, recipe `coverage/2026-12/host37/run.txt`,
+write-up `coverage/2026-12/host37/NOTES.md`.
+
+`host/src` **3 199 → 1 441** `DA:0` (executable 86 701 → 86 718). Round 15 listed
+the six `#[ignore]`d remote cases as "C — external process"; that is a statement
+about CI. On this machine every one of them runs: `nats-server` is a Homebrew
+install, the relay is `future relay init` + `future relay serve`, the Agent is
+`cargo build -p future-cli`. Each case was driven alone against loopback
+processes (no `--include-ignored`, no added `#[ignore]`, no relaxed assertion).
+
+| file | before | after |
+|---|---:|---:|
+| `remote/real_network.rs` | 788 | **52** |
+| `remote/verify_e2e.rs` | 445 | **17** |
+| `remote/download_tiers_network.rs` | 449 | **70** |
+| `remote/relay_e2e.rs` | 173 | **1** |
+| `remote/test_support.rs` | 99 | **57** |
+
+Two rows of this table are not `#[ignore]`s at all: `remote/verify_e2e.rs`'s
+`multi_device` pair are ordinary tests that `return` early when
+`VERIFY_E2E_NATS_URL` is unset (`real_broker_or_skip`). They are 350 of that
+file's lines and they had never executed in any run of the suite.
+
+### 29.1 The one code change
+
+`real_network`'s first assertion is `connected.agent_available`, and it was
+false against a live Agent: the cross-process fixture installs the production
+bridge but not the presence loop that publishes `agentAvailable`
+(`publisher::presence_loop` → `DesktopHost::monitor_agent`), and a lib test is
+its own entry, so the probe also needed the entry-owned Agent channel runtime
+(without it: *"Entry must configure the Agent channel runtime before starting
+services"*). Both now start for `real_agent` fixtures only, and the fixture
+fails loudly if the live Agent never answers. No product line changed.
+
+The Agent has to be this tree's binary, not `/opt/homebrew/bin/future`: the
+readiness gate compares release cores (`packages/rpc/src/connection.rs`,
+`release_core`), `0.0.2` vs `0.0.0`, and the probe answers `Incompatible` — a
+failure with nothing to do with the test under it.
+
+### 29.2 The 140 lines left in the four files, by mechanism
+
+Every set is an arm whose sibling ran in the same pass; none is a claim about
+the product.
+
+- **`real_network.rs` (52)** — orchestrator teardown arms (`143-145 166-168
+  182-184 636-637 660-661 669 683-684 694-701`), the two `wait_*` budget
+  expiries (`133`, `1056`), the upload scan's no-match ending (`257-259 261`),
+  the `"stream ended"` fallback when the event channel closes without `agent_end`
+  (`501`), the three `mid_transfer` arms other than the measured one
+  (`909-911 917-919 922-923`), the retry loop's wrong-size panic and back-off
+  (`957 959 961`), the during-outage request error (`969`) and the recovery poll
+  it would have driven (`976-980`), and the resume loop's error arm (`1022-1023
+  1026-1027`).
+- **`download_tiers_network.rs` (70)** — the **old-host arm** (`147 210-211 377
+  587-655`): `DLTIERS_EXTERNAL_HOST=1` + `DLTIERS_OLD_HOST=1` needs a host built
+  *before* the desktop download variant, which this tree cannot produce; its
+  positive control is `new_host_checks`, the same commands against this build,
+  which ran. Plus the orchestrator's failure arms (`216-220 279 289-291`).
+- **`verify_e2e.rs` (17)** — the new fixture's assert message argument (`411`),
+  the fake `/connz` server's `accept`-failed return (`2429`), the
+  "zeroed monitor satisfied the arithmetic" panic (`2814`), the `until` /
+  `await_control` timeout panics and poll sleep (`3034 3212-3213 3215`), and
+  `told_to_stand_by`'s early-return arms (`3147-3159`) where the run waited out
+  its window instead.
+- **`relay_e2e.rs` (1)** — `233`, `wait_for_room_count` returning `false`; the
+  room was deleted, so `229` returned `true`.
+
+`scheduler.rs` moved 15 → 16: line `227` (`sleep(AUTO_ARCHIVE_STARTUP_DELAY)`
+inside the spawned startup body) was covered at host36 and is dark here with no
+change to that file — the line is polled only if the process outlives the
+startup delay, so the same code disagrees across runs. It is the line round 28
+already named as process-level.
+
+### 29.3 `dev-huichen` did not compile its host tests — and it was not this lane
+
+Merging this round hit a tree that could not build `cargo test -p future-host`:
+
+```
+error[E0599]: no method named `stream_attaches_for_test` found for struct
+              `future_remote_client::Client`
+    --> host/src/remote_peer/runtime.rs:366:10
+error[E0599]: no method named `take_session_for_test` found for struct
+              `future_remote_client::Client`
+    --> host/src/remote_peer/runtime.rs:385:14
+```
+
+The cause is a coverage commit, not a code change: `fb0692341` ("an overflowing
+push backlog asks the UI to resync", merged as `0adc65d8f`, rest lane round 5 —
+`packages/ 2160 -> 1948 DA:0`) removed three `#[cfg(any(test, feature =
+"test-support"))]` seams with the sentence "Three test-only seams nothing called
+(`take_session_for_test`, `stamp_live_for_test`, `stream_attaches_for_test`) are
+removed with it." Two of the three have a caller, and it is older than the
+removal: `host/src/remote_peer/runtime.rs:366` and `:385`, since `a5f91752b`.
+`stamp_live_for_test` really had none.
+
+That is the structural blind spot this campaign keeps meeting, stated plainly: a
+`DA:0` sweep of `packages/remote-client` cannot see a caller in `future-host`'s
+`cfg(test)`, and `git grep` inside one crate cannot either. A line dark in crate
+A is not evidence of an unused line when crate B builds A with `test-support`.
+
+Restoring both seams is what makes the tree build, and another session had
+already done it on `dev-huichen` by the time this round merged (same two methods,
+same bodies, with the host caller named in the doc comment). This branch therefore
+carries **no net change** to `packages/remote-client`, and it does not claim the
+fix; what it contributes is the measurement above — the seam is host-lane surface
+that must stay priced, not deleted.
+
+The suite that proves the merged tree is the plain-run gate in this report:
+**2 565 passed / 0 failed / 15 ignored in 556.53 s**, `rc=0`, measured on
+`d3373d87a` rebased onto `ac76797f0` *with* the seams restored — i.e. the same
+content `dev-huichen` now holds.
