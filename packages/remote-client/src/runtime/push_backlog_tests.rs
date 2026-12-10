@@ -102,3 +102,75 @@ async fn a_session_that_vanishes_under_a_command_is_reported_not_connected() {
     connect.client.shutdown(Duration::from_secs(2)).await.ok();
     fixture.broker.shutdown();
 }
+
+/// The drain asks every lane, not only the conversation one.
+///
+/// A presence beat and a control transition share the loop with `evt.` events;
+/// if the drain only polled the event lane, a host whose transcript was quiet
+/// would never deliver either. Two packets per lane make the drain's
+/// non-blocking poll take the presence branch and then the state branch, in the
+/// order the loop is written, instead of whichever lane won a network race.
+#[tokio::test]
+async fn the_drain_reads_presence_and_control_channels_too() {
+    let broker = future_remote_server::fake_broker::FakeBroker::start().await;
+    let nats = async_nats::connect(broker.url())
+        .await
+        .expect("connect to the fixture broker");
+    let mut events = nats
+        .subscribe("p.pair_drain.evt.>".to_string())
+        .await
+        .expect("event lane");
+    let mut presence = nats
+        .subscribe("p.pair_drain.presence".to_string())
+        .await
+        .expect("presence lane");
+    let mut state = nats
+        .subscribe("p.pair_drain.state.>".to_string())
+        .await
+        .expect("state lane");
+    let mut transfers = nats
+        .subscribe("p.pair_drain.xfer.down.*.chunk.*".to_string())
+        .await
+        .expect("transfer lane");
+    for pattern in [
+        "p.pair_drain.evt.>",
+        "p.pair_drain.presence",
+        "p.pair_drain.state.>",
+        "p.pair_drain.xfer.down.*.chunk.*",
+    ] {
+        broker.wait_for_sub(pattern, Duration::from_secs(5)).await;
+    }
+
+    // Two per lane: one for the parked read's counterpart and one that is still
+    // buffered when the drain polls. The payload is never opened here — this is
+    // the drain's lane choice, not the decryption path.
+    for _ in 0..2 {
+        nats.publish("p.pair_drain.presence".to_string(), b"{}".to_vec().into())
+            .await
+            .expect("publish a presence beat");
+        nats.publish(
+            "p.pair_drain.state.control".to_string(),
+            b"{}".to_vec().into(),
+        )
+        .await
+        .expect("publish a control transition");
+    }
+
+    let mut kinds = Vec::new();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while kinds.len() < 4 && std::time::Instant::now() < deadline {
+        match super::ready_push(&mut events, &mut presence, &mut state, &mut transfers).await {
+            Some(push) => kinds.push(push.kind),
+            None => tokio::time::sleep(Duration::from_millis(10)).await,
+        }
+    }
+    assert!(
+        kinds.contains(&super::PRESENCE_LANE),
+        "the drain never took the presence lane: {kinds:?}"
+    );
+    assert!(
+        kinds.contains(&super::STATE_LANE),
+        "the drain never took the state lane: {kinds:?}"
+    );
+    broker.shutdown();
+}

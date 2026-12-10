@@ -452,3 +452,91 @@ async fn a_legacy_pairing_is_forgotten_and_an_invitation_takes_its_place() {
     server.stop();
     server.shutdown(Duration::from_secs(2)).await.unwrap();
 }
+
+/// Start `creds` the way `add_device` does: the invitation's code is still on
+/// screen, so the bridge serves the proving handshake and nothing else.
+async fn serve_invitation(creds: PairingCreds, code: &str) -> Arc<Supervisor> {
+    let (_host, server) = paired_host(creds.clone());
+    server.start_requested.store(true, Ordering::Release);
+    let epoch = server.access.current();
+    server
+        .start_slot(
+            SlotPlan {
+                creds,
+                pairing_code: Some(code.to_string()),
+                pairing_code_expires_at: Some(now_secs() + 600),
+            },
+            epoch,
+            true,
+            false,
+        )
+        .await
+        .expect("the bridge is served");
+    server
+}
+
+/// The *first* confirmation of a pairing whose invitation was still on screen
+/// puts that device in front of a machine nobody holds.
+///
+/// A replayed confirmation must not claim again — two devices replaying their
+/// handshakes would evict each other forever — so this is the one transition
+/// that moves control, and it happens *after* the reply, which is why the reply
+/// alone cannot be the assertion.
+#[tokio::test]
+async fn the_first_confirmation_of_an_invitation_takes_an_unowned_machine() {
+    let broker = FakeBroker::start().await;
+    let creds = legacy_pairing(&broker, "pair_first");
+    let server = serve_invitation(
+        creds.clone(),
+        "futureos://remote/pair?pairId=pair_first&secret=fixture",
+    )
+    .await;
+    broker
+        .wait_for_sub("p.pair_first.cmd.>", Duration::from_secs(10))
+        .await;
+    assert!(
+        !server.in_control("pair_first"),
+        "an invitation that nobody confirmed does not own the machine yet"
+    );
+    let client = async_nats::connect(broker.url()).await.unwrap();
+    let device = Device::new("dev_first");
+
+    let answer = request(&client, &creds.pair_id, handshake_command(&creds, &device)).await;
+    assert_eq!(answer["success"], true, "challenge refused: {answer}");
+    let desktop_nonce = answer["data"]["desktopNonce"]
+        .as_str()
+        .expect("a desktop nonce");
+    let bridge = answer["data"]["bridgeInstanceId"]
+        .as_str()
+        .expect("the challenge names the generation");
+    let signed = transcript(&creds, bridge, &device, desktop_nonce);
+    let confirmed = request(
+        &client,
+        &creds.pair_id,
+        json!({
+            "type": "pair_handshake_confirm",
+            "pairId": creds.pair_id,
+            "deviceId": device.device_id,
+            "desktopNonce": desktop_nonce,
+            "clientSignature": URL_SAFE_NO_PAD.encode(
+                device.key.sign(signed.as_bytes()).expect("a seed-derived key signs")
+            ),
+        }),
+    )
+    .await;
+    assert_eq!(confirmed["success"], true, "confirm refused: {confirmed}");
+    assert_eq!(confirmed["data"]["confirmed"], true);
+
+    // The claim runs after the answer, so the reply is sent by a machine that
+    // has not moved yet; the move itself is the thing to wait for.
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !server.in_control("pair_first") {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the first confirmation never took the machine"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    server.stop();
+    server.shutdown(Duration::from_secs(2)).await.unwrap();
+}
