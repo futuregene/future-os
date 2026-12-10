@@ -60,6 +60,16 @@ async fn an_offline_pairings_lapsed_grant_is_renewed() {
         .connect_with_emitter(DESKTOP, Some(emitter))
         .await
         .expect("the fixture host serves the phone");
+    // A pairing that has been offline just as long, but whose grant has not
+    // lapsed, is not this pass's business: nothing about it needs a mint.
+    host.book.lock().unwrap().peers.push(lapsed_peer(
+        "desktop_current",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_secs() as i64)
+            .unwrap_or_default()
+            + 600,
+    ));
 
     wait_until(
         Duration::from_secs(10),
@@ -79,6 +89,12 @@ async fn an_offline_pairings_lapsed_grant_is_renewed() {
     assert_eq!(
         host.creds_of(DESKTOP).map(|creds| creds.user_jwt),
         Some("fixture.jwt".to_string())
+    );
+    // And so is an offline host whose grant is still good.
+    assert_eq!(
+        host.creds_of("desktop_current").map(|creds| creds.user_jwt),
+        Some("lapsed-token-fixture".to_string()),
+        "a grant inside its lifetime is not renewed for an offline host"
     );
     client.disconnect(DESKTOP).await;
 }
@@ -271,6 +287,43 @@ async fn a_chunk_written_to_the_host_is_acknowledged() {
         .await
         .unwrap_err();
     assert_eq!(error.to_string(), "peer_not_connected");
+}
+
+/// A pull the host acknowledges but never delivers bytes for is a named,
+/// retryable failure rather than a wait that outlives the caller — and a pull
+/// from a host this client is not connected to fails before any request.
+#[tokio::test]
+async fn a_chunk_that_is_never_delivered_reports_a_missing_download() {
+    let fixture = Fixture::start().await;
+    let client = connected(&fixture).await;
+
+    // The fixture host answers a pull for a chunk it does not hold with an
+    // acknowledgement and publishes nothing — the state the wait exists for.
+    let error = client
+        .client
+        .pull_chunk_within(DESKTOP, "xfer_absent", 0, Duration::from_millis(150))
+        .await
+        .expect_err("no chunk was published for this pull");
+    assert!(
+        error.to_string().contains("remote_download_chunk_missing"),
+        "the caller has to get a name it can retry on, got {error}"
+    );
+
+    let error = client
+        .client
+        .pull_chunk_within(
+            "desktop_absent",
+            "xfer_absent",
+            0,
+            Duration::from_millis(50),
+        )
+        .await
+        .expect_err("an unknown host has no transfer lane");
+    assert!(
+        error.to_string().contains("peer_not_connected"),
+        "a host that is not connected is named as such, got {error}"
+    );
+    client.client.disconnect(DESKTOP).await;
 }
 
 /// Shutdown stops admission and waits for the client's own tasks.

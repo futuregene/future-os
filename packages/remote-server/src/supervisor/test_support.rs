@@ -52,15 +52,48 @@ pub(super) struct MemoryHost {
             std::sync::mpsc::Receiver<()>,
         )>,
     >,
+    /// The files this host can serve, keyed by transfer id. `None` is the
+    /// default and keeps every other fixture's "unused fixture file" refusal:
+    /// a check about the transfer lane asks for a host that has a file, and
+    /// nothing else in the suite should suddenly start succeeding a download.
+    /// Uploads are recorded in `uploads` and never overwrite these: one side of
+    /// the lane writing is not the other side's catalogue changing.
+    pub files: Mutex<Option<std::collections::HashMap<String, Vec<u8>>>>,
+    /// Every chunk this host was asked to store, in arrival order.
+    pub uploads: Mutex<Vec<(String, u64, Vec<u8>)>>,
 }
+
+/// How many bytes one fixture chunk answers with.
+///
+/// The real host chooses this; the lane under test only has to carry what it is
+/// given, so a size small enough to make several chunks out of a short file is
+/// the one that shows an index actually selecting a range.
+pub(super) const FIXTURE_CHUNK: usize = 4;
 impl BusinessHost for MemoryHost {
     fn execute<'a>(
         &'a self,
-        _: future_remote_protocol::IncomingCmd,
+        cmd: future_remote_protocol::IncomingCmd,
         reply: &'a dyn ReplySink,
     ) -> BoxFuture<'a, ()> {
         self.business_calls.fetch_add(1, Ordering::AcqRel);
         Box::pin(async move {
+            // A read page is the one business answer with a second carrier: a
+            // fixture that can only `send` could never exercise `send_binary`,
+            // which is the arm the declared `read_binary_v1` selects.
+            if cmd.cmd_type == "get_read_chunk" {
+                reply
+                    .send_binary(
+                        serde_json::json!({ "readChunk": {
+                            "id": cmd.id,
+                            "offset": 0,
+                            "nextOffset": 5,
+                            "totalBytes": 9,
+                        }}),
+                        b"hello".to_vec(),
+                    )
+                    .await;
+                return;
+            }
             reply
                 .send(false, Value::Null, Some("unused fixture business".into()))
                 .await;
@@ -219,11 +252,34 @@ impl StateHost for MemoryHost {
     }
 }
 impl FileHost for MemoryHost {
-    fn upload_chunk(&self, _: &str, _: u64, _: &[u8]) -> Result<Value, String> {
-        Err("unused fixture file".into())
+    fn upload_chunk(&self, transfer: &str, index: u64, bytes: &[u8]) -> Result<Value, String> {
+        let files = self.files.lock().unwrap();
+        if files.is_none() {
+            return Err("unused fixture file".into());
+        }
+        self.uploads
+            .lock()
+            .unwrap()
+            .push((transfer.to_string(), index, bytes.to_vec()));
+        Ok(serde_json::json!({ "index": index }))
     }
-    fn download_chunk(&self, _: &str, _: u64) -> Result<Vec<u8>, crate::Error> {
-        Err(crate::Error::Message("unused fixture file".into()))
+    fn download_chunk(&self, transfer: &str, index: u64) -> Result<Vec<u8>, crate::Error> {
+        let files = self.files.lock().unwrap();
+        let Some(files) = files.as_ref() else {
+            return Err(crate::Error::Message("unused fixture file".into()));
+        };
+        let Some(bytes) = files.get(transfer) else {
+            return Err(crate::Error::Message(format!(
+                "no such transfer: {transfer}"
+            )));
+        };
+        let start = (index as usize) * FIXTURE_CHUNK;
+        if start >= bytes.len() {
+            return Err(crate::Error::Message(format!(
+                "chunk {index} is past the end of {transfer}"
+            )));
+        }
+        Ok(bytes[start..(start + FIXTURE_CHUNK).min(bytes.len())].to_vec())
     }
     fn prune_transfers(&self) {}
     fn clear_transfers(&self) {}
