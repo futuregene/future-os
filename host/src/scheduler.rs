@@ -347,9 +347,15 @@ mod tests {
         assert_eq!(FUTURE_BALANCE_INTERVAL, Duration::from_secs(3_600));
         assert_eq!(FUTURE_MODELS_INTERVAL, Duration::from_secs(86_400));
         assert_eq!(AUTO_ARCHIVE_INTERVAL, Duration::from_secs(86_400));
+        assert_eq!(STORE_WATCH_INTERVAL, Duration::from_secs(10));
     }
 
-    /// The three intervals above are only policy if the global jobs are built
+    /// A job left out of this list keeps its lazy dark, and a cadence nobody
+    /// dereferenced is a claim rather than a policy: the store watcher is the
+    /// one that decides how fast another process's write reaches an open
+    /// window, so its ten seconds are pinned here too.
+    ///
+    /// The intervals above are only policy if the global jobs are built
     /// from them: a job constructed through its lazy must report its first run
     /// one configured interval out, never a smaller default.
     #[test]
@@ -362,6 +368,7 @@ mod tests {
             (&*FUTURE_BALANCE_JOB, FUTURE_BALANCE_INTERVAL),
             (&*FUTURE_MODELS_JOB, FUTURE_MODELS_INTERVAL),
             (&*AUTO_ARCHIVE_JOB, AUTO_ARCHIVE_INTERVAL),
+            (&*STORE_WATCH_JOB, STORE_WATCH_INTERVAL),
         ];
         let now = Instant::now();
         for (job, interval) in jobs {
