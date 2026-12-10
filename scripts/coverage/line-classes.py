@@ -1,0 +1,334 @@
+#!/usr/bin/env python3
+"""Split a lane's lcov into test-only and production lines, and count the
+production lines that only an `#[ignore]` run ever reached.
+
+The rule this implements (decided 2026-12-10, `docs/testing/coverage-metric.md`):
+
+* The **main metric** measures production code reached by the tests the default
+  run executes. `#[cfg(test)]` code, test modules, benchmarks and cost meters,
+  and the bodies of `#[ignore]` functions are **test-only**: they leave the
+  denominator whether or not they were executed.
+* A **production line** that only an `#[ignore]` / `--include-ignored` run
+  reaches stays `DA:0` in the main metric. Running such a case by hand is
+  auxiliary evidence, reported separately — never folded into the metric.
+
+So the tool takes the lane's **default** run (which never executes ignored
+tests) as the metric, and optionally the **with-ignored** run to name the
+production lines the ignored run alone reaches.
+
+Usage:
+
+    python3 coverage/tools/line-classes.py --default d.info [--with-ignored w.info] \
+        --filter host/src [--json out.json] [--per-file]
+
+    python3 coverage/tools/line-classes.py --self-test      # falsifiable check
+
+`--filter` matches the lcov `SF:` path as a substring, exactly as
+`lcov-missed.py` and `ignored-lines.py` do. The source is re-anchored on the
+filter prefix, because `SF:` paths point at whatever tree the run measured.
+"""
+
+from __future__ import annotations
+
+import argparse
+import collections
+import json
+import re
+import sys
+import tempfile
+from pathlib import Path
+
+ATTR_CFG_TEST = re.compile(r"^\s*#\[cfg\(test\)\]")
+ATTR_IGNORE = re.compile(r"^\s*#\[ignore")
+ATTR_ITEM = re.compile(r"^\s*(pub(\([^)]*\))?\s+)?(async\s+)?(unsafe\s+)?"
+                       r"(mod|fn|impl|struct|enum|union|trait|const|static|type|use)\b")
+
+
+def _brace_region(lines: list[str], start: int) -> tuple[int, int]:
+    """0-based `[start, end]` for the item whose attributes begin at `start`."""
+    i = start
+    while i < len(lines) and lines[i].lstrip().startswith("#["):
+        i += 1
+    if i >= len(lines):
+        return start, len(lines) - 1
+    # A module declaration is a single line ending in `;`.
+    depth = 0
+    j = i
+    while j < len(lines):
+        s = lines[j]
+        for ch in s:
+            if ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    return start, j
+        if depth == 0 and ";" in s and ("{" not in s):
+            return start, j  # `mod foo;` / a bodyless item
+        j += 1
+    return start, len(lines) - 1
+
+
+def test_only_spans(path: Path) -> list[tuple[int, int]]:
+    """1-based inclusive spans of `#[cfg(test)]` items and `#[ignore]` fns."""
+    lines = path.read_text(encoding="utf-8").split("\n")
+    spans: list[tuple[int, int]] = []
+    for i, line in enumerate(lines):
+        if ATTR_CFG_TEST.match(line) or ATTR_IGNORE.match(line):
+            a, b = _brace_region(lines, i)
+            spans.append((a + 1, b + 1))
+    return spans
+
+
+def classes(path: Path, lines: list[int]) -> tuple[list[int], list[int]]:
+    """(production line numbers, test-only line numbers) among `lines`."""
+    spans = test_only_spans(path)
+    prod, test = [], []
+    for n in lines:
+        (test if any(a <= n <= b for a, b in spans) else prod).append(n)
+    return prod, test
+
+
+def read_lcov(lcov: Path, filt: str) -> dict[str, dict[int, int]]:
+    """`SF:` path -> {line: hits}, restricted to `filt`."""
+    per: dict[str, dict[int, int]] = collections.defaultdict(dict)
+    cur: str | None = None
+    for line in lcov.read_text(encoding="utf-8").split("\n"):
+        if line.startswith("SF:"):
+            cur = line[3:].strip()
+        elif line.startswith("DA:") and cur and filt in cur:
+            parts = line[3:].split(",")
+            try:
+                per[cur][int(parts[0])] = int(parts[1])
+            except (ValueError, IndexError):
+                continue
+    return dict(per)
+
+
+def by_identity(per: dict[str, dict[int, int]], filt: str) -> dict[str, dict[int, int]]:
+    """Re-key `SF:` paths on `<filter>/<rel>`, so two runs that measured
+    different trees (this checkout, a worktree, a temp dir) line up."""
+    marker = filt.rstrip("/") + "/"
+    out: dict[str, dict[int, int]] = {}
+    for sf, hits in per.items():
+        idx = sf.rfind(marker)
+        key = filt.rstrip("/") + "/" + sf[idx + len(marker):] if idx >= 0 else sf
+        out.setdefault(key, {}).update(hits)
+    return out
+
+
+def anchor(sf: str, filt: str, repo: Path) -> Path | None:
+    marker = filt.rstrip("/") + "/"
+    idx = sf.rfind(marker)
+    if idx >= 0:
+        cand = repo / filt / sf[idx + len(marker):]
+        if cand.is_file():
+            return cand
+    return Path(sf) if Path(sf).is_file() else None
+
+
+def report(lcov: Path, filt: str, repo: Path, with_ignored: Path | None,
+           per_file: bool) -> dict:
+    default = read_lcov(lcov, filt)
+    others = by_identity(read_lcov(with_ignored, filt), filt) if with_ignored else {}
+    out = {
+        "filter": filt,
+        "default_lcov": str(lcov),
+        "with_ignored_lcov": str(with_ignored) if with_ignored else None,
+        "production_exec": 0,
+        "production_missed": 0,
+        "test_only_exec": 0,
+        "test_only_missed_excluded": 0,
+        "ignored_only_production": [],
+        "files": {},
+    }
+    for sf, hits in sorted(default.items()):
+        src = anchor(sf, filt, repo)
+        if src is None:
+            continue
+        # The `.exp`-style pseudo files llvm-cov emits carry no source.
+        if src.suffix not in (".rs",):
+            continue
+        prod, test = classes(src, sorted(hits))
+        out["production_exec"] += len(prod)
+        out["test_only_exec"] += len(test)
+        pm = [n for n in prod if hits[n] == 0]
+        tm = [n for n in test if hits[n] == 0]
+        out["production_missed"] += len(pm)
+        out["test_only_missed_excluded"] += len(tm)
+        rel = str(src.relative_to(repo)) if str(src).startswith(str(repo)) else sf
+        only = []
+        ident = filt.rstrip("/") + "/" + sf[sf.rfind(filt.rstrip("/") + "/") + len(filt.rstrip("/")) + 1:] \
+            if (filt.rstrip("/") + "/") in sf else sf
+        if ident in others:
+            only = [n for n in prod if hits[n] == 0 and others[ident].get(n, 0) > 0]
+        out["files"][rel] = {
+            "production_exec": len(prod),
+            "production_missed": len(pm),
+            "test_only_exec": len(test),
+            "test_only_missed_excluded": len(tm),
+            "missed_lines": pm,
+            "test_only_missed_lines": tm,
+            "ignored_only_lines": only,
+        }
+        for n in only:
+            out["ignored_only_production"].append({"file": rel, "line": n})
+    if per_file:
+        ranked = sorted(out["files"].items(), key=lambda kv: -kv[1]["production_missed"])
+        for rel, f in ranked[:25]:
+            if f["production_missed"]:
+                print(f"{f['production_missed']:5d}  {rel}")
+    print(f"production  : {out['production_missed']} missed / {out['production_exec']} executable")
+    print(f"test-only   : {out['test_only_missed_excluded']} missed / {out['test_only_exec']} executable (excluded)")
+    if with_ignored:
+        n = len(out["ignored_only_production"])
+        print(f"ignored-only: {n} production line(s) reached only by the ignored run (kept DA:0)")
+        for row in out["ignored_only_production"][:20]:
+            print(f"    {row['file']}:{row['line']}")
+    return out
+
+
+# --------------------------------------------------------------------------
+# Self-test: two fixtures, each of which must produce the OPPOSITE verdict if
+# the classifier mislabels it. Run with --self-test.
+# --------------------------------------------------------------------------
+
+FIXTURE_SRC = '''\
+pub fn production() -> u32 {
+    let a = 1;
+    let b = 2;
+    let c = 3;
+    let d = 4;
+    a + b + c + d
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_default_case() {
+        assert_eq!(production(), 10);
+    }
+
+    #[ignore = "meter, not a check"]
+    fn a_meter() {
+        let meter = production();
+        assert_eq!(meter, 10);
+    }
+
+    #[test]
+    #[ignore = "needs a relay"]
+    fn an_ignored_case() {
+        assert_eq!(production(), 10);
+    }
+}
+'''
+
+# Line map of FIXTURE_SRC (1-based):
+#   1-7   production fn
+#   9-30  #[cfg(test)] mod tests
+#  16-18  a_default_case body
+#  20-24  a_meter (ignored) body  -> 23 is `let meter = production();`
+#  26-30  an_ignored_case body
+PRODUCTION_LINE = 4          # only the ignored cases would reach it
+METER_BODY_LINE = 23         # an ignored test's own body
+DEFAULT_CASE_LINE = 17       # an ordinary test body
+
+
+def self_test(repo: Path) -> int:
+    tmp = Path(tempfile.mkdtemp(prefix="line-classes-"))
+    (tmp / "src").mkdir()
+    src = tmp / "src" / "lib.rs"
+    src.write_text(FIXTURE_SRC, encoding="utf-8")
+
+    def lcov(name: str, hits: dict[int, int]) -> Path:
+        p = tmp / name
+        body = "".join(f"DA:{n},{h}\n" for n, h in sorted(hits.items()))
+        p.write_text(f"TN:\nSF:{src}\n{body}end_of_record\n", encoding="utf-8")
+        return p
+
+    # The default run never executes an ignored case, so line 4 is dark and the
+    # ignored bodies are dark too. The with-ignored run lights line 4.
+    default = lcov("default.info", {
+        PRODUCTION_LINE: 0,
+        5: 1,
+        DEFAULT_CASE_LINE: 3,
+        METER_BODY_LINE: 0,
+        26: 0, 27: 0,
+    })
+    with_ign = lcov("ignored.info", {
+        PRODUCTION_LINE: 2,
+        5: 1,
+        DEFAULT_CASE_LINE: 3,
+        METER_BODY_LINE: 1,
+        26: 1, 27: 1,
+    })
+
+    got = report(default, "src", tmp, with_ign, per_file=False)
+    row = got["files"]["src/lib.rs"]
+    failures: list[str] = []
+
+    # (1) A production line reached only by an ignored test must stay missed.
+    if PRODUCTION_LINE not in row["missed_lines"]:
+        failures.append(
+            f"production line {PRODUCTION_LINE} reached only by an ignored case was "
+            "counted as covered — the metric must keep it DA:0")
+    if not got["ignored_only_production"]:
+        failures.append("the ignored-only production line was not reported separately")
+
+    # (2) An ignored test's own body must be test-only, hence excluded.
+    if METER_BODY_LINE not in row["test_only_missed_lines"]:
+        failures.append(
+            f"ignored fn body line {METER_BODY_LINE} was not classified test-only")
+    if METER_BODY_LINE in row["missed_lines"]:
+        failures.append(
+            f"ignored fn body line {METER_BODY_LINE} leaked into the production metric")
+    # A negative control: an ordinary `#[test]` body is test-only as well.
+    prod17, test17 = classes(src, [DEFAULT_CASE_LINE])
+    if test17 != [DEFAULT_CASE_LINE] or prod17:
+        failures.append("the default case body was not recognised as test code")
+    # And a covered production line must not be reported as missed.
+    if 5 in row["missed_lines"]:
+        failures.append("a covered production line was reported as missed")
+    if got["production_exec"] != 2:
+        failures.append(f"production denominator is {got['production_exec']}, expected 2")
+
+    if failures:
+        print("SELF-TEST FAILED")
+        for f in failures:
+            print("  -", f)
+        return 1
+    print("self-test ok: ignored-only production line stays DA:0 (and is listed "
+          "separately); ignored fn body is test-only and excluded")
+    return 0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--default", help="lcov of the default run (no ignored tests)")
+    ap.add_argument("--with-ignored", help="lcov of a run that executed ignored cases")
+    ap.add_argument("--filter", default="src")
+    ap.add_argument("--json")
+    ap.add_argument("--per-file", action="store_true")
+    ap.add_argument("--self-test", action="store_true")
+    args = ap.parse_args()
+    repo = Path(__file__).resolve().parents[2]
+
+    if args.self_test:
+        return self_test(repo)
+    if not args.default:
+        ap.error("--default is required (or use --self-test)")
+
+    out = report(Path(args.default), args.filter, repo,
+                 Path(args.with_ignored) if args.with_ignored else None,
+                 args.per_file)
+    if args.json:
+        Path(args.json).write_text(json.dumps(out, indent=1, ensure_ascii=False) + "\n",
+                                   encoding="utf-8")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -3164,3 +3164,77 @@ live task) is dark in this run and was covered in §31's; `scheduler.rs:227` is 
 reverse. Both are timing races between a task's lifetime and the next call, so a
 single ledger carries one of them ±1. Neither is a regression and neither is
 fixed: they are OPEN, and a future run that shows both covered is luck, not work.
+## 33. The metric under the 2026-12-10 rule (`docs/testing/coverage-metric.md`)
+
+Rounds 29-30 reported a number produced by running the four network files'
+`#[ignore]` cases by hand and merging their profiles into one lcov (1 441, then
+1 346 on a later tree). The unified rule keeps that run as **auxiliary
+evidence** and reports the metric from the default suite alone, so the number
+changes in both directions at once. This section is the re-anchoring.
+
+Measured on `46a80ec12` (`cargo llvm-cov -p future-host --lib --no-report`,
+**2 567 passed / 15 ignored / 0 failed in 549 s**, fresh
+`CARGO_LLVM_COV_TARGET_DIR`; default run, no `--include-ignored`, no hand-run
+cases):
+
+| | lines |
+|---|---:|
+| production executable | 36 135 |
+| production `DA:0` | **2 208** |
+| production line coverage | **93.890 %** |
+| test-only executable (excluded) | 50 666 |
+| test-only `DA:0` (excluded, recorded) | 988 |
+| all-line `DA:0` of the same lcov (the old reading) | 3 196 |
+
+```sh
+python3 scripts/coverage/line-classes.py \
+    --default coverage/2026-12/host-metric/default.info \
+    --with-ignored coverage/2026-12/host39/ledger.info \
+    --filter host/src --repo <a checkout of the measured SHA> \
+    --json coverage/2026-12/host-metric/metric.json --per-file
+```
+
+**Set diff against round 30's 1 346.** That number decomposed as 929 production
++ 417 test-only `DA:0` (recomputed from `host39/ledger.info` with the same
+classifier). Under the rule:
+
+* those 417 test-only lines leave the denominator;
+* **1 300 production lines** are reclassified as OPEN because only the hand-run
+  ignored cases reach them. They are named, per file, in
+  `coverage/2026-12/host-metric/metric.json` under `ignored_only_production`:
+
+  | file | lines only the ignored run reached |
+  |---|---:|
+  | `remote/real_network.rs` | 708 |
+  | `remote/download_tiers_network.rs` | 365 |
+  | `remote/verify_e2e.rs` | 95 |
+  | `remote/relay_e2e.rs` | 67 |
+  | `remote/test_support.rs` | 62 |
+  | `agent_bridge/global_loop.rs`, `remote_host/pairing.rs`, `remote_peer/transfer.rs` | 1 each |
+
+  The three single-line rows are the documented ±1 timing races (§30): the
+  comparison is against a run on a different tree, so one of each pair of races
+  lands on either side. The five large rows are the network family, and they are
+  exactly the lines §29/§30 counted as "run, not waived".
+
+So §29's finding stands as a fact about reachability — those cases do run, on
+this machine, against a real broker and relay — and it stops being a
+contribution to the metric. Reaching them in the **default** suite is what would
+put the 1 300 back, and that is a product question (a broker the default suite
+can spawn by itself), not a measurement one.
+
+**Two hazards this section ran into, both worth the ink.** First, `--filter`
+alone is not enough to classify a run: the tool reads *source*, so it has to
+read the tree the run measured. Classifying this lcov against the checkout after
+host round 31 landed (which added 40 production lines to `catalog.rs`) gave
+2 205 / 36 092 — three lines and 43 executable lines away from the truth — which
+is why `line-classes.py` grew a `--repo` flag in the same commit that added this
+section. Second, round 31 merged as `007ef2ded` *during* this measurement (its
+own accounting: 1 346 → 1 241 on the mixed reading), so the numbers above are
+anchored to `46a80ec12` and the next host round re-anchors them to whatever it
+measures.
+
+The 988 excluded test-only misses are mostly the 15 `#[ignore]` harnesses'
+bodies plus test-module arms the default suite leaves dark; they are recorded
+here only so the arithmetic from the old reading closes, and they never appear in
+the metric.

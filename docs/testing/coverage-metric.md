@@ -1,0 +1,91 @@
+# The coverage metric: production lines, the default run
+
+Decided 2026-12-10. It replaces the two ad-hoc readings that had grown apart:
+the tui lane excluded `#[ignore]` spans from its denominator, while the host
+lane ran its `#[ignore]` harnesses by hand and folded their coverage into the
+main number. Both were defensible in isolation and neither was comparable with
+the other.
+
+## The rule
+
+1. **The main metric counts production lines only.** `#[cfg(test)]` code, test
+   modules, benchmarks and cost meters, and the bodies of `#[ignore]` functions
+   are *test-only*: they leave the denominator whether or not a run executed
+   them. Test code is not product coverage.
+2. **Only the default run feeds the metric.** `cargo test` does not execute an
+   `#[ignore]` function, so a production line that only an ignored case reaches
+   stays `DA:0` — OPEN, not covered. Running such a case by hand (`--ignored`,
+   a real broker, a real relay) is **auxiliary evidence**: it is reported next
+   to the metric and never added to it.
+3. **Every lane uses this rule.** Waivers still have to name a mechanism, a
+   `file:line` and a positive-control test; nothing here relaxes that, and
+   nothing here is a way to reach 100% by reclassification.
+
+Two consequences worth stating plainly, because they are what the numbers move:
+
+* Excluding test-only lines *lowers* the absolute number of misses while also
+  lowering the denominator. A lane can look "better" without a single test
+  having been written. That is the point of the rule — it measures product
+  coverage — but any comparison across the 2026-12-10 boundary has to say which
+  rule it was measured under.
+* A production line that a hand-run ignored case lights up is a **regression in
+  the metric** relative to the old reading. The host network family was counted
+  that way in rounds 29-30; under this rule those lines are OPEN unless the
+  default suite reaches them.
+
+## The classifier
+
+`scripts/coverage/line-classes.py` (tracked, so the numbers can be recomputed on
+any machine). It reads the lane's lcov, walks the Rust source it names, and
+splits every `DA:` row into production and test-only:
+
+```sh
+# the metric (default run only)
+python3 scripts/coverage/line-classes.py \
+    --default coverage/2026-12/host-metric/default.info \
+    --filter host/src --json coverage/2026-12/host-metric/metric.json --per-file
+
+# the auxiliary evidence: which production lines only the ignored run reached
+python3 scripts/coverage/line-classes.py \
+    --default coverage/2026-12/host-metric/default.info \
+    --with-ignored coverage/2026-12/host39/ledger.info \
+    --filter host/src --json coverage/2026-12/host-metric/ignored-only.json
+```
+
+`--filter` matches the lcov `SF:` path as a substring, exactly like
+`lcov-missed.py`. `SF:` paths point at whatever tree the run measured, so the
+tool re-anchors them on the filter prefix before reading the source.
+
+A *test-only span* is the region from a `#[cfg(test)]` attribute through the end
+of the item it decorates (brace-matched; a bodyless `mod foo;` ends at its
+semicolon), and likewise from any `#[ignore]` attribute. Everything else is
+production.
+
+## The check is falsifiable
+
+`--self-test` builds two synthetic files and asserts both halves of the rule; it
+prints `self-test ok` and exits 0 only when the classifier gets both right:
+
+```sh
+python3 scripts/coverage/line-classes.py --self-test
+```
+
+1. A production line that only the ignored case reached (`DA:0` in the default
+   run, `DA:1` in the with-ignored run) must stay in `missed_lines`, and must be
+   listed under `ignored_only_production`.
+2. An ignored test's own body (`#[ignore] fn a_meter()`) must land in
+   `test_only_missed_lines` and must **not** appear in `missed_lines`.
+
+Both were verified by mutation, not just by the green run: with the classifier
+patching `test_only_spans` to return nothing, the self-test fails with "ignored
+fn body line 23 was not classified test-only"; with it folding the with-ignored
+hits into the default run, it fails with "production line 4 reached only by an
+ignored case was counted as covered". A check that cannot fail for the two
+misclassifications it exists to catch is not a check.
+
+## Lane numbers under this rule
+
+See the section *The metric under the 2026-12-10 rule* in each lane ledger
+(`docs/testing/coverage-waivers-2026-11/{host,tui}.md`), which carries the
+before/after set diffs and the run recipes. Lanes not yet re-anchored keep their
+previous numbers, labelled with the rule they were measured under.
