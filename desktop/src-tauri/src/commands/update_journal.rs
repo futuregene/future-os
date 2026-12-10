@@ -247,40 +247,79 @@ fn save_record(record: &Record) -> Result<(), AppError> {
     )
 }
 
+/// Settle the latest update record against the version this process is running.
+///
+/// Two things can be waiting here, and they are distinguished by whether the
+/// running version is the one the operation installed:
+///
+/// * **Same version** — the install worked. Validate it (a no-op off Linux) and
+///   record `installed`, then drop the retained program backup.
+/// * **Any other version** — the operation reported a successful installer exit
+///   (`pending-validation`) but this program is *not* that version, so the
+///   update plainly did not take effect: it was rolled back, or a later update
+///   replaced it. Confirm nothing. The record must stop claiming an installed
+///   update, because a version comparison can never match it again — the page
+///   would keep showing "更新已安装，重启后生效" after every restart, keep the
+///   check button disabled, and `Operation::begin` would keep refusing the next
+///   attempt. 0.0.2-110 stranded users exactly there: its startup crash left the
+///   record `pending-validation`, and rolling back to 107 made it permanent.
+///
+/// An operation still *mid-install* (`installing` / `awaiting-validation` with no
+/// outcome) is deliberately not resolved either way: the program files may be
+/// mixed, so it stays for the repair path (`latest` reports it `interrupted`).
 pub(super) fn confirm_startup(version: &str) -> Result<(), AppError> {
     let lock = transaction_lock()?;
     if lock.try_lock_exclusive().is_err() {
         return Ok(());
     }
-    if let Some(mut record) = read_latest()? {
-        if (record.outcome.as_deref() == Some("pending-validation")
-            || (matches!(record.outcome.as_deref(), None | Some("interrupted"))
-                && matches!(record.stage.as_str(), "installing" | "awaiting-validation")))
-            && record.target_version.as_deref() == Some(version)
-        {
-            let observer = match std::fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .create(true)
-                .truncate(false)
-                .open(root().join(&record.operation_id).join("observer.lock"))
-            {
-                Ok(file) => file,
-                Err(error) if error.raw_os_error() == Some(32) => return Ok(()),
-                Err(error) => return Err(error.into()),
-            };
-            if observer.try_lock_exclusive().is_err() {
-                return Ok(());
-            }
-            super::adapters::validate_startup(&record.operation_id)?;
+    let Some(mut record) = read_latest()? else {
+        return Ok(());
+    };
+    let pending_install = record.outcome.as_deref() == Some("pending-validation")
+        || (matches!(record.outcome.as_deref(), None | Some("interrupted"))
+            && matches!(record.stage.as_str(), "installing" | "awaiting-validation"));
+    if !pending_install {
+        return Ok(());
+    }
+    let observer = match std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(root().join(&record.operation_id).join("observer.lock"))
+    {
+        Ok(file) => file,
+        // On Windows the observer holds this file with FileShare.None for the
+        // whole installation; never write a record a live observer owns.
+        Err(error) if error.raw_os_error() == Some(32) => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
+    if observer.try_lock_exclusive().is_err() {
+        return Ok(());
+    }
+    if record.target_version.as_deref() != Some(version) {
+        // Only an installer-reported success is resolved here; an unfinished
+        // install keeps its repair path.
+        if record.outcome.as_deref() == Some("pending-validation") {
             record.stage = "finished".into();
-            record.outcome = Some("installed".into());
-            record.diagnostic = None;
+            record.outcome = Some("not-installed".into());
+            record.restart_safe = true;
+            record.diagnostic = Some(format!(
+                "This update installed {} but the running program is {version}; nothing was confirmed and the retained program backup is kept.",
+                record.target_version.as_deref().unwrap_or("(unknown)")
+            ));
             save_record(&record)?;
-            if let Err(error) = super::adapters::cleanup_confirmed(&record.operation_id) {
-                tracing::warn!(event = "confirm_startup", error = %error,"Update confirmed; old backup retained because cleanup failed: {error}");
-            }
+            tracing::warn!(event = "confirm_startup", operation = %record.operation_id, running = version, target = ?record.target_version, "Update did not take effect; its record was settled as not installed");
         }
+        return Ok(());
+    }
+    super::adapters::validate_startup(&record.operation_id)?;
+    record.stage = "finished".into();
+    record.outcome = Some("installed".into());
+    record.diagnostic = None;
+    save_record(&record)?;
+    if let Err(error) = super::adapters::cleanup_confirmed(&record.operation_id) {
+        tracing::warn!(event = "confirm_startup", error = %error,"Update confirmed; old backup retained because cleanup failed: {error}");
     }
     Ok(())
 }
@@ -530,6 +569,11 @@ mod tests {
         assert!(Operation::begin("old").is_err());
     }
 
+    /// The process that comes back up is not the version the update installed:
+    /// it confirms nothing, and the record stops claiming an installed update so
+    /// the next attempt is not blocked. (What such a record *is* — not-installed
+    /// at the running version — is pinned by
+    /// `a_pending_update_that_did_not_take_effect_settles_as_not_installed`.)
     #[test]
     fn old_process_cannot_confirm_the_new_version() {
         let _home = crate::auth_store::test_support::HomeGuard::new("update-health-version");
@@ -539,11 +583,20 @@ mod tests {
         operation.finish("pending-validation", None, true).unwrap();
         drop(operation);
         confirm_startup("old").unwrap();
-        assert_eq!(
-            latest().unwrap().unwrap().outcome.as_deref(),
-            Some("pending-validation")
+        let record = latest().unwrap().unwrap();
+        assert_ne!(
+            record.outcome.as_deref(),
+            Some("installed"),
+            "an old process must never confirm a newer version"
         );
-        assert!(Operation::begin("old").is_err());
+        assert_eq!(record.outcome.as_deref(), Some("not-installed"));
+        assert!(
+            record.restart_safe,
+            "nothing was confirmed, so the running program is intact"
+        );
+        // And the next update is not blocked behind a confirmation that can
+        // never arrive.
+        Operation::begin("old").expect("a settled record no longer blocks an update");
     }
 
     #[test]
@@ -967,5 +1020,65 @@ mod tests {
         let again: Record =
             serde_json::from_slice(&std::fs::read(directory.join("result.json")).unwrap()).unwrap();
         assert_eq!(again.outcome.as_deref(), Some("installed"));
+    }
+
+    /// A `pending-validation` record for a version the running program is *not*
+    /// settles as `not-installed` instead of waiting forever.
+    ///
+    /// The recorded target can never match again once the user reinstalls or
+    /// rolls back — 0.0.2-110's startup crash did exactly that, and the settings
+    /// page then showed "更新已安装，重启后生效" across every restart with the
+    /// check button disabled, while `Operation::begin` refused the next attempt.
+    /// Falsified by dropping the version-mismatch arm: the record stays
+    /// `pending-validation` and the second `Operation::begin` below errors.
+    #[test]
+    fn a_pending_update_that_did_not_take_effect_settles_as_not_installed() {
+        let _home = crate::auth_store::test_support::HomeGuard::new("update-journal-not-taken");
+        let _root = CaseRoot::bind();
+        let directory = seed(
+            "awaiting-validation",
+            Some("pending-validation"),
+            Some("0.0.2-110+nightly"),
+        );
+        assert!(Operation::begin("0.0.2-107+nightly").is_err());
+
+        // The program that comes back up is the *old* one: the update did not
+        // take effect.
+        confirm_startup("0.0.2-107+nightly").unwrap();
+
+        let record: Record =
+            serde_json::from_slice(&std::fs::read(directory.join("result.json")).unwrap()).unwrap();
+        assert_eq!(record.outcome.as_deref(), Some("not-installed"));
+        assert_eq!(record.stage, "finished");
+        assert!(
+            record.restart_safe,
+            "nothing was replaced, so restart is safe"
+        );
+        assert!(
+            record.diagnostic.as_deref().is_some_and(
+                |text| text.contains("0.0.2-110+nightly") && text.contains("0.0.2-107+nightly")
+            ),
+            "the settled record has to say what was installed and what is running: {:?}",
+            record.diagnostic
+        );
+        // And the way forward is open again.
+        Operation::begin("0.0.2-107+nightly").expect("a settled record no longer blocks an update");
+    }
+
+    /// The same record, on the program that *is* the updated version, is a
+    /// confirmation — the mismatch arm must not swallow the success path.
+    #[test]
+    fn a_pending_update_confirms_on_the_version_it_installed() {
+        let _home = crate::auth_store::test_support::HomeGuard::new("update-journal-taken");
+        let _root = CaseRoot::bind();
+        let directory = seed(
+            "awaiting-validation",
+            Some("pending-validation"),
+            Some("new"),
+        );
+        confirm_startup("new").unwrap();
+        let record: Record =
+            serde_json::from_slice(&std::fs::read(directory.join("result.json")).unwrap()).unwrap();
+        assert_eq!(record.outcome.as_deref(), Some("installed"));
     }
 }
