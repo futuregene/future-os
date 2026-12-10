@@ -171,6 +171,16 @@ async fn a_host_event_reaches_a_subscriber_decrypted() {
         mut presence,
         ..
     } = connected.session.subscribe(None).await.expect("subscribe");
+    // `subscribe` returns once the `SUB` has left this client, not once the
+    // broker has applied it: `async-nats`'s `flush` awaits no acknowledgement,
+    // and the host publishes from its *own* connection. A publish that reaches
+    // the broker first is gone for good (NATS Core has no replay), and this
+    // test's one-shot event is exactly what would go missing — the repeating
+    // presence tick still arrives, so the failure reads as "the host's event
+    // never arrived" while the wide lane was simply not installed yet. Wait for
+    // the broker's own subscription table before publishing on it.
+    nats.wait_for_sub(&format!("p.{pair_id}.evt.>"), Duration::from_secs(10))
+        .await;
     let channel = connected.session.channel_for_stream();
 
     // The host publishes through its own event path, exactly as a run does.
