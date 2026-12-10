@@ -4290,6 +4290,48 @@ mod tests {
             .load(std::sync::atomic::Ordering::SeqCst));
     }
 
+    /// The idle timeout is its own category, not the generic request timeout:
+    /// a run that stalled with no bytes for the idle budget is what the client
+    /// continues, while a whole-request timeout means the upstream never
+    /// answered at all. The two arrive through the same `[RESPONSE_TIMEOUT]`
+    /// prefix, so the narrower one has to be matched first — the sibling test
+    /// above is its control (`request_timeout` for the bare prefix).
+    #[tokio::test(flavor = "current_thread")]
+    async fn an_idle_timeout_is_categorised_separately_from_a_request_timeout() {
+        let provider = ScriptedProvider::new(vec![Script::Events(vec![
+            ev_text("prefix"),
+            ModelStreamEvent::Error {
+                message: "[RESPONSE_TIMEOUT] idle_timeout 120s elapsed without a byte".to_string(),
+            },
+        ])]);
+        let mut loop_ = Loop::new(provider, "mock");
+        loop_.verbose = true;
+        let (text, messages) = loop_
+            .run_streaming_with_messages(
+                user_messages("hi"),
+                &StreamContext::default(),
+                noop_on_text,
+                |_| {},
+                None,
+            )
+            .await
+            .expect("an idle timeout ends the run with a partial answer");
+        assert!(text.is_empty());
+        assert!(messages.last().unwrap().text().contains("prefix"));
+        let truncation = loop_
+            .stream_truncation
+            .lock()
+            .clone()
+            .expect("the truncated run records why");
+        assert_eq!(
+            truncation.detected_by, "idle_timeout",
+            "an idle stall must not be reported as a request timeout"
+        );
+        assert!(loop_
+            .stream_incomplete
+            .load(std::sync::atomic::Ordering::SeqCst));
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn run_marks_truncated_stop_as_incomplete() {
         // fd budget: this test builds a runtime and holds its own

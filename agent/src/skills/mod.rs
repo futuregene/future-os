@@ -602,9 +602,9 @@ version: "1.0.0"
     #[test]
     fn expand_tilde_follows_a_redirected_future_home() {
         let _home = crate::test_support::TestHome::new();
-        let previous = std::env::var_os(future_rpc::home::FUTURE_HOME_ENV);
         let isolated = std::env::temp_dir().join("futureos-skills-instance-b");
-        std::env::set_var(future_rpc::home::FUTURE_HOME_ENV, &isolated);
+        let _redirect =
+            crate::test_support::EnvVar::set(future_rpc::home::FUTURE_HOME_ENV, &isolated);
 
         assert_eq!(
             expand_tilde("~/.future/agent/skills/"),
@@ -615,8 +615,6 @@ version: "1.0.0"
             expand_tilde("~/.agents/skills/"),
             crate::utils::home_dir().join(".agents/skills/")
         );
-
-        crate::test_support::restore_env(future_rpc::home::FUTURE_HOME_ENV, &previous);
     }
 
     #[test]

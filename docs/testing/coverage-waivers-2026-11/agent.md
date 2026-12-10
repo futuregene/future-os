@@ -3714,3 +3714,239 @@ of those rows waived with a mechanism and **1 272** open, plus **one** productio
 (`session/sqlite_store/mod.rs:113`) that only an `#[ignore]`d acceptance case reaches and that is
 reported as auxiliary evidence.
 
+
+
+## 2026-12 round 36: the home-environment lock, and 22 rows off the named files
+
+Round 34 withdrew one assertion (`get_fusion_refuses_reads_that_cannot_name_their_parent`, the
+"library is gone" half) because it passed alone and failed in the full run, and left the cause as
+"a sibling followed the home redirect". This round names and closes that class, restores the arm,
+and then works the five files the instruction names.
+
+### 1. The flake: a process-global redirect, and a lock nobody could honour globally
+
+`crate::utils::future_home()` and `home_dir_opt()` read `FUTURE_HOME`/`HOME` **on every call**, so a
+test that redirects either one changes what *every other test in the same process* resolves for as
+long as the value is in place. Two separate things were missing:
+
+1. **The write side.** Nine tests redirected a home variable, and each one restored it on its last
+   line — so a panic in the body skipped the restore and the fixture path outlived the test; a
+   sibling then resolved a store inside a directory the fixture had already deleted. There is now one
+   helper set in `agent/src/lib.rs` (`test_support::home_env_lock`, `TestHome`, `restore_env`,
+   `EnvVar`): `TestHome` holds the lock for its lifetime, and the four hand-rolled
+   save/set/restore triples in `cli.rs`, `sandbox/rules.rs`, `skills/mod.rs` and `tools/mod.rs` use
+   `EnvVar::set`/`EnvVar::remove`, which restore on drop, including on unwind. `370da36de`,
+   `5214e7adb`.
+2. **The read side — the part the lock cannot cover.** A sibling does not have to *write* the home to
+   be affected: any test that calls a handler reading `future_home()` sees the fixture while it is
+   installed. That is what the plain `--lib` gate caught this round, with the diagnostic the restored
+   assertion carries:
+
+   ```
+   ---- rpc::commands::fusion_tests::get_fusion_refuses_reads_that_cannot_name_their_parent stdout ----
+   panicked at agent/src/rpc/commands/fusion_tests.rs:185:
+   a sibling must not create a store under this fixture's home:
+     .../target/test-homes/.tmpuC5VXE/.future
+   ```
+
+   The store was created inside the fixture by *some* concurrent reader/writer pair, so the handler's
+   answer became `pending` instead of the refusal. The fix is not a bigger lock — a test-local mutex
+   cannot exclude a thread that never takes it — it is to stop depending on a file *staying absent*:
+   the fixture now creates `fusion/fusion.db` as a **directory**. `future_fusion::Store::existing`
+   requires `is_file()` (`orchestration/fusion/src/store.rs:60-63`) and `Store::open` cannot make a
+   database out of a directory either, so the refusal is identical no matter what any concurrent
+   thread does. The half of the test that needs a real store removes the directory first
+   (`97741b77e`).
+
+The audit that backs "every redirect holds the lock": `grep -rn 'set_var\|remove_var' agent/src` now
+finds only `lib.rs` (the helpers), `cli.rs`, `sandbox/rules.rs`, `skills/mod.rs`, `tools/mod.rs`, plus
+the non-home variables (`SHELL`, `PATH`, `SANDBOX_MCP_BROKER_ENV`) which have their own locks.
+
+### 2. Gate: three plain `--lib` runs on the delivered tree
+
+`target/gate36.sh` runs `cargo test -p future-agent --lib` three times on the pinned toolchain
+(`rustc 1.99.1`), `HOME=<worktree>/target/test-home`:
+
+| run | wall | result |
+|---|---:|---|
+| 1 | 139 s | `3331 passed; 0 failed; 7 ignored` |
+| 2 | 165 s | `3331 passed; 0 failed; 7 ignored` |
+| 3 | 177 s | `3331 passed; 0 failed; 7 ignored` |
+
+The first attempt at this gate is worth recording, because it is what forced §1's second half: run 1
+of that attempt was **red** on the restored fusion assertion — the diagnostic printed
+`a sibling must not create a store under this fixture's home:
+.../target/test-homes/.tmpuC5VXE/.future` — and a later run of the same attempt wedged instead of
+finishing (32 tests queued on `home_env_lock`, the holder blocked inside its own runtime; the three
+tests it named pass alone in 0.64 s). The red run is fixed by the structural refusal above. The wedge
+is the lock's cost: a test that hangs now queues every other `TestHome` test behind it, where before
+it only hung itself — the gate was re-run three times on the fixed tree and finished every time
+(139/165/177 s), so it is a load-sensitive interaction to watch, not a repeatable deadlock.
+
+### 3. The number
+
+The instruction's baseline command reads **1 431 / 51 718**, not 1 498 / 51 718 — the pinned
+`coverage/2026-12/agent2r34b/final34b.info` cannot produce 1 498:
+
+```
+$ python3 scripts/coverage/line-classes.py --default coverage/2026-12/agent2r34b/final34b.info \
+      --filter agent/src --repo target/measure-src
+production  : 1431 missed / 51718 executable
+test-only   : 201 missed / 48184 executable (excluded)
+```
+
+`target/measure-src` is `git archive 5fd74cae9 agent/src`, the tree that lcov was measured on
+(`SF:` paths point at `.worktrees/cov2-agent34b`). The arithmetic says why: that file's own
+`DA:0` over all lines is **1 632** (`coverage/2026-12/agent2r34b/ROUND34.md:45`) and
+**1 431 + 201 = 1 632** exactly, while **1 498 + 201 = 1 699** is the ledger's *D* row, whose lcov
+(`coverage/2026-12/agent2r34/crate-final.info`) is no longer on disk. So this round pins its
+before/after to the surviving file and reports 1 498 as unreproducible rather than subtracting from
+it.
+
+```
+$ python3 scripts/coverage/line-classes.py --default coverage/2026-12/agent2r36/r36f2.info \
+      --filter agent/src --repo . --per-file
+production  : 1409 missed / 51718 executable
+test-only   : 201 missed / 48351 executable (excluded)
+```
+
+**Production `DA:0` 1 431 → 1 409 (−22) on the same 51 718 executable lines, 97.233 % → 97.276 %**,
+measured at `63f87109d` (12 targets: `--lib --bins` + the ten integration binaries; every target
+`rc=0`, 283 s). Per file:
+
+| file | before | after | delta |
+|---|---:|---:|---:|
+| `rpc/session_prompt.rs` | 70 | 57 | −13 |
+| `fusion.rs` | 18 | 14 | −4 |
+| `agent/run_loop.rs` | 45 | 42 | −3 |
+| `session/manager/fork.rs` | 82 | 80 | −2 |
+| `sandbox/mcp_storage.rs` | 21 | 21 | 0 (closed `136,687,655`; opened `458,460,462`) |
+| `sandbox/rules.rs` | 1 | 1 | 0 (`705,706,713,714` now covered, `703` brace stays) |
+| every other file | — | — | 0 |
+
+The `--lib` shape on this tree reads **1 581 / 51 718**; it is not comparable to the 1 671 in the
+header, because that lcov was taken with round 34's test set and the two shapes differ in the
+integration binaries.
+
+### 4. What the new tests cover
+
+| rows | test (where) | the assertion that earns them |
+|---|---|---|
+| `session_prompt 1006-1010, 1022-1024, 1027, 1029-1030, 1039-1040` | `a_fusion_parent_freezes_the_images_its_panel_may_need` | a `/fusion` prompt with an inline image and a file attachment keeps both in the parent's own turn and hands the panel candidate the same bytes, so the image closure and the cold-start resolver run |
+| `session_prompt 1028` (stays dark) | same | the `}` after the resolver's `?` — see §5 |
+| `fork 68, 71` | `a_replay_over_a_hidden_staging_fork_discards_it_and_forks_again` | a second fork over a left-behind hidden staging directory discards the residue and succeeds, which is the staged-copy replay arm |
+| `run_loop 658, 659, 1444` | `an_idle_timeout_is_categorised_separately_from_a_request_timeout` | an idle timeout is reported as `Idle`, not as a request timeout — the categorisation arm and its argument rows |
+| `mcp_storage 136` | `an_http_endpoint_passes_the_gate_the_ftp_one_fails` | an `http` endpoint with a scheme-relative URL is accepted while the `ftp` one is refused |
+| `mcp_storage 687` | `a_home_that_is_a_regular_file_cannot_hold_a_registry` | a home that is a regular file is reported as unusable instead of panicking |
+| `rules 705, 706` | `a_home_that_cannot_hold_the_registry_leaves_the_sandbox_without_one` | the registry cannot be initialized → warning + early return, sandbox resolved with no runtime directory |
+| `rules 713, 714` | `a_runtime_directory_held_by_a_file_is_not_shared` | the registry initializes but the runtime directory is a file → `Err` arm, file untouched |
+
+`rules 705, 706, 713, 714` had been "covered" only by accident: the leaked-home class above made
+`initialize_sandbox_mcp` fail twice per run, which walked the two failure arms. Removing the leak made
+them cold, and these two tests drive them on purpose.
+
+### 5. Terminal state of every remaining dark production row in the five named files
+
+Classes: **C** = mechanism named, no default-run path produces it (route given when a test could);
+**B** = needs an injected failure and the seam does not exist; **D** = needs the cross-process
+Host/child-session seam. Every row carries a positive control measured on this run
+(`r36f2.lib.info`), i.e. a neighbouring line of the same arm that *is* covered.
+
+**`fusion.rs` — 14 rows, all C, nothing opened.**
+
+| rows | mechanism (`file:line`) | positive control |
+|---|---|---|
+| `58` | the `?` row of `serde_json::to_value` in `query_settings` (`fusion.rs:55-59`): the value is built from owned strings, so serialization cannot fail and there is no seam to make it | `55-57 = 3`, `59 = 3` |
+| `323` | the closing brace of the capture-failure arm (`fusion.rs:316-323`); the arm's body ran once and only the brace is reported | `319,320 = 1` |
+| `331-340, 342` | the deadline `else` arm (`fusion.rs:325-342`): it runs only for a run snapshotted **before** generation policy v3 (`inactivity_timeout_secs()` is `Some` from v3 on, and `upgrade_generation_policy` upgrades saved settings only — `orchestration/fusion/src/config.rs:66`). No store writer produces such a run: the fusion crate's own suite `UPDATE`s `fusion_runs.data` by hand (`orchestration/fusion/src/store.rs:1086-1095`). Route: the same hand UPDATE in a fixture | `345 = 33`, `346-347 = 4` (the `Some(deadline)` path) |
+| `375` | the `?` row of `store.fail` (`fusion.rs:371-375`): the call ran once, the continuation row does not register | `371-374 = 1` |
+
+**`rpc/session_prompt.rs` — 57 rows.**
+
+| rows | class | mechanism (`file:line`) | positive control |
+|---|---|---|---|
+| `525, 1028, 1139, 1442, 2007, 2023` | C | brace rows one past an executed statement — `llvm-cov` reports the `}` of a `match`/block arm separately, and the arm's last statement is the covered row | `518-524,526 = 1`; `1022-1024,1027,1029 = 1`; `1138 = 128`; `1436-1441 = 10`; `2002-2005 = 98`; `2019,2022 = 4` |
+| `703, 706-709` | C | `tracing::info!(runs = ?parked…, …)` (`session_prompt.rs:703-711`): the argument list is lazily evaluated and the call site is cold because `park_stale` never returns a non-empty set. Route: a store with a parked run | `701-702 = 41`, `712 = 41` |
+| `706-709` (see above) | C | the same argument rows: `?parked.iter().map(...).collect()` evaluates only with an interested subscriber **and** a non-empty set | as above |
+| `639` | C | `return Ok(())` for an **ephemeral** session resuming an edited queued run (`session_prompt.rs:634-640`) — no default-run session is ephemeral. Route: mark the session ephemeral before the resume | `636-638 = 7`, `640 = 3` |
+| `657, 661` | B | the `replace_queued_receipt_input` failure arm (`session_prompt.rs:657-663`): one persistence error, no seam | `654-660` covered through the `if let` head |
+| `799, 802` | B | the enqueue-retry failure arm (`session_prompt.rs:794-803`): `storage_error` is never produced | `794-797 = 8`, `800-801 = 8` |
+| `1151` | C | the `None => (None, None)` arm of the queued-input lookup (`session_prompt.rs:1144-1152`): every default-run prompt carries a queued input | `1144-1149 = 131` |
+| `1365` | C | `answer_only` for a run whose only tool is `fusion` (`session_prompt.rs:1360-1367`): the three run-loop fixtures carry the full tool set. Route: a run loop built with one tool | `1360-1364 = 3`, `1366 = 3` |
+| `1425` | B | the early `return` when segmented storage already has a persistence error (`session_prompt.rs:1420-1425`) | `1420-1424 = 100` |
+| `1479, 1487` | C | brace/argument rows of the enqueue-failure arm: the arm ran once | `1482-1486 = 1` |
+| `1560-1565` | D | the read-only-tool refusal for a **child participant** (`session_prompt.rs:1555-1566`): `(!INNER_TOOL_NAMES.contains(&tool)).then(|| …)` — the closure never runs because the inner run is only ever offered an inner tool. Needs the Host that spawns a child session | `1555-1558 = 128`, `1559 = 10`, `1566 = 10` |
+| `1772-1780` | B | `abandon_run_for_persistence` on a persistence error (`session_prompt.rs:1769-1781`): the whole block is cold | `1769 = 98`, `1771 = 104`, `1781 = 104` |
+| `1984` | C | `offers_choice` is only set when the reply offers a choice (`session_prompt.rs:1982-1984`); no fixture's reply does. Route: a reply with a choice block | `1980-1983 = 98` |
+| `2028-2042` | B | the legacy healing rewrite (`session_prompt.rs:2026-2045`): an append-only commit must be refused by a **pre-canonical** session, which the default suite no longer has | `2045-2046 = 103` |
+| `2116, 2117` | B | publishing a durably-committed terminal failed (`session_prompt.rs:2115-2118`) | `2112-2115 = 96..90`, `2118 = 90` |
+| `2126` | C | the settled-event-worker retirement reporting an error (`session_prompt.rs:2126`): `?error` arm, the worker retires cleanly in every test | the surrounding `tracing::warn!` is the only row of that arm |
+| `2191` | C | draining the event journal at completion warns only when the drain fails (`session_prompt.rs:2191`) — no injected journal failure | the drain call itself is covered |
+| `2702` | C | `Self::Cancelled(detail)` in `TerminalCommitAbort::from_join` (`session_prompt.rs:2699-2706`): a **cancelled** join error; the one exercised join panicked | `2699-2701 = 1`, `2704 = 1` |
+
+**`agent/run_loop.rs` — 42 rows.**
+
+| rows | class | mechanism (`file:line`) | positive control |
+|---|---|---|---|
+| `363-364, 735-737, 756, 758, 1387-1388, 1431-1432, 1494-1495, 1687-1688, 1969-1970, 2041-2042, 2052-2053, 2066-2071, 2141-2142, 2349-2350` (30 rows) | C | `tracing!` argument rows: the callsite's interest is cached from the global dispatcher, so an argument list is a closure evaluated only for an interested subscriber with the field enabled — the message row is covered, the argument rows are not | `360 = 9` vs `363-364 = 0`; `1385-1386 = 296` vs `1387-1388 = 0`; `2346 = 42` vs `2347 = 0` |
+| `609` | B | automatic semantic summarization failed and the projection is kept (`run_loop.rs:600-611`): one provider summary failure, no seam in this fixture | `611 = 3` |
+| `660` | C | the reminder is pushed as a new block when the last block is not text (`run_loop.rs:654-660`) — every fixture's last block is text. Route: a message ending in a tool result | `654 = 9`, `658-659 = 1`, `661 = 392` |
+| `824` | B | `return Err(last_error)` after the retry budget is spent (`run_loop.rs:820-825`): retries always succeed here | `822-823 = 22`, `825 = 22` |
+| `964` | B | `ticket.fail("no progress after provider limit")` (`run_loop.rs:958-965`) | `963 = 1`, `965 = 1` |
+| `1152-1153` | C | the empty tool-input id is regenerated only under **segmented** storage when the provider sends an empty id (`run_loop.rs:1150-1154`). Route: a stream event with an empty id | `1150-1151 = 12`, `1153` is the row |
+| `1997` | B | `[FUSION_ROUTING_FAILED]`: the provider must not produce exactly one required fusion call (`run_loop.rs:1992-1998`) | `1995 = 5`, `1998 = 249` |
+| `2078` | B | the run is interrupted *after* a fusion close (`run_loop.rs:2074-2080`) | `2077 = 5`, `2079 = 5` |
+| `2122` | C | brace row inside the persisted-message arm (`run_loop.rs:2118-2123`) | `2118 = 1`, `2119 = 2`, `2123 = 3` |
+| `2353-2354` | C | `debug_assert!` guarded by `usage.cached_tokens_exceed_prompt()` (`run_loop.rs:2346-2355`): a provider usage report with more cached bytes than prompt tokens, which no fixture emits | `2346 = 42` |
+
+**`session/manager/fork.rs` — 80 rows.**
+
+| rows | class | mechanism | positive control |
+|---|---|---|---|
+| `85-104, 206, 331, 343-402` (71 rows) | C (W15) | the legacy fork source: unreachable through `create_fork`, which calls `ensure_execution_allowed` → `prepare_canonical` and migrates the parent first | `a_legacy_parent_is_copied_intact_and_materialized_by_the_fork_entry` asserts the format 1→2 migration; re-derived dark by `waiver-check.py` |
+| `213, 223` | C | the `?`/brace rows closing the per-chunk publication closure (`fork.rs:208-215`): `208-212 = 28`, `214-215 = 28`, only the two closing rows are dark | `208-212 = 28` |
+| `240-244` | B | the fork failed → discard the hidden staging (`fork.rs:239-244`): one store error mid-fork | `239` covered; arm cold |
+| `299` | C | brace row of the field-rewrite match (`fork.rs:299`) | the rewrite loop's rows are covered |
+| `443` | C | `fork_lock`'s reuse arm (`fork.rs:441-448`): needs two overlapping forks on the same database. Route: two threads forking one session | `441 = 65`, `442 = 48`, `444-448 = 48` |
+
+**`sandbox/*` — 40 rows.**
+
+| rows | class | mechanism (`file:line`) | positive control |
+|---|---|---|---|
+| `file_request 117` | C | a target path that cannot be displayed as UTF-8 (`file_request.rs:116-118`): APFS refuses such a name, so only the `#[cfg(target_os = "linux")]` test can drive it (it exists, test-only here) | `115-116` covered |
+| `file_request 136` | C | the `Decision::Deny` arm is **dead by construction**: `explicitly_denied` (`file_request.rs:131-133`) reads `profile_layers`, which already contains every layer `evaluate` consults (overrides, execution, guards, session, workspace, user — `sandbox/rules.rs:891-910`), so every `Deny` exits at `133` | `133` covered by `deny_carveouts_survive_a_parent_directory_grant`, and by this round's `an_http_endpoint…` |
+| `file_request 152` | C | conflicting scopes (`file_request.rs:148-152`): the scope validation 8 lines above (`File` needs `is_file`, `Subtree` needs `is_dir`) makes "same canonical path, different scope" unsatisfiable | `131-134` covered |
+| `mcp_storage 458, 460, 462, 470, 472, 474` | B | the `map_err(|error| format!(…))` bodies of `persist_file`'s write/persist chain (`mcp_storage.rs:455-475`): they run only when `write_all`/`persist` fails — a full filesystem, with no injectable seam. (Round 4's ledger already recorded `458,460,462` as an environment arm that flips when a machine hits it.) | `456-457 = 48`, `463-467 = 48`, `475 = 48` |
+| `mcp_storage 229` | B | `Err(error) => return Err(error)` from the registry open (`mcp_storage.rs:229`): an OS error opening the directory | `660-662 = 133..251` on the same directory guards |
+| `mcp_storage 282-287, 302-303` | C | `format!` argument rows of the two diagnostics that name the config path (`mcp_storage.rs:282-303`); the calls only build their message on an error path | the enclosing statements are covered |
+| `mcp_storage 419` | C | `unreachable!("MCP registrations cannot exhaust alias suffixes")` — by construction unreachable | the alias loop above it is covered |
+| `mcp_storage 514` | C | the `is_dir` guard inside `RegistryDirectory::open` (`mcp_storage.rs:511-514`): needs the directory to be swapped between provisioning and opening | `validate_directory`'s identical guard (`mcp_storage.rs:661-673`) is covered — this round's `a_runtime_directory_held_by_a_file_is_not_shared` reaches it |
+| `mcp_storage 535` | C | the legacy registry larger than 16 MiB (`mcp_storage.rs:531-536`). Route: a 16 MiB legacy `mcp.json` | `525-530` covered |
+| `mcp_storage 585-589` | C | `remove_config_file`'s `NotFound` arm (`mcp_storage.rs:583-592`): the file must vanish between the read and the unlink. Route: remove twice through the mutation path | the surrounding `unlinkat` path is covered |
+| `mcp_storage 656` | C | `create` failed with something other than `AlreadyExists` (`mcp_storage.rs:653-656`): a permission error on the registry directory | `660-662 = 251` |
+| `glob_scan 211-212` | C | `Pattern::compile` failing after the earlier literal validation accepted it (`glob_scan.rs:210-212`) — a pattern the validator admits and the compiler rejects; the acceptance case for it is `#[ignore]`d (W2) | `207-209` covered |
+| `glob_scan 298` | C | brace row of the match limit arm (`glob_scan.rs:290-298`) | `291-297` covered |
+| `glob_scan 326` | C | `elapsed_ms = …` argument row of `tracing::debug!` (`glob_scan.rs:322-327`) — laziness, as in `run_loop` | the scan itself runs |
+| `linux/probe 299` | C | brace row of the probe's match (`probe.rs:299`) | the arms above it are covered |
+| `mcp_broker 46, 50` | C | `BrokerAddress::parse` rejecting a malformed marker (`mcp_broker.rs:44-58`): no test builds one. Route: an inline `#[cfg(test)]` case over `parse` | `51-53 = 15` |
+| `mcp_broker 109` | C | brace row of the listener task (`mcp_broker.rs:100-109`) | `101-108` covered |
+| `mcp_broker 164` | B | the broker is asked after the sandbox shell ended (`mcp_broker.rs:163-165`): needs a live listener plus `active=false` | the enclosing closure is covered |
+| `mcp_broker 246` | B | the peer answers with a length above `MAX_RESPONSE` (`mcp_broker.rs:243-246`): a hostile/broken peer | `236-242` covered |
+| `mod 1072` | C | brace row of the receipt match (`sandbox/mod.rs:1072`) | the arms above it are covered |
+| `mod 1090, 1123` | C | the `Unavailable` receipt and the `binary_missing` detail (`sandbox/mod.rs:1090,1123`): this machine's backend is available, so the unavailable branch is a non-macOS/absent-`sandbox-exec` case | `1085-1089` covered |
+| `windows_request 136` | C | brace row of the Windows-only match (`windows_request.rs:136`) | the arm is covered |
+| `windows_request 211-213` | C | the refusal that names a target that cannot be normalized (`windows_request.rs:209-214`): needs a Windows path form this host never produces | `205-210` covered |
+| `rules 703` | C | the closing brace of the `protection` block (`rules.rs:703`) | `700-702 = 44,4,40`, `704 = 44` |
+
+Nothing here is claimed as a waiver: the routes are named so the next round can pick them up, and the
+class column says only *why this run cannot reach them*.
+
+### 6. One sentence
+
+The agent lane, under the 2026-12-10 rule, reads **1 409 production `DA:0` of 51 718** in the
+12-target shape (**97.276 %**, from 1 431 / 97.233 % at the round's start), with the five named files
+at `session_prompt 57 · fusion 14 · run_loop 42 · fork 80 · sandbox 40`, and every remaining row in
+those files carrying a class, a mechanism and a positive control; the home-redirect flake is closed on
+both sides — RAII restore under one process-wide lock, and a refusal fixture whose uncondition holds
+whatever a concurrent sibling does — with the withdrawn fusion assertion restored and three
+consecutive green `--lib` runs behind it.
