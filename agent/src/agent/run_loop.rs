@@ -8048,6 +8048,140 @@ mod tests {
         assert!(loop_.cumulative_cost_split.lock().input > 0.0);
     }
 
+    /// The provider-calibrated economic trigger and the local hard-admission
+    /// check must not leave an unrecoverable band between them. This is the
+    /// Android supervisor session shape: local estimation is 1.19x the
+    /// provider count, so the economic trigger has not fired while the request
+    /// admission guard would reject it before reaching the provider.
+    #[tokio::test(flavor = "current_thread")]
+    async fn admission_dead_zone_compaction_uses_the_android_session_shape() {
+        const WINDOW: i32 = 262_144;
+        const FIXED: u64 = 25_671;
+        const OUTPUT_RESERVE: u64 = 32_768;
+        const LOCAL_TOTAL: u64 = 230_672;
+        const PROVIDER_TOTAL: u64 = 194_000;
+        const ADMISSION_LIMIT: u64 = 227_328;
+
+        // Four ASCII characters per estimated token make the system text
+        // 25 670 tokens; serializing the empty tool list adds one more. The
+        // resulting fixed input is exactly 25 671, standing in for system +
+        // skills + tool definitions because the budget code sees their sum.
+        let system = "s".repeat((FIXED - 1) as usize * 4);
+        let budget_for = |messages: &[AgentMessage]| {
+            let mut prompt = crate::compaction::project_prompt_context(
+                messages,
+                None,
+                Some(PROVIDER_TOTAL),
+                WINDOW as u64,
+            );
+            crate::compaction::set_request_budget(&mut prompt, &system, &[], OUTPUT_RESERVE as i32);
+            prompt
+        };
+
+        // Size the removable tool result so the complete request is exactly the
+        // measured local total rather than merely crossing the same threshold.
+        let base_total = budget_for(&compactable_messages(0))
+            .usage
+            .estimated_input_tokens;
+        let output_bytes = usize::try_from((LOCAL_TOTAL - base_total) * 4).unwrap();
+        let messages = compactable_messages(output_bytes);
+        let mut prompt = budget_for(&messages);
+        prompt.usage.prompt_anchor = Some(crate::compaction::PromptAnchor {
+            provider_tokens: PROVIDER_TOTAL,
+            local_estimate: LOCAL_TOTAL,
+        });
+        assert_eq!(prompt.usage.fixed_input_tokens, FIXED);
+        assert_eq!(prompt.usage.output_reserve_tokens, OUTPUT_RESERVE);
+        assert_eq!(prompt.usage.estimated_input_tokens, LOCAL_TOTAL);
+        assert_eq!(prompt.usage.admission_estimate(LOCAL_TOTAL), PROVIDER_TOTAL);
+
+        let (reserve_tokens, keep_recent_tokens) = crate::compaction::context_token_budgets(WINDOW);
+        let manager = crate::compaction::ContextManager {
+            enabled: true,
+            reserve_tokens,
+            keep_recent_tokens,
+            context_window: WINDOW,
+            model: "deepseek-flash".into(),
+        };
+        assert_eq!(manager.input_limit(&prompt), ADMISSION_LIMIT);
+        assert_eq!(manager.effective_trigger(&prompt), 209_715);
+        assert!(PROVIDER_TOTAL < manager.effective_trigger(&prompt));
+        assert!(!manager.admits(&prompt.usage, LOCAL_TOTAL));
+
+        let mut model = priced_model("deepseek-flash", 0.0, 0.0);
+        model.context_window = WINDOW;
+        model.max_tokens = OUTPUT_RESERVE as i32;
+        let provider = ScriptedProvider::new(vec![Script::Events(vec![
+            ev_text("admitted after compaction"),
+            ev_stop(),
+        ])]);
+        let mut loop_ = Loop::new(provider.clone(), "test/deepseek-flash");
+        loop_.model_registry = Some(priced_registry(vec![model]));
+        loop_.context_manager = Some(manager);
+        loop_
+            .last_prompt_tokens
+            .store(PROVIDER_TOTAL as i64, std::sync::atomic::Ordering::Relaxed);
+        *loop_.prompt_anchor.lock() = prompt.usage.prompt_anchor;
+
+        // Use the durable path as the real session does, so the test covers the
+        // journal gate and the semantic planner as well as the final guard.
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(crate::session::Manager::new(dir.path().to_owned()));
+        let entries = messages
+            .iter()
+            .map(crate::session::agent_message_to_entry)
+            .map(|entry| serde_json::to_value(entry).unwrap())
+            .collect::<Vec<_>>();
+        store.storage().unwrap().replace("s", entries).unwrap();
+        let events = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let (text, _) = loop_
+            .run_streaming_with_messages(
+                messages,
+                &StreamContext {
+                    system_prompt: system,
+                    compaction_journal: Some(crate::compaction::CompactionJournal::new(
+                        store.clone(),
+                        crate::session::SessionPersistence::new(store, "s".into()),
+                        "s".into(),
+                        serde_json::json!({"model": "deepseek-flash"}),
+                    )),
+                    ..Default::default()
+                },
+                noop_on_text,
+                {
+                    let events = events.clone();
+                    move |event| record_compaction_event(&events, event)
+                },
+                None,
+            )
+            .await
+            .expect("the admission dead zone must compact, not reject the run");
+
+        assert_eq!(text, "admitted after compaction");
+        assert_eq!(
+            events.lock().as_slice(),
+            ["compaction_started", "compaction_committed"]
+        );
+        assert_eq!(
+            provider
+                .summary_calls
+                .load(std::sync::atomic::Ordering::Relaxed),
+            1,
+            "the forced pre-admission compaction ran exactly once"
+        );
+        assert_eq!(provider.requests.lock().len(), 1);
+        let checkpoint = loop_.active_checkpoint.lock().clone().unwrap();
+        assert_eq!(checkpoint.tokens_before, LOCAL_TOTAL);
+        assert!(checkpoint.tokens_after <= ADMISSION_LIMIT);
+        assert!(
+            loop_
+                .current_request_estimate
+                .load(std::sync::atomic::Ordering::Relaxed)
+                <= ADMISSION_LIMIT as i64,
+            "the request sent after compaction must pass the same local guard"
+        );
+    }
+
     /// The post-preparation capacity guard is the last line of defence: automatic
     /// compaction may be gated off, and a projection that still does not fit the
     /// window must be refused here rather than sent to the provider.
