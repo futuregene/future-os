@@ -2547,3 +2547,137 @@ measures the harness. `fusion.rs` 1342-1346 and 1357-1363 (the `activeRun` and
 binding report an `activeRun` that a *completed* prompt does not have — a lie in
 the fixture rather than a state the product produces — so they are left dark
 rather than bought with an inaccurate mock.
+
+---
+
+## 22. Round 22 — a held answer reaches the budget arms (2026-12-10, tip `e0a4f7bc0`)
+
+### 22.1 The arm that needed a reply in flight
+
+`execute` sends `get_fusion_status` and only *then* asks whether its budget is
+still there, so the refusal at 185-192 fires only when the run went terminal
+**between the claim and that round trip**. No fixture could produce the window:
+the mock answered every command immediately, so a cancellation always landed
+before or after it.
+
+`MockAgent::delay_command(command, Duration)` holds that one command's answer.
+The state lock is released before the sleep, so other commands keep flowing
+while a request is held. `clear_scripts()` drops the delays with the rest of
+the script, so a test cannot leave a stall behind for its neighbour — the
+leak-into-the-next-test failure a process-global script table invites.
+
+The test (`a_run_stopped_during_its_readiness_round_trip_is_refused_at_the_budget_check`)
+claims a queued row, holds `get_fusion_status` for 600 ms, cancels the run
+150 ms into that hold, and asserts the consequences: `execute` returns a stop
+error, the row stays `cancelled` (the executor does not overwrite a stop with a
+failure), no `summary_budget_reserved` degradation is recorded, and **no
+`prompt` request was ever sent** — the preflight never left the Host.
+
+| line | before | after | what it is |
+|---|---|---|---|
+| 185-191 | miss | **hit** | `if let Err(error) = ctx.timeout("preflight")` and the note whose `?` refuses the write |
+| 192 | miss | **miss** | `return Err(error)` — see 22.2 |
+
+`fusion.rs` **165 → 159** (−6), measured twice: under `-- 'fusion::'` (159) and
+on the full suite (159), the cross-check that the scoped filter did not invent
+the number.
+
+### 22.2 Line 192 is dead under policy v3, and the chain is two methods long
+
+Reaching 192 needs `ctx.timeout(..)` to return `Err` **and** the following
+`ctx.note(..)` to succeed — because 191's `?` exits the function whenever the
+note fails.
+
+- `Runtime::timeout` (`host/src/fusion/resilience.rs:242-254`) has exactly two
+  error sources at v3: `ensure!(!terminal)` and `phase_timeout_ms`. The second
+  returns `Ok(None)` on its first statement once `inactivity_timeout_secs()` is
+  `Some`, which is always at v3 (round 21 recorded that chain). So an `Err`
+  here means **the row is terminal**.
+- A terminal row makes `Store::change` return `Ok(false)`
+  (`orchestration/fusion/src/store.rs:416-418`: `if run.terminal() || owner
+  mismatch { return Ok(false) }`), and `save_report` converts that to
+  `Err("Fusion stopped or ownership changed")` (`:441-444`). `Runtime::note`
+  is `update(..)` over `save_report` (`resilience.rs:221-238`), so the note
+  fails by construction in precisely the state that made `timeout` fail.
+
+So 191 propagates and 192 never runs. That is also why the test's third
+assertion ("no `summary_budget_reserved` degradation") is real rather than lucky: the degradation is refused by the
+store, not skipped by the product. The measurement agrees line for line: 191
+hit, 192 dark.
+
+### 22.3 An instrumented abort, and why it is not this diff
+
+The first attempt at this tip's anchor (`ledger12.info`) is **unusable and was
+not used**. The instrumented suite died with SIGABRT after 1 454 of 2 563
+tests:
+
+```
+thread 'remote::commands::bridge_tests::prompt_workspace_mode_and_prepare_failures' panicked
+  at host/src/remote/commands.rs:331: bridge reply: Error { kind: TimedOut, source: Some(Elapsed(())) }
+thread ... panicked at host/src/runtime.rs:215:
+  test tasks must stop before changing HOME: … registered at host/src/agent_bridge/prompt.rs:346:9
+thread caused non-unwinding panic. aborting.
+```
+
+Two things made it fatal rather than a red test. The bridge request hit its own
+deadline (load was 17-22, and two `remote_host::business::catalog::dispatch_tests`
+were already past their 60 s marker), and the panic then unwound into the
+`HomeGuard`'s `cancel_test_tasks()`, which refuses to reset a registry whose
+background task is still alive — a panic while unwinding aborts the process.
+
+Discriminators, in the order collected: that test passes **alone in 0.34 s**;
+the same tree's plain suite is green (**2 548 passed / 0 failed / 15 ignored**,
+505.78 s); and the retry at load 5.8 is green with no abort (`ledger13`,
+`suite rc=0 at=490s`, both legs `1 passed`). The abort is instrumented-run
+contention, not this diff. Worth recording: an abort, unlike a red test, leaves
+no per-test record of what ran — so an aborted artifact must never be read as a
+measurement, which is why this round has two runs of the same suite and only one
+anchor.
+
+### 22.4 Anchor and split at this tip
+
+| | value |
+|---|---|
+| `host/src` DA:0 | **3 242 / 86 354** (from 3 251 / 86 314) |
+| instrumented pass | **2 548 passed / 0 failed / 15 ignored**, 490 s; both legs `1 passed` |
+| buckets | switch **1 957** + ignored **179** + open **1 106** = 3 242, `closure: OK` |
+| `fusion.rs` | **165 → 159** |
+
+The denominator grew 40 executable lines from other lanes in the same window, so
+the honest statement is: **−9 uncovered, 6 of it this round's `fusion.rs` arm**,
+on a tree 40 lines larger. `open` fell 1 115 → 1 106.
+
+### 22.5 What `delay_command` did *not* buy yet
+
+- `739-745` (the panel's poll-timer arm, 7 lines): `PANEL_MINIMUM_RUNTIME` is
+  **30 minutes** (`host/src/fusion/resilience.rs:41`), so an unconfigured panel
+  waits half an hour for a silent worker. The configured route
+  (`panel_timeout_secs`, which replaces that with a real deadline) is now
+  *reachable* through `Admission::new_with` + a held `prompt`, but it needs its
+  own discovery run — asserting it blind would have produced a test whose
+  outcome I could not state in advance.
+- `872-881` / `885-895`: the defensive re-checks need the circuit to open inside
+  a two-statement window.
+- `139-145` (the loop's failure cleanup): needs a step still `running` when
+  `execute` returns `Err`; the fence path records its step, so it does not
+  qualify.
+
+### 22.6 The closing pair, reported as it came out
+
+Two plain runs at this tree, and they did not form a consecutive pair:
+
+| run | result |
+|---|---|
+| `p15-1.log` | **2 548 passed / 0 failed / 15 ignored**, 505.78 s |
+| `p15-2.log` | **2 547 passed / 1 failed / 15 ignored**, 506.68 s |
+
+The one failure is not this lane's file and not this diff:
+`remote_peer::runtime_tests::a_supervisor_reconnect_keeps_delivering_to_the_registered_emitter`
+panicked at `runtime_tests.rs:67` with *"the recovered host's event never
+reached the emitter"*, and it passes **three times out of three alone** (2.25 s,
+2.41 s, 2.50 s). It waits for an event that a loaded machine delivers late — the
+same shape as the `tasks.rs` timer-starvation rows recorded earlier, and the
+same class as the SIGABRT in 22.3. The instrumented pass on the same tree is
+green with no abort, so the tree is sound; what this lane cannot claim is two
+consecutive plain greens at this tip.
+
