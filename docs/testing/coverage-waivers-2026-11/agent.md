@@ -1687,7 +1687,38 @@ opened), so **this round's attributable count is 9**, not the 15-row net. Waiver
 measure, so the fixture's self-cost is structurally zero (`grep -c run_control_tests.rs final26.info` =
 0).
 
-## Waived (252 rows, re-derived from `final26.info`)
+## 2026-12 round 27: an admission that must be handed back
+
+**The arm.** `organize_database` is invoked phase by phase from a caller that keeps its own loop. The
+`session` phase pauses a live session's history (`history_reset_in_progress`), flushes its journal and
+persistence barrier, then runs the organizer; the `Admission` guard it drops is what releases the pause.
+Nothing had ever driven that branch: the only live-session call in the suite made the session busy first,
+so the guard was never built and never dropped. Closed `database_maintenance.rs:10-12` (the guard's
+`Drop`) and `47-56` (build the guard, barrier, journal flush), plus `17-21` and `41-44`.
+
+**The pause is a lease, not a flag.** Both new tests assert the end state, not the call: after the step
+returns the session must *not* look paused (a stuck flag freezes every later prompt), and a session that
+is already paused for someone else must stay paused — the probe must not release an admission it does not
+own. The busy predicate's later alternatives (`41-44`, after `is_streaming`) are driven by the second
+test, which pauses history without streaming.
+
+**Two measurements, both about shared state, changed the test.**
+1. Holding the process-wide `STEP` mutex in a test to reach the contention reply makes concurrent tests
+   read the *contention* answer instead of their own — the pre-existing test in this file failed with
+   `skipped` where it expects `failed`. That test was deleted, not serialised.
+2. `busy_session` resolves a session id through the `sessions` table; an id storage has never seen
+   collapses to the shared unknown key, so organizing `default` in one test made a concurrent test's
+   `missing` probe report busy. The test now creates a session first (`new_session`) and organizes that,
+   and it runs the `finish` phase so the operation row it opened is closed.
+
+**Attribution.** `final27.info` reads `DA:0` **1751** over 99549 executable rows, with
+`database_maintenance.rs` closed **22** and opened 0; the file's only dark rows are `24-27` (W24). The
+17-21 arm closed in the full run because some concurrent test held the step while another probed — that is
+the suite's real timing, not something this round schedules, and no assertion depends on it. My own test
+body (68 rows, all inside the measured inline module) is fully hit: **self-cost 0**. Waivers 249 + arms 7
+= **256**; **1495** open.
+
+## Waived (256 rows, re-derived from `final27.info`)
 
 The header number is no longer the sum of the `lines` column: it is what the two checkers read out of
 the lcov. `waiver-check.py` re-derives **245** dark rows across W1–W23 and `arms-check.py`

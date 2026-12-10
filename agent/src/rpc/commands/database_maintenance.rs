@@ -108,4 +108,77 @@ mod tests {
         assert!(response["data"]["sessionIds"].is_array());
         assert!(response["data"]["storage"]["totalBytes"].is_number());
     }
+
+    /// A live, idle session is admitted by pausing its history: the step flushes
+    /// the journal, runs, and must hand the session back even when the step
+    /// itself fails — a stuck flag would freeze every later prompt.
+    #[test]
+    fn an_idle_session_is_admitted_and_handed_back() {
+        let state = make_app_state();
+        // A session that exists in storage has its own row; an id storage has
+        // never seen collapses to the shared "unknown" key, and a concurrent
+        // test organizing any unknown id would then look like this session.
+        let created = parse_response(&crate::rpc::commands::handle_command_internal(
+            &state,
+            make_cmd("new_session"),
+        ));
+        let session = created["data"]["sessionId"]
+            .as_str()
+            .expect("new_session returns its id")
+            .to_owned();
+        let live = state.sessions.read()[&session].clone();
+        assert!(!live
+            .read()
+            .history_reset_in_progress
+            .load(Ordering::Acquire));
+
+        let mut cmd = make_cmd("organize_database");
+        cmd.custom_instructions = "session".into();
+        cmd.session_id = session;
+        let response = parse_response(&handle(&state, &cmd, "probe"));
+        assert_eq!(response["success"], true, "{response}");
+        assert_ne!(response["data"]["status"], "skipped", "{response}");
+        assert!(
+            !live
+                .read()
+                .history_reset_in_progress
+                .load(Ordering::Acquire),
+            "the admission must be released when the step returns"
+        );
+
+        // The second phase is what closes the operation the first phase opened;
+        // leaving it out would make every later request on this database look busy.
+        cmd.custom_instructions = "finish".into();
+        let response = parse_response(&handle(&state, &cmd, "probe"));
+        assert_eq!(response["success"], true, "{response}");
+        assert!(
+            response["data"]["storage"]["totalBytes"].is_number(),
+            "{response}"
+        );
+        assert_eq!(response["data"]["hasMore"], false, "{response}");
+    }
+
+    /// A session that is already pausing its history is busy for the same reason
+    /// a streaming one is, and the probe must not clear someone else's admission.
+    #[test]
+    fn a_paused_history_reset_makes_the_session_busy_without_clearing_it() {
+        let state = make_app_state();
+        let live = state.sessions.read()["default"].clone();
+        live.read()
+            .history_reset_in_progress
+            .store(true, Ordering::Release);
+
+        let mut cmd = make_cmd("organize_database");
+        cmd.custom_instructions = "session".into();
+        cmd.session_id = "default".into();
+        let response = parse_response(&handle(&state, &cmd, "probe"));
+        assert_eq!(response["data"]["status"], "skipped", "{response}");
+        assert_eq!(response["data"]["reason"], "busy");
+        assert!(
+            live.read()
+                .history_reset_in_progress
+                .load(Ordering::Acquire),
+            "the probe must not release an admission it does not own"
+        );
+    }
 }
