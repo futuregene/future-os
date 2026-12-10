@@ -203,6 +203,80 @@ async fn a_refused_credential_forgets_the_device() {
     server.shutdown(Duration::from_secs(2)).await.unwrap();
 }
 
+/// A refusal of the *account* is not a device fact: the whole machine cannot
+/// authenticate any more, so every bridge stops instead of this one retrying.
+#[tokio::test]
+async fn an_account_authorization_refusal_stops_every_bridge() {
+    let broker = FakeBroker::start().await;
+    let creds = due_pairing(&broker, "pair_account");
+    let host = Arc::new(MemoryHost::default());
+    host.slots.lock().unwrap().push(creds.clone());
+    host.refresh_answers
+        .lock()
+        .unwrap()
+        .push_back(Ok(creds.clone()));
+    host.refresh_answers.lock().unwrap().push_back(Err(crate::Error::Remote {
+        status: 403,
+        code: Some("account_forbidden".to_string()),
+        message: "the account may not use remote access".to_string(),
+    }));
+    let server = Supervisor::new(host.clone(), Arc::new(RenewingExecutor));
+
+    server.start().await.expect("the bridge starts");
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while server.last_error_code.lock().unwrap().as_deref() != Some("account_authorization") {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "an account refusal is reported as such"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(
+        server.state.lock().unwrap().is_empty(),
+        "every device stops when the machine itself may not authenticate"
+    );
+    assert!(
+        !server.start_requested.load(Ordering::Acquire),
+        "and it does not ask to start again"
+    );
+    server.shutdown(Duration::from_secs(2)).await.unwrap();
+}
+
+/// A network failure on the way to a mint is a retry, not an ending: the device
+/// keeps being served and the lane asks again.
+#[tokio::test]
+async fn a_network_failure_during_renewal_is_retried_not_fatal() {
+    let broker = FakeBroker::start().await;
+    let creds = due_pairing(&broker, "pair_flaky");
+    let host = Arc::new(MemoryHost::default());
+    host.slots.lock().unwrap().push(creds.clone());
+    host.refresh_answers
+        .lock()
+        .unwrap()
+        .push_back(Ok(creds.clone()));
+    host.refresh_answers.lock().unwrap().push_back(Err(crate::Error::Message(
+        "the relay timed out".to_string(),
+    )));
+    let server = Supervisor::new(host.clone(), Arc::new(RenewingExecutor));
+
+    server.start().await.expect("the bridge starts");
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while host.refreshes.load(Ordering::Acquire) < 3 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "a failed renewal is asked again, not abandoned"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(
+        server.state.lock().unwrap().len(),
+        1,
+        "the generation is still installed after a network failure"
+    );
+    assert_eq!(server.last_error_code.lock().unwrap().as_deref(), None);
+    server.shutdown(Duration::from_secs(2)).await.unwrap();
+}
+
 /// The renewal lane stops with the generation it belongs to: a stopped bridge
 /// does not keep asking the platform for a credential.
 #[tokio::test]
