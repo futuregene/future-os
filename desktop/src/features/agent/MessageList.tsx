@@ -3,6 +3,7 @@ import type { ChoiceCardAnswer } from "../markdown/MarkdownContent";
 import { previousUserMessageBefore } from "@future-os/thread-projection";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { MessageBlock } from "./MessageBlock";
+import { newestReplyIndex } from "./messages/newestReply";
 
 /**
  * How long a row's controls linger after the pointer leaves it. Debounces the
@@ -85,6 +86,11 @@ export function MessageList({ messages, onContinue, onFork, onRetry, workspaceId
   const lastUserMessage = messages.length > 0
     ? previousUserMessageBefore(messages, messages.length - 1)
     : null;
+  // The row a still-answerable choice card belongs to. Not the literal last row:
+  // a compaction divider or a reply-less shell is drawn as a divider or a status
+  // line, so letting it take the title leaves the reply above read-only while
+  // nothing on screen follows it.
+  const newestReply = newestReplyIndex(messages);
 
   return (
     <div className={spacing === "roomy" ? "space-y-8" : "space-y-5"} onPointerLeave={handleListLeave}>
@@ -95,7 +101,7 @@ export function MessageList({ messages, onContinue, onFork, onRetry, workspaceId
         // the reply has settled: a card still being written can be rewritten
         // under the click, which would leave a pill describing a question that is
         // no longer on screen.
-        const answer = isLast && message.role === "assistant" && message.status !== "streaming"
+        const answer = index === newestReply && message.status !== "streaming"
           ? choiceAnswer
           : undefined;
         return (
