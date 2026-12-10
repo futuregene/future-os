@@ -93,9 +93,9 @@ pub async fn update_settings(patch: Value) -> Result<Value, crate::Error> {
 async fn serve_until(stop: &AtomicBool) -> Result<()> {
     let store = Store::open(&crate::future_home_root())?;
     // Old child requests may outlive a Host crash. Fence their consultation
-    // before admission, then stop only internal Fusion sessions.
-    let unfinished = store.unfinished_steps()?;
-    store.reconcile()?;
+    // before admission, then stop only internal Fusion sessions. Reconcile
+    // returns the old steps so startup need not open another connection to list them.
+    let unfinished = store.reconcile()?;
     for step in unfinished {
         if !step.session_id.is_empty() {
             let _ = abort(&step).await;
