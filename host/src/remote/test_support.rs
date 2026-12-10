@@ -667,6 +667,8 @@ struct MockAgentState {
     /// test can act while a request is in flight (a row cancelled mid-preflight).
     /// Cleared by [`MockAgent::clear_scripts`], like the scripts themselves.
     delays: HashMap<String, std::time::Duration>,
+    /// Prompt-specific holds, selected by a stable phrase in the message.
+    prompt_delays: std::collections::BTreeMap<String, std::time::Duration>,
     /// `get_session_entries` payloads keyed by session id.
     session_entries: HashMap<String, Value>,
     /// Session id → cwd recorded at `new_session` (so `get_state` answers
@@ -879,6 +881,7 @@ impl MockAgent {
         let mut state = self.state.lock().unwrap();
         state.scripts.clear();
         state.delays.clear();
+        state.prompt_delays.clear();
     }
 
     /// Hold `command`'s answer for `delay`, so a test can act while the request
@@ -896,6 +899,16 @@ impl MockAgent {
             .unwrap()
             .delays
             .insert(command.to_string(), delay);
+    }
+
+    /// Hold only the prompt whose message contains `needle`. A phase-specific
+    /// delay leaves unrelated prompts immediate, unlike [`Self::delay_command`].
+    pub fn delay_prompt_containing(&self, needle: &str, delay: std::time::Duration) {
+        self.state
+            .lock()
+            .unwrap()
+            .prompt_delays
+            .insert(needle.to_string(), delay);
     }
 
     /// Forget the prompt-keyed phase bindings — the answers a role-bound session
@@ -1312,7 +1325,16 @@ impl future_rpc::proto::future_agent_server::FutureAgent for AgentService {
         // Agent — the window a cancellation has to be seen in.
         let delay = {
             let state = self.state.lock().unwrap();
-            state.delays.get(&cmd.r#type).copied()
+            let prompt_delay = if cmd.r#type == "prompt" {
+                state
+                    .prompt_delays
+                    .iter()
+                    .find(|(needle, _)| cmd.message.contains(needle.as_str()))
+                    .map(|(_, delay)| *delay)
+            } else {
+                None
+            };
+            prompt_delay.or_else(|| state.delays.get(&cmd.r#type).copied())
         };
         if let Some(delay) = delay {
             tokio::time::sleep(delay).await;

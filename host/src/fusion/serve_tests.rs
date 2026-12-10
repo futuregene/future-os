@@ -646,6 +646,9 @@ async fn the_service_refuses_a_second_start_and_can_start_again_once_its_loop_en
     wait_for("the second production loop to stop", || {
         (!super::STARTED.load(Ordering::Acquire)).then_some(())
     });
+    // The production stop is process-global; do not leak it into the next
+    // serialized admission fixture.
+    super::STOPPING.store(false, Ordering::Release);
 }
 
 #[tokio::test]
@@ -1528,7 +1531,7 @@ async fn a_run_stopped_during_its_readiness_round_trip_is_refused_at_the_budget_
 async fn a_panel_past_its_configured_deadline_stops_the_participants_it_waits_for() {
     let _lock = mock_agent_lock();
     let configuration = future_fusion::Configuration {
-        panel_timeout_secs: Some(1),
+        panel_timeout_secs: Some(5),
         ..Default::default()
     };
     let fx = Admission::new_with("serve_panel_deadline", configuration);
@@ -1537,8 +1540,17 @@ async fn a_panel_past_its_configured_deadline_stops_the_participants_it_waits_fo
     fx.capture_snapshot(&run);
     fx.script_handshake(&run, "db-1");
     fx.script_whole_run();
+    // The panel clock starts before its workers create their child sessions.
+    // Keep a slow setup in the fixture: with the old one-second budget this
+    // reproduces the Windows failure on every host, before any prompt is sent.
     fx.agent
-        .delay_command("prompt", Duration::from_millis(1800));
+        .delay_command("new_session", Duration::from_millis(1200));
+    // Only the analysis prompts need to outlive the deadline. Delaying the
+    // preflight and synthesis prompts adds suite time without changing the arm.
+    fx.agent.delay_prompt_containing(
+        super::fixture::FusionFixture::ANALYSIS_PROMPT,
+        Duration::from_millis(4500),
+    );
     fx.ready(&run);
 
     let deadline = Instant::now() + Duration::from_secs(120);
