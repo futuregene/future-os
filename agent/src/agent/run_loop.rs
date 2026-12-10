@@ -7235,6 +7235,50 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
+    async fn run_fills_empty_tool_id_from_delta() {
+        // Keep the non-segmented control: a later delta may supply the id when
+        // no start-time regeneration is involved.
+        crate::test_support::ensure_fd_headroom();
+        let provider = ScriptedProvider::new(vec![
+            Script::Events(vec![
+                ModelStreamEvent::ToolInputStart {
+                    index: 0,
+                    id: String::new(),
+                    name: "echo".into(),
+                    arguments: Some(serde_json::json!("{}")),
+                    provider_metadata: Default::default(),
+                },
+                ModelStreamEvent::ToolInputDelta {
+                    index: 0,
+                    id: "t1".into(),
+                    delta: String::new(),
+                    snapshot: false,
+                },
+                ev_toolcall_end(),
+                ev_stop(),
+            ]),
+            Script::Events(vec![ev_text("done"), ev_stop()]),
+        ]);
+        let loop_ = Loop::new(provider, "mock").with_tools(vec![echo_tool()]);
+        let (_, messages) = loop_
+            .run_streaming_with_messages(
+                user_messages("hi"),
+                &StreamContext::default(),
+                noop_on_text,
+                noop_on_event,
+                None,
+            )
+            .await
+            .unwrap();
+        assert!(messages.iter().any(|message| {
+            message
+                .content
+                .iter()
+                .any(|block| matches!(block, ContentBlock::ToolCall { id, .. } if id == "t1"))
+        }));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
     async fn run_fills_empty_tool_id_for_segmented_storage() {
         // fd budget: this test builds a runtime and holds its own
         // descriptors while its neighbours do the same.
