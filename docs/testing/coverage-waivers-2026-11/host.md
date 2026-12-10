@@ -3610,3 +3610,145 @@ uses, is the obvious candidate). Recorded as OPEN with that mechanism.
 --all-targets -- -D warnings` clean (33 s); `cargo test -p future-host --lib`
 twice, plain builds, default parallelism — see `coverage/2026-12/host42/run.txt`
 for the two run results. `make check-docs` passes (427 docs).
+
+## 36. Round 34 — `fusion.rs`, per file: 14 lines closed, two C-class rulings, one lock withdrawn (2026-12-10, base `8c0b92763` + this round)
+
+Measured with the §35 rule (`docs/testing/coverage-metric.md`, `scripts/coverage/line-classes.py`,
+`--repo .` in this worktree). **Before** is `coverage/2026-12/host43/` — the branch point
+`8c0b92763` with no test change — and **after** is `coverage/2026-12/host44/`, the same tree plus the
+five tests below. `dev-huichen` has since moved to `f025b308f`; that merge touched `desktop/src`,
+`docs/testing/…/web.md` and the classifier's TypeScript branch only — `git diff --stat 8c0b92763
+f025b308f -- host/src` is empty, and the `.rs` code path of `line-classes.py` is unchanged
+(`classes(src, …)` on the same `#[cfg(test)]` spans), so both numbers hold on the newer base. Both are **default runs**: `cargo llvm-cov -p future-host --lib --no-report`, fresh
+profiles (`*.profraw` deleted first, `CARGO_LLVM_COV_TARGET_DIR=/tmp/r34/lc`), no
+`--include-ignored`. Before: **2 578 passed / 15 ignored / 0 failed in 558.92 s**. After:
+**2 583 / 15 / 0 / 547.80 s**.
+
+| | before (host43) | after (host44) |
+|---|---:|---:|
+| production executable | 36 168 | 36 168 |
+| production `DA:0` | 2 167 | **2 152** |
+| production line coverage | 94.009 % | **94.050 %** |
+| test-only executable (excluded) | 50 931 | 50 931 |
+
+Both denominators are identical, line for line, and that is not luck: the 462 added lines sit in
+`host/src/fusion/execute_tests.rs`, a separate `#[cfg(test)] mod` file that the report does not cover at
+all — 0 of the report's 481 `SF:` entries end in `tests.rs` — so the tests moved nothing but the 15
+production lines they reached. The ticket's own baseline is `2 166 / 36 169` (§35, measured on `host42`);
+this round re-measured its own before on this tree and got the documented ±1 difference, so both are
+quoted and the arithmetic below starts from the number this tree actually produced.
+
+### 36.1 The per-file arithmetic, which is the one that closes
+
+| file | before | after | |
+|---|---:|---:|---|
+| `fusion.rs` | 153 / 1 155 | **139 / 1 155** | 404-406, 658, 673, 762, 768, 1001, 1012, 1329, 1330, 1395, 1398, 1399 |
+| `fusion/fixture.rs` | 6 / 137 | **3 / 137** | 181-183 — `script_phase_reject` first caller |
+| `agent_host.rs` | 12 / 496 | 13 / 496 | one line went dark: 717 (±1 race, §35) |
+| `terminal/session.rs` | 6 / 308 | 7 / 308 | one line went dark: 289 (±1 race, §35.2) |
+
+`2 167 − 14 − 3 + 1 + 1 = 2 152`. Neither of the two dark flips is in a file this round touched: their
+covering tests ran and passed in the same run (`agent_host::tests::the_host_reads_its_own_progress_and_only_detaches_what_it_merely_attached_to`,
+`terminal::session::tests::pushed_output_and_eof_drive_an_active_attachment` and
+`on_eof_is_bounded_and_idempotent_on_a_live_child`), and both lines read covered in host43 — the same
+two-way flip §35 recorded for `agent_host.rs:717` and the same `close`-versus-reader race as `session.rs:289`
+(that line is only taken when `close` finds the reader still live). Recorded, not explained away.
+
+### 36.2 What each test needed, and the line it was for
+
+Five tests, all in `host/src/fusion/execute_tests.rs`, each holding `mock_agent_lock()` first.
+
+- **`a_mapped_issue_is_numbered_and_a_reviewed_run_completes_full`** — 404-406, 658. Every earlier
+  fixture mapped `"issues": []`; the executor numbers what it stores, so a non-empty map is what reaches
+  the minting (`I{n}`). The same run has the whole panel review and nothing degrading it, which is the
+  only combination `completeness` calls `full`. Asserts the three reviewed participants, empty
+  `degradations` / `skipped_phases`, the stored `I1` row in `fusion_issues`, and that the audit disposed
+  of exactly that minted id.
+- **`a_report_larger_than_its_share_is_shortened_and_the_run_is_partial`** — 673. ~40 KiB reports are
+  inside the per-report capacity the panel's window leaves (~55 KiB) and above the sixth of the
+  moderator's room (~166 KiB) six packed entries have to share, so the packer shortens them and the run
+  notes `report_truncated` per participant and reports itself `partial`. No assertion was relaxed to get
+  there: the test asserts the note, the `partial` status, and that the synthesizing prompt received the
+  shortened text rather than the full report.
+- **`a_participant_failure_that_cannot_be_persisted_fails_the_run`** — 762, 768. The value-gated SQLite
+  trigger of §34.2 on `fusion_runs`' UPDATE, fired only when the payload carries `participant_failed`:
+  the run cannot record the participant's failure, so it must fail instead of delivering, and the
+  refused note must not appear on the row. The trigger is the state the code reads, not a sleep. Run
+  alone under instrumentation this test hits 762/768 and nothing else — the two lines are its own. (The
+  cancel test below also lands on them, because a store refuses a note written to an already-cancelled
+  run; that is the same arm reached from a second direction, not a second closure.)
+- **`a_step_whose_child_session_was_never_created_is_fenced_without_an_abort`** — 1001. A one-shot
+  `new_session` failure plus a unique `config_revision` (9 931) so the readiness probe cannot be skipped
+  as already-proven: the step fails with no session, so there is nothing to fence — `fenced` is true for
+  the empty session, no `abort` and no `prompt` is sent at all.
+- **`a_run_cancelled_while_a_child_streams_fences_the_child_and_stops`** — 1329, 1330, 1395, 1398, 1399,
+  and 1012. The test waits for P1's durable step row to read `running` and only then cancels the run, so
+  the cancellation is entered by the state the code reads: the streaming observer's own bail
+  (`Fusion cancelled`, 1329-1330) and its tail (`_ => {}`, the provider check and the 300 ms poll at
+  1395/1398/1399). 1012 is the one line here that is a *behaviour* rather than an artefact: the cancelled
+  step cannot confirm its child's fence, so it notes `retry_abort_unconfirmed` (1012) and stops instead of
+  retrying — run alone, this test hits 1012 and leaves 1016 (`fenced == true` on a live phase) at 0, which
+  is what separates the two branches. Asserts the run is `cancelled`, P1's step failed for the run's own
+  reason, and the accepted child received an `abort` for its own session id.
+
+Verified line by line against a narrow instrumentation run of just these five tests
+(`/tmp/r34/narrow.info`, `cargo llvm-cov … -- fusion::execute_tests`): every line above reads a positive
+hit count, and `643-646` reads **0** — which is the ruling below, not an omission.
+
+### 36.3 Two C-class rulings, each with the mechanism and a positive control
+
+- **`fusion.rs:643-646` — the plain-text conclusion, dead by construction.** `deliberation::packet`
+  inserts a `support:<participant>` objection for every current report, so `required()` is always true and
+  the run can only accept an audited (JSON) conclusion; the non-audit arm that would parse plain text is
+  never taken. Positive control: the happy-path test added this round asserts the JSON-audit conclusion
+  and its dispositions, i.e. the arm that *is* reachable, on the same code. Not waived — classified C.
+- **`agent_host.rs:658` — the `future_logging::open` failure arm in `run_selected`, unreachable in the
+  default suite.** Every embedded local Agent start lives inside the env-gated `host_fixture` child
+  process (`CASE` env, `run_case`); the default tests stop before `AgentService::with_local_start`, so the
+  arm that warns and continues with `None` has no default-suite caller. Positive control: `host_fixture`
+  case `storage-error-chain` reads that same log path after a real local start, so the arm is live code
+  with an auxiliary witness, not a rewrite candidate. (This is the ticket's item 3; it stays OPEN as
+  auxiliary-only, and stays `DA:0` in the metric.)
+
+### 36.4 Item 2 of the ticket: the endpoint lock, withdrawn with its mechanism
+
+The ticket's other suggestion was a process-level lock so the fusion retry-backoff lines (1042-1052)
+could be covered in the default suite. **Abandoned, and the reason is measured.** Redirecting the
+endpoint is not one mechanism but 62 mutation sites of `FUTURE_AGENT_GRPC_ADDR` across 16 files, and the
+established order is documented at `host/src/agent_bridge/config.rs`: *every caller holds the mock guard
+first*, then the endpoint variable. A fusion test that held the endpoint across the mock guard would
+invert that order, and the two orders crossed is a deadlock cycle rather than a serialisation. Making the
+lock real would mean rewriting 62 sites in 16 files — a refactor of the harness, not a test — so §35.4's
+OPEN ruling stands unchanged: the arm is live (`/tmp/r34/narrow.info` proved it in the withdrawn test),
+and the default suite needs a second process or a run that never touches the shared endpoint.
+
+### 36.5 Recompute
+
+    python3 scripts/coverage/line-classes.py \
+        --default coverage/2026-12/host44/default.info \
+        --filter host/src --repo . \
+        --json coverage/2026-12/host44/metric.json --per-file
+    # production  : 2152 missed / 36168 executable
+    # test-only   : 1000 missed / 50931 executable (excluded)
+
+The before/after of one file is the check that matters, and it needs the missed line sets, not the counts:
+
+    python3 - <<'PY'
+    import json
+    a=json.load(open('coverage/2026-12/host43/metric.json'))
+    b=json.load(open('coverage/2026-12/host44/metric.json'))
+    for f in ('host/src/fusion.rs','host/src/fusion/fixture.rs'):
+        x,y=set(a['files'][f]['missed_lines']),set(b['files'][f]['missed_lines'])
+        print(f, len(x), '->', len(y), 'closed', sorted(x-y), 'new', sorted(y-x))
+    PY
+
+`--repo` must point at the tree the run measured (§33): the same lcov read against another checkout
+moves the count by tens of lines.
+
+### 36.6 The gates
+
+`cargo fmt -p future-host --check` clean; `cargo clippy -p future-host --all-targets -- -D warnings`
+clean (17.8 s); `cargo test -p future-host --lib` twice on plain builds at default parallelism —
+**2 583 passed / 0 failed / 15 ignored** both times (533.37 s and 499.15 s), see
+`/tmp/r34-gate1.log`, `/tmp/r34-gate2.log` and `coverage/2026-12/host44/run.log` for the instrumented
+run of the same tree).

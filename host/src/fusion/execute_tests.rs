@@ -525,3 +525,465 @@ async fn an_unusable_mapping_falls_back_to_analysing_only() {
         .clone();
     assert!(!conclusion.trim().is_empty(), "{conclusion:?}");
 }
+
+// ─── a panel that cross-reviews ────────────────────────────────────────────
+// `can_synthesize_directly` fires whenever the map's `review_focus` is empty, so
+// a map with a focus question is the only way a default-suite run enters the
+// `reviewing` branch. The advisors below really disagree, and the map quotes
+// each of them: a map that quoted one shared sentence would be a fixture
+// inventing the disagreement it claims to organize.
+
+const P1_ANSWER: &str = "Keep the report cache on disk. The measured incident was a lost in-memory write, and the on-disk loader survived every restart in the log.";
+const P2_ANSWER: &str = "Move the report cache into memory and keep a write-ahead log. The measured incident came from the on-disk loader, not from the cache living on disk.";
+const P3_ANSWER: &str = "Keep the report cache on disk, but add a checksum to every entry. The loader incident belongs in the regression suite.";
+const REVIEWED_CONCLUSION: &str =
+    "Keep the report cache on disk with a checksum; the measured incident is the loader's, and no review produced a measurement that favours a rewrite.";
+
+/// Three advisors, one focus question, and one mapped disagreement quoting all
+/// three stances — the shape that mints an issue id (the map itself carries none).
+fn divergent_map() -> String {
+    json!({
+        "consensus": [],
+        "issues": [{
+            "topic": "Whether the report cache stays on disk",
+            "stances": [
+                {"participant": "P1", "status": "stated",
+                 "position": "Keep the cache on disk",
+                 "quote": "Keep the report cache on disk."},
+                {"participant": "P2", "status": "stated",
+                 "position": "Move the cache into memory behind a write-ahead log",
+                 "quote": "Move the report cache into memory and keep a write-ahead log."},
+                {"participant": "P3", "status": "stated",
+                 "position": "Keep the cache on disk with a checksum",
+                 "quote": "Keep the report cache on disk, but add a checksum to every entry."},
+            ],
+        }],
+        "excluded": [],
+        "review_focus": ["Which measurement would falsify keeping the report cache on disk?"],
+    })
+    .to_string()
+}
+
+/// Each advisor answers for itself. The participant sentence is the one part of
+/// an analysis prompt that differs per worker, so it binds a session to an
+/// answer without depending on dispatch order.
+fn divergent_panel(fx: &FusionFixture) {
+    fx.script_phase(FusionFixture::PREFLIGHT_PROMPT, "READY");
+    for (participant, answer) in [("P1", P1_ANSWER), ("P2", P2_ANSWER), ("P3", P3_ANSWER)] {
+        fx.script_phase(&format!("Your participant ID is {participant}.\n"), answer);
+    }
+}
+
+/// A review that confirms its own position and raises no cross-objection. Its
+/// `original_quote` is the reviewer's own answer, which is what the validator
+/// checks it against.
+fn review_document(participant: &str, answer: &str, current_answer: &str) -> Value {
+    json!({
+        "participant": participant,
+        "current_answer": current_answer,
+        "responses": [],
+        "objections": [],
+        "self_review": [{
+            "original_quote": answer,
+            "decision": "maintain",
+            "updated_position": current_answer,
+            "reason": "No participant produced evidence that overturns this position.",
+        }],
+        "mapping_corrections": [],
+        "additions": [],
+    })
+}
+
+/// Bind each review to the reviewer its packet names. The packet is serialised
+/// with the keys in alphabetical order, but both orders are registered so a
+/// `serde_json` feature change cannot silently hand one reviewer another's
+/// document — both needles of a reviewer carry that reviewer's answer.
+fn script_reviews(fx: &FusionFixture, documents: &[Value]) {
+    for document in documents {
+        let participant = document["participant"].as_str().expect("a participant");
+        let text = document.to_string();
+        for neighbour in ["task", "source_manifest"] {
+            fx.script_phase(
+                &format!("\"participant\":\"{participant}\",\"{neighbour}\""),
+                &text,
+            );
+        }
+    }
+}
+
+/// An accepted disposition citing the reviewed report itself.
+fn accepting_support(id: &str) -> Value {
+    let participant = id.strip_prefix("support:").expect("a support id");
+    json!({
+        "id": id,
+        "decision": "accepted",
+        "reason": "The reviewed report keeps this position, and nothing in the material overturns it.",
+        "effect": "Carry the position into the delivered answer.",
+        "basis": [{"source_id": format!("report:{participant}"), "source_path": "/response"}],
+    })
+}
+
+/// A synthesis report under the decision-audit protocol.
+fn audited(conclusion: &str, dispositions: Vec<Value>) -> String {
+    json!({
+        "conclusion": conclusion,
+        "unresolved": [],
+        "decision_audit": {"resolution": "settled", "dispositions": dispositions},
+    })
+    .to_string()
+}
+
+/// The entire panel reviews the mapped disagreement, so the Host has to mint the
+/// issue's id, dispose of it in the audit, and record the run as complete.
+#[tokio::test]
+async fn a_mapped_issue_is_numbered_and_a_reviewed_run_completes_full() {
+    let _lock = mock_agent_lock();
+    let fx = FusionFixture::new("fusion_reviewed_issue");
+    fx.capture_snapshot();
+    fx.script_handshake();
+    divergent_panel(&fx);
+    fx.script_phase(FusionFixture::MAPPING_PROMPT, &divergent_map());
+    script_reviews(
+        &fx,
+        &[
+            review_document("P1", P1_ANSWER, P1_ANSWER),
+            review_document("P2", P2_ANSWER, P2_ANSWER),
+            review_document("P3", P3_ANSWER, P3_ANSWER),
+        ],
+    );
+    fx.script_phase(
+        FusionFixture::SYNTHESIS_PROMPT,
+        &audited(
+            REVIEWED_CONCLUSION,
+            vec![
+                accepting_support("support:P1"),
+                accepting_support("support:P2"),
+                accepting_support("support:P3"),
+                json!({
+                    "id": "I1",
+                    "decision": "accepted",
+                    "reason": "All three stances keep the measured incident covered; the medium is what differs, and the checksum preserves the loader evidence.",
+                    "effect": "Keep the disk cache and add the per-entry checksum.",
+                    "basis": [{"source_id": "objection:I1", "source_path": "/topic"}],
+                }),
+            ],
+        ),
+    );
+
+    if let Err(error) = fx.execute().await {
+        panic!(
+            "the reviewed consultation completes: {error:#}\nrequests={:?}",
+            fx.agent.requests()
+        );
+    }
+
+    let run = fx.finished();
+    assert_eq!(run.status, "delivering", "{run:?}");
+    let report = run.report.as_ref().expect("an execution report");
+    // The reviews ran for every advisor and nothing degraded the run: that is
+    // the only combination `full` names.
+    assert_eq!(
+        report.review_participants,
+        vec!["P1".to_string(), "P2".to_string(), "P3".to_string()],
+        "{report:#?}"
+    );
+    assert!(report.degradations.is_empty(), "{report:#?}");
+    assert!(report.skipped_phases.is_empty(), "{report:#?}");
+    assert_eq!(
+        run.completeness, "full",
+        "a reviewed run without a degradation is complete: {report:#?}"
+    );
+
+    // The map carries no id: the Host numbers the issues it stored, and the
+    // synthesis had to dispose of that minted id.
+    let db = rusqlite::Connection::open(fx.dir.path().join("fusion").join("fusion.db"))
+        .expect("the fixture store");
+    let stored: Vec<(String, String)> = db
+        .prepare("SELECT id,data FROM fusion_issues WHERE run_id=?1 ORDER BY id")
+        .expect("read the stored issues")
+        .query_map([&fx.run.id], |row| Ok((row.get(0)?, row.get(1)?)))
+        .expect("read the stored issues")
+        .collect::<rusqlite::Result<_>>()
+        .expect("read the stored issues");
+    assert_eq!(stored.len(), 1, "{stored:?}");
+    assert_eq!(stored[0].0, "I1", "{stored:?}");
+    assert!(
+        stored[0]
+            .1
+            .contains("Whether the report cache stays on disk"),
+        "{stored:?}"
+    );
+
+    let result = run.result.as_ref().expect("a conclusion");
+    assert_eq!(result.conclusion, REVIEWED_CONCLUSION);
+    let audit = result.decision_audit.as_ref().expect("the decision audit");
+    assert_eq!(
+        audit["dispositions"][3]["id"], "I1",
+        "the minted id is the one the moderation answered: {audit}"
+    );
+}
+
+/// A report inside its own capacity can still exceed the share the moderator's
+/// room leaves it once every advisor's report is packed for synthesis. The run
+/// then has to record the shortening and report itself partial rather than
+/// claim a complete answer over material the moderator never saw.
+#[tokio::test]
+async fn a_report_larger_than_its_share_is_shortened_and_the_run_is_partial() {
+    let _lock = mock_agent_lock();
+    let fx = FusionFixture::new("fusion_shortened_reports");
+    fx.capture_snapshot();
+    fx.script_handshake();
+
+    // ~40 KiB per report: inside the per-report capacity the panel's window
+    // leaves (~55 KiB), and above a sixth of the moderator's room (~166 KiB) that
+    // six packed entries have to share once every advisor also reviews.
+    let long = |answer: &str| {
+        let mut text = answer.to_string();
+        while text.len() < 40_000 {
+            text.push_str(" The loader log shows each restart survived the copy.");
+        }
+        text
+    };
+    let answers = [long(P1_ANSWER), long(P2_ANSWER), long(P3_ANSWER)];
+    fx.script_phase(FusionFixture::PREFLIGHT_PROMPT, "READY");
+    for (participant, answer) in ["P1", "P2", "P3"].iter().zip(&answers) {
+        fx.script_phase(&format!("Your participant ID is {participant}.\n"), answer);
+    }
+    fx.script_phase(FusionFixture::MAPPING_PROMPT, &divergent_map());
+    script_reviews(
+        &fx,
+        &[
+            review_document("P1", P1_ANSWER, &answers[0]),
+            review_document("P2", P2_ANSWER, &answers[1]),
+            review_document("P3", P3_ANSWER, &answers[2]),
+        ],
+    );
+    fx.script_phase(
+        FusionFixture::SYNTHESIS_PROMPT,
+        &audited(
+            REVIEWED_CONCLUSION,
+            vec![
+                accepting_support("support:P1"),
+                accepting_support("support:P2"),
+                accepting_support("support:P3"),
+                json!({
+                    "id": "I1",
+                    "decision": "accepted",
+                    "reason": "The stances differ on the medium, not on keeping the measured incident covered.",
+                    "effect": "Keep the disk cache and add the checksum.",
+                    "basis": [{"source_id": "objection:I1", "source_path": "/topic"}],
+                }),
+            ],
+        ),
+    );
+
+    if let Err(error) = fx.execute().await {
+        panic!(
+            "the shortened run still concludes: {error:#}\nsteps={:#?}\nrequests={:?}",
+            fx.store.steps(&fx.run.id).expect("steps"),
+            fx.agent.requests()
+        );
+    }
+
+    let run = fx.finished();
+    let report = run.report.as_ref().expect("an execution report");
+    let truncated: Vec<_> = report
+        .degradations
+        .iter()
+        .filter(|note| note.code == "report_truncated")
+        .collect();
+    assert!(
+        !truncated.is_empty(),
+        "the packed material was shortened: {report:#?}"
+    );
+    assert!(
+        truncated.iter().any(|note| note.phase == "synthesizing"),
+        "the synthesis material is the one over its room: {report:#?}"
+    );
+    assert_eq!(
+        run.completeness, "partial",
+        "a shortened run is not complete: {report:#?}"
+    );
+    assert_eq!(
+        run.result.as_ref().expect("a conclusion").conclusion,
+        REVIEWED_CONCLUSION
+    );
+}
+
+// ─── failures the run must not swallow ─────────────────────────────────────
+
+/// A participant's failure is only recorded by the same save that carries the
+/// report. A value-gated trigger refuses exactly that save, so the run cannot
+/// continue over a panel whose failure it never wrote down: a partial panel that
+/// reads as complete is worse than a failed run.
+#[tokio::test]
+async fn a_participant_failure_that_cannot_be_persisted_fails_the_run() {
+    let _lock = mock_agent_lock();
+    let fx = FusionFixture::new("fusion_refused_note");
+    fx.capture_snapshot();
+    fx.script_handshake();
+    {
+        let db = rusqlite::Connection::open(fx.dir.path().join("fusion").join("fusion.db"))
+            .expect("the fixture store");
+        db.execute_batch(
+            "CREATE TRIGGER hostile_note BEFORE UPDATE ON fusion_runs
+             WHEN instr(NEW.data,'participant_failed') > 0
+              AND instr(coalesce(OLD.data,''),'participant_failed') = 0
+             BEGIN SELECT RAISE(ABORT, 'hostile note'); END;",
+        )
+        .expect("install the trigger");
+    }
+    fx.script_phase(FusionFixture::PREFLIGHT_PROMPT, "READY");
+    // P1's child refuses the request on every attempt; the note that records it
+    // is the write the trigger refuses.
+    fx.script_phase_reject(
+        "Your participant ID is P1.\n",
+        "the provider refused the request",
+    );
+    fx.script_phase("Your participant ID is P2.\n", P2_ANSWER);
+    fx.script_phase("Your participant ID is P3.\n", P3_ANSWER);
+
+    let error = fx
+        .execute()
+        .await
+        .expect_err("the run cannot record its panel's failure");
+    let message = format!("{error:#}");
+    assert!(message.contains("hostile note"), "{message}");
+
+    let steps = fx.store.steps(&fx.run.id).expect("steps");
+    let failed = steps
+        .iter()
+        .filter(|step| step.phase == "analyzing" && step.participant == "P1")
+        .collect::<Vec<_>>();
+    assert_eq!(failed.len(), 1, "{steps:?}");
+    assert_eq!(failed[0].status, "failed", "{:?}", failed[0]);
+    assert!(
+        steps.iter().all(|step| step.phase != "synthesizing"),
+        "a run that could not record its panel does not synthesize: {steps:?}"
+    );
+    let run = fx.finished();
+    assert_ne!(run.status, "delivering", "{run:?}");
+    let report = run.report.clone().unwrap_or_default();
+    assert!(
+        !report
+            .degradations
+            .iter()
+            .any(|note| note.code == "participant_failed"),
+        "the refused note is not on the run row: {report:#?}"
+    );
+}
+
+/// The readiness probe's child session is refused. The step fails before it has
+/// a session, so there is nothing to fence and no abort to send — the branch that
+/// must not pretend it fenced a request it never started.
+#[tokio::test]
+async fn a_step_whose_child_session_was_never_created_is_fenced_without_an_abort() {
+    let _lock = mock_agent_lock();
+    let fx = FusionFixture::new("fusion_refused_session");
+    fx.capture_snapshot();
+    // A unique revision keeps this run's health key fresh, so the readiness probe
+    // is not skipped because another test already proved the provider healthy.
+    let mut status = fx.status();
+    status["config_revision"] = json!(9_931);
+    fx.agent.script("get_fusion_status", true, status, "");
+    fx.agent.script("list_models", true, fx.catalog(), "");
+    fx.agent.script(
+        "new_session",
+        false,
+        Value::Null,
+        "the Agent refused a child session",
+    );
+
+    let error = fx.execute().await.expect_err("the probe cannot start");
+    let message = format!("{error:#}");
+    assert!(message.contains("refused a child session"), "{message}");
+
+    let steps = fx.store.steps(&fx.run.id).expect("steps");
+    let ran: Vec<_> = steps
+        .iter()
+        .filter(|step| step.status != "skipped")
+        .collect();
+    assert_eq!(ran.len(), 1, "only the refused step ran: {steps:#?}");
+    assert_eq!(ran[0].phase, "preflight");
+    assert_eq!(ran[0].status, "failed", "{:?}", ran[0]);
+    assert!(
+        steps.iter().all(|step| step.session_id.is_empty()),
+        "no step got a session: {steps:#?}"
+    );
+    assert!(
+        fx.agent
+            .requests()
+            .iter()
+            .all(|(command, _)| command != "abort" && command != "prompt"),
+        "there was no accepted child to abort or prompt: {:?}",
+        fx.agent.requests()
+    );
+    assert_ne!(fx.finished().status, "delivering");
+}
+
+/// A cancellation that arrives while a child is streaming has to fence that
+/// child and end the step with the run's own reason. The test waits for the
+/// durable step row and then cancels the run, so the arm is entered by the state
+/// the code reads rather than by a sleep.
+#[tokio::test]
+async fn a_run_cancelled_while_a_child_streams_fences_the_child_and_stops() {
+    let _lock = mock_agent_lock();
+    let fx = FusionFixture::new("fusion_cancel_midstream");
+    fx.capture_snapshot();
+    fx.script_handshake();
+    fx.script_phase(FusionFixture::PREFLIGHT_PROMPT, "READY");
+    // P1 never reports: its child run stays `running` until the row is cancelled.
+    fx.script_phase_turns("Your participant ID is P1.\n", &[("running", "")]);
+    fx.script_phase("Your participant ID is P2.\n", P2_ANSWER);
+    fx.script_phase("Your participant ID is P3.\n", P3_ANSWER);
+
+    let store = fx.store.clone();
+    let run_id = fx.run.id.clone();
+    let canceller = tokio::spawn(async move {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+        loop {
+            let streaming = store.steps(&run_id).is_ok_and(|steps| {
+                steps.iter().any(|step| {
+                    step.phase == "analyzing"
+                        && step.participant == "P1"
+                        && step.status == "running"
+                })
+            });
+            if streaming {
+                store.cancel(&run_id).expect("cancel the claimed run");
+                return;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "P1's step never reached `running`"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    });
+
+    let error = fx.execute().await.expect_err("a cancelled run stops");
+    canceller.await.expect("the canceller finishes");
+
+    let run = fx.finished();
+    assert_eq!(run.status, "cancelled", "{run:?}");
+    let steps = fx.store.steps(&fx.run.id).expect("steps");
+    let p1 = steps
+        .iter()
+        .find(|step| step.phase == "analyzing" && step.participant == "P1")
+        .expect("P1's step");
+    assert_eq!(p1.status, "failed", "{p1:?}");
+    assert!(
+        p1.error
+            .as_deref()
+            .is_some_and(|error| error.contains("Fusion cancelled")),
+        "the step ends for the run's own reason: {p1:?} / {error:#}"
+    );
+    assert!(
+        fx.agent
+            .requests()
+            .iter()
+            .any(|(command, session)| command == "abort" && session == &p1.session_id),
+        "the accepted child is fenced: {:?}",
+        fx.agent.requests()
+    );
+}
