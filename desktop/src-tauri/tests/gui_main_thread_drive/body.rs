@@ -91,6 +91,30 @@ fn recovery_budget() -> Option<Duration> {
         .map(Duration::from_secs)
 }
 
+/// How long to hold the watchdog on an Agent this process owns but cannot probe, in seconds —
+/// unset means "do not run the busy phase at all". Stays unset in every suite run.
+///
+/// **Why the phase exists.** It is the one state the ledger's §16.6 named and could not build:
+/// an owned Agent whose probe fails. The ledger assumed the missing half was a *fixture state*
+/// no client seam could hold open (a streaming RPC across the readiness window). Measured here,
+/// the probe is the half a test can move: `raw_agent_addr()`
+/// (`host/src/agent_client.rs:106`) re-reads `FUTURE_AGENT_GRPC_ADDR` on **every look**, so
+/// pointing that variable at a listener which accepts the connection and never answers the
+/// readiness handshake is enough — no product change, no seam, and the Agent keeps serving on
+/// the endpoint it bound.
+#[cfg(feature = "test-support")]
+const BUSY_ENV: &str = "FUTUREOS_DRIVE_BUSY_SECS";
+
+/// [`BUSY_ENV`] as a duration; `None` leaves the phase out.
+#[cfg(feature = "test-support")]
+fn busy_budget() -> Option<Duration> {
+    std::env::var(BUSY_ENV)
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|secs| *secs > 0)
+        .map(Duration::from_secs)
+}
+
 /// Set on the primary process to publish the data root a **notification child** must share.
 ///
 /// The child has to reuse the primary's root, not make its own: the single-instance socket
@@ -648,6 +672,16 @@ pub fn main() {
         // Let the callback (delivered on the app's runtime) and the settle window finish,
         // then end the process — the profile is written on a normal exit.
         std::thread::sleep(settle_budget());
+        // **Last**, after the settle window: the phase diverts the probe, so the watchdog's next
+        // confirmed look restarts the Agent at the address that just failed — which is the
+        // production answer to an absence, not a defect, but it leaves this process without an
+        // Agent. Running it after the settle keeps that from costing the lines the settle window
+        // is what buys (`Attached::Stable` at 60 s, see `settle_budget`).
+        #[cfg(feature = "test-support")]
+        if !is_companion {
+            exercise_agent_blocked_wait(&app_log);
+            exercise_agent_busy_wait(&app_log);
+        }
         let readiness = if ready { "with" } else { "without" };
         finish(&format!(
             "driver completed {readiness} {READY_EVIDENCE:?}; listener_up={listener_up} elapsed={:.1}s",
@@ -747,6 +781,271 @@ fn exercise_agent_recovery(app_log: &std::path::Path) {
          {}s (phase={})",
         window.as_secs(),
         futureos_lib::test_support::agent_phase_for_tests()
+    );
+}
+
+/// Hold the watchdog on an Agent this process owns but cannot probe, and record what the loop
+/// did with it.
+///
+/// The probe is pointed at a local listener that **accepts and never answers**. That is the
+/// shape `probe_local_agent` classifies `Unverified` → `Unresponsive`
+/// (`packages/rpc/src/supervision.rs:147-160`), and the only failing shape the loop does not
+/// short-circuit: `Blocked` resets the window and `Attached` ends it.
+///
+/// What the phase reports — prints, not assertions, because the outcome *is* the evidence:
+///
+/// * **confirmed** — `ReadinessLoss::confirmed` (≥3 failed looks and ≥15 s above it) really
+///   returned true against this Agent, which is the first half §16.6 said was missing;
+/// * **busy wait** — the loop took `BusyDecision::Wait` ("reports work in flight"). Only an
+///   Agent that also reports work can produce this, so its absence is a measurement of the
+///   *third* half: an idle owned Agent, restarted as it should be;
+/// * **spell ended** — after the address is restored, the next `Attached` look ends the spell
+///   with its own line, which needs a spell to have started.
+///
+/// A failed phase is not made red on purpose: this is an observation about a state the product
+/// may legitimately not be in, and the run's number is what it contributes. The recovery phase
+/// next door is the opposite case — it asserts, because "the Agent comes back" is a promise.
+#[cfg(feature = "test-support")]
+fn exercise_agent_busy_wait(app_log: &std::path::Path) {
+    let Some(window) = busy_budget() else {
+        return;
+    };
+    // Accept and hold, never answer: the client's connect succeeds and its readiness handshake
+    // times out, which is `ConnectionError::Unverified`.
+    let listener = match std::net::TcpListener::bind(("127.0.0.1", 0)) {
+        Ok(listener) => listener,
+        Err(error) => {
+            eprintln!("gui_main_thread_drive: busy phase skipped; no loopback listener: {error}");
+            return;
+        }
+    };
+    let Ok(port) = listener.local_addr().map(|address| address.port()) else {
+        eprintln!("gui_main_thread_drive: busy phase skipped; the listener has no address");
+        return;
+    };
+    std::thread::spawn(move || {
+        // Held, not read: the connection must stay open for the whole handshake budget.
+        let mut held = Vec::new();
+        for stream in listener.incoming() {
+            match stream {
+                Ok(stream) => held.push(stream),
+                Err(_) => break,
+            }
+        }
+    });
+    // Counted, not searched: the recovery phase's own confirmation is already in this file, and
+    // a substring test would read it as this phase's.
+    let count = |needle: &str| -> usize {
+        std::fs::read_to_string(app_log)
+            .map(|log| log.matches(needle).count())
+            .unwrap_or(0)
+    };
+    const CONFIRMED: &str = "Agent readiness loss confirmed";
+    const WAIT: &str = "reports work in flight";
+    const SPELL_END: &str = "the busy wait ended without a restart";
+    let (confirmed_before, wait_before, end_before) =
+        (count(CONFIRMED), count(WAIT), count(SPELL_END));
+
+    let previous = std::env::var_os("FUTURE_AGENT_GRPC_ADDR");
+    let diverted = format!("127.0.0.1:{port}");
+    std::env::set_var("FUTURE_AGENT_GRPC_ADDR", &diverted);
+    let deadline = Instant::now() + window;
+    let mut confirmed = false;
+    while Instant::now() < deadline {
+        if count(CONFIRMED) > confirmed_before {
+            confirmed = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    // The look that confirmed the loss is also the look that decides the busy verdict, and its
+    // line is written after the confirmation's: a short grace is what reads it.
+    std::thread::sleep(Duration::from_secs(3));
+    let busy_wait = count(WAIT) > wait_before;
+
+    match previous {
+        Some(address) => std::env::set_var("FUTURE_AGENT_GRPC_ADDR", address),
+        None => std::env::remove_var("FUTURE_AGENT_GRPC_ADDR"),
+    }
+    let mut spell_end = false;
+    if busy_wait {
+        // The Agent answers again: the loop's next look is `Attached`, and a spell that was open
+        // ends with its own line.
+        let end_deadline = Instant::now() + Duration::from_secs(40);
+        while Instant::now() < end_deadline {
+            if count(SPELL_END) > end_before {
+                spell_end = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+    }
+    let phase = futureos_lib::test_support::agent_phase_for_tests();
+    report_checks(
+        "busy wait",
+        &format!(
+            "probe diverted to {diverted} for {}s: confirmed={confirmed} wait={busy_wait} \
+             spell_end={spell_end} phase={phase}",
+            window.as_secs()
+        ),
+        &[(
+            "the loss was confirmed against an owned Agent",
+            confirmed,
+            String::new(),
+        )],
+    );
+    if !busy_wait {
+        // Not a mismatch: this is the measurement. The loop reached the busy region (recovery is
+        // only decided after it) and read an **idle** owned Agent, which is `NotBusy`, so it went
+        // on to restart — exactly what an Agent with no work in flight must get. The `Wait` arm
+        // needs an Agent that also reports work, and no driver process has one: the only work a
+        // client can keep in flight is a run, which needs a model provider in this process.
+        eprintln!(
+            "gui_main_thread_drive: busy wait: the loop read an idle owned Agent and restarted it \
+             (no work in flight; the Wait arm's third half is missing, not the probe's)"
+        );
+    }
+}
+
+/// A gRPC endpoint that answers the connection and refuses the readiness RPC.
+///
+/// This is what a **foreign or stale** service on the Agent's endpoint looks like: the socket
+/// speaks gRPC, so the probe's connect succeeds, but `get_agent_readiness` comes back
+/// `UNIMPLEMENTED`. [`read_readiness`] maps that to `ConnectionError::Incompatible`
+/// (`packages/rpc/src/connection.rs:236-241`) and `classify_selection` turns every refusal that
+/// is neither transport-level nor an instance-lock yield into `Blocked`
+/// (`packages/rpc/src/supervision.rs:170`).
+#[cfg(feature = "test-support")]
+struct ReadinessRefusing;
+
+#[cfg(feature = "test-support")]
+#[tonic::async_trait]
+impl future_rpc::proto::future_agent_server::FutureAgent for ReadinessRefusing {
+    async fn execute_command(
+        &self,
+        _request: tonic::Request<future_rpc::proto::RpcCommand>,
+    ) -> Result<tonic::Response<future_rpc::proto::RpcResponse>, tonic::Status> {
+        Err(tonic::Status::unimplemented(
+            "this endpoint is not a Future Agent",
+        ))
+    }
+
+    type StreamEventsStream =
+        tokio_stream::Empty<Result<future_rpc::proto::StreamEvent, tonic::Status>>;
+
+    async fn stream_events(
+        &self,
+        _request: tonic::Request<future_rpc::proto::StreamRequest>,
+    ) -> Result<tonic::Response<Self::StreamEventsStream>, tonic::Status> {
+        Ok(tonic::Response::new(tokio_stream::empty()))
+    }
+}
+
+/// The watchdog's **Blocked** look, made deterministic.
+///
+/// `probe_local_agent` has four answers and `agent_supervisor`'s loop has an arm for each. The
+/// `Blocked` arm (`src/agent_supervisor.rs:411-419`) resets both windows, drops any open busy
+/// spell, warns at most once every 30 s and — crucially — keeps the Agent instead of recovering
+/// it. Until r12 it had only ever run by accident: on byte-identical source, the `before` profile
+/// had lines 412-414 and 417-418 covered and `final` did not, because some start-up look caught a
+/// transient refusal that no run can ask for. The warn itself (415-416) had never executed.
+///
+/// Same lever as the busy phase next door — `raw_agent_addr()` re-reads
+/// `FUTURE_AGENT_GRPC_ADDR` on every look — with an endpoint that refuses the handshake instead
+/// of never answering it, so the classification lands on `Blocked` rather than `Unresponsive`.
+/// No product change: the stub lives in this test target, and the Agent serving on its own
+/// endpoint is only never *probed* for these few seconds.
+#[cfg(feature = "test-support")]
+fn exercise_agent_blocked_wait(app_log: &std::path::Path) {
+    let Some(window) = busy_budget() else {
+        return;
+    };
+    let (announce, address) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let Ok(runtime) = tokio::runtime::Runtime::new() else {
+            let _ = announce.send(Err("no tokio runtime".to_string()));
+            return;
+        };
+        runtime.block_on(async move {
+            let listener = match tokio::net::TcpListener::bind(("127.0.0.1", 0)).await {
+                Ok(listener) => listener,
+                Err(error) => {
+                    let _ = announce.send(Err(error.to_string()));
+                    return;
+                }
+            };
+            let Ok(local) = listener.local_addr() else {
+                let _ = announce.send(Err("the listener has no address".to_string()));
+                return;
+            };
+            let _ = announce.send(Ok(local.port()));
+            let incoming = tokio_stream::wrappers::TcpListenerStream::new(listener);
+            let _ = tonic::transport::Server::builder()
+                .add_service(future_rpc::proto::future_agent_server::FutureAgentServer::new(
+                    ReadinessRefusing,
+                ))
+                .serve_with_incoming(incoming)
+                .await;
+        });
+    });
+    let port = match address.recv_timeout(Duration::from_secs(15)) {
+        Ok(Ok(port)) => port,
+        Ok(Err(error)) => {
+            eprintln!("gui_main_thread_drive: blocked phase skipped; stub server: {error}");
+            return;
+        }
+        Err(_) => {
+            eprintln!("gui_main_thread_drive: blocked phase skipped; stub server never bound");
+            return;
+        }
+    };
+    let count = |needle: &str| -> usize {
+        std::fs::read_to_string(app_log)
+            .map(|log| log.matches(needle).count())
+            .unwrap_or(0)
+    };
+    // The `reason` the warn carries, unique to this stub's answer: the other `Blocked`-shaped
+    // notice ("the previous Agent did not finish its cleanup") shares the message prefix.
+    const REFUSED: &str = "does not implement readiness";
+    let before = count(REFUSED);
+    let previous = std::env::var_os("FUTURE_AGENT_GRPC_ADDR");
+    let diverted = format!("127.0.0.1:{port}");
+    std::env::set_var("FUTURE_AGENT_GRPC_ADDR", &diverted);
+    let deadline = Instant::now() + window.min(Duration::from_secs(20));
+    let mut blocked = false;
+    while Instant::now() < deadline {
+        if count(REFUSED) > before {
+            blocked = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    // Hold the refusal across a **second** look: the 30 s rate limit then skips the body, which is
+    // the one path that keeps line 417 (`}` after `last_notice = Some(now)`) unentered when only
+    // one Blocked look happens. Measured, the warn stays at one line while the loop looks twice.
+    if blocked {
+        std::thread::sleep(Duration::from_secs(6));
+    }
+    let warned = count(REFUSED) - before;
+    match previous {
+        Some(address) => std::env::set_var("FUTURE_AGENT_GRPC_ADDR", address),
+        None => std::env::remove_var("FUTURE_AGENT_GRPC_ADDR"),
+    }
+    // One look interval plus its probe: the loop's next pass must see the real endpoint again
+    // before the busy phase diverts it a second time.
+    std::thread::sleep(Duration::from_secs(4));
+    let phase = futureos_lib::test_support::agent_phase_for_tests();
+    report_checks(
+        "blocked wait",
+        &format!(
+            "probe diverted to {diverted} for {}s: blocked={blocked} warns={warned} phase={phase}",
+            window.min(Duration::from_secs(20)).as_secs()
+        ),
+        &[(
+            "the refusal was classified as Blocked and kept the Agent",
+            blocked,
+            String::new(),
+        )],
     );
 }
 
