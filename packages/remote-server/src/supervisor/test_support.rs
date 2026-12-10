@@ -486,3 +486,37 @@ pub(super) fn paired_host(creds: PairingCreds) -> (Arc<MemoryHost>, Arc<Supervis
     let server = Supervisor::new(host.clone(), Arc::new(BridgeExecutor));
     (host, server)
 }
+
+/// [`BridgeExecutor`] whose command-reply TTL is short enough to watch expire.
+///
+/// The TTL is read once per connection from these options (`context.rs`), and
+/// production's value is ten minutes — a cadence no test can wait out without
+/// faking the clock. Everything else keeps `BridgeExecutor`'s timing, so the
+/// only thing this fixture changes is how long a cached reply is kept.
+pub(super) struct QuickReplyExecutor(pub(super) std::time::Duration);
+impl TaskExecutor for QuickReplyExecutor {
+    fn spawn(&self, future: BoxFuture<'static, ()>) {
+        tokio::spawn(future);
+    }
+    fn spawn_native(&self, job: Box<dyn FnOnce() + Send + 'static>) {
+        std::thread::spawn(job);
+    }
+    fn options(&self) -> RuntimeOptions {
+        RuntimeOptions {
+            publisher: PublisherTiming::new(
+                std::time::Duration::from_millis(20),
+                std::time::Duration::from_millis(20),
+            )
+            .expect("a nonzero fixture cadence"),
+            refresh_tick: std::time::Duration::from_secs(30),
+            expired_retry: std::time::Duration::from_secs(30),
+            transfer_cleanup: std::time::Duration::from_secs(30),
+            reply_ttl: self.0,
+            automatic_recovery: false,
+            revoke_cleanup: false,
+        }
+    }
+    fn connection_options(&self) -> crate::connection::ConnectionOptions {
+        crate::connection::ConnectionOptions::default().for_loopback_fixture()
+    }
+}

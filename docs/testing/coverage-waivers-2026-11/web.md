@@ -960,3 +960,144 @@ OPEN 还有 **29** 条。本轮把这 29 条逐条裁决完：**16 条成为 mea
 
 `VibeStage.tsx:754`、`VibeStage.tsx:945`、`Composer.tsx:908`、`useAppSettings.ts:55`——
 四条的原因与下一步实验写在上面「OPEN — work items」表里。远端文件的 8 条见 `web-remote.md`。
+
+## 2026-12-10 第 7 轮复核（`test/cov2-web7`，第 7 轮）
+
+第 6 轮收在 **232 行 / 85 文件**，并把 16 条裁决成 measured 豁免。本轮换了一件更基础的事：
+**先把"分母里到底有多少行"这件事钉死**，再按新口径清理。结论：本轮 lcov 里的
+**test-only 行是 0**，所以 `DA:0` 与"生产 `DA:0`"是同一个数；`232` 那份快照里同样没有
+测试文件行，它一直就是生产数。口径定义见 `docs/testing/coverage-metric.md`（Metric A）。
+
+### 口径：生产行 / test-only 行（`scripts/coverage/line-classes.py`）
+
+```bash
+# 注意 --repo 必须锚到 desktop/：lcov 的 SF 是相对 desktop 的 `src/...`
+python3 scripts/coverage/line-classes.py \
+  --default ../coverage/2026-12/web7/final5/raw/lcov.info \
+  --filter src/ --repo "$PWD/desktop" --json .../metric.json --per-file
+```
+
+| 类别 | `DA:0` | 可执行行 |
+|---|---|---|
+| production | **179** | **20 164** |
+| test-only（被排除） | 0 | 0 |
+
+三条支持证据：
+
+1. **默认口径本身就不含测试文件。** `desktop/vite.config.ts` 的 coverage 配置里
+   `exclude: ["src/**/*.test.{ts,tsx}", "src/test/**", "src/**/*.d.ts"]`，而 vitest/v8 的
+   默认 `exclude` 也会剔掉 `**/*.{test,spec}.*`。本轮 lcov 的 461 个 `SF:` 中，匹配
+   `.test.` / `.spec.` / `__tests__` / `/test/` 的是 **0** 个。
+2. **对照实验。** 把 `--coverage.exclude` 收窄成 `src/**/*.d.ts` 再跑一次
+   （`coverage/2026-12/web7/control-all/`）：多出 2 个文件（`src/test/installShortcuts.tsx`、
+   `src/test/renderHook.ts`）共 **25 可执行 / 0 未命中**，而**生产侧仍是 233 / 20 164**。
+   也就是说"把测试辅助代码算进分母"只会让分母 +25、`DA:0` 一动不动。
+3. **旧快照复核。** 第 6 轮合并前重测的 `coverage/2026-12/web6/rebased/lcov.info`：460 个
+   `SF:`，其中匹配测试路径的是 **0** 个。所以第 6 轮那句"20 149 / 232 含测试文件行"是**错的**，
+   它一开始就是生产数；本轮不需要"扣掉测试行"这一步，只需要把口径写下来。
+
+### 工具改动（本轮唯一非测试改动）
+
+`scripts/coverage/line-classes.py`：
+
+- 新增 TS 分支：`*.test.*` / `*.spec.*` / `__tests__/` / `__mocks__/` / `src/test/` 判为
+  test-only 整文件，其余 `.ts/.tsx` 整文件算生产；`.rs` 的 span 判据与两个 self-test 未改。
+- 新增 `ts_self_test()` 夹具（一个生产文件 + 三个测试位置），并用变异验证过
+  （把函数改成恒 `False` 会打印 `TS SELF-TEST FAILED`）。
+- **修正一件会骗人的事**：一份 lcov 若在 `--repo` 下锚不到任何记录，过去会算出
+  想当然的 `0 missed / 0 executable`；现在打印
+  `error: no lcov record under --filter ... was found in --repo ...` 并以 **2** 退出。
+  工单里那条 `--repo .worktrees/cov2-web7` 现在就是这条路（它锚不到 `src/`），
+  正确写法是 `--repo <worktree>/desktop`。
+
+### 测量
+
+| | 开工（`531707a59`，`web7/raw`） | 收工（`531707a59`，`web7/final5/raw`） |
+|---|---|---|
+| 生产 `DA:0` | **233** 行 / 86 文件 | **179** 行 / 67 文件 |
+| 可执行行 | 20 164 | 20 164 |
+| 命中 | 19 931 | 19 985 |
+| 行覆盖（口径 A） | 98.844 % | **99.112 %** |
+| 套件 | 461 文件 / 6 668 例 | **471** 文件 / **6 716** 例 |
+| 墙钟 | 20.44 s | 21.90 s |
+
+分母一行没动（同一棵树、同一版 `vite.config.ts`），所以 **−54 就是 54 行真的被跑到**，
+不是分母缩水也不是重新归属。
+
+### 与旧 232 的差集
+
+以第 6 轮快照（460 SF / 20 149 / 232）为基准，三个集合都算了：**新命中的 0 条**、
+**新漏掉的 0 条**、净实收 53 条。
+
+| | 第 6 轮 | 第 7 轮 | 差 |
+|---|---|---|---|
+| 可执行行 | 20 149 | 20 164 | **+15** |
+| `DA:0` | 232 | 179 | **−53** |
+| 只在第 7 轮可执行 | — | 26 行 | +26 |
+| 只在第 6 轮可执行 | 11 行 | — | −11 |
+| 第 7 轮新漏（`DA:0` 只在收工侧） | — | **0 条** | — |
+
++26 / −11 全部落在两个**产品文件的行号位移**上（不是本轮写的测试）：`newestReply.ts` +14、
+`MessageList.tsx` +12/−11（这两处是 `web6` 快照之后、本工作树基线上的改动，与本轮无关）。
+本轮是纯测试改动，一条产品行都没增删——`git status --short` 里没有任何 `.tsx` 生产文件。
+
+### 清掉的行（25 文件 / 54 行）
+
+| 文件 | 行 | 钉住它的用例 |
+|---|---|---|
+| `components/layout/WorkspaceDialogs.tsx` | 39-43, 52 | `WorkspaceDialogs.description.test.tsx`（名称/描述框的禁用与提交守卫） |
+| `components/layout/ActivityRailAccountFooter.tsx` | 216, 217 | `ActivityRailAccountFooter.plan.test.tsx`（套餐行点到订阅页） |
+| `components/layout/hooks/useFutureSubscription.ts` | 67, 68 | `useFutureSubscription.test.ts`（运行结束后重读失败 → 清掉套餐） |
+| `components/layout/hooks/useRemotePeers.ts` | 397, 905, 918, 930, 931, 961 | `useRemotePeers.test.ts`（两台主机的推送分块 + 标签重读） |
+| `components/ui/SelectMenu.tsx` | 69, 70, 71 | `SelectMenu.scroll.test.tsx`（页面滚动关面板、面板内滚动不关） |
+| `features/agent/AgentActivityList.tsx` | 61, 370 | `AgentActivityList.test.tsx`（fusion 分发、`interrupted` 文案） |
+| `features/agent/ThinkingBlock.tsx` | 78, 89 | `ThinkingBlock.test.tsx`（加载中折叠再展开、读取被拒） |
+| `features/agent/composer/SendChoiceMenu.tsx` | 58, 91, 109, 125 | `SendChoiceMenu.test.tsx`（方向键走行 + Enter、输入法/已被处理才放行、指针跟随、层被 dismiss） |
+| `features/agent/composer/mentionDom.ts` | 165, 166 | `mentionDom.choicePill.test.ts`（选择卡的 pill 属性） |
+| `features/agent/composerDraft.ts` | 112 | `composerDraft.test.ts`（`restoreComposerDraft(undefined, …)`） |
+| `features/agent/messages/newestReply.ts` | 44 | `newestReply.test.ts`（空 answer 不算回复） |
+| `features/filetree/FileTreePanel.tsx` | 148 | `FileTreePanel.test.tsx`（目录行的 Show in folder 指目录本身） |
+| `features/git-history/GitHistoryPanel.tsx` | 209, 299, 408, 409 | `GitHistoryPanel.test.tsx`（刷新重读、双击只翻一页、patch 读失败） |
+| `features/git-history/LaneGraph.tsx` | 50 | `LaneGraph.test.tsx`（null 几何不画 `<svg>`；`o │ ` 画 1 线 1 圆） |
+| `features/markdown/MarkdownContent.tsx` | 118 | `MarkdownContent.test.tsx` |
+| `features/markdown/renderers/MarkdownImageView.tsx` | 103, 147 | `imageGallery.test.tsx`（3 图二次滑动节流、单图 ArrowRight） |
+| `features/remote-peer/useRemoteChoiceCards.ts` | 47, 48 | `useRemoteChoiceCards.invalidation.test.tsx` |
+| `features/remote-peer/useRemoteFusionAvailability.ts` | 16, 17 | `useRemoteFusionAvailability.invalidation.test.tsx` |
+| `features/review/ReviewPanel.tsx` | 220 | `ReviewPanel.test.tsx`（读别的页签后回到 History） |
+| `features/settings/AccountPage.tsx` | 106, 117, 144 | `AccountPage.test.tsx`（套餐/计划链接 + 失败告警、缺 `windowEnd`） |
+| `features/settings/useFutureTokenPlan.ts` | 34, 46 | `useFutureTokenPlan.test.ts`（不计费时运行结束不读、过期请求的失败被丢弃） |
+| `features/terminal/localTransport.ts` | 72 | `localTransport.test.ts`（未知帧类型按种类丢弃，绝不把帧头敲进 shell） |
+| `integrations/storage/runs.ts` | 48, 72 | `runs.commands.test.ts`（`dismiss_thread_choice` / `stop_threads` 的线协议） |
+| `integrations/storage/threads.ts` | 152 | `threads.commands.test.ts` 表里新增 `list_threads_page` 一行 |
+
+### 本轮试过但写不出用例的 5 条（下一次的候选，不是豁免）
+
+| 行 | 机制 |
+|---|---|
+| `features/settings/AccountPage.tsx:101`、`:112` | 行内 `if (!platformUrl) return`；但这两个按钮的 `onClick` 与 `disabled` 由同一个 `platformUrl` 决定，测试里把 `disabled` 去掉再 `click()` 也进不到 handler——守卫在 UI 之后 |
+| `features/remote-peer/RemotePeersView.tsx:589` | `save()` 首行 `if (busy \|\| (!nameChanged && !iconChanged)) return`；保存按钮 `disabled={busy \|\| (!nameChanged && !iconChanged)}`，同一表达式已经把这条路关掉 |
+| `features/artifacts/ArtifactsPanel.tsx:166` | `if (!artifact.path) return`；"Attach to context" 菜单项只在有 `path` 时渲染 |
+| `features/filetree/FileTreePanel.tsx:108` | `handleOpenFile` 的 `if (entry.isDir) return`；双击目录走的是展开，不是 `handleOpenFile` |
+| `features/agent/threadMessageCache.ts:49`、`useFileTree.ts:55`、`tabs.ts:169` 等 | 已在台账里按 `W2`/`W8` 记着（eviction 的 `break`、`used.size + 1` 等），本轮没动 |
+
+这 5 条本轮**没有**写进台账新行：它们的机制是"同一条件已在调用方求过值"，
+但要把它们写成豁免，得先有各自的正控用例把那个条件钉住 —— 那是下一轮的事。
+
+### 台账审计
+
+```
+python3 coverage/2026-12/web/waiver-audit.py --docs docs/testing/coverage-waivers-2026-11 \
+  coverage/2026-12/web7/final5/raw/lcov.info
+rows 80  closed 0  missed 80  drifted 0
+```
+
+80 条行号全部仍指向同一构造（`drifted 0`），且本轮清掉的 54 行**没有一条落在豁免行上**
+（`closed 0`、`missed 80`）——豁免与被清的集合互不相交，这是本轮刻意保持的。
+未豁免的 `DA:0` = 179 − 80 = **99 行**。
+
+### 门禁
+
+- `npx vitest run`（`desktop/`，全量 + coverage）：**471 文件 / 6 716 例全绿**。
+- `npx tsc --noEmit`：仓库根与 `desktop/` 均无输出。
+- `git status --short`：只有测试文件、本文件、以及 `scripts/coverage/line-classes.py`。
+- 生产代码零改动；无 `istanbul ignore` / `c8 ignore`。

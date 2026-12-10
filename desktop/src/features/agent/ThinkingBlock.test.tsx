@@ -136,6 +136,37 @@ it("says so when the body cannot be read", async () => {
   expect(container.textContent).toContain(i18n.t("activity.thoughtUnavailable", { ns: "agent" }));
 });
 
+it("reads a block only once while that read is still in flight", async () => {
+  // A reader who clicks twice — or clicks again because nothing drew yet — is
+  // still waiting for one read. A second request would put two answers in the
+  // row in whatever order the host finishes them.
+  let release: (text: string | null) => void = () => {};
+  const resolve = vi.fn(() => new Promise<string | null>((done) => {
+    release = done;
+  }));
+  await render([bodyless, prose], resolve);
+  await expandSteps();
+  const row = thoughtRow()!;
+  await click(row);
+  // Collapse and reopen before the read lands: reopening must not queue a
+  // second request for a body that is already on its way.
+  await click(row);
+  await click(row);
+  expect(resolve).toHaveBeenCalledTimes(1);
+  expect(container.textContent).toContain(i18n.t("activity.thoughtLoading", { ns: "agent" }));
+  await act(async () => release("one answer"));
+  expect(container.textContent).toContain("one answer");
+  expect(resolve).toHaveBeenCalledTimes(1);
+});
+
+it("says so when the read fails instead of leaving the row open on nothing", async () => {
+  const resolve = vi.fn().mockRejectedValue(new Error("host went away"));
+  await render([bodyless, prose], resolve);
+  await expandSteps();
+  await click(thoughtRow()!);
+  expect(container.textContent).toContain(i18n.t("activity.thoughtUnavailable", { ns: "agent" }));
+});
+
 it("is a plain label when nothing can fetch it", async () => {
   await render([bodyless, prose]);
   await expandSteps();

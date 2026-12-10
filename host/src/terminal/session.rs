@@ -710,6 +710,38 @@ mod tests {
         (bytes, meta)
     }
 
+    /// The entry points another crate's transport test drives, exercised here
+    /// against a live child: output pushed through the same `on_data` the
+    /// reader thread calls reaches an **active** attachment, and `on_eof` ends
+    /// it with the session's own exit record. Written this way rather than on
+    /// an exited session because that one replays its screen and never streams.
+    #[test]
+    fn pushed_output_and_eof_drive_an_active_attachment() {
+        let session = spawn_idle();
+        let mut attachment = session.attach(Some(-1));
+        let mut events = attachment.activate().expect("a live session streams");
+        // The child's write seam is the same one a viewer types through.
+        attachment
+            .write(test_support::DSR_REPLY)
+            .expect("write to the live child");
+        session.push_output_for_test(b"pushed-marker\n");
+        let (bytes, _) = drain_until(&mut events, "pushed-marker", Duration::from_secs(10));
+        assert!(
+            bytes
+                .windows(b"pushed-marker".len())
+                .any(|window| window == b"pushed-marker"),
+            "the attachment is handed the pushed bytes: {bytes:?}"
+        );
+        // End of stream on demand: the attachment must see the session end.
+        session.eof_for_test();
+        let (_, meta) = drain_until(&mut events, "", Duration::from_secs(10));
+        assert!(
+            meta.is_some(),
+            "the pushed EOF ends the attachment's stream"
+        );
+        session.close(Duration::from_millis(200));
+    }
+
     #[test]
     fn attach_replays_retained_output_and_reports_the_cursor() {
         let session = settled();

@@ -83,15 +83,29 @@ async fn a_renewed_grant_replaces_the_generation() {
     let status = server.start().await.expect("the bridge starts");
     assert_eq!(status.phase, RemotePhase::Ready);
     wait_for_connection(&broker, 2).await;
+    // Two steps move here, and they are not atomic with each other: the new
+    // socket presents the renewed grant first, and the bookkeeping that records
+    // its deadline is written after. Waiting only on the broker read the state
+    // in the gap between them (round 11: once under the full lane's load), so
+    // the loop waits for the state itself and reports both if it never comes.
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    while !broker
-        .presented_jwts()
-        .iter()
-        .any(|jwt| jwt == "renewed.jwt")
-    {
+    loop {
+        let presented = broker
+            .presented_jwts()
+            .iter()
+            .any(|jwt| jwt == "renewed.jwt");
+        let installed = server
+            .state
+            .lock()
+            .unwrap()
+            .get("pair_renew")
+            .map(|state| state.credential_expires_at);
+        if presented && installed == Some(fresh.jwt_expires_at) {
+            break;
+        }
         assert!(
             std::time::Instant::now() < deadline,
-            "the renewed grant was never presented: {:?}",
+            "the renewal never landed: presented={:?} installed={installed:?}",
             broker.presented_jwts()
         );
         tokio::time::sleep(Duration::from_millis(5)).await;

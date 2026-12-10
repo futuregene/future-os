@@ -175,3 +175,79 @@ async fn a_record_the_channel_cannot_open_is_dropped() {
 
     server.shutdown(Duration::from_secs(2)).await.unwrap();
 }
+
+/// A reply slot is retired when its TTL expires, so the same command id runs
+/// again instead of being answered from a reply the lane has already forgotten.
+///
+/// The lane caches one reply per command id while a delivery is in flight and
+/// for `reply_ttl` after it lands — a duplicate delivery must not run the
+/// business twice in that window. Past the window the slot is gone, and a
+/// duplicate is a new command. Both halves are asserted through the business
+/// call count, not by reading the slot map.
+#[tokio::test]
+async fn a_reply_slot_expires_so_a_duplicate_runs_again_after_the_ttl() {
+    /// The fixture bridge with a reply TTL short enough to outlast in a test.
+    struct ShortReplyTtl;
+    impl TaskExecutor for ShortReplyTtl {
+        fn spawn(&self, future: futures::future::BoxFuture<'static, ()>) {
+            tokio::spawn(future);
+        }
+        fn spawn_native(&self, job: Box<dyn FnOnce() + Send + 'static>) {
+            std::thread::spawn(job);
+        }
+        fn options(&self) -> RuntimeOptions {
+            let mut options = BridgeExecutor.options();
+            options.reply_ttl = Duration::from_millis(150);
+            options
+        }
+        fn connection_options(&self) -> crate::connection::ConnectionOptions {
+            BridgeExecutor.connection_options()
+        }
+    }
+
+    let broker = FakeBroker::start().await;
+    let pair_id = "pair_ttl";
+    let (creds, identity) = pairing(&broker, pair_id, "desktop_ttl");
+    let host = Arc::new(MemoryHost::default());
+    host.slots.lock().unwrap().push(creds);
+    *host.active.lock().unwrap() = Some(pair_id.to_string());
+    let server = Supervisor::new(host.clone(), Arc::new(ShortReplyTtl));
+    server.start().await.expect("the bridge starts");
+    broker
+        .wait_for_sub(&format!("p.{pair_id}.cmd.>"), Duration::from_secs(10))
+        .await;
+    let mut phone = Phone::paired_with_device(
+        &broker,
+        pair_id,
+        "desktop_ttl",
+        &identity,
+        json!([]),
+        "dev_ttl",
+    )
+    .await;
+
+    let command = json!({ "id": "repeat_me", "type": "list_sessions" });
+    phone.request("rpc", command.clone()).await;
+    assert_eq!(
+        host.business_calls.load(Ordering::Acquire),
+        1,
+        "the first delivery executes the command"
+    );
+    phone.request("rpc", command.clone()).await;
+    assert_eq!(
+        host.business_calls.load(Ordering::Acquire),
+        1,
+        "inside the TTL a duplicate is answered from the cached reply"
+    );
+
+    // Past the TTL the slot is removed; the same id is now a new command.
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    phone.request("rpc", command).await;
+    assert_eq!(
+        host.business_calls.load(Ordering::Acquire),
+        2,
+        "after the TTL the duplicate executes again"
+    );
+    server.stop();
+    server.shutdown(Duration::from_secs(2)).await.unwrap();
+}

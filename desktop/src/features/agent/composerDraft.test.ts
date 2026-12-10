@@ -1,6 +1,6 @@
 import type { ChoiceAnswer } from "./composer/choiceAnswer";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { clearComposerDraft, clearComposerDraftIfMatches, loadComposerDraft, saveComposerDraft } from "./composerDraft";
+import { clearComposerDraft, clearComposerDraftIfMatches, loadComposerDraft, restoreComposerDraft, saveComposerDraft } from "./composerDraft";
 
 /** One answer, in the shape the editor's pill and the card both read. */
 const ANSWER: ChoiceAnswer = {
@@ -154,6 +154,22 @@ describe("composerDraft", () => {
     it("ignores a missing draft key and a missing draft", () => {
       expect(() => clearComposerDraftIfMatches(undefined, "hello")).not.toThrow();
       expect(() => clearComposerDraftIfMatches("missing", "hello")).not.toThrow();
+    });
+  });
+
+  describe("restoreComposerDraft", () => {
+    it("does nothing when the discarded message has no conversation to belong to", () => {
+      // A first message rejected before the conversation was created has no key:
+      // there is no draft slot to put it in, and inventing one would park the
+      // text under a conversation that never existed.
+      restoreComposerDraft(undefined, { content: "hello" });
+      expect(store.size).toBe(0);
+    });
+
+    it("restores the rejected message into an empty slot", () => {
+      restoreComposerDraft("t", { content: "hello", attachments: [{ name: "a.png", path: "/a.png" }] });
+      expect(loadComposerDraft("t")?.text).toBe("hello");
+      expect(loadComposerDraft("t")?.attachments).toHaveLength(1);
     });
   });
 });

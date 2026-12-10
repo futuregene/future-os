@@ -445,6 +445,38 @@ pub use crate::test_support::EnvGuard;
 mod tests {
     use super::*;
 
+    /// The probe deadline is a thread-local seam: `without_deadline` arms no
+    /// deadline and `inherited` reports exactly what was armed, so a caller
+    /// that hands the probe to another thread can re-arm it there. Nothing here
+    /// probes, so the two halves answer without a CLI on PATH.
+    #[test]
+    fn the_probe_deadline_seam_reports_what_this_thread_armed() {
+        assert_eq!(
+            ProbeDeadlineGuard::inherited(),
+            None,
+            "a thread that armed nothing inherits nothing"
+        );
+        {
+            let _guard = ProbeDeadlineGuard::without_deadline();
+            assert_eq!(
+                ProbeDeadlineGuard::inherited(),
+                Some(None),
+                "no deadline armed is `Some(None)`, not `None`"
+            );
+        }
+        assert_eq!(
+            ProbeDeadlineGuard::inherited(),
+            None,
+            "dropping the guard clears the thread's override"
+        );
+        let budget = std::time::Duration::from_millis(250);
+        {
+            let _guard = ProbeDeadlineGuard::set(Some(budget));
+            assert_eq!(ProbeDeadlineGuard::inherited(), Some(Some(budget)));
+        }
+        assert_eq!(ProbeDeadlineGuard::inherited(), None);
+    }
+
     #[test]
     fn structured_discovery_rejects_legacy_and_incompatible_tools() {
         let path = Path::new("/fixture/future");
