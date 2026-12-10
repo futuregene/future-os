@@ -1875,12 +1875,70 @@ deleted; its log is the waiver's evidence.
 `llm/mod.rs:634` closed, `database/wal.rs:138` opened — untouched files — so **this round's attributable
 count is 10**, against a net of 10. Waivers 255 + arms 7 = **262**; **1440** open.
 
-## Waived (262 rows, re-derived from `final31.info`)
+## 2026-12 round 32: the flake's real cause, and no product line closed
+
+**No product row closed this round.** The work was the flake the last three rounds had measured but not
+explained, and it ended with a mechanism proved by experiment rather than a hypothesis.
+
+**The failure signature, restated.** `rpc::commands::session_lifecycle_tests::session_lists_do_not_wait_for_a_busy_session_command_lock`
+passes alone (0.05 s) and fails ~50 % of the time under load. When it fails, `list_sessions` answers
+`{"sessions":[]}` while `list_streaming_sessions` still reports `["default"]`, so the two halves of the
+same state disagree: the registry knows the id, the list does not have the row.
+
+**Round 29's explanation was wrong** (already noted in round 31): `ControlPlane` is per-`AppState` and
+`test_session_dir()` is fresh per fixture, so the per-state `Weak` table cannot collapse across tests.
+
+**The cause is a shared store, and the probe shows it in one run.** `cmd_list_sessions` filters rows the
+Fusion store reports as child sessions:
+
+- `child_sessions()` = `SELECT DISTINCT session_id FROM fusion_messages` over
+  `Store::existing(&future_home())` (`fusion.rs:704`), and
+- `future_home()` is the **process-wide** `FUTURE_HOME`/`HOME` (`utils/mod.rs:341-353`), which the gate
+  sets to `target/test-home`.
+- `session_lifecycle_tests.rs` itself records a Fusion step with `session_id: "default"` — the fixture's
+  own id — into that store (the delete-through-cascade test), and `session_prompt` fixtures record steps
+  for the same id.
+
+So whenever that write overlaps a `list_sessions` call, the row is filtered out of *every* list in the
+process. A throwaway probe made this deterministic instead of load-dependent: save a session with id
+`default`, list (row present), record one step whose `session_id` is `default`, list again:
+
+```
+PROBE kids={"default"}
+PROBE before=…"sessions":[{"id":"default",…}]
+PROBE after =…"sessions":[]
+```
+
+which is the reported failure verbatim. The probe was deleted: a test that writes to the shared store is
+the bug, not the fix.
+
+**Fix: the assertion no longer names an id another test can claim.** The test's subject is "the list
+commands return without waiting for a session's write guard", and that property is untouched — the guard
+held is still the fixture's own session. What changed is which row it asserts on: it saves a session with
+a fresh `listed-<uuid>` id, registers that id's streaming flag, and asserts *that* row is present and
+`isStreaming`. A uuid cannot appear in `fusion_messages`, so no interleaving can hide it.
+`list_streaming_sessions` is unchanged in strength: it enumerates `state.sessions` keys, and the new id is
+deliberately absent from that map, so the exact `["default"]` assertion stands as before.
+
+**What this round says about the metric.** `DA:0` stays at **1702** for this round's attributable count (the measured total
+reads 1704) because the change is inside a `*_tests.rs` file, which `cargo llvm-cov` does not instrument (210 of 325 `.rs` files under `agent/src` are
+measured; see the file-scope note in `.future/memory/coverage-llvm-cov.md`). The round's attributable
+count is **0**, and the ledger says 0 rather than borrowing the band's movement.
+
+**Measurement.** `final32.info` reads `DA:0` **1704** over 99858 executable rows, `hit` 98154, **98.294 %**
+against `final31.info` **1702** (98.296 %, `hit` 98156) for the same product code
+(`git diff e9d8099f7 HEAD -- agent/src` holds only test files). The two-row difference is entirely
+`sandbox/mcp_storage.rs`, a file this round did not touch: `656` opened, `458`/`460`/`462` closed — the
+tint band that flips most rounds. **Attributable: 0.** Waivers 255 + arms 7 = **262**; **1442** open.
+
+## Waived (262 rows, re-derived from `final32.info`)
 
 The header number is no longer the sum of the `lines` column: it is what the two checkers read out of
 the lcov. `waiver-check.py` re-derives **255** dark rows (W1–W23 = 237, W24 = 9, W25 = 3, W26 = 1,
 W27 = 5) and `arms-check.py` re-derives **7** for the assertion-arm class (row 11), so 255 + 7 = **262**
-of 1702 `DA:0` rows are exempted on macOS and **1440** are open. W21 was withdrawn in round 28 because a
+of 1704 `DA:0` rows are exempted on macOS and **1442** are open. Round 32 added no waiver and closed no
+product row: its change is inside a `*_tests.rs` file, and the two-row movement in the total is
+`sandbox/mcp_storage.rs` flipping in the untouched tint band. W21 was withdrawn in round 28 because a
 landed test covers its eight rows. Round 31 added W27 (5 rows, the handler's empty-plan refusal) and
 closed 10 rows with two tests. Round 26 added no waiver: its nine rows were closed by a test.
 Round 25 added W23 (1 row, the format probe behind a dead db

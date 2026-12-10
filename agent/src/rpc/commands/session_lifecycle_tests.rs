@@ -2941,8 +2941,16 @@ fn new_session_reports_an_unopenable_store_instead_of_minting_one() {
 #[test]
 fn session_lists_do_not_wait_for_a_busy_session_command_lock() {
     let state = make_app_state();
+    // The listed row carries an identity no other test can claim. `list_sessions`
+    // drops every id the Fusion store under `future_home()` reports as a child
+    // session, and `cmd_list_sessions` reads that process-wide home — while
+    // `a_session_delete_through_its_fusion_cascade_...` (same file) records a
+    // step whose `session_id` is the fixture's own "default". Under parallel
+    // execution that write lands in the same store this test reads, so a shared
+    // id makes the assertion depend on that interleaving instead of on the lock.
+    let listed = format!("listed-{}", crate::utils::generate_id());
     let mut persisted = crate::session::Session::new("/tmp", "mock");
-    persisted.id = "default".into();
+    persisted.id = listed.clone();
     persisted
         .entries
         .push(crate::session::SessionEntry::new_user(
@@ -2950,6 +2958,15 @@ fn session_lists_do_not_wait_for_a_busy_session_command_lock() {
             serde_json::json!("hello"),
         ));
     state.session_manager.save(&persisted).unwrap();
+    // Registered so the row reports its streaming flag; the id stays out of
+    // `state.sessions`, which is what `list_streaming_sessions` enumerates, so
+    // that list keeps containing only the fixture's session.
+    let listed_flag = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    state
+        .control_plane
+        .register_streaming(&listed, &listed_flag);
+    // The guard held below is the fixture's own session: the point is that the
+    // list commands return without waiting for it.
     let session = state.sessions.read()["default"].clone();
     session
         .read()
@@ -2975,7 +2992,7 @@ fn session_lists_do_not_wait_for_a_busy_session_command_lock() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|row| row["id"] == "default" && row["isStreaming"] == true),
+            .any(|row| row["id"] == listed.as_str() && row["isStreaming"] == true),
         "list={list} streaming={streaming}"
     );
     assert_eq!(
