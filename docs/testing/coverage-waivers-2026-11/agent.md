@@ -1981,12 +1981,52 @@ so they are **not** counted. `TOTAL closed 56 opened 4`; **attributable 51**. Wa
 **255** dark rows + **7** assertion arms = **262**, every group re-checked against `final33.info` with
 `covered=0`; **1390** open.
 
-## Waived (262 rows, re-derived from `final33.info`)
+## 2026-12 round 34: the shell-side MCP capability, driven against a live broker
+
+**20 rows in `sandbox/mcp_broker.rs` (`61-63`, `203-204`, `208-210`, `214-216`, `218-226`), 20 attributable.**
+
+**Why it had never run.** Three of these are whole functions the *shell* side calls — `verify_mcp_broker`
+(`208-210`), `sandbox_mcp_broker_for_home` (`214-216`) and `request_from_shell` (`218-226`) — plus the
+tail of `mutate_mcp_via_broker` (`203-204`) and the marker parser `BrokerAddress::from_environment`
+(`61-63`). The suite drove `exchange` and the broker *server* directly, and the one
+test that reaches `mutate_mcp_via_broker` returns at the frame-size guard before the call. Nothing ever
+resolved the marker: `request_from_shell` also compares the marker's home against `future_home()`, which
+no test had arranged to agree with the broker it started.
+
+**How it is driven.** `TestHome::new()` fixes `FUTURE_HOME`, a real broker is started on exactly that
+root, and `SANDBOX_MCP_BROKER_ENV` is set to `broker.env_value()` for the duration (restored with
+`restore_env`; the whole test holds `TestHome`'s process-wide env lock, so no other test can observe the
+marker). Three claims, each one a refusal or a landing:
+
+1. no marker → the liveness probe answers *"the FutureOS sandbox MCP broker is unavailable"* and the
+   no-socket home check is `false` — a shell the Agent handed nothing has no capability;
+2. the marker of this home → the home check is `true`, a different directory is `false`, the probe
+   succeeds, and a mutation lands: `<home>/mcp/mcp.json` contains the shell's registration;
+3. a marker minted for **another** home → both the probe and a `Remove` are refused with *"belongs to a
+   different FutureOS home"*, and the registry still holds the earlier registration — the foreign call
+   never reached this home's broker, which is what makes the refusal observable rather than incidental.
+
+**Self-harm zero by construction.** The test lives in this file's inline `#[cfg(test)] mod tests`, so its
+body *is* instrumented (`executable` 99858 → 99902), and the file reports `opened 0`: every added row ran.
+
+The band: `sandbox/mcp_storage.rs` opened 1 (`655`), `session/content/stream.rs` opened 2 (`172-173`),
+`sandbox/rules.rs` closed 2 (`713-714`), `session/content/journal.rs` closed 1 (`399`) — files this round
+did not touch, net 0, so they are **not** counted. `TOTAL closed 23 opened 8`; **attributable 20**.
+Waivers unchanged: **255** dark rows + **7** assertion arms = **262**, every group re-checked against
+`final34b.info` with `covered=0`; **1370** open.
+
+**Concurrency, declared.** A second session was running its own round 34 in `.worktrees/cov2-agent34`
+(branch `test/cov2-agent34`, commit *"round 34 — the production metric at 1 671 of 51 714, four fusion
+rows"*, uncommitted edits in `rpc/commands/fusion_tests.rs`). This round worked in a differently named
+worktree (`cov2-agent34b`) on a disjoint file (`sandbox/mcp_broker.rs`), so the two merges cannot
+conflict and neither round's attribution includes the other's rows.
+
+## Waived (262 rows, re-derived from `final34b.info`)
 
 The header number is no longer the sum of the `lines` column: it is what the two checkers read out of
 the lcov. `waiver-check.py` re-derives **255** dark rows (W1–W23 = 237, W24 = 9, W25 = 3, W26 = 1,
 W27 = 5) and `arms-check.py` re-derives **7** for the assertion-arm class (row 11), so 255 + 7 = **262**
-of 1704 `DA:0` rows are exempted on macOS and **1442** are open. Round 32 added no waiver and closed no
+of 1632 `DA:0` rows are exempted on macOS and **1370** are open. Round 32 added no waiver and closed no
 product row: its change is inside a `*_tests.rs` file, and the two-row movement in the total is
 `sandbox/mcp_storage.rs` flipping in the untouched tint band. W21 was withdrawn in round 28 because a
 landed test covers its eight rows. Round 31 added W27 (5 rows, the handler's empty-plan refusal) and
