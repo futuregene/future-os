@@ -123,6 +123,41 @@ client's `runtime.rs`), so every closed row is a `DA` record that flipped at the
 same source line. The two files that did grow are the fixtures, and their new
 rows are counted in §3.7 rather than netted out.
 
+Round 8 measures from `.worktrees/cov2-rest8` with `target/cov8/lane.sh` (all 16
+crates) and `target/cov8/lane.sh <out> scoped` (the two package crates, ~40 s),
+both with `target/llvm-cov-target` deleted first, plus `count.py`, `zeros.py`
+(a file's `DA:0` rows), `perfile_pairs.py` (every file whose dark or executable
+count moved between two snapshots, with the executable delta) and `diff.py` from
+the same directory. `before.info` is the round-7 merge tree `4046f81de` measured
+fresh; `r8-final.info` is the final tree.
+
+```bash
+cd /Users/geilige/future-os/.worktrees/cov2-rest8
+rm -rf target/llvm-cov-target && bash target/cov8/lane.sh target/cov8/r8-final.info
+python3 target/cov8/count.py target/cov8/r8-final.info
+python3 target/cov8/zeros.py target/cov8/r8-final.info supervisor/transport.rs
+python3 target/cov8/perfile_pairs.py target/cov8/before.info target/cov8/r8-final.info
+```
+
+Round 8 **does** shift lines, so its row sets are mapped. `supervisor/publisher.rs`
+grows by six lines in two hunks (`+298,4` and `+366,4` in `git diff -U0 HEAD --`),
+so `f(old) = old` below 298, `old + 3` for 298–362 and `old + 6` from 363. Applied
+to §2's `r7` rows for that file — `28–30, 84, 136, 167, 321 → 324, 428 → 434,
+433 → 439, 511 → 514, 556–567 → 562–573, 609–619 → 615–625, 656–663 → 659–669,
+688–697 → 694–703` — every one of the 43 is a `DA` row that is now non-zero
+(`DA:0` 43 → **0**, executable 530 → 530: the two doc comments add no rows).
+No other file the round edited has a source row that moved: `supervisor/transport.rs`
+and the client's `runtime.rs` are untouched by it (`git diff HEAD -- <file>` is
+empty), so their flips are same-line flips.
+
+Three snapshots were thrown away before the quoted one, and the reason is worth
+keeping: a `report` taken over a `target/llvm-cov-target` left from an earlier
+full run (`r8-scoped-a.info`, 5.2 MB against the scoped run's 836 KB) read
+90 424 executable lines instead of 17 103 and reported `supervisor/start.rs` at
+95 dark and seven brace-only rows in `publisher.rs` that no clean run
+reproduces. §3.6's rule is not a precaution on this lane; it is the difference
+between a measurement and an artefact.
+
 **The after run uses `--no-fail-fast`.** `future-channel`'s `channel_bin`
 integration target failed **once** under this machine's load (four other
 coverage lanes were running; the crate's process tests bind loopback ports),
@@ -652,6 +687,131 @@ the subscription ends — the case a 4-second fixture delay would buy for one ro
 **`163`** is the `seal` failure of a transfer reply, the same `error-edge` shape
 §4.1 describes.
 
+## 3.8 Round 8 — the publish arms, the refresh exits and the client's three
+production arms (136 rows)
+
+Round 8 is the first wave measured under the 2026-12-10 rule
+(`docs/testing/coverage-metric.md`), so it carries two readings: the *raw* one
+that §2's table is built from, and the **production-line** one that is the metric
+from this round on. Both come from the same clean instrumented target (round 6
+learned why: `target/llvm-cov-target` deleted before the snapshot, because
+`cargo llvm-cov report` merges stale objects and a report built on three rounds
+of leftovers invents hundreds of dark rows — this round reproduced that exactly:
+a provisional scoped report taken before the delete read `start.rs` at 95 dark,
+the clean one at 95 for a different reason and 16 other files at numbers no other
+run reproduces).
+
+| snapshot | path | crates | raw `DA:0` | executable |
+|---|---|---|---:|---:|
+| before | `target/cov8/before.info` (tree `4046f81de`) | all 16 | 1925 | 90 256 |
+| after | `target/cov8/r8-final.info` (this round's tree) | all 16 | **1789** | 90 268 |
+
+`before.info` reads 1925 where §2's `r7` column reads 1924 for the same tree: the
+difference is one row between two runs of one commit, and it is named here rather
+than rounded into the delta. Files with any miss 92 → **91**; the one file that
+left is `supervisor/publisher.rs`.
+
+| crate | r7 | r8 | executable r7 → r8 |
+|---|---:|---:|---|
+| `packages/remote-client` | 330 | **270** | 3 859 → 3 859 |
+| `packages/remote-server` | 730 | **654** | 11 912 → 11 923 |
+| `packages/remote-protocol` | 1 | 1 | 745 → 746 |
+| every other crate | — | unchanged | unchanged |
+| **total** | **1925** | **1789** | 90 256 → 90 268 |
+
+| metric (production lines, default run) | before | after |
+|---|---:|---:|
+| production `DA:0` | 1 802 | **1 666** |
+| production executable | 54 090 | 54 101 |
+| production line coverage | 96.668 % | **96.921 %** |
+| test-only lines excluded | 36 166 | 36 167 |
+| ignored-only production lines | 0 | 0 |
+
+The executable count moved +11. Eleven of those lines are the two fixture knobs
+and their plumbing in `supervisor/test_support.rs` (`313 → 324` executable, 10
+dark both sides, so every new line is executed); the raw lcov adds a twelfth row
+in `remote-protocol/src/handshake.rs` (`115 → 116`, 0 dark both sides) that the
+classifier does not count, and the before snapshot itself reads 54 089 or 54 090
+depending on the recount — one row of emission noise this lane has seen in every
+round (§3.8 of round 7). No `#[ignore]` case was run by hand this round, so
+`ignored-only` is 0 and there is no auxiliary evidence to report beside the metric.
+Both production figures are `line-classes.py --default` on the two snapshots,
+with `--repo target/cov8/before-src` (tree `4046f81de`) for the before one:
+
+```bash
+python3 scripts/coverage/line-classes.py --default target/cov8/before.info \
+    --repo target/cov8/before-src          # production 1802 / 54090
+python3 scripts/coverage/line-classes.py --default target/cov8/r8-final.info
+                                             # production 1666 / 54101
+```
+
+### What closed, by what drove it
+
+| file | r7 | r8 | driven by |
+|---|---:|---:|---|
+| `supervisor/publisher.rs` | 43 | **0** | `catalog_loop_failure_tests` (4 relay-refusal lanes, a cleared-channel retraction, a read that finishes after control moved, a lane whose epoch was already stale, a store row that is not an object, both heartbeat beats) and `publish_arms_tests` (the ledger bound, the no-installed-device arm, `PublisherTiming::new`'s zero cadence) |
+| `supervisor/transport.rs` | 19 | **4** | `renewal_tests` (six lanes: a slot that leaves before the tick, during the mint, a refusal for a slot that left, a mint that fails once and lands, a lane never installed, a store that cannot write) |
+| `remote-client/runtime.rs` | 202 | **144** | an upload whose chunk the transport refuses (the condemning arm and the socket close it spawns), an offline renewal pass on an unreadable store, plus round 7's request-failure and channel arms |
+| `supervisor.rs`, `secure.rs`, `lifecycle.rs`, `session.rs` | 157 | **137** | not edited: the new tests traverse them (`reset_devices`, `controlling_pair`, a legacy transport's seal/clear path), so their flips (`43→34`, `20→13`, `23→21`, `71→69`) are a side effect of the round's fixtures, not separate work; the other 159 files are identical row for row |
+
+The 33 rows of the four catalogue-lane windows (`556–567`, `609–619`, `656–663`,
+`688–697`) and the four relay-refusal lanes all closed on the same tests: each lane
+is ended by its own `Err` arm and the packet is proved absent from the broker
+(`FakeBroker::published_on`), not from a counter.
+
+The apply/readiness pair (`95`/`96`), the unprovokable `serde_json::to_vec`
+edge (`112`) and the span end (`169`) are the four that remain; §4.10 names them.
+
+## 3.9 Round 9 — the command lane's refusals, the five start guards, the drain's lanes (69 rows)
+
+Round 8 closed 136 rows but its two largest targets were untouched: `commands.rs`
+(127) and `supervisor/start.rs` (95). Round 9 spends its test budget on those two
+and on the client's `ready_push`/condemn arms, and leaves the rest of the three
+files enumerated in §4.11 rather than half-written.
+
+| snapshot | path | crates | raw `DA:0` | executable |
+|---|---|---|---:|---:|
+| before | `target/cov9/before-scoped.info` for the crates, round 8's `r8-final.info` for the lane | 16 | 1789 | 90 268 |
+| after | `target/cov9/r9-final.info` (clean target, §3.6) | 16 | **1720** | 90 268 |
+
+| crate | r8 raw | r9 raw | production r8 → r9 | executable |
+|---|---:|---:|---:|---:|
+| `packages/remote-client` | 270 | **258** | 270 / 3 414 → **258 / 3 414** | 3 414 |
+| `packages/remote-server` | 654 | **597** | 621 / 7 626 → **564 / 7 626** | 7 626 |
+| **lane** | **1789** | **1720** | 1 666 / 54 101 → **1 597 / 54 101 (97.048 %)** | 90 268 |
+
+`line-classes.py --default` on the clean full snapshot reads production 1 597
+missed / 54 101 executable, test-only 123 missed / 36 167 excluded, ignored-only
+0 (no `--ignored` run this round). The before side is the scoped snapshot taken
+on `be7d69ce5` with `--repo` pointing at a `git archive be7d69ce5` checkout, so
+the two crate splits are on the same tree the round started from:
+
+```bash
+python3 scripts/coverage/line-classes.py --default target/cov9/r9-scoped2.info \
+    --filter packages/remote-client          # 258 / 3414
+python3 scripts/coverage/line-classes.py --default target/cov9/r9-scoped2.info \
+    --filter packages/remote-server          # 564 / 7626
+```
+
+Files with any miss stay at 91: every file this round touched was already on the
+list (the one file round 8 removed was `supervisor/publisher.rs`).
+
+### What closed, by what drove it
+
+| file | r8 | r9 | driven by |
+|---|---:|---:|---|
+| `remote-server/src/commands.rs` | 127 | **82** | `command_refusal_tests` (4 refusals: unparseable payload, command before `secure_ready`, a handshake inside the sealed lane, a record the channel cannot open), the in-flight reply held across its execution, and the first confirmation of an unconfirmed invitation (`handshake_tests`) |
+| `remote-server/src/supervisor/start.rs` | 95 | **83** | `start_guards_tests` (5 lanes: installed device without replacement is a no-op, a cancelled start, an active driver blocks promotion, a second retry loop, a runtime reconnect without automatic recovery) |
+| `remote-client/src/runtime.rs` | 144 | **132** | `runtime_lane_death_tests` (a request whose subject the transport refuses: the condemning arm and the socket close it spawns, `3109–3116`) and `push_backlog_tests::the_drain_reads_presence_and_control_channels_too` (`572–575`, `578–581`) |
+
+The last test is deliberately a direct `ready_push` unit test, not an integration
+burst: with a real `FakeBroker` and four raw subscriptions, two presence and two
+state packets make the drain take the presence branch and then the state branch
+in the order the loop is written. The round-8-style integration attempt was
+flaky (2 of 3) because whether a buffered packet is seen by the drain or by the
+parked read is a network race, and a test that asserts on the winner measures the
+race, not the loop.
+
 ## 4. Residual rows, by class
 
 ### 4.1 `error-edge` — 173 lines (round-1 classification, not re-run since)
@@ -805,6 +965,115 @@ it is measured.
 | C — test seams whose only caller is a test | 65 | unchanged — round 7 did not touch the client, and deleting a forwarder is a workspace-wide question (§4.6) rather than a per-round one. |
 | D — fixture code inside a measured crate | `fake_broker.rs` 50, `services.rs` 26, `lean.rs` 32 | `fake_broker.rs` **38** (the refusal path and `revoke` are now executed), `services.rs` 26, `lean.rs` 32. Round 7 added 9 executable lines to the fixtures, all covered. |
 
+### 4.10 Round 8's effect, and the four rows it leaves in `transport.rs`
+
+| round-4 class | rows then | after round 8 |
+|---|---:|---|
+| B — reachable today, not yet written | `commands.rs` 127, `transport.rs` 19, server `transfer.rs` 4, `remote-client/runtime.rs` 202 | `commands.rs` **127** (untouched), `transport.rs` **4**, `transfer.rs` **4** (64/83/137/163, unchanged by design, §4.4), `runtime.rs` **144**. |
+| C — test seams whose only caller is a test | 65 | **+19 named, none closed**: `remote-client/runtime.rs:3310–3329` (`register_chunk`) is behind `#[cfg(any(test, feature = "test-support"))]` and is counted as production by the classifier, which only recognises `#[cfg(test)]`. Same for the two rows below. |
+| D — fixture code inside a measured crate | `fake_broker.rs` 38, `services.rs` 26, `lean.rs` 32 | unchanged; round 8's two knobs are `+12` executable lines in `supervisor/test_support.rs`, all executed (`test_support.rs` is still 10 dark of 324). |
+
+The four rows left in `supervisor/transport.rs`, each with its mechanism and its
+control. None is closed by a test in this lane:
+
+| file:line | text | mechanism | control |
+|---|---|---|---|
+| `transport.rs:95` | `let _ = entered.send(());` | inside `#[cfg(any(test, feature = "test-support"))]`; the only writer of `hooks.readiness_pause` in the workspace is `host/src/remote/tests.rs:905`, in `stop_during_readiness_cancels_candidate_before_a_new_start`. `entered_rx` firing **is** line 95, so the host lane executes it and this one cannot. | that test: it waits 5 s on `entered_rx` and fails if it does not arrive. |
+| `transport.rs:96` | `let _ = release.await;` | the same hook's *release* half. The host test asserts `release_tx.send(())` is **Err** — the readiness future is cancelled at this await, so the row is entered and never completes. No test in the workspace releases it. | same test asserts the cancellation (`send` is `Err`, phase is not `Ready`); the row is reachable by a host-lane test that releases instead, so it is **OPEN in the host lane**, not unreachable. |
+| `transport.rs:112` | `serde_json::to_vec(&self.light_presence_payload(…))?` | the `?` on a `serde_json::Error` from serialising a `Value`, which cannot fail: a `Value` holds no NaN/Infinity and no non-string map keys, the two inputs `to_vec` rejects. `error-edge`, §4.1. | the same expression's success path is `transport.rs:114` at 167 hits, and the packet it builds is what `carried(…)`/`stays_quiet(…)` read. |
+| `transport.rs:169` | `}` closing `if let Some(installed) = installed {` | span end: the block ran 144 times (`:165`), the failure arm once (`:167`), and the loop after it 417 times (`:171`), but llvm-cov gives the brace its own region with count 0. `error-edge`/span-end, §4.1. | `:165` = 144, `:167` = 1, `:171` = 417 in `r8-final.info`. |
+
+**The three client arms of the ticket, and the four rows inside them that stay.**
+`on_transport_failure` (3184), `handle_push` (2607) and
+`renew_lapsed_offline_grants` (2151) came in at 20 / 17 / 16 dark rows and leave
+with 1 / 2 / 1. The four are all guards or braces, and each is stated rather than
+waved at:
+
+| file:line | text | why it is still dark |
+|---|---|---|
+| `runtime.rs:2153` | `return;` | `if self.is_stopped() { return; }` at the top of the renewal pass. Every fixture that reaches the pass is running; producing a stopped runtime *and then* calling the pass means racing `shutdown()`, which the pass itself checks again below (2164) with a live socket. `error-edge`. |
+| `runtime.rs:2620` | `return;` | `handle_push`'s "the client or this desktop was stopped between the subscription and the message" guard. The channel is already unsubscribed when a desktop is stopped, so a push cannot arrive for a stopped slot unless the fixture delivers one to a dead subscription — the fixture would have to hand-write the subscription, which measures the fixture. |
+| `runtime.rs:2625` | `return;` | the sibling guard: the push arrived over a channel that is no longer the live one for that desktop (a reconnect won the race). Same shape, same problem: the only way to arrive here is to push to a channel the runtime already replaced. |
+| `runtime.rs:3221` | `}` | span end of the `if let Some(session)` block that spawns `close_socket`; the block ran (3214–3219 are covered by `an_upload_chunk_the_transport_refuses_drops_the_session`), but llvm-cov gives the brace its own region at count 0. `span-end`, §4.1. |
+
+**The classification question this round raises.** Rule 1 of the metric is that
+test-only code leaves the denominator. `#[cfg(any(test, feature = "test-support"))]`
+is test-only code by intent — it exists so *other crates'* tests can drive a
+production path — but `line-classes.py` recognises only `#[cfg(test)]`, so 95/96
+here and `register_chunk`'s 19 rows in the client are counted as product lines.
+That is 21 of the lane's 1 666 production misses. Widening the classifier is a
+metric change and is recorded here as a decision for the supervisor rather than
+taken by a round: it would move this lane without a test being written, which is
+exactly what rule 3 of `docs/testing/coverage-metric.md` says a reclassification
+must not do quietly.
+
+## 4.11 Round 9's C exemptions, and the rows it leaves OPEN
+
+The campaign ruling on `#[cfg(feature = "test-support")]` (2026-12-10, rest lane
+round 9, now in `docs/testing/coverage-metric.md`): code behind
+`#[cfg(any(test, feature = "test-support"))]` is **production**. The feature is
+part of the crate's shipping surface and the desktop enables it, so the lines
+stay in the denominator. A line reachable only under the feature is a **class-C
+waiver** — mechanism "only compiles under the `test-support` feature, no
+production call site" — and the waiver names `file:line` plus the positive
+control. Calling a `*_for_test` forwarder from this lane to light such a line is
+coverage theatre and was not done; the forwarders below are instead named with
+the host-lane test that drives them.
+
+### C — feature-only seams in the three target files (81 rows)
+
+| file:line | rows | mechanism | positive control |
+|---|---:|---|---|
+| `commands.rs:75–77` (`contains_command`) | 3 | read-only observation for fixtures; **no caller anywhere in the workspace** (grep of `packages/`, `host/`, `desktop/src-tauri/src`) | none — deletion candidate, not a measurement target |
+| `commands.rs:423–439` (`command_loop`) | 17 | the four-argument wrapper over `command_loop_with_ready`; **no caller anywhere**, the supervisor calls the `_with_ready` form directly | the same body is executed through `command_loop_with_ready` in every command test |
+| `runtime.rs:1094–1124` (`take_session_for_test`, `stamp_live_for_test`, `stream_attaches_for_test`) | 21 | feature-only forwarders; the callers are in the **host lane**, not this crate | `host/src/remote_peer/runtime.rs:366,385` (its `attach_stream`/`take_session` helpers) and `runtime_tests.rs` |
+| `runtime.rs:1487–1521` (`abort_supervisors_for_test`, `stop_stream_for_test`, `close_socket_for_test`) | 22 | same; `1521` is the seam's span-end | `host/src/remote_peer/transfer_tests.rs:637,981`, `runtime_tests.rs:12` |
+| `runtime.rs:1577–1579` (`forget_connection_for_test`) | 3 | same; `1579` is the span-end | `host/src/remote_peer/runtime.rs:149` and `runtime_tests.rs:1363,1389,1587,1769` |
+| `runtime.rs:3310–3329` (`register_chunk`) | 19 | same — this is the seam §4.10 named as a classification question | `host/src/remote_peer/transfer_tests.rs:717,767` |
+| `runtime.rs:3358–3364` (`forget_chunk`) | 7 | same, and **no caller anywhere** — the reservation is inserted by `register_chunk` and retired by the waiter's drop | deletion candidate; `register_chunk`'s host tests cover the insert/drop path |
+| `runtime.rs:3971–3979` (`apply_visible_lane`) | 9 | the feature-only wrapper; **no caller anywhere**. The inner `super::apply_visible_lane` is the production function | inner function reached at `runtime.rs:2567,2749` in the loop this lane measures |
+
+Fixture modules behind the same feature stay class **D** by location (code that
+exists to build fixtures), but under the ruling their lines are production rows
+and are listed here so the denominator is not silently widened or narrowed:
+`commands/test_support.rs` 92/95, `fake_broker.rs` 38/388, `services.rs` 26/30,
+`lean.rs` 14/303, `supervisor/test_support.rs` 10/324.
+
+### OPEN — production rows this round did not reach
+
+`commands.rs` **62** (of 82): `138`, `215`, `343`, `517`, `541`, `593`, `599`,
+`628`, `635`, `638`, `647–650`, `662`, `666–667`, `676`, `707`, `710`, `736`,
+`739`, `761`, `815`, `838–845`, `887`, `966`, `1010`, `1191`, `1194`,
+`1208–1210`, `1281`, `1393`, `1396–1399`, `1428`, `1448`, `1451`, `1536`,
+`1540`, `1551–1559`, `1594–1596`, `1636–1638`. The largest coherent groups are
+the command-lane retirement arm (`517`: needs a *replacement* generation while
+one is installed, which no test in this crate builds), the invitation/confirm
+error arms (`1393–1399`), the page-frame fallback (`1594–1596`) and the
+`MemoryRuntime`-overriding default `segmented_content` (`1636–1638`, an `Err`
+path of a trait the real runtime never takes).
+
+`supervisor/start.rs` **83**: `69`, `140`, `157–158`, `175–176`, `190–195`,
+`202`, `219`, `222–224`, `269–270`, `276–277`, `295`, `338`, `357`, `390`,
+`429–436`, `583`, `621`, `653`, `656–660`, `675`, `714`, `736`, `740`,
+`778–779`, `806`, `864`, `874–875`, `954`, `990`, `1010–1014`, `1077`, `1081`,
+`1101`, `1105`, `1154`, `1177`, `1185`, `1204–1210`, `1229–1258`. `1154` is
+pinned unreachable: `pairing::error_code` only yields
+`network`/`service_authorization`/`account_authorization`/`revoked`/`server`.
+`1204–1210` is the 30-second healthy reset and `1229–1258` are the cooldown
+sleeps — both need a clock the fixture cannot advance (no paused-time hook in
+this supervisor), so they are **OPEN with a mechanism**, not waived.
+
+`runtime.rs` **51** (of 132): `479–483`, `725–731`, `904`, `950`, `1248`,
+`1267`, `1324–1369` (the cleanup-timeout arms), `1646`, `1856–1858`, `1908`,
+`1959`, `2037`, `2059`, `2079`, `2127`, `2153`, `2289`, `2341`, `2343`, `2380`,
+`2391`, `2442`, `2620`, `2625`, `2878–2880`, `2921`, `3078`, `3179`, `3221`,
+`3444`, `3450`. Round 8 already stated `2153`, `2620`, `2625`, `3221` (§4.10);
+the new ones are mostly `peer_not_connected` guards and cleanup-timeout arms.
+
+None of these rows is waived for being "hard to reach": they are all reachable in
+principle by a state the fixtures do not yet build, and the mechanism needed is
+named here so the next round starts from the state, not from the line.
+
 ## 5. What was deliberately not done
 
 - **No `assert!(true)`, no `#[ignore]`, no `--test-threads=1`, no relaxed
@@ -851,3 +1120,21 @@ test that closed zero lines because `async-nats` replays subscriptions on
   `transfer.rs` (83, 137) or the readiness-pause hook in `transport.rs` (95–96):
   each would have bought one or two rows with a sleep or with a test of a test
   hook, which is the trade this campaign has refused in every round.
+- Round 8 did **not** test its way into the readiness hook either (§4.10): both
+  rows are `test-support` code whose only writer in the workspace is a `future-host`
+  test, and calling the hook from this lane would measure the fixture. It did not
+  delete the hook — §4.6 is why a forwarder is a workspace question, and
+  `host/src/remote/tests.rs:905` is exactly the caller that makes deletion a
+  merge-time break.
+- Round 8 did **not** chase `commands.rs` (127) or `supervisor/start.rs` (95), the
+  two largest remaining blocks in the crate. Neither is in the three items the
+  round was asked for, and both are downstream of decisions (a resubscribe budget,
+  a generation rebuild) rather than of a missing fixture.
+- Round 8 did **not** edit `docs/testing/coverage-metric.md` or the classifier. The
+  `#[cfg(any(test, feature = "test-support"))]` gap it found (§4.10) moves this
+  lane only if the *rule* changes, and rule 3 says a reclassification must not be
+  slipped in by a round that is quoting a number.
+- Round 8's write set was `.worktrees/cov2-rest8`, so nothing was copied into
+  `coverage/2026-12/` and nothing was merged or pushed from this session. The
+  snapshots it quotes (`target/cov8/before.info`, `target/cov8/r8-final.info`)
+  are gitignored and live with the worktree.

@@ -1763,13 +1763,126 @@ pure line shifts from commits that landed between the two measurement trees; `ru
 `paging.rs:661` opened. My tests live in `broadcaster/tests/journal_lifecycle.rs`, which `cargo llvm-cov`
 does not measure, so self-cost is structurally zero.
 
-## Waived (256 rows, re-derived from `final28.info`)
+## 2026-12 round 29: the card answer that has to survive the proto hop
+
+**The arm.** `execute_command` converts a `prompt` command's optional `choice` into the typed
+`QueuedRunChoice` — mode, title, every option in card order, and the picked ids — before the row reaches
+the queue. Twelve rows (`grpc/mod.rs:383-394`), never executed, because no gRPC test had ever sent a
+prompt at all: the suite drove prompts through the command layer and only ever asked the service for
+state.
+
+**The assertion is the row a client draws.** A waiting row re-offers the card's options so an answer can
+still be switched, which `displayText` cannot do — it names only the picked ones. So the test submits an
+answer over gRPC while a run is in flight, reads `get_state` back, and asserts the row: `state=queued`,
+`choice.mode`, `choice.title`, both options in card order with their labels, and `selectedIds`.
+
+**Two premises, both measured rather than assumed.** A prompt is not accepted into a workspace that does
+not exist — `grpc_app_state` derives a unique temp cwd that no test creates — so the test creates it.
+And `is_streaming` is not what makes a session take a queued row: a prompt with no run in flight starts
+one (measured: forcing the flag still produced `activeRun` and an empty queue). The test therefore
+occupies the session with a real first prompt, and the control asserts the opposite direction — a prompt
+that answered no card leaves `choice` null instead of growing a chip.
+
+**Measurement.** `quick29.info` reads `DA:0` **1722** over 99750 executable rows, `hit` 98028, **98.274 %**;
+`grpc/mod.rs` closed **12** `[383-394]`, opened 0; self-cost 0 (all 119 added rows execute, and the file
+gained no dark row). Band: `llm/mod.rs:634`, `service/shutdown.rs:430,434`, `history/paging.rs:661`
+closed and `mcp_storage.rs:655` opened — none of those files was touched — so **this round's attributable
+count is 12**, not the 15-row net. Waivers 249 + arms 7 = **256**; **1466** open.
+
+**What is left in this file, classified.** 27 rows were dark before this round; the other 15 are
+`102-103` (tracing arguments inside the TCP listener), `469` (the `thinking_levels` replace flag in
+`get_agent_info`), `690-692` (the attach worker's join error), `831-841` (replay worker join, page error,
+and the "did not advance" guard), `850-851` (mapping a replayed event fails) and `864` (the live-cutoff
+filter returning false). The first is the known harness class; the middle ones are `spawn_blocking`
+failure arms without an injectable seam; `469` and `864` are the two real candidates left.
+
+## 2026-12 round 30: the merge a legacy run commit owes the user
+
+**The arm.** A run commits the `session_info` it froze at run *start*, so a setting changed while the run
+was in flight (model, thinking level, name, cwd, auto-compaction, the system prompts) is silently reverted
+on disk unless the commit re-merges the authoritative row first. The canonical format does not need that
+merge — `commit_run_entries_synced` projects the entry through the run-metadata whitelist and patches the
+thin metadata — so the merge exists only for stores written before the canonical format, and it had never
+run: every earlier test of this contract used a canonical fixture. Closed `persistence.rs:757-765` (9
+rows).
+
+**The assertion is the user-visible guarantee, on both formats.** The test seeds a pre-canonical store
+(`seed_legacy_fixture` + `bind_legacy_events`), commits a stale run-start `session_info` beside a terminal
+marker, and asserts the written row carries the mid-run values **and** the commit's own token counters.
+A control runs the same scenario on a canonical store and asserts the same guarantee — reached by the other
+route. That control is what caught my first draft: I had written it to assert the arms *differ*
+(`thinking_level` staying `"low"` on canonical), and it failed with `"high"`. The canonical commit does not
+merge history, but the user-visible outcome is identical, so the honest claim is the guarantee, not a
+difference; the falsifier for "this arm is legacy-only" is the `storage_format` premise the test asserts
+outright (`!= FORMAT_VERSION`, and `==` for the control).
+
+**W26 (1 row).** `766` closes the `if let Some(target_info)` arm; `763-765` and `767` read 1 in the same
+run. Registered as a brace artifact with the falsifier that a 0/0 pair around it, or a body reading 1 with
+the brace still 0 after a re-anchor, means the mapping moved.
+
+**Measurement.** `quick30.info` reads `DA:0` **1712** over 99858 executable rows, `hit` 98146, **98.286 %**;
+`session/persistence.rs` closed **9** `[757-765]`, opened 0. Band: `mcp_storage.rs:655` and
+`database/wal.rs:138` closed, `llm/mod.rs:634` opened — untouched files — so **this round's attributable
+count is 9**, against a net of 10. Waivers 250 + arms 7 = **257**; **1455** open.
+
+**A flake I could not pin, and did not pin on myself.** Round 29 reported
+`session_lifecycle_tests::session_lists_do_not_wait_for_a_busy_session_command_lock` failing under sibling
+load. This round it did not fail in two consecutive full-suite runs at load 10-22 (155.05 s and 167.51 s,
+3315 passed). Reproduction matrix so far: 0/12 standalone, 0/6 with that module alone, 0/2 full suite
+under load, but 3 failures across the round-29 runs including one with my change stashed. The live
+hypothesis is the per-state `Weak` streaming registry collapsing when a concurrent test registers the same
+session id; that is not proven, and the mechanism section is therefore marked as a hypothesis rather than
+a finding.
+
+## 2026-12 round 31: the fence a reset needs, and the guard the dispatcher shadows
+
+**Two of the three arms of `session_reset.rs` closed; the third is a waiver with a mechanism.** The
+command's admission block refuses a reset while a run, a compaction, or another reset holds the session,
+then fences prior writes with `persistence.barrier()` + `flush_journal()`, then maps the manager's errors.
+Only the *first* of those layers had ever been executed by a test, and the fence and the manager-error
+mappings had not run at all.
+
+**`162-166`, closed (5 rows).** A reset that cannot fence must be refused *before* the store is asked to
+rewrite, and must hand the admission back — a failed reset that kept its flag would leave the session
+unable to start a run again. The test closes the session's persistence worker (what a reset racing a
+shutdown sees) and asserts `reset_failed` + the "could not fence prior session writes" message +
+`retryable: true`, the stored transcript byte-for-byte unchanged, no backup written, and
+`history_reset_in_progress` back to false.
+
+**`128-132`, closed (5 rows) — through a direct call, like its neighbour.** The dispatcher
+(`rpc/commands/mod.rs:423`) refuses `reset_session_history` with the *same* code and reason whenever
+`history_reset_in_progress` is set, so a command that reaches the handler cannot have the flag set from
+the start. It is not dead code: the dispatcher's read and the flag transition inside the handler are two
+separate steps, so a second reset that passed the dispatcher can still find the flag taken by the reset
+that won. The test therefore calls `handle_reset_session_history` directly and asserts the refusal plus
+that the winner's flag survives and nothing is rewritten, with a control showing the same direct call is
+admitted once the flag is released. This mirrors
+`the_handler_itself_refuses_a_reset_while_a_compaction_is_in_progress`, which does exactly this for the
+compaction arm: both layers of one two-layer design.
+
+**`184-188` → W27 (5 rows).** The handler's `nothing_retained` mapping needs `plan_reset` to see an empty
+retained set. I tried to build that through the handler: delete the record row from the store after
+hydration and reset with `all`. The reset **applied** — `entriesAfter: 1`, with a *fresh* record id — so
+the record is not read from that row at all: on a canonical store the transcript read derives the record
+from session metadata, and for a pre-canonical store hydration materialises it first. The handler always
+operates on a hydrated session, so `plan_reset` always sees a record and the bail cannot fire. Falsifier:
+a hydrated session whose plan bails "nothing would be left" (e.g. if the projection stops deriving the
+record, or hydration stops materialising it). The test I wrote for it closed **0 measured rows** and was
+deleted; its log is the waiver's evidence.
+
+**Measurement.** `final31.info` reads `DA:0` **1702** over 99858 executable rows, `hit` 98156,
+**98.296 %**; `rpc/commands/session_reset.rs` closed **10** `[128-132, 162-166]`, opened 0. Band:
+`llm/mod.rs:634` closed, `database/wal.rs:138` opened — untouched files — so **this round's attributable
+count is 10**, against a net of 10. Waivers 255 + arms 7 = **262**; **1440** open.
+
+## Waived (262 rows, re-derived from `final31.info`)
 
 The header number is no longer the sum of the `lines` column: it is what the two checkers read out of
-the lcov. `waiver-check.py` re-derives **249** dark rows (W1–W23 = 237, W24 = 9, W25 = 3) and
-`arms-check.py` re-derives **7** for the assertion-arm class (row 11), so 249 + 7 = **256** of 1737
-`DA:0` rows are exempted on macOS and **1481** are open. W21 was withdrawn this round because a landed
-test covers its eight rows. Round 26 added no waiver: its nine rows were closed by a test.
+the lcov. `waiver-check.py` re-derives **255** dark rows (W1–W23 = 237, W24 = 9, W25 = 3, W26 = 1,
+W27 = 5) and `arms-check.py` re-derives **7** for the assertion-arm class (row 11), so 255 + 7 = **262**
+of 1702 `DA:0` rows are exempted on macOS and **1440** are open. W21 was withdrawn in round 28 because a
+landed test covers its eight rows. Round 31 added W27 (5 rows, the handler's empty-plan refusal) and
+closed 10 rows with two tests. Round 26 added no waiver: its nine rows were closed by a test.
 Round 25 added W23 (1 row, the format probe behind a dead db
 worker) and closed 7 rows with a test. Round 24 added no waiver: its seven rows were closed by a test
 instead. Round 23 added W22 (8 rows, brace/continuation attribution); the three rows it deliberately

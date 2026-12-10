@@ -2970,11 +2970,14 @@ fn session_lists_do_not_wait_for_a_busy_session_command_lock() {
     worker.join().unwrap();
     let (list, streaming) = response.expect("lists must not wait for a session write guard");
     assert_eq!(list["success"], true);
-    assert!(list["data"]["sessions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|row| row["id"] == "default" && row["isStreaming"] == true));
+    assert!(
+        list["data"]["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["id"] == "default" && row["isStreaming"] == true),
+        "list={list} streaming={streaming}"
+    );
     assert_eq!(
         streaming["data"]["sessionIds"],
         serde_json::json!(["default"])

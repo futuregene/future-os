@@ -432,3 +432,64 @@ async fn a_row_without_a_workspace_travels_without_a_dictionary_entry() {
     server.stop();
     server.shutdown(Duration::from_secs(2)).await.unwrap();
 }
+
+/// A delta packet the connection's channel cannot seal is offered and then
+/// retracted, so a change nobody received is not recorded as sent.
+///
+/// The lane's rule is that what a connection "has been told" advances only for
+/// packets that left the endpoint. A channel that went away mid-run is the case
+/// that rule exists for: retrying the same change on the next tick is what makes
+/// the lane lose nothing, and counting the attempt as traffic is what would.
+#[tokio::test]
+async fn a_delta_packet_the_channel_cannot_seal_is_retracted_not_recorded() {
+    let broker = FakeBroker::start().await;
+    let (creds, identity) = saved_pairing(&broker, "pair_unsealed");
+    let host = Arc::new(super::test_support::MemoryHost::default());
+    host.slots.lock().unwrap().push(creds.clone());
+    *host.active.lock().unwrap() = Some("pair_unsealed".to_string());
+    *host.directory.lock().unwrap() = Some(directory(json!([
+        row("s1", 100, "w1", "工作区"),
+        row("s2", 200, "w1", "工作区"),
+    ])));
+    let server = Supervisor::new(host.clone(), Arc::new(super::test_support::BridgeExecutor));
+
+    let status = server.start().await.expect("the bridge starts");
+    assert_eq!(status.phase, RemotePhase::Ready, "{status:?}");
+    let mut phone = Phone::paired_with(
+        &broker,
+        "pair_unsealed",
+        &creds.desktop_id,
+        &identity,
+        json!([future_remote_protocol::CATALOG_DELTA_FEATURE]),
+    )
+    .await;
+
+    let subject = session_subject("pair_unsealed");
+    let mut seen = 0;
+    let first = next_packet(&broker, &mut phone, &subject, &mut seen).await;
+    assert_eq!(first["full"], json!(true), "{first}");
+    let delivered = server.catalogue_traffic("pair_unsealed").1;
+    assert_eq!(delivered, 1, "the first packet was delivered");
+
+    // The handshake is withdrawn: the key this connection's packets were sealed
+    // with is gone, which is what a client that hung up mid-run leaves behind.
+    server.disable_handshake();
+    *host.directory.lock().unwrap() = Some(directory(json!([
+        row("s1", 100, "w1", "工作区"),
+        row("s2", 300, "w1", "工作区"),
+    ])));
+    // Several publisher ticks inside one window: each offers the same change
+    // because none of them can be counted as delivered.
+    tokio::time::sleep(Duration::from_millis(400)).await;
+
+    assert!(
+        broker.published_on(&subject).len() <= seen,
+        "a packet the channel cannot seal never reaches the endpoint"
+    );
+    assert_eq!(
+        server.catalogue_traffic("pair_unsealed").1,
+        delivered,
+        "and it is not counted as sent: offered, then retracted"
+    );
+    server.stop();
+}

@@ -146,6 +146,65 @@ pub fn probe_update_candidate_for_tests(path: &std::path::Path) -> Result<(), St
 pub fn confirm_update_for_tests(target: &std::path::Path, id: &str) -> Result<(), String> {
     macos::confirm_at(target, id)
 }
+
+/// The bundle `current_exe()` names, when this process runs from inside an `.app`, `Err`
+/// otherwise — the reading that decides whether an installed-app host is even possible.
+#[cfg(all(target_os = "macos", any(test, feature = "test-support")))]
+pub fn installed_bundle_for_tests() -> Result<std::path::PathBuf, String> {
+    macos::installed_bundle()
+}
+
+/// The **production** preparation wrapper, [`macos::Prepared::new`]: it derives the target from
+/// `current_exe()` instead of taking it as a parameter, prepares beside it and hands the bundle
+/// to this executable as the worker, then is dropped (the cancel path).
+///
+/// Only a process installed in a bundle can call it — `prepare_update_bundle_for_tests` above
+/// passes the target in for every other host, which is exactly why this one's three lines had
+/// never run.
+#[cfg(all(target_os = "macos", any(test, feature = "test-support")))]
+pub fn prepare_installed_bundle_for_tests(version: &str, bytes: &[u8]) -> Result<(), String> {
+    macos::prepare_installed_and_drop(version, bytes)
+}
+
+/// The **production** confirmation wrapper, [`macos::confirm`]: same `current_exe()` reading,
+/// then the staging directory it names is removed.
+#[cfg(all(target_os = "macos", any(test, feature = "test-support")))]
+pub fn confirm_installed_update_for_tests(id: &str) -> Result<(), String> {
+    macos::confirm(id)
+}
+
+/// The **production** program-fingerprint probe, [`recovery::capture`]: the installation tree
+/// is `current_exe()`'s bundle and the CLI is whatever this host resolves.
+///
+/// From a test binary that tree is `target/*/deps` — the whole build output, which is why the
+/// case that exists fingerprints a throwaway tree through `capture_under` instead. A host that
+/// really runs from inside an `.app` names `Contents/MacOS`, and this is the same call
+/// production makes.
+#[cfg(all(target_os = "macos", any(test, feature = "test-support")))]
+pub fn capture_program_fingerprint_for_tests() -> Result<(), String> {
+    recovery::ProgramFingerprint::capture()
+        .map(|_| ())
+        .map_err(|error| error.to_string())
+}
+
+/// The two **platform adapters** production calls around the install dialog: [`adapters::prepare`]
+/// (the `Prepared::new` above, behind the platform type) and [`adapters::commit`] (which hands the
+/// prepared bundle to the worker and exchanges it).
+///
+/// `prepare_update_bundle_for_tests` reaches the same `commit` by calling `Prepared` directly,
+/// which is why the adapter itself — the pair `install_app_update_inner` actually calls — stayed
+/// dark. This routes through the adapters, on a bundle the caller is inside, so the wrapper is
+/// what runs.
+#[cfg(all(target_os = "macos", any(test, feature = "test-support")))]
+pub fn prepare_and_commit_installed_for_tests(
+    version: &str,
+    bytes: &[u8],
+) -> Result<String, String> {
+    let operation = journal::Operation::begin(version).map_err(|e| e.to_string())?;
+    let prepared = adapters::prepare(bytes, "", &operation)?;
+    let completion = adapters::commit(prepared, &operation)?;
+    serde_json::to_string(&completion).map_err(|e| e.to_string())
+}
 #[cfg(not(target_os = "windows"))]
 fn helper_result(result: Result<(), String>) -> Result<(), String> {
     if let Err(error) = &result {

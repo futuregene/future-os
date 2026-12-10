@@ -104,6 +104,18 @@ mod gui {
         std::sync::OnceLock::new();
 
     fn present_host_event(event: future_host::events::Event<'_>) {
+        present_host_event_via(APP_HANDLE.get(), event);
+    }
+
+    /// Route one host event through an optional handle (see
+    /// [`emit_review_updated_via`]): the process-global `APP_HANDLE` is only
+    /// populated when the real app runs, so without this the Some arms below
+    /// (window activation, task-list invalidation) could only be entered by
+    /// setting that global — which every other case depends on staying unset.
+    fn present_host_event_via<R: tauri::Runtime>(
+        handle: Option<&tauri::AppHandle<R>>,
+        event: future_host::events::Event<'_>,
+    ) {
         use future_host::events::Event;
         match event {
             Event::CloseThreadTerminals(thread_id) => {
@@ -115,11 +127,7 @@ mod gui {
                 event_type,
                 data,
             } => crate::agent_bridge::forward_settings_event(
-                APP_HANDLE.get(),
-                session_id,
-                thread_id,
-                event_type,
-                data,
+                handle, session_id, thread_id, event_type, data,
             ),
             Event::ReviewUpdated(thread_id) => emit_review_updated(thread_id),
             Event::RemoteActivity(thread_id) => emit_remote_activity(thread_id),
@@ -127,7 +135,7 @@ mod gui {
             Event::ArchiveChanged => emit_archive_changed(),
             Event::TasksUpdated => emit_tasks_updated(),
             Event::ControlClaimed => {
-                if let Some(app) = APP_HANDLE.get() {
+                if let Some(app) = handle {
                     activate_main_window(app);
                 }
             }
@@ -146,7 +154,7 @@ mod gui {
                 approval_request_id,
             } => emit_approvals_updated(thread_id, approval_request_id),
             Event::Notification { name, payload } => {
-                if let Some(app) = APP_HANDLE.get() {
+                if let Some(app) = handle {
                     use tauri::Emitter;
                     let _ = app.emit(name, payload);
                 }
@@ -536,10 +544,21 @@ mod gui {
     /// process wrote the store. The task panel re-reads its list; nothing else
     /// does, because no conversation necessarily changed.
     pub(crate) fn emit_tasks_updated() {
-        if let Some(handle) = APP_HANDLE.get() {
-            use tauri::Emitter;
-            let _ = handle.emit("tasks-updated", ());
+        emit_tasks_updated_via(APP_HANDLE.get());
+    }
+
+    /// Route the task-list invalidation through an optional handle (see
+    /// [`emit_review_updated_via`]).
+    fn emit_tasks_updated_via<R: tauri::Runtime>(handle: Option<&tauri::AppHandle<R>>) {
+        if let Some(handle) = handle {
+            emit_tasks_updated_on(handle);
         }
+    }
+
+    /// Emit the "tasks-updated" invalidation on a caller-supplied handle.
+    fn emit_tasks_updated_on<R: tauri::Runtime>(handle: &tauri::AppHandle<R>) {
+        use tauri::Emitter;
+        let _ = handle.emit("tasks-updated", ());
     }
 
     /// Route the invalidation through an optional handle (see
@@ -779,6 +798,28 @@ mod gui {
         );
     }
 
+    /// Emit one coalesced batch through the process-global handle.
+    ///
+    /// The global is read **per frame**, not captured when the drain starts: it is
+    /// published by `setup`, which runs after this loop's thread is spawned, so a
+    /// value taken at start-up would be `None` for the life of the process. Passing
+    /// what that read returns into [`emit_runtime_updates_via`] keeps the timing and
+    /// makes both arms enterable by parameter.
+    fn emit_runtime_updates(updates: Vec<ThreadRuntimeUpdate>) {
+        emit_runtime_updates_via(APP_HANDLE.get(), updates);
+    }
+
+    /// Route a coalesced batch through an optional handle (see
+    /// [`emit_review_updated_via`]).
+    fn emit_runtime_updates_via<R: tauri::Runtime>(
+        handle: Option<&tauri::AppHandle<R>>,
+        updates: Vec<ThreadRuntimeUpdate>,
+    ) {
+        if let Some(handle) = handle {
+            emit_runtime_updates_on(handle, updates);
+        }
+    }
+
     #[derive(Clone, serde::Serialize)]
     #[serde(rename_all = "camelCase")]
     struct ApprovalsUpdate {
@@ -814,7 +855,8 @@ mod gui {
 
     /// Drain the runtime-update channel: coalesce bursts within a 16ms frame window,
     /// then emit the coalesced update. Extracted so the drain/coalesce/emit body
-    /// is testable; the `APP_HANDLE` Some arm needs the real Wry handle.
+    /// is testable; the emit itself goes through [`emit_runtime_updates`], whose
+    /// `APP_HANDLE` Some/None arms [`emit_runtime_updates_via`] makes reachable.
     fn runtime_update_drain_loop(rx: std::sync::mpsc::Receiver<ThreadRuntimeUpdate>) {
         use std::time::{Duration, Instant};
         while !crate::desktop_shutdown::is_stopping() && !crate::runtime::tasks_frozen() {
@@ -836,9 +878,7 @@ mod gui {
                     Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
                 }
             }
-            if let Some(handle) = APP_HANDLE.get() {
-                emit_runtime_updates_on(handle, coalesce_runtime_updates(first, rest));
-            }
+            emit_runtime_updates(coalesce_runtime_updates(first, rest));
         }
     }
 
@@ -1670,12 +1710,14 @@ mod gui {
             apply_main_window_geometry, coalesce_runtime_updates, emit_approvals_updated_on,
             emit_approvals_updated_via, emit_archive_changed_via, emit_remote_activity_on,
             emit_remote_activity_via, emit_review_updated_on, emit_review_updated_via,
-            emit_runtime_updates_on, emit_thread_activity_on, emit_thread_activity_via,
-            emit_threads_updated, emit_threads_updated_on, emit_threads_updated_via,
-            main_window_geometry, runtime_update_drain_loop, sample_thread_streaming,
+            emit_runtime_updates, emit_runtime_updates_on, emit_runtime_updates_via,
+            emit_tasks_updated, emit_tasks_updated_on, emit_tasks_updated_via,
+            emit_thread_activity_on, emit_thread_activity_via, emit_threads_updated,
+            emit_threads_updated_on, emit_threads_updated_via, main_window_geometry,
+            present_host_event_via, runtime_update_drain_loop, sample_thread_streaming,
             sample_thread_streaming_with, size_main_window_to_screen,
             thread_streaming_monitor_loop, ThreadActivityUpdate, ThreadRuntimeUpdate,
-            ThreadRuntimeUpdateBatch,
+            ThreadRuntimeUpdateBatch, APP_HANDLE,
         };
 
         fn update(run_id: &str, revision: i64, status: &str, reset: bool) -> ThreadRuntimeUpdate {
@@ -1891,6 +1933,8 @@ mod gui {
             emit_approvals_updated_via(Some(handle), "thread-1", "approval-1");
             emit_threads_updated_via(Some(handle));
             emit_archive_changed_via(Some(handle));
+            emit_tasks_updated_via(Some(handle));
+            emit_runtime_updates_via(Some(handle), vec![update("run-3", 3, "running", false)]);
             // None arm: process-global APP_HANDLE unset in tests.
             emit_review_updated_via::<tauri::test::MockRuntime>(None, "thread-1");
             emit_remote_activity_via::<tauri::test::MockRuntime>(None, "thread-1");
@@ -1898,10 +1942,61 @@ mod gui {
             emit_approvals_updated_via::<tauri::test::MockRuntime>(None, "thread-1", "approval-1");
             emit_threads_updated_via::<tauri::test::MockRuntime>(None);
             emit_archive_changed_via::<tauri::test::MockRuntime>(None);
+            emit_tasks_updated_via::<tauri::test::MockRuntime>(None);
+            emit_runtime_updates_via::<tauri::test::MockRuntime>(None, Vec::new());
             emit_threads_updated_on(handle);
-            // The public entry point reads the process-global handle, which no
-            // test populates, so it takes the None arm without panicking.
+            emit_tasks_updated_on(handle);
+            // The public entry points read the process-global handle, which no
+            // test populates, so they take the None arm without panicking.
             emit_threads_updated();
+            emit_tasks_updated();
+            emit_runtime_updates(vec![update("run-4", 4, "running", false)]);
+        }
+
+        /// The host-event sink itself, with the handle taken as a parameter.
+        ///
+        /// Every arm that [the attached sink](present_host_event) routes to has its own
+        /// cases; what had never run is the sink's own `Some` body, because the suite
+        /// depends on the process-global `APP_HANDLE` being unset. `ControlClaimed` is
+        /// the arm with no other caller: its job is to activate the main window, and a
+        /// mock handle has no `main` window, so the activation reports the absence and
+        /// returns — the call is what this asserts, not a window it cannot have.
+        #[test]
+        fn present_host_event_via_routes_through_a_caller_supplied_handle() {
+            use future_host::events::Event;
+            let app = tauri::test::mock_app();
+            let handle = app.handle();
+            present_host_event_via(Some(handle), Event::ControlClaimed);
+            present_host_event_via(
+                Some(handle),
+                Event::Notification {
+                    name: "thread-created",
+                    payload: serde_json::json!({ "threadId": "thread-1" }),
+                },
+            );
+            present_host_event_via(Some(handle), Event::TasksUpdated);
+            present_host_event_via(
+                Some(handle),
+                Event::AgentSettings {
+                    session_id: "session-1",
+                    thread_id: "thread-1",
+                    event_type: "model_changed",
+                    data: "{}",
+                },
+            );
+            // None arm: no handle, nothing emitted, no panic.
+            present_host_event_via::<tauri::test::MockRuntime>(None, Event::ControlClaimed);
+            present_host_event_via::<tauri::test::MockRuntime>(
+                None,
+                Event::Notification {
+                    name: "thread-created",
+                    payload: serde_json::Value::Null,
+                },
+            );
+            present_host_event_via::<tauri::test::MockRuntime>(None, Event::TasksUpdated);
+            // Nothing above set the process global, which is what keeps the rest of
+            // the suite's `APP_HANDLE`-None cases independent of this one.
+            assert!(APP_HANDLE.get().is_none());
         }
 
         #[test]

@@ -285,6 +285,33 @@ pub(super) fn prepare_and_drop(
     )?);
     Ok(())
 }
+
+/// The installed bundle `current_exe()` names, when this process runs from inside one.
+///
+/// Everything above takes the target path as a parameter because a test binary is never
+/// inside an `.app` — which is also why the *wrappers* that read it from `current_exe()`
+/// (`Prepared::new`, `confirm`) had no host at all: a fixture can only reach them from a
+/// process that really is installed, i.e. a driver binary copied into `Foo.app/Contents/MacOS`.
+/// `tests/gui_main_thread_drive` does exactly that (see `exercise_installed_app`), and this
+/// is the same `bundle()` production calls — not a second derivation of it.
+#[cfg(any(test, feature = "test-support"))]
+pub(super) fn installed_bundle() -> Result<PathBuf, String> {
+    bundle()
+}
+
+/// [`Prepared::new`] — the production wrapper, and prepared-then-**dropped** so the fixture
+/// leaves nothing behind.
+///
+/// The only thing it adds over [`Prepared::prepare_at`] is the `bundle()` lookup, and that
+/// lookup is the whole reason this exists: an executable inside an `.app` resolves the bundle,
+/// while a test binary in `target/*/deps` resolves a build-output directory and is refused
+/// before anything runs.
+#[cfg(any(test, feature = "test-support"))]
+pub(super) fn prepare_installed_and_drop(version: &str, bytes: &[u8]) -> Result<(), String> {
+    let operation = journal::Operation::begin(version).map_err(|e| e.to_string())?;
+    drop(Prepared::new(bytes, &operation)?);
+    Ok(())
+}
 fn exchange(a: &Path, b: &Path) -> Result<(), String> {
     use std::os::unix::ffi::OsStrExt;
     let a = std::ffi::CString::new(a.as_os_str().as_bytes()).map_err(|e| e.to_string())?;

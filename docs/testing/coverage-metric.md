@@ -68,6 +68,27 @@ of the item it decorates (brace-matched; a bodyless `mod foo;` ends at its
 semicolon), and likewise from any `#[ignore]` attribute. Everything else is
 production.
 
+### `#[cfg(any(test, feature = "test-support"))]` is not test-only
+
+Decided 2026-12-10 (campaign ruling, rest lane round 9). The classifier treats
+`#[cfg(test)]` as test-only, and that is right for code compiled only into a test
+build. A line behind `#[cfg(any(test, feature = "test-support"))]` is different:
+`test-support` is part of the crate's shipping surface — a consumer that enables
+it compiles that code into the product, and the desktop app does. Such a line is
+therefore a **production line** and stays in the denominator.
+
+What follows:
+
+* A line reachable *only* under the feature is not quietly excluded. It is a
+  **class-C waiver**: mechanism "only compiles under the `test-support` feature,
+  and no production call site reaches it", with `file:line` and the positive
+  control (a real caller, or the test that proves the behaviour) named.
+* Calling a `*_for_test` forwarder from the lane to make such a line execute is
+  **coverage theatre**, not coverage: it moves the record without measuring
+  product behaviour. The admissible ways out are a real production caller (the
+  `future-host` lane) or deleting the seam after a workspace-wide grep for
+  callers.
+
 ## The check is falsifiable
 
 `--self-test` builds two synthetic files and asserts both halves of the rule; it
