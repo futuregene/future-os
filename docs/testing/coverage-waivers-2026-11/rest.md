@@ -520,7 +520,7 @@ round.
 
 ### 3.7 Round 7 — the give-up ending, both queue drops, and AU001 measured (97 lines)
 
-Round 7 built one fixture capability (`FakeBroker::revoke`) and added eight
+Round 7 built one fixture capability (`FakeBroker::revoke`) and added seven
 tests. **Before was re-measured on its own tree** at `fc87cdfcf`, no round-6
 number carried over: **2021 / 90 247**, one row from round 6's 2022 / 90 247 on
 the same commit — the same order of snapshot noise rounds 5 and 6 recorded, so
