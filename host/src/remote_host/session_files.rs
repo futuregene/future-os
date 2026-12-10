@@ -59,7 +59,6 @@
 use serde::Serialize;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Entries in a page when the caller names no size. 200 keeps the reply well
 /// inside one transport frame and its cost (one `lstat` each) under 10 ms even
@@ -89,19 +88,32 @@ const CREDENTIAL_NAMES: &[&str] = &[
     "config.json",
 ];
 
-/// `canonicalize` calls made to resolve an entry (never the root or the listed
-/// directory, which happen once per listing). Only a symlink reaches this, so
-/// it is zero for a directory of plain files — the property
-/// `plain_files_are_never_resolved` pins.
-static ENTRY_RESOLUTIONS: AtomicUsize = AtomicUsize::new(0);
+// `canonicalize` calls made to resolve an entry (never the root or the listed
+// directory, which happen once per listing). Only a symlink reaches this, so
+// it is zero for a directory of plain files — the property
+// `plain_files_are_never_resolved` pins.
+//
+// Per **thread**, and only when a test asks: the one reader compares a delta
+// taken around one page, and a process-wide counter answers for whatever the
+// tests running beside it did. Measured in two consecutive full-suite runs:
+// the delta read as exactly 10 while the page under test resolved nothing —
+// a plain atomic over a suite that lists directories in parallel. It also
+// charged production an increment per entry for a number nothing reads; the
+// increment no longer exists outside `cfg(test)`.
+#[cfg(test)]
+thread_local! {
+    static ENTRY_RESOLUTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
+/// `canonicalize` calls this thread made to resolve an entry.
 #[cfg(test)]
 fn entry_resolutions() -> usize {
-    ENTRY_RESOLUTIONS.load(Ordering::Relaxed)
+    ENTRY_RESOLUTIONS.with(|count| count.get())
 }
 
 fn resolve_entry(path: &Path) -> std::io::Result<PathBuf> {
-    ENTRY_RESOLUTIONS.fetch_add(1, Ordering::Relaxed);
+    #[cfg(test)]
+    ENTRY_RESOLUTIONS.with(|count| count.set(count.get() + 1));
     path.canonicalize()
 }
 
