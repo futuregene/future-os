@@ -104,6 +104,18 @@ const ROOT_ENV: &str = "FUTUREOS_DRIVE_ROOT";
 /// inside the plugin's `setup` (`std::process::exit(0)`), so this is a generous bound.
 const CHILD_BUDGET: Duration = Duration::from_secs(20);
 
+/// Opt-in phase: copy this driver into `Foo.app/Contents/MacOS` and re-run it **there**, so
+/// `current_exe()` names a bundle and the update wrappers production derives from it
+/// (`Prepared::new`, `confirm`) have a host at all.
+///
+/// `1` on the primary asks for the phase; the copy is started with `child`, and a `child` runs
+/// the phase and nothing else (no app, no window). Unset — every suite run — the phase costs
+/// nothing, the same shape as [`RECOVERY_ENV`]: what it buys is one measurement's worth of
+/// lines, not a reason to copy a 200 MB binary in every `cargo test`.
+const INSTALLED_APP_ENV: &str = "FUTUREOS_DRIVE_INSTALLED_APP";
+/// The value that marks the re-executed copy.
+const INSTALLED_APP_CHILD: &str = "child";
+
 /// The latency that distinguishes a hand-off from its absence.
 ///
 /// A child that reached the plugin's `setup` exits in ~0.1 s (0.16 s measured in the
@@ -492,6 +504,27 @@ pub fn main() {
         }
     }
 
+    // The installed-app child: this same binary, copied into `Foo.app/Contents/MacOS`, so
+    // `current_exe()` names a bundle. It runs the bundle-derived wrappers and nothing else —
+    // no app, no window, no agent — and shares the primary's isolated root for its journal.
+    #[cfg(all(feature = "test-support", target_os = "macos"))]
+    if std::env::var(INSTALLED_APP_ENV).ok().as_deref() == Some(INSTALLED_APP_CHILD) {
+        let root = std::env::var_os(ROOT_ENV)
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir)
+            .join("installed-app-home");
+        let _ = std::fs::create_dir_all(root.join("future"));
+        // SAFETY: set before anything reads them; this process starts no app at all.
+        std::env::set_var("HOME", &root);
+        std::env::set_var("FUTURE_HOME", root.join("future"));
+        let completed = run_installed_app_phase(&root);
+        finish(if completed {
+            "installed-app phase completed"
+        } else {
+            "installed-app phase reported a mismatch"
+        });
+    }
+
     // A notification child (`ROOT_ENV` set) reuses the primary's root so it lands on the
     // same single-instance socket; a primary makes its own and is the one that removes it.
     // The same flag decides which of the two this process is: only a primary notifies, or
@@ -533,6 +566,11 @@ pub fn main() {
             // outlives its deadline).
             exercise_update_installation(root);
             exercise_update_probe_timeout(root);
+            // Opt-in: the wrappers that derive the bundle from `current_exe()`, which needs a
+            // process that really is inside an `.app`.
+            if std::env::var(INSTALLED_APP_ENV).ok().as_deref() == Some("1") {
+                exercise_installed_app(root);
+            }
         }
     }
 
@@ -708,6 +746,227 @@ fn exercise_agent_recovery(app_log: &std::path::Path) {
         window.as_secs(),
         futureos_lib::test_support::agent_phase_for_tests()
     );
+}
+
+/// The two wrappers production reaches only from an executable **inside** an `.app`, run by a
+/// copy of this driver that lives in one.
+///
+/// `Prepared::new` and `confirm` differ from the facades above in one line each: they derive the
+/// installed bundle from `current_exe()`. From `target/llvm-cov-target/debug/deps` that reading
+/// is a build-output directory, and `prepare_with` refuses a target that is not a `.app` before
+/// any of the chain runs — which is why the two wrappers, and not their `_at` bodies, had never
+/// executed. Copying this binary into `Foo.app/Contents/MacOS` and running it there makes the
+/// production reading answer a bundle **without touching the product path**: no seam, no
+/// argument, no environment the wrapper reads.
+///
+/// The child is this same instrumented binary, so its profile merges like the primary's; it
+/// starts no app, so it costs a second rather than a settle window.
+#[cfg(all(feature = "test-support", target_os = "macos"))]
+fn exercise_installed_app(root: &std::path::Path) {
+    const INFO_PLIST: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
+<plist version=\"1.0\"><dict>\n\
+<key>CFBundleExecutable</key><string>gui_main_thread_drive</string>\n\
+<key>CFBundleIdentifier</key><string>test.futureos.installed-app</string>\n\
+<key>CFBundleName</key><string>Foo</string>\n\
+<key>CFBundlePackageType</key><string>APPL</string>\n\
+</dict></plist>\n";
+    let case = root.join("installed-app");
+    let _ = std::fs::remove_dir_all(&case);
+    let contents = case.join("Foo.app/Contents");
+    let binary = contents.join("MacOS/gui_main_thread_drive");
+    let staged = (|| -> Result<(), String> {
+        std::fs::create_dir_all(binary.parent().expect("MacOS dir"))
+            .map_err(|e| format!("create the bundle: {e}"))?;
+        let me = std::env::current_exe().map_err(|e| e.to_string())?;
+        std::fs::copy(&me, &binary).map_err(|e| format!("copy this driver into the bundle: {e}"))?;
+        std::fs::write(contents.join("Info.plist"), INFO_PLIST)
+            .map_err(|e| format!("write the bundle's Info.plist: {e}"))?;
+        Ok(())
+    })();
+    let mut checks: Vec<(&str, bool, String)> = Vec::new();
+    match staged {
+        Err(error) => checks.push(("the fake bundle holds this driver", false, error)),
+        Ok(()) => checks.push((
+            "the fake bundle holds this driver",
+            true,
+            binary.display().to_string(),
+        )),
+    }
+    if checks.iter().all(|(_, ok, _)| *ok) {
+        let output = std::process::Command::new(&binary)
+            .env(INSTALLED_APP_ENV, INSTALLED_APP_CHILD)
+            .env(ROOT_ENV, root)
+            .output();
+        let (ran, detail) = match output {
+            Err(error) => (false, format!("could not start the installed copy: {error}")),
+            Ok(output) => {
+                let stdout = String::from_utf8_lossy(&output.stdout);
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                let completed = output.status.success() && stdout.contains(MARKER);
+                // The child's own lines are the evidence a measurement reads; keep them.
+                for line in stderr.lines().filter(|line| line.contains("installed-app")) {
+                    eprintln!("{line}");
+                }
+                (
+                    completed,
+                    format!(
+                        "status={} marker={} stderr tail={}",
+                        output.status,
+                        stdout.contains(MARKER),
+                        stderr.lines().last().unwrap_or("-")
+                    ),
+                )
+            }
+        };
+        checks.push((
+            "the installed copy runs the bundle-derived wrappers and completes",
+            ran,
+            detail,
+        ));
+    }
+    let failed: Vec<&str> = checks
+        .iter()
+        .filter(|(_, ok, _)| !ok)
+        .map(|(name, _, detail)| {
+            eprintln!("gui_main_thread_drive: installed-app MISMATCH: {name} ({detail})");
+            *name
+        })
+        .collect();
+    eprintln!(
+        "gui_main_thread_drive: installed-app phase ran the bundle-derived wrappers \
+         ({}/{}){}",
+        checks.len() - failed.len(),
+        checks.len(),
+        if failed.is_empty() {
+            String::new()
+        } else {
+            format!("; failed: {}", failed.join(", "))
+        }
+    );
+    // Under the driver's isolated root, so `finish` removes it with everything else.
+    let _ = std::fs::remove_dir_all(&case);
+}
+
+/// The child half: the wrappers themselves, in a process whose `current_exe()` is a bundle.
+///
+/// Reported rather than asserted, like every other update phase here.
+#[cfg(all(feature = "test-support", target_os = "macos"))]
+fn run_installed_app_phase(root: &std::path::Path) -> bool {
+    let mut checks: Vec<(&str, bool, String)> = Vec::new();
+    let bundle = match futureos_lib::test_support::installed_bundle_for_tests() {
+        Ok(path) => {
+            checks.push((
+                "current_exe() names a .app bundle",
+                path.extension().and_then(|e| e.to_str()) == Some("app"),
+                path.display().to_string(),
+            ));
+            Some(path)
+        }
+        Err(error) => {
+            checks.push(("current_exe() names a .app bundle", false, error));
+            None
+        }
+    };
+    if let Some(bundle) = bundle {
+        let payload = root.join("installed-app-payload");
+        let _ = std::fs::remove_dir_all(&payload);
+        let parent = bundle.parent().map(std::path::Path::to_path_buf).unwrap_or_default();
+        match build_update_payload(&payload, "installed-app") {
+            Err(error) => checks.push(("the fixture bundle is ad-hoc signed and tarred", false, error)),
+            Ok(bytes) => {
+                // `Prepared::new`: the target is `current_exe()`'s bundle, the helper is this
+                // executable (it re-enters as `--app-update-macos-worker`), and the drop is the
+                // cancel path — the staging directory must not survive it.
+                let outcome = futureos_lib::test_support::prepare_installed_bundle_for_tests(
+                    "9.9.7", &bytes,
+                );
+                checks.push((
+                    "Prepared::new stages beside the bundle current_exe() names",
+                    outcome.is_ok(),
+                    format!("{outcome:?}"),
+                ));
+                let leftovers: Vec<String> = directory_entries(&parent)
+                    .into_iter()
+                    .filter(|name| name.starts_with(".futureos-"))
+                    .collect();
+                checks.push((
+                    "the cancelled preparation removed its staging directory",
+                    leftovers.is_empty(),
+                    format!("{leftovers:?}"),
+                ));
+            }
+        }
+        // `confirm(id)`: the production wrapper removes the staging directory beside the bundle
+        // it names — armed here with one, so the removal is the assertion.
+        let id = "update-installed-app";
+        let staging = parent.join(format!(".futureos-{id}"));
+        let armed = std::fs::create_dir_all(&staging).is_ok();
+        let confirmed = futureos_lib::test_support::confirm_installed_update_for_tests(id);
+        checks.push((
+            "confirm(id) removes the staging directory current_exe() names",
+            armed && confirmed.is_ok() && !staging.exists(),
+            format!("armed={armed} {confirmed:?}"),
+        ));
+        // `capture()`: the program fingerprint production saves before an install. Its tree is
+        // the bundle, so this reads `Contents/MacOS` and the CLI this host resolves — not the
+        // build-output directory a test binary would name.
+        let captured = futureos_lib::test_support::capture_program_fingerprint_for_tests();
+        checks.push((
+            "capture() fingerprints the installation current_exe() names",
+            captured.is_ok(),
+            format!("{captured:?}"),
+        ));
+        // Last, because it *replaces* the bundle this process is running from: the two platform
+        // adapters `install_app_update_inner` calls — `prepare` (the same `Prepared::new`, behind
+        // the adapter) and `commit`, which hands the prepared bundle to this executable as the
+        // worker and exchanges the directories.
+        let install = root.join("installed-app-install-payload");
+        let _ = std::fs::remove_dir_all(&install);
+        match build_update_payload(&install, "installed-app-commit") {
+            Err(error) => checks.push((
+                "the install fixture is ad-hoc signed and tarred",
+                false,
+                error,
+            )),
+            Ok(bytes) => {
+                let install =
+                    futureos_lib::test_support::prepare_and_commit_installed_for_tests(
+                        "9.9.6", &bytes,
+                    );
+                let completion: Option<serde_json::Value> = install
+                    .as_ref()
+                    .ok()
+                    .and_then(|text| serde_json::from_str(text).ok());
+                checks.push((
+                    "adapters::prepare + commit exchange the bundle current_exe() names",
+                    completion.as_ref().is_some_and(|value| value["ok"] == true),
+                    format!("{install:?}"),
+                ));
+            }
+        }
+        let _ = std::fs::remove_dir_all(&install);
+        let _ = std::fs::remove_dir_all(&payload);
+    }
+    let failed: Vec<&str> = checks
+        .iter()
+        .filter(|(_, ok, _)| !ok)
+        .map(|(name, _, detail)| {
+            eprintln!("gui_main_thread_drive: installed-app child MISMATCH: {name} ({detail})");
+            *name
+        })
+        .collect();
+    eprintln!(
+        "gui_main_thread_drive: installed-app child ran the production wrappers ({}/{}){}",
+        checks.len() - failed.len(),
+        checks.len(),
+        if failed.is_empty() {
+            String::new()
+        } else {
+            format!("; failed: {}", failed.join(", "))
+        }
+    );
+    failed.is_empty()
 }
 
 /// The update-preparation chain (`commands::update_macos`), end to end, reported rather than
