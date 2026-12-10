@@ -305,15 +305,18 @@ async fn a_chunk_that_is_never_delivered_reports_a_missing_download() {
         .await
         .expect_err("no chunk was published for this pull");
     assert!(
-        error
-            .to_string()
-            .contains("remote_download_chunk_missing"),
+        error.to_string().contains("remote_download_chunk_missing"),
         "the caller has to get a name it can retry on, got {error}"
     );
 
     let error = client
         .client
-        .pull_chunk_within("desktop_absent", "xfer_absent", 0, Duration::from_millis(50))
+        .pull_chunk_within(
+            "desktop_absent",
+            "xfer_absent",
+            0,
+            Duration::from_millis(50),
+        )
         .await
         .expect_err("an unknown host has no transfer lane");
     assert!(
