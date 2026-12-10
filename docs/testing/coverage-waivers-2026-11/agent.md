@@ -1597,21 +1597,26 @@ code and fail this.
 cannot be opened at all). Producing it means making SQLite unopenable between two adjacent statements;
 that attempt was not made this round, so the rows are left dark rather than waived on a story.
 
-**Measurement.** `DA:0` 1792 → **1784**; `session_lifecycle.rs` closed 7 `[797-803]`, opened 0. The
-band moved too (`mcp_storage.rs:655` opened, `maintenance.rs:141,142,144` closed and `154` opened) in
-files this round did not touch, so **this round's attributable count is 7**.
+**Measurement.** `DA:0` 1792 → **1784** on the round's base (`83afce04b`); `session_lifecycle.rs`
+closed 7 `[797-803]`, opened 0. The band moved too (`mcp_storage.rs:655` opened,
+`maintenance.rs:141,142,144` closed and `154` opened) in files this round did not touch, so **this
+round's attributable count is 7**. On the delivered tree — three upstream commits landed while this
+round ran, moving lines in `lib.rs` and `session.rs` and adding two rows in `database/slow.rs` —
+`final24.info` reads `DA:0` **1788** over 99408 executable rows, with the same seven rows closed and
+zero opened in `session_lifecycle.rs`; the `lib.rs` / `session.rs` pairs are closed 3/opened 3 and
+closed 6/opened 6, i.e. the same rows after the shift.
 
 **Gate.** `fmt --check` rc=0, `clippy --all-targets -D warnings` rc=0 (Homebrew cargo 1.96.0), plain
 `--lib` **3303 passed / 0 failed / 7 ignored / 175.52 s / rc=0**; instrumented `lib_bins` 3303 passed /
 168.53 s / rc=0. The first `fmt --check` failed inside the new test (a wrapped comment), fixed before
 the second pass — which is why the recorded gate run is the second one.
 
-## Waived (251 rows, re-derived from `base24.info`)
+## Waived (251 rows, re-derived from `final24.info`)
 
 The header number is no longer the sum of the `lines` column: it is what the two checkers read out of
 the lcov. `waiver-check.py` re-derives **244** dark rows across W1–W22 and `arms-check.py`
-re-derives **7** for the assertion-arm class (row 11), so 244 + 7 = **251** of 1784 `DA:0` rows are
-exempted on macOS and **1533** are open. Round 24 added no waiver: its seven rows were closed by a test
+re-derives **7** for the assertion-arm class (row 11), so 244 + 7 = **251** of 1788 `DA:0` rows are
+exempted on macOS and **1537** are open. Round 24 added no waiver: its seven rows were closed by a test
 instead. Round 23 added W22 (8 rows, brace/continuation attribution); the three rows it deliberately
 left dark are named in its section. Round 22 pruned 24 rows that landed tests now cover (a waiver
 a test disproves is withdrawn) and added W21 (8 rows), so "declared" and "dark" are now the same set —
