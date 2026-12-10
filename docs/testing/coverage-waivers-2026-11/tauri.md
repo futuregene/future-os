@@ -2151,3 +2151,163 @@ Machine gate: `bash coverage/2026-12/tauri/verify-round.sh coverage/2026-12/taur
 - `lib.rs`'s callbacks the mock runtime never delivers (§14.3), the startup-failure arms, and the test
   fixtures' own `assert!`/`panic!` messages.
 - `remote_peer.rs` 21, by decision (§16.5), owned by the host lane.
+## 17. Round 21 (2026-12-10) — the `Blocked` arm was filed `C` and is not `C`, and the busy region is now pinned by measurement instead of by argument
+
+### 17.1 Baseline
+
+`before`: **530 `DA:0` / 14 864 executable** (96.434 %, 30 files with a miss), measured on this
+round's start commit (`bad4bec1b`, round 20's merge) with
+`bash coverage/2026-12/tauri/r12/measure.sh before 70 45 1` — the installed-app knob **on**, which is
+what makes it comparable to round 20's 529; the first run of the day forgot it and read 573 (kept as
+`before-da0-noinstalledapp.txt`, not used here).
+
+### 17.2 What moved
+
+`final`: **523 `DA:0` / 14 874 executable** (96.484 %, 29 files with a miss).
+`da0diff.py … --base bad4bec1b` and the line-set diff (`da0lines.py before.info final.info`):
+**cleared 7, newly dark 0**.
+
+| lines | from |
+|---|---|
+| `scheduler/mod.rs` 79-81 | the new signed-in catalogue case (§17.5) |
+| `agent_supervisor.rs` 415, 416 (and 412-414, 417-418 in any run without the new phase) | the stub endpoint (§17.3) |
+| `agent_supervisor.rs` 108, 567 | run-to-run: dark in `before`, `DA>0` in both `final` runs on the same source — the same fluctuation §9.2 records |
+
+The phase's own contribution is **7 lines**, isolated by the round's first final (`final-v1.info`, the
+same tree without it): `agent_supervisor.rs` 119 → **112**, its whole `Blocked` arm dark there. Against
+`before` the same phase shows as 2, because `before`'s run happened to catch a transient `Blocked` look
+at 412-414/417-418 — precisely the nondeterminism the phase replaces. Executable lines moved
+14 864 → 14 874: the stub's two-method `FutureAgent` impl and the phase body, nothing else.
+
+### 17.3 `agent_supervisor.rs` 412-418 — §10.4's class was wrong, and the fixture is not a seam
+
+§10.4 filed 415-416 `C` with a mechanism that was already correct — *"an Agent that answers the RPC and
+fails the readiness handshake"* — and concluded that the driver cannot manufacture it. The state was
+looked for in the *Agent*; it lives in the *endpoint*:
+
+- `read_readiness` maps tonic's `UNIMPLEMENTED` on `get_agent_readiness` to
+  `ConnectionError::Incompatible` (`packages/rpc/src/connection.rs:236-241`), and
+  `classify_selection` turns every refusal that is neither transport-level nor an instance-lock yield
+  into `LocalAgentState::Blocked` (`packages/rpc/src/supervision.rs:170`). A foreign or stale service
+  on the endpoint is that state.
+- `exercise_agent_blocked_wait` (`desktop/src-tauri/tests/gui_main_thread_drive/body.rs`) serves a
+  `future_agent_server::FutureAgent` stub in-process whose `execute_command` returns
+  `Status::unimplemented`, then diverts `FUTURE_AGENT_GRPC_ADDR` to it for at most 20 s — the same
+  lever §16.6's busy phase uses (`host/src/agent_client.rs:106` re-reads the variable on every look).
+  No product change, no seam: the stub is in the test target, and the real Agent keeps serving on its
+  own endpoint.
+- Measured (`final-run3.log`, leg1): `blocked=true warns=2 phase=Ready`. `warns=2` is **one** log line:
+  the `warn!` carries the reason twice (field `%reason` and the message `{reason}`).
+- The rate-limit path is a separate line: 417 (`}` after `last_notice = Some(now)`) is only counted
+  when the body is *skipped*, so the phase holds the refusal across a second look (6 s). Measured:
+  `final-v2` 113 → `final-v3` 112 with 417 the only line that moved.
+- Control: 430-431/436-438 — the **other** Blocked-shaped notice, `recovery_requires_restart` — stay
+  dark, so what the phase exercises is this arm's predicate, not "a log line near it".
+
+So the class becomes **A**, measured. This is the third measured correction of a class in this ledger
+(after §12.3 and §15.3's attribute lines), and the first where the class was wrong because a *fixture*
+was assumed impossible rather than because a line's own record was misread.
+
+### 17.4 §16.6, pinned: the busy region keeps `C`, now with a measurement behind it
+
+§16.6 named the fixture a future round would need. The round built the first two halves and measured
+the third to be absent:
+
+- **owned**: the driver's embedded Agent, `AgentHost::phase()` reports it running.
+- **probe unconfirmed**: a loopback listener that accepts and never answers gives
+  `state=unresponsive detail="Agent readiness could not be verified: … Timeout expired …; local startup
+  is forbidden" failures=3 lost_for_ms≈19 523` (`ReadinessLoss::confirmed`, supervision.rs:185-195).
+- **work in flight**: absent, measured twice — `wait=false`, `owned_work_reading()` = `Idle` →
+  `NotBusy` → the same look goes on to `Agent recovery: the Agent is gone; starting a replacement
+  (attempt 1/3)`.
+
+Two mechanisms the ledger had assumed are now measured and recorded so they are not re-derived:
+`stream_events`' `WorkGuard` is dropped when the function returns (not tied to the stream), so **an
+open streaming RPC does not make `activity_snapshot()` report busy**; and `recover()` blocks the
+starting thread, so in the `owned && handle == None` window (`Err("Agent is still starting")` →
+`Unknown`) the loop never reaches a look. What would produce work in flight is a run inside the driver
+process — i.e. a model provider there — which is a product seam this campaign has not approved.
+
+The 16 + 7 + 3 lines stay `C`. What changed is the status of the judgement: from "the state cannot be
+built" (a claim) to "two of three halves are built and the third is a run" (a measurement). Positive
+control unchanged: `BusyWatch`'s own cases pin `Wait`/`Stalled`/`NotBusy`; what is unmeasured is the
+loop's rendering of them.
+
+### 17.5 The audit: every one of the 523 dark lines has a class
+
+Checked file by file against the sections that enumerate them; six files had lines that no section had
+judged, or whose judgement had been implicit. **No `OPEN` line remains** (`remote_peer.rs` 21 is a
+decision, §16.5, owned by the host lane), and **no `B` line remains**: the `_via` extension approved in
+§16.3 was the last form a seam could take here, and it is applied.
+
+| file | dark | class | evidence |
+|---|---:|---|---|
+| `commands/update.rs` | 172 | `C` / `T1` / product decision | §2.8's groups (187 then; later rounds closed 15), §10.2, §16.4 |
+| `agent_supervisor.rs` | 112 | `C` | §10.4 (busy 16+7, give-up 35, `is_stopping` 1, spell end 3, cleanup 5, older groups), §17.3/§17.4 |
+| `terminal/server.rs` | 66 | `C` (product failure arms) + `W-fixture` | §13.7 |
+| `lib.rs` | 33 | `C` / `T4` | §14.3, §16.3 |
+| `commands/history_transfer.rs` | 29 | `C` + `W-fixture` (18 tracing field lines) | §13.2, §15.3 |
+| `commands/remote_peer.rs` | 21 | decision — host lane | §16.5 |
+| `skills_bootstrap.rs` | 11 | `C` | §11.3, §13.6 |
+| `commands/update_journal.rs` | 10 | `C` (+ 968 judged here: the `cfg!(windows)` half, control 970) | §11.3, §17.5 |
+| `commands/files.rs` | 8 | `C` (tests' own `panic!`/`unreachable!` closures) | §11.3 |
+| `commands/debug.rs` | 8 | `C` (`App::restart() -> !`) | §13.5 |
+| `desktop_shutdown.rs` | 7 | `C` (`cfg(all(gui, not(test)))`) | §11.3 |
+| `commands/app.rs` | 7 | `C` (mock-runtime handle) | §12.3 |
+| `commands/remote.rs` | 5 | `C` (`#[tauri::command]` attribute lines) | §12.2 |
+| `tasks.rs` | 4 | `C` (`T5`: `panic!` + its arguments) | §15.2 |
+| `main.rs` | 3 | `C` (update-worker dispatch) | §12.2 |
+| `launch.rs` | 3 | `C` (a TTY is not a fixture) | §11.3 |
+| `commands/login.rs` | 3 | `C` (9 attribute; 228/244 `matches!(` macro lines, the assertion itself runs) | §17.5 |
+| `commands/agent.rs` | 3 | `C` (5/651 attribute; 88 a very short run's race) | §15.3, §17.5 |
+| `menu.rs` | 2 | `C` (`?` regions) | §15.2 |
+| `gui_session.rs` | 2 | `C` (100 background session; 205 fixture guard) | §17.5 |
+| `commands/update_recovery.rs` | 2 | `C` (`capture()` hashes the build tree; the other is a test's `assert!` argument) | §15.2 |
+| `commands/update_process.rs` | 2 | `C` (85 silent-exit arm, control 86; 268 an `assert!` argument) | §17.5 |
+| `commands/threads.rs` | 2 | `C` (tracing macro heads) | §13.3 |
+| `commands/runs.rs` | 2 | `C` (tracing macro heads) | §13.3 |
+| `commands/review.rs` | 2 | `C` (`#[tauri::command]` attribute lines) | §17.5 |
+| `license.rs` | 1 | `C` (network-bound `warn!`) | §11.3 |
+| `commands/update_macos.rs` | 1 | `C` (285, the `)?)` error region) | §17.5 |
+| `commands/skills.rs` | 1 | `C`, measured (a zero-argument command accepts any body) | §15.2 |
+| `commands/ipc_harness.rs` | 1 | `C` (the other platform's spelling) | §15.2 |
+
+The 17 lines judged for the first time in this round, with what was read to judge them:
+
+- `scheduler/mod.rs` 79-81 — **A, and written**: `run_models_job`'s round had no case that takes the
+  signed-in branch. `a_signed_in_catalogue_round_asks_the_bridge_and_reports_its_answer` sets
+  `crate::auth_store::set_future_login("sekret", "127.0.0.1:1/api")` under the existing `HomeGuard`,
+  runs one round, and asserts the reported outcome — three lines, three covered.
+- `commands/agent.rs` 5, 651 — attribute lines (`C`, §15.3's shape); 88 — `let _ = channel.send(())`
+  in a race only a run shorter than the subscription can produce (`C`).
+- `commands/login.rs` 9 (attribute), 228/244 (`matches!(` region lines whose assertion does execute).
+- `commands/review.rs` 12/24 — attribute lines of `async` commands (the shape §15.3 measured).
+- `commands/update_process.rs` 85 (the "helper exited silently" arm; 86, its sibling, is covered) and
+  268 (`started.elapsed()`, an `assert!` argument).
+- `gui_session.rs` 100 (a session classified `Background` — the classifier's input needs a run record
+  the mock does not model) and 205 (a fixture's early return).
+- `commands/update_macos.rs` 285 — the `?` region of a `)?)` whose success half is on the line above.
+- `commands/update_journal.rs` 968 — the Windows half of a `cfg!(windows)` runtime branch (control 970).
+
+### 17.6 Gates
+
+`bash coverage/2026-12/tauri/r12/gates.sh` (`gates.log`, `gate-*.log`) — all six `exit=0`:
+`cargo fmt -p futureos --check`; clippy with `--features test-support` and with
+`--no-default-features --features test-support`, both `--all-targets -- -D warnings`; `cargo test
+--lib` **403 passed** (guarded leg) and **27 passed** (headless); the driver target **0**.
+
+`tonic` and `tokio-stream` were added to the crate's **dev**-dependencies for the stub; they are
+workspace-pinned versions already compiled for the agent, so the headless leg gains build time but no
+code, and the shipped binary gains neither.
+
+Machine gate: `bash coverage/2026-12/tauri/verify-round.sh coverage/2026-12/tauri/r12 530 523 14874`.
+
+### 17.7 What is still not measured
+
+- `update.rs`'s product-decision blocks (§2.8.1) and `update_adapters.rs`'s flow — unchanged: the
+  `.app` fixture of §16.4 runs the wrappers, not the packaging path.
+- `agent_supervisor.rs`'s busy region and give-up episode — §17.4's measurement, `C`.
+- `lib.rs`'s callbacks the mock runtime never delivers (§14.3) and its startup-failure arms.
+- `remote_peer.rs` 21 — §16.5's decision, host lane.
+- `terminal/server.rs` 553 — the ±1 line: dark in this `final`, covered in `final-v1` and in `before`;
+  the lane's total is quoted with it dark (66 in this file).
