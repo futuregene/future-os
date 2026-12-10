@@ -1548,3 +1548,6 @@ mod ownership_tests;
 
 #[cfg(test)]
 mod reconnect_tests;
+
+#[cfg(test)]
+mod transfer_tests;

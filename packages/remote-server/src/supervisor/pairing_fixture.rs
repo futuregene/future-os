@@ -212,10 +212,7 @@ impl Phone {
     /// a device would read — and the reason a test that asserted on the raw
     /// bytes would be asserting about ciphertext.
     pub fn open_published(&mut self, subject: &str, published: &[u8]) -> Value {
-        let plain = self
-            .channel
-            .open(subject, published)
-            .expect("the published packet opens on the device's channel");
+        let plain = self.open_published_bytes(subject, published);
         // A packet worth compressing travels compressed inside the sealed
         // record, so this is the same inflate every real reader does.
         let plain = future_remote_protocol::json::plain_json_bytes(&plain)
@@ -223,18 +220,37 @@ impl Phone {
         serde_json::from_slice(&plain).expect("the opened packet is JSON")
     }
 
+    /// [`Phone::open_published`] without the JSON step.
+    ///
+    /// A download chunk is bytes, not a document: the lane carries the file's
+    /// content raw, and the only thing between it and the disk is the seal.
+    pub fn open_published_bytes(&mut self, subject: &str, published: &[u8]) -> Vec<u8> {
+        self.channel
+            .open(subject, published)
+            .expect("the published packet opens on the device's channel")
+    }
+
     /// One sealed request on `p.<pair>.cmd.<lane>`, answered by the command loop.
     pub async fn request(&mut self, lane: &str, command: Value) -> Value {
         let subject = format!("p.{}.cmd.{}", self.pair_id, lane);
         let plain = serde_json::to_vec(&command).expect("the command serializes");
+        self.request_on(&subject, &plain).await
+    }
+
+    /// One sealed request on any subject, for the lanes that are not commands.
+    ///
+    /// The transfer lane carries raw chunk bytes rather than a JSON command, so
+    /// it cannot go through [`Phone::request`]; everything else about the round
+    /// trip — the seal, the reply context, the open — is the same.
+    pub async fn request_on(&mut self, subject: &str, plain: &[u8]) -> Value {
         let wire = self
             .channel
-            .seal(&subject, &plain)
-            .expect("seal the command");
-        let context = future_remote_crypto::reply_context(&subject, &wire).expect("reply context");
+            .seal(subject, plain)
+            .expect("seal the request");
+        let context = future_remote_crypto::reply_context(subject, &wire).expect("reply context");
         let response = self
             .client
-            .request(subject, wire.into())
+            .request(subject.to_string(), wire.into())
             .await
             .expect("the desktop answers the command");
         let plain = self
@@ -243,8 +259,50 @@ impl Phone {
             .expect("open the reply");
         serde_json::from_slice(&plain).expect("the reply is JSON")
     }
+
+    /// One sealed publish with no reply subject: the shape a fire-and-forget
+    /// writer uses, and the only way to reach the lane's no-answer branch.
+    pub async fn publish_on(&mut self, subject: &str, plain: &[u8]) {
+        let wire = self
+            .channel
+            .seal(subject, plain)
+            .expect("seal the publish");
+        self.client
+            .publish(subject.to_string(), wire.into())
+            .await
+            .expect("publish to the fixture broker");
+    }
 }
 
 fn handshake_subject(pair_id: &str) -> String {
     format!("p.{pair_id}.cmd.handshake")
+}
+
+/// A current pairing record and the identity a device redeems it with.
+///
+/// One device on one desktop: the shape every lane test starts from, kept here
+/// so a test that is about a lane rather than about pairing does not restate it.
+pub fn pairing(
+    broker: &FakeBroker,
+    pair_id: &str,
+    desktop_id: &str,
+) -> (crate::PairingCreds, secure::PairingIdentity) {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs() as i64)
+        .unwrap_or_default();
+    let identity = secure::PairingIdentity::new(now + 600).expect("a pairing identity");
+    let creds = crate::PairingCreds {
+        handshake_version: 2,
+        secure: Some(identity.clone()),
+        pair_id: pair_id.to_string(),
+        desktop_id: desktop_id.to_string(),
+        nkey_seed: nkeys::KeyPair::new_user().seed().expect("a user seed"),
+        user_jwt: "fixture.jwt".to_string(),
+        nats_url: broker.url().to_string(),
+        nats_ws_url: "ws://127.0.0.1:1".to_string(),
+        jwt_expires_at: now + 3600,
+        control_url: None,
+    };
+    (creds, identity)
 }
