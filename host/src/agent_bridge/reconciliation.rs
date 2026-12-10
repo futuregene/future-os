@@ -1754,6 +1754,63 @@ mod settled_run_tests {
         );
     }
 
+    /// The scan's three Agent-side refusals: an endpoint nothing answers on, a
+    /// transport error, and an Agent that answers `success: false`.
+    ///
+    /// All three look identical from the store's side — rows that are not
+    /// terminal — and none of them is evidence that a prompt died. The Agent may
+    /// still own the run, so every row is left exactly as it was rather than
+    /// settled on a refusal that says nothing about the work.
+    #[tokio::test]
+    async fn an_agent_that_refuses_the_scan_leaves_the_queue_alone() {
+        let home = TestHome::new("settle-queued-agent-refusals");
+        let workspace = seed_workspace(home.path(), "ws");
+        // The mock guard is also the process-wide lock every test that drives the
+        // shared channel holds, so moving the endpoint below cannot race another
+        // test's connection. The endpoint is restored before this test returns.
+        let mock = mock_agent();
+        let endpoint = std::env::var("FUTURE_AGENT_GRPC_ADDR").expect("mock endpoint");
+        let status = |id: &str| store::get_run(id).expect("get run").expect("exists").status;
+
+        // (a) Nothing listens: `connect_agent` fails before any request exists.
+        let unreachable = seed_thread(&workspace.id, Some("sess-unreachable-agent"));
+        let queued = seed_run(&unreachable.id);
+        std::env::set_var("FUTURE_AGENT_GRPC_ADDR", "http://[::1");
+        settle_queued_runs("sess-unreachable-agent", &unreachable.id).await;
+        std::env::set_var("FUTURE_AGENT_GRPC_ADDR", &endpoint);
+        assert_eq!(
+            status(&queued.id),
+            "running",
+            "an endpoint nothing answers on is not a verdict about the prompt"
+        );
+
+        // (b) The connection is refused in transport: same conclusion.
+        let transport = seed_thread(&workspace.id, Some("sess-transport-refused"));
+        let queued = seed_run(&transport.id);
+        mock.push(
+            "get_state",
+            Reply::Status(tonic::Code::Unavailable, "agent is down"),
+        );
+        settle_queued_runs("sess-transport-refused", &transport.id).await;
+        assert_eq!(
+            status(&queued.id),
+            "running",
+            "a transport error carries no acknowledgement to settle from"
+        );
+
+        // (c) The Agent answers, and answers "no": it named no ack, so there is
+        // nothing to settle the row from either.
+        let refusing = seed_thread(&workspace.id, Some("sess-answer-refused"));
+        let queued = seed_run(&refusing.id);
+        mock.push("get_state", Reply::Reject("no session".to_string()));
+        settle_queued_runs("sess-answer-refused", &refusing.id).await;
+        assert_eq!(
+            status(&queued.id),
+            "running",
+            "a refused state read is not an empty acknowledgement list"
+        );
+    }
+
     /// An ack whose state this build does not know is not folded into any of the
     /// four it does: a newer Agent naming a fifth outcome must leave the row
     /// where it is, to be settled once both ends agree on what it means.
