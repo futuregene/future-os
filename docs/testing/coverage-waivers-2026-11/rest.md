@@ -1656,6 +1656,164 @@ python3 target/cov12/cfg_audit.py target/cov12/final.info . remote-client/src,re
 python3 target/cov12/final_classes.py                             # the table above
 ```
 
+## 4.15 Round 13: the B class, closed to twenty-one
+
+Round 13 was given the **B** class — the rows §4.14 named by *state* rather
+than by line, "reachable with today's fixtures, just not written yet" — and
+closed 74 of them. (That table claims 92 rows; summed row by row it is 95, so
+the measured number is the one this round uses.) The twenty-one that are left are
+not work: three cannot be reached by any deployment (§4.15.3), and eighteen need
+a race against a stop, a broker that dies mid-handoff or a delivery in flight,
+which is the class this lane has always called EE instead of manufacturing.
+
+| snapshot | lane | `packages/remote-client` | `packages/remote-server` |
+|---|---:|---:|---:|
+| before (`cb558bdd9`) | **1518** / 53 676 | **231** / 3 205 | **515** / 7 653 |
+| after | **1444** / 53 676 | **210** / 3 205 | **462** / 7 653 |
+| delta | −74 | −21 | −53 |
+
+The before snapshot is this worktree's own (`target/cov13/before.info`, clean
+`target/llvm-cov-target`, 431 s, exit 0): `packages/remote-server` reads 515 here
+where round 12's ledger quoted 514, which is the size of one run's scheduling
+noise on a crate with this many spawned tasks (round 5 measured the same effect
+across commits). Every comparison below is within this round.
+
+The denominators do not move within this round: nothing was added to or deleted
+from product code. They are smaller than round 12's quoted ones (client 3 437,
+lane 54 165) because `cb558bdd9` reclassifies `#[cfg(all(test, not(miri)))]` as
+test-only — the client's `session.rs` test module was the 230-line bulk of it.
+
+### 4.15.1 What closed, by state
+
+**Client — 21 rows, four states.**
+
+| file:rows | n | state driven |
+|---|---:|---|
+| `transfer.rs` 179–181 | 3 | an upload chunk the host *refuses*: the failure is recorded on the session (`record_transfer_failure`) and the chunk is not counted as stored |
+| `transfer.rs` 212–213 | 2 | a pull answered without its chunk: three pulls and no `chunk.2`, inside the lane's own stall window |
+| `transfer.rs` 409–413 | 5 | a download whose bytes are short of the declared size (`remote_download_size_mismatch:8:4`) |
+| `transfer.rs` 523–526, 528 | 5 | `finish_download` refused after the transfer started: the cancel is sent and the error reaches the caller (`527` is the arm's closing brace — SE) |
+| `tasks.rs` 57, 59, 85–87 | 5 | a task whose future panics: the completion watch reports `remote_client_task_panicked`, the panic is resumed for the joining side |
+| `runtime.rs` 1267 | 1 | `on_transport_failure` removes `live` without bumping the epoch, so the transfer retry's `check_transfer` meets the `peer_not_connected` guard |
+
+The transfer tests drive the real `Client::download` / `upload` through the
+fixture's new `chunk_refusal` and `stall_chunk` hooks, and the socket-death test
+shuts the broker down under a live upload — the error the caller sees is the
+transport's, and no later chunk is published.
+
+**Server — 53 rows, five states.**
+
+| file:rows | n | state driven |
+|---|---:|---|
+| `tasks.rs` 57–58, 81–83 | 5 | the same three endings plus a native job unwinding |
+| `events/coalesce.rs` 275–277, 279, 301, 327–336 (+`224`) | 16 | same-offset fragments (three shapes), a stall that merges a range, a fragment with no `content_first_idx` |
+| `commands.rs` 710 | 1 | a first secure pairing arriving while the control pointer names a device nobody serves: `standby` is announced to the stale holder, then `active` |
+| `supervisor/start.rs` 69, 202, 295, 338, 429–436, 583, 656–660, 675, 736, 864, 990, 1010–1014 (6), 1077, 1105, 1177, 1185 | 32 | the slot plan, the watcher and the browser surface (§4.15.2) |
+
+`tasks.rs` 91–93 stay dark: `Completion::drop` `send_replace`s a terminal outcome
+before it drops the sender, so `status.changed()` cannot observe a closed watch.
+That argument is round 12's and this round re-checked it — the row is not B.
+
+### 4.15.2 The start arms, named by the state that reaches them
+
+`supervisor/start.rs` went 75 → 45 dark. The ten tests behind that are the whole
+of `slot_plan_tests.rs` plus three in `start_recovery_tests.rs`, and each one is a
+state a desktop is actually in:
+
+- **the invitation on screen** (§4.14 called it "a carried invitation on the slot
+  plan"): a start that re-reads the book keeps serving the pending invitation —
+  its code, its expiry, and *its identity*, not the pinned peer identity the book
+  remembers for that `pair_id` (`429–436`). A code that has already expired is
+  not carried (`69`), because it would be refused anyway. The same running slot
+  is what makes a second "add a device" answer with the code already on screen
+  instead of spending a second row of the platform's allowance (`338`, and the
+  assertion is that `invite` was never called).
+- **a start that may not replace** leaves a serving generation alone (`202`), and
+  a slot whose epoch was superseded while the broker was being reached installs
+  nothing (`583`).
+- **the browser surface**: a listener that binds first time is installed by the
+  start (`656–660`, `675`); a replacement retires the listener its predecessor
+  owned (`736`); a second reconnect replaces the listener already installed
+  (`1105`); and a product that is not asked to recover on its own does not arm a
+  retry worker for a failed bind (`1077`).
+- **recovery**: an invitation whose relay went away reports the fault that
+  stopped it (`990`); a rebuild the platform refused forgets the device
+  (`1010–1014`); the start retry stops at a verdict instead of asking again
+  (`864`); the start that finds the relay again consumes the failure episode it
+  left behind (`295`).
+- **the watcher**: it ends on intent (`1177`) or when its generation is gone
+  (`1185`) — never by rebuilding. `1177` needed its test restated: the first
+  version stopped the whole supervisor and measured dark, because a stop aborts
+  the watcher's task before its next lap reaches the flag. The guard is only
+  reachable while the watcher is alive, so the test clears the intent and leaves
+  the state published, which is also what makes the two arms distinguishable.
+
+### 4.15.3 The sixteen that stay OPEN, and the class each is
+
+| file:rows | n | class | evidence |
+|---|---:|---|---|
+| `start.rs` 276–277 | 2 | **C** (unreachable) | `(0, None)` needs a non-empty plan (the empty one returned at 219–224) whose every `start_slot` neither counted nor failed. Impossible: an `Ok` increments `started`, an `Err` sets `failure` |
+| `start.rs` 1154 | 1 | **C** (unreachable) | `pairing::error_code` returns exactly `network`, `server`, `revoked`, `service_authorization`, `account_authorization` (`pairing.rs:28–43`), and all five are named above the catch-all |
+| `start.rs` 621 | 1 | EE | `build_transport` fails only after a successful connect; the transport-build edge is the same one §4.14 lists at `transport.rs:112` |
+| `start.rs` 653, 714 | 2 | EE | the epoch must move *between two commits of one `start_slot`* (the web-owner claim, and the publication after the bind) |
+| `start.rs` 778–779 | 2 | EE | the retirement receipt's subscription must end between the marker's subscribe and its first message |
+| `start.rs` 806 | 1 | EE | a failed fence must find the published generation already replaced or removed — the state-mismatch arm of a stop that lands during the 10 s retirement |
+| `start.rs` 874–875 | 2 | EE | the retry worker must exit with a retryable status *and* the intent cleared in the window between the loop's break and its singleton release |
+| `start.rs` 954 | 1 | EE | `is_stopping()` must flip between `spawn_runtime_reconnect`'s own guard and the re-arm its closure reaches |
+| `start.rs` 1081 | 1 | EE | a second reconnect request must arrive while the first is still binding |
+| `start.rs` 1101 | 1 | EE | the slot must be removed between the bind and the install |
+| `commands.rs` 761, 815 | 2 | EE | `handle_command_singleflight` is private to `commands`; the only route is a delivery in flight while the access epoch moves. Kept as a race, not opened up as a seam |
+| `tasks.rs` 91–93 | 3 | EE | the completion watch is closed by `Completion::drop` only after it `send_replace`s a terminal outcome, so `status.changed()` never sees the closed sender |
+
+That is 21 rows: **3 C, 18 EE**. Nothing was relabelled to make the count look
+smaller; the two C rows were re-audited against the constructor that would have
+to produce them, in the same form §4.14 used for `access_epoch`.
+
+### 4.15.4 Three things the round measured and did not keep
+
+- **The `is_stopping` flip fixture for `954`.** An executor whose `is_stopping()`
+  is true from the second call would encode "admission closed while the rebuild
+  was in flight" deterministically, and it would assert nothing: the guard's only
+  effect is *not* spawning a watch, and no device can observe a watch that does
+  not exist. Measured, rejected, reclassified EE.
+- **A catalog-pause construction for `806`.** Pausing a business read to hold the
+  retiring command lane open long enough to remove the slot would produce the
+  row, but the state it asserts ("a fence that fails after its replacement was
+  already dropped resurrects nothing") is exactly the race EE already names.
+- **The server `tasks.rs` completion-watch arm (91–93).** Re-derived, not
+  written: see §4.15.1.
+
+### 4.15.5 Nothing faked
+
+No `assert!(true)`, no `#[ignore]`, no `--test-threads=1`, no relaxed assertion,
+no product seam added to light a row. The two fixture hooks this round added to
+`remote-client`'s broker fixture (`chunk_refusal`, `stall_chunk`) are states a
+real host produces — a chunk store that refuses a write, a host that parks a pull
+— and each is exercised by a test that asserts bytes a device can observe. No
+`*_for_test` forwarder was deleted (§4.6).
+
+The first full-lane attempt of this round was **refused**: `future-channel`'s
+`channel_bin::terminal_channel_reads_prompts_and_exits_cleanly` — a test that
+spawns the binary and signals it — flaked under instrumentation load (it passes
+in isolation on the same tree). Its numbers were not used; the snapshot below is
+the second, green run.
+
+Recompute (all paths relative to this worktree, both scripts gitignored):
+
+```bash
+export PATH=/Users/geilige/.rustup/toolchains/1.99.1-aarch64-apple-darwin/bin:$PATH
+rm -rf target/llvm-cov-target
+bash target/cov13/lane.sh final                             # -> target/cov13/final.info
+python3 scripts/coverage/line-classes.py --default target/cov13/final.info --repo .
+python3 scripts/coverage/line-classes.py --default target/cov13/final.info --repo . \
+    --filter packages/remote-client
+python3 scripts/coverage/line-classes.py --default target/cov13/final.info --repo . \
+    --filter packages/remote-server
+python3 target/cov13/diffdark.py target/cov13/before.info target/cov13/final.info \
+    packages/remote-client/src packages/remote-server/src          # closed=74 opened=0
+python3 target/cov13/zeros.py target/cov13/final.info remote-server/src/supervisor/start.rs
+```
+
 ## 5. What was deliberately not done
 
 - **No `assert!(true)`, no `#[ignore]`, no `--test-threads=1`, no relaxed
@@ -1739,3 +1897,26 @@ test that closed zero lines because `async-nats` replays subscriptions on
   `FrameAnswer` seam, and this ledger. The snapshots it quotes
   (`target/cov12/{before,final}.info`, `cfg-final.txt`) are gitignored and live
   with the worktree.
+
+- Round 13 did **not** manufacture the thirteen races that would finish the B
+  class. Two of them (`start.rs` 653/714) need the access epoch to move between
+  two commits of one `start_slot`; two (`874–875`) need the intent cleared in the
+  window between a retry's break and its singleton release; one (`954`) needs
+  `is_stopping()` to flip between a reconnect's spawn and its re-arm. A fixture
+  can be built for the last one, and it was rejected: the guard's only effect is
+  not spawning a watch, and no device can observe a watch that does not exist
+  (§4.15.4).
+- Round 13 did **not** re-open `commands.rs`'s singleflight as a seam. Its two
+  guards (761, 815) sit inside a private function whose only caller is the
+  delivery loop; exposing it to reach them would measure the exposure.
+- Round 13 did **not** use the first full-lane snapshot it took. A
+  `future-channel` test that spawns the binary and signals it flaked under
+  instrumentation load, `lane.sh` refused the red run, and the numbers above come
+  from the second run (435 s, exit 0). The same test passes in isolation on the
+  same tree, and nothing in this round touched `channels/`.
+- Round 13's write set was `.worktrees/cov2-rest13`: two new test modules
+  (`slot_plan_tests.rs`, plus the round-12 `tasks_tests.rs` extensions), three
+  tests appended to `start_recovery_tests.rs`, the `remote-client` fixture's two
+  new hooks and its five transfer tests, the coalescer's tests, and this ledger.
+  The snapshots it quotes (`target/cov13/{before,final}.info`, `scoped*.info`)
+  are gitignored and live with the worktree.

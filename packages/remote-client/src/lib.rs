@@ -38,4 +38,7 @@ mod runtime_lane_death_tests;
 mod runtime_push_tests;
 
 #[cfg(all(test, not(miri)))]
+mod tasks_tests;
+
+#[cfg(all(test, not(miri)))]
 mod transfer_broker_tests;

@@ -383,12 +383,18 @@ async fn a_device_with_an_unupgradable_pairing_is_forgotten_when_its_generation_
 struct ValidationExecutor {
     refuse_bind: std::sync::atomic::AtomicBool,
     attempts: std::sync::atomic::AtomicU64,
+    /// Whether a generation that dies is rebuilt. The surface's entries are
+    /// reached from different sides of that switch: `start_slot` retries a
+    /// failed bind through `spawn_web_reconnect`, which does nothing at all
+    /// when the product is not asked to recover on its own.
+    recovery: bool,
 }
 impl Default for ValidationExecutor {
     fn default() -> Self {
         Self {
             refuse_bind: std::sync::atomic::AtomicBool::new(true),
             attempts: std::sync::atomic::AtomicU64::new(0),
+            recovery: true,
         }
     }
 }
@@ -410,7 +416,7 @@ impl TaskExecutor for ValidationExecutor {
             expired_retry: std::time::Duration::from_secs(30),
             transfer_cleanup: std::time::Duration::from_secs(30),
             reply_ttl: std::time::Duration::from_secs(30),
-            automatic_recovery: true,
+            automatic_recovery: self.recovery,
             revoke_cleanup: false,
         }
     }
@@ -604,4 +610,254 @@ async fn a_rebuild_past_its_burst_budget_names_its_slow_retry() {
         "the attempt that spends the cooldown is recorded, not dropped"
     );
     server.shutdown(Duration::from_secs(2)).await.unwrap();
+}
+
+/// A listener that is free when the bridge comes up is installed by the start
+/// itself, and the statuses that follow report it without a warning.
+///
+/// The arm is the ordinary case of the surface — the reason it also needs
+/// asserting is that the *retry* path is the one the restoration test above
+/// drives, and a start that binds first time must not be mistaken for one that
+/// failed and then recovered.
+#[tokio::test]
+async fn a_web_listener_that_binds_first_time_is_installed_by_the_start() {
+    use crate::fake_broker::FakeBroker;
+
+    let broker = FakeBroker::start().await;
+    let host = Arc::new(MemoryHost::default());
+    host.slots
+        .lock()
+        .unwrap()
+        .push(creds_for("pair_web_ok", broker.url()));
+    let executor = Arc::new(ValidationExecutor::default());
+    executor.refuse_bind.store(false, Ordering::Release);
+    let server = Supervisor::new(host.clone(), executor.clone());
+
+    let status = server.start().await.expect("the bridge starts");
+    assert_eq!(status.phase, RemotePhase::Ready, "{status:?}");
+    assert_eq!(
+        status.warning_code, None,
+        "a surface that bound is not a warning: {status:?}"
+    );
+    let (web_task, web_url, web_lan_url) = {
+        let state = server.state.lock().unwrap();
+        let state = state
+            .get("pair_web_ok")
+            .expect("the generation is installed");
+        (
+            state.web_task.is_some(),
+            state.web_url.clone(),
+            state.web_lan_url.clone(),
+        )
+    };
+    assert!(web_task, "the start installed the listener it bound");
+    assert_eq!(web_url.as_deref(), Some("http://127.0.0.1:1/"));
+    assert_eq!(web_lan_url, None, "a loopback-only surface has no LAN url");
+    assert_eq!(
+        server.web_reconnect_attempts.load(Ordering::Acquire),
+        0,
+        "nothing had to be retried"
+    );
+    assert_eq!(
+        server.web_owner.lock().unwrap().as_deref(),
+        Some("pair_web_ok"),
+        "the one listener the process has is owned by this slot"
+    );
+
+    server.stop();
+    server.shutdown(Duration::from_secs(5)).await.unwrap();
+}
+
+/// A start that reaches the relay after failing on the network consumes the
+/// episode it recovered from, exactly once.
+///
+/// The line it writes is the only record that a machine was down and came back;
+/// leaving the episode armed would make the next failure report as a
+/// continuation of a fault that had already ended.
+#[tokio::test]
+async fn a_start_that_finds_the_relay_again_consumes_its_failure_episode() {
+    use super::test_support::RecoveringExecutor;
+    use crate::fake_broker::FakeBroker;
+
+    let broker = FakeBroker::start().await;
+    let host = Arc::new(MemoryHost::default());
+    host.slots
+        .lock()
+        .unwrap()
+        .push(creds_for("pair_episode", broker.url()));
+    host.refresh_answers
+        .lock()
+        .unwrap()
+        .push_back(Err(crate::Error::RemoteTransport(
+            "Failed to connect to NATS: refused".into(),
+        )));
+    let server = Supervisor::new(host.clone(), Arc::new(RecoveringExecutor));
+
+    let failed = server.start().await.expect("a network fault is a status");
+    assert_eq!(failed.phase, RemotePhase::Reconnecting, "{failed:?}");
+    assert_eq!(
+        server.last_error_code.lock().unwrap().as_deref(),
+        Some("network"),
+        "the fault is recorded before the retry"
+    );
+
+    let recovered = server.start().await.expect("the retry starts");
+    assert_eq!(recovered.phase, RemotePhase::Ready, "{recovered:?}");
+    assert_eq!(recovered.warning_code, None, "{recovered:?}");
+    assert!(
+        server.start_failures.recovered().is_none(),
+        "the start that served the device consumed the episode it recovered from"
+    );
+
+    server.stop();
+    server.shutdown(Duration::from_secs(5)).await.unwrap();
+}
+
+/// A replacement takes the listener its predecessor owned with it.
+///
+/// The browser surface is one listener for the process, so the generation that
+/// is being retired is the one holding it. Retiring only its command lane leaves
+/// a surface serving a generation nobody reads — the state in which the page
+/// answers from a bridge that is gone.
+#[tokio::test]
+async fn a_replacement_retires_the_listener_its_predecessor_owned() {
+    use crate::fake_broker::FakeBroker;
+
+    let broker = FakeBroker::start().await;
+    let host = Arc::new(MemoryHost::default());
+    host.slots
+        .lock()
+        .unwrap()
+        .push(creds_for("pair_web_replace", broker.url()));
+    let executor = Arc::new(ValidationExecutor::default());
+    executor.refuse_bind.store(false, Ordering::Release);
+    let server = Supervisor::new(host.clone(), executor.clone());
+
+    let first = server.start().await.expect("the bridge starts");
+    assert_eq!(first.phase, RemotePhase::Ready, "{first:?}");
+    let first_generation = server
+        .state
+        .lock()
+        .unwrap()
+        .get("pair_web_replace")
+        .map(|state| state.generation_id)
+        .expect("a generation is installed");
+
+    // The switch is off and on again: a full start, which replaces the binding
+    // generation rather than reusing it.
+    let second = server.start().await.expect("the replacement starts");
+    assert_eq!(second.phase, RemotePhase::Ready, "{second:?}");
+    let (generation, web_task) = {
+        let state = server.state.lock().unwrap();
+        let state = state
+            .get("pair_web_replace")
+            .expect("the replacement is installed");
+        (state.generation_id, state.web_task.is_some())
+    };
+    assert_ne!(generation, first_generation, "the generation was rebuilt");
+    assert!(
+        web_task,
+        "the browser surface came back with the replacement, not only with the first generation"
+    );
+    assert_eq!(executor.attempts.load(Ordering::Acquire), 2);
+
+    server.stop();
+    server.shutdown(Duration::from_secs(5)).await.unwrap();
+}
+
+/// A failed listener is not retried by a product that is not asked to recover on
+/// its own: the warning is the answer, and no worker is armed behind it.
+#[tokio::test]
+async fn a_failed_listener_is_not_retried_without_automatic_recovery() {
+    use crate::fake_broker::FakeBroker;
+
+    let broker = FakeBroker::start().await;
+    let host = Arc::new(MemoryHost::default());
+    host.slots
+        .lock()
+        .unwrap()
+        .push(creds_for("pair_web_manual", broker.url()));
+    let executor = Arc::new(ValidationExecutor {
+        recovery: false,
+        ..ValidationExecutor::default()
+    });
+    let server = Supervisor::new(host.clone(), executor.clone());
+
+    let status = server.start().await.expect("the bridge starts");
+    assert_eq!(status.phase, RemotePhase::Ready, "{status:?}");
+    assert_eq!(
+        status.warning_code.as_deref(),
+        Some("web_bind"),
+        "the surface is still missing, and the page is told so"
+    );
+    assert_eq!(
+        server.web_reconnect_attempts.load(Ordering::Acquire),
+        0,
+        "no retry worker was armed"
+    );
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(
+        executor.attempts.load(Ordering::Acquire),
+        1,
+        "and the listener was not asked for a second time"
+    );
+
+    server.stop();
+    server.shutdown(Duration::from_secs(5)).await.unwrap();
+}
+
+/// A second reconnect request replaces the listener that is already installed
+/// instead of leaving a second one behind.
+///
+/// The surface is one listener per process: two of them would fight for the port
+/// and the loser's page would answer nothing while the status still says the
+/// browser client is up.
+#[tokio::test]
+async fn a_second_web_reconnect_replaces_the_listener_already_installed() {
+    use crate::fake_broker::FakeBroker;
+
+    let broker = FakeBroker::start().await;
+    let host = Arc::new(MemoryHost::default());
+    host.slots
+        .lock()
+        .unwrap()
+        .push(creds_for("pair_web_twice", broker.url()));
+    let executor = Arc::new(ValidationExecutor::default());
+    executor.refuse_bind.store(false, Ordering::Release);
+    let server = Supervisor::new(host.clone(), executor.clone());
+    let status = server.start().await.expect("the bridge starts");
+    assert_eq!(status.phase, RemotePhase::Ready, "{status:?}");
+
+    server.spawn_web_reconnect("pair_web_twice".to_string());
+    let mut waited = 0;
+    while waited < 200 && server.web_reconnect_running.load(Ordering::Acquire) {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        waited += 1;
+    }
+    assert!(
+        !server.web_reconnect_running.load(Ordering::Acquire),
+        "the reconnect finished"
+    );
+    assert_eq!(
+        executor.attempts.load(Ordering::Acquire),
+        2,
+        "the listener was rebuilt"
+    );
+    let (web_task, web_url) = {
+        let state = server.state.lock().unwrap();
+        let state = state
+            .get("pair_web_twice")
+            .expect("the generation still serves");
+        (state.web_task.is_some(), state.web_url.clone())
+    };
+    assert!(web_task, "one listener is installed, not none");
+    assert_eq!(web_url.as_deref(), Some("http://127.0.0.1:1/"));
+    assert_eq!(
+        server.web_owner.lock().unwrap().as_deref(),
+        Some("pair_web_twice"),
+        "and the slot still owns it"
+    );
+
+    server.stop();
+    server.shutdown(Duration::from_secs(5)).await.unwrap();
 }
