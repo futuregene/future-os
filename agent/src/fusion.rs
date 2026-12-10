@@ -2951,3 +2951,95 @@ mod inner_tool_scope_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod continuation_tests {
+    use super::*;
+    use crate::llm::schema::ModelRequest;
+    use crate::types::{AgentMessage, ContentBlock};
+
+    /// The run loop marks the segment it cut for output-limit continuation by
+    /// naming the assistant entry on the last user message it appended.
+    fn request(turn: AgentMessage) -> ModelRequest {
+        let mut metadata = serde_json::Map::new();
+        metadata.insert(
+            REASONING_CONTINUATION_ENTRY.to_string(),
+            Value::String("entry-1".into()),
+        );
+        ModelRequest {
+            model: "model-a".into(),
+            system_prompt: String::new(),
+            messages: vec![
+                turn,
+                AgentMessage {
+                    role: "user".into(),
+                    content: vec![ContentBlock::text("continue the answer")],
+                    metadata: Some(metadata),
+                    ..Default::default()
+                },
+            ],
+            tools: Vec::new(),
+        }
+    }
+
+    fn assistant(content: Vec<ContentBlock>) -> AgentMessage {
+        let mut metadata = serde_json::Map::new();
+        metadata.insert(
+            AgentMessage::JOURNAL_ENTRY_ID_KEY.to_string(),
+            Value::String("entry-1".into()),
+        );
+        AgentMessage {
+            role: "assistant".into(),
+            content,
+            metadata: Some(metadata),
+            ..Default::default()
+        }
+    }
+
+    /// A reasoning-only turn is the one segment a continuation re-sends as
+    /// bounded text. A turn that also called a tool keeps its thinking in the
+    /// provider's native format (a thinking API refuses that round trip with a
+    /// 400), and a turn that spoke to the user is not a cut segment at all.
+    #[test]
+    fn only_a_reasoning_only_turn_is_replayed_as_bounded_text() {
+        let mut reasoning_only = request(assistant(vec![ContentBlock::reasoning(
+            "weigh the two parsers",
+            Default::default(),
+        )]));
+        assert_eq!(
+            take_continuation_reasoning(&mut reasoning_only),
+            Some((0, "weigh the two parsers".to_string())),
+            "a reasoning-only turn is the segment the continuation needs"
+        );
+
+        let mut tool_round_trip = request(assistant(vec![
+            ContentBlock::reasoning("call the reader", Default::default()),
+            ContentBlock::tool_call("call-1", "read", json!({"path": "a"}), Default::default()),
+        ]));
+        assert_eq!(
+            take_continuation_reasoning(&mut tool_round_trip),
+            None,
+            "tool-bound thinking already travels in the provider's native format"
+        );
+
+        let mut spoken = request(assistant(vec![
+            ContentBlock::reasoning("decide", Default::default()),
+            ContentBlock::text("an answer already given"),
+        ]));
+        assert_eq!(
+            take_continuation_reasoning(&mut spoken),
+            None,
+            "a turn with visible text is not a cut segment to re-send"
+        );
+
+        let mut blank = request(assistant(vec![ContentBlock::reasoning(
+            " \n",
+            Default::default(),
+        )]));
+        assert_eq!(
+            take_continuation_reasoning(&mut blank),
+            None,
+            "blank reasoning carries nothing to replay"
+        );
+    }
+}

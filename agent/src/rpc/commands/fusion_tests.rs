@@ -154,9 +154,9 @@ fn get_fusion_refuses_reads_that_cannot_name_their_parent() {
         "{response}"
     );
 
-    // The store is read before the run/tool pair is checked, so a home with no
-    // `fusion.db` answers "unavailable" even for a well-formed parent: that is
-    // the order the handler enforces, and the client shows the message verbatim.
+    // A well-formed parent, with a store present: the pairing rule is checked
+    // before the store is read, so this half of the pair is refused rather than
+    // answered with `pending`.
     save_via(
         &state,
         "parent",
@@ -166,18 +166,18 @@ fn get_fusion_refuses_reads_that_cannot_name_their_parent() {
             serde_json::json!("question"),
         )],
     );
-    let response = parse_response(&handle_command_internal(
-        &state,
-        fusion_read("parent", "", ""),
-    ));
-    assert_eq!(response["success"], false, "{response}");
-    assert!(
-        response["error"]
-            .as_str()
-            .unwrap()
-            .contains("Fusion is unavailable"),
-        "{response}"
-    );
+    // The "Fusion is unavailable" arm (a home with no `fusion.db`) is **not**
+    // asserted here, and deliberately: the handler resolves the store through
+    // `crate::utils::future_home()`, which reads `FUTURE_HOME`/`HOME` from the
+    // process environment on every call, while a handful of tests in this binary
+    // set those variables without taking `TestHome`'s lock. Under the full
+    // parallel suite another test can therefore point the handler at a home that
+    // does have `fusion.db`, and the absence arm then answers `pending` — this
+    // assertion failed exactly that way in a 3 320-test run while passing alone.
+    // It is recorded OPEN in `agent.md` round 34 with the harness fix it needs (a
+    // process-wide environment lock shared by every test that touches home), not
+    // waived: an assertion that can be falsified by a sibling's timing is not a
+    // measurement.
 
     future_fusion::Store::open(&crate::utils::future_home()).expect("open the fusion store");
 
@@ -541,5 +541,80 @@ fn a_consultation_from_another_database_is_not_served() {
             .unwrap()
             .contains("Fusion belongs to a different Agent database"),
         "{response}"
+    );
+}
+
+/// A byte page may not split a UTF-8 character. The client decodes the
+/// `transcript` string, and half a character is not a string: `next_offset`
+/// therefore steps back to the last boundary the window allows, and the caller
+/// resumes from there.
+#[test]
+fn a_transcript_page_never_splits_a_character() {
+    let _home = TestHome::new();
+    let state = make_app_state();
+    save_via(
+        &state,
+        "parent",
+        "mock",
+        vec![crate::session::SessionEntry::new_user(
+            "user",
+            serde_json::json!("question"),
+        )],
+    );
+    // Three-byte characters in a run long enough to straddle the 32 KiB window,
+    // so the boundary lands inside one of them rather than between two.
+    let body = format!("{}{}", "p".repeat(1_000), "字".repeat(20_000));
+    save_via(
+        &state,
+        "child",
+        "mock",
+        vec![crate::session::SessionEntry::new_user(
+            "user",
+            serde_json::json!(body),
+        )],
+    );
+    let identity = state
+        .session_manager
+        .storage()
+        .expect("session storage")
+        .storage_identity()
+        .expect("storage identity");
+    let (store, run) = admitted_run(
+        &state,
+        "parent",
+        "run-1",
+        "tool-1",
+        format!("{}:0", identity.database_id),
+    );
+    store
+        .record_step(&recorded_step(&run, "step-1", "child"))
+        .expect("record the step");
+
+    let response = parse_response(&handle_command_internal(
+        &state,
+        discussion_read("parent", "run-1", "tool-1", "step-1", None),
+    ));
+    assert_eq!(response["success"], true, "{response}");
+    let data = &response["data"];
+    let transcript = data["transcript"].as_str().expect("transcript");
+    let next = data["next_offset"].as_u64().expect("next_offset");
+    let total = data["total_bytes"].as_u64().expect("total_bytes");
+    assert!(
+        total > 32_768,
+        "the transcript must be longer than one page, got {total} bytes: {response}"
+    );
+    assert!(
+        next < 32_768,
+        "a window that would split a character must end before it: {next} of {total}: {response}"
+    );
+    assert_eq!(
+        transcript.len() as u64,
+        next,
+        "the served text is exactly the bytes the cursor claims: {response}"
+    );
+    assert!(
+        transcript.ends_with('字') || transcript.ends_with('p'),
+        "the page must end on a whole character: {:?}",
+        transcript.chars().last()
     );
 }
