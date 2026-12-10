@@ -610,9 +610,22 @@ mod integration_tests {
         assert_ne!(raw, future_rpc::transport::AUTO_ENDPOINT);
     }
 
+    /// [`FUTURE_AGENT_GRPC_ADDR`] is one process-global guarded by **two**
+    /// mutexes: `MOCK_LOCK` (what [`mock_agent`] returns) and `MOCK_SER`
+    /// (`remote::test_support::mock_agent_lock`, held by the fusion, `remote*`,
+    /// `application` and `remote_host` families). Removing the variable under one
+    /// of them leaves a window in which a connect from the other family resolves
+    /// to the IPC default instead of the mock — measured as
+    /// `fusion::execute_tests::a_claimed_consultation_…` failing with
+    /// `unix:///tmp/future-501/…sock: transport error` in a full-suite run
+    /// (`coverage/2026-12/host5/report.md` §25). Both are taken here, in the
+    /// `MOCK_LOCK` → `MOCK_SER` order: no site binds the two (checked across
+    /// `host/src`), so this cannot invert against a thread that holds `MOCK_SER`
+    /// and later asks for `MOCK_LOCK`.
     #[test]
     fn raw_agent_addr_defaults_to_auto_without_env() {
         let _mock = mock_agent();
+        let _cross_family = crate::remote::test_support::mock_agent_lock();
         let prev = std::env::var("FUTURE_AGENT_GRPC_ADDR").expect("mock sets the addr");
         std::env::remove_var("FUTURE_AGENT_GRPC_ADDR");
         assert_eq!(raw_agent_addr(), future_rpc::transport::AUTO_ENDPOINT);

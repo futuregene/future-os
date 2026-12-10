@@ -480,6 +480,127 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_response_reason_is_named_even_when_the_quote_is_visible() {
+        let (mut review, prompt, task) = fixture();
+        // The quote still cites P2's visible excerpt, so only the reason rule fires.
+        review["responses"][0]["reason"] = json!("   ");
+        let error = validate(&review.to_string(), &prompt, "P1", &task, None)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("responses[0].reason is empty"),
+            "expected the named reason rule, got: {error}"
+        );
+        assert!(
+            !error.contains("responses[0].quote"),
+            "the quote was visible and must not be reported: {error}"
+        );
+    }
+
+    #[test]
+    fn a_self_review_revision_needs_both_a_position_and_a_reason() {
+        let (mut review, prompt, task) = fixture();
+        review["self_review"][0]["updated_position"] = json!("  ");
+        let error = validate(&review.to_string(), &prompt, "P1", &task, None)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("self_review[0] needs updated_position and reason"),
+            "expected the named self_review rule, got: {error}"
+        );
+        // Restoring the position proves the rule is about emptiness, not the field.
+        review["self_review"][0]["updated_position"] = json!("Prefer SQLite pending investigation");
+        validate(&review.to_string(), &prompt, "P1", &task, None).unwrap();
+    }
+
+    #[test]
+    fn a_moderator_map_source_path_only_resolves_when_it_names_a_participant_quote() {
+        let (mut review, prompt, task) = fixture();
+        // /issues/0/stances/0/position is a visible moderator field, but it is not a
+        // participant's quote, so it cannot back a correction as a *source*.
+        review["mapping_corrections"] = json!([{
+            "summary_path":"/moderator_map/issues/0/stances/0/position",
+            "source_path":"/moderator_map/issues/0/stances/0/position",
+            "correction":"This is a preference, not proof",
+            "reason":"The original is qualified"
+        }]);
+        let error = expand_citations(&review.to_string(), &prompt, &task)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("source_quote") || error.contains("source_path"),
+            "the refusal must name the field it could not resolve: {error}"
+        );
+        // The same path is a valid *summary*, and quoting the participant directly is a
+        // valid source: the two roles are not interchangeable.
+        let correction = review["mapping_corrections"][0].as_object_mut().unwrap();
+        correction.remove("source_path");
+        correction.insert("source_quote".into(), json!("Use files."));
+        let expanded = expand_citations(&review.to_string(), &prompt, &task).unwrap();
+        validate(&expanded, &prompt, "P1", &task, None).unwrap();
+
+        // The one moderator-map shape that *is* a source: the /quote field of a
+        // row that names its participant. The path is consumed and the excerpt
+        // copied, so the correction carries the participant's wording too.
+        review["mapping_corrections"] = json!([{
+            "summary_path":"/moderator_map/issues/0/stances/0/position",
+            "source_path":"/moderator_map/issues/0/stances/0/quote",
+            "correction":"This is a preference, not proof",
+            "reason":"The original is qualified"
+        }]);
+        let expanded: Value =
+            parse_json(&expand_citations(&review.to_string(), &prompt, &task).unwrap()).unwrap();
+        let correction = &expanded["mapping_corrections"][0];
+        assert!(correction.get("source_path").is_none(), "{correction}");
+        assert!(
+            correction["source_quote"]
+                .as_str()
+                .is_some_and(|q| !q.trim().is_empty()),
+            "the participant excerpt must be copied from the map: {correction}"
+        );
+    }
+
+    #[test]
+    fn the_moderator_statement_search_reads_nested_text_and_skips_other_leaves() {
+        // Model-authored maps carry numbers and flags next to their prose; the
+        // search for a quoted moderator statement must walk past them instead of
+        // treating them as text (or failing on them).
+        let doc =
+            json!({"topic":"storage", "rows":[1, true, null], "nested":{"point":"Keep data"}});
+        let mut found = strings(&doc);
+        found.sort_unstable();
+        assert_eq!(found, vec!["Keep data", "storage"]);
+    }
+
+    #[test]
+    fn a_mapping_correction_names_every_unbacked_field_it_carries() {
+        let (mut review, prompt, task) = fixture();
+        review["mapping_corrections"] = json!([{
+            "summary_quote":"nothing like this is in the map",
+            "source_quote":"nothing like this is in any source",
+            "correction":"  ",
+            "reason":""
+        }]);
+        let error = validate(&review.to_string(), &prompt, "P1", &task, None)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains(
+                "mapping_corrections[0].summary_quote must identify a visible moderator statement"
+            ),
+            "summary_quote rule missing: {error}"
+        );
+        assert!(
+            error.contains("mapping_corrections[0].source_quote lacks a visible original source"),
+            "source_quote rule missing: {error}"
+        );
+        assert!(
+            error.contains("mapping_corrections[0] needs correction and reason"),
+            "correction/reason rule missing: {error}"
+        );
+    }
+
+    #[test]
     fn verified_facts_require_resolvable_versioned_source_quotes() {
         let (mut review, prompt, task) = fixture();
         review["additions"] = json!([{"kind":"verified_fact", "content":"User asks to choose storage",

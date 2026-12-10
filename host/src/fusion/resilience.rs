@@ -441,6 +441,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_panel_timeout_constructor_is_classified_as_a_panel_timeout() {
+        // The panel budget is reported as its own kind so callers can distinguish a
+        // timed-out panel from an exhausted output allowance or a transport fault.
+        let error = panel_timeout();
+        assert_eq!(failure_kind(&error), FailureKind::PanelTimeout);
+    }
+
+    #[test]
     fn repeated_provider_outages_back_off_without_unbounded_delay() {
         let mut state = Cooldown::after_failure(None, FailureKind::Transient);
         assert_eq!(state.delay, Duration::from_secs(15));
@@ -683,5 +691,56 @@ mod tests {
         assert!(other.circuit(first).is_none());
         other.observe_failure(first, FailureKind::Quota).unwrap();
         assert_eq!(other.circuit(first), Some(FailureKind::Quota));
+    }
+
+    #[test]
+    fn a_provider_outage_is_recorded_once_and_then_blocks_that_provider_only() {
+        // The executor asks this before sending a request: once a provider has
+        // tripped, every later call on it must be refused rather than attempted.
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let parent = future_fusion::Parent {
+            database_id: "db".into(),
+            session_id: "s".into(),
+            run_id: "r".into(),
+            tool_call_id: "t".into(),
+        };
+        let input = future_fusion::ConsultationInput {
+            question: "choose".into(),
+            goal: "decide".into(),
+            background: "facts".into(),
+            constraints: vec![],
+            answer_only: false,
+            parent_request: None,
+            legacy_options: vec![],
+            evidence: vec![],
+            read_scope: vec![],
+        };
+        let (run, _) = store.prepare(parent, input, dir.path()).unwrap();
+        store.ready(&run.id).unwrap();
+        store.claim("owner").unwrap();
+        let ctx = Runtime::new(&store, "owner", &run, uuid::Uuid::new_v4().to_string()).unwrap();
+        let model = |provider: &str| format!("{provider}/model");
+
+        let first = model("openai");
+        assert!(ctx.ensure_provider(&first).is_ok());
+        ctx.observe_failure(&first, FailureKind::Quota).unwrap();
+        // A second outage of the same provider is the same degradation, not two.
+        ctx.observe_failure(&first, FailureKind::Quota).unwrap();
+        let degradations = ctx.report().degradations;
+        assert_eq!(degradations.len(), 1, "{degradations:?}");
+        assert_eq!(degradations[0].code, "provider_unavailable");
+        assert_eq!(degradations[0].provider.as_deref(), Some("openai"));
+
+        // A different provider keeps its own entry.
+        let second = model("anthropic");
+        ctx.observe_failure(&second, FailureKind::Quota).unwrap();
+        assert_eq!(ctx.report().degradations.len(), 2);
+
+        let error = ctx.ensure_provider(&first).unwrap_err();
+        assert_eq!(failure_kind(&error), FailureKind::CircuitOpen);
+        assert!(error.to_string().contains("circuit is open"), "{error}");
+        // Only the tripped provider is refused.
+        assert!(ctx.ensure_provider(&model("google")).is_ok());
     }
 }

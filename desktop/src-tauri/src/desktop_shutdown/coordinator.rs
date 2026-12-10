@@ -77,6 +77,7 @@ pub(crate) fn begin_quit() -> Option<Arc<Operation>> {
 #[cfg(all(test, feature = "gui"))]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     #[cfg(feature = "gui")]
     #[test]
@@ -117,6 +118,39 @@ mod tests {
             "the second quit must join the running stop instead of starting another"
         );
         operation.wait().unwrap();
+        reset_for_test();
+    }
+
+    /// A stop whose cleanup runtime cannot be built must still *finish*: the remote disconnect
+    /// it would have driven is skipped and the reason is recorded in the snapshot, but the stop
+    /// itself completes — the alternative is a quit that hangs because the OS refused a thread or
+    /// a descriptor.
+    ///
+    /// The failing builder is the `build` parameter of [`begin_with`], not a fixture invented
+    /// here: production passes `tokio::runtime::Builder::new_current_thread().build()`, which a
+    /// test cannot make fail without changing process-wide limits. The recorded text is the
+    /// positive control — it can only be present if this arm ran.
+    #[cfg(feature = "gui")]
+    #[test]
+    fn a_stop_without_a_cleanup_runtime_still_completes() {
+        let _home = crate::auth_store::test_support::HomeGuard::new("stop-no-runtime");
+        let _mock = crate::agent_bridge::test_support::mock_agent();
+        reset_for_test();
+        let operation = begin_with("cov-no-runtime", || {
+            Err(std::io::Error::other("no cleanup runtime for this test"))
+        });
+        assert!(
+            operation.wait_for_worker_for_test(Duration::from_secs(30)),
+            "a stop that cannot build its runtime must still reach the end of its work"
+        );
+        let snapshot = operation.snapshot();
+        assert!(
+            snapshot.errors.iter().any(|error| error
+                .contains("Desktop cleanup runtime unavailable: no cleanup runtime for this test")),
+            "the skipped disconnect must be reported: {:?}",
+            snapshot.errors
+        );
+        assert_ne!(snapshot.state, "running", "the stop must not stay running");
         reset_for_test();
     }
 }

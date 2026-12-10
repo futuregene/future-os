@@ -1370,6 +1370,35 @@ mod gui {
         }
     }
 
+    #[cfg(test)]
+    mod logging_retirement_tests {
+        use super::{retire_logging, HostLogging};
+
+        /// Retiring the log is what lets the file be reopened on the next launch: it takes the
+        /// guard out of managed state and drops it. Both halves matter and neither is observable
+        /// from outside — a launch that leaves the guard in place keeps the live file open, and
+        /// one that panics on a missing state turns a failed startup into a crash. So this drives
+        /// the manager with the state, without it, and twice in a row on the same state.
+        #[test]
+        fn retiring_puts_the_log_guard_out_of_reach_and_tolerates_a_missing_state() {
+            use tauri::Manager;
+
+            let app = tauri::test::mock_app();
+            app.manage(HostLogging(std::sync::Mutex::new(None)));
+            retire_logging(&app);
+            // The guard is gone from state, not left in place...
+            let state = app.state::<HostLogging>();
+            let held = state.0.lock().expect("the mutex is not poisoned").is_none();
+            assert!(held, "retiring must take the guard out of managed state");
+            // ...and a second retirement (exit paths can overlap) is still fine.
+            retire_logging(&app);
+
+            // A manager that never opened a log takes the `None` arm instead of panicking.
+            let bare = tauri::test::mock_app();
+            retire_logging(&bare);
+        }
+    }
+
     /// The startup steps that need no window: the shared GUI/headless lock, the
     /// host log, the app store and the terminal listener. Split out of
     /// [`run_with`] and generic over both the runtime and the manager so a test
@@ -1639,13 +1668,14 @@ mod gui {
     mod runtime_update_tests {
         use super::{
             apply_main_window_geometry, coalesce_runtime_updates, emit_approvals_updated_on,
-            emit_approvals_updated_via, emit_remote_activity_on, emit_remote_activity_via,
-            emit_review_updated_on, emit_review_updated_via, emit_runtime_updates_on,
-            emit_thread_activity_on, emit_thread_activity_via, emit_threads_updated,
-            emit_threads_updated_on, emit_threads_updated_via, main_window_geometry,
-            runtime_update_drain_loop, sample_thread_streaming, sample_thread_streaming_with,
-            size_main_window_to_screen, thread_streaming_monitor_loop, ThreadActivityUpdate,
-            ThreadRuntimeUpdate, ThreadRuntimeUpdateBatch,
+            emit_approvals_updated_via, emit_archive_changed_via, emit_remote_activity_on,
+            emit_remote_activity_via, emit_review_updated_on, emit_review_updated_via,
+            emit_runtime_updates_on, emit_thread_activity_on, emit_thread_activity_via,
+            emit_threads_updated, emit_threads_updated_on, emit_threads_updated_via,
+            main_window_geometry, runtime_update_drain_loop, sample_thread_streaming,
+            sample_thread_streaming_with, size_main_window_to_screen,
+            thread_streaming_monitor_loop, ThreadActivityUpdate, ThreadRuntimeUpdate,
+            ThreadRuntimeUpdateBatch,
         };
 
         fn update(run_id: &str, revision: i64, status: &str, reset: bool) -> ThreadRuntimeUpdate {
@@ -1860,12 +1890,14 @@ mod gui {
             emit_thread_activity_via(Some(handle), "thread-1", 1_700_000_000_000);
             emit_approvals_updated_via(Some(handle), "thread-1", "approval-1");
             emit_threads_updated_via(Some(handle));
+            emit_archive_changed_via(Some(handle));
             // None arm: process-global APP_HANDLE unset in tests.
             emit_review_updated_via::<tauri::test::MockRuntime>(None, "thread-1");
             emit_remote_activity_via::<tauri::test::MockRuntime>(None, "thread-1");
             emit_thread_activity_via::<tauri::test::MockRuntime>(None, "thread-1", 1);
             emit_approvals_updated_via::<tauri::test::MockRuntime>(None, "thread-1", "approval-1");
             emit_threads_updated_via::<tauri::test::MockRuntime>(None);
+            emit_archive_changed_via::<tauri::test::MockRuntime>(None);
             emit_threads_updated_on(handle);
             // The public entry point reads the process-global handle, which no
             // test populates, so it takes the None arm without panicking.

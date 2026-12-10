@@ -44,6 +44,22 @@ function assistant(id: string): AgentMessage {
   return { id, role: "assistant", content: id, status: "complete" } as AgentMessage;
 }
 
+/** A standalone compaction: an assistant row whose body is one divider segment. */
+function divider(id: string): AgentMessage {
+  return {
+    id,
+    role: "assistant",
+    content: "",
+    status: "complete",
+    segments: [{ id: `${id}-segment`, kind: "compaction", status: "completed" }],
+  } as unknown as AgentMessage;
+}
+
+/** A run that settled without writing anything — no prose, no slices, no tools. */
+function emptyShell(id: string): AgentMessage {
+  return { id, role: "assistant", content: "", status: "complete" } as AgentMessage;
+}
+
 const HISTORY = [user("u1"), assistant("a1"), user("u2"), assistant("a2")];
 
 let root: Root;
@@ -141,6 +157,29 @@ it("hands the choice card's answer surface to the trailing reply only", () => {
   const streaming = [user("u1"), assistant("a1"), { ...assistant("a2"), status: "streaming" } as AgentMessage];
   act(() => root.render(<MessageList choiceAnswer={surface} messages={streaming} />));
   expect(row("a2").dataset.choice).toBe("false");
+});
+
+it("a row that draws nothing must not take the newest reply's card away", () => {
+  const surface = { onSelect: () => {}, selectedIds: [] };
+
+  // A standalone compaction is projected as an assistant row that renders only a
+  // divider, and a run that settles empty renders only a status line. Neither
+  // answered anything, so neither is the reply a trailing card belongs to: the
+  // reader sees the reply's question with nothing of its own below it, and the
+  // card above still reads as the thread's newest.
+  for (const tail of [divider("d1"), emptyShell("e1")]) {
+    act(() => root.render(<MessageList choiceAnswer={surface} messages={[user("u1"), assistant("a1"), tail]} />));
+    expect(row("a1").dataset.choice).toBe("true");
+    // Scope guard: the recovery affordance still follows the literal last row,
+    // so this change cannot move continue/retry onto an older exchange.
+    expect(row("a1").dataset.last).toBe("false");
+    expect(row(tail.id).dataset.last).toBe("true");
+  }
+
+  // A prompt of the reader's own ends the search instead of being skipped: the
+  // card further up was answered by asking.
+  act(() => root.render(<MessageList choiceAnswer={surface} messages={[user("u1"), assistant("a1"), user("u2")]} />));
+  expect(row("a1").dataset.choice).toBe("false");
 });
 
 it("keeps at most one row's controls shown", () => {

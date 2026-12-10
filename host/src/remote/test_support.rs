@@ -663,6 +663,12 @@ struct MockAgentState {
     full_requests: Vec<future_rpc::proto::RpcCommand>,
     /// One-shot scripted responses keyed by `command` or `command:session_id`.
     scripts: HashMap<String, VecDeque<ScriptedResponse>>,
+    /// Per-command hold: the handler sleeps this long *before* it answers, so a
+    /// test can act while a request is in flight (a row cancelled mid-preflight).
+    /// Cleared by [`MockAgent::clear_scripts`], like the scripts themselves.
+    delays: HashMap<String, std::time::Duration>,
+    /// Prompt-specific holds, selected by a stable phrase in the message.
+    prompt_delays: std::collections::BTreeMap<String, std::time::Duration>,
     /// `get_session_entries` payloads keyed by session id.
     session_entries: HashMap<String, Value>,
     /// Session id → cwd recorded at `new_session` (so `get_state` answers
@@ -872,7 +878,51 @@ impl MockAgent {
     /// clear stale scripts before scripting their own responses so a previous
     /// test family's leftovers can never leak in.
     pub fn clear_scripts(&self) {
-        self.state.lock().unwrap().scripts.clear();
+        let mut state = self.state.lock().unwrap();
+        state.scripts.clear();
+        state.delays.clear();
+        state.prompt_delays.clear();
+    }
+
+    /// Hold `command`'s answer for `delay`, so a test can act while the request
+    /// is in flight.
+    ///
+    /// This is the seam for a race the product models deliberately: `execute`
+    /// sends `get_fusion_status` and only then asks whether its budget is still
+    /// there, so a run cancelled *during* that round trip must be reported as
+    /// stopped rather than started. Nothing in the mock could previously keep a
+    /// reply in flight — `script_phase_reject*` answers immediately — which is
+    /// why those arms stayed unmeasured.
+    pub fn delay_command(&self, command: &str, delay: std::time::Duration) {
+        self.state
+            .lock()
+            .unwrap()
+            .delays
+            .insert(command.to_string(), delay);
+    }
+
+    /// Hold only the prompt whose message contains `needle`. A phase-specific
+    /// delay leaves unrelated prompts immediate, unlike [`Self::delay_command`].
+    pub fn delay_prompt_containing(&self, needle: &str, delay: std::time::Duration) {
+        self.state
+            .lock()
+            .unwrap()
+            .prompt_delays
+            .insert(needle.to_string(), delay);
+    }
+
+    /// Forget the prompt-keyed phase bindings — the answers a role-bound session
+    /// gets, and the map that remembers which role a session id was bound to.
+    ///
+    /// Kept apart from [`Self::clear_scripts`] on purpose: a fixture that scripts
+    /// roles clears its own bindings here, while fixtures that use the plain
+    /// keyed FIFO keep calling only `clear_scripts`. Child session ids are
+    /// deterministic (`sess-analysis-1`), so a binding left behind answers the
+    /// *next* test's participant with the previous test's text.
+    pub fn clear_phases(&self) {
+        let mut state = self.state.lock().unwrap();
+        state.phases.clear();
+        state.session_phases.clear();
     }
 
     /// True when the mock served at least one `command` for `session_id`.
@@ -1269,6 +1319,25 @@ impl future_rpc::proto::future_agent_server::FutureAgent for AgentService {
                 tonic::Code::Unavailable,
                 "mock agent is down",
             ));
+        }
+        // Held *before* the request is served and logged, so the caller is
+        // suspended inside the round trip exactly as it would be on a slow
+        // Agent — the window a cancellation has to be seen in.
+        let delay = {
+            let state = self.state.lock().unwrap();
+            let prompt_delay = if cmd.r#type == "prompt" {
+                state
+                    .prompt_delays
+                    .iter()
+                    .find(|(needle, _)| cmd.message.contains(needle.as_str()))
+                    .map(|(_, delay)| *delay)
+            } else {
+                None
+            };
+            prompt_delay.or_else(|| state.delays.get(&cmd.r#type).copied())
+        };
+        if let Some(delay) = delay {
+            tokio::time::sleep(delay).await;
         }
         Ok(tonic::Response::new(self.answer(cmd)))
     }

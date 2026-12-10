@@ -159,11 +159,7 @@ mod tests {
 
     fn enabled_sandbox() -> ResolvedSandbox {
         let _home = crate::test_support::TestHome::new();
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let ws = std::env::temp_dir().join(format!("futureos-seatbelt-{stamp}"));
+        let ws = crate::test_support::unique_temp_path("seatbelt");
         std::fs::create_dir_all(&ws).unwrap();
         ResolvedSandbox::resolve(
             &SandboxPolicy {
@@ -201,11 +197,7 @@ mod tests {
         // the assertion path from the guard). Immune to other tests mutating
         // $HOME concurrently (TestHome in rpc::commands).
         let home = crate::sandbox::paths::canonicalize_lenient(&dirs::home_dir().unwrap());
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let ws = std::env::temp_dir().join(format!("futureos-seatbelt-{stamp}"));
+        let ws = crate::test_support::unique_temp_path("seatbelt");
         std::fs::create_dir_all(&ws).unwrap();
         let rules = crate::sandbox::rules::RuleSet::resolve_isolated_with_home(&ws, &home);
         let s = ResolvedSandbox {

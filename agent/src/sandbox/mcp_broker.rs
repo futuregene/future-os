@@ -348,4 +348,61 @@ mod tests {
         assert!(exchange(&address, b"registration body").await.is_err());
         listener.await.unwrap();
     }
+
+    /// A registration the broker's frame cannot carry is refused here, before a
+    /// socket is opened: the shell only has the broker it was handed, so a
+    /// truncated frame would either desynchronise the exchange or be accepted
+    /// in part. No broker runs for this test, so reaching the size check first
+    /// is what makes the refusal observable at all.
+    #[tokio::test]
+    async fn a_registration_past_the_frame_limit_is_refused_before_any_socket() {
+        let oversized = McpMutation::Add {
+            name: "fixture-program".into(),
+            spec: Box::new(crate::sandbox::mcp_storage::ServerSpec {
+                command: Some("fixture-program".into()),
+                args: vec!["x".repeat(MAX_REQUEST)],
+                env: Default::default(),
+                cwd: None,
+                url: None,
+                headers: Default::default(),
+                enabled: true,
+            }),
+        };
+        assert_eq!(
+            mutate_mcp_via_broker(oversized).await.unwrap_err(),
+            "MCP registration request is too large"
+        );
+    }
+
+    /// The error frame is clamped as a whole message, not truncated in place: a
+    /// client reads a length-prefixed body, so handing it the first 4 KiB of a
+    /// longer error gives it a sentence cut in the middle. The clamp replaces
+    /// it with one the reader can act on, and leaves a short error alone.
+    #[tokio::test]
+    async fn an_error_past_the_frame_limit_is_replaced_rather_than_truncated() {
+        async fn round_trip(error: &str) -> String {
+            let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let reader = tokio::spawn(async move {
+                let mut stream = TcpStream::connect(address).await.unwrap();
+                let len = stream.read_u32().await.unwrap() as usize;
+                let mut body = vec![0; len];
+                stream.read_exact(&mut body).await.unwrap();
+                String::from_utf8(body).unwrap()
+            });
+            let (mut server, _) = listener.accept().await.unwrap();
+            send_response(&mut server, error).await.unwrap();
+            reader.await.unwrap()
+        }
+
+        assert_eq!(
+            round_trip(&"e".repeat(MAX_RESPONSE + 1)).await,
+            "the FutureOS MCP registry update failed"
+        );
+        assert_eq!(
+            round_trip(&"e".repeat(MAX_RESPONSE)).await,
+            "e".repeat(MAX_RESPONSE),
+            "an error that fits the frame is passed through unchanged"
+        );
+    }
 }

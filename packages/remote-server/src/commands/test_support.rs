@@ -3,12 +3,6 @@ use super::*;
 pub fn with_gzip<T>(enabled: bool, run: impl FnOnce() -> T) -> T {
     REPLY_GZIP.sync_scope(enabled, run)
 }
-pub fn reply_gzip_allowed() -> bool {
-    super::reply_gzip_allowed()
-}
-pub fn encode_reply_payload(body: &Value) -> Vec<u8> {
-    super::encode_reply_payload(body)
-}
 pub fn set_business(state: &mut HandshakeState, host: Arc<dyn BusinessHost>) {
     state.host = host;
 }

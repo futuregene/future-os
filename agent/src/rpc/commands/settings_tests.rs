@@ -713,6 +713,14 @@ async fn a_superseding_prompt_during_compaction_appends_instead_of_replacing() {
         .compaction_in_progress
         .load(std::sync::atomic::Ordering::Acquire));
 
+    // A fence opening while the summary still owns the transcript is not this
+    // boundary's to spend: the compaction that got here is not the one holding
+    // the flag, and starting now would write into the transcript the live
+    // summary is about to replace.
+    session.write().on_compaction_finished();
+    assert!(session.read().runtime.snapshot().is_none());
+    assert_eq!(session.read().scheduler.queued().len(), 2);
+
     // The checkpoint lands: the first message runs, the second keeps its place
     // behind it.
     std::fs::create_dir_all(&session.read().cwd).unwrap();
@@ -737,6 +745,20 @@ async fn a_superseding_prompt_during_compaction_appends_instead_of_replacing() {
             .collect::<Vec<_>>(),
         vec!["second-during-compaction"]
     );
+    // ...and a second fence opening while that run still holds the slot changes
+    // nothing: the queue keeps its place for the boundary after this run, and
+    // the run that is already going is not disturbed.
+    session.write().on_compaction_finished();
+    assert_eq!(
+        session
+            .read()
+            .scheduler
+            .active()
+            .map(|(active, _)| active.client_request_id.clone())
+            .as_deref(),
+        Some("first-during-compaction")
+    );
+    assert_eq!(session.read().scheduler.queued().len(), 1);
     let active_run_id = session
         .read()
         .scheduler
@@ -1946,4 +1968,107 @@ fn choice_cards_switch_adds_and_removes_the_prompt_section() {
         assert!(rebuilt.contains("# User Communication"));
         assert!(rebuilt.contains("# Tool Execution"));
     }
+}
+
+/// A fence that opens while the transcript cannot be written starts nothing: a
+/// run accepted there would fail at its first append, and the reader's message
+/// would be spent on that failure instead of waiting for a healthy boundary.
+/// The prompt keeps its place — and a healthy session given the same prompt does
+/// start it, so the hold is the persistence error and not the fixture.
+#[tokio::test(flavor = "current_thread")]
+async fn a_compaction_boundary_holds_the_prompt_while_persistence_is_unavailable() {
+    let degraded = make_app_state();
+    let session = degraded.get_session("default").unwrap();
+    std::fs::create_dir_all(&session.read().cwd).unwrap();
+    session
+        .read()
+        .compaction_in_progress
+        .store(true, std::sync::atomic::Ordering::Release);
+    let mut cmd = make_cmd("prompt");
+    cmd.message = "held behind a degraded journal".to_string();
+    cmd.busy_policy = "enqueue_if_busy".to_string();
+    cmd.client_request_id = "held-behind-degraded-journal".to_string();
+    let resp = parse_response(&handle_command_internal(&degraded, cmd));
+    assert_eq!(resp["success"], true, "{resp}");
+
+    session.read().broadcaster.fail_persistence("disk full");
+    assert!(session.read().broadcaster.persistence_error().is_some());
+    session
+        .read()
+        .compaction_in_progress
+        .store(false, std::sync::atomic::Ordering::Release);
+    session.write().on_compaction_finished();
+    assert!(session.read().runtime.snapshot().is_none());
+    assert!(session.read().scheduler.active().is_none());
+    assert_eq!(session.read().scheduler.queued().len(), 1);
+    assert!(
+        session
+            .read()
+            .session_manager
+            .queued_receipt("default", "held-behind-degraded-journal")
+            .unwrap()
+            .is_some(),
+        "the message keeps its durable acceptance while it waits"
+    );
+
+    // Control: identical setup on a session whose journal is healthy.
+    let healthy = make_app_state();
+    let health = healthy.get_session("default").unwrap();
+    std::fs::create_dir_all(&health.read().cwd).unwrap();
+    health
+        .read()
+        .compaction_in_progress
+        .store(true, std::sync::atomic::Ordering::Release);
+    let mut cmd = make_cmd("prompt");
+    cmd.message = "held behind a degraded journal".to_string();
+    cmd.busy_policy = "enqueue_if_busy".to_string();
+    cmd.client_request_id = "held-behind-degraded-journal".to_string();
+    let resp = parse_response(&handle_command_internal(&healthy, cmd));
+    assert_eq!(resp["success"], true, "{resp}");
+    health
+        .read()
+        .compaction_in_progress
+        .store(false, std::sync::atomic::Ordering::Release);
+    health.write().on_compaction_finished();
+    assert!(
+        health.read().scheduler.active().is_some(),
+        "the same prompt starts when persistence is healthy"
+    );
+    let run_id = health
+        .read()
+        .scheduler
+        .active()
+        .map(|(active, _)| active.run_id);
+    if let Some(run_id) = run_id {
+        health.write().abort_run(Some(&run_id)).unwrap();
+    }
+}
+
+/// A session on its way down starts nothing new: the fence of a compaction that
+/// finished during shutdown must not hand work to a service that is closing.
+#[test]
+fn a_compaction_boundary_during_shutdown_starts_nothing() {
+    let state = make_app_state();
+    let session = state.get_session("default").unwrap();
+    std::fs::create_dir_all(&session.read().cwd).unwrap();
+    session
+        .read()
+        .compaction_in_progress
+        .store(true, std::sync::atomic::Ordering::Release);
+    let mut cmd = make_cmd("prompt");
+    cmd.message = "held across a shutdown".to_string();
+    cmd.busy_policy = "enqueue_if_busy".to_string();
+    cmd.client_request_id = "held-across-shutdown".to_string();
+    let resp = parse_response(&handle_command_internal(&state, cmd));
+    assert_eq!(resp["success"], true, "{resp}");
+
+    session.read().service_work.close();
+    session
+        .read()
+        .compaction_in_progress
+        .store(false, std::sync::atomic::Ordering::Release);
+    session.write().on_compaction_finished();
+    assert!(session.read().runtime.snapshot().is_none());
+    assert!(session.read().scheduler.active().is_none());
+    assert_eq!(session.read().scheduler.queued().len(), 1);
 }

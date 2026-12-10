@@ -27,6 +27,32 @@ pub fn app_handle() -> Option<&'static tauri::AppHandle> {
     crate::gui::APP_HANDLE.get()
 }
 
+/// Stop the Agent this process owns — the *absence* the watchdog exists to notice.
+///
+/// `spawn_agent_watchdog` is `#[cfg(not(test))]`, so `tests/gui_main_thread_drive` is its
+/// only host, and until this seam existed that host only ever saw a live Agent: the probe
+/// answered `Attached` on every look, `ReadinessLoss::confirmed` never returned true, and
+/// `AgentHost::recover` was never called from a test process. The stop below is the
+/// production call (`AgentHost::stop`, the same full cleanup `quit` runs) rather than a
+/// simulated absence, so the watchdog's own decision is what is under test.
+///
+/// Answers whether this process owned the Agent it stopped: an attached external Agent is
+/// somebody else's to stop, and the watchdog would not restart one either.
+#[cfg(feature = "gui")]
+pub fn stop_agent_for_tests() -> bool {
+    let host = crate::agent_host::host();
+    let owned = host.owns_agent();
+    let _ = host.stop();
+    owned
+}
+
+/// The host's phase, spelled the way the status page spells it, so a driver can wait for the
+/// replacement the watchdog started instead of guessing from the log.
+#[cfg(feature = "gui")]
+pub fn agent_phase_for_tests() -> String {
+    format!("{:?}", crate::agent_host::host().phase())
+}
+
 /// One `#[tauri::command]` wrapper whose argument is runtime-specific, re-exported so a
 /// test target that holds the real handle can call the command and not just its seam.
 #[cfg(feature = "gui")]
