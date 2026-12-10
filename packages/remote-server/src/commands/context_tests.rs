@@ -289,3 +289,58 @@ fn clearing_the_capability_reaches_the_loop_copy() {
         .starts_with(&[0x1f, 0x8b])
     );
 }
+
+/// The single-flight cache's "is this still executing?" question, in both of the
+/// two states that mean yes.
+///
+/// A retried command id must not replace a slot whose first delivery is still
+/// running (`prompt` can outlast a reply TTL), and the executing delivery holds
+/// the response mutex across the command — so a *held* lock and an *unfilled*
+/// slot are the same answer. Only a filled, released slot means done.
+#[test]
+fn an_in_flight_reply_is_held_until_its_execution_finishes() {
+    let response = Arc::new(tokio::sync::Mutex::new(None));
+    let slot = CachedReply {
+        request: json!({ "type": "prompt" }),
+        response: response.clone(),
+        expires_at: std::time::Instant::now(),
+    };
+    // A slot that has not been filled yet belongs to a delivery that is running.
+    assert!(slot.in_flight());
+
+    // Once the executing delivery fills it and releases the mutex, it is done.
+    *response.try_lock().expect("nobody holds the fresh slot") = Some(b"answer".to_vec());
+    assert!(
+        !slot.in_flight(),
+        "a filled, released slot is not in flight"
+    );
+
+    // A delivery holds the mutex across the command: the slot is still running
+    // even though a previous answer is already in it.
+    let held = response.try_lock().expect("the slot is released");
+    assert!(
+        slot.in_flight(),
+        "a held response mutex means an execution is still running"
+    );
+    drop(held);
+}
+
+/// The lanes a runtime may leave unimplemented keep the legacy answer, so a
+/// fixture or a host that reports none is not silently given a different one.
+#[test]
+fn a_runtime_without_an_optional_lane_keeps_the_legacy_answer() {
+    let runtime = MemoryRuntime::default();
+    // The default is a no-op: recording a device on a runtime that keeps no such
+    // record must not invent one.
+    runtime.note_client_device("pair_fixture", "dev_fixture");
+    // A runtime with no catalogue to offer answers a controller with the light
+    // presence, not with a made-up directory.
+    let presence = runtime.controller_presence("pair_fixture", "bridge_fixture");
+    assert_eq!(presence["pairId"], json!("pair_fixture"));
+    assert_eq!(presence["bridgeInstanceId"], json!("bridge_fixture"));
+    assert_eq!(presence["online"], json!(true));
+
+    let handshake = endpoint(Arc::new(runtime));
+    assert_eq!(handshake.credentials().pair_id, "pair_fixture");
+    assert_eq!(handshake.credentials().desktop_id, "desktop_fixture");
+}

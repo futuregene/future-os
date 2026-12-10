@@ -409,3 +409,56 @@ async fn an_upload_chunk_the_transport_refuses_drops_the_session() {
     client.shutdown(Duration::from_secs(2)).await.ok();
     fixture.broker.shutdown();
 }
+
+/// A command the transport refuses *before* it is written condemns the session it
+/// was built for — through the ordinary request lane, not the transfer one.
+///
+/// `request_at` has its own copy of the decision because it takes the subject
+/// from the caller; this is the same arm on the lane whose subject the session
+/// builds (a conversation id). The refusal is the relay's: a subject it will not
+/// put on the wire, on a socket that is otherwise healthy, so nothing here races
+/// a dying connection.
+#[tokio::test]
+async fn a_request_whose_subject_the_transport_refuses_drops_the_session() {
+    let fixture = Fixture::start().await;
+    let (client, _host) = fixture.client();
+    let (emitter, _seen) = recorder();
+    client
+        .connect_with_emitter(DESKTOP, Some(emitter))
+        .await
+        .expect("the fixture host serves the phone");
+    assert_eq!(client.live_count().await, 1);
+
+    let failed = client
+        .request(DESKTOP, json!({ "type": "list_sessions" }), "bad subject")
+        .await;
+    let error = failed.expect_err("a command the transport refuses fails");
+    assert!(
+        !crate::runtime::is_request_timeout(&error),
+        "the deadline is not what failed: {error}"
+    );
+    assert_eq!(
+        client.live_count().await,
+        0,
+        "the session the refused write condemned is dropped"
+    );
+    assert_eq!(
+        client.supervisor_count().await,
+        1,
+        "and the one thing that can repair it is installed"
+    );
+    let listed = client.list().await.expect("the book reads");
+    let host = listed
+        .iter()
+        .find(|peer| peer.desktop_id == DESKTOP)
+        .expect("the paired host is listed");
+    assert_eq!(
+        host.error.as_deref(),
+        Some(error.to_string().as_str()),
+        "the host carries the failure's own reason"
+    );
+    assert!(!host.connected, "{host:?}");
+
+    client.shutdown(Duration::from_secs(2)).await.ok();
+    fixture.broker.shutdown();
+}
