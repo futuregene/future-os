@@ -9,8 +9,9 @@ main-thread driver `cargo llvm-cov -p futureos --test gui_main_thread_drive`. Th
 single target, so this is the whole crate's unit-test surface — there are no integration
 binaries beyond the driver.
 
-**Last measurement**: round 10 (2026-12-09) on branch `test/cov2-tauri` at `8567e7414` — see
-§6, which also corrects the command below. The wave 6-11 numbers in §1-§5 came from
+**Last measurement**: round 13 (2026-12-09) on branch `test/cov2-tauri` at `4a24f744d` — **655 →
+625** `DA:0` (§9). Round 12's span — the lane entered it at **689** and its ladder read
+678 / 661 / 655 at the 2 s / 12 s / 70 s points — is §8.1. §6 also corrects the command below. The wave 6-11 numbers in §1-§5 came from
 `test/tauri-cov2`, rustc **1.99.1** (`rust-toolchain.toml`), `ulimit -n 8192`, raw profiles
 deleted first (`--no-report` accumulates). Artifacts (gitignored) in `coverage/2026-11/tauri/`:
 `wave14-lcov.info` (the numbers quoted below; wave 13 re-measures wave 11's tests on the base
@@ -747,3 +748,247 @@ as more.
 
 Nothing in this round is pushed: the three commits stay on `test/cov2-tauri` for the supervisor to
 merge.
+
+## 9. Round 13 (2026-12-09) — the watchdog's absence, and a class for every remaining line
+
+Branch `test/cov2-tauri`, worktree `.worktrees/cov2-tauri4`, base `353e7b785`, rustc 1.99.1,
+`ulimit -n 8192`, `HOME` isolated to `<worktree>/target/test-home`, both legs with
+`--features test-support`. Script `coverage/2026-12/tauri/r4/measure.sh` — round 12's shape plus
+one environment variable (`FUTUREOS_DRIVE_RECOVERY_SECS`), and `classify.py` in the same
+directory is the ledger's judgement table checked against the profile: it refuses to print a
+file whose classes do not add up to that file's measured count.
+
+Round 12 took the lane **689 → 655** (its base's number → the 70 s point of §8.1's ladder) and
+left it with two blocks marked "waiting for a product decision". This
+round answered that by measurement rather than by more cases, and closed what the answer
+allowed:
+
+| | round 12 (70 s settle) | round 13 (+ the recovery phase) |
+|---|---:|---:|
+| lane `DA:0` | 655 | **625** |
+| executable lines | 14 521 | 14 540 |
+| line coverage | 95.489 % | **95.702 %** |
+| `agent_supervisor.rs` | 140 | **124** |
+| `commands/files.rs` | 29 | **15** |
+| `update.rs`, `terminal/server.rs`, `lib.rs`, `history_transfer.rs`, `remote_peer.rs` | 186 / 66 / 43 / 30 / 21 | unchanged |
+
+Wall clock: the first run rebuilt the instrumented tree (10 m 27 s, `run.log` 12:17:30→12:27:57);
+the run that produced the numbers above is a warm one (4 m 20 s, `run3.log`
+12:35:58→12:40:18), of which the driver is 89.5 s — 70 s settle plus the 19 s the loss window
+needs before the watchdog may act.
+
+### 9.1 The judgement, before the code: none of the 485 remaining lines is class `A`
+
+`classify.py` over the seven largest files (485 of the lane's 625) gives this split. `A` is
+empty on purpose: an `A` row is "an existing harness can execute and assert this", and after
+twelve rounds there is no such row left in these files — every one of them needs something that
+does not exist yet (`B`), a platform or lane (`C`), or is unreachable by construction or already
+waived (`D`, `T4`-`T6`).
+
+| file | `DA:0` | A | B | C | D | T4 | T5 | T6 | what `B` needs |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| `commands/update.rs` | 186 | 0 | **128** | 4 | 42 | 4 | 7 | 1 | three seams: `download`, `confirm`, `commit` (§2.8.1) |
+| `agent_supervisor.rs` | 124 | 0 | **71** | 34 | 3 | 5 | 8 | 3 | a busy spell (owned Agent reporting work), a give-up episode, a shutdown while the driver runs |
+| `terminal/server.rs` | 66 | 0 | 0 | 11 | 0 | 3 | 44 | 8 | — (nothing: the reachable lines are covered; §2.5's ±1) |
+| `lib.rs` | 43 | 0 | 0 | 0 | **37** | 2 | 1 | 3 | — (the `Wry`-only global and the listener bodies the mock runtime discards) |
+| `commands/history_transfer.rs` | 30 | 0 | **4** | 0 | 0 | 19 | 4 | 3 | a failing `get_session_entries_page`; a page over the 16 MiB budget |
+| `commands/remote_peer.rs` | 21 | 0 | **19** | 0 | 0 | 2 | 0 | 0 | a history read and a thinking-level probe the host's *own* Agent answers (§8.5) |
+| `commands/files.rs` | 15 | 0 | 0 | 7 | 0 | 0 | 8 | 0 | — (the OS arms launch a file manager) |
+
+The `B` rows are not one shape, and the difference is the whole point of this section:
+
+* **update.rs's 128** are behind a *product* decision. §2.8.1's three seams are still the only
+  way in, and nothing in this round found a fourth: the block is `install_app_update_inner` from
+  `.map_err("Failed to download and verify")` to its end, and its three walls (a minisign
+  signature no fixture can produce, a native dialog answer, a real platform installation) are
+  properties of the product, not of the harness.
+* **agent_supervisor.rs's 71** are behind a *harness* decision, and this round spent 24 of them
+  (§9.3). What remains needs an Agent that misbehaves in ways a clean stop does not: an owned
+  Agent that reports work while unresponsive (`BusyDecision::Wait`, 489-515, and `Stall`,
+  522-538), a give-up episode (three attempts and their cooldowns → 542-546, 606, 621-643,
+  662-676), or a shutdown that starts while the driver is still alive (378).
+* **remote_peer.rs's 19** are behind a *defect*, not a fixture: §8.5 measured that the in-process
+  bridge answers neither mock, and that a forwarded `get_session_entries` aborts the test
+  process with a stack overflow. The round-3 fixture the work list named for this block is the
+  fixture that already fails; another one cannot help until that recursion is located inside
+  `future_host`.
+
+### 9.2 What closed: 30 lines, and the 8 that moved the other way
+
+`agent_supervisor.rs` 140 → 124 closed exactly the recovery branch:
+`419, 422-423, 439, 444-447, 452, 461-462, 468, 473, 485-487, 541, 547, 551-554, 566, 568`.
+`files.rs` 29 → 15 closed the command wrapper (232-234) and the macOS OS layer's failure arm
+(350-360).
+
+Eight lines read `DA:0` in this run that read `DA>0` in round 12's `settle70`:
+`972-978, 982` — `request_quit`'s exit-cleanup failure and its `QUIT_PENDING` reset. No source
+change touches that path; it is the same interleaving sensitivity §8.1 recorded for
+`agent_supervisor.rs` (150 → 158 at a fixed settle between rounds), and this round's own two
+runs show it again: `gated-recovery` reads 116 for the file, `gated-recovery3` 124, and the
+only difference between the dumps is that same 972-983 region. **The watchdog closure is stable
+across both runs; the quit path is not.** A future round should quote the run, as §2.5 says.
+
+### 9.2.1 One run is discarded, and the flake it exposed
+
+`gated-recovery2` is **not** a measurement and its 1063 is not a number to quote: leg 1 failed,
+`cargo llvm-cov` stops at a failed test binary, the driver never ran, and the report covers a
+suite that did not finish. The failure was
+`commands::agent::tests::sandbox_maintenance_commands_parse_agent_results` —
+`Invalid Windows sandbox reset response.` at `commands/agent.rs:423`, i.e. the scripted mock
+answering the default script between `script_mock_agent(...)` and the call. It passed alone, and
+it passed in two full `--lib` runs at 393 tests (85 s and 117 s) on this same tree, so it is a
+**flake under the instrumented suite's load**, not a regression: the same class this lane has
+recorded before (§2.9's `±1`, §8.1's 150 → 158). Seen once in three instrumented runs; worth a
+watch, not a fix on this evidence.
+
+### 9.3 `agent_supervisor.rs` — 140 → 124, and why the shared lock was the wrong instrument
+
+The work list asked whether these lines could be taken "by holding one lock so a sibling fixture
+cannot rewrite the process-global state between two polls" — the round-5 rework of
+`the_recovery_poll_reports_the_same_phase_as_the_plain_poll`, which flaked to
+`left="ready" right="incompatible"` under the parallel suite. **They could not, and the reason
+is structural, not a matter of locking:** every line in that block is `#[cfg(not(test))]`. The
+lib leg does not compile the watchdog at all, so no lock across two reads can execute it; the
+lock fixes a *different* test (a lib-leg case over `agent_status`'s poll), and that case is
+green this round without any change to it.
+
+What the block needed was **an absence**. `spawn_agent_watchdog` is the only code in the crate
+that acts on a dead Agent, and until this round the one host that runs it — the main-thread
+driver — never let the Agent die: `probe_local_agent` answered `Attached` on every look, so
+`ReadinessLoss::confirmed` (≥3 failed probes **and** ≥15 s) never returned true.
+
+The seam is `test_support::stop_agent_for_tests`: the production `AgentHost::stop` (the same
+full cleanup `quit` runs), not a simulated absence. The driver grows one opt-in phase
+(`FUTUREOS_DRIVE_RECOVERY_SECS`, unset in every ordinary run) that stops the Agent and waits for
+the replacement, and the assertion is the replacement — `agent_phase_for_tests()` must read
+`Ready` again, so a watchdog that logged a restart without performing one fails rather than
+passing on its own log line. That failure is a **panic in the driver**, not a printed warning:
+the phase's non-recovery arms `assert!`/`panic!`, so the run exits non-zero and the target is
+red. (The first cut printed instead and would have passed a non-recovery; caught while
+re-reading §9.6 against the code, corrected in the same round.) The phase lives in the driver's
+own test file, which the lane does not instrument — none of the 58 `SF:` records is under
+`tests/` — so making the failure loud costs the lane no lines. Measured, from
+`gated-recovery3-leg1.log`:
+
+```
+Agent readiness loss confirmed: … state="startable" failures=6 lost_for_ms=15024
+Agent recovery: the Agent is gone; starting a replacement (attempt 1/3)
+embedded Agent ready                                       (+47 ms)
+gui_main_thread_drive: the watchdog confirmed the loss and recovered the Agent within 45s
+```
+
+Two details the numbers show that the code comments predicted: `430-431` (the "did not finish
+its cleanup" notice) stays `DA:0` **while 436-439, the branch it lives in, closed** — the branch
+ran and its 30 s rate limit suppressed the line, because `last_notice` had been set 15 s earlier
+by the loss confirmation; and `468`/`473` closed although the loss was confirmed, because the
+first two looks of the spell were unconfirmed and took the `continue`.
+
+### 9.4 `commands/files.rs` — 29 → 15
+
+Two cases, both asserting a refusal rather than a launch:
+
+* `the_reveal_command_refuses_a_blank_path_before_the_file_manager` calls the *command*
+  (`reveal_in_file_manager`), not its injectable seam — the wrapper the webview reaches, which
+  no test had ever called. A blank path is refused by the shared validation before the OS layer
+  is consulted, so nothing opens.
+* `revealing_a_path_that_vanished_reports_the_opens_own_words` runs the macOS OS arm against a
+  path that is gone. `open -R` answers with an error and opens no window (`The file … does not
+  exist.`), which is what a user's "Show in folder" reports for a moved file. The file already
+  had this shape (`open_path_runs_the_real_os_fallback_chain`), so it is not a new kind of case.
+
+What is left is the two arms that *succeed* at opening something — `open_folder_with_system`
+(286-289) and the `native_separators` (306-308) it calls — i.e. `C`: they launch the OS file
+manager, and the wrapper takes the OS layer as a parameter only for its callers, not for
+itself. Eight assertion-failure closures are `T5`.
+
+### 9.5 The blocks this round did not move, and what each is waiting for
+
+* `terminal/server.rs` **66**: `classify.py` assigns **44 of them to `T5`** — the end-to-end
+  fixtures' own socket readers and DSR responders (a `Message::Text` arm the server never sends,
+  the frame decoder). The production rows are `T6` (a listener that cannot register, a transient
+  accept error) and `C` (a client that vanishes mid-stream, a `Lagged` subscriber). Nothing here
+  is "a case nobody wrote": §2.5's ±1 is the whole story of this file's number.
+* `lib.rs` **43**: 37 `D` (the process-global `APP_HANDLE`, the menu/window listener bodies the
+  mock runtime discards, `run_with`'s five failure arms), which is §2.6 unchanged.
+* `history_transfer.rs` **30**: 19 `T4` — 17 field lines plus the two `#[tauri::command]`
+  attribute lines — with §8.4's per-line table and §8.6's falsification still the evidence.
+  The 4 `B` rows need a failing page read or an over-budget page, i.e. a host Agent that fails.
+* `remote_peer.rs` **21**: 19 `B`, all behind §8.5's defect.
+* `update.rs` **186**: unchanged, and §9.1 says why. The file's 42 `D` rows include the 33-line
+  `acknowledge_update_repair` (concrete `AppHandle<Wry>` and a blocking native dialog), whose
+  only alternative is a product seam as large as the ones §2.8.1 lists.
+
+### 9.6 What these cases assert, and what they do not
+
+| case | assertion | a mutation that would still pass |
+|---|---|---|
+| the driver's recovery phase | the host reaches `Ready` again after a production `stop`, having logged both the confirmation and the attempt; otherwise the phase `assert!`/`panic!`s, so a watchdog that only logged fails the run. This is the driver's **only** failing arm: `report_checks` states the target's contract is "never fail", which holds for every environment-dependent observation it reports (the update-installation rows print `MISMATCH` and pass). The exception is safe because the phase cannot run without `FUTUREOS_DRIVE_RECOVERY_SECS`, so no default suite run reaches it — and a measurement run that reported a failed recovery while exiting 0 would be quoted as a recovery | `host.recover` replaced by a no-op *that also* left the phase `Ready`; it does not, which is why this one is an assertion and not a log scrape |
+| `the_reveal_command_refuses_a_blank_path_before_the_file_manager` | the command's own wrapper refuses before the OS layer (the seam's `unreachable!` closures are not on this path) | none that matters: the line it closes is one call |
+| `revealing_a_path_that_vanished_reports_the_opens_own_words` | `open -R`'s non-zero status becomes the message the user sees | a path that exists: the case would then open a window, so the input is the assertion |
+
+### 9.7 What is still not measured
+
+`update.rs` **186** (§2.8.1's three seams), `agent_supervisor.rs` **124** (§9.1's three harness
+shapes), `terminal/server.rs` 66, `lib.rs` 43, `history_transfer.rs` 30, `remote_peer.rs` 21
+(§8.5's defect), `update_adapters.rs` 15, `launch.rs` 14, `license.rs` 12, `update_journal.rs`
+11, `skills_bootstrap.rs` 11, `desktop_shutdown.rs` 10, `files.rs` 15, `remote.rs` 8, `app.rs`
+7, `main.rs` 7, `update_macos.rs` 5, `update_recovery.rs` 5, `debug.rs` 8, `threads.rs` 2,
+`runs.rs` 2, `scheduler/mod.rs` 3, `tasks.rs` 4, and the single-line files.
+
+Nothing in this round is pushed: the commits stay on `test/cov2-tauri` for the supervisor to
+merge.
+
+### 9.8 A caveat this round measured about earlier rounds' evidence
+
+Re-running the driver to verify §9.3's phase printed, on this host, mismatches in a scenario an
+**earlier** round used as evidence:
+
+```
+gui_main_thread_drive: update installation ran the real worker against temporary bundles
+  (5/10) derived values match; failed: the real worker announces READY, takes COMMIT and
+  completes the install, a successful install reports no restore, so the old bundle stays
+  staged, the installed bundle now carries the candidate, the bundle it replaced is retained
+  beside it, for rollback, the worker records the install as awaiting validation
+```
+
+This is by design, and the design predates this round: `report_checks` states the driver's
+contract is to "never fail this target — its contract is that it adds no red to a suite whose
+subject is not its own code". So the target passed with five of ten derived values disagreeing.
+The consequence for the ledger is narrow but real: **lines closed by the driver's
+update-installation scenarios are closed by *execution*, not by agreement** — the code ran, and
+the run said the install did not do what the scenario expected. Anyone reading §2/§7's install
+rows as "behaviour verified" should read them as "reached, and the probe currently disagrees".
+
+Not fixed here (it is not this round's block, and the mismatch may be an artefact of the
+headless fixture rather than a product defect — `Candidate executable probe timed out` appears
+in the same output, which points at the environment). It is the first thing a round that touches
+the install path should re-measure.
+
+### 9.9 A run this round does not count: `ENOENT` on re-exec under load, not a red lane
+
+Verifying the commit after the assertion change, one `cargo test -p futureos` run exited **101**
+with three (and in that run, five) lib tests failing at the same line:
+
+```
+thread '…terminal_server_info_reports_not_ready_before_bind' panicked at
+  desktop/src-tauri/src/commands/terminal.rs:60:14:
+  spawn the isolated test process: Os { code: 2, kind: NotFound, message: "No such file or directory" }
+```
+
+Every one is the same failure: the "isolated environment" helper re-execs `current_exe()` and the
+**spawn** fails with `ENOENT` — no assertion, no product code under test. At that moment the host
+was at **load 28.7** with four sibling lanes compiling (`future-agent` ×2, `future-host` ×2), and
+the worktree's `target/debug/deps/` came back empty afterwards, so `cargo` had to relink for the
+next invocation.
+
+What settles it as environmental, measured rather than assumed:
+
+- the same three tests pass alone on the same tree (`3 passed; 390 filtered out`, 0.10 s);
+- three full `cargo test -p futureos` runs on the same commit are green — 393 + 2 + 2, exit 0,
+  142 s / 112 s / 107 s — including one immediately after the red run;
+- the red run's wall clock was *shorter* (80 s) because it died early, and its failures are
+  spawn errors, while the three green runs' lib leg finished in 107.70 / 82.65 / 83.88 s.
+
+So: **a lane run that reports `spawn … NotFound` is not a lane result.** Re-run it; do not touch
+the tests and do not treat it as a regression. (Same family as §9.2.1's mock-script flake, but
+this one is the filesystem, not a fixture script.)
