@@ -1653,12 +1653,47 @@ closed 1 opened 3, `rules.rs` opened 4, `llm/mod.rs:634` and `maintenance.rs:154
 round's attributable count is 7**. W23 makes the checkers read 245 dark rows + 7 assertion arms = **252**
 exempted, **1537** open.
 
-## Waived (252 rows, re-derived from `final25.info`)
+## 2026-12 round 26: the one arm that reads a run id out of a transcript
+
+**The arm.** A client retry carries `client_request_id` and `requested_run_id`. Admission asks three
+sources whether that run already exists: the event log, the transcript index, and the durable receipt
+ledger. For a **pre-block-array** session the transcript index cannot answer — the broadcaster is bound
+legacy-way — so a fourth path deserialises the transcript and matches an entry's `content.run_id`.
+Closed `session_prompt.rs:331-339` (9 rows).
+
+**The contract is a refusal, not an admission.** The first version of the test asserted
+`acceptedState: existing` and failed with `run_id ... already exists in this Agent instance` — which is
+the answer this arm produces: a run whose history is already on disk must not run again, and the
+caller must learn that rather than receive a second execution. The test now asserts
+`error_code=scheduler_error`, the run id and "already exists" in the message, and that neither the
+queue nor the runtime state changed.
+
+**Only the flag distinguishes the arms.** `has_transcript_run` also matches an entry's `content.run_id`,
+so both readers find this run and the segmented arm would answer identically. The discriminating premise
+is therefore `!broadcaster.uses_segmented_storage()` (`make_legacy_app_state` binds the journal the legacy
+way), and attribution comes from the directed instrumented run, which reads `331-339` as 1 while
+`321-325` — the segmented arm — stays 0 in that same run.
+
+**An excluded test already stated this contract.** `session_prompt/tests.rs` has
+`a_legacy_transcript_answers_a_replayed_run_id_without_a_journal`, but its fixture's broadcaster is
+segmented, so it drives the index arm; the legacy arm stayed dark even though a test names it. Naming a
+behaviour is not reaching it — the same lesson as round 25's already-covered arm, from the other side.
+
+**Measurement.** `final26.info` reads `DA:0` **1774** over 99505 executable rows with
+`session_prompt.rs` closed 9 `[331-339]`, opened 0. The band moved in the same direction this time
+(`mcp_storage.rs` closed 3, `rules.rs` closed 2, `database/slow.rs` closed 2, `history/paging.rs:661`
+opened), so **this round's attributable count is 9**, not the 15-row net. Waivers unchanged at 245 + 7 =
+**252**; **1522** open. The new test lives in `run_control_tests.rs`, which `cargo llvm-cov` does not
+measure, so the fixture's self-cost is structurally zero (`grep -c run_control_tests.rs final26.info` =
+0).
+
+## Waived (252 rows, re-derived from `final26.info`)
 
 The header number is no longer the sum of the `lines` column: it is what the two checkers read out of
 the lcov. `waiver-check.py` re-derives **245** dark rows across W1–W23 and `arms-check.py`
-re-derives **7** for the assertion-arm class (row 11), so 245 + 7 = **252** of 1789 `DA:0` rows are
-exempted on macOS and **1537** are open. Round 25 added W23 (1 row, the format probe behind a dead db
+re-derives **7** for the assertion-arm class (row 11), so 245 + 7 = **252** of 1774 `DA:0` rows are
+exempted on macOS and **1522** are open. Round 26 added no waiver: its nine rows were closed by a test.
+Round 25 added W23 (1 row, the format probe behind a dead db
 worker) and closed 7 rows with a test. Round 24 added no waiver: its seven rows were closed by a test
 instead. Round 23 added W22 (8 rows, brace/continuation attribution); the three rows it deliberately
 left dark are named in its section. Round 22 pruned 24 rows that landed tests now cover (a waiver
