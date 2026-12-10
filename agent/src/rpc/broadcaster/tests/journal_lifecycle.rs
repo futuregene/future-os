@@ -844,3 +844,138 @@ fn journal_health_is_not_carried_into_a_new_broadcaster() {
         restarted.journal_commit_count() == 1
     });
 }
+
+/// Reasoning text is blanked in a projection meant for a client, while the two
+/// payloads that carry an outcome keep their shape: a tool row keeps its
+/// structured fields and loses only the captured text, and a legacy tool result
+/// — the one with no outcome field — keeps its text because the client derives
+/// pass/fail by parsing it.
+#[test]
+fn a_projection_blanks_reasoning_and_keeps_what_a_client_still_reads() {
+    let mut events = vec![
+        SseEvent::new(
+            "thinking_delta",
+            serde_json::json!({"text": "considering the options"}),
+        ),
+        SseEvent::new("thinking_delta", serde_json::json!({"text": ""})),
+        SseEvent::new(
+            "tool_end",
+            serde_json::json!({"tool_name": "shell", "text": "captured", "exit_code": 0}),
+        ),
+        SseEvent::new(
+            "tool_end",
+            serde_json::json!({"tool_name": "shell", "text": "[exit: 0] transcript"}),
+        ),
+        // A payload the writer could not have produced as an object: the
+        // projection leaves it alone instead of dropping the row.
+        SseEvent::new("tool_end", serde_json::json!(["not", "an", "object"])),
+        SseEvent::new("thinking_delta", serde_json::json!("bare text")),
+    ];
+    crate::rpc::broadcaster::trim_projection(&mut events);
+
+    let thinking: Vec<_> = events[0..2]
+        .iter()
+        .map(|event| event.data.clone())
+        .collect();
+    assert!(
+        !thinking[0].contains("considering the options"),
+        "a reasoning block must not reach a client in the projection: {thinking:?}"
+    );
+    assert_eq!(
+        thinking[1],
+        serde_json::json!({"text": ""}).to_string(),
+        "an empty reasoning delta is left exactly as it was"
+    );
+    assert!(
+        !events[2].data.contains("captured"),
+        "a tool row with an outcome keeps only the fields the reader renders: {}",
+        events[2].data
+    );
+    assert!(events[2].data.contains("exit_code"));
+    assert!(
+        events[3].data.contains("[exit: 0] transcript"),
+        "a legacy tool result keeps its text — the client reads the outcome out of it: {}",
+        events[3].data
+    );
+    assert_eq!(
+        events[4].data,
+        serde_json::json!(["not", "an", "object"]).to_string(),
+        "a row whose payload is not an object is kept as it stands"
+    );
+    assert_eq!(
+        events[5].data,
+        serde_json::json!("bare text").to_string(),
+        "the same for a reasoning delta, which must not vanish from the record"
+    );
+}
+
+/// A fold kept beside the journal is what makes the *next* open of a finished
+/// run cheap. The write is deliberately off the request, so the contract is
+/// observable only after it lands: the stored fold must be the one this reply
+/// served — same cursor, same trimmed events.
+#[tokio::test]
+async fn the_first_snapshot_of_a_stored_run_keeps_its_fold_for_the_next_open() {
+    let directory = tempfile::tempdir().unwrap();
+    let manager = crate::session::Manager::new(directory.path().to_path_buf());
+    let broadcaster = SseBroadcaster::new();
+    broadcaster
+        .configure_legacy_journal("session-kept", &manager)
+        .unwrap();
+    broadcaster.start_run("run-early".to_string(), 1);
+    broadcaster.broadcast(SseEvent::new("agent_start", serde_json::json!({})));
+    broadcaster.broadcast(SseEvent::new(
+        "thinking_delta",
+        serde_json::json!({"text": "private reasoning"}),
+    ));
+    broadcaster.broadcast(SseEvent::new(
+        "tool_end",
+        serde_json::json!({"tool_name": "shell", "text": "captured", "exit_code": 0}),
+    ));
+
+    // A later run takes the live slot, so "run-early" is read the historical way.
+    broadcaster.start_run("run-later".to_string(), 2);
+    broadcaster.retire_journal_writer().unwrap();
+    let store = manager.storage().unwrap();
+    assert!(
+        store
+            .cached_run_snapshot("session-kept", "run-early", 1)
+            .unwrap()
+            .is_none(),
+        "the fixture must start without a kept fold, or the read answers from it"
+    );
+
+    let served = broadcaster.run_snapshot("run-early").unwrap();
+    assert!(
+        served
+            .events
+            .iter()
+            .any(|event| event.event_type == "tool_end"),
+        "the snapshot must carry the run's own fold: {:?}",
+        served.events
+    );
+
+    let mut kept = None;
+    for _ in 0..300 {
+        kept = store
+            .cached_run_snapshot("session-kept", "run-early", served.epoch)
+            .unwrap();
+        if kept.is_some() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let kept = kept.expect("serving a stored run must keep its fold for the next open");
+    assert_eq!(kept.cursor, served.cursor);
+    assert_eq!(kept.run_sequence, served.run_sequence);
+    assert_eq!(
+        serde_json::to_string(&kept.events).unwrap(),
+        serde_json::to_string(&served.events).unwrap(),
+        "the kept fold is the one this reply served, not a fatter copy"
+    );
+    assert!(
+        !serde_json::to_string(&kept.events)
+            .unwrap()
+            .contains("private reasoning"),
+        "the kept fold is trimmed before it is stored"
+    );
+}

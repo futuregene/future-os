@@ -824,3 +824,48 @@ first named "keeps its blank rows blank"; `chat_area.rs:3800` (the empty-row arm
 stayed DA:0, i.e. the body renderer drops the blank line rather than drawing it,
 so the name and the comment now say what the renderer does. The line stays open
 and is listed above with the other dead arms.
+
+## The metric under the 2026-12-10 rule (`docs/testing/coverage-metric.md`)
+
+This lane used to report `DA:0` over every line in `tui/src` (872) and then, from
+2026-12-09, minus the 162 lines inside `#[ignore]` meters (710). Both readings
+count test code in the denominator. The unified rule splits the lcov by the code
+it belongs to instead, and keeps only the production half:
+
+| | lines |
+|---|---:|
+| production executable | 30 492 |
+| production `DA:0` | **576** |
+| production line coverage | **98.111 %** |
+| test-only executable (excluded) | 38 673 |
+| test-only `DA:0` (excluded, recorded) | 296 |
+
+Recompute (default run only — `cargo test -p future-tui`, which never runs the
+meters):
+
+```sh
+python3 scripts/coverage/line-classes.py \
+    --default coverage/2026-12/tui5/finalA.info --filter tui/src \
+    --json coverage/2026-12/tui-metric/metric.json --per-file
+```
+
+**The set diff against the old readings.** 872 − 576 = 296 lines left the
+denominator, and every one of them is test-only: 162 inside the four `#[ignore]`
+spans (the meters this lane already excluded, recomputable with
+`coverage/tools/ignored-lines.py`) and 134 inside ordinary `#[cfg(test)]` test
+modules. The 162 is therefore a *subset* of the 296, not a separate deduction —
+adding them, which the earlier 872 − 162 = 710 arithmetic effectively implied
+was correct, double-counts nothing but hides 134 test-module lines in the
+metric.
+
+**No production line in this lane depends on an ignored run.** The auxiliary
+check ran the four meters under instrumentation
+(`cargo llvm-cov -p future-tui --lib --no-report -- --ignored`, 4 passed in
+5.13 s, `coverage/2026-12/tui-metric/ignored.info`) and compared it with the
+default lcov: `ignored_only_production` is **0**. The meters exercise exactly the
+production code the default suite already covers, so rule 2 costs this lane
+nothing — unlike host, where the same check names a set of lines.
+
+The remaining 576 are the ledger's per-file entries above; the ledger's older
+sections keep their numbers and are now labelled "rule of 2026-12-09" where they
+differ.
