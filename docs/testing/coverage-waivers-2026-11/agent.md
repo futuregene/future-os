@@ -1931,7 +1931,57 @@ against `final31.info` **1702** (98.296 %, `hit` 98156) for the same product cod
 `sandbox/mcp_storage.rs`, a file this round did not touch: `656` opened, `458`/`460`/`462` closed — the
 tint band that flips most rounds. **Attributable: 0.** Waivers 255 + arms 7 = **262**; **1442** open.
 
-## Waived (262 rows, re-derived from `final32.info`)
+## 2026-12 round 33: a child run assembled from its step record
+
+**46 rows in `rpc/session_prompt.rs` (`1281-1341`) plus 5 in `types/mod.rs` (`1104-1108`), 51 attributable.**
+
+**Why it had never run.** `prompt_internal` takes the Fusion branch on `self.created_by == "fusion"`
+(`session_prompt.rs:899`), and every fixture in the crate builds an ordinary conversation, so the whole
+inner assembly — the step lookup, the live-window check, the snapshot/workspace equality, the tool gate,
+the image context, the generation caps, the `ContextProvider` wrap — was dark. `fusion::inner_execution`
+itself was already covered (11 hits); only the *call site's* error propagation (`1287`) was not.
+
+**How it is driven now.** The run is assembled from the Host's own record, so the fixture writes that
+record: two consultations through `Store::prepare` (each with its own captured snapshot root), then
+`ready`/`claim` to make one `running`, then one `Step` per child run whose `session_id`,
+`agent_run_id` and `model` match the session and the requested run id. The session is a
+`run_fixture_with_id` with `created_by = "fusion"`, `cwd = <snapshot root>`,
+`source_meta = {"fusionRunId", "stepId"}`, and a registry that has both a text-only and an
+image-capable model.
+
+**Read scope belongs to the consultation, not to the step** — this is what the first version got wrong
+and the test corrected: `file_tools_allowed` reads `run.input.read_scope`, so an `analyzing` step with
+"no scope" cannot be built by leaving the *step* empty. Scoped and unscoped therefore need two
+consultations. The four checks:
+
+1. authorized scope + `analyzing` → the step gets `inner_tools()` and, because its `idle_timeout_ms`
+   is set, the run asks for a transport clone without the request deadline (`1329-1332`, and the
+   trait default at `types/mod.rs:1104-1108` — five rows no test had ever entered);
+2. the same phase in a consultation that authorized nothing → no tools at all;
+3. `preflight` → no tools even though the consultation has a scope, and no parent images
+   (`UserImageContext::default()`);
+4. a consultation the Host has closed (`fail`) → refused before any model call: the child cannot keep
+   working on a decision that is no longer active. This is the `?` at `1287`.
+
+The control is the same provider on an ordinary conversation: its request carries the coding tool set,
+so "no tools" is the step's gate and not the fixture's wiring.
+
+**Two harness facts worth keeping.** A provider that panics inside the run task (the first version
+scripted three responses for four runs) leaves the session unfinalized, so the failure surfaces 30 s
+later as "run did not finish" at `wait_for_run_end`, not as the provider's own panic. And a session
+whose `cwd` is switched between runs is fine as long as each run's `cwd` is that run's snapshot root —
+the equality check at `1302` is against the *current* run.
+
+**Measurement.** `final33.info` reads `DA:0` **1652** over 99858 executable rows, `hit` 98206,
+**98.346 %**, against `final32.info` **1704** (98.294 %, `hit` 98154). Per file: `rpc/session_prompt.rs`
+closed 46 / opened 0 (this round), `types/mod.rs` closed 5 / opened 0 (this round, the same idle-timeout
+path). The band: `sandbox/mcp_storage.rs` closed 3 opened 1, `session/content/stream.rs` closed 2,
+`session/content/journal.rs` opened 1, `sandbox/rules.rs` opened 2 — files this round did not touch,
+so they are **not** counted. `TOTAL closed 56 opened 4`; **attributable 51**. Waivers unchanged:
+**255** dark rows + **7** assertion arms = **262**, every group re-checked against `final33.info` with
+`covered=0`; **1390** open.
+
+## Waived (262 rows, re-derived from `final33.info`)
 
 The header number is no longer the sum of the `lines` column: it is what the two checkers read out of
 the lcov. `waiver-check.py` re-derives **255** dark rows (W1–W23 = 237, W24 = 9, W25 = 3, W26 = 1,
