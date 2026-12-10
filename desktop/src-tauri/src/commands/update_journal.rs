@@ -1108,6 +1108,13 @@ mod tests {
 
     /// The same record, on the program that *is* the updated version, is a
     /// confirmation — the mismatch arm must not swallow the success path.
+    ///
+    /// On Linux the confirmation is the installed DEB's: `linux.json` names the
+    /// package and version and only `dpkg`'s own answer may settle the record as
+    /// `installed` (`update_linux::confirm`). No unit fixture can provide that
+    /// package, so what the Linux arm pins is the refusal: without the plan
+    /// there is nothing to identify, and the record must wait rather than claim
+    /// an install nobody verified.
     #[test]
     fn a_pending_update_confirms_on_the_version_it_installed() {
         let _home = crate::auth_store::test_support::HomeGuard::new("update-journal-taken");
@@ -1117,9 +1124,25 @@ mod tests {
             Some("pending-validation"),
             Some("new"),
         );
-        confirm_startup("new").unwrap();
-        let record: Record =
-            serde_json::from_slice(&std::fs::read(directory.join("result.json")).unwrap()).unwrap();
-        assert_eq!(record.outcome.as_deref(), Some("installed"));
+        #[cfg(target_os = "linux")]
+        {
+            assert!(
+                confirm_startup("new").is_err(),
+                "a confirmation with no DEB to verify must not succeed"
+            );
+            let record: Record =
+                serde_json::from_slice(&std::fs::read(directory.join("result.json")).unwrap())
+                    .unwrap();
+            assert_eq!(record.outcome.as_deref(), Some("pending-validation"));
+            assert_eq!(record.stage, "awaiting-validation");
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            confirm_startup("new").unwrap();
+            let record: Record =
+                serde_json::from_slice(&std::fs::read(directory.join("result.json")).unwrap())
+                    .unwrap();
+            assert_eq!(record.outcome.as_deref(), Some("installed"));
+        }
     }
 }
