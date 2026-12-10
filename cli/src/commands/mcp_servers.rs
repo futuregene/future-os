@@ -1483,15 +1483,16 @@ mod tests {
         response: &'static str,
     ) -> (std::ffi::OsString, tokio::task::JoinHandle<Vec<u8>>) {
         use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
-        use sha2::{Digest, Sha256};
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
             .await
             .unwrap();
         let port = listener.local_addr().unwrap().port();
-        let canonical = std::fs::canonicalize(home).unwrap();
-        let home_id: [u8; 32] = Sha256::digest(canonical.as_os_str().as_encoded_bytes()).into();
+        // The identity the broker sends must be the one production derives for
+        // this home, so ask production rather than spelling the digest again:
+        // `Path::canonicalize` disagrees with it on Windows (`\\?\C:\...`).
+        let home_id = future_agent::sandbox::mcp_broker_home_id(home);
         let tokens = [7_u8; 64];
         let marker = format!(
             "{port}:{}:{}",
