@@ -9,9 +9,13 @@ main-thread driver `cargo llvm-cov -p futureos --test gui_main_thread_drive`. Th
 single target, so this is the whole crate's unit-test surface — there are no integration
 binaries beyond the driver.
 
-**Last measurement**: round 17 (2026-12-10) on branch `test/cov2-tauri8` at `f886e62fe` + this
-round's test — **551 → 550** `DA:0` (§13), both legs, `FUTUREOS_DRIVE_SETTLE_SECS=70` +
-`FUTUREOS_DRIVE_RECOVERY_SECS=45`, and re-measured 550 by the machine gate. The 551 it starts from is
+**Last measurement**: round 18 (2026-12-10) on branch `test/cov2-tauri9` at `e38482177` + this
+round's tests — **551 → 544** `DA:0` (§14), both legs, `FUTUREOS_DRIVE_SETTLE_SECS=70` +
+`FUTUREOS_DRIVE_RECOVERY_SECS=45`. That 551 is round 17's 550 plus the `terminal/server.rs:553`
+fluctuation, because this tree contains round 17's test; §14.1 does the accounting line for line, and
+also records that the rebase's five `#[cfg]` attribute lines in `update.rs` were measured as
+non-executable. Round 17 (2026-12-10) read **551 → 550** `DA:0` (§13) and re-measured 550 by its
+machine gate. The 551 it starts from is
 round 16's `final.info` line for line (§13.1), so the delta is code. §13.2 corrects §12.5: the
 `tracing` field line is a region-attribution artifact (41 of the lane's 550, measured), not a disabled
 event. Round 16 (2026-12-10) read **560 → 551** (§12), both legs, `FUTUREOS_DRIVE_SETTLE_SECS=70` +
@@ -1749,7 +1753,6 @@ knob.
 Nothing in this round is pushed: the commit stays on `test/cov2-tauri8` for the supervisor to merge.
 
 ### 13.11 The lane's `--verify` cannot be `measure.sh`, and that is a gate bug, not a red lane
-
 The todo for this round declared `--verify "bash coverage/2026-12/tauri/r8/measure.sh final 70 45 &&
 cargo fmt -p futureos --check"`. Run by hand that command returns `MEASURE_EXIT=0` / `GATE_EXIT=0`
 (`machine-gate.log`, twice). Run by the goal harness it was rejected with **`validator failed to run:
@@ -1771,3 +1774,101 @@ Two consequences worth carrying:
   numbers the ledger claims. It re-measures nothing: `measure.sh` re-derives the lcov and
   `lanesum.py`/`da0diff.py`/`classify-tracing.py` re-derive every table from it.
 
+## 14. Round 18 (2026-12-10) — on the merged tree, two fixtures that had only ever been entered one way
+
+Branch `test/cov2-tauri9`, cut `--no-track` from `e38482177` (round 17's merge into `dev-huichen`,
+which is also `origin/dev-huichen`). Artifacts in `coverage/2026-12/tauri/r9/`: `before.info` /
+`final.info`, `da0diff.txt`, `gates.log`, `measure.sh`, `gates.sh`, `da0diff.py`, `lanesum.py`,
+`da0ranges.py`, `darktext.py` (dark line + source text, mapped by suffix so a recording worktree can
+be gone), `classify-tracing.py`, and the run logs.
+
+### 14.1 Baseline on the merged tree, and what 551 there means
+
+`before.info` on `e38482177` reads **551** `DA:0` of 14 725 executable lines (96.258 %) — the same
+executable-line count as round 17, and the number needs one sentence of care: round 17's `final` was
+550, and this tree *contains* that round's test, so the baseline is 550 + 1.
+
+The extra line is `terminal/server.rs:553` (the `break;` after a failed write to a departed terminal),
+which §2.5/§11.1 track as a ±1 fluctuation: it was covered in round 17's `final` and in its machine-gate
+re-run, and dark in this round's `before`. `da0diff.py` between round 17's `final.info` and this
+`before.info` says `terminal/server.rs: dark 66 -> 67` and reports `update.rs` as 172 → 172 despite
+pairing 34 cleared against 37 newly dark **by text** — that is alignment noise: the rebase brought five
+`#[cfg(...)]` attribute lines into `update.rs` from another session's Linux-CI fix, they shift every
+following line, and the text-aligned diff then pairs a comment with a comment. The per-file DA:0 count
+(172 → 172) is the reliable comparison; §13.1's "same tree only" rule is what keeps this honest.
+
+The rebase also confirms a claim round 17 could only infer: those five added lines are attributes, not
+executable lines, and the executable count stayed at 14 725 — **measured**, not argued.
+
+### 14.2 What moved
+
+**551 → 544** `DA:0` (14 738 executable lines, 96.309 %); `da0diff.py`: **cleared 7, newly dark 0**,
+all seven in `lib.rs`. The `terminal/server.rs:553` line stayed dark in this run, so it is not part of
+the delta — an earlier run of the same tree read 543 with 553 covered, which is exactly the ±1
+fluctuation §2.5/§11.1 track, and both readings are in `final-run.log`/`final.info` history rather
+than being averaged away.
+
+Both are the same shape as round 16's `remote.rs` find: a fixture that only ever took one side.
+
+- **`lib.rs` 557** — `emit_archive_changed_via`. `emit_via_helpers_route_both_arms` covers the Some arm
+  of `emit_review_updated_via`, `emit_remote_activity_via`, `emit_thread_activity_via`,
+  `emit_approvals_updated_via` and `emit_threads_updated_via`, and the None arm of each — but
+  `emit_archive_changed_via` was missing from both the import list and the body, so its `Some` body had
+  never run. The same fixture now does both arms.
+- **`lib.rs` 1364-1369** — `retire_logging`. New `logging_retirement_tests`: with `HostLogging` in
+  managed state, retiring must *take* the guard out and drop it (asserted by reading the state back and
+  finding `None`), a second retirement on the same state must still be fine — exit paths can overlap —
+  and a manager that never opened a log must take the `try_state` `None` arm instead of panicking. That
+  is the contract behind "the next launch can reopen the file", and it covers the `Err` branch of the
+  mutex lock only if the mutex were poisoned, so that stays dark (see §14.4).
+
+### 14.3 `lib.rs`'s remaining 36, judged
+
+- **`MockRuntime` cannot fail the window calls — C.** 169 (`unminimize`), 172 (`show`), 202
+  (`set_focus`) are the error arms of `activate_main_window`, whose success path *is* covered (161-167
+  and 131's caller). `tauri-2.12.7/src/test/mock_runtime.rs:986-988`, `:990-992`, `:1061-1063` return
+  `Ok(())` unconditionally, so no fixture can reach them; the real Wry handle is the only producer.
+- **Callbacks the mock runtime never delivers — W-callback.** 992/995 (`on_menu_event`), 1001 and
+  1005-1019 (`on_window_event`: the non-`main` early return and all four `CloseAction` arms). These
+  closures are registered on the builder; the mock runtime has no event loop and no OS to deliver a
+  menu or close event, so they run only in a real app. Positive control: `close_action` itself is a
+  pure function with its own unit tests, i.e. the decision is covered and only the wiring is not.
+- **`APP_HANDLE`-Some arms — C for now.** 131 (`Event::ControlClaimed` → `activate_main_window`), 541
+  (`emit_tasks_updated`), 840 (`emit_runtime_updates_on`). The existing suite relies on the
+  process-global `APP_HANDLE` being *unset* (1872 asserts the None arm deliberately), so a test that
+  set it would make other cases order-dependent — the same process-global hazard §10.5/§12.1 record for
+  the mock-agent slot. The file's own `_via` convention is what makes 557 drivable; `emit_tasks_updated`
+  has no `_via` sibling, so it stays unmeasured rather than becoming a flaky global.
+- **Startup-failure arms — C.** 1042-1043 (`host_environment::initialize` failing inside `run_with`),
+  1078-1081 (macOS menu build failing), 1402-1403 (`start_logging` failing inside `refuse_no_display`),
+  1415 (terminal server bind failing inside `initialize_process_state`), 1455-1456 (Agent startup
+  failing inside `dispatch_run_event_with_confirmation`). Each needs a broken environment at process
+  scope while `run_with` builds a real app; the surrounding success paths are covered.
+- **1353/1355** are the closing braces of `refuse_no_display`'s `if let Ok(lock)` / `if let Ok(logging)`
+  chain (region ends), **1925** is a `return;` whose guard arm needs the same broken environment, and
+  **3182** is `panic!("the Confirm arm must have run")` — the arm exists so a violated invariant is
+  loud; a test that executed it would be asserting the bug. None of the four is a missed test.
+
+### 14.4 Shape of the lane after this round
+
+`classify-tracing.py` on `final.info`: **41 tracing field lines, 23 macro heads, 480 real code** (544
+total). The macro-head count dropped 24 → 23 because round 17's `history_transfer_release_missing` head
+is now covered; field lines are unchanged, which is the point of §13.2 — no test moves them.
+
+Lane total: **544** `DA:0` of 14 738 executable lines (**96.309 %**), from 551 / 14 725 (96.258 %) on
+the same tree, same knob. Of the 544, 41 are field continuations no test can move and 23 are macro
+heads; the rest are the groups above.
+
+Nothing in this round is pushed: the commit stays on `test/cov2-tauri9` for the supervisor to merge.
+The round's gate is `coverage/2026-12/tauri/verify-round.sh coverage/2026-12/tauri/r9` (§13.11), which
+runs in 0.2 s; the measurement itself is `measure.sh final 70 45`, ~4 minutes, and is not a verify
+command because the harness kills those at 120 s.
+
+
+Two corrections to the gate this round forced (§13.11's script): the worktree check is now scoped to
+**this round's** `cov2-tauri<N>`, because `.worktrees/cov2-tauri8` came back as a checkout of
+`dev-huichen` held by another session with ` M skills` / `?? supervision/` staged there — its dirt is
+that session's work, not a defect in this round's artifacts; and the executable-line check now requires
+`final >= before` with the delta printed instead of `==`, because a round that *adds a test* legitimately
+grows the count (here +13), while §12.1/§13.1's contamination still shows up as the pinned numbers
+failing.
