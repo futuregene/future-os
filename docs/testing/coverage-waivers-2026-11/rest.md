@@ -778,7 +778,7 @@ files enumerated in §4.11 rather than half-written.
 |---|---:|---:|---:|---:|
 | `packages/remote-client` | 270 | **258** | 270 / 3 414 → **258 / 3 414** | 3 414 |
 | `packages/remote-server` | 654 | **597** | 621 / 7 626 → **564 / 7 626** | 7 626 |
-| **lane** | **1789** | **1720** | 1 666 / 54 101 → **1 597 / 54 101 (97.045 %)** | 90 268 |
+| **lane** | **1789** | **1720** | 1 666 / 54 101 → **1 597 / 54 101 (97.048 %)** | 90 268 |
 
 `line-classes.py --default` on the clean full snapshot reads production 1 597
 missed / 54 101 executable, test-only 123 missed / 36 167 excluded, ignored-only
