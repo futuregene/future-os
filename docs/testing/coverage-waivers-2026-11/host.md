@@ -2225,3 +2225,56 @@ ignored** in 491.43 s, both legs `1 passed`; plain run on the same tree:
 `coverage/2026-12/host9b/{ledger8.info,ledger8.log}`,
 `coverage/2026-12/host4/{rev4.info,p11-1.log}`; recompute with
 `python3 /tmp/tot2.py coverage/2026-12/host9b/ledger8.info`.
+
+## Round 17 — report repair arms, and `latency_probe.rs` classified by measurement
+
+### What was dark and is now measured
+
+`fusion/reports.rs` had four unmeasured arms of `collect`, all reachable through
+the module's own `ReportSession` mock — no seam needed:
+
+| arm | what the test pins |
+|---|---|
+| a usable answer after the empty-response retry | generation 1, **no** validation errors — the recovery is clean when the second answer validates |
+| a participant report whose one repair itself dies | original kept at generation 0, and **both** the first error and the retry's failure handed upstream as diagnostics (a participant report is still attributed material) |
+| a moderator report whose repair dies | propagated — a moderator report is never passed on unvalidated |
+| `fit_text`'s character-boundary back-off | capacities 120..200 over three-byte characters; the kept text must be a **character-aligned prefix** of the original, so a future capacity change cannot split a character |
+
+`fusion/reports.rs` **17 → 1** DA:0 (module scope and full-suite scope agree).
+The single remaining line is `94`, the second operand of the four-part guard in
+`collect`'s repair-failure arm; every outcome of that guard is measured (the
+recoverable path, the propagated path), so what is left is a region llvm-cov
+attributes to a short-circuited operand on one of the two `&&` steps rather than
+an untaken branch. Recorded here rather than waived, since a waiver needs a
+reason and this one is an accounting artefact of the condition's shape.
+
+### `remote_host/latency_probe.rs`: class C, 61 lines, split exactly
+
+The file was previously listed at 162 and left as "the perf harness". Measured
+at `ledger8.info` it is **61**, and the split is by line, not by estimate:
+
+| lines | where | why it cannot be measured by a unit test |
+|---:|---|---|
+| 52 | `measure_real_snapshot` (740-810) | `#[ignore]`d harness: it needs `FUTURE_AGENT_GRPC_ADDR` on loopback, a `HOME` that carries `MEASUREMENT_ISOLATED_HOME`, and a migrated isolated app store — all produced by `scripts/perf/remote-commands/measure-remote-latency.py` |
+| 6 | `derive_content_request` (269-272, 282, 288) | the skip arms of a **live** page read: they fire when an event's body is not a JSON string, does not parse, or carries no `content_refs` — only a real Agent page can present those shapes |
+| 3 | `run_spec` (314, 341, 352) | the `derive_content_request` failure branch, the verbose cold line and the spacing sleep — each needs either a live page or a configured delay |
+
+Recompute the split with
+`python3 /tmp/split_lat.py coverage/2026-12/host9b/ledger8.info host/src/remote_host/latency_probe.rs`.
+This is a waiver **with a runner named**, which is what the campaign asks for:
+the lines are reachable, by `measure-remote-latency.py`, and not by the suite.
+
+### Lane anchor at `438251671`
+
+`host/src` **3 278 / 86 037**, from 3 295 / 85 952 (the denominator grew 85
+lines from other lanes in the same window, so the two are not a like-for-like
+delta; the measured drop is 17, of which 16 is `reports.rs` and 1 is measurement
+noise in a file another lane touched).
+
+Green instrumented pass: **2 538 passed / 0 failed / 15 ignored** in 496.64 s,
+both `#[ignore]` legs `1 passed`. Artifacts
+`coverage/2026-12/host9b/{ledger9.info,ledger9.log}`,
+`coverage/2026-12/host4/{reports1.info,p12-1.log}`; recompute with
+`python3 /tmp/tot2.py coverage/2026-12/host9b/ledger9.info`.
+The pass ran in the worktree at `0e3142c38`, whose source is byte-identical to
+the landed `438251671` (`git diff --stat` between them is empty).
