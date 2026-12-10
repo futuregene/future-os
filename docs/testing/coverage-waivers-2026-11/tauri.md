@@ -1747,3 +1747,27 @@ Lane total: **550** `DA:0` of 14 725 executable lines (**96.265 %**), from 551 o
 knob.
 
 Nothing in this round is pushed: the commit stays on `test/cov2-tauri8` for the supervisor to merge.
+
+### 13.11 The lane's `--verify` cannot be `measure.sh`, and that is a gate bug, not a red lane
+
+The todo for this round declared `--verify "bash coverage/2026-12/tauri/r8/measure.sh final 70 45 &&
+cargo fmt -p futureos --check"`. Run by hand that command returns `MEASURE_EXIT=0` / `GATE_EXIT=0`
+(`machine-gate.log`, twice). Run by the goal harness it was rejected with **`validator failed to run:
+timeout after 120000ms`** — because the measurement is two instrumented llvm-cov legs plus the driver,
+~4 minutes warm (04:28:54 → 04:32:32 in `final-run.log`), and a verify command is killed at 120 s.
+
+Two consequences worth carrying:
+
+- `future goal todo update` accepts `--text/--priority/--blocks/--acceptance/--owner` but **not
+  `--verify`**, so a todo created with an unrunnable verify can only be closed with `--force` (this
+  round's todo_3c7fb065a07b was, with the artifact evidence quoted) or superseded. The successor
+  todo_5a2b536f7eb8 carried the same string and was superseded for that reason; todo_84e509579c6d
+  replaces it.
+- The gate that *can* run is **`coverage/2026-12/tauri/verify-round.sh <out-dir>`** (0.2 s): it asserts
+  both legs' lcov exist, `final DA:0 <= before DA:0`, the executable-line count is *identical* between
+  the two (a same-tree before/final whose exec count moved is a contaminated measurement — §12.1/§13.1
+  caught two that way), `da0diff.txt` reports no newly dark line, all six gates recorded `exit=0` with
+  passing test results, and every `cov2-tauri*` worktree is clean. Optional positional args pin the
+  numbers the ledger claims. It re-measures nothing: `measure.sh` re-derives the lcov and
+  `lanesum.py`/`da0diff.py`/`classify-tracing.py` re-derive every table from it.
+
