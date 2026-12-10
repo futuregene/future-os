@@ -1408,12 +1408,59 @@ warnings` rc=0 on Homebrew cargo **1.96.0**, plain `cargo test -p future-agent -
 0 failed / 7 ignored / 158.56 s / rc=0. `waiver-check.py final18.info` now sums **242**, and
 `arms-check.py` **7**.
 
-## Waived (249 rows, re-derived from `final18.info`)
+## 2026-12 round 20: the four reasons a compaction fence starts nothing
+
+`DA:0` for `agent/src` goes **1994 → 1974**. Five of those rows are this round's; the other fifteen
+closed in three files this round never touched (`providers.rs` 9, `mcp_storage.rs` 4, `rules.rs` 2 —
+all flippers the ledger already tracks), so the round is **5 rows**, not 20.
+
+**`on_compaction_finished` (`rpc/session.rs:615-640`) — five early returns, none ever executed.**
+The function's contract is in its own doc comment: the fence of a finished manual compaction starts
+the prompt that was held while the summary ran, and *"nothing to do when a run already took the slot,
+when another compaction claimed the session first, or when the session is shutting down — the queue
+keeps its place and the next boundary starts it."* The success path had two tests; all four refusals
+had none, so nothing measured whether a refusal actually preserves the queue.
+
+- **620** (another compaction holds the flag) and **639** (a run already holds the slot) were added to
+  the existing `a_superseding_prompt_during_compaction_appends_instead_of_replacing` rather than
+  written as new tests: it already owns this scenario end to end, and it already builds the state both
+  arms need. It now calls the boundary once while the summary still owns the transcript (nothing
+  starts, both prompts still queued) and once more while the first prompt's run is going (the active
+  run is unchanged and the second prompt keeps its place) — the two places a second fence could
+  wrongly disturb work that is already correct.
+- **627-630** (persistence unavailable) and **633** (the service is closing) are new tests, each with
+  its own state. `a_compaction_boundary_holds_the_prompt_while_persistence_is_unavailable` arms
+  `broadcaster.fail_persistence`, asserts nothing started and the durable receipt survives, then runs
+  the **same prompt on a healthy session** and asserts it does start — so the hold is the persistence
+  error, not the fixture. `a_compaction_boundary_during_shutdown_starts_nothing` closes
+  `service_work` and asserts the same quiet.
+
+**A measurement fact this round established, which explains two earlier rounds' "self-inflicted
+cost".** `cargo llvm-cov` in this lane reports **210 of the 325** `.rs` files under `agent/src`: the
+60 `*_tests.rs` files and the 55 files under a `*/tests/` directory are outside the metric (along with
+`agent/events.rs`), so **a fixture in a `*_tests.rs` file adds zero executable rows** — structurally,
+not because the fixture happens to run. That is why r12's helper cost 12 dark rows (inline
+`#[cfg(test)] mod tests` in `run_loop.rs`) while r14's and this round's cost nothing. Tests written
+inline still count; tests written in the sibling `*_tests.rs` file do not.
+
+**Left open deliberately**: `rpc/session_prompt.rs:1915-1932` (18 rows, the `!segmented_storage`
+control-plane block) needs a full prompt run on a session whose broadcaster is not segmented. Round 6
+showed a legacy session is migrated to format 2 *before* the run begins, so that block may be
+unreachable rather than merely untested; establishing which is an investigation, not a test, and this
+round did not gamble on it.
+
+**Gate.** `cargo fmt -p future-agent --check` rc=0 and `cargo clippy -p future-agent --all-targets --
+-D warnings` rc=0 on Homebrew cargo **1.96.0**; plain `cargo test -p future-agent --lib` **3276
+passed / 0 failed / 7 ignored / 181.73 s / rc=0** (one earlier attempt hit the known
+`session::maintenance` "database is locked" flake and the retry passed). `waiver-check.py
+final20.info` sums **242** and `arms-check.py` **7**.
+
+## Waived (249 rows, re-derived from `final20.info`)
 
 The header number is no longer the sum of the `lines` column: it is what the two checkers read out of
 the lcov. `waiver-check.py` re-derives **211** dark rows across W1–W18 and `arms-check.py`
-re-derives **7** for the assertion-arm class (row 11), so 242 + 7 = **249** of 1994 `DA:0` rows are
-exempted on macOS and **1745** are open. Round 19 re-anchored W1 (3 → 28 gated rows, all of them
+re-derives **7** for the assertion-arm class (row 11), so 242 + 7 = **249** of 1974 `DA:0` rows are
+exempted on macOS and **1725** are open. Round 19 re-anchored W1 (3 → 28 gated rows, all of them
 already claimed but pointed at stale line numbers) and added W19/W20 (6 rows). (The sentence had said "of 2239 ... 2027 are open" from
 round 8 through round 13: each round updated this heading and its own section but not these two
 numbers, so the second one silently described `final8`. Round 14 re-read both from the lcov.) Round 5 retired four rows and re-anchored one; round 6 added
