@@ -2890,3 +2890,89 @@ The suite that proves the merged tree is the plain-run gate in this report:
 **2 565 passed / 0 failed / 15 ignored in 556.53 s**, `rc=0`, measured on
 `d3373d87a` rebased onto `ac76797f0` *with* the seams restored — i.e. the same
 content `dev-huichen` now holds.
+
+---
+
+## 30. Round 30 — the round-29 numbers, re-measured on the tree that shipped
+
+Round 29 measured its ledger on its own branch tip `7f0d7489b`. The merge was
+clean, but two host files changed on `dev-huichen` immediately afterwards
+(`15a7e5106`, `fix/host-phase-clear`: `clear_phases` in
+`remote/test_support.rs`, role-binding teardown in `fusion/fixture.rs`), so its
+*total* described a tree that had ceased to exist:
+
+```
+$ git rev-parse 7f0d7489b:host    de2394255e6ce04ca5bbf8bf140b811761ca4b1d
+$ git rev-parse 5c119cf65:host    5245897388a44237f4bcee6e4e636de0242c849b
+```
+
+That is the campaign's standing hazard in miniature: a number measured on a
+branch is not a number measured on the branch. The fix is one re-measurement on
+the shipped tip, with the same recipe and the same nine per-case runs
+(`coverage/2026-12/host38/run.txt`), not an argument about which files "should"
+be unchanged.
+
+### 30.1 The numbers
+
+| tree | executable | `DA:0` |
+|---|---|---|
+| host37 @ `7f0d7489b` | 86 718 | 1 441 |
+| **host38 @ `5c119cf65`** (host tree = today's `dev-huichen`) | **86 727** | **1 431** |
+
+Only six files moved, and `coverage/2026-12/host38/perfile-lines.txt` carries the
+full list:
+
+| file | executable | `DA:0` |
+|---|---|---|
+| `fusion.rs` | 1419 → 1419 | 160 → **153** |
+| `fusion/resilience.rs` | 547 → 547 | 3 → 2 |
+| `agent_client.rs` | 392 → 392 | 14 → 13 |
+| `scheduler.rs` | 424 → 424 | 16 → 15 |
+| `fusion/fixture.rs` | 133 → 137 | 6 → 6 |
+| `remote/test_support.rs` | 2144 → 2149 | 57 → 57 |
+
+The nine added executable lines from `15a7e5106` are **all hit** — neither file's
+dark count rose — and the rest of the gain is that commit's fixture fix letting
+the fusion tests finish at all (`fusion.rs` 160 → 153). So the drift was worth
+ten lines, and it was worth measuring rather than assuming: had those nine lines
+been dark, the same argument would have hidden nine new `DA:0`.
+
+The four round-29 network files are byte-identical across the two trees and read
+**52 / 70 / 17 / 1** in both measurements. Round 29's per-file result is therefore
+confirmed on the shipped tip, by measurement rather than by `git diff`.
+
+### 30.2 One line that is not a regression, and must not be booked as one
+
+`scheduler.rs` reads 16 at host37 and 15 at host38 on **unchanged source**. The
+line is `227`, the `sleep(AUTO_ARCHIVE_STARTUP_DELAY)` inside the spawned startup
+body: it executes only if the process outlives the delay, so it is covered or not
+depending on what else the suite is doing when that task is scheduled. Round 29
+saw it dark, round 30 sees it hit, host36 saw it hit.
+
+That makes it an **OPEN** row in this ledger's sense — observable, not reachable
+by construction — and it puts a ±1 floor on any single-run `DA:0` for this crate.
+A future round that reports `scheduler.rs` going 15 → 16 has found nothing; a
+round that claims "closed" on it has measured its own luck.
+
+### 30.3 The gate, stated once with numbers
+
+`cargo test -p future-host` on a warm target is ~500 s of *test execution*: three
+independent measurements this campaign, `502.50 s`, `508.27 s` (plain, `rc=0`,
+2 565 passed), and `526.64 s` (instrumented, same result). The verify harness
+kills a command at 120 s, so that command cannot pass on any tree, green or red —
+the attempt ends as `timeout after 120000ms` regardless of what the tests did.
+
+No tree state changes this, and the only ways under the budget — fewer tests,
+serialising them, skipping — would falsify the number this lane exists to produce.
+The gate is therefore run by hand with a 600 s budget and read by `rc`:
+`coverage/2026-12/host37/gate-budget.md` has the three-line recipe.
+
+### 30.4 A fixture interaction the next round should not re-discover
+
+`remote::real_network::real_network_failure_paths` kills the broker and re-spawns
+it from `REALNET_NATS_ARGV`; in round 30's run the re-spawned process was gone by
+the time the test returned, and the very next case (`verify_e2e::multi_device`)
+panicked at `verify_e2e.rs:298` — `connect to the broker`, 0.02 s, both tests.
+Restarting the broker and re-running is the correct response. It is an ordering
+hazard in the recipe, not a defect in either test, and the recipe in
+`coverage/2026-12/host38/run.txt` now says so.
