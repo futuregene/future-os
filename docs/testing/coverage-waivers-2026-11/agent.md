@@ -1545,12 +1545,40 @@ lane ran the same binary), and the instrumented suite in `final22.lib_bins.1.log
 0 failed / 7 ignored / 164.89 s / rc=0** on its first attempt. `waiver-check.py final22.info` sums
 **236** and `arms-check.py` **7**.
 
-## Waived (243 rows, re-derived from `final22.info`)
+## 2026-12 round 23: eight rows llvm attributes to a brace, and three that are statements
+
+The round's first target was `session_lifecycle.rs:797-803`, the error arm of `new_session` over an id
+that already exists on disk. A test for the *success* half was written and passed — and closed **0**
+rows: `793-796` were already covered (41 / 38 / 2 / 2 hits), and `797-803` is the `Err` arm, reached only
+when a session `contains` reports cannot be parsed by `load`. Both go through the same SQLite handle, so
+producing it needs a hand-inserted corrupt entry row. That state is reachable in principle, so it is *not*
+waived here — it is left dark and named for the next round. The success-path test was **deleted** rather
+than kept: green while measuring nothing is the theatre this lane forbids.
+
+**W22 (8 rows) — a closing brace or call continuation whose statement *is* counted.** In
+`rpc/session.rs`, `705`, `872`, `894-896`, `930`, `939` and `1073` are `}` or `)?;` lines reported as 0
+while the statement they close is counted: `938` (`return Ok(())`) reads **8** and `939` (`}`) reads
+**0**; `929` reads 1 and `930` reads 0; `893` and `897` read 1 while `894-896` read 0; `871` and `873`
+read 1 around `872`. A brace cannot be reached without the statement inside it, so the 0 is line
+attribution, not missing coverage. **Falsifier:** a neighbour pair reading 0/0 means real code went
+unexecuted and this waiver is withdrawn; a waived row reading >0 later means the mapping moved and it is
+re-anchored. Deliberately **not** included: `34` (the `return;` of a `let ... else`, which needs the
+idle releaser to race a dropped session) and `659` (`continue;`) are statements, and `655` is a tracing
+field row — unexecuted branches stay dark.
+
+**Measurement.** What ships carries no `agent/src` change — `git diff 3e7284aa5 HEAD -- agent/src/` is
+empty — and `final23.info` reads `DA:0` **1792** against `final22`'s 1799: all seven of those rows are
+the noise band (`mcp_storage.rs:458,460,462`, `rules.rs:705,706,713,714`), files this round did not
+touch, so **this round's attributable row count is zero**. What moved is the ledger: 236 + 8 = **244**
+dark rows plus 7 assertion arms = **251** exempted of 1792, **1541** open.
+
+## Waived (251 rows, re-derived from `final23.info`)
 
 The header number is no longer the sum of the `lines` column: it is what the two checkers read out of
-the lcov. `waiver-check.py` re-derives **236** dark rows across W1–W21 and `arms-check.py`
-re-derives **7** for the assertion-arm class (row 11), so 236 + 7 = **243** of 1799 `DA:0` rows are
-exempted on macOS and **1556** are open. Round 22 pruned 24 rows that landed tests now cover (a waiver
+the lcov. `waiver-check.py` re-derives **244** dark rows across W1–W22 and `arms-check.py`
+re-derives **7** for the assertion-arm class (row 11), so 244 + 7 = **251** of 1792 `DA:0` rows are
+exempted on macOS and **1541** are open. Round 23 added W22 (8 rows, brace/continuation attribution);
+the three rows it deliberately left dark are named in its section. Round 22 pruned 24 rows that landed tests now cover (a waiver
 a test disproves is withdrawn) and added W21 (8 rows), so "declared" and "dark" are now the same set —
 before that the ranges held 260 rows of which 24 were live. Round 19 re-anchored W1 (3 → 28 gated rows,
 all of them already claimed but pointed at stale line numbers) and added W19/W20 (6 rows). (The
