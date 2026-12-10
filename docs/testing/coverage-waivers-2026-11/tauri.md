@@ -9,7 +9,12 @@ main-thread driver `cargo llvm-cov -p futureos --test gui_main_thread_drive`. Th
 single target, so this is the whole crate's unit-test surface — there are no integration
 binaries beyond the driver.
 
-**Last measurement**: round 18 (2026-12-10) on branch `test/cov2-tauri9` at `e38482177` + this
+**Last measurement**: round 19 (2026-12-10) on branch `test/cov2-tauri10` at `063e0dab9` + this
+round's case — **544 → 544** `DA:0` (§15): no product line moved, and the one line that appeared to be
+cleared in an earlier run of the same tree was the `terminal/server.rs:553` fluctuation. The round's
+substance is the line-by-line judgement of every remaining small file (§15.2) and the measured finding
+that an `async` command's `#[tauri::command]` attribute line is not countable even when the wrapper
+runs (§15.3). Round 18 (2026-12-10) on branch `test/cov2-tauri9` at `e38482177` + this
 round's tests — **551 → 544** `DA:0` (§14), both legs, `FUTUREOS_DRIVE_SETTLE_SECS=70` +
 `FUTUREOS_DRIVE_RECOVERY_SECS=45`. That 551 is round 17's 550 plus the `terminal/server.rs:553`
 fluctuation, because this tree contains round 17's test; §14.1 does the accounting line for line, and
@@ -1872,3 +1877,97 @@ that session's work, not a defect in this round's artifacts; and the executable-
 `final >= before` with the delta printed instead of `==`, because a round that *adds a test* legitimately
 grows the count (here +13), while §12.1/§13.1's contamination still shows up as the pinned numbers
 failing.
+## 15. Round 19 (2026-12-10) — every remaining small-file line judged, and one attribute line that no dispatch can count
+
+Branch `test/cov2-tauri10`, cut `--no-track` from `063e0dab9` (round 18's tip, unmerged;
+`origin/dev-huichen` was at `dae3caf42`). Artifacts in `coverage/2026-12/tauri/r10/`.
+
+### 15.1 Baseline
+
+`before.info` on `063e0dab9` reads **544** `DA:0` of 14 738 executable lines (96.309 %) — round 18's
+`final.info` line for line, including the `terminal/server.rs:553` state the previous round recorded as
+a fluctuation. Third reproduction of the same number on the same tree.
+
+### 15.2 The unjudged small files, line by line
+
+- **`commands/update_recovery.rs` 36-37 = C (`capture()`).** The wrapper welds `std::env::current_exe()`
+  to the resolved CLI and hands both to `capture_under`; on macOS that path goes through
+  `tauri_plugin_updater::extract_path_from_executable`, which (`updater.rs:1793-1815`) returns the
+  executable's **parent directory** and only special-cases a path containing `Contents/MacOS`. Under
+  `cargo test` the parent is `target/llvm-cov-target/debug/deps`, so driving `capture()` would sha256
+  the entire build-output directory. The file's own doc comment says this: the two probes are split
+  out so a test can fingerprint a throwaway tree "instead of the running build tree, which is what
+  `capture` itself would hash". Positive control: `capture_under` has three cases.
+- **`commands/update_recovery.rs` 181 / 214 = C (the test's own failure report).** 181 is
+  `Ok(_) => panic!("a FIFO in the program tree is not a program file")` — the arm runs only when the
+  invariant breaks; 214 is a format argument of `assert!`, evaluated only on failure. Same class as
+  §14.3's 3182.
+- **`tasks.rs` 85-89 = C, same class.** A `panic!` inside the woken-loop deadline check plus the three
+  `{…}` arguments that build its message: a passing run never evaluates any of it. Positive control:
+  the loop's `break run` and the `sleep` on either side are covered.
+- **`menu.rs` 59, 66 = C (`?` regions).** The closing `)?)` of `PredefinedMenuItem::hide(app,
+  Some(&format!(…)))` and `quit(…)`: the call's success half is counted on the line above, and what
+  sits on 59/66 is the error-conversion region, which the mock runtime never enters (it builds items
+  without a display server). Positive control: the single-line siblings 54/60/61 (`services`,
+  `hide_others`, `show_all`) are covered, so the builder itself is exercised.
+- **`commands/ipc_harness.rs` 29 = C (the other platform's spelling).** `"http://tauri.localhost"` is
+  the Windows/Android half of a `cfg!` that const-folds away on macOS; the `else` half, line 31, is
+  covered. Same shape as `update_journal.rs:269`.
+- **`commands/skills.rs` 70 = C, measured.** The attribute line is `#[tauri::command]`'s wrapper for
+  `bootstrap_builtin_skills`, a command that takes no arguments. Adding it to
+  `command_wrappers_reject_malformed_bodies`' `assert_all_reject_bad_body` list was tried and **failed
+  with `command bootstrap_builtin_skills should reject a malformed body`**: a zero-argument command
+  accepts a raw-bytes payload, so the only body that reaches the wrapper is a valid one — and a valid
+  one runs `spawn_native(run_builtin_skills)`, a real CLI child process. The one case that covers the
+  body isolates that behind a re-exec precisely because it must clear the process-global `PATH`
+  (`EnvGuard` is per-process); a second IPC-driven case would either race that global or install skills
+  into the real home. Positive control: the other four commands in this file have counted attribute
+  lines, because *their* malformed bodies are refused.
+
+### 15.3 `commands/history_transfer.rs`'s non-tracing eleven
+
+18 of its 29 dark lines are §13.2 field continuations. Of the rest:
+
+- **94 and 275 are `#[tauri::command]` attribute lines, and 275 is now measured as uncountable.** A new
+  case, `the_read_command_is_dispatched_through_its_attribute_line`, sends a well-formed IPC request
+  (`InvokeBody::Json`, camelCase `transferId`/`offset`) to `read_session_history_transfer` for a
+  descriptor that does not exist. The request **reaches the command body** — the assertion is the
+  body's own refusal, `history_transfer_expired`, not a dispatch error — and `history_transfer.rs`
+  stayed at **29 dark**, `275` included. So the attribute line of an `async` command is not counted
+  even when the wrapper runs; §12.2's `remote.rs` result (malformed bodies count the attribute line)
+  is a *different* macro shape. That is the second measured correction to a "class" in this ledger,
+  and it is why the case is kept even though it moves no product line: it pins the IPC contract the
+  panel depends on (command name, camelCase argument names, error string) and its measurement is the
+  evidence.
+- **128-133 = C.** 128-130 is the `spawn_blocking` **join** arm (the encoder task panicked); 132-133 is
+  `inspect_err` for an encode that exceeded `BoundedJson`'s budget on the *command* path, which needs a
+  history large enough to overflow it (~10 MB through the mock agent) while the direct `BoundedJson`
+  case already covers the refusal itself.
+- **333-335 and 409 = W-fixture.** `flush()` of the test's own `Capture` writer (tracing's fmt writer
+  never flushes it) and the `InvokeResponseBody::Json` arm of a test-side helper.
+
+### 15.4 What this round did not move, and why that is the finding
+
+The lane went from **544 to 544** `DA:0` — no product line moved. `da0diff`: cleared 0, newly dark 0.
+An earlier run of the same round read 543 with `terminal/server.rs:553` covered; that `break;` is the
+±1 fluctuation §2.5/§11.1 track, and the run that is `final.info` has it dark. Both readings are in
+`final-run.log`; neither is averaged.
+
+That is the honest result: **the lane's measurable surface is exhausted short of two decisions.**
+Of the residual:
+
+- **41** lines are `tracing` field continuations, unmeasurable by construction (§13.2).
+- **23** are macro heads whose statements are not reached; the reachable ones were taken in rounds
+  17-18.
+- The large files' remainders are arms that need a decision, not a test: `update.rs` 172 and
+  `update_adapters.rs` 7 need a `.app`-shaped `current_exe()` (product scope, §11.5);
+  `agent_supervisor.rs`'s busy region needs the `future_host` probe proposed in §11.4; `lib.rs`'s
+  `APP_HANDLE`-Some arms need either a `_via` seam on `present_host_event`/`emit_tasks_updated` or
+  acceptance that they stay dark, because the suite depends on the process-global being unset;
+  `remote_peer.rs` 21 is the host lane's stack overflow (§11.5).
+- The rest are platform halves (`cfg!`/`cfg(test)`), OS failures the mock runtime never produces, and
+  test fixtures' own failure reports — each line named in §14-§15.
+
+Lane total: **544** `DA:0` of 14 767 executable lines (**96.316 %**), from 544 / 14 738 on the same
+tree. The 29 executable lines added are the new IPC case; its product coverage is zero, which is the
+measurement §15.3 reports.
