@@ -68,6 +68,23 @@ pub(super) struct MemoryHost {
     /// `None` is the ordinary host and keeps every other check's timing as it
     /// was.
     pub download_delay: Mutex<Option<std::time::Duration>>,
+    /// Where a mint is held, and what releases it. A renewal is a platform round
+    /// trip, so a check that has to move this machine's state *while* the mint is
+    /// in flight (a takeover, an unpair) needs the wait to be something it can
+    /// hold on purpose rather than race against.
+    pub refresh_pause: Mutex<
+        Option<(
+            tokio::sync::oneshot::Sender<()>,
+            tokio::sync::oneshot::Receiver<()>,
+        )>,
+    >,
+    /// Whether this host's credential store refuses a write, and how many writes
+    /// it was asked for. The renewal lane installs a minted grant only once the
+    /// store has it, so a store that cannot write is the state that leaves the
+    /// previous generation serving — and the counter is what tells a retry from
+    /// a lane that gave up.
+    pub save_fails: std::sync::atomic::AtomicBool,
+    pub saves: std::sync::atomic::AtomicU64,
 }
 
 /// How many bytes one fixture chunk answers with.
@@ -126,6 +143,12 @@ impl PairingHost for MemoryHost {
         Ok(())
     }
     fn save(&self, creds: &PairingCreds) -> Result<(), crate::Error> {
+        self.saves.fetch_add(1, Ordering::AcqRel);
+        if self.save_fails.load(Ordering::Acquire) {
+            return Err(crate::Error::Message(
+                "the fixture credential store is read-only".into(),
+            ));
+        }
         let mut slots = self.slots.lock().unwrap();
         slots.retain(|c| c.pair_id != creds.pair_id);
         slots.push(creds.clone());
@@ -156,7 +179,12 @@ impl PairingHost for MemoryHost {
         // refuses. An empty queue is the ordinary host, which hands back what it
         // was given.
         let queued = self.refresh_answers.lock().unwrap().pop_front();
+        let pause = self.refresh_pause.lock().unwrap().take();
         Box::pin(async move {
+            if let Some((entered, release)) = pause {
+                let _ = entered.send(());
+                let _ = release.await;
+            }
             match queued {
                 Some(answer) => answer,
                 None => Ok(creds),

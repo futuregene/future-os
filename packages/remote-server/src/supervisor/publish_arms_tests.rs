@@ -132,6 +132,183 @@ async fn a_legacy_peer_is_told_to_upgrade_instead_of_sent_a_canonical_body() {
     broker.shutdown();
 }
 
+/// An event published while nothing is in control reaches no wire at all.
+///
+/// A machine can have a paired device and no controller — the app publishes an
+/// event for a phone that is not there. There is no lane to put it on and no
+/// slot to queue it in, so the call has to be a no-op; a packet would either be
+/// sealed for nobody or held for a device that never asked.
+#[tokio::test]
+async fn an_event_with_nothing_in_control_is_not_published() {
+    let broker = FakeBroker::start().await;
+    let (creds, _identity) = saved_pairing(&broker, "pair_unwatched");
+    let host = Arc::new(MemoryHost::default());
+    host.slots.lock().unwrap().push(creds);
+    let server = Supervisor::new(host.clone(), Arc::new(BridgeExecutor));
+    let status = server.start().await.expect("the bridge starts");
+    assert_eq!(status.phase, RemotePhase::Ready, "{status:?}");
+    // No phone connects: the pairing exists, the device is not watching.
+    server.publish_event(
+        "sess_1",
+        "agent_message",
+        "{\"text\":\"hi\"}",
+        "run_1",
+        1,
+        0,
+        "evt_1",
+        "t1",
+        0,
+        0,
+    );
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(
+        broker
+            .published_on("p.pair_unwatched.evt.sess_1")
+            .is_empty(),
+        "an event for a device that is not in control was published"
+    );
+
+    server.stop();
+    server.shutdown(Duration::from_secs(5)).await.unwrap();
+    broker.shutdown();
+}
+
+/// A machine that has stopped serving every device has nobody to publish an
+/// event to, and the reason is the slot rather than the socket.
+///
+/// A machine-wide stop takes the installed generations away and drops the
+/// controller with them (`reset_devices`), so the lookup that picks the
+/// connection finds nothing and the event is dropped before any question about
+/// connectivity is asked. Publishing into a slot that was just stopped is how a
+/// stopped bridge would keep answering a device it no longer serves.
+#[tokio::test]
+async fn an_event_with_no_installed_device_is_not_published() {
+    let (broker, server, mut phone, _identity) = live_pair("pair_removed").await;
+    let mut events = phone
+        .client
+        .subscribe("p.pair_removed.evt.>".to_string())
+        .await
+        .expect("subscribe to the event lane");
+    phone.client.flush().await.unwrap();
+    // Everything this machine was serving is taken away with the controller.
+    server.state.lock().unwrap().take();
+    server.reset_devices();
+    assert_eq!(
+        server.controlling_pair(),
+        None,
+        "a machine with no installed device has no pair to publish to"
+    );
+
+    server.publish_event(
+        "sess_1",
+        "agent_message",
+        "{\"text\":\"hi\"}",
+        "run_1",
+        1,
+        0,
+        "evt_1",
+        "t1",
+        0,
+        0,
+    );
+    assert!(
+        next_event(&mut phone, &mut events, Duration::from_millis(400))
+            .await
+            .is_none(),
+        "an event for a device this machine no longer serves was published"
+    );
+
+    server.stop();
+    server.shutdown(Duration::from_secs(5)).await.unwrap();
+    broker.shutdown();
+}
+
+/// The refusal ledger is bounded, and past its bound the oldest run is the one
+/// that is forgotten.
+///
+/// The cache exists so a legacy peer is told to upgrade once per run rather than
+/// on every frame. A bound that never evicts would grow for the process's
+/// lifetime; one that evicts the newest would repeat the refusal that was just
+/// sent. So the 65th refused run pushes out the first, and a frame for that run
+/// is told again — the whole point of a run key is that it describes one run.
+#[tokio::test]
+async fn the_refusal_ledger_forgets_the_oldest_run_past_its_bound() {
+    let (broker, server, mut phone, _identity) = live_pair("pair_ledger").await;
+    let mut events = phone
+        .client
+        .subscribe("p.pair_ledger.evt.>".to_string())
+        .await
+        .expect("subscribe to the event lane");
+    phone.client.flush().await.unwrap();
+    let canonical = json!({ "content_format": 2, "text": "segmented" }).to_string();
+    let publish = |run: &str, idx: i64, event: &str| {
+        server.publish_event(
+            "sess_ledger",
+            "agent_message",
+            &canonical,
+            run,
+            idx,
+            0,
+            event,
+            "t1",
+            0,
+            0,
+        );
+    };
+    // One more run than the ledger holds.
+    for run in 0..65 {
+        publish(&format!("run_{run}"), i64::from(run), &format!("evt_{run}"));
+    }
+    // Drain the lane first, so the two checks below read an empty one.
+    while let Ok(Some(_)) = tokio::time::timeout(Duration::from_millis(400), events.next()).await {}
+
+    // The newest run is still held: another frame for it is suppressed.
+    publish("run_64", 2, "evt_repeat");
+    assert!(
+        next_event(&mut phone, &mut events, Duration::from_millis(400))
+            .await
+            .is_none(),
+        "a run the ledger still holds was refused twice"
+    );
+    // The first one was evicted with the 65th push, so it is told again.
+    publish("run_0", 2, "evt_again");
+    let (subject, body) = next_event(&mut phone, &mut events, Duration::from_secs(5))
+        .await
+        .expect("the evicted run is refused again rather than suppressed");
+    assert_eq!(subject, "p.pair_ledger.evt.sess_ledger");
+    assert_eq!(body["type"], json!("agent_end"), "{body}");
+    assert!(
+        body["data"].to_string().contains("client_upgrade_required"),
+        "the repeated refusal names the upgrade: {body}"
+    );
+
+    server.stop();
+    server.shutdown(Duration::from_secs(5)).await.unwrap();
+    broker.shutdown();
+}
+
+/// A cadence of zero is refused where it enters.
+///
+/// The publisher schedules both lanes with `tokio::time::interval`, which panics
+/// on a zero period — a panic inside a spawned worker, not a diagnosis. The
+/// constructor is the boundary that answers with an error instead.
+#[test]
+fn a_publishing_interval_of_zero_is_refused() {
+    let Err(error) = PublisherTiming::new(Duration::ZERO, Duration::from_secs(1)) else {
+        panic!("an empty presence cadence was accepted");
+    };
+    assert_eq!(error.to_string(), "remote_publisher_interval_zero");
+    let Err(error) = PublisherTiming::new(Duration::from_secs(1), Duration::ZERO) else {
+        panic!("an empty catalogue cadence was accepted");
+    };
+    assert_eq!(error.to_string(), "remote_publisher_interval_zero");
+    let Ok(timing) = PublisherTiming::new(Duration::from_secs(2), Duration::from_secs(3)) else {
+        panic!("a non-zero cadence was refused");
+    };
+    assert_eq!(timing.presence, Duration::from_secs(2));
+    assert_eq!(timing.catalog, Duration::from_secs(3));
+}
+
 /// A lean peer loses the reasoning stream entirely and the envelope fields no
 /// subscriber reads — but keeps the ones it renders, which is the whole risk of
 /// trimming: a body that arrives missing its `sessionId` opens the wrong
