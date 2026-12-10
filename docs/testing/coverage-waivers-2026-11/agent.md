@@ -1359,12 +1359,62 @@ respected" from "capability ignored" — hence the in-test control); asserting t
 the request arrives, so the test finishes in 0.01 s instead of 300 s); and reporting the round as
 "DA:0 improved" — it did not, and the section says so.
 
-## Waived (218 rows, re-derived from `final18.info`)
+## 2026-12 round 19: a waiver that named the wrong lines, and an abort nobody can schedule
+
+`DA:0` for `agent/src` is **1994**, unchanged: this round changed no product or test row, so the
+r18 measurement (`final18.info`) still describes the tree — `git diff` over `agent/src` between the
+r18 measurement head and this round's HEAD is empty. What changed is the **waiver inventory**, and
+it changed because it was wrong.
+
+**W1 certified 3 rows and claimed 24.** The bubblewrap helper-report block is gated by
+`expects_report`, and the ledger's table still carried the range `716-745` from two file-grows ago.
+Those lines are now ordinary executed code, so `waiver-check.py` reported `missed=3` for W1 while
+the table said 24 — a 24-row gap between what the ledger claimed and what it could show. Today the
+gated rows are `526` (the `retry` switch's body) and `725-727` (the timeout arm's
+`untrusted_output`) and `762-791` (the report's parse/format/append), 28 in all, all dark, all
+covered by the same argument and the same falsifier test. **A claim that names the wrong lines is
+not evidence**, so the range is now the measurement's.
+
+**W19 (5 rows) — an abort that lands while the preparation task is in flight.** `412`, `416`,
+`517-519`. The outer guard at `383` reads the same `interrupt_flag` through `cancelled()`, so a call
+that starts aborted never reaches these; and every exit *after* a spawn records an attempt, so the
+no-attempt arm (`.unwrap_or_else` at `408`) is normally answered by `LaunchFailed` (covered). The
+one window that leaves the slot empty is the `spawn_blocking` preparation at `493-499`: an abort
+landing there passes the outer check and trips the *second* check at `516`, returning without
+recording — which is exactly how `412` and `416` become the residual status. No deterministic test
+can drive it (the flag can only flip at that await, and preparation has no seam to stall). Falsifier:
+a test that flips the flag while preparation is in flight observes
+`interrupted by abort before execution` **and** `ShellStatus::Cancelled` from the no-attempt arm.
+
+> Recorded because it cost a test: r19 first wrote
+> `an_abort_that_landed_before_execution_stops_the_command_unsandboxed`, which sets the flag before
+> the call. It passes, asserts the marker file was never written, and closes **0** rows — the outer
+> guard already owned that behaviour and already had coverage. It was deleted rather than kept as a
+> green tick: `tools/mod.rs:1544` covers the mid-run abort, and a second test of an already-covered
+> refusal is decoration.
+
+**W20 (1 row) — `414`, pre-empted by the zero-budget guard.** The same `unwrap_or_else` arm reads
+`duration(timeout_secs).is_zero()`, but `388` decides that exact condition before spawning and
+records a `TimedOut` attempt, so the slot is never empty for it. Falsified by a call that reaches
+`414`, which would require the guard at `388` to be skipped with a zero budget.
+
+**Left open deliberately**: 705-712 (the pipe read-error arm) needs the read to fail mid-command,
+and there is no injection seam for it; `9-11` (`start_mcp_broker`'s warn) is the tracing-parameter
+class the ledger already treats as harness-level.
+
+**Gate.** No product or test file changed, so the r18 gate still describes the tree:
+`cargo fmt -p future-agent --check` rc=0, `cargo clippy -p future-agent --all-targets -- -D
+warnings` rc=0 on Homebrew cargo **1.96.0**, plain `cargo test -p future-agent --lib` 3274 passed /
+0 failed / 7 ignored / 158.56 s / rc=0. `waiver-check.py final18.info` now sums **242**, and
+`arms-check.py` **7**.
+
+## Waived (249 rows, re-derived from `final18.info`)
 
 The header number is no longer the sum of the `lines` column: it is what the two checkers read out of
 the lcov. `waiver-check.py` re-derives **211** dark rows across W1–W18 and `arms-check.py`
-re-derives **7** for the assertion-arm class (row 11), so 211 + 7 = **218** of 1994 `DA:0` rows are
-exempted on macOS and **1776** are open. (The sentence had said "of 2239 ... 2027 are open" from
+re-derives **7** for the assertion-arm class (row 11), so 242 + 7 = **249** of 1994 `DA:0` rows are
+exempted on macOS and **1745** are open. Round 19 re-anchored W1 (3 → 28 gated rows, all of them
+already claimed but pointed at stale line numbers) and added W19/W20 (6 rows). (The sentence had said "of 2239 ... 2027 are open" from
 round 8 through round 13: each round updated this heading and its own section but not these two
 numbers, so the second one silently described `final8`. Round 14 re-read both from the lcov.) Round 5 retired four rows and re-anchored one; round 6 added
 one waiver (W16, `compaction_ops.rs`, 68 rows) and retired nothing — the round-5 and round-6 sections
@@ -1376,13 +1426,13 @@ it; this table keeps the earlier entries and the category vocabulary.
 
 Category names follow `.future/memory/coverage-llvm-cov.md` (W1 cfg(windows) · W2 defensive
 dead arm · W3 OS failure injection · W4 race window · W5 attribution artifact · W6 ghost line
-· W7 mock closure · W8 dead producer). **No row here needs a network or a model**, and none is W4: the only
-environment-class rows are the two W3 settings rows, each of which names the host capability
-it needs.
+· W7 mock closure · W8 dead producer). **No row here needs a network or a model.** The only environment-class rows are the two W3
+settings rows, each of which names the host capability it needs. W19 (round 19) is a **product**
+interleaving — an abort landing while the sandbox preparation task is in flight — not a harness race.
 
 | # | file:line | lines | category | construct | falsifier |
 |---|---|---:|---|---|---|
-| 1 | `tools/shell/execution.rs:716-745` | 24 | **lane (Linux runtime)** | the `if expects_report { … }` block that parses the bubblewrap helper report | run this suite on Linux — CI's `Rust tests (Linux)` job does, and these lines are covered there |
+| 1 | `tools/shell/execution.rs:526,725-727,762-773,775,779-783,785-788,790-791` | 28 | **lane (Linux runtime)** | the rows gated by `expects_report` — the `retry` switch plus the helper report's parse, format and append — and the timeout arm's `untrusted_output` conversion | run this suite on Linux — CI's `Rust tests (Linux)` job does, and these lines are covered there. **Re-anchored in round 19**: `716-745` was its position two file-grows ago and certified only 3 of the 28 gated rows |
 | 2 | `sandbox/linux/glob_scan.rs:613-639` | 24 | **lane (ignored acceptance)** | body of `large_workspace_exceeds_old_node_limit_without_failing` | remove `#[ignore = "creates over 100000 entries …"]` and run it: it needs ~100 k files and minutes, which is why it is a lane rather than a test |
 | 3 | `session/content/transport.rs:212` | 1 | **W2** | `Encoding::ToolArgumentsStringV1 => bail!("entry-only encoding cannot be used by a stream content request")` | none possible: see below |
 | 4 | — (0) | **retired in round 5**: `sandbox/mod.rs:1041` measures covered in three independent runs (`final4`, `base5`, `final5`) and `1059` is no longer an executable row |
@@ -1431,19 +1481,28 @@ Rows 9 and 10 were found by the lane's own stability check (`stability.py`, wave
 instrumented runs of identical code differ by exactly these ten rows, and by no others. That is
 the measurement noise floor this file's totals have to be read against.
 
-### 1. `execution.rs:716-745` — the bubblewrap helper-report block
+### 1. `execution.rs:526,725-727,762-791` — the bubblewrap helper-report block
 
-The block is guarded by `expects_report` (`execution.rs:488-489`):
+The rows are gated by `expects_report` (`execution.rs:523-524`):
 
 ```rust
-let expects_report = prepared.boundary.backend == crate::sandbox::backend::ShellBackend::LinuxBubblewrap;
+let expects_report =
+    prepared.boundary.backend == crate::sandbox::backend::ShellBackend::LinuxBubblewrap;
 ```
 
 On this host `prepare_shell_for_cwd` never returns the bubblewrap backend, so the guard is
-false on every input and the block cannot run. **Pinned (negatively) by** the macOS half of
-`agent/src/tools/shell` — the same commands run through the seatbelt backend and take the
-other branch. Falsified by measuring on Linux; the Linux CI job covers these lines, which is
-why this is a *lane* entry and not a waiver of behaviour.
+false on every input and the gated rows cannot run. **Pinned (negatively) by**
+`sandbox::tests::the_shell_tool_cannot_see_a_linux_boundary_on_a_non_linux_build`, which installs
+the Linux receipt the Linux tests use and asserts the macOS build still routes to seatbelt — so a
+test on this host cannot reach the block, while a Linux build can. Falsified by measuring on
+Linux; the Linux CI job covers these lines, which is why this is a *lane* entry and not a waiver
+of behaviour.
+
+**Round 19 re-anchored it.** The table carried `716-745` from the file's earlier size; two grows
+later those numbers point at ordinary executed code, so `waiver-check.py` certified **3** rows
+(`725-727`) while the table claimed **24**. The block's 24 rows now live at `762-791` and the
+`retry` switch's body at `526`, which is 28 gated rows in total. Nothing about the claim changed —
+only the numbers it names, and a claim that names the wrong lines is not evidence.
 
 ### 2. `glob_scan.rs:613-639` — the 100 k-entry acceptance
 
