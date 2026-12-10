@@ -9,8 +9,13 @@ main-thread driver `cargo llvm-cov -p futureos --test gui_main_thread_drive`. Th
 single target, so this is the whole crate's unit-test surface — there are no integration
 binaries beyond the driver.
 
-**Last measurement**: round 19 (2026-12-10) on branch `test/cov2-tauri10` at `063e0dab9` + this
-round's case — **544 → 544** `DA:0` (§15): no product line moved, and the one line that appeared to be
+**Last measurement**: round 20 (2026-12-10) on branch `test/cov2-tauri11` cut from `348357c80` —
+**544 → 529** `DA:0` (§16), both legs, `FUTUREOS_DRIVE_SETTLE_SECS=70`,
+`FUTUREOS_DRIVE_RECOVERY_SECS=45` and the round's new `FUTUREOS_DRIVE_INSTALLED_APP=1`. Fourteen of
+the fifteen lines are code (the platform adapters, the production update wrappers, and the three
+`APP_HANDLE` arms); the fifteenth is the `terminal/server.rs:553` fluctuation this ledger tracks.
+Round 19 (2026-12-10) on branch `test/cov2-tauri10` at `063e0dab9` + this round's case — **544 → 544**
+`DA:0` (§15): no product line moved, and the one line that appeared to be
 cleared in an earlier run of the same tree was the `terminal/server.rs:553` fluctuation. The round's
 substance is the line-by-line judgement of every remaining small file (§15.2) and the measured finding
 that an `async` command's `#[tauri::command]` attribute line is not countable even when the wrapper
@@ -1971,3 +1976,163 @@ Of the residual:
 Lane total: **544** `DA:0` of 14 767 executable lines (**96.316 %**), from 544 / 14 738 on the same
 tree. The 29 executable lines added are the new IPC case; its product coverage is zero, which is the
 measurement §15.3 reports.
+
+## 16. Round 20 (2026-12-10) — four rulings, three landed, and the one that turned out not to be a visibility problem
+
+Branch `test/cov2-tauri11`, cut `--no-track` from `348357c80` (round 19's merge into `dev-huichen`).
+Artifacts in `coverage/2026-12/tauri/r11/`: `before.info` / `final.info`, `da0diff.txt`
+(`da0diff-raw.txt` is the unabridged text-aligned output), `gates.log` with `gate-*.log`, and the two
+runners — `measure.sh` now takes a fourth argument, the opt-in installed-app phase
+(`measure.sh final 70 45 1`).
+
+### 16.1 Baseline
+
+`before.info` on `348357c80`, no source change, reads **544** `DA:0` of **14 780** executable lines
+(96.319 %). Per file and per line it is round 19's `final.info`; the executable count is 13 above the
+14 767 §15 quotes, which is the merge that landed round 19's own IPC case rather than a line moving —
+the `DA:0` set is unchanged, and the merge added no product line this lane did not measure.
+
+### 16.2 What moved
+
+`da0diff.py` (text-aligned: each dark line is paired with its own source text in the base commit and
+in the working tree): **cleared 15, newly dark 0**, 544 → 529 of **14 864** executable lines
+(96.441 %).
+
+| file | before | final | what the cleared lines are |
+|---|---:|---:|---|
+| `commands/update_adapters.rs` | 7 | **0** | `commit`'s whole body (§16.4) |
+| `commands/update_recovery.rs` | 5 | **2** | `capture()` and its call, 36-38 |
+| `lib.rs` | 36 | **33** | 131, 541, 840 — the three `APP_HANDLE`-Some arms (§16.3) |
+| `commands/update_macos.rs` | 2 | **1** | 187, `None => update_helper_program()?` |
+| `terminal/server.rs` | 66 | **65** | the `break;` §2.5/§11.1 track — **not** progress |
+
+`classify-tracing.py` on `final.info`: **41 field lines, 23 macro heads, 465 real code** (529). Field
+lines and macro heads are unchanged (41/23) — this round moved only real code, which is what a round
+that drives production wrappers should look like.
+
+The one line in that table that is not this round's work is `terminal/server.rs:553`: it was dark in
+`before.info` and covered in `final.info` on unchanged code, which is the ±1 interleaving §2.5/§11.1
+track. Counting it as progress would be the mistake §11.1 already corrected once, so the code-only
+improvement is **544 − 15 + 1 = 530 → 529**, i.e. 14 lines.
+
+### 16.3 `lib.rs` 131/541/840 — the `_via` convention extended, and the global stays unset
+
+The three arms were `C` in §14.3 because the only way to enter them was to set the process-global
+`APP_HANDLE`, which `1872`-and-friends depend on being **unset**. The file already had the answer in
+its own idiom: `emit_review_updated_via(Option<&AppHandle<R>>)` and its siblings. Extended:
+
+- `present_host_event` → the attached sink is now `present_host_event_via(handle, event)`; the sink
+  the host bus holds is the one-line wrapper that passes `APP_HANDLE.get()`. `ControlClaimed`'s
+  `activate_main_window` (131) and `Notification`'s emit read the parameter, and `AgentSettings` now
+  forwards that same handle instead of re-reading the global — one handle per event, not two reads
+  that could disagree.
+- `emit_tasks_updated` → `_via` + `_on`; 541 is the `_on` body.
+- `runtime_update_drain_loop` → the per-frame `if let Some(handle) = APP_HANDLE.get()` moved into
+  `emit_runtime_updates()`, which passes what it read into `emit_runtime_updates_via`. The read is
+  still **per frame**, which is production's timing: the global is published by `setup`, after the
+  drain thread is spawned, so a value captured at start-up would be `None` for the life of the
+  process. A comment on the function says exactly that, because the next reader's instinct is to hoist
+  it.
+
+The case is `present_host_event_via_routes_through_a_caller_supplied_handle`, plus four lines in
+`emit_via_helpers_route_both_arms`; it drives both arms of all three through a mock handle and ends
+with `assert!(APP_HANDLE.get().is_none())` — the invariant the rest of the suite needs, and the reason
+the arm had to be entered by parameter rather than by setting anything.
+
+### 16.4 The `.app`-shaped `current_exe()` — a fixture, not a product seam
+
+The ruling approved putting the **driver binary inside a fake `Foo.app/Contents/MacOS`** so
+`current_exe()` answers a bundle, and refused any product change if that turned out not to work. It
+works, and nothing in the product path was touched to make it:
+
+- The wrapper chain needs `bundle()` = `extract_path_from_executable(current_exe())`
+  (`tauri-plugin-updater/src/updater.rs:1793-1815`): the executable's parent, except that a path
+  containing `Contents/MacOS` resolves two levels up. From `target/llvm-cov-target/debug/deps` that
+  is a build-output directory, and `prepare_with` refuses a target whose extension is not `app` before
+  a single step of the chain runs — precisely why 86-88, 187 and 376-378 read as `T1`.
+- `tests/gui_main_thread_drive` now copies itself into `<root>/installed-app/Foo.app/Contents/MacOS/
+  gui_main_thread_drive` (with a four-key `Info.plist`) and re-executes it there. The copy is this
+  same instrumented binary, so its profile merges; it starts no app, so it costs ~1 s. The phase is
+  opt-in (`FUTUREOS_DRIVE_INSTALLED_APP=1`), the same shape as `RECOVERY_ENV`: copying a 213 MB
+  binary is not something every `cargo test` should do.
+- Measured, from `final-leg1.log`:
+
+  ```
+  gui_main_thread_drive: installed-app child ran the production wrappers (6/6)
+  gui_main_thread_drive: installed-app phase ran the bundle-derived wrappers (2/2)
+  ```
+
+  The six are `installed_bundle()` (the `.app` really is what `current_exe()` names),
+  `Prepared::new` (production: derives the target, stages beside it, probes the candidate, hands the
+  bundle to *this executable* as `--app-update-macos-worker`; dropped, so the staging directory must
+  not survive), `confirm(id)` (arms a staging directory and requires it gone), `capture()`
+  (`ProgramFingerprint::capture` over `Contents/MacOS` and the host's CLI, not over the build tree),
+  and the pair `adapters::prepare` + `adapters::commit` — the two calls `install_app_update_inner`
+  actually makes, which is what took `update_adapters.rs` from 7 to **0**.
+- What it does **not** buy, measured: `update.rs` is still **172**. The `.app` shape only moves the
+  boundary; behind it sit the three walls §2.8.1 already filed as a product decision (a signed
+  download, the native install dialog, the platform installer against the running bundle). This round
+  did not reopen them.
+- 86-88 and 376-378 were already counted covered in `before.info` (attribution from `prepare_at`, and
+  the `?` region §2.4 names), so the lines this route actually cleared in those files are 187 and
+  36-38 — recorded as such rather than as a larger win the route did not deliver.
+
+### 16.5 `remote_peer.rs` 21 — moved out of this lane's account, one line pointing at the host lane
+
+The ruling moved these 21 lines to the host lane (they are the `mock_agent_lock` stack overflow §10.5
+and §11.5 reproduce; the code that overflows is `host/src/remote_peer/`'s). This ledger now carries
+them as **host lane's**, not this lane's:
+
+| lines | DA:0 here | owner |
+|---|---:|---|
+| `desktop/src-tauri/src/commands/remote_peer.rs` (the forwarded `get_session_entries` and its callers) | 21 | host lane — `host.md`'s "Cross-lane lines: measured here, exercised there" (`sessions_page` 6 + `request_within` 11, whose only callers are `commands/remote_peer.rs:139` and `:191`) |
+
+The lcov number above still contains them, because the lcov is a per-file count and the file is in
+`desktop/src-tauri`; the lane's own account is therefore **529 − 21 = 508** of 14 864. That
+subtraction is bookkeeping, not coverage, and nothing here is claimed as measured.
+
+### 16.6 The busy region — the approved accessor was already there; the state is the blocker (`C`)
+
+The ruling approved one read-only accessor for `agent_supervisor.rs`'s busy region, on the condition
+that it be the very `activity_snapshot` the watchdog already uses, promoted in visibility. Measured
+first, then answered:
+
+- **There is no promotion left to do.** `AgentHandle::activity_snapshot` is `pub`
+  (`agent/src/service/activity.rs:43`), `AgentHost::activity` and `AgentHost::owned_work_reading` are
+  `pub` (`host/src/agent_host.rs:356`, `:384`), and `classify_owned_work` is the only mapping from a
+  snapshot to the verdict. This crate already reaches all of it through `crate::agent_host::host()`,
+  and `test_support` already exposes a host action (`stop_agent_for_tests`). Nothing in the region was
+  hidden by visibility.
+- **What is missing is the state, and it is two-sided.** The region needs `busy.observe` to see
+  `OwnedWork::Busy | Unknown` on a look whose probe is neither `Attached` (the spell is cleared,
+  line 392) nor `Blocked` (413: `busy.clear(); continue`). So the host must be (a) owned, (b) its
+  endpoint failing the readiness handshake, and (c) its control handle still reporting work — a
+  stream or run in flight. The driver can produce (a) and the *absence* of (c): that is what its
+  recovery phase measures, and its own comment records the reading as empty once the Agent is stopped.
+  (c) together with (b) is the wedged-but-working Agent §10.4 describes, and this lane has no client
+  seam that holds work open across a 15 s `ReadinessLoss` window.
+- So the 16 + 7 + 3 lines stay `C`, and the class is unchanged from §10.4: not a product decision, not
+  a visibility problem, a missing *fixture state*. What a future round would need is named here so it
+  is not re-derived: an owned Agent with an open streaming RPC plus an endpoint that accepts and never
+  answers the handshake — the probe reports `Unresponsive` for exactly that shape
+  (`packages/rpc/src/supervision.rs:147-160`), and only `Blocked`/`Attached` are excluded.
+- Positive control, unchanged: `BusyWatch`'s own cases pin `Wait`/`Stalled`/`NotBusy` and the
+  no-progress limit; what is unmeasured is the loop's *rendering* of them.
+
+### 16.7 Gates
+
+`bash coverage/2026-12/tauri/gates.sh` (this round's copy in `r11/`): fmt, clippy gui, clippy headless,
+`test-gui` **402 passed**, `test-headless` **27 passed**, and the driver — all six `exit=0`
+(`gates.log`). The suite is one case above round 19's 401:
+`present_host_event_via_routes_through_a_caller_supplied_handle`. Machine gate:
+`bash coverage/2026-12/tauri/verify-round.sh coverage/2026-12/tauri/r11 544 529 14864`.
+
+### 16.8 What is still not measured
+
+- `update.rs` 172 and `update_adapters.rs`'s *flow* (only the wrapper moved) — §2.8.1's product
+  decision, unchanged.
+- `agent_supervisor.rs`'s busy region (§16.6) and its give-up episode, which needs three looped
+  failures across wall-clock cooldowns.
+- `lib.rs`'s callbacks the mock runtime never delivers (§14.3), the startup-failure arms, and the test
+  fixtures' own `assert!`/`panic!` messages.
+- `remote_peer.rs` 21, by decision (§16.5), owned by the host lane.
