@@ -1455,12 +1455,64 @@ passed / 0 failed / 7 ignored / 181.73 s / rc=0** (one earlier attempt hit the k
 `session::maintenance` "database is locked" flake and the retry passed). `waiver-check.py
 final20.info` sums **242** and `arms-check.py` **7**.
 
-## Waived (249 rows, re-derived from `final20.info`)
+## 2026-12 round 21: a run on a session that is still on the legacy journal
+
+`DA:0` for `agent/src` goes **1974 → 1956**. Twenty-six of the closed rows are this round's, all in
+`rpc/session_prompt.rs`; the remaining six are band (two closed in `session/content/journal.rs`, which
+this round never touched, and ten opened: `providers.rs` 9, `llm/mod.rs:632`). Round 20 closed with
+this file's `1915-1932` *left open deliberately*, judging it possibly unreachable; it was reachable.
+
+**The `!segmented_storage` control-plane block (`rpc/session_prompt.rs:1915-1932`, 18 rows — the
+whole block was dark).** A session whose broadcaster is bound to the legacy journal keeps no `cwd`,
+thinking level or parent link in the transcript, so the run's own `session_info` has to carry them or
+a reload loses them. No test had ever run a prompt on such a session, so all eighteen rows were dark
+in `final20.info`.
+
+- **Round 20's hypothesis was wrong.** It read round 6's "a legacy session is migrated to format 2
+  before the run begins" as "this block is unreachable". A temporary probe at the capture site showed
+  `segmented_storage = false` for the legacy fixture: the *store* is canonical while the *journal
+  binding* is legacy, and the block keys off the latter. Reachable, and now driven.
+- **Fixture.** `test_support::make_legacy_app_state_with_provider` (the existing legacy fixture with a
+  provider the test controls — the run has to settle before its snapshot is written) plus a one-shot
+  provider that emits one text delta and stops.
+- **Provenance comes from the session, not the command.** `created_by` / `creator_id` /
+  `source_meta` are stamped when a session is created (`session_lifecycle.rs:913-918`), and the block
+  reads `self.*`. A first attempt set them on the prompt command and the two value arms stayed dark;
+  the test now sets them on the live session, which is also what a real caller does.
+- **The assertion is on the projection, not on the fields.** The record this block builds is
+  committed through the canonical store, whose run metadata is a fixed allowlist
+  (`session/content/metadata.rs::run_fields`: counters plus `session_name`). So the control-plane
+  fields are *deliberately not* written into a canonical run record — asserting their presence in the
+  transcript would assert something the store is designed to drop. The test instead pins what is
+  true and attributable: the counters survive the commit and the control-plane keys do not. The arms
+  themselves are evidenced by the measurement, not by the assertion, and the section says so.
+
+**Bonus rows on the same path.** The run also executes `1460-1466` (the pre-run metadata assembly)
+and `2168`/`2170` (its usage-baseline write), 8 further rows in the same file — verified against a
+directed instrumented run of this single test, not inferred from the round diff.
+
+**A measurement accident worth recording.** A scripted splice deleted the neighbouring test
+`delete_session_reports_a_fusion_cleanup_storage_failure_as_delete_failed`, and the first measurement
+of this round (`DA:0` **1978**) was taken on that broken tree: nine rows of `session_lifecycle.rs`
+went dark and the headline *rose*. Restoring the file from `HEAD` and appending instead of splicing
+brought `session_lifecycle.rs` back to its stable 46 dark rows and the round to 1956. **After any
+scripted edit to a test file, diff the function list against `HEAD`** (`git show HEAD:<file> | grep
+-oE '^(async )?fn [a-z_0-9]+' | sort`); a round diff cannot show a deleted test.
+
+**Left open deliberately**: the remaining 18 rows of `session_lifecycle.rs` (455-468, 491-493,
+797-803, 1058-1063 …) sit in fork/child paths and are not this round's target.
+
+**Gate.** `cargo fmt -p future-agent --check` rc=0 and `cargo clippy -p future-agent --all-targets --
+-D warnings` rc=0 on Homebrew cargo **1.96.0**; plain `cargo test -p future-agent --lib` **3277 passed /
+0 failed / 7 ignored / 162.16 s / rc=0** (eight tests over the 60 s marker but the suite finished).
+`waiver-check.py final21.info` sums **242** and `arms-check.py` **7**.
+
+## Waived (249 rows, re-derived from `final21.info`)
 
 The header number is no longer the sum of the `lines` column: it is what the two checkers read out of
 the lcov. `waiver-check.py` re-derives **211** dark rows across W1–W18 and `arms-check.py`
-re-derives **7** for the assertion-arm class (row 11), so 242 + 7 = **249** of 1974 `DA:0` rows are
-exempted on macOS and **1725** are open. Round 19 re-anchored W1 (3 → 28 gated rows, all of them
+re-derives **7** for the assertion-arm class (row 11), so 242 + 7 = **249** of 1956 `DA:0` rows are
+exempted on macOS and **1707** are open. Round 19 re-anchored W1 (3 → 28 gated rows, all of them
 already claimed but pointed at stale line numbers) and added W19/W20 (6 rows). (The sentence had said "of 2239 ... 2027 are open" from
 round 8 through round 13: each round updated this heading and its own section but not these two
 numbers, so the second one silently described `final8`. Round 14 re-read both from the lcov.) Round 5 retired four rows and re-anchored one; round 6 added
