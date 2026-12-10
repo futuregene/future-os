@@ -242,6 +242,22 @@ describe("changing the session's queue", () => {
       { message: "fixed", runId: "run_c", sessionId: "session-1", type: "edit_queued_run" },
       "session-1",
     );
+    // Files the reader added ride on the same edit, as upload ids: the desktop
+    // appends them to the prompt it already holds, so the row keeps its place and
+    // nothing it carried is uploaded a second time.
+    await editSessionQueuedRun(client, "session-1", "run_c", "fixed", undefined, [
+      { uploadId: "upload-1" },
+    ]);
+    expect(client.requestRetry).toHaveBeenLastCalledWith(
+      {
+        attachments: [{ uploadId: "upload-1" }],
+        message: "fixed",
+        runId: "run_c",
+        sessionId: "session-1",
+        type: "edit_queued_run",
+      },
+      "session-1",
+    );
   });
 
   test("a refusal reaches the caller instead of reading as success", async () => {

@@ -148,6 +148,11 @@ pub(crate) fn handle_release_queued_run(
 /// of a queue the reader ordered. An empty message is refused here rather than
 /// treated as a deletion — the panel's own bin is what removes a row, and an
 /// edit that quietly removed one would be a surprise, not a correction.
+///
+/// `cmd.attachments` are files the reader added to the row. They are appended to
+/// what the prompt was accepted with, in the same write as the words, so adding a
+/// photo to a waiting message keeps the row where it is instead of taking it out
+/// and sending it again at the back of the queue.
 pub(crate) fn handle_edit_queued_run(
     session: &Arc<parking_lot::RwLock<ServerSession>>,
     cmd: &RpcCommand,
@@ -162,7 +167,7 @@ pub(crate) fn handle_edit_queued_run(
             serde_json::json!({}),
         );
     }
-    if cmd.message.trim().is_empty() {
+    if cmd.message.trim().is_empty() && cmd.attachments.is_empty() && cmd.choice.is_none() {
         return RpcResponse::build_fail_code(
             id,
             "edit_queued_run",
@@ -171,10 +176,12 @@ pub(crate) fn handle_edit_queued_run(
             serde_json::json!({"run_id": cmd.run_id}),
         );
     }
-    match session
-        .write()
-        .edit_queued_run_with_choice(&cmd.run_id, &cmd.message, cmd.choice.clone())
-    {
+    match session.write().edit_queued_run_with_attachments(
+        &cmd.run_id,
+        &cmd.message,
+        cmd.choice.clone(),
+        cmd.attachments.clone(),
+    ) {
         Ok(()) => RpcResponse::ok(
             id,
             "edit_queued_run",
