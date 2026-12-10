@@ -11,9 +11,9 @@ use super::creds;
 use super::runtime::{
     close_socket_for_test, connect, connect_all, connect_with_emitter, disconnect,
     ensure_connected, forget_connection_for_test, install_supervisor_for_test, list, live_count,
-    pair_with_emitter, request, sessions, set_label, set_visible_session, spawn_supervisor,
-    stream_count, supervisor_attempts, supervisor_count, unpair, workspaces, Emitter, PeerEvent,
-    PeerSummary, INJECT_CONNECTION_LOST,
+    pair_with_emitter, request, request_within, sessions, sessions_page, set_label,
+    set_visible_session, spawn_supervisor, stream_count, supervisor_attempts, supervisor_count,
+    unpair, workspaces, Emitter, PeerEvent, PeerSummary, INJECT_CONNECTION_LOST,
 };
 use super::testing::{fixture, teardown, Fixture};
 use crate::remote::test_support::{HomeGuard, MockPlatform};
@@ -156,6 +156,15 @@ async fn pairing_a_link_connects_and_reports_the_host() {
     );
     fx.platform.respond_refresh(fx.nats.url());
 
+    // The advertised feature list is part of the connection diagnostic. Enable
+    // a subscriber so the field expressions are evaluated, not just the branch
+    // that emits the event.
+    let _subscriber = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_test_writer()
+            .with_ansi(false)
+            .finish(),
+    );
     let summary = pair_with_emitter(&invitation, None)
         .await
         .expect("pairing a valid link");
@@ -541,6 +550,17 @@ async fn catalogue_reads_are_stamped_with_the_host_and_its_pair() {
     let rows = sessions["sessions"].as_array().expect("rows");
     assert!(rows.iter().any(|row| row["sessionId"] == "sess_rt_catalog"));
 
+    let first_page = sessions_page(&desktop_id, None)
+        .await
+        .expect("the cursor-based first page");
+    assert_eq!(first_page["desktopId"], serde_json::json!(desktop_id));
+    assert_eq!(first_page["pairId"], serde_json::json!(fx.pair_id));
+    assert!(first_page["sessions"]
+        .as_array()
+        .expect("page rows")
+        .iter()
+        .any(|row| row["sessionId"] == "sess_rt_catalog"));
+
     let workspaces = workspaces(&desktop_id).await.expect("workspaces");
     assert_eq!(workspaces["desktopId"], serde_json::json!(desktop_id));
     assert_eq!(workspaces["pairId"], serde_json::json!(fx.pair_id));
@@ -675,13 +695,15 @@ async fn a_command_connects_on_demand_and_returns_the_payload() {
     let (_home, fx) = start("peer-rt-command").await;
     let desktop_id = fx.paired.creds.desktop_id.clone();
 
-    let data = request(
+    let subject = format!("p.{}.cmd.list", fx.pair_id);
+    let data = request_within(
         &desktop_id,
         serde_json::json!({ "type": "list_workspaces" }),
-        "list",
+        &subject,
+        std::time::Duration::from_secs(30),
     )
     .await
-    .expect("list_workspaces");
+    .expect("list_workspaces within its explicit round-trip budget");
     assert!(data["workspaces"].is_array(), "{data}");
 
     teardown(&fx.pair_id).await;

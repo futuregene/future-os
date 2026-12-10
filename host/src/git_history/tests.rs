@@ -1123,6 +1123,34 @@ fn a_history_git_cannot_walk_is_reported_in_gits_own_words() {
     );
 }
 
+/// Process cleanup is testable without putting a fake `git` on `PATH`: give the
+/// reaper a real live child and require the OS wait result to be terminal when
+/// it returns. This is the same `Child` API the timed-out Git path owns.
+#[cfg(unix)]
+#[test]
+fn reap_quietly_kills_and_reaps_a_live_child() {
+    let mut child = Command::new("sleep")
+        .arg("60")
+        .spawn()
+        .expect("spawn the live child fixture");
+
+    reap_quietly(&mut child);
+
+    assert!(
+        child.try_wait().expect("read the reaped status").is_some(),
+        "the child must not still be running after the bounded reap"
+    );
+}
+
+/// A horizontal crossing a column with no vertical is a plain horizontal rule.
+/// The graph builder need not manufacture a rare DAG to exercise the glyph
+/// function's own total mapping.
+#[test]
+fn a_horizontal_without_a_vertical_is_a_plain_rule() {
+    assert_eq!(junction(false, false, true, false), '─');
+    assert_eq!(junction(false, false, false, true), '─');
+}
+
 /// A page that is not a plain history: one commit whose id two lanes wait for,
 /// with a third line open to the right. Closing the duplicate leaves a hole in
 /// the middle of the lane row, and the next commit — a tip no lane waits for —

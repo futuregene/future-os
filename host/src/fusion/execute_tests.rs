@@ -294,6 +294,41 @@ async fn an_unusable_moderator_skips_the_whole_panel_and_says_why() {
 }
 
 #[tokio::test]
+async fn a_moderator_without_a_provider_separator_is_not_a_callable_model() {
+    let _lock = mock_agent_lock();
+    let fx = FusionFixture::new("fusion_malformed_moderator");
+    let mut run = fx.run.clone();
+    run.configuration
+        .as_mut()
+        .expect("configuration")
+        .moderator
+        .model = "not-a-provider-and-model".into();
+    fx.agent.script("get_fusion_status", true, fx.status(), "");
+    fx.agent.script("list_models", true, fx.catalog(), "");
+
+    let error = super::execute(&fx.store, super::fixture::OWNER, &run)
+        .await
+        .expect_err("an unqualified moderator id is not callable");
+
+    assert!(
+        error
+            .to_string()
+            .contains("moderator or thinking level is unavailable"),
+        "{error:#}"
+    );
+    assert!(fx
+        .agent
+        .requests()
+        .iter()
+        .all(|(command, _)| command != "new_session"));
+    let report = fx.finished().report.expect("durable report");
+    assert!(report
+        .degradations
+        .iter()
+        .any(|note| note.code == "moderator_unavailable"));
+}
+
+#[tokio::test]
 async fn a_panel_without_a_callable_participant_is_refused() {
     let _lock = mock_agent_lock();
     // The default policy's first participant *is* the moderator, so this arm
@@ -939,23 +974,35 @@ async fn a_run_cancelled_while_a_child_streams_fences_the_child_and_stops() {
 
     let store = fx.store.clone();
     let run_id = fx.run.id.clone();
+    let agent = fx.agent.clone();
     let canceller = tokio::spawn(async move {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
         loop {
-            let streaming = store.steps(&run_id).is_ok_and(|steps| {
-                steps.iter().any(|step| {
-                    step.phase == "analyzing"
-                        && step.participant == "P1"
-                        && step.status == "running"
+            let streaming_session = store.steps(&run_id).ok().and_then(|steps| {
+                steps
+                    .into_iter()
+                    .find(|step| {
+                        step.phase == "analyzing"
+                            && step.participant == "P1"
+                            && step.status == "running"
+                    })
+                    .map(|step| step.session_id)
+            });
+            // Wait for P1's own state + metrics round trip. The preflight also
+            // reads metrics, so a command-only predicate can cancel before P1
+            // has reported its active run and content bytes.
+            let observed_progress = streaming_session.as_ref().is_some_and(|session| {
+                agent.requests().iter().any(|(command, request_session)| {
+                    command == "get_runtime_metrics" && request_session == session
                 })
             });
-            if streaming {
+            if observed_progress {
                 store.cancel(&run_id).expect("cancel the claimed run");
                 return;
             }
             assert!(
                 tokio::time::Instant::now() < deadline,
-                "P1's step never reached `running`"
+                "P1 never reached a running state + progress observation"
             );
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -986,6 +1033,45 @@ async fn a_run_cancelled_while_a_child_streams_fences_the_child_and_stops() {
         "the accepted child is fenced: {:?}",
         fx.agent.requests()
     );
+}
+
+/// Once the panel's own deadline has passed, the final output read must not
+/// accept a child that is still running as though it had completed. With one
+/// participant there is no downstream mapping to mask that refusal.
+#[tokio::test]
+async fn a_panel_deadline_refuses_a_child_that_is_still_running() {
+    let _lock = mock_agent_lock();
+    let mut configuration = Configuration::default();
+    configuration.panel.truncate(2);
+    configuration.panel_timeout_secs = Some(1);
+    let fx = FusionFixture::new_with("fusion_deadline_running_child", configuration);
+    fx.capture_snapshot();
+    fx.script_handshake();
+    fx.script_phase(FusionFixture::PREFLIGHT_PROMPT, "READY");
+    fx.script_phase_turns("Your participant ID is P1.\n", &[("running", "")]);
+    fx.script_phase("Your participant ID is P2.\n", P2_ANSWER);
+    fx.script_phase(
+        FusionFixture::SYNTHESIS_PROMPT,
+        &audited(P2_ANSWER, vec![accepting_support("support:P2")]),
+    );
+
+    fx.execute()
+        .await
+        .expect("the surviving participant can still answer as a single advisor");
+
+    let run = fx.finished();
+    assert_eq!(run.status, "delivering", "{run:?}");
+    assert_eq!(
+        run.report.as_ref().expect("report").strategy,
+        "single_advisor"
+    );
+    let steps = fx.store.steps(&fx.run.id).expect("steps");
+    let participant = steps
+        .iter()
+        .find(|step| step.phase == "analyzing" && step.participant == "P1")
+        .expect("the timed-out participant step");
+    assert_eq!(participant.status, "failed", "{participant:?}");
+    assert_eq!(participant.failure_kind, Some(FailureKind::PanelTimeout));
 }
 
 // ─── a synthesis that never reports ───────────────────────────────────────

@@ -681,6 +681,9 @@ struct MockAgentState {
     /// (a retry) — the last answer repeats.
     phases: std::collections::BTreeMap<String, std::collections::VecDeque<PhaseAnswer>>,
     session_phases: std::collections::BTreeMap<String, (String, usize)>,
+    /// Accepted child run by session. `get_runtime_metrics` has no run-id field
+    /// on its request, so its journal answer must use the binding from `prompt`.
+    session_runs: HashMap<String, String>,
     /// Persistent per-command canned answers installed wholesale by the
     /// `commands::agent_mock` facade (success payload / error message).
     /// Checked after one-shot scripts, before `default_answer`.
@@ -991,6 +994,9 @@ impl AgentService {
                     state
                         .session_phases
                         .insert(cmd.session_id.clone(), (needle, attempt));
+                    state
+                        .session_runs
+                        .insert(cmd.session_id.clone(), cmd.requested_run_id.clone());
                 }
             }
             let role = state
@@ -1004,6 +1010,7 @@ impl AgentService {
                 })
                 .cloned();
             if let Some(answer) = role {
+                let running = answer.status == "running";
                 // A phase scripted to fail answers its own `prompt` with a
                 // rejection; the state queries below stay available so a caller
                 // inspecting a rejected attempt still sees what it reported.
@@ -1022,12 +1029,30 @@ impl AgentService {
                 let data = match cmd.r#type.as_str() {
                     "get_state" => Some(json!({
                         "requestedRun": {"status": answer.status},
+                        "activeRun": running.then(|| json!({
+                            "runId": cmd.run_id.clone(),
+                            "state": "running",
+                        })),
                         "usage": {"inputTokens": 10, "outputTokens": 5},
                     })),
-                    "get_runtime_metrics" => Some(json!({
-                        "eventJournalError": null,
-                        "eventJournal": {"modelOutputProgress": {"runId": "", "bytes": 0}},
-                    })),
+                    "get_runtime_metrics" => {
+                        let run_id = if running {
+                            state
+                                .session_runs
+                                .get(&cmd.session_id)
+                                .cloned()
+                                .unwrap_or_default()
+                        } else {
+                            String::new()
+                        };
+                        Some(json!({
+                            "eventJournalError": null,
+                            "eventJournal": {"modelOutputProgress": {
+                                "runId": run_id,
+                                "bytes": if running { 1 } else { 0 },
+                            }},
+                        }))
+                    }
                     "get_last_assistant_text" => Some(json!({"text": answer.text})),
                     _ => None,
                 };

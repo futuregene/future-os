@@ -685,6 +685,32 @@ mod dispatch_tests {
         );
     }
 
+    /// Addressing a choice by session id requires the same store lookup as a
+    /// fork. An unreadable store must reach the phone as that failure, not as
+    /// `session_not_found`, which would make the client discard a valid row.
+    #[tokio::test]
+    async fn a_choice_whose_session_lookup_fails_is_not_reported_as_missing() {
+        let _home = crate::remote::test_support::HomeGuard::new("catalog-choice-unreadable");
+        // Deliberately no `init_store()`: the lookup returns SQLite's own error.
+        let sink = crate::remote::test_support::RecordingSink::default();
+        execute(
+            &IncomingCmd {
+                cmd_type: "dismiss_choice".into(),
+                session_id: "sess-choice-unreadable".into(),
+                ..Default::default()
+            },
+            &sink,
+        )
+        .await;
+
+        let (success, data, error) = sink.only();
+        assert!(!success);
+        assert_eq!(data, Value::Null);
+        let error = error.expect("a failed lookup carries its reason");
+        assert!(error.contains("no such table"), "{error}");
+        assert_ne!(error, "session_not_found");
+    }
+
     /// A fork the Agent refuses is reported to the phone as the failure it is,
     /// with the Agent's own reason — not as a fork that produced a conversation
     /// the phone cannot open.
