@@ -1763,11 +1763,44 @@ pure line shifts from commits that landed between the two measurement trees; `ru
 `paging.rs:661` opened. My tests live in `broadcaster/tests/journal_lifecycle.rs`, which `cargo llvm-cov`
 does not measure, so self-cost is structurally zero.
 
-## Waived (256 rows, re-derived from `final28.info`)
+## 2026-12 round 29: the card answer that has to survive the proto hop
+
+**The arm.** `execute_command` converts a `prompt` command's optional `choice` into the typed
+`QueuedRunChoice` — mode, title, every option in card order, and the picked ids — before the row reaches
+the queue. Twelve rows (`grpc/mod.rs:383-394`), never executed, because no gRPC test had ever sent a
+prompt at all: the suite drove prompts through the command layer and only ever asked the service for
+state.
+
+**The assertion is the row a client draws.** A waiting row re-offers the card's options so an answer can
+still be switched, which `displayText` cannot do — it names only the picked ones. So the test submits an
+answer over gRPC while a run is in flight, reads `get_state` back, and asserts the row: `state=queued`,
+`choice.mode`, `choice.title`, both options in card order with their labels, and `selectedIds`.
+
+**Two premises, both measured rather than assumed.** A prompt is not accepted into a workspace that does
+not exist — `grpc_app_state` derives a unique temp cwd that no test creates — so the test creates it.
+And `is_streaming` is not what makes a session take a queued row: a prompt with no run in flight starts
+one (measured: forcing the flag still produced `activeRun` and an empty queue). The test therefore
+occupies the session with a real first prompt, and the control asserts the opposite direction — a prompt
+that answered no card leaves `choice` null instead of growing a chip.
+
+**Measurement.** `quick29.info` reads `DA:0` **1722** over 99750 executable rows, `hit` 98028, **98.274 %**;
+`grpc/mod.rs` closed **12** `[383-394]`, opened 0; self-cost 0 (all 119 added rows execute, and the file
+gained no dark row). Band: `llm/mod.rs:634`, `service/shutdown.rs:430,434`, `history/paging.rs:661`
+closed and `mcp_storage.rs:655` opened — none of those files was touched — so **this round's attributable
+count is 12**, not the 15-row net. Waivers 249 + arms 7 = **256**; **1466** open.
+
+**What is left in this file, classified.** 27 rows were dark before this round; the other 15 are
+`102-103` (tracing arguments inside the TCP listener), `469` (the `thinking_levels` replace flag in
+`get_agent_info`), `690-692` (the attach worker's join error), `831-841` (replay worker join, page error,
+and the "did not advance" guard), `850-851` (mapping a replayed event fails) and `864` (the live-cutoff
+filter returning false). The first is the known harness class; the middle ones are `spawn_blocking`
+failure arms without an injectable seam; `469` and `864` are the two real candidates left.
+
+## Waived (256 rows, re-derived from `final29.info`)
 
 The header number is no longer the sum of the `lines` column: it is what the two checkers read out of
 the lcov. `waiver-check.py` re-derives **249** dark rows (W1–W23 = 237, W24 = 9, W25 = 3) and
-`arms-check.py` re-derives **7** for the assertion-arm class (row 11), so 249 + 7 = **256** of 1737
+`arms-check.py` re-derives **7** for the assertion-arm class (row 11), so 249 + 7 = **256** of 1722
 `DA:0` rows are exempted on macOS and **1481** are open. W21 was withdrawn this round because a landed
 test covers its eight rows. Round 26 added no waiver: its nine rows were closed by a test.
 Round 25 added W23 (1 row, the format probe behind a dead db
