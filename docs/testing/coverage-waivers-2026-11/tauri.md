@@ -1979,7 +1979,11 @@ measurement §15.3 reports.
 
 ## 16. Round 20 (2026-12-10) — four rulings, three landed, and the one that turned out not to be a visibility problem
 
-Branch `test/cov2-tauri11`, cut `--no-track` from `348357c80` (round 19's merge into `dev-huichen`).
+Branch `test/cov2-tauri11`, cut `--no-track` from `348357c80` (round 19's merge into `dev-huichen`)
+and **rebased onto `75926900c`** (the tip `dev-huichen` had reached meanwhile) before the handoff; the
+rebase was clean, and `git diff 348357c80 75926900c -- desktop/src-tauri` is empty, so this lane's crate
+is byte-identical on both bases and the numbers below carry over without a re-measurement of `before`.
+The gates were re-run on the rebased tree (all six green, §16.7).
 Artifacts in `coverage/2026-12/tauri/r11/`: `before.info` / `final.info`, `da0diff.txt`
 (`da0diff-raw.txt` is the unabridged text-aligned output), `gates.log` with `gate-*.log`, and the two
 runners — `measure.sh` now takes a fourth argument, the opt-in installed-app phase
