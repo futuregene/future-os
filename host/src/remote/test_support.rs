@@ -898,6 +898,20 @@ impl MockAgent {
             .insert(command.to_string(), delay);
     }
 
+    /// Forget the prompt-keyed phase bindings — the answers a role-bound session
+    /// gets, and the map that remembers which role a session id was bound to.
+    ///
+    /// Kept apart from [`Self::clear_scripts`] on purpose: a fixture that scripts
+    /// roles clears its own bindings here, while fixtures that use the plain
+    /// keyed FIFO keep calling only `clear_scripts`. Child session ids are
+    /// deterministic (`sess-analysis-1`), so a binding left behind answers the
+    /// *next* test's participant with the previous test's text.
+    pub fn clear_phases(&self) {
+        let mut state = self.state.lock().unwrap();
+        state.phases.clear();
+        state.session_phases.clear();
+    }
+
     /// True when the mock served at least one `command` for `session_id`.
     pub fn served(&self, command: &str, session_id: &str) -> bool {
         self.requests()
