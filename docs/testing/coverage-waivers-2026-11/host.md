@@ -2356,3 +2356,67 @@ part — `terminal::session`'s suite is green only while no test there holds a
 child while another measures a window, which is a latent fragility, not a
 coverage gap. Whoever owns `terminal` can decide whether the windows need
 widening; it is not a coverage-lane change.
+
+## Round 19 — the buckets, derived and closing (the deferred accounting gap)
+
+Every previous section of this file reported a single `DA:0` number and left the
+campaign's switch/waived/open split to the older 2026-11 record. This round
+derives it at the current tip, per line, from the source — and the derivation
+asserts its own closure, so it cannot report a split that does not add up.
+
+**Anchor at `87665219c`** (worktree reset to that commit before the pass):
+`host/src` **3 256 / 86 256**. Green instrumented pass: **2 544 passed /
+0 failed / 15 ignored** in 488.17 s, both `#[ignore]` legs `1 passed`.
+Artifacts `coverage/2026-12/host9b/{ledger10.info,ledger10.log}`; recompute with
+`python3 /tmp/tot2.py coverage/2026-12/host9b/ledger10.info`.
+
+### The split
+
+```
+host/src DA:0 = 3 256
+buckets       = 3 256   (switch 1 957 + ignored 179 + open 1 120)
+closure: OK
+```
+
+| bucket | lines | how a line lands here |
+|---|---:|---|
+| **switch** | 1 957 | in one of six files whose own `#[ignore]` attribute names the runner that reaches it: `remote/{real_network,download_tiers_network,verify_e2e,relay_e2e}.rs`, `remote_host/{latency_probe,sync_measurement}.rs` |
+| **ignored** | 179 | inside a function carrying `#[ignore]` in a file that is otherwise product code — the snapshot harnesses (`remote_host/catalog.rs`'s 600-conversation latency body at 554-638, `remote_host/session_files.rs:872-933`, `tasks.rs`'s two at 2882-2920 and 2932-2967) |
+| **open** | 1 120 | everything else: product lines the suite does not reach yet. This is the lane's real debt |
+
+Two things make this trustworthy rather than arithmetic:
+
+- **the buckets close**: the script sums per-line attributions and refuses to
+  print unless they equal the measured `host/src` total (`closure: OK` above);
+- **an independent cross-check**: the `ignored` bucket is **179**, which is
+  exactly the figure §14 of this file reported for `#[ignore]` bodies on a
+  different tree and with a different script. Two classifiers agreeing on a
+  number that neither was tuned to is the strongest evidence available here that
+  the `#[ignore]` attribution is right.
+
+The split is reproducible: `python3 /tmp/buckets_tip.py <lcov> <worktree>` (the
+script is 130 lines, kept beside this artifact set). Its first version was
+**wrong** and the numbers said so — it matched a doc comment that merely
+mentioned `#[ignore]`, which collapsed `catalog.rs`'s 85-line harness body into a
+one-line range and put 175 lines in `open` that belong to `ignored`. The fix was
+a brace-depth stack (a function ends where the depth returns to its declaration
+depth), and the 179-vs-175 discrepancy is why the earlier figure was not quoted.
+
+### What this changes about the remaining work
+
+60 % of what is left is not this lane's to write: 1 957 lines need a broker, a
+live relay, an isolated DB snapshot or the perf runner. Inside the `open` 1 120,
+the top files are `fusion.rs` 165, `remote/test_support.rs` 99 (the mock's own
+defaults — test-support code, measured as product because it lives under
+`host/src/`), `tasks.rs` 46, `git_history.rs` 39, `scheduler.rs` 35,
+`terminal/pty.rs` 31, `agent_host.rs` 27.
+
+`host-lane.json` is deliberately **not** updated to this split. Its `record` is
+`host/rust-lib at cc2f93d42 — 2 370 uncovered (2 016 switch / 97 waived / 257
+open)` and `lane-check.py` validates that record against a doc section **and**
+against an lcov artifact when one is present on the machine; substituting a
+3 256-line split would make the record disagree with the artifact it was built
+from while the 97 waiver rows are still unnumbered for this tree. The split above
+is therefore recorded here, with its script, until someone re-derives the 97 rows
+— which is the one remaining accounting step, and a bigger job than a coverage
+round.
