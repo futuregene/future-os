@@ -945,23 +945,42 @@ mod tests {
 
     /// The corruption [`lock_path_is_a_directory`] names, one step further than the
     /// "live observer" case: a *directory* where `observer.lock` should be makes the open
-    /// fail with `EISDIR` on Unix — not Windows' sharing violation (raw 32, the arm above
-    /// it) — so the generic arm must **report** it rather than hand the record back as
-    /// "nothing to confirm". Without that, a corrupt transaction reads as a confirmed one
-    /// and the next update starts on top of an unfinished installation.
+    /// fail with `EISDIR` on Unix and `ERROR_ACCESS_DENIED` on Windows, so the generic arm
+    /// must **report** it rather than hand the record back as "nothing to confirm".
+    /// Without that, a corrupt transaction reads as a confirmed one and the next update
+    /// starts on top of an unfinished installation.
     #[test]
     fn confirm_startup_reports_an_observer_lock_it_cannot_open() {
         let _home =
             crate::auth_store::test_support::HomeGuard::new("update-journal-confirm-eisdir");
         let _root = CaseRoot::bind();
         let directory = seed("installing", None, Some("new"));
-        std::fs::create_dir(directory.join("observer.lock"))
-            .expect("make the lock path a directory");
+        let lock = directory.join("observer.lock");
+        std::fs::create_dir(&lock).expect("make the lock path a directory");
+        let refusal = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&lock)
+            .expect_err("a directory can never be opened as the lock file");
+        let expected = if cfg!(windows) {
+            std::io::ErrorKind::PermissionDenied
+        } else {
+            std::io::ErrorKind::IsADirectory
+        };
+        assert_eq!(
+            refusal.kind(),
+            expected,
+            "this platform no longer reports a directory the way this case assumes: {refusal}"
+        );
+
         let error =
             confirm_startup("new").expect_err("an unopenable observer lock must be reported");
-        assert!(
-            error.to_string().contains("directory"),
-            "the reported cause must be the directory, not something else: {error}"
+        assert_eq!(
+            error.to_string(),
+            refusal.to_string(),
+            "the reported cause must be the lock open failure, not a different stage's"
         );
     }
 
