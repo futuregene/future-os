@@ -2278,3 +2278,81 @@ both `#[ignore]` legs `1 passed`. Artifacts
 `python3 /tmp/tot2.py coverage/2026-12/host9b/ledger9.info`.
 The pass ran in the worktree at `0e3142c38`, whose source is byte-identical to
 the landed `438251671` (`git diff --stat` between them is empty).
+
+## Round 18 — the class C set closed, and a test refused for flakiness
+
+No DA:0 change this round. The lane anchor stands at **3 278 / 86 037** at
+`438251671` because no product or test line changed; what follows is
+classification by measurement, which is what the campaign's waiver rule asks
+for, plus one test written, measured and **reverted**.
+
+### `remote_host/sync_measurement.rs`: class C, 49 lines
+
+All 49 are inside `serve_real_snapshot`:
+
+| lines | where | gate |
+|---:|---|---|
+| 17 | 823-839 | reads `FUTURE_AGENT_GRPC_ADDR`, a `HOME` carrying `MEASUREMENT_ISOLATED_HOME`, `SYNC_MEASURE_SAMPLES`, `SYNC_MEASURE_WEB_ROOT`/`PORT` |
+| 8 | 853-860 | installs the Agent channel runtime the entry normally installs |
+| 24 | 866-889 | migrates the isolated store, binds the port, prints `SYNC_BROWSER_READY`, serves probe requests until killed |
+
+The `#[ignore]` attribute names the runner: `scripts/measure/measure-sync-browser.py`.
+Recompute with
+`python3 /tmp/ranges.py coverage/2026-12/host9b/ledger9.info host/src/remote_host/sync_measurement.rs`.
+With this, every file above 45 DA:0 in the lane is either class C with a named
+runner or a listed OPEN arm.
+
+### `terminal/pty.rs`: 31 lines, none of them product logic a test can reach here
+
+| lines | count | why |
+|---|---:|---|
+| 158, 193-197, 656-657, 671, 677 | 12 | `cfg!(windows)` arms — the Windows literals and the ConPTY code-page block. Measured on macOS; a Linux/Windows lane is where they belong |
+| 178-183 | 6 | `apply_environment`'s `PATH` prepend, which fires only when a `future` sits beside the **running** executable. In a lib test that is `target/debug/deps/future_host-<hash>`, where cargo never places one |
+| 469, 491 | 2 | `wait_for_exit`'s 20 s timeout returns — needs a child that outlives its own death |
+| 809-811, 862-867, 978-980 | 11 | assertion-failure arms **inside tests** (`assert!(Instant::now() < deadline, …)`). They can only execute when a teardown is broken, so a campaign that counts them is counting its own alarm paths |
+
+The last row is a metric artefact worth naming once for the whole lane: test
+code lives under `host/src/`, so every `assert!` message in a test registers as
+an uncovered line that by construction never runs on a green suite.
+
+### Cross-lane lines: measured here, exercised there
+
+Four functions in this lane have no host-side caller — their only callers are
+`desktop/src-tauri/src/*` or `cli/src/headless/mod.rs`:
+
+| function | DA:0 | only caller |
+|---|---:|---|
+| `cli_tool::ProbeDeadlineGuard::without_deadline` | 3 | `desktop/src-tauri/src/{skills_bootstrap.rs,commands/update.rs}`, `cli/src/headless/mod.rs` |
+| `cli_tool::ProbeDeadlineGuard::inherited` | 3 | `desktop/src-tauri/src/commands/update.rs:1716` |
+| `remote_peer::runtime::sessions_page` | 6 | `desktop/src-tauri/src/commands/remote_peer.rs:139` |
+| `remote_peer::runtime::request_within` | 11 | `desktop/src-tauri/src/commands/remote_peer.rs:191` |
+
+Writing host-lane tests for these would duplicate another lane's coverage of the
+same three lines through a thinner wrapper. They are recorded as cross-lane, not
+as gaps — and that judgement is checkable with
+`grep -rn "without_deadline\|\.inherited()\|sessions_page\|request_within" host/src desktop/src-tauri/src cli/src`.
+
+### A test written, measured and reverted
+
+`Attachment::write` (`terminal/session.rs:157-159`, the path a remote client's
+keystrokes take) had no caller in the suite. The test spawned a `read`-then-print
+fixture, typed `pong` through the attachment and asserted the child printed
+`typed:pong`:
+
+| tree | runs | result |
+|---|---|---|
+| with the test | 4 | 29 passed; then 5 failed; then 1 failed; then 1 failed |
+| without it (`git checkout` the file) | 3 | **28 passed, 0 failed, three times** |
+
+The failures moved between tests each run (`tail_cursor_skips_history`,
+`live_output_reaches_an_activated_viewer`, `a_lagging_inactive_viewer_is_cut_loose…`,
+`attaching_to_an_exited_session…`, `detach_stops_delivery…`) — always a test that
+asserts on a **timing window** (drain, lag, idle). One extra live child through
+`spawn_with` shifts those windows enough to miss them.
+
+So the test was reverted rather than landed: a module that fails one run in two
+would poison every measurement taken after it. The finding is the interesting
+part — `terminal::session`'s suite is green only while no test there holds a
+child while another measures a window, which is a latent fragility, not a
+coverage gap. Whoever owns `terminal` can decide whether the windows need
+widening; it is not a coverage-lane change.
