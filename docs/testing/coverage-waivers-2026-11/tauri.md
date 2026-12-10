@@ -9,9 +9,12 @@ main-thread driver `cargo llvm-cov -p futureos --test gui_main_thread_drive`. Th
 single target, so this is the whole crate's unit-test surface — there are no integration
 binaries beyond the driver.
 
-**Last measurement**: round 13 (2026-12-09) on branch `test/cov2-tauri` at `4a24f744d` — **655 →
-625** `DA:0` (§9). Round 12's span — the lane entered it at **689** and its ladder read
-678 / 661 / 655 at the 2 s / 12 s / 70 s points — is §8.1. §6 also corrects the command below. The wave 6-11 numbers in §1-§5 came from
+**Last measurement**: round 14 (2026-12-10) on branch `test/cov2-tauri5` at `36f8a65ef` — **618 →
+592** `DA:0` (§10), both legs, `FUTUREOS_DRIVE_SETTLE_SECS=70` + `FUTUREOS_DRIVE_RECOVERY_SECS=45`.
+Round 13 (2026-12-09, `4a24f744d`) read **655 → 625** (§9); its 625 is 7 above this round's *before*
+on the same knob, for the two interleaving reasons §10.1 lists line for line. Round 12's span — the
+lane entered it at **689** and its ladder read 678 / 661 / 655 at the 2 s / 12 s / 70 s points — is
+§8.1. §6 also corrects the command below. The wave 6-11 numbers in §1-§5 came from
 `test/tauri-cov2`, rustc **1.99.1** (`rust-toolchain.toml`), `ulimit -n 8192`, raw profiles
 deleted first (`--no-report` accumulates). Artifacts (gitignored) in `coverage/2026-11/tauri/`:
 `wave14-lcov.info` (the numbers quoted below; wave 13 re-measures wave 11's tests on the base
@@ -55,7 +58,9 @@ cargo test -p futureos --test gui_main_thread_drive --features test-support
 
 The lane is **not** at per-line 0 and does not claim to be. What it does claim: every remaining
 line in the files this table covers is either registered below or named as a work item in §4;
-nothing in §2 is claimed as "covered".
+nothing in §2 is claimed as "covered". **The per-file table below is the wave-17/round-9 state;
+§10 now records `update.rs` 172, `update_adapters.rs` 7 and `update_macos.rs` 2 on the current
+tree.**
 
 | file | `DA:0` | disposition |
 |---|---:|---|
@@ -194,12 +199,17 @@ things this crate cannot inject begin:
 
 1. **`update.download()` verifies a minisign signature.** `mock_app_with_updater` pins
    `pubkey: "dummy"`, and `minisign-verify` is verify-only — there is no signing crate anywhere in
-   `Cargo.lock`, so no fixture can produce a payload that passes. The closest existing arm,
+   `Cargo.lock`. The closest existing arm,
    `install_app_update_downloads_and_fails_signature_verification`, stops exactly at 1801.
+   **Corrected in round 14 (§10.2):** the two premises hold but "no fixture can pass" does not —
+   a signature made *once, elsewhere* can be replayed over its own fixed payload, and the updater
+   plugin ships exactly such a vector. The wall falls without a seam; the binding wall is
+   `adapters::prepare`'s `current_exe()` lookup, not this one.
 2. **Past `prepare`, the flow blocks on a native dialog.** `confirmation_app.dialog()…
    .blocking_show()` (1839-1848) needs the dialog plugin's real native handle; the mock runtime's
    sentinel is precisely what `agent_supervisor::prepare_quit_confirmation` keeps out of `rfd`
-   (`lib.rs:2803-2805`). The result is a hang, not a failure.
+   (`lib.rs:2803-2805`). The result is a hang, not a failure. (§10.2: this is behind wall 1′ —
+   a successful `prepare` — so it is not the next wall a round meets.)
 3. **Past the dialog, `adapters::commit` performs a real platform installation** of the running
    bundle — a test binary is not inside one (`T1`), and driving it from one would be destructive.
 
@@ -992,3 +1002,217 @@ What settles it as environmental, measured rather than assumed:
 So: **a lane run that reports `spawn … NotFound` is not a lane result.** Re-run it; do not touch
 the tests and do not treat it as a regression. (Same family as §9.2.1's mock-script flake, but
 this one is the filesystem, not a fixture script.)
+
+## 10. Round 14 (2026-12-10) — the download wall falls, and the three files it was hiding
+
+Branch `test/cov2-tauri5`, worktree `.worktrees/cov2-tauri5`, base `36f8a65ef`, rustc 1.99.1,
+`ulimit -n 8192`, `HOME` isolated to `<worktree>/target/test-home`, both legs with
+`--features test-support` (`cargo llvm-cov --no-report … --lib` then `--no-default-features
+--features test-support`, one merged `cargo llvm-cov report`). Script
+`coverage/2026-12/tauri/r5/measure.sh <tag> 70 45`; every number below is from this tree, measured
+in this round — no artifact from an earlier round is quoted. Files: `before.info` (before the
+code change), `final.info` (after), the per-line diffs `da0diff.py` / `spans.py` in the same
+directory, and `gates.log` + `gate-*.log` for the checks.
+
+| | `DA:0` | executable lines | line coverage |
+|---|---:|---:|---:|
+| round 13 (doc §9), 70 s + 45 s | 625 | 14 540 | 95.702 % |
+| **this round, before** (same knob, current tree) | **618** | 14 542 | 95.750 % |
+| **this round, final** | **592** | 14 604 | **95.946 %** |
+
+The executable-line count rises by 62 because the round's own case is 62 executable lines; the
+lane counts what it adds, as every round does.
+
+| file | before | final | what moved |
+|---|---:|---:|---|
+| `commands/update.rs` | 186 | **172** | the download-success path (§10.2) |
+| `commands/update_adapters.rs` | 15 | **7** | `prepare`'s facade — nobody had ever called it (§10.2) |
+| `commands/update_macos.rs` | 5 | **2** | `Prepared::new`'s first three lines (§10.2) |
+| `terminal/server.rs` | 67 | 66 | `553` closed; §2.5's ±1, see §10.1 |
+| `agent_supervisor.rs`, `lib.rs`, `history_transfer.rs`, `files.rs`, `remote_peer.rs` | 116 / 43 / 30 / 15 / 21 | unchanged | §10.4, §10.5 |
+
+### 10.1 Why `before` reads 618 and not round 13's 625
+
+`da0diff.py ../r4/gated-recovery3.info before.info` prints exactly two rows, and both are
+fluctuations that round 13 documented about itself:
+
+* `agent_supervisor.rs` 124 → 116: **972-978 and 982 closed** — `request_quit`'s exit-cleanup
+  failure report and its `QUIT_PENDING` reset. §9.2 already recorded that these eight lines read
+  `DA:0` in that round's quoted run and `DA>0` in its sibling, with no source change between them.
+  This run took the covered side.
+* `terminal/server.rs` 66 → 67: **553 opened** — §2.5's ±1.
+
+Nothing else differs, per file or in total. So the content of the branch's base and of round 13's
+is the same and the two numbers are two looks at it; **618 is what this tree reads at this knob**,
+and the round's own delta is quoted against it.
+
+### 10.2 `update.rs` — the wall that was said to be unclimbable, climbed
+
+`§2.8.1` filed 129 lines behind three walls and called the first one a property of the product:
+
+> **`update.download()` verifies a minisign signature.** `mock_app_with_updater` pins
+> `pubkey: "dummy"`, and `minisign-verify` is verify-only — there is no signing crate anywhere in
+> `Cargo.lock`, so no fixture can produce a payload that passes.
+
+Both premises are true. The conclusion is not: `tauri-plugin-updater` 2.14.1 ships, in its own
+`src/updater.rs` `mod offline_tests`, a throwaway key pair and the signature it made **of the
+four-byte payload `test` for version 2.0.0** (`PUBLIC_KEY` / `SIGNATURE`, "generated with
+`tauri signer generate`"). A fixture needs no signing code to use it — a signature made once,
+elsewhere, can be replayed over its own fixed payload. That is what
+`install_app_update_carries_a_verified_download_into_preparation` does: it pins that public key
+(`mock_app_with_signed_updater`), serves `test` as the download body and that signature in the
+manifest (`signed_manifest_json`), and `install_app_update_impl` then walks the production path
+past the line that used to be the end of the world.
+
+What the case asserts, in the order the run reaches them:
+
+| assertion | what it pins |
+|---|---|
+| the error does **not** contain `Failed to download and verify the update` | the signature check passed — the one thing the payload and the pinned key prove |
+| the error contains `Update preparation failed; current services are still running` | the run continued through both stage records, the `spawn_blocking`, the join, and stopped at `adapters::prepare`, which refuses the four bytes |
+| `journal::latest()` reads `targetVersion == "2.0.0"`, `outcome == "failed"`, and a diagnostic carrying that same refusal | the record's version can only come from the manifest the check accepted, and the refusal is what was persisted — a journal that never reached `downloading` cannot produce it |
+
+**What closed: 26 lines, 25 of them behind the download wall and one interleaving line.**
+
+| lines (post-change numbering) | n | what they are |
+|---|---:|---|
+| `update.rs` 1930-1942, 1944 | 14 | `stage("verified")`, `stage("preparing")`, the operation and signature clones, the `spawn_blocking` closure and its `adapters::prepare` call, the join `map_err`, and the two-line preparation `map_err` |
+| `update_adapters.rs` 10-16, 25, 31 | 8 | `prepare`'s own signature, the `let _ = signature` line, the `Prepared::new(bytes, operation)` macOS dispatch and the closing brace. **No case had ever called this facade**: its only caller is `install_app_update_inner`, so the wall was hiding the adapter too |
+| `update_macos.rs` 86-88 | 3 | `Prepared::new` — the first three lines of the chain's entry |
+
+The surprise is the second row. A "product decision" was masking an *untested facade* in a
+different file; a judgement written from reading the blocked region alone would have kept saying
+so. That is the general lesson for this ledger: when a wall falls, re-read the *callers* the wall
+was hiding, not just the block behind it.
+
+**What it does not close, and where the next wall actually is.** `1945` (`stage("prepared")`) and
+everything after it — the confirmation block (`1948-1982`) and the install worker
+(`1985-2104`) — stay dark, and the reason is sharper than §2.8.1 had it. Wall 2 is not "the flow
+blocks on a native dialog *after* `prepare`"; it is `prepare` itself:
+
+```
+Prepared::new(bytes, operation) → Self::prepare_at(…, bundle()?)
+bundle()  = extract_path_from_executable(std::env::current_exe())     update_macos.rs:12-17
+```
+
+A test binary is not inside an `.app`, so `bundle()` refuses **before the payload is looked at**.
+A successful `prepare` therefore needs a bundle-shaped `current_exe()` that the lane can be
+*installed into* — a production-shaped fixture, not a payload. So:
+
+* the native dialog (`1951-1955`'s `blocking_show`, wall 2 of §2.8.1) is no longer the binding
+  wall; it is behind one that is harder to move;
+* `adapters::commit` (wall 3) is untouched: `update_adapters.rs` 32-35, 42-43, 45 are the seven
+  lines of the refusal to install, and they need a real platform installation to run.
+
+The three-line seam table in §2.8.1 stays a **product decision** for the remaining 103 lines, with
+one correction: the `download` row of that table would close 14 lines *for free*, without any
+seam, which is what this round did.
+
+### 10.3 The remaining `update.rs` lines, class `C` where they are class `C`
+
+`§2.8`'s per-cluster table is unchanged for every group it lists — the `#[tauri::command]`
+attributes (`1761`, `1817`), the `T5` panic arms of the restart cases (`1438`, `1554`, `1569`),
+the platform-unmeasured `relaunch` set (`1603-1605`), `check_app_update`'s wrapper and body
+(`454-457`, `460-461`), the platform gate (`479`), and the `T5` install closure (`760-763`). The
+remaining 172 lines group as follows, all in this round's numbering:
+
+| lines | n | class | mechanism | positive control |
+|---|---:|---|---|---|
+| `1844-1851`, `1854-1855`, `1857-1879` | 33 | `T1` | `acknowledge_update_repair`: a concrete `AppHandle<Wry>` (`tauri::test` only builds `MockRuntime`) and a body that opens a blocking native dialog — §2.8's row, unchanged | `journal::acknowledge_repair`, the only thing the body changes, has the `update_journal.rs` cases |
+| `1945`, `1948-1962`, `1964-1983`, `1986-2132` | **119** | product decision (§2.8.1) | a **successful `prepare`** — which needs `current_exe()` inside an installed `.app` (§10.2) — and past it `adapters::commit`'s real platform installation. The confirmation block in between is reachable only behind that same `prepare`, so it is not the binding wall it was called | `adapters::prepare`'s refusal is now asserted end to end (§10.2); `install_after_cleanup`'s restore / no-restore arms have their own cases |
+| `159` | 1 | `T6` | `confirm_update_startup`'s `journal::confirm_startup` **failure** report: the journal write succeeds in the fixture | the call itself is covered by the driver's `Stable` arm (§2.9.1) |
+
+### 10.4 `agent_supervisor.rs` — 116 lines, and the judgement the work list asked for
+
+The work list asked for a ruling on the arms this file has been calling "waiting for a product
+decision" since round 12. The ruling is: **not a product decision, and not drivable by a test
+either.** Every remaining block that is not `T1`/`T4`/`T5`/`T6` needs a *state the host cannot be
+put in from the driver*, so those lines are `C` — a lane the harness does not have — and the busy
+spell's 29 would need a **fourth seam in `future_host`**, which this campaign has not approved
+(§3 lists the three that were).
+
+| lines | n | class | mechanism (why the driver cannot get there) | positive control |
+|---|---:|---|---|---|
+| `489-490`, `492-493`, `497-498`, `501-502`, `504`, `508-510`, `512-515` | 16 | `C` | `BusyDecision::Wait`'s logging. The decision needs `busy.observe(work, activity, now)` to see **work in flight while the probe is unconfirmed**: `host.owned_work_reading()` (`agent_supervisor.rs:485` → `host/src/agent_host.rs:384`) reads the live Agent, so a stopped Agent reports no work and a running one answers the probe. An RPC that answers while the handshake times out is a wedged Agent the driver cannot manufacture | `BusyWatch`'s own cases (`agent_supervisor.rs:1020-1094`) pin `Wait` / `Stalled` / `NotBusy` and the no-progress limit; only the *rendering* of that struct is unmeasured |
+| `524-525`, `529`, `532-533`, `536`, `538` | 7 | `C` | `BusyDecision::Stalled`'s log: the same reading after `BUSY_NO_PROGRESS_LIMIT` with nothing moved. Same seam | same |
+| `542-546`, `606`, `621-624`, `630-643`, `662-670`, `672`, `676` | 35 | `C` | the give-up episode: three restart attempts, their cooldowns, then `give_up`. Round 13's recovery phase performs **one** recovery; a give-up needs three *failures* — a replacement Agent that starts and dies again, three times, across wall-clock cooldowns — and the driver's own assertions would then run on a host that is deliberately dead | `RestartBudget`'s own cases (`packages/rpc/src/supervision.rs`) and the reference phase's single recovery (§9.3) |
+| `378` | 1 | `C` | `if crate::desktop_shutdown::is_stopping() { return; }` inside the loop: the driver would have to be *quitting* for a whole 3 s look, and everything the run exists to measure is gone once it is | the stopping check's other call sites are covered by the quit cases |
+| `393`, `395-396` | 3 | `C` | the busy spell's *end* notice — needs a spell to have started, i.e. the seam above | `busy.clear()`'s return is asserted by `BusyWatch`'s cases |
+| `415-416` | 2 | `C` | `LocalAgentState::Blocked`'s notice: an Agent that answers the RPC and fails the readiness handshake | `agent_status_requires_the_running_agent_version_to_match` covers the status side |
+| `430-431`, `436-438` | 5 | `C` / `T4` | the "did not finish its cleanup" notice and its 30 s rate limit. Measured again: the branch (`436-439`) closes in the recovery run while `430-431` stay dark, because `last_notice` was set 15 s earlier by the loss confirmation — §9.3's finding, unchanged | the recovery run itself |
+| `851-858`, `979-981`, `983` | 12 | `T1` | `confirm_quit`'s and `request_quit`'s dialog-answer closures: they run only when a native dialog is **answered** | `a_quit_confirmation_is_asked_once_and_the_second_request_answers_it` covers the call and the armed flags behind them |
+| `365-367`, `908`, `912-913`, `919-920`, `988-990` | 11 | `T6` | the watchdog's `tokio` runtime build failing, `force_exit_process`'s body (compiled to `std::process::exit` under `#[cfg(not(test))]`) and the two `thread::Builder::spawn` failure arms | their `Ok` halves are what every driver run and every quit case does |
+| `108`, `457`, `556-557`, `563-564`, `567` | 7 | `T4` | a pattern alternative no value selects (`Unresponsive(detail)`) and `tracing` field-expression lines of events that do run | the events are captured and parsed by §2.9's cases |
+| `713-715`, `723-725`, `1029`, `1066`, `1127`, `1596-1598`, `1600-1601`, `1635`, `1785-1786` | 17 | `T5` | the fixtures' own failure-only arms and assertion-message expressions: they execute only when a case fails | every green run is their `Ok` half |
+
+So: **nothing in this file is a product decision**; 69 of its 116 lines are class `C`, and 29 of
+those (the busy spell's wait and its end) would become reachable with **one** seam in
+`future_host` — a probe result that fails while the activity read still reports work in flight.
+The other 40 `C` lines need a looped failure (the give-up episode), a quit that lasts a look, or an
+Agent that answers one RPC and not the other; the remaining 47 are `T1`/`T4`/`T5`/`T6` as §2.9
+classified them. Whether to add the fourth seam is a decision for the campaign, not for a test
+writer.
+
+### 10.5 `commands/remote_peer.rs` — the overflow reproduces on this tree; the arm stays OPEN
+
+§8.5 left `159`, `169-173` as `B` because the fixture it named aborted the process. This round
+measured both halves of that sentence again, and got a cleaner answer than either the ledger or
+the work list had:
+
+* **The arm runs when *some* Agent mock is up.** A `get_session_entries` forwarded through
+  `remote_peer_request` in the peer fixture answered
+  `{"offset":0,"nextOffset":0,"total":0,"hasMore":false,"entries":[]}`, and the profile of that
+  (failed, see below) run reads **`159`, `169`, `170`, `171`, `172`, `173` all `DA>0`** — the lease,
+  the request and the `remote_reply` hand-off. The lines are not unreachable; they are
+  *unreliably* reachable, because which mock answers depends on what else the process is running.
+* **The abort also reproduces, from a case that owns its mock.** Alone, without a sibling's mock,
+  the same request answered
+  `Err("unable to connect to Future Agent (unix:///tmp/future-501/…sock: transport error)")` —
+  no abort. With `mock_agent_lock()` + `ensure_mock_agent()` + `script_mock_agent` answering
+  `get_session_entries` (the fixture §8.5 named), the process died exactly as §8.5 recorded:
+
+  ```
+  thread 'tokio-rt-worker' has overflowed its stack
+  fatal runtime error: stack overflow, aborting
+  … (signal: 6, SIGABRT: process abort signal)
+  ```
+
+  Same base, same crate, same command; the recursion is still unlocated and still inside
+  `future_host`'s forwarding path.
+
+Therefore **no case is committed for this arm**: one that owns the mock aborts the suite, and one
+that does not is green or red depending on which sibling test happens to be running — the
+non-determinism §9.2.1 and §2.9 warn about, in its worst form. `159`, `169-173` stay `B`, and
+`186-198` (`remote_peer_probe_thinking_level`) with them. The next useful check is unchanged from
+§8.5 and does not belong to this lane: reproduce the overflow inside `future_host`'s own bridge
+test, where the Agent mock is reachable without the peer fixture, and fix the recursion.
+
+The run that produced the line evidence above is **not a measurement**: leg 1 exited 101 on the
+case that answered (it had been written to assert the error), `cargo llvm-cov` stopped there, and
+`after2.info` covers a suite that did not finish — the failure mode §9.2.1 documents. Its profile
+is quoted for **individual `remote_peer.rs` lines only**, never as a lane total (`1032` there is
+not a number to quote; the round's number is `final.info`'s 592).
+
+### 10.6 Gates
+
+`gates.log` on this tree: `cargo fmt -p futureos --check` **0**, `cargo clippy -p futureos
+--all-targets --features test-support -- -D warnings` **0**, the same clippy with
+`--no-default-features` **0**, `cargo test -p futureos --lib --features test-support` **394 passed
+/ 0 failed** (66.9 s), `cargo test -p futureos --lib --no-default-features --features test-support`
+**25 passed / 0 failed**, `cargo test -p futureos --test gui_main_thread_drive --features
+test-support` **0** (its own reported contract, at the default 2 s settle). One earlier gate run in
+this round failed on `fmt` (the new assertion's line exceeded rustfmt's 100-column width) — fixed
+before the run whose logs are quoted, and the failing log was overwritten.
+
+### 10.7 What is still not measured
+
+`update.rs` **172** (103 behind §2.8.1's two remaining walls, 11 a `C` download-failure report),
+`agent_supervisor.rs` **116** (§10.4), `terminal/server.rs` 66, `lib.rs` 43, `history_transfer.rs`
+30, `remote_peer.rs` 21 (§10.5), `update_adapters.rs` 7, `launch.rs` 14, `license.rs` 12,
+`update_journal.rs` 11, `skills_bootstrap.rs` 11, `desktop_shutdown.rs` 10, `files.rs` 15,
+`remote.rs` 8, `debug.rs` 8, `app.rs` 7, `main.rs` 7, `update_macos.rs` 2 (187, 285),
+`update_recovery.rs` 5, `threads.rs` 2, `runs.rs` 2, `scheduler/mod.rs` 3, `tasks.rs` 4, and the
+single-line files.
+
+Nothing in this round is pushed: the commits stay on `test/cov2-tauri5` for the supervisor to
+merge.
