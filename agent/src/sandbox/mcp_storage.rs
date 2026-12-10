@@ -1195,6 +1195,21 @@ mod tests {
         assert!(legacy.exists(), "a refused registry is not deleted");
     }
 
+    /// Unlinking the migrated legacy file is idempotent: a concurrent cleaner
+    /// may already have removed it, and that is the same end state, not an
+    /// error. The second call is the positive control for the `NotFound` arm.
+    #[test]
+    fn removing_a_legacy_registry_twice_is_idempotent() {
+        let fixture = tempfile::tempdir().unwrap();
+        let path = fixture.path().join(CONFIG_FILE);
+        fs::write(&path, b"{\"servers\":{}}").unwrap();
+        let directory = RegistryDirectory::open(fixture.path()).unwrap();
+
+        directory.remove_config_file().unwrap();
+        assert!(!path.exists());
+        directory.remove_config_file().unwrap();
+    }
+
     /// Migration re-reads the legacy body before deleting it. A writer that got
     /// there first must not lose its registration: the difference is reported so
     /// the next migration imports both.

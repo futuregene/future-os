@@ -7235,7 +7235,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn run_fills_empty_tool_id_from_delta() {
+    async fn run_fills_empty_tool_id_for_segmented_storage() {
         // fd budget: this test builds a runtime and holds its own
         // descriptors while its neighbours do the same.
         crate::test_support::ensure_fd_headroom();
@@ -7260,16 +7260,40 @@ mod tests {
             Script::Events(vec![ev_text("done"), ev_stop()]),
         ]);
         let loop_ = Loop::new(provider, "mock").with_tools(vec![echo_tool()]);
-        loop_
+        let (_, messages) = loop_
             .run_streaming_with_messages(
                 user_messages("hi"),
-                &StreamContext::default(),
+                &StreamContext {
+                    segmented_storage: true,
+                    ..Default::default()
+                },
                 noop_on_text,
                 noop_on_event,
                 None,
             )
             .await
             .unwrap();
+
+        let call_id = messages
+            .iter()
+            .filter(|message| message.role == "assistant")
+            .flat_map(|message| &message.content)
+            .find_map(|block| match block {
+                ContentBlock::ToolCall { id, .. } => Some(id.clone()),
+                _ => None,
+            })
+            .expect("the tool call is in the history");
+        assert!(!call_id.is_empty(), "segmented entries require an id");
+        let result_id = messages
+            .iter()
+            .filter(|message| message.role == "tool")
+            .flat_map(|message| &message.content)
+            .find_map(|block| match block {
+                ContentBlock::ToolResult { tool_call_id, .. } => Some(tool_call_id.clone()),
+                _ => None,
+            })
+            .expect("the tool result is in the history");
+        assert_eq!(result_id, call_id, "the result joins the regenerated id");
     }
 
     #[tokio::test(flavor = "current_thread")]
