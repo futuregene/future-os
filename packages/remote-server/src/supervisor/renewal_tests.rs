@@ -310,3 +310,133 @@ async fn a_stopped_bridge_stops_renewing() {
     );
     server.shutdown(Duration::from_secs(2)).await.unwrap();
 }
+
+/// The mint succeeded on the platform and the socket it needs never opens. That
+/// is not a refusal — the grant is good, the relay is not there — so the lane
+/// retries, counts the misses, and says `stuck(n)` once the count is what a
+/// reader has to hear.
+#[tokio::test]
+async fn a_renewal_that_cannot_reach_the_relay_is_counted_until_it_is_stuck() {
+    let broker = FakeBroker::start().await;
+    let creds = due_pairing(&broker, "pair_mint_fail");
+    let host = Arc::new(MemoryHost::default());
+    host.slots.lock().unwrap().push(creds.clone());
+    host.refresh_answers
+        .lock()
+        .unwrap()
+        .push_back(Ok(creds.clone()));
+    let mut unreachable = creds.clone();
+    unreachable.user_jwt = "minted.jwt".to_string();
+    // A relay that is not there. The mint itself is fine; the socket that would
+    // carry it is refused, which is the answer this arm is about.
+    unreachable.nats_url = "nats://127.0.0.1:9".to_string();
+    for _ in 0..16 {
+        host.refresh_answers
+            .lock()
+            .unwrap()
+            .push_back(Ok(unreachable.clone()));
+    }
+    let server = Supervisor::new(host.clone(), Arc::new(RenewingExecutor));
+
+    server.start().await.expect("the bridge starts");
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let failures = server
+            .state
+            .lock()
+            .unwrap()
+            .get("pair_mint_fail")
+            .map(|state| state.nats_health.mint_failures())
+            .unwrap_or(0);
+        if failures >= crate::health::MINT_FAILURES_BEFORE_STUCK {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the unreachable relay was never counted: {failures} consecutive mints"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let status = server.status_focused(Some("pair_mint_fail"));
+    assert_eq!(
+        status.devices[0].relay.refreshing,
+        Some(format!(
+            "stuck({})",
+            crate::health::MINT_FAILURES_BEFORE_STUCK
+        )),
+        "a renewal that keeps missing is reported, not left as a generic offline"
+    );
+    assert_eq!(
+        server
+            .state
+            .lock()
+            .unwrap()
+            .get("pair_mint_fail")
+            .map(|state| state.credential_expires_at),
+        Some(creds.jwt_expires_at),
+        "the generation that works is still the one serving"
+    );
+    server.shutdown(Duration::from_secs(2)).await.unwrap();
+}
+
+/// A renewal whose socket opens but whose transport cannot be built leaves the
+/// previous generation serving. It is not a mint failure — the grant was fine —
+/// so the count that decides `stuck(n)` must not move.
+#[tokio::test]
+async fn a_renewal_whose_transport_cannot_be_built_leaves_the_old_generation_serving() {
+    let broker = FakeBroker::start().await;
+    let creds = due_pairing(&broker, "pair_build_fail");
+    let host = Arc::new(MemoryHost::default());
+    host.slots.lock().unwrap().push(creds.clone());
+    host.refresh_answers
+        .lock()
+        .unwrap()
+        .push_back(Ok(creds.clone()));
+    let fresh = renewed(&creds);
+    for _ in 0..16 {
+        host.refresh_answers
+            .lock()
+            .unwrap()
+            .push_back(Ok(fresh.clone()));
+    }
+    let server = Supervisor::new(host.clone(), Arc::new(RenewingExecutor));
+    server.start().await.expect("the bridge starts");
+
+    // Every transport the renewal lane tries to build fails, so the answer under
+    // test is the one after a *successful* connect.
+    server
+        .hooks
+        .inject_build_failure
+        .store(1000, Ordering::SeqCst);
+    wait_for_connection(&broker, 2).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    // The socket that carried the renewed grant opened (it is the second
+    // connection) and is then abandoned, because its transport never completed.
+    assert!(
+        broker.connections() >= 2,
+        "the renewal did reach the relay before its transport failed"
+    );
+    assert_eq!(
+        server
+            .state
+            .lock()
+            .unwrap()
+            .get("pair_build_fail")
+            .map(|state| state.credential_expires_at),
+        Some(creds.jwt_expires_at),
+        "the old generation keeps serving until a replacement is complete"
+    );
+    assert_eq!(
+        server
+            .state
+            .lock()
+            .unwrap()
+            .get("pair_build_fail")
+            .map(|state| state.nats_health.mint_failures()),
+        Some(0),
+        "a transport that cannot be built is not a failed mint"
+    );
+    server.hooks.inject_build_failure.store(0, Ordering::SeqCst);
+    server.shutdown(Duration::from_secs(2)).await.unwrap();
+}
