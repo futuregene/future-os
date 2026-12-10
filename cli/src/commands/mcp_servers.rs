@@ -1475,6 +1475,47 @@ mod tests {
         }
     }
 
+    /// One authenticated broker exchange, using the wire protocol the Agent
+    /// gives an OS-sandboxed shell. Returning the request body lets the caller
+    /// prove that a mutation crossed that boundary rather than a local file.
+    async fn fake_broker(
+        home: &std::path::Path,
+        response: &'static str,
+    ) -> (std::ffi::OsString, tokio::task::JoinHandle<Vec<u8>>) {
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+        use sha2::{Digest, Sha256};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let canonical = std::fs::canonicalize(home).unwrap();
+        let home_id: [u8; 32] = Sha256::digest(canonical.as_os_str().as_encoded_bytes()).into();
+        let tokens = [7_u8; 64];
+        let marker = format!(
+            "{port}:{}:{}",
+            URL_SAFE_NO_PAD.encode(home_id),
+            URL_SAFE_NO_PAD.encode(tokens)
+        )
+        .into();
+        let task = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut supplied = [0_u8; 32];
+            stream.read_exact(&mut supplied).await.unwrap();
+            assert_eq!(supplied.as_slice(), &tokens[..32]);
+            stream.write_all(&tokens[32..]).await.unwrap();
+            stream.write_all(&home_id).await.unwrap();
+            let len = stream.read_u32().await.unwrap() as usize;
+            let mut body = vec![0_u8; len];
+            stream.read_exact(&mut body).await.unwrap();
+            stream.write_u32(response.len() as u32).await.unwrap();
+            stream.write_all(response.as_bytes()).await.unwrap();
+            body
+        });
+        (marker, task)
+    }
+
     #[tokio::test]
     async fn terminal_list_moves_legacy_user_registry_before_reporting_servers() {
         let _lock = crate::test_env::lock_env().await;
@@ -1518,6 +1559,12 @@ mod tests {
         assert!(!sandbox_mcp_dir(home.path()).join("mcp.json").exists());
 
         let (out, sink) = Output::memory();
+        mcp_list(&[], &out).unwrap();
+        let (stdout, _) = rendered(&sink);
+        assert!(stdout.contains("managed"), "{stdout}");
+        assert!(stdout.contains("[sandbox required]"), "{stdout}");
+
+        let (out, sink) = Output::memory();
         assert!(mcp_status(&args(&["managed", "--json"]), &out)
             .await
             .is_err());
@@ -1553,6 +1600,62 @@ mod tests {
             std::fs::read_to_string(user_mcp_config_path(home.path())).unwrap(),
             body
         );
+    }
+
+    #[tokio::test]
+    async fn a_sandbox_mutation_crosses_the_authenticated_broker_boundary() {
+        let _lock = crate::test_env::lock_env().await;
+        let (home, _home_env) = home_with_config(None);
+        let (marker, exchange) = fake_broker(home.path(), "").await;
+        let _broker = crate::test_env::EnvGuard::set(&[(SANDBOX_MCP_BROKER_ENV, marker)]);
+
+        mutate_config(McpMutation::Add {
+            name: "managed".into(),
+            spec: Box::new(a_spec("fixture")),
+        })
+        .await
+        .expect("the fake broker accepts the mutation");
+        let body = exchange.await.expect("broker exchange");
+        let mutation: McpMutation = serde_json::from_slice(&body).expect("mutation JSON");
+        match mutation {
+            McpMutation::Add { name, spec } => {
+                assert_eq!(name, "managed");
+                assert_eq!(spec.command.as_deref(), Some("fixture"));
+            }
+            McpMutation::Remove { name } => panic!("expected add, got remove {name}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_managed_launch_reports_the_brokers_probe_refusal() {
+        let _lock = crate::test_env::lock_env().await;
+        let (home, _home_env) = home_with_config(None);
+        let (marker, exchange) = fake_broker(home.path(), "probe refused").await;
+        let _broker = crate::test_env::EnvGuard::set(&[(SANDBOX_MCP_BROKER_ENV, marker)]);
+        let mut config = McpConfig::default();
+        config
+            .servers
+            .insert("managed".into(), a_spec("not-started"));
+        config.sandbox_managed.insert("managed".into());
+
+        let error = match start_registered_server(
+            &config,
+            "managed",
+            &config.servers["managed"],
+            Duration::from_secs(1),
+            64 * 1024,
+        )
+        .await
+        {
+            Ok(_) => panic!("a refused broker probe must stop the launch"),
+            Err(error) => error,
+        };
+        assert!(
+            error.contains("Run it in a sandboxed FutureOS session"),
+            "{error}"
+        );
+        assert!(error.contains("probe refused"), "{error}");
+        assert!(exchange.await.expect("broker exchange").is_empty());
     }
 
     /// A missing file, a blank file and a file that cannot be read are three
@@ -1803,6 +1906,24 @@ mod tests {
         assert_eq!(document["servers"][1]["args"], json!(["--mcp"]));
         assert_eq!(document["servers"][1]["cwd"], json!("/tmp/work"));
         assert_eq!(document["servers"][1]["enabled"], json!(true));
+
+        let (out, sink) = Output::memory();
+        mcp_list(&args(&["--format", "toon"]), &out).unwrap();
+        let (stdout, stderr) = rendered(&sink);
+        assert_eq!(stderr, "");
+        assert!(stdout.starts_with("configPath: "), "{stdout}");
+        assert!(
+            stdout.contains("servers[2]{name,transport,endpoint,state}:"),
+            "{stdout}"
+        );
+        assert!(stdout.contains(" off,stdio,x,off"), "{stdout}");
+        assert!(stdout.contains(" rea,stdio,rea --mcp,on"), "{stdout}");
+
+        let (out, sink) = Output::memory();
+        mcp_list(&args(&["--help"]), &out).unwrap();
+        let (stdout, stderr) = rendered(&sink);
+        assert_eq!(stdout, format!("{LIST_HELP}\n"));
+        assert_eq!(stderr, "");
     }
 
     #[tokio::test]
@@ -2890,6 +3011,20 @@ done
             assert!(stdout.contains(&path_arg), "{stdout}");
             assert!(stdout.ends_with("fine\n"), "{stdout}");
             assert_eq!(std::fs::read_to_string(&path).unwrap(), "fine");
+
+            let (out, sink) = Output::memory();
+            mcp_call(
+                &args(&["fake", "plain", "--out", &path_arg, "--json"]),
+                &out,
+            )
+            .await
+            .unwrap();
+            let (stdout, stderr) = split(&sink);
+            let document: Value = serde_json::from_str(&stdout)
+                .unwrap_or_else(|error| panic!("stdout must stay one document: {error}: {stdout}"));
+            assert_eq!(document["content"][0]["text"], "fine");
+            assert!(stderr.contains("the whole result is also in"), "{stderr}");
+            assert!(stderr.contains(&path_arg), "{stderr}");
             let _ = std::fs::remove_file(&path);
         }
 

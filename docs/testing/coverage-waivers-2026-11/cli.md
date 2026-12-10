@@ -106,7 +106,7 @@ identical per-line result — not about the code.
 | wave 19 final (`coverage/2026-12/cli/final.info`) | 704 | 60 119 |
 | wave 20 before, re-measured here (`cli2/before.info`) | **704** | 60 119 |
 | wave 20 after (`cli2/after.info`) | **453** | 60 360 |
-| wave 20 take after the two flake fixes (`cli2/final2.info`) | **451** | 60 361 |
+| wave 20 take after the two flake fixes (`cli2/final2.info`) | **451（旧口径，已被 cli4 替换）** | 60 361（含 test-only） |
 
 Line coverage 98.829 % → **99.250 %**; 267 lines closed and 16 opened (12 of the 16 are
 `test_server.rs` line numbers shifted by the helper this wave added, one is `test_env.rs`'s
@@ -570,7 +570,7 @@ ways: with the strip, `FUTURE_SANDBOX_MCP_BROKER=1` passes; all 74 `mcp_servers`
 **The take after the fixes.** The lane was re-measured rather than left describing the old tree:
 `final2.info`, from a full instrumented run (`cargo llvm-cov -p future-cli --no-report`, rc=0,
 **428 s** at load 12–15 with four other lanes building, **147** `*.profraw` after deleting every
-one first) reports **451 `DA:0` of 60 361 lines — 99.2528 %**, 50 files with any miss. That is
+one first) reports **451 `DA:0` of 60 361 lines — 99.2528 %（旧口径，含 test-only，已被 cli4 替换）**, 50 files with any miss. That is
 -2 against `after.info`'s 453, and the movement is **not** the fix: `delta.py` names it, both
 lines are `relay/server.rs:1109-1110`, an arm this round never touched — the same run-to-run
 drift class the file already records for that global (`cache`/`metrics` reporting under load).
@@ -1465,3 +1465,191 @@ this lane):
   new `started.is_finished()` diagnosis captured to a file, which is what will name whether
   the spawn, an external listener on the port, or the host's scheduler is what beat the
   bound. The reproduction is therefore open, not "fixed by a retry".
+
+## cli lane round 4 (`test/cov2-cli4`, 2026-12-11): production-only re-anchor and A-class closure
+
+This section **appends**, rather than rewrites, the wave-20 record. The wave-20 **451 / 60 361** was the old all-line reading: test bodies were in both the numerator and the denominator. The authority for this round is `docs/testing/coverage-metric.md` and `scripts/coverage/line-classes.py`; only the default suite feeds the metric, and an ignored run is auxiliary evidence.
+
+The old lcov is archived as `coverage/2026-12/cli4/old-final2.info`. Its source was `d7325ab49`; `git diff --quiet d7325ab49 533a16c9f -- cli/src` succeeds, so classifying it against this round's base is an exact re-read, not a line-number guess. The new baseline (`base.info`) independently reproduced all 451 old `DA:0` rows at `533a16c9f`. The final default report (`default.info`) was measured on **`62b958d99`**, this round's test-only commit.
+
+| reading | production `DA:0` | production executable | production coverage | test-only executable (excluded) | test-only `DA:0` (excluded) | all-line `DA:0`, old shape |
+|---|---:|---:|---:|---:|---:|---:|
+| old `final2.info`, reclassified / new base | 376 | 25 676 | 98.5348 % | 34 685 | 75 | **451** |
+| **final `default.info`** | **233** | **25 676** | **99.0925 %** | **35 138** | **78** | 311 |
+
+The production denominator did not move because the whole code diff is tests. The 453 additional test-only executable rows are the new inline tests; three failure-only diagnostic rows join the excluded test-only misses. **Final production misses divide exactly into 223 C-class rows + 10 ignored-only OPEN rows. There is no A-class or undecided residue.** Against the same base, this round closed **143** production rows and opened **0**.
+
+### Recompute the two readings
+
+Run from the measured tree, `/Users/geilige/future-os/.worktrees/cov2-cli4`; in particular, `--repo` is this tree, not the main checkout. `measure-final.sh` checks for at least 10 GiB free, removes stale instrumented artifacts and profraws, then runs the complete package with no ignored tests:
+
+```bash
+cd /Users/geilige/future-os/.worktrees/cov2-cli4
+export PATH=/Users/geilige/.rustup/toolchains/1.99.1-aarch64-apple-darwin/bin:$PATH
+export CARGO_HOME=/Users/geilige/.cargo
+export HOME=$PWD/target/test-home-cli4
+ulimit -n 8192
+bash coverage/2026-12/cli4/measure-final.sh
+python3 scripts/coverage/line-classes.py \
+  --default coverage/2026-12/cli4/default.info \
+  --filter cli/src --repo "$PWD" \
+  --json coverage/2026-12/cli4/metric.json --per-file
+
+# Auxiliary only: two real NATS cases; never union this into the metric.
+FUTURE_RELAY_NATS_SERVER="$(command -v nats-server)" \
+  cargo llvm-cov -p future-cli --test relay_nats_auth --no-report -- --include-ignored
+cargo llvm-cov report -p future-cli --lcov \
+  --output-path coverage/2026-12/cli4/ignored-final.info
+python3 scripts/coverage/line-classes.py \
+  --default coverage/2026-12/cli4/default.info \
+  --with-ignored coverage/2026-12/cli4/ignored-final.info \
+  --filter cli/src --repo "$PWD" \
+  --json coverage/2026-12/cli4/metric-with-ignored.json
+```
+
+The final default run was green in **300 s**, all 15 targets (1,694 lib tests included), with **203** profraw files. The ignored run passed **2/2** in 3.97 s. No custom child-profile prefix was necessary: cargo-llvm-cov's inherited `LLVM_PROFILE_FILE` already collects the real `future` children. The new real-host storage-mode test and the process-level dispatch records are positive evidence of that; no contract test was rewritten as an in-process substitute. `base.log`, `default.log`, `ignored-final.log`, both lcov pairs, the JSON class maps and `set-diff.txt` are all under `coverage/2026-12/cli4/`.
+
+### Set diff against the old 451
+
+The 451 decomposes exactly as **376 production + 75 test-only**. These 75 test-only misses leave the denominator (the complete test-only denominator is 34 685 on the old/base report):
+
+| file | old `DA:0` rows now classified test-only |
+|---|---|
+| `cli/src/axi.rs` | 406, 462 |
+| `cli/src/browser/chromium/cdp_transport.rs` | 257 |
+| `cli/src/browser/chromium/chromium_manager.rs` | 244, 248, 251-252, 255 |
+| `cli/src/browser/chromium/socket_http.rs` | 244 |
+| `cli/src/browser/discovery.rs` | 180 |
+| `cli/src/browser/safari/safari_manager.rs` | 460, 465-469, 636, 1121-1122, 1128, 1143 |
+| `cli/src/commands/auth.rs` | 879, 885, 898 |
+| `cli/src/commands/configure.rs` | 1084-1088, 1870, 1931 |
+| `cli/src/commands/data.rs` | 1513, 1521, 1529, 1535-1537 |
+| `cli/src/commands/fusion.rs` | 205, 207, 254, 324 |
+| `cli/src/commands/home.rs` | 248, 369 |
+| `cli/src/commands/mcp_client.rs` | 1195 |
+| `cli/src/commands/remote.rs` | 3908, 3950, 3955, 4064, 4073, 4115-4116, 5261-5262, 5267, 5333, 5344, 5349, 5837-5838 |
+| `cli/src/commands/run.rs` | 975, 980 |
+| `cli/src/commands/task.rs` | 1999, 2109 |
+| `cli/src/headless/agent.rs` | 401-402, 406, 671 |
+| `cli/src/headless/mod.rs` | 1023, 1081, 1131-1133, 1363 |
+| `cli/src/test_env.rs` | 485 |
+| `cli/src/utils/files.rs` | 161 |
+
+The other rule-driven difference is **10 production rows reached only by the ignored NATS run**. They stay `DA:0` and OPEN in the main metric:
+
+| file:line | mechanism | positive control (auxiliary, not merged) |
+|---|---|---|
+| `cli/src/relay/room.rs:469` | `authorize_refresh`'s wrong public-key/refresh-hash refusal is reached by the real client credential renewal, not by the default in-process roster cases. | `relay_credentials_are_accepted_and_scoped_by_the_broker` |
+| `cli/src/relay/server.rs:392-400` | the successful `Role::Client` refresh answer (issue a user JWT and return the credential document) is reached by the real restarted relay. | `a_restarted_relay_reissues_from_the_persisted_registry` |
+
+`set-diff.json` and `summarize.py` assert the arithmetic and these set relations: 451 = 376 + 75, closed = 143, opened = 0, ignored-only = 10 and is a subset of the final 233.
+
+### The 143 rows closed by this round
+
+Every row below is nonzero in `default.info` and zero in `base.info`. Tests named here assert the behaviour and print the actual output/error on failure.
+
+| file:line | default-suite positive control |
+|---|---|
+| `cli/src/axi.rs:206-208` | `list_rejects_an_extra_argument_and_prints_the_document_on_request` now checks `mcp list --format toon`, including `toon_scalar`. |
+| `cli/src/browser/chromium/cdp_connection.rs:229` | existing `concurrent_send_and_disconnect_never_orphans_requests` re-entered the close-during-send arm in this run; no new product or test seam. |
+| `cli/src/commands/auth.rs:167-168` | `a_retryable_poll_status_keeps_the_same_device_authorization_alive`: 503, then a grant; the saved key must be the post-retry one. |
+| `cli/src/commands/auth.rs:270-274` | `status_logged_in` now parses the JSON document and checks `loggedIn`, platform, API and camelCase `authFile`. |
+| `cli/src/commands/data.rs:122` | `every_documented_form_runs_through_the_dispatcher` adds an extra restore operand and requires the usage refusal without changing the home. |
+| `cli/src/commands/desktop.rs:146` | `a_long_list_is_summarised_without_losing_the_stored_members`: nine hidden models produce the summary, while a single-key read returns all nine. |
+| `cli/src/commands/doctor.rs:136` | `storage_damage_is_an_issue_that_names_every_counter` now parses `--json` and requires `Sessions.status == "issue"` and a nonzero issue count. |
+| `cli/src/commands/home.rs:93,102-106,130,144` | `the_view_handles_a_timestamp_less_session_and_an_unscheduled_task`: no `updatedAtMs`, a disabled-only store, an enabled manual task, and the auto endpoint. |
+| `cli/src/commands/logs.rs:68` | `status_marks_a_log_that_exists_as_present` creates the CLI log and checks its row and path. |
+| `cli/src/commands/mcp_servers.rs:73-74,91-94` | `a_sandbox_mutation_crosses_the_authenticated_broker_boundary` and `a_managed_launch_reports_the_brokers_probe_refusal` implement one authenticated TCP exchange each and inspect the mutation/refusal. |
+| `cli/src/commands/mcp_servers.rs:535-536,587-595,597-601` | the extended `list_rejects_an_extra_argument_and_prints_the_document_on_request` checks list help and both TOON rows. |
+| `cli/src/commands/mcp_servers.rs:620` | `terminal_lists_sandbox_registrations_but_does_not_launch_them` now checks the text row's `[sandbox required]`. |
+| `cli/src/commands/mcp_servers.rs:1000` | `call_writes_a_short_result_to_out_and_says_where_it_went` adds `--json`; stdout remains one JSON document and the path note goes to stderr. |
+| `cli/src/commands/model_settings.rs:402-405,409-412,416-418` | `provider_removal_distinguishes_an_unknown_id_a_refusal_and_a_success`: no delete for an unknown id, the Agent's refusal, then exactly one successful delete. |
+| `cli/src/commands/model_settings.rs:444,739,749` | `model_defaults_and_numeric_refusals_are_explicit`: text-only/default reasoning, zero context window and negative price. |
+| `cli/src/commands/models.rs:137-142` | `provider_model_and_probe_are_dispatched_from_the_models_group` drives all four subcommand returns through `models()`. |
+| `cli/src/commands/run.rs:319-320,381` | `parse_image_attachments` checks the missing `--image` value; `an_empty_prompt_builder_has_no_work_to_send` checks empty input and no output. |
+| `cli/src/commands/session.rs:214-218,270,1598-1599` | `list_rejects_a_positional_and_renders_an_empty_toon_result`: usage before an Agent call, `sessions[0]`, and group help. |
+| `cli/src/commands/session_control.rs:217,235-239` | `recover_reports_a_clean_journal_and_can_return_json` checks the non-degraded sentence and the JSON document. |
+| `cli/src/commands/session_journal.rs:331-335,339-342,346-349,353-356,360-363,367-370,374-377,381-384,388-391` | `a_dry_run_names_every_kind_of_work_the_plan_found` supplies all nine nonzero plan categories and asserts every formatted line. |
+| `cli/src/commands/task.rs:116` | `missing_value_detection_does_not_reject_equals_values` covers `--session=abc`, a positional, and both missing-value shapes. |
+| `cli/src/commands/task.rs:605-606,613-617` | `list_flags_are_declared_and_toon_is_data_only` now checks list help and an extra positional's exit-2 refusal. |
+| `cli/src/commands/task.rs:660,662,810` | `remove_keeps_the_runs`, `edit_enable_and_disable_round_trip`, and `add_stores_a_command_action_and_show_reports_it` check `deleted`, `off`, and `(host default)` respectively. |
+| `cli/src/commands/task.rs:1392-1395,1404,1408,1423` | `edit_switches_between_a_command_and_a_prompt` now rejects two actions, an empty command and a prompt-only timeout, then accepts a command with no timeout. |
+| `cli/src/commands/task.rs:1778,1781` | `run_wait_reports_the_finished_run` stores and prints a finish reason and note. |
+| `cli/src/commands/workspace.rs:47` | `archived_workspaces_leave_the_default_list` restores through `workspace(Some("restore"))` and checks the active shelf. |
+| `cli/src/headless/mod.rs:158` | `a_storage_mode_flag_is_applied_and_recorded_by_the_running_host` starts the real binary with `--storage-mode nfs`, reads `storage-mode = nfs`, then stops it with SIGINT. |
+
+### Final C-class terminal states (223 rows)
+
+Each row names the actual mechanism, every current `file:line`, and a positive control. Closing-token rows are not guessed from their text alone: where a test exercises the construct, the test is named; the others sit beside covered success/refusal arms in the same report. `metric.json` is the machine-readable line list.
+
+| file:line | C mechanism | positive control |
+|---|---|---|
+| `cli/src/axi.rs:228,236` | `current_exe()`'s OS refusal and `user_home()` finding neither `HOME` nor a passwd entry; the ordinary macOS process supplies both. | `tilde_shortens_the_home_prefix_only`; `no_args_prints_the_home_view`. |
+| `cli/src/browser/safari/safari_manager.rs:287` | the `#[cfg(not(test))]` deadline expression is not the test build's polling expression. | `start_stops_polling_when_the_test_closes_its_window` drives the test-cfg window. |
+| `cli/src/browser/safari/safari_manager.rs:357` | the outer `tokio::time::timeout` elapsed arm needs the HTTP future to outlive its wall-clock budget. | `status_times_out_when_the_peer_never_answers`; `status_reports_a_non_timeout_transport_error`. |
+| `cli/src/commands/archive.rs:164,255` | span-end attribution on the multiline JSON `?` and the restore/update guard's closing brace. | `json_reports_the_record_and_the_shelf_it_landed_on`; `archiving_and_restoring_a_workspace_flips_the_marker`. |
+| `cli/src/commands/auth.rs:183-185,187,454-460` | post-header `response.json()` retry classification and its terminal neighbour. A retry needs reqwest to classify that read as connect/timeout/request/body/redirect. A deliberate truncated 400 body produced **terminal decode**, not a retryable body error; the remaining classes require transport/OS failure injection after headers. | `transient_poll_errors_retry_until_authorized`; `login_poll_failure_arms`; `a_retryable_poll_status_keeps_the_same_device_authorization_alive`. |
+| `cli/src/commands/browser_tools.rs:290` | closing-token attribution after the endpoint error match. | `status_reachable_http_error_and_unreachable`. |
+| `cli/src/commands/browser_tools.rs:609` | unreachable by construction: the preceding `matches!(EndpointTarget::parse(..), Ok(Socket(_)))` already excludes every arm this second identical parse could otherwise take. | `status_over_a_live_socket_reports_the_reachable_version`. |
+| `cli/src/commands/configure.rs:660,804` | the closing braces of the two numeric-prompt refusal blocks have no independent llvm-cov counter although invalid numbers take the path. | `unusable_answers_are_refused_and_the_next_one_is_taken`. |
+| `cli/src/commands/data.rs:84-85` | help is asserted through the real dispatcher, but llvm-cov leaves the two-line early-return region at zero. | `every_documented_form_runs_through_the_dispatcher`. |
+| `cli/src/commands/data.rs:311,377,622` | non-`NotFound` `symlink_metadata` failures in `root_digest`/`collect`/`inventory`; path resolution happens immediately before, so these need transient `EIO`/`ESTALE` or disappearance in that window, not a long-path or permission fixture. | `a_restore_work_directory_the_filesystem_cannot_name_is_an_error_not_an_absence`; `complete_backup_restores_both_databases_and_managed_files`. |
+| `cli/src/commands/data.rs:347,357,571,602,641,695,706,711,714,722,725,727,880,887,895,902,944` | closing-token/span-end rows in backup verification and durable restore expressions. | `complete_backup_restores_both_databases_and_managed_files`; `version_one_pending_restores_remain_resumable`. |
+| `cli/src/commands/doctor.rs:182` | the no-entry `let … else` return is executed but its early-return region reads zero. | `doctor_login_platform_url_fallback_and_no_entry`. |
+| `cli/src/commands/doctor.rs:215,225,228,231,239-243` | macOS's product sandbox probe has no version, no `available_write_only`, no Linux remedy and no `Err` producer; `Warn` needs a host without `/usr/bin/sandbox-exec`. | `doctor_all_checks_passed`; `sandbox_remedy_follows_the_diagnostic_code`. |
+| `cli/src/commands/doctor.rs:429,461` | defensive dead arms: the child was spawned with both pipes piped and each is taken once; the drain tasks contain only non-panicking copies and are not aborted. | `a_probe_that_cannot_be_started_is_reported_as_such`; `binary_version_kills_a_probe_that_never_exits`. |
+| `cli/src/commands/home.rs:126` | `open_existing_read_only` already calls `list_tasks` and returns `None` on error; the second identical read can fail only if the store changes between those calls. | `task_and_skill_lines_state_their_empty_case`; `the_view_handles_a_timestamp_less_session_and_an_unscheduled_task`. |
+| `cli/src/commands/mcp_client.rs:218-220` | dead producer: stdio `Session::initialize` calls its inherent `notify`, so the `Rpc for Session::notify` forwarder has no production caller; generic list/call use `request`, not this method. | `handshake_sends_initialize_then_the_initialized_notification`; HTTP's `a_json_answered_session_handshakes_lists_and_calls`. |
+| `cli/src/commands/mcp_client.rs:432` | closing-token attribution after handshake-error cleanup. | `a_closed_output_is_reported_instead_of_hanging`. |
+| `cli/src/commands/mcp_http.rs:289` | span-end attribution after the final decoded SSE event. | `a_stream_that_ends_mid_event_reads_its_last_event`. |
+| `cli/src/commands/mcp_http.rs:314-317` | dead arm: `exchange` returns `Ok(None)` only for a notification, while `request` always supplies an id; a request-shaped empty 202 instead becomes the unreadable-frame error. | `a_json_answered_session_handshakes_lists_and_calls`; `an_answer_that_is_not_json_is_an_unreadable_frame`. |
+| `cli/src/commands/mcp_servers.rs:263` | dead `continue`: `targets` is either a name `resolve` just accepted or the keys of the same map, so `get(name)` cannot miss here. | `resolve_reports_a_disabled_server_and_names_the_alternatives`. |
+| `cli/src/commands/mcp_servers.rs:336,1070` | closing-token attribution on multiline failure output and `parse_flags(..)?`. | `a_server_that_dies_reports_its_stderr`; `add_stores_an_http_endpoint_and_its_headers`. |
+| `cli/src/commands/model_settings.rs:253,768,894` | span-end attribution on two multiline `parse_flags(..)?` calls and the failed-calibration brace. | `every_unreadable_shape_is_refused_before_any_agent_call`; `a_failed_calibration_is_a_command_failure`. |
+| `cli/src/commands/pin.rs:273-277,297,300` | defensive notes for an out-of-band database inconsistency: a pinned row is active, its workspace is active, yet the rail omitted it. Product writers preserve that invariant; reaching the fallback requires another writer to corrupt the row/shelf relationship. | `a_pin_the_section_does_not_show_says_so`; `a_workspace_pin_the_rail_cannot_draw_says_why`. |
+| `cli/src/commands/remote.rs:520,1382` | closing-token attribution around `Book` editing and the observed-state renderer. | `use_persists_the_controller_and_keeps_unmodelled_fields`; `every_phase_maps_to_the_state_the_document_promises`. |
+| `cli/src/commands/remote.rs:533,1357,1651,2547` | defensive dead arms: a legacy book already has its active controller; `state()` returns only the named vocabulary; the switch's `silence` and `off/running` states are mutually exclusive; `pending` was filtered to an object before `as_object_mut`. | `a_legacy_single_pairing_reads_as_one_slot_that_cannot_serve`; `every_phase_maps_to_the_state_the_document_promises`; `a_desktop_that_refuses_the_switch_still_stores_it_and_exits_one`; `a_corrupt_revoke_queue_is_reported_not_overwritten`. |
+| `cli/src/commands/remote.rs:2505-2506,2700-2704,2880,2882-2883` | race/I/O failure between two non-awaiting reads of the same auth/pairing file; a test cannot place a deletion or replacement there without a product seam. | `an_undeliverable_platform_revoke_is_queued_for_the_next_desktop`; `use_persists_the_controller_and_keeps_unmodelled_fields`. |
+| `cli/src/commands/remote_peers.rs:411,671,806,906,988,992,1009,1045,1065,1118` | closing-token/span-end rows in JSON writes, book edits and reports. | `add_json_prints_the_machine_it_paired_and_who_keeps_it_connected`; `rename_writes_the_label_and_keeps_the_credential`. |
+| `cli/src/commands/remote_peers.rs:684,687-690,692` | dead reporting arms: `live` is always constructed as `Some`, and the runtime returns `Ok` only after setting `connected = true`; failed handshakes return `Err` instead. | `add_says_which_machine_it_paired_and_who_connects_it`; `add_json_prints_the_machine_it_paired_and_who_keeps_it_connected`. |
+| `cli/src/commands/remote_peers.rs:985-987` | the selected peer must disappear between `Book::load` and `book.edit`'s immediate re-read, with no await between them. | `rename_writes_the_label_and_keeps_the_credential`. |
+| `cli/src/commands/remote_peers.rs:991` | dead type guard: the `find` predicate used `peer.get("desktopId").and_then(Value::as_str)`, which can match only a JSON object. | `rename_clear_goes_back_to_the_machine_id`. |
+| `cli/src/commands/session.rs:1489` | closing-token attribution after a failed live-setting update. | `set_reports_each_failed_option_and_keeps_the_successful_ones`. |
+| `cli/src/commands/session_status.rs:84` | dead duplicate-`--` guard: every `--` has already returned through the preceding unknown-option arm. | `options_are_strict_and_require_a_session`. |
+| `cli/src/commands/session_transcript.rs:279,853` | defensive `unreachable!` arms behind explicit flag/block allowlists; reaching one requires the two lists to drift. | `transcript_option_errors_name_the_flag_they_belong_to`; `the_text_view_skips_block_kinds_it_cannot_render`. |
+| `cli/src/commands/session_transcript.rs:337,560` | closing-token attribution on the argument-null guard and the `createdAtMs` window. | `counts_tally_entries_blocks_tools_and_errors`; `text_paths_render_compact_lists_and_an_empty_one_on_purpose`. |
+| `cli/src/commands/session_wait.rs:208` | dead `Finish::Answer` detail arm: the only caller prints `detail()` from the match arm for non-`Answer` finishes. | `wait_for_explicit_run_streams_answer`; `an_error_terminal_is_reported_as_an_error`. |
+| `cli/src/commands/settings.rs:187` | closing-token attribution on the settings write. | `every_key_round_trips_through_its_reader_and_writer`. |
+| `cli/src/commands/skills.rs:564` | closing-token attribution in catalogue error handling. | `fetch_skills_reports_http_and_parse_failures`. |
+| `cli/src/commands/task.rs:550` | `json!`-macro attribution: the command-timeout arm is actually evaluated and asserted, but its `DA` row remains zero. | `add_stores_a_command_action_and_show_reports_it` requires `commandTimeoutSecs == 300`. |
+| `cli/src/commands/tools.rs:891` | closing-token attribution in image-output error handling. | `image_output_parent_dots_and_write_errors`. |
+| `cli/src/commands/workspace.rs:298` | closing-token attribution after the workspace-store open guard. | `a_refused_filing_names_the_store_as_what_could_not_be_written`. |
+| `cli/src/headless/agent.rs:43,67` | host/process supervision states: `Failed + recovery_requires_restart`, and the explicit-endpoint probe rather than the local lock probe. | `a_busy_lock_leaves_the_host_restartable`; `a_non_auto_agent_mode_never_starts_an_embedded_agent`. |
+| `cli/src/headless/agent.rs:86-91,131` | an owned Agent must remain Busy/Unresponsive past the loss window with restart budget left, or exhaust that budget; the default healthy children never produce those process failures. | `a_gone_agent_is_restarted_only_after_the_grace_window`; `a_busy_lock_is_waited_out_instead_of_restarted`. |
+| `cli/src/headless/agent.rs:153,158` | recovery must return an error whose host then requires restart; ordinary recovery errors are deliberately reported as `Ok` to supervision. | `a_gone_agent_is_restarted_only_after_the_grace_window`; `a_failed_shutdown_reports_the_loop_cause_as_well`. |
+| `cli/src/headless/mod.rs:555-562` | dead under the signed-out-start contract: every start is gated on account/relay (hence `serving`), and both CLI commands that could start signed out refuse first; this process does not read a window Desktop's in-memory phase. | `account_authorization_is_fatal_only_when_an_account_is_serving`; `enable_without_a_login_points_at_auth_login_and_stores_nothing`. |
+| `cli/src/headless/mod.rs:603` | needs the supervisor to report `Stopped` while the switch is on and this process still has something to serve — an external failure/race, not an ordinary stable launch. | `an_enable_that_lands_between_the_phase_and_the_switch_read_does_not_stop_the_host`. |
+| `cli/src/headless/mod.rs:845-847` | the spawn-error region stays at zero even though the fixture removes the discovered script's interpreter and proves `init` never runs. | `a_cli_whose_interpreter_vanished_after_discovery_is_reported_and_skipped`. |
+| `cli/src/headless/mod.rs:966-968,980-981` | OS/process failure during construction of the shutdown runtime or checked terminal shutdown; the ordinary in-process runtime and terminal cleanup succeed. | `a_failed_shutdown_reports_the_loop_cause_as_well`; `a_clean_shutdown_adds_nothing_to_the_loop_cause`. |
+| `cli/src/help.rs:82-87` | release-only filtering is not executed by this development build; the release predicate is compile-time input to `main_help`. | `help_invocations_print_main_help`; `release_and_bundle_version_split_the_documented_way`. |
+| `cli/src/lib.rs:308-309,396-397` | branch-region attribution: the MCP/models help calls and returns are asserted, but these four rows still read zero while neighbouring rows are nonzero. | `bare_groups_and_auth_usage_arms_answer_without_side_effects`. |
+| `cli/src/prompt.rs:37,55,59,67-74` | the line fallback is unreachable from the sole production caller because `remote::ask` refuses redirected stdin before calling it; the terminal-mode race is the only remaining route. | `remove_refuses_a_redirected_stdin_without_yes`; `a_single_key_answers_without_enter`. |
+| `cli/src/prompt.rs:104,127,140,151` | pty EOF and `tcgetattr`/`tcsetattr`/`read` failures on a descriptor the terminal check just accepted require OS failure injection. | `a_key_that_means_nothing_keeps_the_prompt_waiting`; `enter_alone_is_a_no`; `only_the_letters_decide`. |
+| `cli/src/relay/cli.rs:245` | closing-token attribution on the multiline NATS-config call. | `the_generated_nats_config_uses_the_ports_it_advertises`. |
+| `cli/src/relay/cli.rs:421` | the Windows verbatim-path (`\\?\`) strip cannot result from macOS `canonicalize`. | `init_writes_a_trust_setup_and_refuses_to_clobber_it`. |
+| `cli/src/relay/cli.rs:519-522` | the purge task needs a process that survives to a second 60-second tick with an expired room; bind-failure fixtures drop the runtime before it is polled. | `purge_drops_only_rooms_past_their_ttl`; `serve_announces_the_plaintext_listener_behind_an_https_url`. |
+| `cli/src/relay/cli.rs:526-528,530,532` | both axum serve loops run until process termination and install no graceful return path; killing the process also discards the very profile being measured. | `serve_terminates_tls_with_the_configured_certificate`; `serve_announces_the_plaintext_listener_behind_an_https_url`. |
+| `cli/src/relay/cli.rs:584,588-590` | `listener.accept()` must fail (normally `EMFILE`/`ENFILE`) and then retry after 100 ms. | `serve_terminates_tls_with_the_configured_certificate`. |
+| `cli/src/relay/jwt.rs:45-48,50` | dead accessor: `Role::as_str` has no caller; tokens parse a role but no producer renders one. | `an_operator_and_account_jwt_carry_the_nats_claim_shape`; `bridge_and_client_permissions_are_disjoint_where_it_matters`. |
+| `cli/src/relay/room.rs:168-170` | dead `Default` implementation: production constructors call `RoomStore::new/open` directly, never `RoomStore::default()`. | `a_host_registers_and_re_registers_the_same_room`. |
+| `cli/src/relay/server.rs:239` | defensive serialization error: `RoomDescription` contains only infallibly serializable strings/integers/bools/vectors. | `the_roster_is_only_readable_by_the_desktop_that_owns_the_room`. |
+| `cli/src/rpc.rs:1016` | closing-token attribution on the attachment-building closure. | `image_arguments_travel_as_attachments`. |
+| `cli/src/rpc.rs:1468-1472` | dead producer plus recorded product defect: `terminal_outcome` expects nested `data.type == agent_end`, while `parse_stream_event` flattens `data` into the event, so the real stream never supplies this guard. No test-only change was made to disguise that mismatch. | `terminal_outcome_reports_only_failures`; `stream_events_filtered_skips_other_runs_and_breaks_on_target_end`. |
+| `cli/src/test_server.rs:364-368,370-372,374,377-378,381,383,386` | mock-listener accept diagnostics execute only after the fixture's accept loop fails; `getrlimit` failure is a second OS-failure arm inside that diagnostic. A healthy mock cannot execute them without failing the test that owns it. | `http_shutdown_stops_accept_loop`; `http_201_reason_and_aborted_connections`; `http_header_read_loop_exhaustion`. |
+
+### Two experiments that did **not** become coverage edits
+
+* `desktop settings`'s help says `--full` prints list members, and `get` computes that flag, but its argument loop currently rejects `--full` as an unknown option. The first version of the long-list test failed on exactly that input. This test-only lane did not change product parsing; the kept test proves the current summary and the single-key full read. This is a real documentation/implementation mismatch for the desktop-command owner, not a waiver.
+* A truncated non-success OAuth body did not reach the retryable-body arm: reqwest classified it as terminal decode and `auth login` exited 1 with `Network error: error decoding response body`. That incorrect fixture was removed, not kept by relaxing the assertion. The C row above records the remaining mechanism and its actual controls.
+
+No production statement, signature, visibility, feature gate or test `#[ignore]` was changed in this round. The instrumented target is disposable; the archived reports above, not `target/`, are the durable evidence.
