@@ -2419,7 +2419,7 @@ mod tests {
             tools: Vec::new(),
         };
         let events: Vec<_> = client
-            .stream_model(request)
+            .stream_model(request.clone())
             .await
             .expect("a deepseek thinking follow-up must replay the assistant's reasoning_content")
             .collect()
@@ -2428,6 +2428,29 @@ mod tests {
             event,
             schema::ModelStreamEvent::TextDelta { text, .. } if text == "ok"
         )));
+
+        // The other half the fixture enforces, and the reason the replay matters:
+        // the same turn with the reasoning block dropped is refused, and that
+        // refusal reaches the caller as an error rather than an empty stream.
+        let mut refused = request;
+        refused.messages[0]
+            .content
+            .retain(|block| !matches!(block, crate::types::ContentBlock::Reasoning { .. }));
+        let error = client
+            .stream_model(refused)
+            .await
+            .expect_err("a follow-up without its reasoning_content is refused by the API");
+        let text = error.to_string();
+        assert!(text.contains("HTTP 400"), "the status is surfaced: {text}");
+        assert!(
+            text.contains("reasoning_content"),
+            "the refusal names the missing field: {text}"
+        );
+        assert_eq!(
+            server.requests.lock().unwrap().len(),
+            2,
+            "one turn, one refusal"
+        );
     }
 
     #[tokio::test]
@@ -3260,5 +3283,347 @@ mod tests {
             .collect()
             .await;
         assert!(!events.is_empty());
+    }
+
+    /// A provider frozen without a request deadline is still a snapshot: it keeps
+    /// the generation it was taken from, so the copy cannot observe a thinking
+    /// level set after the freeze. The pair it builds is the only difference from
+    /// `snapshot`, and it must not turn the copy into a live view.
+    #[tokio::test]
+    async fn a_frozen_provider_without_a_request_deadline_keeps_the_generation_it_copied() {
+        let server = mock_server(|_| {
+            (
+                200,
+                "text/event-stream",
+                "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n".into(),
+            )
+        });
+        let mut target = protocol_target(
+            &server.base_url,
+            schema::ProtocolConfig::OpenAiChat(schema::OpenAiChatConfig {
+                reasoning: schema::ChatReasoningFormat::DeepSeek,
+                ..Default::default()
+            }),
+        );
+        target.generation.thinking_level = "low".into();
+        target.capabilities.max_output_tokens = 65_536;
+        target.capabilities.reasoning.supported = true;
+        let client = Client::from_target(target);
+        let frozen = client
+            .snapshot_without_request_deadline()
+            .unwrap()
+            .expect("a provider that can be frozen without the request deadline");
+        client.update_thinking("high", 9_000);
+        let _: Vec<_> = frozen
+            .stream_model(canonical_request())
+            .await
+            .unwrap()
+            .collect()
+            .await;
+        let requests = server.requests.lock().unwrap();
+        let body: Value = serde_json::from_str(&requests[0]).unwrap();
+        assert_eq!(
+            body["reasoning_effort"], "low",
+            "the frozen copy keeps the generation it was taken from"
+        );
+    }
+    /// A 400 that names the effort is not about our level when the request
+    /// carried none: `default` sends no effort at all, so the "retry without
+    /// it" would repeat the identical body against a provider that is
+    /// objecting to something else entirely.
+    #[tokio::test]
+    async fn a_400_naming_the_effort_is_not_retried_when_none_was_sent() {
+        let server = mock_server(|_| {
+            (
+                400,
+                "application/json",
+                r#"{"error":{"message":"DeepSeek V4.1 reasoning_effort must be low, high, xhigh, max, or an integer within [1, 100] in chat_template_kwargs"}}"#.to_string(),
+            )
+        });
+        let mut target = chat_target(&server.base_url, "test-only-key", None, None);
+        target.generation.thinking_level = schema::DEFAULT_THINKING_LEVEL.to_string();
+        let client = Client::from_target(target);
+        let error = client
+            .stream_model(canonical_request())
+            .await
+            .expect_err("with no effort on the wire this 400 is the caller's error");
+        let text = error.to_string();
+        assert!(text.contains("HTTP 400"), "{text}");
+        assert!(!text.contains("[DEGRADED]"), "nothing was degraded: {text}");
+        let requests = server.requests.lock().unwrap();
+        assert_eq!(
+            requests.len(),
+            1,
+            "a request that carried no effort must not be retried"
+        );
+        let sent: Value = serde_json::from_str(&requests[0]).unwrap();
+        assert!(
+            sent.get("reasoning_effort").is_none(),
+            "the level `default` puts no effort on the wire: {sent}"
+        );
+    }
+
+    /// The retry is pointless when our level travels as nothing on this
+    /// provider's vocabulary: the degraded body is identical, so repeating it
+    /// asks the same question twice. A level outside the product scale (a typo,
+    /// or a spelling from another provider) puts us in exactly that state.
+    #[tokio::test]
+    async fn a_400_naming_the_effort_is_not_retried_when_the_level_sends_nothing() {
+        let server = mock_server(|_| {
+            (
+                400,
+                "application/json",
+                r#"{"error":{"message":"DeepSeek V4.1 reasoning_effort must be low, high, xhigh, max, or an integer within [1, 100] in chat_template_kwargs"}}"#.to_string(),
+            )
+        });
+        let mut target = chat_target(&server.base_url, "test-only-key", None, None);
+        match &mut target.protocol {
+            schema::ProtocolConfig::OpenAiChat(config) => {
+                config.reasoning_effort = Some(
+                    schema::ReasoningEffortVocabulary::parse(
+                        "mock",
+                        "mock",
+                        &serde_json::json!({"values": ["low", "high"]}),
+                    )
+                    .expect("a vocabulary listing two levels"),
+                );
+            }
+            other => panic!("the fixture must resolve to an openai-chat protocol: {other:?}"),
+        }
+        target.generation.thinking_level = "turbo".into();
+        let client = Client::from_target(target);
+        let error = client
+            .stream_model(canonical_request())
+            .await
+            .expect_err("the level travels as nothing, so the 400 stands");
+        let text = error.to_string();
+        assert!(text.contains("HTTP 400"), "{text}");
+        assert!(!text.contains("[DEGRADED]"), "nothing was degraded: {text}");
+        let requests = server.requests.lock().unwrap();
+        assert_eq!(
+            requests.len(),
+            1,
+            "a body the retry would not change must not be sent twice"
+        );
+        let sent: Value = serde_json::from_str(&requests[0]).unwrap();
+        assert!(
+            sent.get("reasoning_effort").is_none(),
+            "`turbo` has no rank on the product scale, so it maps onto nothing: {sent}"
+        );
+    }
+
+    /// Anthropic's api-key auth carries the protocol version on every request,
+    /// and a compatible endpoint reached with that auth scheme has no protocol
+    /// block to read it from. The documented default is what keeps such a
+    /// gateway working — and the route's own `anthropic-version` still must not
+    /// stand in front of it.
+    #[tokio::test]
+    async fn api_key_auth_without_an_anthropic_protocol_sends_the_documented_version() {
+        let sse = concat!(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let server = mock_server(move |_| (200, "text/event-stream", sse.to_string()));
+        let mut target = protocol_target(
+            &server.base_url,
+            schema::ProtocolConfig::OpenAiChat(schema::OpenAiChatConfig::default()),
+        );
+        target.route.auth = schema::AuthScheme::AnthropicApiKey;
+        target.route.api_key = "route-key".into();
+        target.route.headers = [("anthropic-version", "1999-01-01")]
+            .into_iter()
+            .map(|(name, value)| (name.to_string(), value.to_string()))
+            .collect();
+        let client = Client::from_target(target);
+        let _: Vec<_> = client
+            .stream_model(canonical_request())
+            .await
+            .unwrap()
+            .collect()
+            .await;
+
+        let raw = {
+            let captured = server.raw_requests.lock().unwrap();
+            captured[0].to_ascii_lowercase()
+        };
+        assert!(
+            raw.contains("anthropic-version: 2023-06-01"),
+            "an api-key route with no anthropic protocol falls back to the documented version: {raw}"
+        );
+        assert!(
+            raw.contains("x-api-key: route-key"),
+            "the key travels under the scheme's own header: {raw}"
+        );
+        assert!(
+            !raw.contains("1999-01-01"),
+            "the route may not restate the version the transport owns: {raw}"
+        );
+        assert!(
+            !raw.contains("authorization:"),
+            "api-key auth must not also send a bearer token: {raw}"
+        );
+    }
+
+    /// A configured route may carry extra headers -- a proxy's tag, a tenant id.
+    /// It must not be able to restate the four the transport owns: the auth this
+    /// route's key produces, the content type the body needs, and the version the
+    /// adapter decided. A header map that could override `Authorization` would let
+    /// a route silently authenticate as something else.
+    #[tokio::test]
+    async fn a_route_header_cannot_restate_the_ones_the_transport_owns() {
+        let sse = concat!(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let server = mock_server(move |_| (200, "text/event-stream", sse.to_string()));
+        let mut target = protocol_target(
+            &server.base_url,
+            schema::ProtocolConfig::OpenAiChat(schema::OpenAiChatConfig::default()),
+        );
+        target.route.headers = [
+            ("Authorization", "Bearer from-route"),
+            ("x-api-key", "route-key"),
+            ("content-type", "text/plain"),
+            ("anthropic-version", "1999-01-01"),
+            ("x-tenant", "acme"),
+        ]
+        .into_iter()
+        .map(|(name, value)| (name.to_string(), value.to_string()))
+        .collect();
+        let client = Client::from_target(target);
+        let _: Vec<_> = client
+            .stream_model(canonical_request())
+            .await
+            .unwrap()
+            .collect()
+            .await;
+
+        let raw = {
+            let captured = server.raw_requests.lock().unwrap();
+            captured[0].to_ascii_lowercase()
+        };
+        assert!(
+            raw.contains("x-tenant: acme"),
+            "the route's own header still travels: {raw}"
+        );
+        assert!(
+            raw.contains("authorization: bearer secret"),
+            "auth is the route's key, not the header map: {raw}"
+        );
+        for replayed in ["from-route", "route-key", "text/plain", "1999-01-01"] {
+            assert!(
+                !raw.contains(replayed),
+                "a route header must not restate {replayed}: {raw}"
+            );
+        }
+    }
+
+    /// A model that declares no output ceiling must take the caller's budget
+    /// unchanged. Clamping against `0` would send `max_tokens: 0`, which
+    /// every provider rejects — the run would die for a capability the model
+    /// simply did not advertise.
+    #[tokio::test]
+    async fn a_model_without_a_declared_output_ceiling_takes_the_callers_budget() {
+        let server = mock_server(|_| {
+            (200, "text/event-stream", "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n".into())
+        });
+        let mut unbounded = protocol_target(
+            &server.base_url,
+            schema::ProtocolConfig::OpenAiChat(schema::OpenAiChatConfig::default()),
+        );
+        unbounded.capabilities.max_output_tokens = 0;
+        let _: Vec<_> = Client::from_target(unbounded)
+            .stream_model_with_output_limit(canonical_request(), 512)
+            .await
+            .unwrap()
+            .collect()
+            .await;
+
+        // Control: the very next call must still be clamped, so the arm above
+        // is a choice about the capability, not an ignored ceiling.
+        let mut bounded = protocol_target(
+            &server.base_url,
+            schema::ProtocolConfig::OpenAiChat(schema::OpenAiChatConfig::default()),
+        );
+        bounded.capabilities.max_output_tokens = 2_000;
+        let _: Vec<_> = Client::from_target(bounded)
+            .stream_model_with_output_limit(canonical_request(), 4_000)
+            .await
+            .unwrap()
+            .collect()
+            .await;
+
+        let requests = server.requests.lock().unwrap();
+        let unbounded_request: serde_json::Value = serde_json::from_str(&requests[0]).unwrap();
+        let bounded_request: serde_json::Value = serde_json::from_str(&requests[1]).unwrap();
+        assert_eq!(
+            unbounded_request["max_tokens"], 512,
+            "an unadvertised ceiling must not clamp the budget to zero"
+        );
+        assert_eq!(
+            bounded_request["max_tokens"], 2_000,
+            "a declared ceiling still caps the caller's budget"
+        );
+    }
+
+    /// A live model whose protocol the build cannot construct must fail the
+    /// request, naming the provider and the model. The control re-resolves the
+    /// same client against a buildable model, so the failure is attributable to
+    /// the model rather than to the client.
+    #[tokio::test]
+    async fn a_live_model_with_an_unbuildable_protocol_fails_naming_the_model() {
+        let server = mock_server(|_| {
+            (200, "text/event-stream", "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n".into())
+        });
+        fn model(base_url: &str, api: &str) -> crate::models::Model {
+            crate::models::Model {
+                id: "m".into(),
+                name: "M".into(),
+                provider: "provider-a".into(),
+                api: api.into(),
+                base_url: base_url.into(),
+                input: vec!["text".into()],
+                output: vec!["text".into()],
+                context_window: 8_000,
+                max_tokens: 1_000,
+                ..Default::default()
+            }
+        }
+        let auth = r#"{"provider-a":{"type":"api_key","key":"k"}}"#;
+        let registry = std::sync::Arc::new(parking_lot::RwLock::new(
+            crate::models::Registry::from_models_and_auth(
+                vec![model(&server.base_url, "carrier-pigeon")],
+                auth,
+            ),
+        ));
+        let client = Client::from_live_model("provider-a/m".into(), registry.clone());
+
+        let error = client
+            .stream_model(canonical_request())
+            .await
+            .expect_err("an unbuildable protocol cannot start a stream");
+        let message = format!("{error:#}");
+        assert!(
+            message.contains("provider-a") && message.contains("`m`"),
+            "the failure names the model it could not build: {message}"
+        );
+        assert!(
+            message.contains("carrier-pigeon"),
+            "the failure names the unsupported protocol: {message}"
+        );
+
+        // Control: the same client succeeds once the model is buildable, so the
+        // refusal above came from the model, not from the client.
+        *registry.write() = crate::models::Registry::from_models_and_auth(
+            vec![model(&server.base_url, "chat")],
+            auth,
+        );
+        let _: Vec<_> = client
+            .stream_model(canonical_request())
+            .await
+            .expect("a buildable model streams")
+            .collect()
+            .await;
+        assert_eq!(server.requests.lock().unwrap().len(), 1);
     }
 }

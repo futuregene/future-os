@@ -5,7 +5,7 @@ use super::*;
 /// bodies live in `history_shapes`, the headers stay in `entries`, and no
 /// `session_formats` row exists. That is the shape the largest conversation on
 /// the measuring machine has, and the one `get_state` used to load in full.
-fn legacy_session(manager: &Manager, id: &str, messages: usize) {
+pub(super) fn legacy_session(manager: &Manager, id: &str, messages: usize) {
     let store = manager.storage().unwrap();
     store.bind_legacy_events(id).unwrap();
     let mut entries = vec![serde_json::json!({
