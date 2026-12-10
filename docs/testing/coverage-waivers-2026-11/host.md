@@ -3752,3 +3752,227 @@ clean (17.8 s); `cargo test -p future-host --lib` twice on plain builds at defau
 **2 583 passed / 0 failed / 15 ignored** both times (533.37 s and 499.15 s), see
 `/tmp/r34-gate1.log`, `/tmp/r34-gate2.log` and `coverage/2026-12/host44/run.log` for the instrumented
 run of the same tree).
+
+## 37. Round 35 — seven files, 32 lines, and the inactivity gate turned into a control (2026-12-10, base `cb558bdd9` + this round)
+
+Measured with the §35 rule (`docs/testing/coverage-metric.md`, `scripts/coverage/line-classes.py`,
+`--repo .` in this worktree). **Before** is `coverage/2026-12/host45/` — this worktree at its branch
+point `cb558bdd9` with no test change — and **after** is `coverage/2026-12/host46/`, the same tree plus
+the ten tests below. Both are **default runs**: `cargo llvm-cov -p future-host --lib --no-report`,
+fresh profiles (`cargo llvm-cov clean` plus `rm -rf target/llvm-cov-target`), no `--include-ignored`.
+Before: **2 583 passed / 15 ignored / 0 failed in 503.31 s**. After: **2 593 / 15 / 0 / 563.75 s**.
+
+| | before (host45) | after (host46) |
+|---|---:|---:|
+| production executable | 36 168 | 36 168 |
+| production `DA:0` | 2 148 | **2 116** |
+| production line coverage | 94.061 % | **94.150 %** |
+| test-only executable (excluded) | 50 931 | 51 111 |
+
+The ticket's starting number is r34's after, `2 152 / 36 168` (§36). This round's own before reads
+**2 148** on a tree whose `host/src` is *identical* to r34's base — `git diff f9aa85bec cb558bdd9 --
+host/src` is empty, and the test-only pair is the same to the line (50 931 / 1 000). The four-line
+difference is therefore coverage variance between two runs of the same code, the class §35 recorded and
+§37.1 names three members of. The r34 artifacts are not on this machine, so the four lines are not
+enumerated individually; the arithmetic below starts from the number this tree produced.
+
+### 37.1 The per-file arithmetic, and the four lines that moved sideways
+
+Ten tests across seven files; three commits (`578981a42`, `abd43abf4`, `4138c1884`).
+
+| file | before | after | closed |
+|---|---:|---:|---|
+| `fusion.rs` | 137 / 1 155 | **122 / 1 155** | 472-473, 479, 482-483, 619-621, 1042-1045, 1051-1052, 1054-1055 |
+| `remote_host/business/settings.rs` | 15 / 319 | **9 / 319** | 10-11, 13, 15-17 |
+| `cli_tool.rs` | 13 / 207 | **9 / 207** | 412-414, 429 |
+| `store/workspaces.rs` | 12 / 312 | **9 / 312** | 220, 223, 233 |
+| `application/auto_archive.rs` | 11 / 121 | **8 / 121** | 68-69, 73 |
+| `git_history.rs` | 29 / 523 | **27 / 523** | 857, 898 |
+| `terminal/session.rs` | 7 / 308 | **6 / 308** | 289 |
+| `scheduler.rs` | 12 / 149 | 13 / 149 | — line 227 went **dark** |
+| `agent_bridge/global_loop.rs` | 2 / 54 | 3 / 54 | — line 65 went **dark** |
+| `fusion.rs` (same row, other direction) | — | — | line 1121 went **dark** |
+
+`2 148 − 16 − 6 − 4 − 3 − 3 − 2 − 1 + 1 + 1 + 1 = 2 116`.
+
+None of the four sideways lines is in code this round touched, and each is a poll-or-read race, not a
+missing test:
+
+- **`scheduler.rs:227`** is the `sleep(AUTO_ARCHIVE_STARTUP_DELAY)` inside the task `start_auto_archive`
+  spawns. Nothing observes that task — it waits sixty seconds before its first store call — so whether
+  the line is drawn depends on whether the runtime polled it before the test's runtime stopped.
+- **`agent_bridge/global_loop.rs:65`** is `replace(previous)`, reached only when two `GlobalLoop::start`
+  calls interleave through a `stop_for_test` (the module's own doc says a test that outlives its spawn
+  is the hazard); `stop_for_test` takes the task out of the slot, so the single-threaded order finds
+  `None` every time.
+- **`fusion.rs:1121`** is the `terminal` return inside `stop_before_retry`'s five-second poll loop: it is
+  taken only when the mock answers `get_state` terminally inside that loop, which the tests reach by
+  timing, not by state.
+- **`terminal/session.rs:289`** closed in the same direction the four above went dark (§36.2 recorded it
+  dark for exactly the same reason: it is only taken when `close` finds the reader still live).
+
+Recorded, not explained away: a ±4-line band is what the last two rounds have measured, and it is larger
+than any single block this round closed.
+
+### 37.2 What each test needed, and the line it was for
+
+- **`cli_tool::tests::a_failed_discovery_leaves_path_untouched`** — 412-414. `prepare_path` is
+  best-effort at launch; the test gives the process an empty `PATH` directory (the only remaining
+  candidate is the test binary's own directory, where no `future` is staged) and asserts the variable is
+  *unchanged* after the refusal instead of being rewritten to a directory that holds a broken install.
+- **`cli_tool::tests::preparation_without_a_path_variable_still_installs_the_cli_directory`** — 429. The
+  other half: with `PATH` *removed* from the environment, `prepare_path_for(&cli)` still installs the
+  selected CLI's directory, because the list is built from what the environment has rather than from a
+  required variable. Both restore the environment under `path_lock()` and return early under
+  `reexec_test()`.
+- **`fusion::execute_tests::a_moderator_that_cannot_synthesize_stops_the_run_with_its_own_error`** —
+  619-621. A `403` on the synthesis prompt: the run stops with the phase and the moderator named, the
+  provider is not tripped (a `403` is neither provider-wide nor retried, which is why the circuit cache
+  other tests share stays clean), and no second synthesis is attempted.
+- **`fusion::execute_tests::a_review_phase_that_answers_nothing_degrades_to_analysis_only`** — 472-473,
+  479, 482-483. Every review is refused, so `panel` returns nothing: the report skips `reviewing`, notes
+  `no_reviews`, sets the strategy to `analysis_only`, and the run still delivers a conclusion.
+- **`fusion::execute_tests::a_transport_failure_on_the_probe_waits_before_its_one_retry`** — 1042-1045,
+  1051-1052, 1054-1055. A transient transport failure on the readiness probe: the retry is entered with
+  `Transient`, so the backoff branch runs — its delay and budget read (`1042-1045`, which answers `None`
+  because the policy has an inactivity timeout and therefore never refuses) and its wait
+  (`1052-1055`: the panel arm is idle, the sleep is what happens). Two preflight steps exist and both
+  are `Transient`. This is the pair §36.4 withdrew; it closed through the probe on the fixture's own
+  endpoint, not through a rewritten one (§37.6).
+- **`git_history::tests::a_tip_that_is_not_waited_for_fills_the_leftmost_hole`** — 857, 898. The shape
+  §34.3 recorded as "constructible, not attempted": entries are handed to `graph` directly (`Entry`
+  literals plus `graph(&entries, &[])`), with a lane ending at a root while a lane to its right is
+  alive, then a tip no lane waits for and an extra parent. Asserts the four rendered rows
+  (`"M─┬─┐ "`, `"o │ │ "`, `"  o │ "`, `"M─│─│─┐ "`) and the order `ended == ["z1","p","c","z2"]`, so
+  the free column is filled rather than the page widened, and the open lanes are carried on.
+- **`store::workspaces::tests::archive_refuses_a_container_and_a_running_member_and_is_idempotent`** —
+  220, 223, 233. Three answers of the same call: a non-user container is refused, a member with a live
+  run blocks the shelving, and shelving twice keeps the first `archived_at` (the operation is not a
+  clock).
+- **`remote_host::business::settings::tests::the_fusion_settings_route_carries_the_read_and_the_patch`**
+  — 10-11, 13, 15-17. The phone's read passes the Agent's snapshot through unchanged, the write carries
+  the form's patch verbatim, and an Agent refusal reaches the phone as the Agent's own words.
+- **`application::auto_archive::tests::a_conversation_with_a_live_run_is_never_a_candidate`** — 68-69,
+  73. A chat thread whose last message is 31 days old but whose `runs` row is still `running` (seeded
+  through `raw_store_connection`, since the store's own write path cannot leave a live run) is not a
+  candidate: the sweep must not take a workspace out from under a turn the user is waiting on.
+- **`fusion::tests::no_reachable_policy_runs_without_an_inactivity_timeout`** — the control for §37.3,
+  and deliberately the only test this round that asserts a *prohibition*: it pins the mechanism that
+  makes the wall-deadline arms dead instead of leaving them as "not yet reached".
+
+### 37.3 One C-class ruling with its mechanism and its positive control
+
+**The wall-deadline and budget arms in `fusion.rs` are dead by construction: 192, 367-377, 423-432,
+885-895, 965-970, 1047-1050** (and the `!review_has_time` note at 491-496 rides the same gate).
+
+Mechanism, all three links measured:
+
+1. `execute` validates the run's policy snapshot before any model request (`host/src/fusion.rs:161`,
+   `config.validate()?`), and `Configuration::validate` refuses every generation but the current one
+   (`orchestration/fusion/src/config.rs:83-93`, "Unsupported Fusion generation policy").
+2. `Configuration::inactivity_timeout_secs()` is `(version >= 3).then_some(idle.unwrap_or(300))`
+   (`config.rs:79-81`) — a *successfully validated* policy therefore always has one, whatever the row
+   stores.
+3. `phase_timeout_ms` returns `Ok(None)` as its first statement when that is `Some`
+   (`orchestration/fusion/src/resilience.rs:259-261`), so `Runtime::timeout`
+   (`host/src/fusion/resilience.rs:241`) never produces the `BudgetReserved` error those arms read, and
+   `attempt_settings`' `idle_timeout_ms` (`fusion.rs:811-813`) is always `Some`, which is what makes the
+   `IdleProgress` branch of every attempt unconditional (965-970).
+
+The refused generation is exactly the shape that would take those arms — `v2`, `step_timeout_secs: 300`,
+`run_timeout_secs: 2 700`, `idle_timeout_secs: None` — and
+`no_reachable_policy_runs_without_an_inactivity_timeout` asserts, on one configuration, all four facts:
+that legacy shape has no inactivity timeout and a phase budget from the run clock, `validate()` refuses
+it, the current generation stores the same `None` and still answers `Some(IDLE_TIMEOUT_SECS)`, and
+`phase_timeout_ms` answers `None` for it.
+
+**Positive control:** `deliberation::tests::single_advisor_and_consensus_without_a_map_still_require_support_dispositions`
+(`host/src/fusion/deliberation.rs:613-637`) is the reachable side of the same code — a single report with
+no reviews and no mapping still requires the audit. It is also what makes §37.4's second ruling
+airtight.
+
+### 37.4 Second ruling: the plain-prose synthesis arms
+
+**`fusion.rs:544-571` (`material`, `earlier_issues`, `final_input`, `final_format`'s else branches) and
+`1198`** are dead by construction too. `audit_required` is `deliberation::required(packet)`
+(`fusion.rs:536`), which is `packet["lineage"].is_object() || !objections.is_empty()`
+(`deliberation.rs:274-279`). `packet` inserts `support:<participant>` for every report whose
+`source_phase` is not `initial_analysis` (`deliberation.rs:146-178`) — and at synthesis every analysis
+carries `analysis_only` or `initial_analysis` with the review beside it, so a run with even one report
+has an objection. A synthesis with *no* reports cannot happen: `analyses.is_empty()` fails the run
+before the synthesizing phase (`fusion.rs:312-323`). The control is the same deliberation test as §37.3.
+
+### 37.5 Open, with what each one needs
+
+- **The stop-route halves of the same arms** (`367-377`, `491-496`, `885-895`): `Runtime::timeout` also
+  errors on `"Fusion stopped"`, i.e. a cancel that lands before the phase gate. Reachable in principle,
+  but the only durable signal a test can wait on (the previous phase's step row or the `fusion_issues`
+  row) is several statements earlier, so the window is microseconds and the writing of it would be a
+  race — the same class as §37.1's four lines. A product seam (a test-only `Runtime` hook that refuses
+  the next phase on request) would close all three deterministically; not built this round.
+- **`fusion.rs:185-192`, `862`, `869`, `872-881`, `1026`, `1247`** — the preflight refusal (one line:
+  a cancel between `claim` and `Runtime::new`, which the fixture *can* produce), the entry gate, the
+  panel deadline, the provider that trips between the outer and the per-attempt gate (no `await` in
+  between), the `fenced` arm, and `stop_before_retry` on a retry. Individually one or two lines each;
+  the fixture work is real and was not attempted after the measurement, so they stay OPEN rather than
+  claimed.
+- **`fusion.rs:100-102`, `113`, `127`, `131`, `139-145`** — the admission loop (`serve_until`, 93-150)
+  has no test of its own in the default suite: the restart fence at 100-102 needs a store opened at
+  `crate::future_home_root()` plus a scripted `abort` (the fixture's store is a `TempDir`, so it cannot
+  seed it), the worker's panic/`JoinError`/save-error arms need OS-level injection, and 139-145 need a
+  claimed run to fail inside the loop (two 500 ms ticks). This is the largest reachable block left in
+  the file and the obvious next round.
+- **`git_history.rs:827-828`, `1005`, `1035`** — unchanged from §34.3's per-line table; `857`/`898`
+  closed this round, and the `1035` "horizontal with no vertical" shape is still unproduced by any
+  fixture.
+- **`cli_tool.rs:83`, `99`, `345`, `357`** — Windows-only, compiled out of a `cfg(test)` build, and two
+  duplicate output-limit guards behind the in-loop metadata check (§34 table).
+- **`scheduler.rs:227`, `agent_bridge/global_loop.rs:65`** — §37.1.
+
+### 37.6 The withdrawn item, retried through the probe
+
+§36.4 withdrew the retry-backoff test because making it deterministic meant redirecting
+`FUTURE_AGENT_GRPC_ADDR`, a process-wide mutation with 62 sites in 16 files. It was not necessary: the
+same pair (1042-1045, 1051-1052, 1054-1055) is reached by a **transient transport failure on the
+readiness probe of the existing fixture**, whose endpoint is already the mock's. No endpoint was
+redirected, no lock was added, and the 62 sites are untouched. The eight lines §33 recorded as withdrawn
+are now closed by an ordinary test.
+
+### 37.7 Recompute
+
+    python3 scripts/coverage/line-classes.py \
+        --default coverage/2026-12/host46/default.info \
+        --filter host/src --repo . \
+        --json coverage/2026-12/host46/metric.json --per-file
+    # production  : 2116 missed / 36168 executable
+    # test-only   : 1002 missed / 51111 executable (excluded)
+
+`--repo` is the tree the lcov measured (§33), and this round re-measured why: the *before* lcov read
+against **this** tree reads `36 169 / 2 148` (test-only `50 930 / 1 000`), one production line and one
+test-only line away from the before row, because the ten tests shifted line numbers under an unchanged
+profile; the same file read against the branch point reproduces `36 168 / 2 148` and `50 931 / 1 000`
+exactly (`git archive cb558bdd9 | tar -x -C /tmp/host35-before`). Both before rows in §37.1 come from
+the second reading.
+
+and the per-file check, which needs the missed line sets:
+
+    python3 - <<'PY'
+    import json
+    a=json.load(open('coverage/2026-12/host45/metric.json'))
+    b=json.load(open('coverage/2026-12/host46/metric.json'))
+    for f in ('host/src/fusion.rs','host/src/cli_tool.rs','host/src/git_history.rs'):
+        x,y=set(a['files'][f]['missed_lines']),set(b['files'][f]['missed_lines'])
+        print(f, len(x), '->', len(y), 'closed', sorted(x-y), 'new', sorted(y-x))
+    PY
+    # host/src/fusion.rs 137 -> 122 closed [472, 473, 479, 482, 483, 619, 620, 621, 1042, 1043,
+    #   1044, 1045, 1051, 1052, 1054, 1055] new [1121]
+    # host/src/cli_tool.rs 13 -> 9 closed [412, 413, 414, 429] new []
+    # host/src/git_history.rs 29 -> 27 closed [857, 898] new []
+
+### 37.8 The gates
+
+`cargo fmt -p future-host --check` clean; `cargo clippy -p future-host --all-targets -- -D warnings`
+clean (25.0 s); `cargo test -p future-host --lib` twice on plain builds at default parallelism —
+**2 593 passed / 0 failed / 15 ignored** both times (635.29 s and 511.07 s), logs
+`/private/tmp/host35cov/gate-1.log`, `gate-2.log`, and `coverage/2026-12/host46/run.log` for the
+instrumented run of the same tree (563.75 s, same counts).

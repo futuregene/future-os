@@ -896,4 +896,63 @@ mod tests {
             vec!["skills.init".to_string()]
         );
     }
+
+    /// Preparing `PATH` is best-effort at launch: a process that cannot find a
+    /// CLI keeps the `PATH` it was started with instead of being handed a
+    /// directory that only exists to hold the broken install. The discovery
+    /// failure is reported to the log, not to the caller — an entry that refused
+    /// to start would take the whole app down over an optional dependency.
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_discovery_leaves_path_untouched() {
+        if crate::test_support::reexec_test() {
+            return;
+        }
+        let _lock = path_lock();
+        let root = tempfile::tempdir().unwrap();
+        // An empty directory: the only candidate `resolve_from` can still reach
+        // is beside the test executable, where no `future` is staged.
+        let empty = root.path().join("empty");
+        std::fs::create_dir_all(&empty).unwrap();
+        let _path = EnvGuard::set("PATH", empty.as_os_str());
+
+        prepare_path().expect("a missing CLI does not fail the launch");
+
+        let prepared = std::env::var_os("PATH").expect("PATH is still set");
+        assert_eq!(
+            prepared,
+            empty.as_os_str(),
+            "a failed discovery must not rewrite PATH"
+        );
+    }
+
+    /// The other half of the same preparation: an entry started with no `PATH`
+    /// at all still gets the CLI's directory, because the list is built from
+    /// what the environment actually has rather than requiring the variable.
+    #[cfg(unix)]
+    #[test]
+    fn preparation_without_a_path_variable_still_installs_the_cli_directory() {
+        if crate::test_support::reexec_test() {
+            return;
+        }
+        let _lock = path_lock();
+        let root = tempfile::tempdir().unwrap();
+        let cli = tool(&root.path().join("bin"));
+        let parent = cli.parent().expect("the fixture's directory").to_path_buf();
+
+        let saved = std::env::var_os("PATH");
+        std::env::remove_var("PATH");
+        let prepared = prepare_path_for(&cli);
+        let installed = std::env::var_os("PATH");
+        match saved {
+            Some(value) => std::env::set_var("PATH", value),
+            None => std::env::remove_var("PATH"),
+        }
+
+        prepared.expect("a selected CLI is enough to prepare PATH");
+        assert_eq!(
+            installed.expect("the CLI's directory is installed"),
+            std::env::join_paths([parent]).unwrap()
+        );
+    }
 }

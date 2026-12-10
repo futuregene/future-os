@@ -987,3 +987,193 @@ async fn a_run_cancelled_while_a_child_streams_fences_the_child_and_stops() {
         fx.agent.requests()
     );
 }
+
+// ─── a synthesis that never reports ───────────────────────────────────────
+
+/// A moderator that cannot answer the synthesis stops the run with its own
+/// error, and the durable report says which phase produced it. The failure is
+/// not retried: a refusal by policy is not fixed by asking again. `403` is the
+/// one refusal that neither opens the provider's circuit nor is worth a retry,
+/// so the arm under test is the failure record itself — an authentication
+/// failure would trip the process-global circuit for every later run that
+/// shares this fixture's scope.
+#[tokio::test]
+async fn a_moderator_that_cannot_synthesize_stops_the_run_with_its_own_error() {
+    let _lock = mock_agent_lock();
+    let fx = FusionFixture::new("fusion_synthesis_refused");
+    fx.capture_snapshot();
+    fx.script_handshake();
+    fx.script_phase(FusionFixture::PREFLIGHT_PROMPT, "READY");
+    fx.script_phase(FusionFixture::ANALYSIS_PROMPT, ANALYSIS);
+    fx.script_phase(FusionFixture::MAPPING_PROMPT, &mapping());
+    fx.script_phase_reject(
+        FusionFixture::SYNTHESIS_PROMPT,
+        "Model forbidden (HTTP 403)",
+    );
+
+    let error = fx
+        .execute()
+        .await
+        .expect_err("a panel with no conclusion fails the run");
+    assert!(
+        format!("{error:#}").contains("HTTP 403"),
+        "the moderator's own refusal is reported: {error:#}"
+    );
+
+    let run = fx.finished();
+    assert_ne!(run.status, "delivering", "{run:?}");
+    let report = run.report.as_ref().expect("an execution report");
+    assert!(
+        report
+            .degradations
+            .iter()
+            .any(|note| note.code == "moderator_failed"
+                && note.phase == "synthesizing"
+                && note.kind == Some(FailureKind::Forbidden)),
+        "{report:#?}"
+    );
+    let steps = fx.store.steps(&fx.run.id).expect("steps");
+    let synthesizing: Vec<_> = steps
+        .iter()
+        .filter(|step| step.phase == "synthesizing")
+        .collect();
+    assert_eq!(
+        synthesizing.len(),
+        1,
+        "a policy refusal is not retried: {steps:#?}"
+    );
+    assert_eq!(synthesizing[0].status, "failed", "{:?}", synthesizing[0]);
+    assert_eq!(
+        synthesizing[0].failure_kind,
+        Some(FailureKind::Forbidden),
+        "{:?}",
+        synthesizing[0]
+    );
+}
+
+// ─── a review phase that answers nothing ──────────────────────────────────
+
+/// Every advisor's review is refused, so the panel reviews nothing at all. The
+/// run has to say so — no reviews is a degradation, and the report drops to
+/// `analysis_only` — and still deliver the synthesized answer it did produce
+/// rather than failing over a phase that produced no material.
+#[tokio::test]
+async fn a_review_phase_that_answers_nothing_degrades_to_analysis_only() {
+    let _lock = mock_agent_lock();
+    let fx = FusionFixture::new("fusion_no_reviews");
+    fx.capture_snapshot();
+    fx.script_handshake();
+    divergent_panel(&fx);
+    fx.script_phase(FusionFixture::MAPPING_PROMPT, &divergent_map());
+    // The review packet's own sentence, so this binds the reviewing phase and
+    // not the analyses that share the participant sentence above.
+    fx.script_phase_reject(
+        "revisiting YOUR OWN first-stage answer",
+        "moderator unavailable",
+    );
+    fx.script_phase(
+        FusionFixture::SYNTHESIS_PROMPT,
+        &audited(
+            REVIEWED_CONCLUSION,
+            vec![
+                accepting_support("support:P1"),
+                accepting_support("support:P2"),
+                accepting_support("support:P3"),
+                json!({
+                    "id": "I1",
+                    "decision": "accepted",
+                    "reason": "The mapped disagreement is answered by the three positions themselves; no review produced evidence that overturns them.",
+                    "effect": "Keep the disk cache with the checksum.",
+                    "basis": [{"source_id": "objection:I1", "source_path": "/topic"}],
+                }),
+            ],
+        ),
+    );
+
+    if let Err(error) = fx.execute().await {
+        panic!(
+            "a run whose reviews all fail still concludes: {error:#}\nrequests={:?}",
+            fx.agent.requests()
+        );
+    }
+
+    let run = fx.finished();
+    assert_eq!(run.status, "delivering", "{run:?}");
+    let report = run.report.as_ref().expect("an execution report");
+    assert_eq!(report.strategy, "analysis_only", "{report:#?}");
+    assert!(
+        report.review_participants.is_empty(),
+        "no review was accepted: {report:#?}"
+    );
+    let codes: Vec<&str> = report
+        .degradations
+        .iter()
+        .map(|note| note.code.as_str())
+        .collect();
+    for code in ["reviews_reduced", "no_reviews"] {
+        assert!(codes.contains(&code), "{code} is missing from {codes:?}");
+    }
+    assert!(
+        report
+            .skipped_phases
+            .iter()
+            .any(|phase| phase == "reviewing"),
+        "{report:#?}"
+    );
+    assert_eq!(
+        run.result.as_ref().expect("a conclusion").conclusion,
+        REVIEWED_CONCLUSION
+    );
+}
+
+// ─── the one retry a transport failure gets ───────────────────────────────
+
+/// A transport failure is worth exactly one more attempt, and the retry waits
+/// before it: two prompts to a provider in trouble are what turns an outage
+/// into a storm. The wait is the assertion — it is the only thing that makes
+/// the second attempt a backoff rather than an immediate repeat.
+#[tokio::test]
+async fn a_transport_failure_on_the_probe_waits_before_its_one_retry() {
+    let _lock = mock_agent_lock();
+    let fx = FusionFixture::new("fusion_transient_probe");
+    fx.capture_snapshot();
+    // A unique revision keeps this run's health key fresh, so the readiness
+    // probe runs even when an earlier test already proved the moderator healthy.
+    let mut status = fx.status();
+    status["config_revision"] = json!(9_941);
+    fx.agent.script("get_fusion_status", true, status, "");
+    fx.agent.script("list_models", true, fx.catalog(), "");
+    fx.script_phase_reject(
+        FusionFixture::PREFLIGHT_PROMPT,
+        "[UPSTREAM_DISCONNECTED] connection reset by peer",
+    );
+
+    let started = std::time::Instant::now();
+    let error = fx
+        .execute()
+        .await
+        .expect_err("a moderator that never reports stops the panel");
+    let elapsed = started.elapsed();
+    assert!(
+        format!("{error:#}").contains("UPSTREAM_DISCONNECTED"),
+        "{error:#}"
+    );
+    assert!(
+        elapsed >= std::time::Duration::from_millis(1_000),
+        "the transient retry must wait first: {elapsed:?}"
+    );
+
+    let steps = fx.store.steps(&fx.run.id).expect("steps");
+    let probe: Vec<_> = steps
+        .iter()
+        .filter(|step| step.phase == "preflight")
+        .collect();
+    assert_eq!(probe.len(), 2, "one retry, no more: {steps:#?}");
+    assert!(
+        probe
+            .iter()
+            .all(|step| step.failure_kind == Some(FailureKind::Transient)),
+        "{probe:#?}"
+    );
+    assert_ne!(fx.finished().status, "delivering");
+}
