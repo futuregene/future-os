@@ -610,8 +610,10 @@ replaced, stop beating" `return`) and
 carried invitation) were covered in the `before` snapshot and dark in the `after`
 one, on byte-identical source and with unchanged executable counts. Both are
 arms whose *ordering* is decided by which of several concurrent tasks runs first
-— a beat racing a session swap, and a carried-invitation restart racing the test
-that drives it. They are recorded as **noise, to be re-checked**, not as a close
+— a beat racing a session swap, and the rebuild in `recovery_tests` (a generation
+rebuilt while an unclaimed invitation is still live, which is what takes the
+carried-invitation path) racing whatever it rebuilds past. They are recorded as
+**noise, to be re-checked**, not as a close
 and not as a regression: no row in either file was added, moved or edited by this
 round. The same class is why round 5 re-measured its own baseline and round 6
 found 2286 where round 5 found 2285.
