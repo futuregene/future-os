@@ -818,6 +818,10 @@ mod tests {
         let fifo = root.join("pipe");
         let path = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
         assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+        // A symlink *to* that pipe: it resolves inside the root (so the escape
+        // check passes) and then has no kind to report. The direct pipe above
+        // takes the non-symlink arm; this is the one that reaches the link.
+        std::os::unix::fs::symlink(&fifo, root.join("pipe-link")).unwrap();
 
         let listing = first(&root);
         let names: Vec<&str> = listing
