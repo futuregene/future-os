@@ -3843,7 +3843,22 @@ mod tests {
 
         let shared = Arc::new(bound_observer_shared(&home, "sess-sc"));
         let (cancel_tx, handle) = spawn_run_observer("sess-sc", shared.clone());
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        // The second cycle is what this test is about, and how long an attach
+        // takes is the machine's business, not the assertion's: a loaded runner
+        // can still be inside the first cycle long after any fixed delay. Wait
+        // for the second source check to actually happen; the deadline only
+        // bounds the failure, it is not part of the timing assumption. Nothing
+        // between that request and the reset below yields to cancellation, so
+        // reaching the second read means the reset has run too.
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while mock.requests_of("get_session_presence").len() < 2 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the observer never verified the source a second time; a single read would \
+                 mean the second cycle never started"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
         cancel_tx.send(()).unwrap();
         handle.await.unwrap();
 

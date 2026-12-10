@@ -1180,3 +1180,352 @@ mod bootstrap_budget_tests {
         assert!(bootstrap_reply_floor(&events) <= bootstrap_reply_bytes(&payload));
     }
 }
+
+#[cfg(test)]
+mod replay_sample_tests {
+    use super::*;
+    use crate::rpc::SseEvent;
+    use crate::session::sqlite_store::SqliteStore;
+    use serde_json::json;
+
+    /// One settled run: an opening event, `chunks` text events and a terminal —
+    /// the shape the replay estimate samples. Returns the run's row count.
+    fn settled_run(store: &SqliteStore, run: &str, chunks: usize) -> i64 {
+        store.bind_legacy_events("s").unwrap();
+        let owned = run.to_owned();
+        store
+            .db
+            .call(move |db| {
+                db.execute(
+                    "INSERT OR IGNORE INTO runs(session_id,run_id,status,completed_at_ms)
+                     VALUES ('s',?1,'completed',1)",
+                    [&owned],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        let mut events = vec![SseEvent {
+            run_id: run.into(),
+            idx: 0,
+            ..SseEvent::new("agent_start", json!({}))
+        }];
+        for index in 1..=chunks {
+            events.push(SseEvent {
+                run_id: run.into(),
+                idx: index as i64,
+                ..SseEvent::new("text_chunk", json!({"text": "x"}))
+            });
+        }
+        events.push(SseEvent {
+            run_id: run.into(),
+            idx: chunks as i64 + 1,
+            ..SseEvent::new("agent_end", json!({"state": "completed"}))
+        });
+        store
+            .append_events(
+                "s",
+                events
+                    .into_iter()
+                    .map(|event| serde_json::to_value(event).unwrap())
+                    .collect(),
+            )
+            .unwrap();
+        chunks as i64 + 2
+    }
+
+    /// The estimate is only sound if the sample is what it says: a strict tail of
+    /// the run that never includes the opening prompt, charged at exactly the wire
+    /// cost it read. Recomputed here from the run itself, not from the function
+    /// under test (so this does not restate the production arithmetic).
+    #[test]
+    fn the_sample_is_a_tail_of_the_run_charged_at_its_wire_cost() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SqliteStore::open(&dir.path().join("agent.db")).unwrap();
+        let rows = settled_run(&store, "run", 10);
+        assert_eq!(rows, 12);
+        let (charge, events) = sample_replay_charge(&store, "s", "run", rows);
+        assert!(charge > 0, "the sample read real events");
+        assert!(
+            events < rows as usize,
+            "a sample is a window of the run, never the whole of it"
+        );
+        let whole = store
+            .replay_page("s", "run", -1, false, Some(REPLAY_SAMPLE_EVENTS))
+            .unwrap();
+        assert_eq!(whole.events.len(), rows as usize, "the run replays whole");
+        let tail: usize = whole
+            .events
+            .iter()
+            .rev()
+            .take(events)
+            .map(|event| event.data.len() + EVENT_WIRE_OVERHEAD)
+            .sum();
+        assert_eq!(
+            charge, tail,
+            "the sample is the run's tail, charged at the wire cost it read"
+        );
+        let sampled = &whole.events[whole.events.len() - events..];
+        assert!(
+            !sampled.is_empty() && sampled[0].idx > 0,
+            "the window opens after the cursor, so the opening prompt is not sampled"
+        );
+    }
+
+    /// A window the store cannot serve contributes nothing instead of failing
+    /// the gate: an unusable sample must not turn into a refusal.
+    #[test]
+    fn a_window_the_store_cannot_serve_contributes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SqliteStore::open(&dir.path().join("agent.db")).unwrap();
+        settled_run(&store, "run", 4);
+        assert_eq!(sample_replay_charge(&store, "s", "missing-run", 6), (0, 0));
+    }
+}
+
+/// The read handlers own two answers a caller cannot get from anywhere else: the
+/// message lowering that keeps a retired fact off the wire, and the refusal a
+/// cursor out of range earns. Both are driven through the handler itself, so the
+/// test covers what a client sees rather than the internals that produce it.
+#[cfg(test)]
+mod read_handler_tests {
+    use super::*;
+    use crate::{
+        agent::Loop,
+        llm::schema::{ModelRequest, ModelStreamEvent},
+        models::Registry,
+        rpc::{ApprovalGate, SseBroadcaster},
+        runtime::GlobalQueueBudget,
+        session::Manager,
+        types::{AgentMessage, LLMProvider},
+    };
+    use serde_json::json;
+    use tokio::sync::mpsc;
+    use tokio_stream::wrappers::ReceiverStream;
+
+    /// Nothing in these tests streams from a model: the provider exists because a
+    /// `Loop` cannot be built without one.
+    type SilentStream = ReceiverStream<ModelStreamEvent>;
+
+    struct SilentProvider;
+
+    #[async_trait::async_trait]
+    impl LLMProvider for SilentProvider {
+        async fn stream_model(&self, _request: ModelRequest) -> anyhow::Result<SilentStream> {
+            Ok(ReceiverStream::new(mpsc::channel(1).1))
+        }
+    }
+
+    /// A session whose only role here is to carry a broadcaster; no run has ever
+    /// been replayed into it.
+    fn test_session(id: &str) -> Arc<parking_lot::RwLock<ServerSession>> {
+        let dir =
+            std::env::temp_dir().join(format!("futureos-obs-{}", crate::utils::generate_id()));
+        let cwd = std::env::temp_dir().to_string_lossy().to_string();
+        Arc::new(parking_lot::RwLock::new(
+            ServerSession::new_with_queue_budget(
+                id.to_string(),
+                Arc::new(tokio::sync::RwLock::new(Loop::new(
+                    Arc::new(SilentProvider),
+                    "mock",
+                ))),
+                Arc::new(Manager::new(dir)),
+                &cwd,
+                Arc::new(SseBroadcaster::new()),
+                ApprovalGate::default(),
+                Arc::new(parking_lot::RwLock::new(Registry::new())),
+                Arc::new(GlobalQueueBudget::defaults()),
+            ),
+        ))
+    }
+
+    /// A stored shell result carries the command twice — as the reserved fact it
+    /// once was, and as the tool arguments that are the real record. The wire
+    /// keeps the second only: a reader that trusted the retired fact would show a
+    /// command the run never ran after a retry rewrote the arguments.
+    #[test]
+    fn a_retired_shell_command_fact_does_not_reach_the_wire() {
+        let mut metadata = serde_json::Map::new();
+        metadata.insert("run_id".into(), json!("run-1"));
+        metadata.insert(
+            "shell_result".into(),
+            json!({"command": "rm -rf build", "exit_code": 0, "stdout": "done"}),
+        );
+        let stored = AgentMessage {
+            role: "tool".into(),
+            metadata: Some(metadata),
+            ..Default::default()
+        };
+
+        let wire = context_message(&stored);
+        assert_eq!(
+            wire.run_id.as_deref(),
+            Some("run-1"),
+            "the run a message belongs to is carried as its own field"
+        );
+        let facts = wire
+            .metadata
+            .as_ref()
+            .and_then(|metadata| metadata.get("shell_result"))
+            .expect("the shell result facts survive the lowering");
+        assert!(
+            facts.get("command").is_none(),
+            "the retired command fact is dropped, not forwarded: {facts}"
+        );
+        assert_eq!(
+            facts["exit_code"],
+            json!(0),
+            "the facts the envelope still means are kept verbatim"
+        );
+        assert_eq!(
+            facts["stdout"], "done",
+            "the output text is never rewritten"
+        );
+    }
+
+    /// A journal that cannot flush is not a run with nothing to replay: the read
+    /// fails and says so, because an empty page would tell the caller its events
+    /// are all accounted for while the writer still holds them.
+    #[test]
+    fn a_journal_that_cannot_flush_fails_the_replay_instead_of_emptying_it() {
+        let dir = std::env::temp_dir().join(format!(
+            "futureos-obs-flush-{}",
+            crate::utils::generate_id()
+        ));
+        let manager = Arc::new(Manager::new(dir));
+        manager.storage().unwrap().bind_legacy_events("s").unwrap();
+        let cwd = std::env::temp_dir().to_string_lossy().to_string();
+        let session = Arc::new(parking_lot::RwLock::new(
+            ServerSession::new_with_queue_budget(
+                "s".to_string(),
+                Arc::new(tokio::sync::RwLock::new(Loop::new(
+                    Arc::new(SilentProvider),
+                    "mock",
+                ))),
+                manager.clone(),
+                &cwd,
+                Arc::new(SseBroadcaster::new()),
+                ApprovalGate::default(),
+                Arc::new(parking_lot::RwLock::new(Registry::new())),
+                Arc::new(GlobalQueueBudget::defaults()),
+            ),
+        ));
+        session
+            .read()
+            .broadcaster
+            .configure_journal("s", &manager)
+            .expect("a canonical journal");
+        session.read().broadcaster.fail_next_flush();
+        let cmd: RpcCommand = serde_json::from_value(json!({
+            "type": "get_events_since",
+            "runId": "run-1",
+            "sinceIdx": 0,
+        }))
+        .expect("a replay command");
+
+        let reply = handle_get_events_since(&session, &cmd, "req-1");
+        assert!(
+            reply.contains("\"success\":false"),
+            "a flush that cannot land is a failed read: {reply}"
+        );
+        assert!(
+            !reply.contains("\"replay_window_changed\""),
+            "the cursor was never wrong, so it must not be blamed: {reply}"
+        );
+    }
+
+    /// A live run that crossed its fold budget must be told the fold is too large —
+    /// not "not known", not "incomplete", and not the journal gate's answer. The
+    /// three refusals share one token, so this pins the one thing a client cannot
+    /// tell apart on its own: which budget actually refused.
+    #[test]
+    fn a_live_run_over_its_fold_budget_is_refused_as_too_large_to_fold() {
+        let session = test_session("budget-session");
+        let cmd: RpcCommand = serde_json::from_value(json!({
+            "type": "get_run_snapshot",
+            "runId": "run-1",
+        }))
+        .expect("a snapshot command");
+
+        {
+            let session = session.read();
+            // A stored journal stages every data field above 4 KiB as a content
+            // body, so the fold would only ever see the references. Ephemeral
+            // delivery is the mode where the fold itself holds the text — and it
+            // must be chosen before the run starts.
+            session.broadcaster.use_memory_journal().expect("ephemeral");
+            session.broadcaster.start_run("run-1".to_string(), 0);
+            session.broadcaster.broadcast(SseEvent {
+                run_id: "run-1".into(),
+                idx: 0,
+                ..SseEvent::new("agent_start", json!({}))
+            });
+        }
+        let small = handle_get_run_snapshot(&session, &cmd, "req-small");
+        assert!(
+            small.contains("\"success\":true"),
+            "a live run that fits is served, so the refusal below cannot be a broken fixture: {small}"
+        );
+
+        {
+            let session = session.read();
+            // Each event is charged its own data plus wire overhead against an
+            // 8 MiB fold budget; ten 1 MiB results cross it without being deltas,
+            // so they are not split into live pieces on the way in.
+            for idx in 1..=10 {
+                let payload = "x".repeat(1024 * 1024);
+                session.broadcaster.broadcast(SseEvent {
+                    run_id: "run-1".into(),
+                    idx,
+                    ..SseEvent::new("tool_result", json!({ "output": payload }))
+                });
+            }
+        }
+
+        let refused = handle_get_run_snapshot(&session, &cmd, "req-large");
+        assert!(
+            refused.contains("\"success\":false"),
+            "a run whose fold cannot be held must be refused: {refused}"
+        );
+        assert!(
+            refused.contains("run_snapshot_too_large"),
+            "the client learns to page instead of folding: {refused}"
+        );
+        assert!(
+            refused.contains("run snapshot exceeds memory budget"),
+            "the refusal names the fold budget, not the journal gate or the bootstrap cap: {refused}"
+        );
+        assert!(
+            !refused.contains("run replay exceeds memory budget"),
+            "the journal gate never ran: this run is the one the process is writing: {refused}"
+        );
+        assert!(
+            !refused.contains("not known") && !refused.contains("prefix is incomplete"),
+            "the run is known and complete; only its size refuses it: {refused}"
+        );
+    }
+
+    /// A cursor below the first possible index is not a window: no event can sit
+    /// behind it, so the caller is told the window changed instead of being
+    /// handed an empty page it would mistake for "this run has nothing yet".
+    #[test]
+    fn a_cursor_out_of_range_is_refused_as_a_changed_window() {
+        let session = test_session("window-session");
+        let cmd: RpcCommand = serde_json::from_value(json!({
+            "type": "get_events_since",
+            "runId": "run-1",
+            "sinceIdx": 0,
+            "replayUntilIdx": -2,
+        }))
+        .expect("a replay command");
+
+        let reply = handle_get_events_since(&session, &cmd, "req-1");
+        assert!(
+            reply.contains("\"success\":false"),
+            "an unusable cursor is a failure, not an empty page: {reply}"
+        );
+        assert!(
+            reply.contains("replay_window_changed"),
+            "the caller must learn the window moved: {reply}"
+        );
+    }
+}

@@ -499,4 +499,97 @@ mod tests {
         review["additions"][0]["evidence"] = json!(["an earlier assistant claim"]);
         validate(&review.to_string(), &prompt, "P1", &task, None).unwrap();
     }
+
+    /// Every refusal names the field it objects to. The tests above assert
+    /// `is_err()`; these pin *which* error, because a validator that rejects
+    /// the right review for the wrong reason still lets a bad one through.
+    #[test]
+    fn each_refusal_names_the_field_it_objects_to() {
+        let (review, prompt, task) = fixture();
+        let refuse = |candidate: &Value| {
+            validate(&candidate.to_string(), &prompt, "P1", &task, None)
+                .unwrap_err()
+                .to_string()
+        };
+
+        let mut missing_reason = review.clone();
+        missing_reason["responses"][0]["reason"] = json!("   ");
+        let error = refuse(&missing_reason);
+        assert!(error.contains("responses[0].reason is empty"), "{error}");
+
+        let mut invisible_objection = review.clone();
+        invisible_objection["objections"] = json!([{
+            "participant": "P2", "quote": "a sentence nobody wrote",
+            "reason": "it contradicts", "effect": "withdraw"
+        }]);
+        let error = refuse(&invisible_objection);
+        assert!(
+            error.contains("objections[0] requires a visible attributed quote"),
+            "{error}"
+        );
+
+        let mut invented_position = review.clone();
+        invented_position["self_review"][0]["original_quote"] = json!("I never wrote this");
+        let error = refuse(&invented_position);
+        assert!(
+            error.contains("self_review[0].original_quote does not match"),
+            "{error}"
+        );
+
+        let mut empty_revision = review.clone();
+        empty_revision["self_review"][0]["updated_position"] = json!("");
+        let error = refuse(&empty_revision);
+        assert!(
+            error.contains("self_review[0] needs updated_position and reason"),
+            "{error}"
+        );
+
+        // The correction arms run on the expanded form: the path becomes a
+        // quote, so an unreplaced one is what `validate` has to catch.
+        let mut correction = review.clone();
+        correction["mapping_corrections"] = json!([{
+            "summary_path": "/moderator_map/issues/0/topic",
+            "source_path": "/original_analysis",
+            "source_quote": "I prefer SQLite.",
+            "correction": "a preference, not proof", "reason": "qualified"
+        }]);
+        let mut expanded: Value =
+            parse_json(&expand_citations(&correction.to_string(), &prompt, &task).unwrap())
+                .unwrap();
+        expanded["mapping_corrections"][0]["summary_quote"] = json!("a statement nobody made");
+        let error = refuse(&expanded);
+        assert!(
+            error.contains(
+                "mapping_corrections[0].summary_quote must identify a visible moderator statement"
+            ),
+            "{error}"
+        );
+
+        // The remaining correction arms, and the empty addition, on the same
+        // expanded form: each names the field rather than a generic refusal.
+        let mut invented_source = expanded.clone();
+        invented_source["mapping_corrections"][0]["source_quote"] = json!("a source nobody quoted");
+        let error = refuse(&invented_source);
+        assert!(
+            error.contains("mapping_corrections[0].source_quote lacks a visible original source"),
+            "{error}"
+        );
+
+        let mut empty_correction = expanded.clone();
+        empty_correction["mapping_corrections"] = json!([{
+            "summary_quote": "Storage",
+            "source_quote": "I prefer SQLite.",
+            "correction": " ", "reason": " "
+        }]);
+        let error = refuse(&empty_correction);
+        assert!(
+            error.contains("mapping_corrections[0] needs correction and reason"),
+            "{error}"
+        );
+
+        let mut empty_addition = review.clone();
+        empty_addition["additions"] = json!([{"kind": "proposal", "content": "   "}]);
+        let error = refuse(&empty_addition);
+        assert!(error.contains("additions[0].content is empty"), "{error}");
+    }
 }

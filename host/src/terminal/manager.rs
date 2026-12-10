@@ -217,7 +217,10 @@ impl Manager {
             .sessions
             .values()
             .filter(|session| thread_id.is_none_or(|id| session.thread_id() == id))
-            .map(|session| session.info())
+            .map(|session| {
+                session.settle_exit();
+                session.info()
+            })
             .collect();
         infos.sort_by(|a, b| a.id.cmp(&b.id));
         infos
@@ -432,12 +435,16 @@ impl Manager {
     /// can read a page and write input without going through an `Attachment` it
     /// would have to register and drop per call.
     pub(crate) fn session(&self, id: &str) -> Result<Arc<Session>, ManagerError> {
-        let registry = self.registry.lock().unwrap();
-        registry
-            .sessions
-            .get(id)
-            .cloned()
-            .ok_or_else(|| ManagerError::NotFound(id.to_string()))
+        let session = {
+            let registry = self.registry.lock().unwrap();
+            registry
+                .sessions
+                .get(id)
+                .cloned()
+                .ok_or_else(|| ManagerError::NotFound(id.to_string()))?
+        };
+        session.settle_exit();
+        Ok(session)
     }
 }
 

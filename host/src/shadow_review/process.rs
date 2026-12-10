@@ -228,4 +228,56 @@ mod tests {
         .unwrap_err();
         assert!(error.to_string().contains("deadline"), "{error}");
     }
+
+    /// A cancellation that has already happened must not spawn anything: the
+    /// marker proves no child was ever started.
+    #[test]
+    fn a_cancelled_command_never_starts_its_child() {
+        let directory = tempfile::tempdir().unwrap();
+        let marker = directory.path().join("ready");
+        let error = run_with_policy(
+            &mut child("wait", &marker),
+            None,
+            Duration::from_secs(30),
+            || true,
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("cancelled"), "{error}");
+        assert!(
+            !marker.exists(),
+            "a command cancelled before it starts must leave no child behind"
+        );
+    }
+
+    /// The guard is a `Child` by another name: reading and reaping go through it
+    /// unchanged, which is what lets the callers keep using `Child` methods.
+    #[test]
+    fn a_guarded_child_reads_and_reaps_through_the_guard() {
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
+            .no_window()
+            .args(["--exact", "shadow_review::process::tests::child_fixture"])
+            .env(FIXTURE, "echo")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped());
+        let mut guarded = ReapedChild(command.spawn().unwrap());
+        assert!(guarded.id() > 0, "reads through `Deref`");
+        assert!(guarded.stdin.take().is_some(), "takes through `DerefMut`");
+        let status = guarded.wait().unwrap();
+        assert!(status.success(), "the fixture child exits cleanly");
+    }
+
+    /// A panic elsewhere poisons the mutex, and a review must still run rather
+    /// than fail: the lock only serialises work, it protects nothing.
+    #[test]
+    fn a_poisoned_lock_still_runs_the_job() {
+        let lock = std::sync::Mutex::new(());
+        let poisoned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = lock.lock().unwrap();
+            panic!("poison the lock");
+        }));
+        assert!(poisoned.is_err(), "the lock is poisoned by the panic");
+        let value = with_lock(&lock, || Ok::<_, Error>(7)).unwrap();
+        assert_eq!(value, 7, "the job runs on the poisoned guard");
+    }
 }

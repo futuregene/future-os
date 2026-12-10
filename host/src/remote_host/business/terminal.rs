@@ -286,6 +286,10 @@ mod tests {
         calls: Mutex<Vec<String>>,
         /// A page the next read returns instead of the fixture's hello/5/0.
         page: Mutex<Option<TerminalPage>>,
+        /// Failures scripted for one terminal id, so the wire's refusal arm can
+        /// be driven without a real PTY. Keyed by id because the registry is
+        /// process-wide and these tests run in parallel.
+        fail_read: Mutex<Vec<(String, TerminalError)>>,
     }
 
     impl RecordingTerminals {
@@ -353,6 +357,16 @@ mod tests {
 
         fn read(&self, id: &str, cursor: i64) -> Result<TerminalPage, TerminalError> {
             self.note(format!("read:{id}:{cursor}"));
+            let scripted = {
+                let mut failures = self.fail_read.lock().unwrap();
+                failures
+                    .iter()
+                    .position(|(candidate, _)| candidate == id)
+                    .map(|index| failures.swap_remove(index).1)
+            };
+            if let Some(error) = scripted {
+                return Err(error);
+            }
             if let Some(page) = self.page.lock().unwrap().take() {
                 return Ok(page);
             }
@@ -578,6 +592,82 @@ mod tests {
             "{}",
             sink.error_text()
         );
+    }
+
+    /// Killing a shell is the one handler with nothing to return, so the client
+    /// reads success from the empty body. It must still reach the registry: a
+    /// silently dropped delete leaves the process tree running.
+    #[tokio::test]
+    async fn a_delete_kills_the_terminal_the_client_named() {
+        let _home = fixture("terminal-delete");
+        let sink = RecordingSink::default();
+        let mut cmd = command("terminal_delete");
+        cmd.terminal_id = "term_1".into();
+        execute(&cmd, &sink).await;
+        assert_eq!(sink.ok_data(), json!({}), "a delete has nothing to return");
+        assert!(registry()
+            .calls()
+            .iter()
+            .any(|call| call == "delete:term_1"));
+    }
+
+    /// A create for a conversation this desktop does not hold is refused by the
+    /// same code the other business commands use, before any shell is spawned.
+    #[tokio::test]
+    async fn a_create_for_an_unknown_conversation_never_reaches_the_registry() {
+        let _home = fixture("terminal-create-unknown");
+        let sink = RecordingSink::default();
+        let before = registry()
+            .calls()
+            .iter()
+            .filter(|call| call.starts_with("create:"))
+            .count();
+        let mut cmd = command("terminal_create");
+        cmd.session_id = "session-that-is-not-here".into();
+        execute(&cmd, &sink).await;
+        assert!(
+            sink.error_text().starts_with(UNKNOWN_SESSION_CODE),
+            "{}",
+            sink.error_text()
+        );
+        assert_eq!(
+            registry()
+                .calls()
+                .iter()
+                .filter(|call| call.starts_with("create:"))
+                .count(),
+            before,
+            "no shell is spawned for a conversation that is not here"
+        );
+    }
+
+    /// A read that fails is a refusal, never an empty page: an empty page reads
+    /// as "the shell printed nothing", which would make a burst of output look
+    /// like an idle prompt.
+    #[tokio::test]
+    async fn a_read_that_fails_is_refused_instead_of_answered_with_an_empty_page() {
+        let _home = fixture("terminal-read-fails");
+        let sink = RecordingSink::default();
+        registry()
+            .fail_read
+            .lock()
+            .unwrap()
+            .push(("term_gone".into(), TerminalError::Closed));
+        let mut cmd = command("terminal_read");
+        cmd.terminal_id = "term_gone".into();
+        execute(&cmd, &sink).await;
+        assert_eq!(sink.error_text(), TerminalError::Closed.message());
+    }
+
+    /// An unknown monitor command is refused by name rather than answered with
+    /// an empty success, so a newer client learns the host is older instead of
+    /// believing the command took effect.
+    #[tokio::test]
+    async fn a_terminal_command_this_build_does_not_know_is_refused() {
+        let _home = fixture("terminal-unknown-command");
+        let sink = RecordingSink::default();
+        execute(&command("terminal_teleport"), &sink).await;
+        assert_eq!(sink.error_text(), "Unsupported terminal command");
     }
 
     #[tokio::test]

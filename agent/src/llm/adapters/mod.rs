@@ -255,7 +255,114 @@ fn reviewed_content(message: &crate::types::AgentMessage) -> Vec<crate::types::C
             }
         }
     }
+    // A turn with no typed text (files dropped into the composer and sent) is
+    // stored with an empty first text block, and that block used to travel to
+    // the provider: OpenAI-compatible servers refuse the whole request with
+    // `Invalid request: text content is empty`, which poisons every later turn
+    // of the conversation because the block stays in history. The block carries
+    // no information, so no protocol needs it — dropping it here is what lets a
+    // conversation that already holds one start working again.
+    blocks.retain(|block| match block {
+        crate::types::ContentBlock::Text { text } => !text.trim().is_empty(),
+        _ => true,
+    });
     blocks
+}
+
+#[cfg(test)]
+mod empty_text_tests {
+    use super::*;
+    use crate::llm::schema::{AnthropicMessagesConfig, OpenAiResponsesConfig, ProtocolConfig};
+    use crate::types::AgentMessage;
+
+    fn target_for(protocol: ApiProtocol) -> ResolvedModelTarget {
+        let mut target = ResolvedModelTarget::openai_chat_compatible(
+            "m",
+            "https://fixture/v1",
+            "key",
+            None,
+            None,
+        );
+        target.protocol = match protocol {
+            ApiProtocol::OpenAiChatCompletions => target.protocol,
+            ApiProtocol::OpenAiResponses => {
+                ProtocolConfig::OpenAiResponses(OpenAiResponsesConfig::default())
+            }
+            ApiProtocol::AnthropicMessages => {
+                ProtocolConfig::AnthropicMessages(AnthropicMessagesConfig::default())
+            }
+        };
+        target
+    }
+
+    /// A file-only turn: the composer sends `message: ""` with attachments, so
+    /// the stored content is an empty text block followed by the attachment
+    /// manifest. No protocol may put that empty text on the wire — providers
+    /// answered the whole request with `text content is empty`.
+    #[test]
+    fn a_file_only_turn_never_sends_an_empty_text_part() {
+        let message = AgentMessage::new_user(
+            "user",
+            serde_json::json!([
+                {"type": "text", "text": ""},
+                {"type": "text", "text": "\n\n  "},
+                {"type": "text", "text": "User attachment metadata follows as a JSON array:\n[{\"kind\":\"file\",\"name\":\"a.pdf\",\"path\":\"/tmp/a.pdf\"}]"}
+            ]),
+        );
+        let request = ModelRequest {
+            model: "m".into(),
+            system_prompt: "system".into(),
+            tools: vec![],
+            messages: vec![message],
+        };
+        for protocol in [
+            ApiProtocol::OpenAiChatCompletions,
+            ApiProtocol::OpenAiResponses,
+            ApiProtocol::AnthropicMessages,
+        ] {
+            let body = AdapterRegistry::default()
+                .get(protocol)
+                .unwrap()
+                .build_body(&target_for(protocol), &request)
+                .unwrap()
+                .to_string();
+            assert!(!body.contains(r#""text":"""#), "{protocol:?}: {body}");
+            assert!(!body.contains(r#""text":"  ""#), "{protocol:?}: {body}");
+            assert!(body.contains("a.pdf"), "{protocol:?}: {body}");
+        }
+    }
+
+    /// An image-only turn keeps its image and loses only the empty text.
+    #[test]
+    fn an_image_only_turn_keeps_the_image() {
+        let message = AgentMessage::new_user(
+            "user",
+            serde_json::json!([
+                {"type": "text", "text": ""},
+                {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}
+            ]),
+        );
+        let request = ModelRequest {
+            model: "m".into(),
+            system_prompt: String::new(),
+            tools: vec![],
+            messages: vec![message],
+        };
+        for protocol in [
+            ApiProtocol::OpenAiChatCompletions,
+            ApiProtocol::OpenAiResponses,
+            ApiProtocol::AnthropicMessages,
+        ] {
+            let body = AdapterRegistry::default()
+                .get(protocol)
+                .unwrap()
+                .build_body(&target_for(protocol), &request)
+                .unwrap()
+                .to_string();
+            assert!(!body.contains(r#""text":"""#), "{protocol:?}: {body}");
+            assert!(body.contains("AAAA"), "{protocol:?}: {body}");
+        }
+    }
 }
 
 #[cfg(test)]

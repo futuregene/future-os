@@ -1195,6 +1195,111 @@ mod dispatch_tests {
         );
     }
 
+    /// An empty id is refused here, not passed on. Each of these four commands
+    /// addresses a row by an id the client sends; an empty one names nothing, and
+    /// handing it to the store would either answer "could not be loaded" (which
+    /// reads like the row is gone) or, for a workspace, archive whatever the
+    /// empty string happened to match.
+    #[tokio::test]
+    async fn an_archive_or_restore_without_an_id_is_refused_before_the_store() {
+        let _home = crate::remote::test_support::HomeGuard::new("catalog-empty-ids");
+        crate::remote::test_support::init_store();
+
+        for (command, expected) in [
+            ("archive_session", "missing thread_id"),
+            ("restore_session", "missing thread_id"),
+            ("archive_workspace", "missing workspace_id"),
+            ("restore_workspace", "missing workspace_id"),
+        ] {
+            let sink = crate::remote::test_support::RecordingSink::default();
+            execute(
+                &IncomingCmd {
+                    cmd_type: command.into(),
+                    ..Default::default()
+                },
+                &sink,
+            )
+            .await;
+            let (success, _, error) = sink.last();
+            assert!(!success, "{command} must not confirm an empty id");
+            assert_eq!(
+                error.as_deref(),
+                Some(expected),
+                "{command} names the field it is missing"
+            );
+        }
+    }
+
+    /// A conversation the store does not have is a failure with the store's own
+    /// reason, for archive and for restore alike. The client asked to change a
+    /// row; answering `success` would tell it the change landed.
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)] // mock_agent_lock serializes this family
+    async fn archiving_or_restoring_a_conversation_that_is_gone_reports_the_reason() {
+        let _lock = crate::remote::test_support::mock_agent_lock();
+        let _home = crate::remote::test_support::HomeGuard::new("catalog-gone-session");
+        crate::remote::test_support::init_store();
+        let _agent = crate::remote::test_support::ensure_mock_agent();
+
+        for command in ["archive_session", "restore_session"] {
+            let sink = crate::remote::test_support::RecordingSink::default();
+            execute(
+                &IncomingCmd {
+                    cmd_type: command.into(),
+                    thread_id: "thread-that-was-deleted".into(),
+                    ..Default::default()
+                },
+                &sink,
+            )
+            .await;
+            let (success, _, error) = sink.last();
+            assert!(
+                !success,
+                "{command} must not confirm a conversation it cannot load"
+            );
+            assert_eq!(
+                error.as_deref(),
+                Some("Conversation could not be loaded."),
+                "{command} carries the store's reason"
+            );
+        }
+    }
+
+    /// The same split for workspaces: an id the store cannot load is reported,
+    /// so the shelf does not appear to have changed on the strength of a request
+    /// that matched nothing.
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)] // mock_agent_lock serializes this family
+    async fn archiving_or_restoring_a_workspace_that_is_gone_reports_the_reason() {
+        let _lock = crate::remote::test_support::mock_agent_lock();
+        let _home = crate::remote::test_support::HomeGuard::new("catalog-gone-workspace");
+        crate::remote::test_support::init_store();
+        let _agent = crate::remote::test_support::ensure_mock_agent();
+
+        for command in ["archive_workspace", "restore_workspace"] {
+            let sink = crate::remote::test_support::RecordingSink::default();
+            execute(
+                &IncomingCmd {
+                    cmd_type: command.into(),
+                    workspace_id: "workspace-that-was-deleted".into(),
+                    ..Default::default()
+                },
+                &sink,
+            )
+            .await;
+            let (success, _, error) = sink.last();
+            assert!(
+                !success,
+                "{command} must not confirm a workspace it cannot load"
+            );
+            assert_eq!(
+                error.as_deref(),
+                Some("Workspace could not be loaded."),
+                "{command} carries the store's reason"
+            );
+        }
+    }
+
     /// A workspace is shelved and restored through the host's own functions, so
     /// the `kind='user'` rule and the running-member refusal are not restated
     /// here. What the client sees is the same `archived_at` its catalogue reads.
