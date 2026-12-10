@@ -1718,12 +1718,58 @@ the suite's real timing, not something this round schedules, and no assertion de
 body (68 rows, all inside the measured inline module) is fully hit: **self-cost 0**. Waivers 249 + arms 7
 = **256**; **1495** open.
 
-## Waived (256 rows, re-derived from `final27.info`)
+## 2026-12 round 28: what a projection keeps, and the fold kept for the next open
+
+**Two arms in the replay projection.** `DA:0` 1751 -> 1737, `replay.rs` closed **20** rows:
+
+- `479-488`, `490-491` — serving a *stored* run keeps its fold beside the journal, off the request, so the
+  next open does not fold the history again. Every earlier read of that path ran outside a tokio runtime,
+  so `Handle::try_current()` said no and the whole block was skipped while the four lines around it
+  (`477-478`, `492`) made the block look visited. A `#[tokio::test]` now opens a run whose live slot has
+  moved on, asserts the cache starts empty, waits for the kept fold to land, and compares the kept events
+  with the ones the reply served — "the same fold", not "a row exists".
+- `529`, `542`, `544`, `546-550` — `trim_projection`: reasoning text is blanked, a payload that is not a
+  JSON object is kept as it stands (both branches), and a tool row with an outcome loses only its captured
+  text while a legacy tool result keeps its text because the client parses the outcome out of it.
+
+**The blocking write's failure line is not reachable.** `489` is the `tracing::debug!` inside
+`if let Err(..)` around `store_run_snapshot_cache`, which takes no injectable store; `493` and `551` are
+braces whose neighbours on both sides read. W25 registers all three, with the falsifier that a store seam
+would light `489` and a 0/0 pair around a brace would mean code really did not run.
+
+**A round-27 defect, and a wrong reason stated there.** The r27 test drives the real `session` and `finish`
+phases, so it holds the process-wide `STEP` lock for as long as a maintenance step runs; the pre-existing
+probe in that module then read the *contention* reply, which for the session phase is byte-identical to
+"this session is busy", and failed intermittently. r27's stated reason — "create a real session and run
+`finish`" — was wrong about **which** coupling mattered: it is the lock, not the database. A module-local
+gate (`STEP_TESTS`, all three tests take it) fixes it, and another lane landed that gate first, so this
+round's commit keeps only the broadcaster tests.
+
+**Measurement, and what the race rows did.** `final28.info` reads `DA:0` **1737** over 99646 executable
+rows, `hit` 97909, 98.257 %. `replay.rs` closed 20 / opened 0; `database_maintenance.rs` opened 5
+`[17-21]` — exactly the race rows r27 disclosed, flipped back. With the module gate in place no test can
+hold the step while another probes, so **both** contention replies are now unreachable from the suite
+(measured: `17-21` read 0 while `10-12`, `41-44`, `47-56` read 1), and W24 grows from 4 to 9 rows. **This
+round's attributable count is 20**, and r27's stable gain was **17**, not the 22 it reported.
+
+**A waiver falsified by a landed test — pruned.** W21 (8 rows, `session_lifecycle.rs`'s post-barrier journal
+re-check) reads `missed=0` here: those rows now count 18 hits, so a landed test drives them and the waiver's
+premise is gone. That is the third time this ledger has had to withdraw a declaration instead of trusting
+it (`settings.rs` and `compaction_ops.rs` in round 22, W21 now), which is why the heading counts are
+re-derived from the lcov rather than accumulated.
+
+**Band.** `session_prompt.rs` closed 90 / opened 90, `run_control.rs` 5 / 5, `scheduler_queue.rs` 11 / 12 —
+pure line shifts from commits that landed between the two measurement trees; `rules.rs` closed 2,
+`paging.rs:661` opened. My tests live in `broadcaster/tests/journal_lifecycle.rs`, which `cargo llvm-cov`
+does not measure, so self-cost is structurally zero.
+
+## Waived (256 rows, re-derived from `final28.info`)
 
 The header number is no longer the sum of the `lines` column: it is what the two checkers read out of
-the lcov. `waiver-check.py` re-derives **245** dark rows across W1–W23 and `arms-check.py`
-re-derives **7** for the assertion-arm class (row 11), so 245 + 7 = **252** of 1774 `DA:0` rows are
-exempted on macOS and **1522** are open. Round 26 added no waiver: its nine rows were closed by a test.
+the lcov. `waiver-check.py` re-derives **249** dark rows (W1–W23 = 237, W24 = 9, W25 = 3) and
+`arms-check.py` re-derives **7** for the assertion-arm class (row 11), so 249 + 7 = **256** of 1737
+`DA:0` rows are exempted on macOS and **1481** are open. W21 was withdrawn this round because a landed
+test covers its eight rows. Round 26 added no waiver: its nine rows were closed by a test.
 Round 25 added W23 (1 row, the format probe behind a dead db
 worker) and closed 7 rows with a test. Round 24 added no waiver: its seven rows were closed by a test
 instead. Round 23 added W22 (8 rows, brace/continuation attribution); the three rows it deliberately
