@@ -3961,6 +3961,12 @@ not the result of running the delivered tree and classifier again. This round th
 before and after itself, on `1a4631ce7` and then on `443b74c90`, with rustc 1.99.1, macOS arm64,
 `HOME=target/test-home`, `ulimit -n 8192`, all `CARGO*` target overrides and `RUSTFLAGS` unset, and no
 ignored tests. Every quoted lcov was produced with `--repo` pointing at this worktree.
+The reproducibility artifacts are `target/cov37-before/{lib,all12}.{info,json}` and
+`target/cov37-final/{lib,all12}.{info,json}`; the complete suite logs are beside them, and the old-vs-new
+classifier controls are `target/cov37-before/*-oldclass.json` and
+`target/cov37-final/*-oldclass.json`. Recompute either current-classifier row with
+`python3 scripts/coverage/line-classes.py --default <after.info> --filter agent/src --repo
+/Users/geilige/future-os/.worktrees/cov2-agent37 --per-file --json <out.json>`.
 
 | reading | before | after | delta | coverage after |
 |---|---:|---:|---:|---:|
