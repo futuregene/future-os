@@ -9,8 +9,12 @@ main-thread driver `cargo llvm-cov -p futureos --test gui_main_thread_drive`. Th
 single target, so this is the whole crate's unit-test surface — there are no integration
 binaries beyond the driver.
 
-**Last measurement**: round 16 (2026-12-10) on branch `test/cov2-tauri7` at `800abdd89` + this
-round's tests — **560 → 551** `DA:0` (§12), both legs, `FUTUREOS_DRIVE_SETTLE_SECS=70` +
+**Last measurement**: round 17 (2026-12-10) on branch `test/cov2-tauri8` at `f886e62fe` + this
+round's test — **551 → 550** `DA:0` (§13), both legs, `FUTUREOS_DRIVE_SETTLE_SECS=70` +
+`FUTUREOS_DRIVE_RECOVERY_SECS=45`, and re-measured 550 by the machine gate. The 551 it starts from is
+round 16's `final.info` line for line (§13.1), so the delta is code. §13.2 corrects §12.5: the
+`tracing` field line is a region-attribution artifact (41 of the lane's 550, measured), not a disabled
+event. Round 16 (2026-12-10) read **560 → 551** (§12), both legs, `FUTUREOS_DRIVE_SETTLE_SECS=70` +
 `FUTUREOS_DRIVE_RECOVERY_SECS=45`. The 560 it starts from is round 15's `final.info` line for line
 (§12.1), so this delta is code; §11.1's fluctuation (the eight `agent_supervisor.rs` quit-path lines)
 was dark in both runs and cancels. Round 15 (2026-12-10) read **600 → 560** (§11) from a 600
@@ -1542,6 +1546,11 @@ accepted. The line moved 96 → 70 with the file; the row is unchanged.
 
 ### 12.5 `history_transfer.rs` 30 and `terminal/server.rs` 66 — a class, not thirty judgements
 
+> **Corrected by §13.2.** The class is real and the recipe below runs, but its conclusion is wrong:
+> with `debug` enabled the event *is* emitted and the field lines still count 0 — the mechanism is
+> region attribution through the uninstrumented `tracing` crate, so those lines are unmeasurable
+> (41 lane-wide, §13.3). Read §13.2 before acting on this section.
+
 `history_transfer.rs`'s 30 dark lines are almost entirely the **field expressions of `tracing`
 events**: 22-25 inside `prune_expired`'s `tracing::debug!`, 76-80 (`admission_failed`), 84-86
 (`admitted`), 103-105 (the `debug_span!`), 116-117 (`prepare_failed`, stage=read), 128-130
@@ -1593,3 +1602,148 @@ Lane total: **551** `DA:0` of 14 725 executable lines (**96.258 %**), from 560 /
 the same tree, same knob.
 
 Nothing in this round is pushed: the commits stay on `test/cov2-tauri7` for the supervisor to merge.
+
+## 13. Round 17 (2026-12-10) — the tracing field line is not a "disabled event", and 41 of the lane's lines are that shape
+
+Branch `test/cov2-tauri8`, cut `--no-track` from round 16's tip `f886e62fe` (still unmerged:
+`origin/dev-huichen` was at `5c119cf65`). Artifacts in `coverage/2026-12/tauri/r8/`: `before.info` /
+`final.info`, `measure.sh`, `gates.sh`, `da0diff.py` (text-aligned), `lanesum.py`, `da0ranges.py`,
+`classify-tracing.py` + `tracing-class.json`, `trace-region.txt`, and the logs named below.
+
+### 13.1 Baseline, and the first `before` that was not a measurement
+
+`before.info` on `f886e62fe` reads **551** `DA:0` of 14 725 executable lines (96.258 %) — line for
+line round 16's `final.info`, which is what cutting from that tip is for. Both legs exited 0.
+
+One earlier `before` at 04:10:03Z was **discarded for the reason §12.1 records**: this session edited
+`history_transfer.rs` while leg 2 was in flight, leg 2 recompiled the lib, and the headless leg exited
+101. The tell was again the executable-line count. The rule stands and was followed after that:
+nothing under `desktop/src-tauri` is touched while `measure.sh` runs; the test below was written
+*between* the pristine `before` and the `final`.
+
+### 13.2 §12.5's recipe works, its conclusion does not — measured, not argued
+
+§12.5 claimed the 30 `history_transfer.rs` lines were dark **because the events were disabled** and
+that enabling `debug` would light them. This round ran that recipe exactly: a child of the
+instrumented test binary with `future_logging::prepare(Component::Desktop, "0.0.0", true, false)`
+installed, `Profile::for_version` (`packages/logging/src/lib.rs:60-66`) selecting `Detailed` and the
+filter reaching `futureos_lib::commands::history_transfer` (`:68-82`, `:132` via `STATE.get_or_init`).
+
+The event **is emitted** — the child printed 31 DEBUG lines, including
+`event="history_transfer_retired" transfer_id=… reason="expired" age_ms=120000 total_bytes=2` — and
+`llvm-cov show` on the child's own profile (`trace-region.txt`) reads:
+
+```
+   22|      1|            tracing::debug!(event = "history_transfer_retired", transfer_id = id,
+   23|       |                window = %snapshot.owner, reason = "expired",
+   24|      0|                age_ms = snapshot.created.elapsed().as_millis() as u64,
+   25|      0|                total_bytes = snapshot.bytes.len());
+```
+
+Head counts 1, field lines count 0, with the values demonstrably formed. So the mechanism is **region
+attribution, not filtering**: `tracing`'s macro expands the field expressions into code inlined from an
+*uninstrumented* crate, and the region llvm-cov maps to those source lines is never incremented.
+Enabling the event cannot fix it and neither can `RUST_LOG`; a class the lane had been carrying as
+"drivable" is in fact **unmeasurable**. (The full suite agrees: the child case covered 36 lines of
+*test* code and **0** product lines, so it was reverted rather than kept.)
+
+### 13.3 The lane, classified by that measurement
+
+`classify-tracing.py` scans each file, masks string literals, balances parentheses forward from every
+`tracing::*!(` / `log::*!(` invocation, and asks of each dark line whether it falls inside such a span.
+On `before.info` (551 dark):
+
+| shape | lines |
+|---|---:|
+| `tracing` field continuation (unmeasurable, §13.2) | **41** |
+| `tracing`/`log` macro head (statement never reached — an ordinary arm) | 24 |
+| real code | 486 |
+
+By file (`tracing-class.json`): `agent_supervisor.rs` 19 field + 7 head, `commands/history_transfer.rs`
+18 field + 3 head, `commands/runs.rs` 2, `commands/threads.rs` 2. That reclassifies **65 of the lane's
+551** lines — 41 permanently, 24 as unentered statements — and it applies inside `lib.rs` and
+`terminal/server.rs` too, where field lines are part of those files' totals.
+
+### 13.4 What moved
+
+`da0diff.py` against `f886e62fe`: **cleared 1, newly dark 0** (551 → 550, 14 725 executable lines,
+96.265 %).
+
+- `commands/history_transfer.rs` 30 → **29**: `the_release_command_drops_only_the_callers_own_snapshot`
+  now releases the same descriptor twice. The second release finds the cache entry gone, so
+  `release_session_history_transfer` takes its `else` arm (`history_transfer.rs:307-309`) — the
+  `history_transfer_release_missing` head is counted, and the assertion is a contract a frontend needs:
+  unmount plus a user action can both release the same id, and the second must answer `Ok` rather than
+  a refusal the panel would surface. Executable lines did not move, so this is a covered-arm gain, not
+  a fixture gain.
+
+### 13.5 `commands/debug.rs` 8 = **C**
+
+23/25/26/27 and 105/107/108/109 are the `app.restart()` shims. `App::restart(&self)` is
+`tauri-2.12.7/src/app.rs:606-634`, declared `-> !`: it either re-execs the process (after
+`request_exit`) or, off the main thread, loops on `sleep(Duration::MAX)`. A child process therefore
+never returns to flush a `.profraw` — no test, in-process or re-exec'd, can count those lines. Control:
+the same file's non-restart commands *are* covered, so the shim is what blocks.
+
+### 13.6 `skills_bootstrap.rs` 240/273/301 = **C**
+
+These are the test fixtures' "restore the PATH we found" arms, which run only when the binary started
+with **no** `PATH` at all. The only re-exec helper available, `future_host::test_support::reexec_test`
+(`host/src/test_support.rs:39-69`), passes the parent's environment through verbatim — it can add or
+override variables but cannot delete one, and cargo's harness needs `PATH` to find the child. Control:
+`skills_bootstrap.rs:408` is a covered arm of the same fixture, so the fixture is instrumented and
+reachable.
+
+### 13.7 `terminal/server.rs` 66, grouped
+
+- **Product failure arms — C.** 140-142 (`TcpListener::from_std` on a listener we just bound), 149 (the
+  accept semaphore is never closed), 157 (`SERVER.get()` inside the accept task is `None` only before
+  the cell is filled), 163-168 (transient accept error, `EMFILE`/`ECONNABORTED`), 512-513 (`activate()`
+  returns `None` for an attachment that had already exited), 539-545 (lagged or closed event stream),
+  555/559 (the viewer's socket dies mid-write), 724 (a request line the parser rejects). Each needs an
+  OS- or peer-level failure the harness does not produce; the positive control for the *shape* is the
+  covered sibling at 522-527, the same `send` failure on the exit frame.
+- **Test-fixture arms — W-fixture.** 1175, 1229, 1390-1401, 1805, 1953, 2006-2051, 2080-2117, 2678,
+  2693-2707: the in-file client that drives the server, on frame shapes (a text frame, a 126/127-length
+  frame) its own suite never sends. Driving them means teaching the fixture to emit those frames —
+  coverage of test code, with no assertion about the product.
+- **553 is covered this run** (`break;` after a failed write to a terminal that has gone away): the ±1
+  line §2.5 and §11.1 track, whose state co-varies with the quit-path fluctuation (§13.1), which is why
+  the lane reads 66 here and 67 there.
+
+### 13.8 Carried forward unchanged
+
+`update_journal.rs` 9 (170-173 `flock` `EOPNOTSUPP`; 237/284 block terminators; 419's order wall — any
+shape that breaks `write_json_atomic(<root>/latest.json)` first breaks `read_latest` or `tempdir_in`;
+281; 855's Windows half), `commands/remote.rs` 5 (29-33 unclassified local failures against the covered
+degraded case at 461-475; 150-151 an opener closure all four callers refuse before), `main.rs` 3 (25
+Linux-only helper success, 35 privileged worker success, 61 `run()` returning `Ok`), `app.rs` 7 (§12.3:
+concrete `AppHandle`, E0277 against `MockRuntime`), `update.rs` 172 and `update_adapters.rs` 7 (§11.5,
+needs `.app`-shaped `current_exe()`), `agent_supervisor.rs` 116 (§10.4; the `future_host` accessor
+proposal in §11.4 still awaits a campaign decision and **no fourth seam was added**), `remote_peer.rs`
+21 still **OPEN** for the host lane (§11.5: `mock_agent_lock` + `script_mock_agent` + a forwarded
+`get_session_entries` still aborts with `thread 'tokio-rt-worker' has overflowed its stack`).
+
+### 13.9 Gates
+
+`gates.sh` on this tree (`gates.log`): `cargo fmt -p futureos --check` 0; `cargo clippy -p futureos
+--all-targets --features test-support -- -D warnings` 0; the same with `--no-default-features
+--features test-support` 0; `cargo test -p futureos --lib --features test-support` **399 passed / 0
+failed** (68.3 s); `--no-default-features` **27 passed / 0 failed**; driver 0. The lib count stays 399
+because this round extended an existing case instead of adding one.
+
+### 13.10 What is still not measured
+
+`update.rs` 172, `agent_supervisor.rs` 116, `terminal/server.rs` 66, `lib.rs` 43,
+`commands/history_transfer.rs` 29, `commands/remote_peer.rs` 21, `skills_bootstrap.rs` 11,
+`commands/update_journal.rs` 9, `commands/files.rs` 8, `commands/debug.rs` 8, `desktop_shutdown.rs` 7,
+`commands/update_adapters.rs` 7, `commands/app.rs` 7, `commands/update_recovery.rs` 5,
+`commands/remote.rs` 5, and the single-digit files.
+
+**Of those 550, 41 are field continuations that no test can move (§13.2-13.3)**; the rest are grouped
+as above.
+
+Lane total: **550** `DA:0` of 14 725 executable lines (**96.265 %**), from 551 on the same tree, same
+knob.
+
+Nothing in this round is pushed: the commit stays on `test/cov2-tauri8` for the supervisor to merge.
