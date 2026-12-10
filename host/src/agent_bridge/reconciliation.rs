@@ -1656,6 +1656,97 @@ mod settled_run_tests {
         );
     }
 
+    /// The scan costs one `get_state` per call, so it must not pay for calls it
+    /// cannot use: a conversation with nothing running is answered from the
+    /// store alone, and an Agent that cannot be reached leaves every row exactly
+    /// as it was rather than settling rows on an absence it never observed.
+    #[tokio::test]
+    async fn a_quiet_conversation_and_an_unreachable_agent_settle_nothing() {
+        let home = TestHome::new("settle-queued-quiet");
+        let workspace = seed_workspace(home.path(), "ws");
+        let quiet = seed_thread(&workspace.id, Some("sess-quiet"));
+        let mock = mock_agent();
+
+        settle_queued_runs("sess-quiet", &quiet.id).await;
+        assert!(
+            mock.requests_of("get_state").is_empty(),
+            "nothing is running, so the Agent is not asked: {:?}",
+            mock.requests_of("get_state")
+        );
+
+        // Now with a row that is not terminal, but no Agent listening: the scan
+        // gives up quietly. Settling here would report a run the Agent may still
+        // own as finished.
+        let unreached = seed_thread(&workspace.id, Some("sess-unreached"));
+        let queued = seed_run(&unreached.id);
+        let previous = break_home();
+        settle_queued_runs("sess-unreached", &unreached.id).await;
+        restore_home(previous);
+        let record = store::get_run(&queued.id)
+            .expect("get run")
+            .expect("exists");
+        assert_eq!(
+            record.status, "running",
+            "an unreachable Agent is not evidence that the prompt died"
+        );
+    }
+
+    /// A queued prompt the Agent answers with `cancelled` or `failed` never ran,
+    /// and the reader is owed the reason it did not: the Agent's own wording when
+    /// it gave one, and the queue's plain sentence when it did not. An ack that
+    /// names no run belongs to nobody and must not stop the scan.
+    #[tokio::test]
+    async fn a_dropped_prompt_carries_the_agents_reason_or_the_queues_own() {
+        let home = TestHome::new("settle-queued-reasons");
+        let workspace = seed_workspace(home.path(), "ws");
+        let thread = seed_thread(&workspace.id, Some("sess-reasons"));
+        let dropped = seed_run(&thread.id);
+        let broken = seed_run(&thread.id);
+        let explained = seed_run(&thread.id);
+        let unnamed = seed_run(&thread.id);
+        let mock = mock_agent();
+        mock.push_data(
+            "get_state",
+            serde_json::json!({
+                "recentTerminalAcks": [
+                    {"runId": dropped.id, "state": "cancelled"},
+                    {"runId": broken.id, "state": "failed"},
+                    {"runId": explained.id, "state": "failed", "reason": "provider down"},
+                    {"state": "cancelled", "reason": "no run identity"}
+                ]
+            }),
+        );
+
+        settle_queued_runs("sess-reasons", &thread.id).await;
+
+        let record = |id: &str| store::get_run(id).expect("get run").expect("exists");
+        let dropped = record(&dropped.id);
+        assert_eq!(dropped.status, "cancelled");
+        assert_eq!(
+            dropped.error_message.as_deref(),
+            Some("Removed from the send queue."),
+            "a cancellation without a reason still says what happened"
+        );
+        let broken = record(&broken.id);
+        assert_eq!(broken.status, "failed");
+        assert_eq!(
+            broken.error_message.as_deref(),
+            Some("Future Agent could not queue this message."),
+            "a failure without a reason still says what happened"
+        );
+        let explained = record(&explained.id);
+        assert_eq!(
+            explained.error_message.as_deref(),
+            Some("Future Agent could not queue this message (provider down)."),
+            "the Agent's own reason travels with the failure"
+        );
+        assert_eq!(
+            record(&unnamed.id).status,
+            "running",
+            "an ack naming no run settles nothing — and does not stop the scan"
+        );
+    }
+
     /// An ack whose state this build does not know is not folded into any of the
     /// four it does: a newer Agent naming a fifth outcome must leave the row
     /// where it is, to be settled once both ends agree on what it means.
