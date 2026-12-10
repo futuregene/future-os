@@ -151,8 +151,12 @@ Phone-side (Android / iOS) post-pairing experience:
   registration exists — regardless of connection, credential, or revocation
   state — the paired page with the Desktop Header is entered stably, with
   connection status updating in the background; only with no registration at
-  all does the scan page appear. The paired management page can add a new scan;
-  the scan page only offers back, no reverse-jump button.
+  all does the scan page appear. A phone with machines always has one *open* (a
+  stale or missing selection moves to the first machine left), because every
+  page behind the app reads one: "no machine selected" is a chooser with no back
+  affordance, and that is not a state a phone holding machines should sit in.
+  The paired management page can add a new scan; the scan page only offers back,
+  no reverse-jump button.
 - **Sessions**: view the desktop's online status and session list, create or
   continue desktop conversations, rename supported.
 - **Conversations**: stream replies, thinking, and tool execution; handle
@@ -1913,7 +1917,7 @@ unchanged.
 | Desktop lifecycle | a single `Supervisor` owns user intent, access generations, the active runtime, retry budgets, and the background task group; stop/sleep cancel uniformly; initial connection and renewal share candidate build and readiness install; wake recovery reports yellow only while tasks run | stop vs readiness interleaving, sleep-wake, brief offline, gateway restart, both ends' renewal |
 | Mobile connection | a single connection attempt; first/manual connect limited to 20 seconds; post-success auto-recovery uses ±20% jitter backoff limited to 3 minutes; explicit Desktop-disconnect notices stop retries; business requests uniformly pass the ready/desktop-available gate | foreground/background, system pickers, network switches, the 20-second and 3-minute boundaries, late recovery not crossing an active stop |
 | Status display | Desktop and phone both produce `level`, `customerState`, `action`, `supportCode` once via a pure conversion layer; green/yellow/red consistent; the phone Header, status popover, frozen lists/sessions, and standalone status page reuse the same result | fixed slots without flicker; status, reason, remedy, and actions consistent; raw errors only in the console |
-| Pairing and unbind | HTTP has deadlines; credential double-slot commit compatible with old versions; startup routing keys on the Desktop registration rather than credential validity; revocation/corruption keeps the registration and shows pairing invalid; only explicit unpair deletes; cloud revocation keeps persistent compensation | offline unbind, process interruption, re-pairing, no jump to the scan page on first screen after revocation, cross-environment compensation not misfiring |
+| Pairing and unbind | HTTP has deadlines; credential double-slot commit compatible with old versions; startup routing keys on the Desktop registration rather than credential validity, and a phone with machines always has one open (a stale or missing selection moves to the first machine left, never back to the chooser with no back affordance); revocation/corruption keeps the registration and shows pairing invalid; only explicit unpair deletes; cloud revocation keeps persistent compensation | offline unbind, process interruption, re-pairing, no jump to the scan page on first screen after revocation, cross-environment compensation not misfiring |
 | Commands and the pending-send queue | handshake challenges do not revoke each other, with expiry and count caps; commands keep single-flight and persistent prompt receipts; new phone commands and persistent pending-send records carry access identity, and unaccepted operations of an old identity do not auto-execute across stop/restart | lost receipts, Desktop reopen, legacy pending-send record upgrades; accepted ones only query receipts, unaccepted ones keep drafts for the user to resend |
 | Catalog sync | the same source builds handshake/query/push snapshots, serially assigning `(epoch, revision)`; all visible fields participate in version judgment; the phone verifies by handshake source and commits uniformly; read failures do not publish an empty catalog | old pushes/late queries do not regress, re-pairing does not backfill, field updates and a truly empty catalog are both reachable |
 | Timeline and recovery | fixed replay watermark and event-cursor paging; legacy offset replay compatible; a unified mobile recovery entry; the real-time wait queue over-limit converts to persistent replay; catalog domains offer idle/syncing/ready/failed, the timeline keeps existing sync phases | streaming interruption, missed end events, new events during paging, long offline and large event volumes |

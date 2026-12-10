@@ -10,6 +10,7 @@ import { markShareLanded } from "../../share/shareInbox";
 const mockRemote: {
   phase: string;
   credentials: { pairId: string } | null;
+  activeDesktopId: string | null;
   desktops: { desktopId: string; pairId: string }[];
   connectionPresentation: { level: string };
   selectedSessionId: string;
@@ -17,6 +18,7 @@ const mockRemote: {
 } = {
   phase: "ready",
   credentials: { pairId: "pair" },
+  activeDesktopId: "desktop",
   desktops: [{ desktopId: "desktop", pairId: "pair" }],
   connectionPresentation: { level: "connected" },
   selectedSessionId: "",
@@ -90,21 +92,46 @@ test("a pairing the desktop ended keeps the app on its list, not the scan screen
   }
 });
 
-test("opens the desktop picker when pairings exist without an active credential", () => {
+// The machine is still selected and registered, but this phone holds no usable
+// credential for it (the pairing ended, the credential was wiped, the first read
+// failed). That used to render the startup chooser — a page whose rows are a
+// choice rather than a way back, with no back arrow — so the reader could not
+// get back into the app at all. The app's own pages are where that belongs: the
+// list says what happened and offers the way out.
+test("a selected machine without a credential stays inside the app", () => {
   mockRemote.credentials = null;
   let tree!: ReactTestRenderer;
   act(() => { tree = create(createElement(App)); });
-  expect(tree.root.findAllByType(DesktopsScreen)).toHaveLength(1);
-  expect(tree.root.findAllByType(SessionsScreen)).toHaveLength(0);
-  expect(tree.root.findAllByType(PairingScreen)).toHaveLength(0);
-  expect(tree.root.findByType(DesktopsScreen).props.onBack).toBeUndefined();
-  act(() => tree.unmount());
-  mockRemote.credentials = { pairId: "pair" };
+  try {
+    expect(tree.root.findAllByType(SessionsScreen)).toHaveLength(1);
+    expect(tree.root.findAllByType(DesktopsScreen)).toHaveLength(0);
+    expect(tree.root.findAllByType(PairingScreen)).toHaveLength(0);
+  } finally {
+    act(() => tree.unmount());
+    mockRemote.credentials = { pairId: "pair" };
+  }
+});
+
+test("opens the desktop picker only when no machine is selected", () => {
+  mockRemote.activeDesktopId = null;
+  let tree!: ReactTestRenderer;
+  act(() => { tree = create(createElement(App)); });
+  try {
+    expect(tree.root.findAllByType(DesktopsScreen)).toHaveLength(1);
+    expect(tree.root.findAllByType(SessionsScreen)).toHaveLength(0);
+    expect(tree.root.findAllByType(PairingScreen)).toHaveLength(0);
+    expect(tree.root.findByType(DesktopsScreen).props.onBack).toBeUndefined();
+  } finally {
+    act(() => tree.unmount());
+    mockRemote.activeDesktopId = "desktop";
+  }
 });
 
 test("opens pairing only when there are no saved desktops", () => {
   const desktops = mockRemote.desktops;
+  const active = mockRemote.activeDesktopId;
   mockRemote.credentials = null;
+  mockRemote.activeDesktopId = null;
   mockRemote.desktops = [];
   let tree!: ReactTestRenderer;
   act(() => { tree = create(createElement(App)); });
@@ -112,6 +139,7 @@ test("opens pairing only when there are no saved desktops", () => {
   expect(tree.root.findAllByType(DesktopsScreen)).toHaveLength(0);
   act(() => tree.unmount());
   mockRemote.credentials = { pairId: "pair" };
+  mockRemote.activeDesktopId = active;
   mockRemote.desktops = desktops;
 });
 
