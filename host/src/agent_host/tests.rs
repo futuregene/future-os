@@ -882,6 +882,14 @@ fn the_host_reads_its_own_progress_and_only_detaches_what_it_merely_attached_to(
     assert!(host.detach_attached());
     assert_eq!(host.phase(), Phase::Stopped);
     assert_eq!(host.yield_reason(), None);
+
+    // The same state read through the two accessors the supervisor uses: a host
+    // that owns nothing answers "not mine" — never "idle" — and the reading
+    // carries no snapshot, so a deadline-killed stop cannot be talked into
+    // draining an Agent this host does not own. Both are one look at the same
+    // state, which is why the pair is asserted together.
+    assert_eq!(host.owned_work(), OwnedWork::NotOwned);
+    assert_eq!(host.owned_work_reading(), (OwnedWork::NotOwned, None));
 }
 
 /// The idle-update reservation is the last step before a stop: it closes idle
