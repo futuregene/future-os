@@ -2010,6 +2010,10 @@ in the working tree): **cleared 15, newly dark 0**, 544 → 529 of **14 864** ex
 lines and macro heads are unchanged (41/23) — this round moved only real code, which is what a round
 that drives production wrappers should look like.
 
+Measured **twice** on this tree (07:13Z and 07:26Z, each a full two-leg run from fresh profiles): both
+read 529 / 14 864, and both `da0diff`s read cleared 15 / newly dark 0. The second run is the one
+`final.info` holds — it followed the round's last source edit (§16.7).
+
 The one line in that table that is not this round's work is `terminal/server.rs:553`: it was dark in
 `before.info` and covered in `final.info` on unchanged code, which is the ±1 interleaving §2.5/§11.1
 track. Counting it as progress would be the mistake §11.1 already corrected once, so the code-only
@@ -2124,8 +2128,15 @@ first, then answered:
 `bash coverage/2026-12/tauri/gates.sh` (this round's copy in `r11/`): fmt, clippy gui, clippy headless,
 `test-gui` **402 passed**, `test-headless` **27 passed**, and the driver — all six `exit=0`
 (`gates.log`). The suite is one case above round 19's 401:
-`present_host_event_via_routes_through_a_caller_supplied_handle`. Machine gate:
-`bash coverage/2026-12/tauri/verify-round.sh coverage/2026-12/tauri/r11 544 529 14864`.
+`present_host_event_via_routes_through_a_caller_supplied_handle`.
+
+The gates recorded there are the ones that ran **after** this round's last source edit: the installed-
+app knob's two constants carry `#[cfg(feature = "test-support")]`, because without it a
+default-feature `cargo clippy --all-targets -- -D warnings` sees them as dead code — measured by
+running clippy both ways (clean now, and the default-feature run is the one that would have failed).
+The lane was re-measured after that edit, which is the `final.info` quoted above.
+
+Machine gate: `bash coverage/2026-12/tauri/verify-round.sh coverage/2026-12/tauri/r11 544 529 14864`.
 
 ### 16.8 What is still not measured
 
