@@ -346,4 +346,59 @@ mod tests {
             "active"
         );
     }
+
+    #[tokio::test]
+    async fn the_conversation_on_screen_is_never_archived() {
+        let _home = crate::auth_store::test_support::HomeGuard::new("auto-archive-foreground");
+        crate::store::initialize_app_store().unwrap();
+        let now = crate::store::now_millis();
+        let long_idle = now - 31 * 24 * 60 * 60 * 1000;
+        let mut ids = Vec::new();
+        for title in ["on-screen", "behind"] {
+            let created = crate::store::create_thread(crate::store::CreateThreadInput {
+                mode: "chat".into(),
+                title: Some(title.into()),
+                workspace_id: None,
+                workspace_path: None,
+                workspace_name: None,
+                agent_session_id: Some(format!("{title}-session")),
+            })
+            .unwrap();
+            crate::store::record_thread_message_activity(&created.id, long_idle).unwrap();
+            ids.push(created.id);
+        }
+
+        // The desktop announces the conversation a person is looking at; the
+        // sweep must leave the one on screen alone however idle it is.
+        crate::store::update_app_settings(crate::store::UpdateAppSettingsInput {
+            auto_archive_enabled: Some(true),
+            ..Default::default()
+        })
+        .unwrap();
+        set_foreground_thread(Some(ids[0].clone()));
+        let mock = crate::agent_bridge::test_support::mock_agent();
+        for _ in 0..4 {
+            mock.push_data(
+                "list_streaming_sessions",
+                serde_json::json!({"sessionIds": []}),
+            );
+        }
+        let report = auto_archive_now().await.unwrap();
+        assert_eq!(
+            report.archived_trees, 1,
+            "only the conversation behind the screen is archived"
+        );
+        assert_eq!(
+            crate::store::get_thread(&ids[0]).unwrap().unwrap().status,
+            "active"
+        );
+        assert_eq!(
+            crate::store::get_thread(&ids[1]).unwrap().unwrap().status,
+            "archived"
+        );
+
+        // A headless host never announces one, and the slot must not leak.
+        set_foreground_thread(None);
+        assert_eq!(foreground_thread_id(), None);
+    }
 }

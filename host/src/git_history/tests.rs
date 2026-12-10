@@ -958,3 +958,37 @@ fn a_pipe_past_the_limit_is_drained_marked_and_cut_at_the_limit() {
         "the kept prefix is the input's own bytes"
     );
 }
+
+/// A commit id that is well-formed but unknown to this repository is refused as
+/// an error, not answered with an empty detail a reader would draw as a commit
+/// with no message and no files.
+#[test]
+fn a_well_formed_id_this_repository_does_not_have_is_an_error() {
+    let repo = Repo::new();
+    repo.commit("base");
+    let unknown = "a".repeat(40);
+    let error = detail(&repo.path().display().to_string(), &unknown)
+        .expect_err("an unknown commit must not read as an empty detail");
+    assert!(
+        !error.to_string().is_empty(),
+        "the failure carries git's own words, not a bare status"
+    );
+}
+
+/// A repository with no commits at all is a page with no rows: the reader is
+/// told there is no history yet, rather than shown the error git prints when
+/// asked to walk a branch that does not exist.
+#[test]
+fn a_repository_without_commits_reads_as_an_empty_page() {
+    let repo = Repo::new();
+    let listing = list(&repo.path().display().to_string(), "")
+        .expect("an empty repository is a page with no rows, not a failure");
+    assert!(listing.is_repo, "the directory is a repository");
+    assert!(listing.commits.is_empty(), "{:?}", listing.commits);
+    assert!(
+        listing.cursor.is_empty(),
+        "nothing to continue from, so no cursor: {:?}",
+        listing.cursor
+    );
+    assert!(!listing.truncated, "an empty page is not a truncated one");
+}

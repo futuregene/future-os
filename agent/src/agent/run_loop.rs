@@ -8885,4 +8885,676 @@ mod tests {
             "one input, two policies: the automatic null-checkpoint receipt plus the recovery's own"
         );
     }
+
+    /// A closed fusion run ends by *delivering* the moderator's answer, not by
+    /// asking the model again.
+    ///
+    /// The parent's only tool is `fusion`, which makes the run "closed": once the
+    /// tools execute, the answer the tool returned *is* the answer of the whole run.
+    /// Delivering it as a fresh assistant message -- with its own streamed block and
+    /// its `fusion_delivery` provenance -- is what lets a client render one coherent
+    /// answer instead of a tool result followed by a second model turn (which the
+    /// moderator has no say in and which would cost a second request).
+    ///
+    /// Both storage shapes are exercised because the message bracket is the one part
+    /// of the delivery a legacy session cannot express: with no entry to bind the
+    /// block to, `MessageStart`/`MessageEnd` must not be emitted at all.
+    #[tokio::test]
+    async fn a_closed_fusion_run_delivers_the_moderator_answer_as_its_own_turn() {
+        fn moderator_answer(
+            _args: serde_json::Value,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = anyhow::Result<String>> + Send>>
+        {
+            Box::pin(async move {
+                Ok(serde_json::json!({
+                    "status": "completed",
+                    "has_conclusion": true,
+                    "final_answer": "ship parser A",
+                    "fusion_run_id": "disc-1",
+                })
+                .to_string())
+            })
+        }
+
+        for segmented in [false, true] {
+            let home = tempfile::tempdir().unwrap();
+            let work = tempfile::tempdir().unwrap();
+            let workspace = work.path().to_path_buf();
+            let provider = ScriptedProvider::new(vec![Script::Events(vec![
+                ev_toolcall_start(0, "c1", "fusion", "{}"),
+                ev_toolcall_end(),
+                ev_stop(),
+            ])]);
+            let mut loop_ = Loop::new(provider, "mock");
+            loop_.tools = vec![crate::types::AgentTool {
+                def: crate::types::ToolDef {
+                    tool_type: "function".into(),
+                    function: crate::types::FunctionDef {
+                        name: "fusion".into(),
+                        description: String::new(),
+                        parameters: serde_json::json!({}),
+                    },
+                },
+                handler: moderator_answer,
+                guidelines: vec![],
+            }];
+            loop_.fusion_context = Some(crate::fusion::ContextScope::Parent {
+                parent: future_fusion::Parent {
+                    database_id: "db-1".into(),
+                    session_id: "session-1".into(),
+                    run_id: "run-1".into(),
+                    tool_call_id: String::new(),
+                },
+                parent_request: None,
+                user_images: std::sync::Arc::new(future_fusion::UserImages::default()),
+                answer_only: true,
+                workspace: workspace.clone(),
+                store: future_fusion::Store::open(home.path()).unwrap(),
+                sandbox: std::sync::Arc::new(crate::sandbox::ResolvedSandbox::disabled(
+                    &workspace.to_string_lossy(),
+                )),
+                cancelled: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            });
+
+            let texts = std::sync::Arc::new(parking_lot::Mutex::new(Vec::new()));
+            let events = std::sync::Arc::new(parking_lot::Mutex::new(Vec::new()));
+            let ctx = StreamContext {
+                segmented_storage: segmented,
+                ..Default::default()
+            };
+            let (answer, messages) = loop_
+                .run_streaming_with_messages(
+                    user_messages("hi"),
+                    &ctx,
+                    {
+                        let texts = texts.clone();
+                        move |text| texts.lock().push(text)
+                    },
+                    {
+                        let events = events.clone();
+                        move |event| events.lock().push(event)
+                    },
+                    None,
+                )
+                .await
+                .unwrap();
+
+            assert_eq!(
+                answer, "ship parser A",
+                "the run ends with the tool's answer, not with a second model turn (segmented={segmented})"
+            );
+            assert_eq!(
+                *texts.lock(),
+                vec!["ship parser A".to_string()],
+                "the answer is published as the run's text exactly once (segmented={segmented})"
+            );
+
+            let events = events.lock();
+            let block = "fusion-answer";
+            assert!(
+                events.iter().any(|e| matches!(
+                    e,
+                    RunEvent::Model(ModelStreamEvent::TextStart { id }) if id == block
+                )),
+                "the answer opens its own block (segmented={segmented})"
+            );
+            assert!(
+                events.iter().any(|e| matches!(
+                    e,
+                    RunEvent::Model(ModelStreamEvent::TextDelta { id, text })
+                        if id == block && text == "ship parser A"
+                )),
+                "the whole answer streams into that block (segmented={segmented})"
+            );
+            assert!(
+                events.iter().any(|e| matches!(
+                    e,
+                    RunEvent::Model(ModelStreamEvent::TextEnd { id }) if id == block
+                )),
+                "the block is closed (segmented={segmented})"
+            );
+            let text_end = events
+                .iter()
+                .position(|e| {
+                    matches!(
+                        e,
+                        RunEvent::Model(ModelStreamEvent::TextEnd { id }) if id == block
+                    )
+                })
+                .expect("the answer's block ends");
+            if segmented {
+                // The tool-call turn has a message bracket of its own, so only the
+                // answer's own bracket is asserted here: it closes right after the
+                // answer's block, and it is complete.
+                assert!(
+                    matches!(
+                        events.get(text_end + 1),
+                        Some(RunEvent::MessageEnd { complete: true, .. })
+                    ),
+                    "the answer's message is closed immediately after its block, as a complete message"
+                );
+                assert!(
+                    events[..text_end]
+                        .iter()
+                        .any(|e| matches!(e, RunEvent::MessageStart { .. })),
+                    "the answer's message is opened before its block"
+                );
+            } else {
+                let brackets = |m: fn(&RunEvent) -> bool| events.iter().filter(|e| m(e)).count();
+                assert_eq!(
+                    (
+                        brackets(|e| matches!(e, RunEvent::MessageStart { .. })),
+                        brackets(|e| matches!(e, RunEvent::MessageEnd { .. }))
+                    ),
+                    (0, 0),
+                    "a legacy session has no entry to bind, so it gets no message bracket at all"
+                );
+            }
+
+            let delivered = messages
+                .last()
+                .expect("the answer is appended to the context");
+            assert_eq!(delivered.role, "assistant");
+            assert_eq!(delivered.text(), "ship parser A");
+            let provenance = delivered
+                .metadata
+                .as_ref()
+                .and_then(|m| m.get("fusion_delivery"))
+                .expect("the delivered answer carries its provenance");
+            assert_eq!(provenance["origin"], "moderator_answer");
+            assert_eq!(provenance["fusion_run_id"], "disc-1");
+            assert_eq!(
+                provenance["additional_model_request"], false,
+                "delivering the answer must not claim it cost another model request"
+            );
+            assert_eq!(provenance["version"], 1);
+        }
+    }
+
+    /// The control for the delivery test above.
+    ///
+    /// Both of its assertions are about a *delivery* that must happen; without
+    /// this test they would also pass for a loop that delivers the tool result
+    /// unconditionally, whatever the moderator concluded. Here the tool answers
+    /// without a conclusion, so the run must fall through to the moderator's own
+    /// next turn instead of publishing an answer.
+    #[tokio::test]
+    async fn a_fusion_tool_without_a_conclusion_falls_through_to_the_next_turn() {
+        fn unfinished_answer(
+            _args: serde_json::Value,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = anyhow::Result<String>> + Send>>
+        {
+            Box::pin(async move {
+                Ok(serde_json::json!({
+                    "status": "running",
+                    "has_conclusion": false,
+                    "fusion_run_id": "disc-1",
+                })
+                .to_string())
+            })
+        }
+
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let workspace = work.path().to_path_buf();
+        let provider = ScriptedProvider::new(vec![
+            Script::Events(vec![
+                ev_toolcall_start(0, "c1", "fusion", "{}"),
+                ev_toolcall_end(),
+                ev_stop(),
+            ]),
+            Script::Events(vec![ev_text("the moderator's own summary"), ev_stop()]),
+        ]);
+        let mut loop_ = Loop::new(provider, "mock");
+        loop_.tools = vec![crate::types::AgentTool {
+            def: crate::types::ToolDef {
+                tool_type: "function".into(),
+                function: crate::types::FunctionDef {
+                    name: "fusion".into(),
+                    description: String::new(),
+                    parameters: serde_json::json!({}),
+                },
+            },
+            handler: unfinished_answer,
+            guidelines: vec![],
+        }];
+        loop_.fusion_context = Some(crate::fusion::ContextScope::Parent {
+            parent: future_fusion::Parent {
+                database_id: "db-1".into(),
+                session_id: "session-1".into(),
+                run_id: "run-1".into(),
+                tool_call_id: String::new(),
+            },
+            parent_request: None,
+            user_images: std::sync::Arc::new(future_fusion::UserImages::default()),
+            answer_only: true,
+            workspace: workspace.clone(),
+            store: future_fusion::Store::open(home.path()).unwrap(),
+            sandbox: std::sync::Arc::new(crate::sandbox::ResolvedSandbox::disabled(
+                &workspace.to_string_lossy(),
+            )),
+            cancelled: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        });
+
+        let events = std::sync::Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let ctx = StreamContext {
+            segmented_storage: true,
+            ..Default::default()
+        };
+        let (answer, messages) = loop_
+            .run_streaming_with_messages(
+                user_messages("hi"),
+                &ctx,
+                noop_on_text,
+                {
+                    let events = events.clone();
+                    move |event| events.lock().push(event)
+                },
+                None,
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(
+            answer, "the moderator's own summary",
+            "an unfinished consultation continues with the moderator's own turn"
+        );
+        let events = events.lock();
+        assert!(
+            !events.iter().any(|e| matches!(
+                e,
+                RunEvent::Model(ModelStreamEvent::TextDelta { id, .. }) if id == "fusion-answer"
+            )),
+            "nothing is delivered under the delivery block's identity"
+        );
+        let last = messages.last().expect("the run produced a message");
+        assert!(
+            last.metadata
+                .as_ref()
+                .and_then(|m| m.get("fusion_delivery"))
+                .is_none(),
+            "the moderator's own turn is not marked as a delivered answer"
+        );
+    }
+    /// A cut mid-tool-call still has to close every call out.
+    ///
+    /// When the output budget is spent *while tool calls are being streamed*, the
+    /// run continues with another request -- but those calls were never executed and
+    /// their arguments may be partial. Every tool_call_id must still get a result or
+    /// the continuation request is rejected (HTTP 400), so the calls are answered
+    /// with a note saying they were skipped. The same note goes to the client, which
+    /// renders a failed-but-not-soft-failed tool row rather than a spinner that never
+    /// resolves.
+    ///
+    /// The handler must not run: the calls were not executed, and saying so while
+    /// executing them anyway would be the worst of both readings.
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn a_tool_call_cut_by_the_output_limit_is_closed_out_unexecuted() {
+        let provider = ScriptedProvider::new(vec![
+            Script::Events(vec![
+                ev_text("prefix"),
+                ev_toolcall_start(0, "call-cut", "cut_tool", "{\"partial\":"),
+                ev_toolcall_end(),
+                ModelStreamEvent::Finish {
+                    reason: FinishReason::Length,
+                    usage: None,
+                },
+            ]),
+            Script::Events(vec![ev_text(" suffix"), ev_stop()]),
+        ]);
+        // Keep the default retry budget: the continuation switch is gated on
+        // `output_continuation && (fusion_inner || max_retries > 0)`, so zeroing it
+        // here would disable the very continuation under test.
+        let mut loop_ = Loop::new(provider, "mock").with_output_continuation(true);
+        loop_.tools = vec![crate::types::AgentTool {
+            def: crate::types::ToolDef {
+                tool_type: "function".into(),
+                function: crate::types::FunctionDef {
+                    name: "cut_tool".into(),
+                    description: "must not run".into(),
+                    parameters: serde_json::json!({}),
+                },
+            },
+            // Never invoked: the run is asserted to skip the call. If it were
+            // invoked, the execute path would emit this handler's output with
+            // `error: None`, which the single-event assertion below rules out.
+            handler: answered_fusion_tool,
+            guidelines: vec![],
+        }];
+
+        let events = std::sync::Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let (answer, messages) = loop_
+            .run_streaming_with_messages(
+                user_messages("hi"),
+                &StreamContext::default(),
+                noop_on_text,
+                {
+                    let events = events.clone();
+                    move |event| events.lock().push(event)
+                },
+                None,
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(
+            answer, "prefix suffix",
+            "the continuation completes the answer the cut interrupted"
+        );
+
+        let note = "[Tool execution skipped — cut_tool was not executed because output limit reached (continuing)]";
+        let events = events.lock();
+        let finishes: Vec<_> = events
+            .iter()
+            .filter_map(|e| match e {
+                RunEvent::ToolExecutionFinished {
+                    name,
+                    output,
+                    error,
+                    exit_code,
+                    is_soft_fail,
+                    ..
+                } if name == "cut_tool" => {
+                    Some((output.clone(), error.clone(), *exit_code, *is_soft_fail))
+                }
+                _ => None,
+            })
+            .collect();
+        // Exactly one finish, and it says "skipped". An executed call would instead
+        // emit its handler's output with `error: None`, and emitting both would leave
+        // a client with a spinner that resolves twice.
+        assert_eq!(
+            finishes.len(),
+            1,
+            "the skipped call produces exactly one client-visible finish"
+        );
+        let finished = finishes.into_iter().next().unwrap();
+        assert_eq!(finished.0, note);
+        assert_eq!(
+            finished.1.as_deref(),
+            Some(note),
+            "the client is told the call was skipped, not that it succeeded"
+        );
+        assert_eq!(finished.2, None, "nothing ran, so there is no exit code");
+        assert_eq!(
+            finished.3, None,
+            "a skipped call is not a soft failure: soft failure invites a retry"
+        );
+
+        let placeholder = messages
+            .iter()
+            .find(|m| m.role == "tool" && m.name == "cut_tool")
+            .expect("every tool_call_id gets a result, or the continuation is rejected");
+        let ContentBlock::ToolResult {
+            tool_call_id,
+            content,
+            is_error,
+        } = &placeholder.content[0]
+        else {
+            panic!("the placeholder is a tool result");
+        };
+        assert_eq!(tool_call_id, "call-cut");
+        assert_eq!(content, note);
+        assert!(
+            !is_error,
+            "the placeholder is not an error result: the arguments were never judged"
+        );
+    }
+
+    /// Past routing, a closed fusion run may not restart its discussion with tool calls.
+    ///
+    /// The moderator answers; it does not get new tool results. A provider that asks
+    /// for one anyway must be refused, because executing it would start a conversation
+    /// the closed answer already settled — and the refusal still has to answer every
+    /// call id, or the next request would be rejected for having none.
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn a_closed_run_refuses_to_restart_its_discussion_with_tool_calls() {
+        fn unfinished_answer(
+            _args: serde_json::Value,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = anyhow::Result<String>> + Send>>
+        {
+            Box::pin(async move {
+                Ok(serde_json::json!({
+                    "status": "running",
+                    "has_conclusion": false,
+                    "fusion_run_id": "disc-1",
+                })
+                .to_string())
+            })
+        }
+
+        let provider = ScriptedProvider::new(vec![
+            // Routing: the one required discovery call, with no conclusion yet.
+            Script::Events(vec![
+                ev_toolcall_start(0, "c1", "fusion", "{}"),
+                ev_toolcall_end(),
+                ev_stop(),
+            ]),
+            // Delivery: the moderator asks for another tool result instead of answering.
+            Script::Events(vec![
+                ev_toolcall_start(1, "c2", "fusion", "{}"),
+                ev_toolcall_end(),
+                ev_stop(),
+            ]),
+        ]);
+        let (loop_, _home, _work) = fusion_parent_loop(provider, unfinished_answer);
+        let events = std::sync::Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let saved = std::sync::Arc::new(parking_lot::Mutex::new(Vec::new()));
+
+        let result = loop_
+            .run_streaming_with_messages(
+                user_messages("hi"),
+                &StreamContext {
+                    save_callback: Some({
+                        let saved = saved.clone();
+                        std::sync::Arc::new(move |message: &mut AgentMessage| {
+                            saved.lock().push(message.clone())
+                        })
+                    }),
+                    ..Default::default()
+                },
+                noop_on_text,
+                {
+                    let events = events.clone();
+                    move |event| events.lock().push(event)
+                },
+                None,
+            )
+            .await;
+
+        let err = result.expect_err("a closed discussion cannot be restarted");
+        assert!(
+            err.to_string().contains("[FUSION_REPEAT_BLOCKED]"),
+            "the refusal names its own cause so an operator can tell it from a \
+             routing failure: {err}"
+        );
+
+        // The refused call is still answered, and the answer says it was skipped
+        // rather than judged - the arguments were never evaluated.
+        let note = "[Tool execution skipped — fusion was not executed because \
+                    a closed answer discussion cannot be automatically restarted]";
+        let saved = saved.lock();
+        let placeholder = saved
+            .iter()
+            .find(|m| m.role == "tool" && m.name == "fusion")
+            .expect("every tool_call_id gets a result, or the next request is rejected");
+        let ContentBlock::ToolResult {
+            tool_call_id,
+            content,
+            is_error,
+        } = &placeholder.content[0]
+        else {
+            panic!("the placeholder is a tool result");
+        };
+        assert_eq!(tool_call_id, "c2", "the refused call is the delivery one");
+        assert_eq!(content, note);
+        assert!(
+            !is_error,
+            "the placeholder is not an error result: nothing was judged"
+        );
+    }
+
+    /// A fusion stage whose stream goes silent without a terminal frame fails as a
+    /// *stage* timeout, not as a generic disconnect.
+    ///
+    /// The distinction is what tells an operator whether the provider stopped or the
+    /// stage's own budget ran out: the message carries the stage and its deadline
+    /// wording, the run is marked truncated with `fusion_stage_timeout` as the
+    /// detector, and the client sees a model error rather than an empty answer. Its
+    /// control is right below: the same silence *after* a terminal frame is not a
+    /// failure at all.
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn a_silent_fusion_stage_fails_as_a_stage_timeout() {
+        let stalled = Script::PartialThenStall(vec![ev_text("partial report")]);
+        // The handler is irrelevant here: the stage deadline fires before any tool
+        // call exists, so the tool is never reached.
+        let (loop_, _home, _work) =
+            fusion_parent_loop(ScriptedProvider::new(vec![stalled]), answered_fusion_tool);
+        let events = std::sync::Arc::new(parking_lot::Mutex::new(Vec::new()));
+
+        let result = loop_
+            .run_streaming_with_messages(
+                user_messages("hi"),
+                &StreamContext::default(),
+                noop_on_text,
+                {
+                    let events = events.clone();
+                    move |event| events.lock().push(event)
+                },
+                None,
+            )
+            .await;
+
+        let (answer, messages) = result.expect("a truncated turn is reported, not thrown");
+        let events = events.lock();
+        let emitted = events
+            .iter()
+            .find_map(|e| match e {
+                RunEvent::Model(ModelStreamEvent::Error { message }) => Some(message.clone()),
+                _ => None,
+            })
+            .expect("the client is told the stream failed");
+        assert!(
+            emitted.contains("[FUSION_STAGE_TIMEOUT]"),
+            "the diagnosis names the stage budget, not the transport: {emitted}"
+        );
+        assert!(
+            emitted.contains("routing stage deadline expired"),
+            "each stage has its own deadline wording, and routing's says its budget expired: {emitted}"
+        );
+        assert!(
+            loop_
+                .stream_incomplete
+                .load(std::sync::atomic::Ordering::SeqCst),
+            "the run is marked incomplete, so a client does not record a finished turn"
+        );
+        assert_eq!(
+            answer, "",
+            "the partial reply is not presented as the run's answer"
+        );
+        let kept = messages
+            .iter()
+            .find(|m| m.role == "assistant")
+            .expect("the partial reply stays in the history");
+        assert_eq!(
+            kept.text(),
+            "partial report",
+            "the prefix is kept even though it is not the answer: losing it would lose work"
+        );
+    }
+
+    /// The control for the test above.
+    ///
+    /// The same silence after a *terminal* frame is not a failure: usage that arrives
+    /// after a finish must not turn an already completed answer into a failed or
+    /// replayed run. Without this, the assertion above would also hold for a loop that
+    /// failed every stalled stream regardless of whether the answer was already complete.
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn silence_after_a_terminal_frame_still_completes_the_answer() {
+        let stalled = Script::PartialThenStall(vec![
+            ev_toolcall_start(0, "c1", "fusion", "{}"),
+            ev_toolcall_end(),
+            ModelStreamEvent::Finish {
+                reason: FinishReason::Stop,
+                usage: None,
+            },
+        ]);
+        let (loop_, _home, _work) =
+            fusion_parent_loop(ScriptedProvider::new(vec![stalled]), answered_fusion_tool);
+
+        let (answer, _messages) = loop_
+            .run_streaming_with_messages(
+                user_messages("hi"),
+                &StreamContext::default(),
+                noop_on_text,
+                |_| {},
+                None,
+            )
+            .await
+            .expect("a terminal frame is not failed by trailing silence");
+
+        assert_eq!(
+            answer, "the moderator's answer",
+            "the turn completed at its terminal frame and delivered the consultation's answer"
+        );
+    }
+
+    /// A closed fusion run with nothing but the `fusion` tool.
+    ///
+    /// The tempdirs are returned because the loop's scope holds a store opened in
+    /// one of them: dropping them early would delete the directory under a live
+    /// connection.
+    fn fusion_parent_loop(
+        provider: Arc<ScriptedProvider>,
+        handler: crate::types::ToolHandler,
+    ) -> (Loop, tempfile::TempDir, tempfile::TempDir) {
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let workspace = work.path().to_path_buf();
+        let mut loop_ = Loop::new(provider, "mock");
+        loop_.tools = vec![crate::types::AgentTool {
+            def: crate::types::ToolDef {
+                tool_type: "function".into(),
+                function: crate::types::FunctionDef {
+                    name: "fusion".into(),
+                    description: String::new(),
+                    parameters: serde_json::json!({}),
+                },
+            },
+            handler,
+            guidelines: vec![],
+        }];
+        loop_.fusion_context = Some(crate::fusion::ContextScope::Parent {
+            parent: future_fusion::Parent {
+                database_id: "db-1".into(),
+                session_id: "session-1".into(),
+                run_id: "run-1".into(),
+                tool_call_id: String::new(),
+            },
+            parent_request: None,
+            user_images: std::sync::Arc::new(future_fusion::UserImages::default()),
+            answer_only: false,
+            workspace: workspace.clone(),
+            store: future_fusion::Store::open(home.path()).unwrap(),
+            sandbox: std::sync::Arc::new(crate::sandbox::ResolvedSandbox::disabled(
+                &workspace.to_string_lossy(),
+            )),
+            cancelled: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        });
+        (loop_, home, work)
+    }
+
+    fn answered_fusion_tool(
+        _args: serde_json::Value,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = anyhow::Result<String>> + Send>> {
+        Box::pin(async move {
+            Ok(serde_json::json!({
+                "status": "completed",
+                "has_conclusion": true,
+                "final_answer": "the moderator's answer",
+                "fusion_run_id": "disc-2",
+            })
+            .to_string())
+        })
+    }
 }

@@ -292,21 +292,14 @@ impl Admission {
     /// The policy handshake, with `database_id` overridable so the refusal arm
     /// can hand `execute` a parent from another Agent database.
     fn script_handshake(&self, run: &Consultation, database_id: &str) {
+        self.script_handshake_with_catalog(run, database_id, self.catalog(run));
+    }
+
+    /// The catalog the mock advertises: every configured model, callable at its
+    /// own thinking level. A test that needs a model *absent* filters this and
+    /// passes the result to [`Self::script_handshake_with_catalog`].
+    fn catalog(&self, run: &Consultation) -> Value {
         let config = self.config(run);
-        self.agent.script(
-            "get_fusion_status",
-            true,
-            json!({
-                "input_policy_version": future_fusion::INPUT_POLICY_VERSION,
-                "generation_policy_version": config.version,
-                "resilience_policy_version": future_fusion::RESILIENCE_POLICY_VERSION,
-                "context_budget_version": future_fusion::CONTEXT_POLICY_VERSION,
-                "database_id": database_id,
-                "agent_instance_id": "mock-agent",
-                "config_revision": 7,
-            }),
-            "",
-        );
         let models = config
             .panel
             .iter()
@@ -322,12 +315,30 @@ impl Admission {
                 })
             })
             .collect::<Vec<_>>();
+        json!({"models": models, "defaultModel": "", "isScoped": false})
+    }
+
+    /// The handshake with a caller-supplied catalog. It is scripted **twice**:
+    /// a panel holding an unusable `future/*` model makes `execute` sync the
+    /// catalog and list it again, and both calls have to see the same answer.
+    fn script_handshake_with_catalog(&self, run: &Consultation, database_id: &str, catalog: Value) {
+        let config = self.config(run);
         self.agent.script(
-            "list_models",
+            "get_fusion_status",
             true,
-            json!({"models": models, "defaultModel": "", "isScoped": false}),
+            json!({
+                "input_policy_version": future_fusion::INPUT_POLICY_VERSION,
+                "generation_policy_version": config.version,
+                "resilience_policy_version": future_fusion::RESILIENCE_POLICY_VERSION,
+                "context_budget_version": future_fusion::CONTEXT_POLICY_VERSION,
+                "database_id": database_id,
+                "agent_instance_id": "mock-agent",
+                "config_revision": 7,
+            }),
             "",
         );
+        self.agent.script("list_models", true, catalog.clone(), "");
+        self.agent.script("list_models", true, catalog, "");
     }
 
     /// Every phase, answered by what its prompt says rather than by the order
@@ -370,7 +381,15 @@ impl Admission {
     /// `support:*` objection per participant, so it must be the audit JSON —
     /// plain prose is refused by `deliberation::validate`.
     fn script_report(&self, analysis: &str) {
-        let dispositions = (1..=3)
+        self.script_report_for(analysis, &[1, 2, 3]);
+    }
+
+    /// The moderator's final report, disposing exactly `participants`. The audit
+    /// may only dispose IDs the packet lists, so a run with one advisor must be
+    /// answered with one disposition.
+    fn script_report_for(&self, analysis: &str, participants: &[usize]) {
+        let dispositions = participants
+            .iter()
             .map(|index| {
                 json!({
                     "id": format!("support:P{index}"),
@@ -1048,6 +1067,97 @@ async fn a_child_session_that_ends_outside_completion_degrades_the_mapping() {
         .await
         .expect("the loop returns")
         .expect("admission stops cleanly");
+}
+
+/// A two-advisor panel whose second model the catalog does not offer. One
+/// advisor is left, which is the `single_advisor` strategy the default policy
+/// never produces — its panel is three models, all callable.
+fn panel_with_one_absent_model() -> future_fusion::Configuration {
+    let mut configuration = future_fusion::Configuration::default();
+    configuration.panel.truncate(2);
+    configuration.panel[1].model = "future/absent-9".into();
+    configuration
+}
+
+/// One advisor is not a panel: the run still answers, but the map and the
+/// cross-review are skipped and the durable report says which strategy decided
+/// it — so a later reader of the decision knows no consultation happened.
+#[tokio::test]
+async fn a_panel_with_one_callable_advisor_skips_the_map_and_the_review() {
+    let _lock = mock_agent_lock();
+    let fx = Admission::new_with("serve_single_advisor", panel_with_one_absent_model());
+    let (stop, handle, _canary) = started(&fx).await;
+    let run = fx.prepare("call-single");
+    fx.capture_snapshot(&run);
+    // The catalog omits the second advisor, so it is ineligible and skipped; the
+    // moderator and the first advisor stay callable.
+    let mut catalog = fx.catalog(&run);
+    catalog["models"] = Value::Array(
+        catalog["models"]
+            .as_array()
+            .expect("a catalog")
+            .iter()
+            .filter(|model| model["id"] != "absent-9")
+            .cloned()
+            .collect(),
+    );
+    fx.script_handshake_with_catalog(&run, "db-1", catalog);
+    fx.script_whole_run();
+    // One advisor means one `support:` objection in the packet, so the report
+    // must dispose exactly that one.
+    fx.script_report_for(
+        "Keep the report cache on disk; measure before changing it.",
+        &[1],
+    );
+    fx.ready(&run);
+
+    let deadline = Instant::now() + Duration::from_secs(120);
+    let mut last = String::new();
+    while Instant::now() < deadline {
+        let row = fx.store.get(&run.id).expect("the run row");
+        last = format!(
+            "status={} phase={} error={:?}",
+            row.status, row.phase, row.error
+        );
+        if row.status != "queued" && row.status != "claimed" && row.status != "running" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let row = fx.store.get(&run.id).expect("the run row");
+
+    stop.store(true, Ordering::Release);
+    handle
+        .await
+        .expect("the loop returns")
+        .expect("admission stops cleanly");
+
+    assert_eq!(row.status, "delivering", "observed: {last}");
+    // The ineligible advisor is recorded, not silently dropped.
+    let steps = fx.store.steps(&run.id).expect("steps");
+    assert!(
+        steps.iter().any(|step| step.phase == "analyzing"
+            && step.participant == "P2"
+            && step.error.as_deref() == Some("participant_unavailable")),
+        "the absent advisor is recorded as skipped: {steps:?}"
+    );
+    let report = row.report.expect("the durable execution report");
+    assert_eq!(
+        report.strategy, "single_advisor",
+        "one advisor is not a panel: {report:?}"
+    );
+    assert!(
+        report
+            .skipped_phases
+            .iter()
+            .any(|phase| phase == "issue_mapping")
+            && report
+                .skipped_phases
+                .iter()
+                .any(|phase| phase == "reviewing"),
+        "the map and the review are both skipped: {report:?}"
+    );
+    assert_eq!(report.analysis_participants, vec!["P1".to_string()]);
 }
 
 /// `deliberation::packet` decides which objections the moderator **must** answer.
