@@ -3366,3 +3366,62 @@ async fn a_run_on_a_segmentless_session_records_its_control_plane() {
         );
     }
 }
+
+/// A session that exists on disk but cannot be re-read must fail the create —
+/// never be silently replaced by an empty one.
+///
+/// This is the shape a fork takes when its parent's transcript is half-written:
+/// the row is there, the parse is not. Dropping the reader's error would look
+/// exactly like a successful create and would destroy a conversation.
+#[test]
+fn new_session_refuses_to_replace_an_existing_session_it_cannot_read() {
+    let state = make_app_state();
+    let created = parse_response(&handle_command_internal(
+        &state,
+        make_cmd_for("new_session", "ns-corrupt"),
+    ));
+    assert_eq!(created["success"], true, "{created}");
+
+    let mut history = crate::session::Session::new(".", "mock");
+    history.id = "ns-corrupt".into();
+    history
+        .entries
+        .push(crate::session::SessionEntry::run_started("earlier", 1));
+    state.session_manager.save(&history).unwrap();
+
+    // Schema-valid JSON of the wrong shape: what a partial write leaves behind.
+    // `content_json` is opaque to the reader; the entry metadata is not.
+    state
+        .session_manager
+        .test_execute("UPDATE entries SET metadata_json='[]' WHERE session_id='ns-corrupt'");
+
+    // The premise the guard exists for: present for `contains`, unreadable for
+    // `load`.
+    assert!(
+        state.session_manager.contains("ns-corrupt").unwrap(),
+        "the row still exists"
+    );
+    assert!(
+        state.session_manager.load("ns-corrupt").is_err(),
+        "the transcript no longer parses"
+    );
+
+    let resp = parse_response(&handle_command_internal(
+        &state,
+        make_cmd_for("new_session", "ns-corrupt"),
+    ));
+    assert_eq!(resp["success"], false, "{resp}");
+    assert_eq!(resp["error_code"], "session_storage_unavailable", "{resp}");
+    // The side effect that must not happen: the original row is still there and
+    // was not re-registered as a fresh session.
+    assert!(
+        state.session_manager.contains("ns-corrupt").unwrap(),
+        "the unreadable session must not be dropped"
+    );
+    // And it must not have been overwritten by a fresh, empty one: the same
+    // torn row is still what a reader sees afterwards.
+    assert!(
+        state.session_manager.load("ns-corrupt").is_err(),
+        "a refused create must not replace the torn transcript with an empty one"
+    );
+}
