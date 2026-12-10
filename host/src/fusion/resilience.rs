@@ -324,6 +324,44 @@ impl<'a> Runtime<'a> {
             .unwrap_or_else(|e| e.into_inner())
             .remove(&self.health_key);
     }
+}
+
+/// Forget every cached health verdict and cooldown.
+///
+/// Both maps are process-global and live for 60 s, so without this a test that
+/// needs the readiness probe to run is decided by whichever test marked the
+/// same moderator healthy a moment earlier — the probe is skipped, the run
+/// proceeds, and the arm under test never executes. Test-only, because the
+/// production cache is meant to outlive a run.
+/// Providers a test has declared down.
+///
+/// The arms that only run while a provider is unavailable cannot be reached
+/// through the mock: it answers every scripted prompt, so no failure ever reaches
+/// `observe_failure` and the circuit stays closed. Tripping the circuit cache
+/// directly would mean replicating the cache key — `scope:provider`, where the
+/// scope is the `database_id:agent_instance_id:config_revision` string `execute`
+/// builds — so this declares the provider down by name instead, which is what
+/// the arms actually test.
+#[cfg(test)]
+static DOWN: LazyLock<Mutex<std::collections::BTreeSet<String>>> =
+    LazyLock::new(|| Mutex::new(std::collections::BTreeSet::new()));
+
+/// Declare every model of `provider` unreachable for the rest of the test.
+#[cfg(test)]
+pub(super) fn declare_provider_down(provider: &str) {
+    DOWN.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(provider.to_string());
+}
+
+#[cfg(test)]
+pub(super) fn forget_health() {
+    HEALTH.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    COOLDOWN.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    DOWN.lock().unwrap_or_else(|e| e.into_inner()).clear();
+}
+
+impl<'a> Runtime<'a> {
     pub fn skip(
         &self,
         phase: &str,
@@ -371,6 +409,17 @@ impl<'a> Runtime<'a> {
         self.update(|report| report.retain(step, text))
     }
     pub fn ensure_provider(&self, model: &str) -> Result<()> {
+        #[cfg(test)]
+        if DOWN
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(provider(model))
+        {
+            return Err(failure(
+                FailureKind::CircuitOpen,
+                "Fusion provider circuit is open",
+            ));
+        }
         if self.circuit(model).is_some() {
             return Err(failure(
                 FailureKind::CircuitOpen,

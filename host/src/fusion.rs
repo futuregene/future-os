@@ -28,15 +28,25 @@ static STARTED: AtomicBool = AtomicBool::new(false);
 static STOPPING: AtomicBool = AtomicBool::new(false);
 
 pub fn start() {
-    if STARTED.swap(true, Ordering::AcqRel) {
+    start_until(&STARTED, &STOPPING);
+}
+
+/// The service start, with the flags it owns supplied by the caller.
+///
+/// Production passes [`STARTED`] and [`STOPPING`]. Passing them in lets a test
+/// drive the whole lifecycle — refuse a second start, run one loop that ends by
+/// itself, and start again — without flipping the process's own switches, which
+/// would end admission for every other test in the binary.
+fn start_until(started: &'static AtomicBool, stop: &'static AtomicBool) {
+    if started.swap(true, Ordering::AcqRel) {
         return;
     }
-    STOPPING.store(false, Ordering::Release);
-    crate::runtime::spawn(async {
-        if let Err(error) = serve().await {
+    stop.store(false, Ordering::Release);
+    crate::runtime::spawn(async move {
+        if let Err(error) = serve_until(stop).await {
             tracing::error!("Fusion service stopped: {error:#}");
         }
-        STARTED.store(false, Ordering::Release);
+        started.store(false, Ordering::Release);
     });
 }
 pub fn stop_admission() {
@@ -72,10 +82,6 @@ pub async fn update_settings(patch: Value) -> Result<Value, crate::Error> {
     })
     .await
     .map_err(|error| crate::Error::Message(error.to_string()))
-}
-
-async fn serve() -> Result<()> {
-    serve_until(&STOPPING).await
 }
 
 /// The admission loop, with its stop flag supplied by the caller.
@@ -1444,6 +1450,10 @@ pub async fn query_for_run(
     .await
 }
 
+#[cfg(test)]
+mod execute_tests;
+#[cfg(test)]
+mod fixture;
 #[cfg(test)]
 mod tests {
     // The mock Agent is process-global: the tests that script it hold its lock

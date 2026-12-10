@@ -2428,4 +2428,59 @@ mod tests {
         );
         script_mock_agent(MockScript::default());
     }
+    /// A batch archive is per selection: a conversation the Agent reports as
+    /// streaming is left live and named in `skipped`, and every other selection
+    /// is archived *and* handed to the archive cleanup — which is the loop that
+    /// reads the skip set, so an off-by-one there would clean up a live tree.
+    ///
+    /// The active list is asserted too: it is the same streaming reading, viewed
+    /// from the other side.
+    #[tokio::test]
+    async fn a_batch_archive_skips_the_streaming_selection_and_cleans_up_the_rest() {
+        let _lock = mock_agent_lock();
+        let home = init("cmd_batch_archive_streaming");
+        crate::test_support::command_agent::ensure_mock_agent();
+        script_mock_agent(MockScript {
+            streaming_ids: vec!["sess-busy".into()],
+            ..Default::default()
+        });
+
+        let busy = make_thread(&home, Some("sess-busy"));
+        let idle = make_thread(&home, Some("sess-idle"));
+
+        let result = batch_archive_threads(vec![busy.id.clone(), idle.id.clone()])
+            .await
+            .expect("the batch reports its skip rather than failing");
+
+        assert_eq!(result.archived_count, 1, "{result:?}");
+        assert_eq!(result.skipped.len(), 1, "{result:?}");
+        assert_eq!(
+            result.skipped[0].thread_id, busy.id,
+            "the streaming conversation is the one held back"
+        );
+        assert_eq!(
+            store::get_thread(&busy.id)
+                .expect("read the busy thread")
+                .expect("the busy thread exists")
+                .status,
+            "active",
+            "a running member is never archived"
+        );
+        assert_eq!(
+            store::get_thread(&idle.id)
+                .expect("read the idle thread")
+                .expect("the idle thread exists")
+                .status,
+            "archived"
+        );
+
+        // The same reading, from the active list's side.
+        let active = list_active_threads().await.expect("the active list");
+        assert!(
+            active.iter().any(|thread| thread.id == busy.id),
+            "the streaming conversation is the active stretch: {active:?}"
+        );
+
+        script_mock_agent(MockScript::default());
+    }
 }

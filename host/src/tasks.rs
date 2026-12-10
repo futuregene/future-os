@@ -1316,6 +1316,11 @@ mod tests {
     #[cfg(not(windows))]
     const SLEEP_FIVE: &str = "sleep 5";
 
+    /// Prints, then kills its own process with a signal — so the child has
+    /// output but no exit code at all.
+    #[cfg(not(windows))]
+    const KILL_SELF: &str = "printf 'dying\\n'; kill -9 $$";
+
     /// A store rooted at a throwaway directory (the real `future_home()` is
     /// never touched by these tests).
     fn store() -> (TempDir, Store) {
@@ -1607,6 +1612,105 @@ mod tests {
         // The failure note says where the output went, for a list that only
         // shows the note.
         assert!(finished.finish_note.unwrap().contains("stderr"));
+    }
+
+    /// An `existing` task reuses the conversation it was bound to. Every way
+    /// that binding can be unusable is named here, because the run fails on it
+    /// before the Agent is asked anything — a bare "task failed" would leave the
+    /// user with no idea which conversation or which field is wrong.
+    #[test]
+    fn a_bound_conversation_is_read_back_and_every_unusable_binding_is_named() {
+        use crate::store::test_support::{seed_thread, seed_workspace};
+
+        let home = crate::agent_bridge::test_support::TestHome::new("tasks-bound-thread");
+        let workspace = seed_workspace(home.path(), "tasks-bound");
+        let store = Store::open(home.path()).unwrap();
+
+        let mut bound_task = task("bound");
+        bound_task.session_policy = SessionPolicy::Existing;
+        assert_eq!(
+            bound_thread(&store, &bound_task).unwrap(),
+            None,
+            "a task that has not run yet has no binding to reuse"
+        );
+
+        let bound = seed_thread(&workspace.id, Some("sess_bound"));
+        bound_task.thread_id = Some(bound.id.clone());
+        assert_eq!(
+            bound_thread(&store, &bound_task).unwrap(),
+            Some((bound.id.clone(), "sess_bound".to_string())),
+            "the binding is the conversation and the session it already holds"
+        );
+
+        // A conversation row without an agent session cannot be resumed: the
+        // run has no session to continue and no id to report.
+        let unbound = seed_thread(&workspace.id, None);
+        bound_task.thread_id = Some(unbound.id.clone());
+        assert_eq!(
+            bound_thread(&store, &bound_task).unwrap_err(),
+            "bound task thread has no agent session"
+        );
+
+        // A binding whose conversation was deleted is refused by name rather
+        // than silently opening a fresh conversation under the same task.
+        bound_task.thread_id = Some("thread_missing".to_string());
+        assert_eq!(
+            bound_thread(&store, &bound_task).unwrap_err(),
+            "bound task thread is missing"
+        );
+    }
+
+    /// A command that dies on a signal has no exit code at all. Both places a
+    /// person reads must name that rather than print `exit 0` or a blank code:
+    /// the run's recorded error and the summary's status line.
+    ///
+    /// Unix only by construction: producing "no exit code" needs a signal, and
+    /// on Windows a killed child still reports one. The arm itself is platform
+    /// neutral — `command_finish_reason(None)` is what it maps.
+    #[cfg(not(windows))]
+    #[tokio::test]
+    async fn a_command_killed_by_a_signal_is_named_as_such_not_as_a_missing_code() {
+        let _home = crate::agent_bridge::test_support::TestHome::new("tasks-command-signal");
+        let dir = TempDir::new().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+
+        let mut t = task("cmd-signal");
+        t.action = TaskAction::Command {
+            command: KILL_SELF.to_string(),
+            timeout_secs: None,
+        };
+        t.cwd = dir.path().display().to_string();
+        store.insert_task(&t).unwrap();
+        let run = claim(&store, &t, ClaimReason::Explicit).unwrap();
+
+        let notified: Notifier = std::sync::Arc::new(|_: Option<&str>| {});
+        execute(&notified, store, t.clone(), run.clone())
+            .await
+            .expect("execute");
+
+        let store = Store::open(dir.path()).unwrap();
+        let finished = store.get_run(&run.id).unwrap().unwrap();
+        assert_eq!(finished.status, RunStatus::Failed, "{finished:?}");
+        assert_eq!(
+            finished.finish_reason.as_deref(),
+            Some(finish_reason::COMMAND_FAILED),
+            "a signalled command did not succeed: {finished:?}"
+        );
+        assert_eq!(
+            finished.error_message.as_deref(),
+            Some("the command was killed by a signal"),
+            "{finished:?}"
+        );
+        let summary = finished.result_summary.as_deref().unwrap();
+        assert!(summary.contains("killed by signal"), "{summary}");
+        assert!(
+            !summary.contains("exit 0"),
+            "a signalled command must not read as a clean exit: {summary}"
+        );
+        assert!(
+            summary.contains("dying"),
+            "what the command printed before it died is still the report: {summary}"
+        );
     }
 
     /// A command still running at its deadline is killed, and the run says so

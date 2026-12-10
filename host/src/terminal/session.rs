@@ -269,6 +269,27 @@ impl Session {
         self.pty.lock().unwrap().try_wait().is_some()
     }
 
+    /// Record an exit the OS has already performed but the reader thread has
+    /// not reported yet.
+    ///
+    /// The reader thread is what normally notices EOF and calls [`on_eof`].
+    /// Between the child being reaped and that call there is a window — always
+    /// short, but unbounded on a loaded machine — in which the shell is dead
+    /// while `status` still says `Running`. A request that arrives inside it
+    /// would otherwise answer a dead shell as a live one: a write fails on the
+    /// closed PTY and reports `PTY_IO_FAILED`/`TERMINAL_UNAVAILABLE` rather
+    /// than the exit the client branches on, and a read/list reports `running`
+    /// with no exit code. Settling through the same `on_eof` transition keeps
+    /// one state machine — the exit code, the subscriber notification and the
+    /// replay `Meta` all come from it — while removing the order dependence.
+    ///
+    /// [`on_eof`]: Session::on_eof
+    pub(crate) fn settle_exit(&self) {
+        if self.is_running() && self.child_is_reaped() {
+            self.on_eof();
+        }
+    }
+
     /// Wait (bounded) for the child process itself to be gone, answering its
     /// cursor-position query while waiting.
     ///
@@ -329,6 +350,7 @@ impl Session {
     }
 
     pub fn write(&self, bytes: &[u8]) -> Result<(), String> {
+        self.settle_exit();
         if !self.is_running() {
             return Err("TERMINAL_CLOSED: the shell has exited".to_string());
         }
@@ -981,6 +1003,53 @@ mod tests {
         assert_eq!(session.info().exit_code, None);
         assert_eq!(session.info().status, Status::Exited);
         drop(viewer);
+        session.close(Duration::from_millis(200));
+    }
+
+    /// The two arms of `settle_exit`, which exists because the reader thread is
+    /// the only thing that normally notices an exit and it can be arbitrarily
+    /// late on a loaded machine.
+    ///
+    /// A live child must cost nothing: if the guard were `is_running()` alone —
+    /// or if `on_eof` were called unconditionally — settling on every request
+    /// would sit through `EXIT_WAIT` per call, so the bound is the observable,
+    /// not a nicety.
+    #[test]
+    fn settling_a_live_child_costs_nothing_and_changes_nothing() {
+        let session = spawn_idle();
+        let started = Instant::now();
+        session.settle_exit();
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < Duration::from_secs(1),
+            "settling a live child must not wait for its exit, took {elapsed:?}"
+        );
+        let info = session.info();
+        assert_eq!(info.status, Status::Running);
+        assert_eq!(info.exit_code, None);
+        session.close(Duration::from_millis(200));
+    }
+
+    /// A reaped child is an exited shell whichever side noticed first: that is
+    /// the contract every wire method now relies on. Whichever branch runs, the
+    /// answer is the same, and a second settle must not duplicate anything — the
+    /// exit code is what a duplicate `on_eof` would have dropped.
+    #[test]
+    fn settling_a_reaped_child_reports_its_exit_however_late_the_reader_is() {
+        let session = spawn_exit(7);
+        assert!(
+            session.wait_for_child_exit(Duration::from_secs(10)),
+            "the fixture child must be reaped for this test to mean anything"
+        );
+        session.settle_exit();
+        session.settle_exit();
+        let info = session.info();
+        assert_eq!(info.status, Status::Exited);
+        assert_eq!(
+            info.exit_code,
+            Some(7),
+            "the code the client branches on must survive settling, twice"
+        );
         session.close(Duration::from_millis(200));
     }
 

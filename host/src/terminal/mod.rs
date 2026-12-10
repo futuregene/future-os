@@ -89,4 +89,17 @@ mod tests {
         let second = manager();
         assert!(Arc::ptr_eq(first, second));
     }
+
+    #[test]
+    fn shutting_down_an_idle_registry_leaves_it_installed() {
+        // Every terminal test builds its own `Manager`, so the process's one
+        // registry holds no shells: tearing it down is the shutdown path an
+        // entry point takes when nobody ever opened a tab.
+        let registry = manager();
+        shutdown(Duration::ZERO);
+        assert!(
+            Arc::ptr_eq(manager(), registry),
+            "a shutdown tears shells down, it does not replace the registry"
+        );
+    }
 }
