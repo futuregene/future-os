@@ -117,3 +117,73 @@ fn a_long_reader_can_delay_checkpointing_without_joining_the_ordered_commit_queu
     db.shutdown().unwrap();
     assert!(db.checkpoint_for_test().is_err());
 }
+
+/// The counterexample to the fixed timer: ten quiet seconds used to be ~40
+/// PASSIVE checkpoints plus 40 `stat` pairs (and their timing samples). With
+/// the write generation available, a quiet database owes none. Reverting the
+/// idle check (or dropping the backoff) makes the count jump back to ~40.
+#[test]
+fn ten_idle_seconds_do_not_run_the_old_fixed_checkpoint_cadence() {
+    let root = tempfile::tempdir().unwrap();
+    let db = Database::open(&root.path().join("agent.db")).unwrap();
+    // Keep background page reclamation out of the window: it is a separate,
+    // bounded source of writes whose slice can land after the baseline under
+    // load and owe a checkpoint of its own.
+    db.inner.reclaim_requested.store(false, Ordering::Release);
+    // Let the jobs from opening the store settle so the baseline is after the
+    // last owed checkpoint.
+    std::thread::sleep(Duration::from_millis(500));
+    let baseline = db.metrics();
+    let checkpoints = baseline["checkpoint"]["count"].as_u64().unwrap();
+    let skipped = baseline["checkpointSkipped"].as_u64().unwrap();
+
+    std::thread::sleep(Duration::from_secs(10));
+
+    let observed = db.metrics();
+    let checkpoints = observed["checkpoint"]["count"].as_u64().unwrap() - checkpoints;
+    let skipped = observed["checkpointSkipped"].as_u64().unwrap() - skipped;
+    assert!(
+        checkpoints <= 1,
+        "an idle database ran {checkpoints} PASSIVE checkpoints in 10 s; \
+         the fixed 250 ms timer ran 40"
+    );
+    assert!(
+        skipped >= 1,
+        "the idle timeout must have been reached and skipped at least once"
+    );
+    db.shutdown().unwrap();
+}
+
+/// The behaviour the idle policy must not lose: a write is checkpointed soon
+/// after it commits, even when the worker is in its longest idle wait. Only the
+/// writer's wake can answer in time here — the worker's own timeout is ~4 s
+/// away when the write lands.
+#[test]
+fn a_write_after_a_deep_idle_wait_is_checkpointed_within_a_second() {
+    let root = tempfile::tempdir().unwrap();
+    let db = Database::open(&root.path().join("agent.db")).unwrap();
+    // A reclamation slice would owe its own checkpoint and could make this pass
+    // for the wrong reason.
+    db.inner.reclaim_requested.store(false, Ordering::Release);
+    // Past the first 2 s wait the worker sleeps 4 s; waking slightly after
+    // that second wait starts puts the write inside it.
+    std::thread::sleep(Duration::from_millis(6_200));
+    let before = db.metrics()["checkpoint"]["count"].as_u64().unwrap();
+    db.call(|connection| {
+        let tx = begin_write_transaction(connection)?;
+        tx.execute_batch("CREATE TABLE idle_probe(id INTEGER PRIMARY KEY, body BLOB)")?;
+        tx.execute("INSERT INTO idle_probe(body) VALUES(zeroblob(8183))", [])?;
+        tx.commit()?;
+        Ok(())
+    })
+    .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while db.metrics()["checkpoint"]["count"].as_u64().unwrap() == before {
+        assert!(
+            Instant::now() < deadline,
+            "a write must be checkpointed within 1 s even after the idle backoff"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    db.shutdown().unwrap();
+}

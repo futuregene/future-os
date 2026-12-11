@@ -51,6 +51,9 @@ pub(super) struct Metrics {
     pub reader_job: Timing,
     pub commit: Timing,
     pub checkpoint: Timing,
+    /// Idle timeouts that owed no checkpoint. Kept apart from `checkpoint` so a
+    /// skipped tick can never look like a zero-duration checkpoint.
+    pub checkpoint_skipped: AtomicU64,
     pub checkpoint_busy: AtomicU64,
     pub wal_frames: AtomicI64,
     pub checkpointed_frames: AtomicI64,
@@ -65,8 +68,9 @@ impl Metrics {
             "foregroundCommit":self.commit.snapshot(),"checkpoint":self.checkpoint.snapshot(),
             "commitTiming":"SQLite COMMIT elapsed including FULL synchronization; not an isolated fsync measurement",
             "commitCoverage":"begin_write_transaction helper; writerJob covers complete queued work",
-            "fileSamplePeriodMs":250,"walPeak":"sampled maximum, not every filesystem write",
-            "checkpointMode":"PASSIVE on a separate connection/thread", "checkpointBusy":self.checkpoint_busy.load(Ordering::Relaxed),
+            "fileSamplePeriodMs":250,"fileSampleIdleMaxMs":5000,"walPeak":"sampled maximum, not every filesystem write",
+            "checkpointMode":"PASSIVE on a separate connection/thread; skipped and backed off while the writer is idle", "checkpointBusy":self.checkpoint_busy.load(Ordering::Relaxed),
+            "checkpointSkipped":self.checkpoint_skipped.load(Ordering::Relaxed),
             "walFrames":self.wal_frames.load(Ordering::Relaxed),"checkpointedFrames":self.checkpointed_frames.load(Ordering::Relaxed),
             "databaseBytes":self.database_bytes.load(Ordering::Relaxed),"walBytes":self.wal_bytes.load(Ordering::Relaxed),"maxWalBytes":self.max_wal_bytes.load(Ordering::Relaxed)})
     }

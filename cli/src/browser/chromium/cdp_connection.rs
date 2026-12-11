@@ -16,7 +16,7 @@ use serde_json::{Map, Value};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
-use tokio::sync::{broadcast, oneshot};
+use tokio::sync::{broadcast, mpsc, oneshot};
 
 // ── Errors ───────────────────────────────────────────────────────────
 
@@ -128,6 +128,31 @@ async fn run_dispatch_loop(
     }
 }
 
+/// The lossless lane: every frame that answers a command, and the close
+/// notice, also arrives here ([`WebSocketTransport::take_reply_lane`]).
+///
+/// The ring above is what drops frames under a burst, and a dropped reply is
+/// not a lost event — it is a command that waits out its entire timeout after
+/// Chrome already answered it. This lane cannot drop anything, so the dispatch
+/// loop's `Lagged` arm stays what it was for: events that were too far behind
+/// are skipped, and the connection stays usable.
+async fn run_reply_lane(
+    mut rx: mpsc::UnboundedReceiver<TransportEvent>,
+    dispatch: Weak<CdpConnection>,
+) {
+    while let Some(event) = rx.recv().await {
+        // Upgrade failed → the connection is gone; the next send from the
+        // transport fails and its reader winds down as usual.
+        let Some(conn) = dispatch.upgrade() else {
+            break;
+        };
+        match event {
+            TransportEvent::Message(raw) => conn.handle_message(&raw),
+            TransportEvent::Close(reason) => conn.handle_close(reason),
+        }
+    }
+}
+
 impl CdpConnection {
     /// Connect to a CDP WebSocket endpoint over TCP and start the dispatch
     /// loop.
@@ -178,7 +203,15 @@ impl CdpConnection {
         // until the loop starts polling).
         let dispatch = Arc::downgrade(&conn);
         let rx = conn.transport.subscribe();
-        tokio::spawn(run_dispatch_loop(rx, dispatch));
+        tokio::spawn(run_dispatch_loop(rx, dispatch.clone()));
+        // The transport was built a few lines above and belongs to this
+        // connection alone, so its lane is still here: a `None` would mean
+        // replies had nowhere to go and every command could hang.
+        let replies = conn
+            .transport
+            .take_reply_lane()
+            .expect("a fresh transport still owns its reply lane");
+        tokio::spawn(run_reply_lane(replies, dispatch));
 
         Ok(conn)
     }
@@ -981,15 +1014,23 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn dispatch_loop_survives_lagged_broadcast() {
         // A live socket must stay usable while the browser pushes a burst of
-        // events at it: the follow-up command below is still answered, and the
-        // subscriber still sees the flood. The lag arm itself (`Err(Lagged) =>
-        // continue`) is covered deterministically by
+        // events at it: both commands below are still answered, and the
+        // subscriber still sees the flood. Eight rings' worth of frames puts
+        // the connection in the state that matters — the event ring overflows,
+        // so frames are dropped and the dispatch loop's `Lagged` arm has to skip
+        // them (the arm itself is covered deterministically by
         // `dispatch_loop_skips_lagged_broadcast_deterministically`, which forces
-        // the ring to overflow with a one-slot channel — this test cannot, and
-        // must not, depend on how fast the runner drains a 1 024-slot one. Eight
-        // rings' worth of frames keeps the burst honest while staying well
-        // inside the command timeout; a forty-thousand frame burst outran a 10 s
-        // default on a loaded macOS runner without covering a different arm.
+        // the gap with a one-slot channel).
+        //
+        // Dropping events must never drop a *reply*: a reply rides the
+        // transport's lossless lane as well as the ring, so the command is
+        // answered even when the ring wrapped before the dispatch loop polled
+        // the reply. It used to be a race — when the reader got a ring's worth
+        // of frames ahead of the loop (a loaded macOS runner did), the reply to
+        // `Page.enable`, the *first* of these 8 193 frames, was evicted before
+        // the loop's first poll and the command waited out its whole timeout;
+        // no budget fixes a frame that is gone, which is why 120 s still timed
+        // out.
         let mock = MockCdp::start().await;
         let flood: Vec<Value> = (0..8_192)
             .map(|i| json!({"method": "Test.flood", "params": {"i": i}}))
@@ -1010,15 +1051,18 @@ mod tests {
                 s.fetch_add(1, Ordering::SeqCst);
             }),
         );
-        // The commands after the flood are answered after the burst drains, so
-        // they get a deadline sized for a loaded CI runner rather than the
-        // 10 s default.
-        conn.send_with_timeout("Page.enable", None, None, 120_000)
-            .await
-            .unwrap();
-        // A follow-up command still gets answered after the flood.
+        // The reply is not queued behind the burst: it arrives on the lossless
+        // lane, so the product's own default budget is the right bound here
+        // (a reply that is lost shows up as a failure in 10 s, not two
+        // minutes).
+        conn.send("Page.enable", None, None).await.unwrap();
+        // A follow-up command is still answered after the flood. Its reply
+        // arrives *behind* the whole burst on the socket, so this one has to
+        // cover reading 8 192 frames off a loaded CI runner (measured ~60 ms
+        // for both commands together here) — well inside 30 s, and still far
+        // short of the two minutes a lost reply used to cost.
         let result = conn
-            .send_with_timeout("Page.getFrameTree", None, None, 120_000)
+            .send_with_timeout("Page.getFrameTree", None, None, 30_000)
             .await
             .unwrap();
         assert!(result.get("frameTree").is_some());

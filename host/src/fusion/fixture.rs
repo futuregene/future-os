@@ -193,6 +193,13 @@ impl FusionFixture {
         super::execute(&self.store, OWNER, &self.run).await
     }
 
+    /// Hold this run's configured panel budget until the returned handle
+    /// releases it (see `resilience::HeldBudget`), so a deadline test is decided
+    /// by the durable steps instead of the runner's child-session setup.
+    pub fn hold_panel_budget(&self) -> resilience::HeldBudget {
+        resilience::hold_panel_budget(&self.run.id)
+    }
+
     /// The durable state after a run, as the UI would read it.
     pub fn finished(&self) -> Consultation {
         self.store.get(&self.run.id).expect("the run row")
