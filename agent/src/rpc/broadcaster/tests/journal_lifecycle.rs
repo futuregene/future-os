@@ -759,17 +759,35 @@ fn a_settled_run_keeps_the_same_projection_the_journal_folds_to() {
     );
 }
 
-/// Wait for a condition the writer reports from its own thread. Bounded well
-/// above the retry interval, because a fully parallel suite competes with the
-/// worker for CPU.
+/// How long `eventually` tolerates no progress before it calls the writer
+/// wedged.
+///
+/// This is a stall-versus-wedge bound, not a latency assertion: the storage lane
+/// has no latency contract, and a commit is durable only after its WAL fsync, so
+/// a contended host disk sets that latency. Measured on the Windows agent lane
+/// (run 48790756625, 2026-12-11): the sibling
+/// `flush_journal_puts_the_buffered_batch_in_the_store` — an event-driven wait
+/// with no polling at all — needed 53 s there, while the previous lane run of
+/// the same code committed this test's own write in 0.8 s. The budget has to
+/// clear a stall the lane has already shown, so it is stated in wall time.
+const WRITER_STALL_BUDGET: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// Wait for a condition the writer reports from its own thread, giving up only
+/// once the writer has made no progress for `WRITER_STALL_BUDGET` of real time.
+///
+/// A counted loop of sleeps is not a budget: a starved runner stretches each
+/// sleep, so the old 600 × 10 ms either promised 6 s it never delivered or
+/// tolerated a stall it never meant to (the same failure measured ~50 s in the
+/// run above). Wall time is the quantity that says "the writer is wedged".
 fn eventually(what: &str, mut check: impl FnMut() -> bool) {
-    for _ in 0..600 {
-        if check() {
-            return;
-        }
+    let deadline = std::time::Instant::now() + WRITER_STALL_BUDGET;
+    while !check() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for {what}"
+        );
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    panic!("timed out waiting for {what}");
 }
 
 /// A storage failure is usually contention on a shared SQLite database — another
