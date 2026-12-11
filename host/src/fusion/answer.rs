@@ -150,6 +150,31 @@ mod tests {
     }
 
     #[test]
+    fn the_public_form_keeps_the_answer_support_gaps_and_each_source_check_apart() {
+        // This is what the parent agent receives in place of the JSON. A reader
+        // must be able to tell the answer from its justification, and every
+        // source check must carry its claim, excerpt, verdict and effect.
+        let value = json!({"answer":"Choose SQLite.", "support":"It keeps the existing file.",
+            "unresolved":["Backup window"],
+            "checks":[{"claim":"Existing data must survive", "quote":"Do not delete existing data",
+                "assessment":"supports", "effect":"Rules out a rewrite"}]});
+        let text = public_text(parse(&value.to_string()).unwrap());
+        assert_eq!(
+            text,
+            "Answer:\nChoose SQLite.\nPublic support:\nIt keeps the existing file.\nUnresolved:\nBackup window\nSource checks:\nClaim: Existing data must survive\nSource quote: Do not delete existing data\nAssessment: Supports\nEffect: Rules out a rewrite"
+        );
+        // With nothing to report the sections stay present but empty, so a
+        // missing support or unresolved list is visible rather than silent.
+        let bare = json!({"answer":"Choose SQLite.", "support":"Derivation.",
+            "unresolved":[], "checks":[]});
+        let text = public_text(parse(&bare.to_string()).unwrap());
+        assert_eq!(
+            text,
+            "Answer:\nChoose SQLite.\nPublic support:\nDerivation.\nUnresolved:\n\nSource checks:\n"
+        );
+    }
+
+    #[test]
     fn unresolved_reduced_or_invalid_reports_cannot_shortcut_review() {
         let report = json!({"answer":"answer", "support":"independent derivation", "unresolved":[], "checks":[]}).to_string();
         let mut reports = vec![

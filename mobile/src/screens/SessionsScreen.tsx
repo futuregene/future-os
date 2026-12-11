@@ -122,7 +122,7 @@ export function SessionsScreen({ onManageDesktops, active = true }: {
    * mind of its own.
    */
   const [desktopFilter, setDesktopFilter] = useState<DesktopFilter>(ALL_DESKTOPS);
-  const activeDesktopId = remote.credentials?.expectedDesktopId ?? null;
+  const activeDesktopId = remote.credentials?.expectedDesktopId ?? remote.activeDesktopId ?? null;
   /**
    * Every *other* paired machine's catalogue, read from that machine's own
    * runtime.

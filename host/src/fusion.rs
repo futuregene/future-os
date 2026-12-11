@@ -15,6 +15,8 @@ mod quotes;
 mod reports;
 mod resilience;
 mod review;
+#[cfg(test)]
+mod serve_tests;
 use future_fusion::{failure, failure_kind, FailureKind};
 use resilience::{panel_timeout, wait_for_panel_timeout, IdleProgress, PanelDeadline, Runtime};
 use serde_json::{json, Value};
@@ -26,15 +28,25 @@ static STARTED: AtomicBool = AtomicBool::new(false);
 static STOPPING: AtomicBool = AtomicBool::new(false);
 
 pub fn start() {
-    if STARTED.swap(true, Ordering::AcqRel) {
+    start_until(&STARTED, &STOPPING);
+}
+
+/// The service start, with the flags it owns supplied by the caller.
+///
+/// Production passes [`STARTED`] and [`STOPPING`]. Passing them in lets a test
+/// drive the whole lifecycle — refuse a second start, run one loop that ends by
+/// itself, and start again — without flipping the process's own switches, which
+/// would end admission for every other test in the binary.
+fn start_until(started: &'static AtomicBool, stop: &'static AtomicBool) {
+    if started.swap(true, Ordering::AcqRel) {
         return;
     }
-    STOPPING.store(false, Ordering::Release);
-    crate::runtime::spawn(async {
-        if let Err(error) = serve().await {
+    stop.store(false, Ordering::Release);
+    crate::runtime::spawn(async move {
+        if let Err(error) = serve_until(stop).await {
             tracing::error!("Fusion service stopped: {error:#}");
         }
-        STARTED.store(false, Ordering::Release);
+        started.store(false, Ordering::Release);
     });
 }
 pub fn stop_admission() {
@@ -72,12 +84,18 @@ pub async fn update_settings(patch: Value) -> Result<Value, crate::Error> {
     .map_err(|error| crate::Error::Message(error.to_string()))
 }
 
-async fn serve() -> Result<()> {
+/// The admission loop, with its stop flag supplied by the caller.
+///
+/// Production passes the process-global [`STOPPING`], which [`stop_admission`]
+/// sets. Passing the flag in lets a test stop admission without flipping the
+/// service's own switch, which would end the loop for every other test in the
+/// binary — the reason this body could not be exercised at all before.
+async fn serve_until(stop: &AtomicBool) -> Result<()> {
     let store = Store::open(&crate::future_home_root())?;
     // Old child requests may outlive a Host crash. Fence their consultation
-    // before admission, then stop only internal Fusion sessions.
-    let unfinished = store.unfinished_steps()?;
-    store.reconcile()?;
+    // before admission, then stop only internal Fusion sessions. Reconcile
+    // returns the old steps so startup need not open another connection to list them.
+    let unfinished = store.reconcile()?;
     for step in unfinished {
         if !step.session_id.is_empty() {
             let _ = abort(&step).await;
@@ -87,7 +105,7 @@ async fn serve() -> Result<()> {
     let mut active = tokio::task::JoinSet::new();
     let mut interval = tokio::time::interval(Duration::from_millis(500));
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    while !STOPPING.load(Ordering::Acquire) {
+    while !stop.load(Ordering::Acquire) {
         interval.tick().await;
         store.heartbeat(&owner)?;
         while let Some(result) = active.try_join_next() {
@@ -1433,7 +1451,14 @@ pub async fn query_for_run(
 }
 
 #[cfg(test)]
+mod execute_tests;
+#[cfg(test)]
+mod fixture;
+#[cfg(test)]
 mod tests {
+    // The mock Agent is process-global: the tests that script it hold its lock
+    // across the awaits that consume the script, exactly as the bridge tests do.
+    #![allow(clippy::await_holding_lock)]
     use super::*;
     #[test]
     fn output_caps_and_lifecycle_failures_do_not_restart_the_same_investigation() {
@@ -1506,6 +1531,247 @@ mod tests {
             assert_eq!(settings.idle_timeout_ms, Some(300_000));
         }
         assert!(retry_for_kind(FailureKind::IdleTimeout).is_none());
+    }
+
+    /// The one failure a fresh attempt can still fix, and the only one whose
+    /// retry reason is not `transient`: an unparsable reply is resubmitted as
+    /// `invalid_output` so the Agent's own diagnostics name what happened.
+    #[test]
+    fn an_unparsable_reply_is_the_failure_worth_repeating_as_invalid_output() {
+        let retry = retry_for_kind(FailureKind::InvalidOutput).expect("invalid output is retried");
+        assert_eq!(retry.code(), "invalid_output");
+        let config = Configuration::default();
+        let settings =
+            attempt_settings(&config, &config.panel[0], Some(retry), 0).expect("settings");
+        assert_eq!(settings.retry_reason.as_deref(), Some("invalid_output"));
+    }
+
+    /// A policy saved before the idle-timer generation carries no inactivity
+    /// timeout, so each attempt keeps a wall deadline instead — clamped to what
+    /// is left of the run budget, and refused once that budget is gone.
+    #[test]
+    fn a_pre_change_policy_bounds_an_attempt_by_its_step_deadline_and_the_run_budget() {
+        let config = Configuration {
+            version: 2,
+            step_timeout_secs: 300,
+            run_timeout_secs: 2700,
+            idle_timeout_secs: None,
+            ..Default::default()
+        };
+        let first = attempt_settings(&config, &config.panel[0], None, 60_000).expect("settings");
+        assert_eq!(first.idle_timeout_ms, None);
+        assert_eq!(
+            first.timeout_ms, 300_000,
+            "the step deadline, not the run's"
+        );
+
+        // Two-thirds through the run budget is not enough left for a whole step.
+        let late = attempt_settings(&config, &config.panel[0], None, 2_600_000).expect("settings");
+        assert_eq!(late.timeout_ms, 100_000, "clamped to what the run has left");
+
+        let exhausted = attempt_settings(&config, &config.panel[0], None, 2_700_000);
+        assert!(
+            exhausted.is_err(),
+            "a spent run budget refuses the attempt instead of shortening it to zero"
+        );
+    }
+
+    /// The settings verbs are two `rpc()` calls: the crate's in-process mock
+    /// Agent answers them, so the envelope, the patch the desktop sends and the
+    /// Agent's own refusal are all asserted without a live process. The mock is
+    /// process-global, so `mock_agent_lock` is taken first — before any
+    /// `HomeGuard`, the order the suite enforces.
+    #[tokio::test]
+    async fn the_settings_verbs_reach_the_agent_and_carry_the_patch() {
+        use crate::remote::test_support::{
+            ensure_mock_agent, init_store, mock_agent_lock, HomeGuard,
+        };
+
+        let _lock = mock_agent_lock();
+        let _home = HomeGuard::new("fusion_settings_verbs");
+        init_store();
+        let agent = ensure_mock_agent();
+        agent.clear_scripts();
+
+        agent.script(
+            "get_fusion_settings",
+            true,
+            json!({"version": 3, "stepTimeoutSecs": 0}),
+            "",
+        );
+        let read = settings().await.expect("read the settings");
+        assert_eq!(read["version"], 3);
+
+        agent.script(
+            "update_fusion_settings",
+            true,
+            json!({"version": 3, "stepTimeoutSecs": 600}),
+            "",
+        );
+        let written = update_settings(json!({"stepTimeoutSecs": 600}))
+            .await
+            .expect("write the settings");
+        assert_eq!(written["stepTimeoutSecs"], 600);
+        let sent = agent
+            .last_full_request("update_fusion_settings")
+            .expect("the patch reached the Agent");
+        assert_eq!(
+            sent.fusion_settings_json, r#"{"stepTimeoutSecs":600}"#,
+            "the patch travels as the Agent reads it"
+        );
+
+        agent.script("get_fusion_settings", false, json!(null), "no settings");
+        let error = settings()
+            .await
+            .expect_err("a rejected read fails the call");
+        assert!(error.to_string().contains("no settings"), "{error}");
+    }
+
+    /// A Fusion query is a read adapter over the Agent's `get_fusion` verb: it
+    /// carries the run, the tool call and the step the UI asked for, and the
+    /// Agent's refusal comes back as the message the UI shows.
+    #[tokio::test]
+    async fn a_fusion_query_carries_the_run_and_step_to_the_agent() {
+        use crate::remote::test_support::{
+            ensure_mock_agent, init_store, mock_agent_lock, HomeGuard,
+        };
+
+        let _lock = mock_agent_lock();
+        let _home = HomeGuard::new("fusion_query");
+        init_store();
+        let agent = ensure_mock_agent();
+        agent.clear_scripts();
+
+        agent.script_for(
+            "get_fusion",
+            "sess-1",
+            true,
+            json!({"run": {"id": "fus_1"}, "steps": [{"id": "step-1"}]}),
+            "",
+        );
+        let answer = query(
+            "sess-1".into(),
+            "run-1".into(),
+            "call-1".into(),
+            Some("step-1".into()),
+            Some(2),
+        )
+        .await
+        .expect("query the discussion");
+        assert_eq!(answer["run"]["id"], "fus_1");
+
+        let sent = agent
+            .last_full_request("get_fusion")
+            .expect("the query reached the Agent");
+        assert_eq!(sent.session_id, "sess-1");
+        assert_eq!(sent.run_id, "run-1");
+        assert_eq!(sent.tool_call_id.as_deref(), Some("call-1"));
+        assert_eq!(sent.entry_id, "step-1", "the step the viewer opened");
+        assert_eq!(sent.offset, Some(2));
+
+        agent.script_for("get_fusion", "sess-1", false, json!(null), "no such run");
+        let error = query("sess-1".into(), "run-9".into(), "call-1".into(), None, None)
+            .await
+            .expect_err("a refused query fails");
+        assert!(error.to_string().contains("no such run"), "{error}");
+    }
+
+    /// The run-addressed entry point resolves the conversation the run belongs
+    /// to before asking, so a viewer holding only a run id reaches the right
+    /// session — and an unknown run is named as such rather than asked about.
+    #[tokio::test]
+    async fn a_run_addressed_query_resolves_its_session_first() {
+        use crate::remote::test_support::{
+            ensure_mock_agent, init_store, mock_agent_lock, HomeGuard,
+        };
+
+        let _lock = mock_agent_lock();
+        let _home = HomeGuard::new("fusion_query_run");
+        init_store();
+        let thread = crate::store::create_thread(crate::store::CreateThreadInput {
+            mode: "chat".into(),
+            title: Some("Fusion parent".into()),
+            workspace_id: None,
+            workspace_path: Some(std::env::temp_dir().display().to_string()),
+            workspace_name: None,
+            agent_session_id: Some("sess-parent".into()),
+        })
+        .expect("thread");
+        let run = crate::store::create_run(crate::store::CreateRunInput {
+            id: Some("run-parent".into()),
+            thread_id: thread.id.clone(),
+            trigger_message_id: None,
+            model_provider: None,
+            model_id: None,
+        })
+        .expect("run");
+
+        let agent = ensure_mock_agent();
+        agent.clear_scripts();
+        agent.script_for(
+            "get_fusion",
+            "sess-parent",
+            true,
+            json!({"run": {"id": "fus_2"}, "steps": []}),
+            "",
+        );
+        let answer = query_for_run(run.id.clone(), "call-1".into(), None, None)
+            .await
+            .expect("query by run");
+        assert_eq!(answer["run"]["id"], "fus_2");
+        let sent = agent
+            .last_full_request("get_fusion")
+            .expect("the query reached the Agent");
+        assert_eq!(
+            sent.session_id, "sess-parent",
+            "the run's own agent session, not the local thread id"
+        );
+
+        let error = query_for_run("run-missing".into(), "call-1".into(), None, None)
+            .await
+            .expect_err("an unknown run is refused before the agent is asked");
+        assert!(
+            error.to_string().contains("Parent run not found"),
+            "{error}"
+        );
+    }
+
+    /// Aborting a step is one `abort` verb carrying that child's own run id, so
+    /// the Agent stops the attempt the Host started rather than the session.
+    #[tokio::test]
+    async fn aborting_a_step_names_the_child_run_it_started() {
+        use crate::remote::test_support::{ensure_mock_agent, mock_agent_lock};
+
+        let step: Step = serde_json::from_value(json!({
+            "id": "step-1",
+            "fusion_run_id": "fus_1",
+            "phase": "analyzing",
+            "model": "future/gpt-5",
+            "participant": "P1",
+            "attempt": 1,
+            "input": "analyse",
+            "session_id": "child-1",
+            "agent_run_id": "run-child-1",
+            "status": "running",
+            "output": "",
+            "started_at": 1,
+            "usage": {},
+        }))
+        .expect("a step record");
+
+        let _lock = mock_agent_lock();
+        let agent = ensure_mock_agent();
+        agent.clear_scripts();
+        agent.script("abort", true, json!({"aborted": true}), "");
+        abort(&step).await.expect("abort the child");
+        let sent = agent
+            .last_full_request("abort")
+            .expect("the abort reached the Agent");
+        assert_eq!(sent.session_id, "child-1");
+        assert_eq!(
+            sent.run_id, "run-child-1",
+            "the exact child run, not the session"
+        );
     }
 
     #[test]

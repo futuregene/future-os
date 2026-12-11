@@ -303,6 +303,23 @@ describe("reviewPanel view selection", () => {
     expect(container.querySelector("[data-git-history]")).not.toBeNull();
   });
 
+  it("comes back to the history after another tab was read", async () => {
+    await mount({ workspacePath: "/Users/reader/repo" });
+    await act(async () => {
+      tabs().find(tab => tab.textContent === "Uncommitted")!.click();
+    });
+    expect(activeTab()).toBe("Uncommitted");
+    expect(container.querySelector("[data-git-history]")).toBeNull();
+
+    // Back: the graph returns, and the working-tree diff goes away with the tab.
+    await act(async () => {
+      tabs().find(tab => tab.textContent === "History")!.click();
+    });
+    expect(activeTab()).toBe("History");
+    expect(container.querySelector("[data-git-history]")).not.toBeNull();
+    expect(fileHeaders()).toHaveLength(0);
+  });
+
   it("reads the history once, however often the context poll re-renders the panel", async () => {
     invokeCommand.mockResolvedValue({
       commits: [{ decorations: "", graph: "o  ", short: "aaa111", subject: "trunk", when: "now", who: "Rin" }],

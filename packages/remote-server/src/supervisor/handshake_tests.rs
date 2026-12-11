@@ -6,7 +6,7 @@
 //! payloads are plain JSON until a channel exists — so the test speaks the wire
 //! form a client actually sends, not the sealed record a paired device uses
 //! later.
-use super::test_support::{paired_host, MemoryHost};
+use super::test_support::{paired_host, BridgeExecutor, MemoryHost};
 use super::*;
 use crate::fake_broker::FakeBroker;
 use crate::secure::PairingIdentity;
@@ -229,6 +229,65 @@ async fn a_device_that_proves_its_key_is_confirmed() {
     server.stop();
 }
 
+/// A legacy device is refused by name before it proves its key, and again when
+/// its command names a bridge generation this one replaced.
+#[tokio::test]
+async fn a_legacy_device_cannot_command_before_it_proves_itself() {
+    let broker = FakeBroker::start().await;
+    let creds = legacy_pairing(&broker, "pair_gate");
+    let server = serve(&broker, creds.clone()).await;
+    broker
+        .wait_for_sub("p.pair_gate.cmd.>", Duration::from_secs(10))
+        .await;
+    let client = async_nats::connect(broker.url()).await.unwrap();
+    let device = Device::new("dev_gate");
+
+    // Nothing but a handshake is accepted from a connection that has not proved
+    // the pairing's key — this is the gate that keeps a stolen JWT useless.
+    let refused = request(
+        &client,
+        &creds.pair_id,
+        json!({ "type": "prompt", "id": "early" }),
+    )
+    .await;
+    assert_eq!(refused["success"], false, "{refused}");
+    assert_eq!(refused["error"], "pairing_handshake_required");
+
+    let answer = request(&client, &creds.pair_id, handshake_command(&creds, &device)).await;
+    let desktop_nonce = answer["data"]["desktopNonce"].as_str().unwrap();
+    let bridge = answer["data"]["bridgeInstanceId"].as_str().unwrap();
+    let signed = transcript(&creds, bridge, &device, desktop_nonce);
+    let confirmed = request(
+        &client,
+        &creds.pair_id,
+        json!({
+            "type": "pair_handshake_confirm",
+            "pairId": creds.pair_id,
+            "deviceId": device.device_id,
+            "desktopNonce": desktop_nonce,
+            "clientSignature": URL_SAFE_NO_PAD.encode(device.key.sign(signed.as_bytes()).unwrap()),
+        }),
+    )
+    .await;
+    assert_eq!(confirmed["success"], true, "confirm refused: {confirmed}");
+
+    // A command that names another bridge instance belongs to a generation this
+    // machine has replaced: answering it would act on a stale view.
+    let refused = request(
+        &client,
+        &creds.pair_id,
+        json!({
+            "type": "prompt",
+            "id": "stale",
+            "bridgeInstanceId": "a_bridge_that_was_replaced",
+        }),
+    )
+    .await;
+    assert_eq!(refused["success"], false, "{refused}");
+    assert_eq!(refused["error"], "remote_access_changed");
+    server.stop();
+}
+
 /// Every refusal names what disagreed, and none of them makes the device present.
 #[tokio::test]
 async fn a_challenge_that_disagrees_is_refused_by_name() {
@@ -257,6 +316,29 @@ async fn a_challenge_that_disagrees_is_refused_by_name() {
     bad_nonce["clientNonce"] = json!("short");
     let refused = request(&client, &creds.pair_id, bad_nonce).await;
     assert_eq!(refused["success"], false);
+
+    // The remaining fields each have a name of their own, and a bridge that
+    // reported only "mismatch" would leave the user guessing which side of the
+    // pairing is stale.
+    let mut wrong_version = handshake_command(&creds, &device);
+    wrong_version["protocolVersion"] = json!(999);
+    let refused = request(&client, &creds.pair_id, wrong_version).await;
+    assert_eq!(refused["error"], "pairing_identity_mismatch");
+
+    let mut wrong_desktop = handshake_command(&creds, &device);
+    wrong_desktop["expectedDesktopId"] = json!("a desktop this bridge is not");
+    let refused = request(&client, &creds.pair_id, wrong_desktop).await;
+    assert_eq!(refused["error"], "pairing_identity_mismatch");
+
+    let mut bad_device = handshake_command(&creds, &device);
+    bad_device["deviceId"] = json!("not-a-device-id");
+    let refused = request(&client, &creds.pair_id, bad_device).await;
+    assert_eq!(refused["error"], "pairing_identity_mismatch");
+
+    let mut bad_client_key = handshake_command(&creds, &device);
+    bad_client_key["clientPublicKey"] = json!("not-a-user-nkey");
+    let refused = request(&client, &creds.pair_id, bad_client_key).await;
+    assert_eq!(refused["error"], "pairing_identity_mismatch");
 
     // A confirmation for a challenge this bridge never issued.
     let refused = request(
@@ -367,6 +449,358 @@ async fn a_legacy_pairing_is_forgotten_and_an_invitation_takes_its_place() {
         status.pairing_code.is_some(),
         "the invitation's code is what the UI shows"
     );
+    server.stop();
+    server.shutdown(Duration::from_secs(2)).await.unwrap();
+}
+
+/// Start `creds` the way `add_device` does: the invitation's code is still on
+/// screen, so the bridge serves the proving handshake and nothing else.
+async fn serve_invitation(creds: PairingCreds, code: &str) -> Arc<Supervisor> {
+    let (_host, server) = paired_host(creds.clone());
+    server.start_requested.store(true, Ordering::Release);
+    let epoch = server.access.current();
+    server
+        .start_slot(
+            SlotPlan {
+                creds,
+                pairing_code: Some(code.to_string()),
+                pairing_code_expires_at: Some(now_secs() + 600),
+            },
+            epoch,
+            true,
+            false,
+        )
+        .await
+        .expect("the bridge is served");
+    server
+}
+
+/// The *first* confirmation of a pairing whose invitation was still on screen
+/// puts that device in front of a machine nobody holds.
+///
+/// A replayed confirmation must not claim again — two devices replaying their
+/// handshakes would evict each other forever — so this is the one transition
+/// that moves control, and it happens *after* the reply, which is why the reply
+/// alone cannot be the assertion.
+#[tokio::test]
+async fn the_first_confirmation_of_an_invitation_takes_an_unowned_machine() {
+    let broker = FakeBroker::start().await;
+    let creds = legacy_pairing(&broker, "pair_first");
+    let server = serve_invitation(
+        creds.clone(),
+        "futureos://remote/pair?pairId=pair_first&secret=fixture",
+    )
+    .await;
+    broker
+        .wait_for_sub("p.pair_first.cmd.>", Duration::from_secs(10))
+        .await;
+    assert!(
+        !server.in_control("pair_first"),
+        "an invitation that nobody confirmed does not own the machine yet"
+    );
+    let client = async_nats::connect(broker.url()).await.unwrap();
+    let device = Device::new("dev_first");
+
+    let answer = request(&client, &creds.pair_id, handshake_command(&creds, &device)).await;
+    assert_eq!(answer["success"], true, "challenge refused: {answer}");
+    let desktop_nonce = answer["data"]["desktopNonce"]
+        .as_str()
+        .expect("a desktop nonce");
+    let bridge = answer["data"]["bridgeInstanceId"]
+        .as_str()
+        .expect("the challenge names the generation");
+    let signed = transcript(&creds, bridge, &device, desktop_nonce);
+    let confirmed = request(
+        &client,
+        &creds.pair_id,
+        json!({
+            "type": "pair_handshake_confirm",
+            "pairId": creds.pair_id,
+            "deviceId": device.device_id,
+            "desktopNonce": desktop_nonce,
+            "clientSignature": URL_SAFE_NO_PAD.encode(
+                device.key.sign(signed.as_bytes()).expect("a seed-derived key signs")
+            ),
+        }),
+    )
+    .await;
+    assert_eq!(confirmed["success"], true, "confirm refused: {confirmed}");
+    assert_eq!(confirmed["data"]["confirmed"], true);
+
+    // The claim runs after the answer, so the reply is sent by a machine that
+    // has not moved yet; the move itself is the thing to wait for.
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !server.in_control("pair_first") {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the first confirmation never took the machine"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    server.stop();
+    server.shutdown(Duration::from_secs(2)).await.unwrap();
+}
+
+/// A confirmation the credential store refuses is answered with the store's own
+/// words, and the device stays unconfirmed.
+///
+/// The refusal is the store's, not the lane's: `save_binding` runs inside the
+/// generation's access epoch and hands the error straight back to the phone. A
+/// confirmation that is silently swallowed would leave a device believing it is
+/// paired while the next process start no longer knows its slot.
+#[tokio::test]
+async fn a_confirmation_the_store_refuses_is_answered_with_the_store_error() {
+    let broker = FakeBroker::start().await;
+    let creds = legacy_pairing(&broker, "pair_store");
+    let host = Arc::new(MemoryHost::default());
+    host.slots.lock().unwrap().push(creds.clone());
+    let server = Supervisor::new(host.clone(), Arc::new(BridgeExecutor));
+    server.start_requested.store(true, Ordering::Release);
+    let epoch = server.access.current();
+    server
+        .start_slot(
+            SlotPlan {
+                creds: creds.clone(),
+                // An unconfirmed invitation: the slot is paired but nobody has
+                // proved the device yet, which is the state in which the
+                // confirmation is what writes the binding.
+                pairing_code: Some(
+                    "futureos://remote/pair?pairId=pair_store&secret=fixture".to_string(),
+                ),
+                pairing_code_expires_at: Some(now_secs() + 600),
+            },
+            epoch,
+            true,
+            false,
+        )
+        .await
+        .expect("the bridge is served");
+    broker
+        .wait_for_sub("p.pair_store.cmd.>", Duration::from_secs(10))
+        .await;
+
+    // The challenge never writes; only the confirmation does.
+    let client = async_nats::connect(broker.url()).await.unwrap();
+    let device = Device::new("dev_store");
+    let answer = request(&client, &creds.pair_id, handshake_command(&creds, &device)).await;
+    assert_eq!(answer["success"], true, "challenge refused: {answer}");
+    let desktop_nonce = answer["data"]["desktopNonce"]
+        .as_str()
+        .expect("a desktop nonce");
+    let bridge = answer["data"]["bridgeInstanceId"]
+        .as_str()
+        .expect("the challenge names the generation");
+    let signed = transcript(&creds, bridge, &device, desktop_nonce);
+
+    assert_eq!(
+        host.saves.load(Ordering::Acquire),
+        0,
+        "nothing has written the binding before the confirmation"
+    );
+    host.save_fails.store(true, Ordering::Release);
+    let confirmed = request(
+        &client,
+        &creds.pair_id,
+        json!({
+            "type": "pair_handshake_confirm",
+            "pairId": creds.pair_id,
+            "deviceId": device.device_id,
+            "desktopNonce": desktop_nonce,
+            "clientSignature": URL_SAFE_NO_PAD.encode(
+                device.key.sign(signed.as_bytes()).expect("a seed-derived key signs")
+            ),
+        }),
+    )
+    .await;
+    assert_eq!(
+        confirmed["success"],
+        json!(false),
+        "a store that cannot write must not answer as if it had: {confirmed}"
+    );
+    assert_eq!(
+        confirmed["error"],
+        json!("the fixture credential store is read-only"),
+        "the phone is given the store's reason, not a generic refusal"
+    );
+    let unconfirmed = server
+        .state
+        .lock()
+        .unwrap()
+        .get(&creds.pair_id)
+        .map(|state| state.pairing_confirmed.load(Ordering::Acquire))
+        .expect("the generation is still installed");
+    assert!(
+        !unconfirmed,
+        "a confirmation that was not saved must not mark the device confirmed"
+    );
+    assert_eq!(
+        host.saves.load(Ordering::Acquire),
+        1,
+        "the refusal is the store's answer to a write that was actually attempted"
+    );
+    host.save_fails.store(false, Ordering::Release);
+    server.stop();
+    server.shutdown(Duration::from_secs(2)).await.unwrap();
+}
+
+/// The pending-challenge table is bounded, and the bound is answered with
+/// silence rather than by evicting a challenge a device is still holding.
+///
+/// A device that never confirms leaves its challenge behind for thirty seconds;
+/// a client that opens thirty-three of them must not make this machine hold more
+/// than the cap. The thirty-third is not refused by name — there is no field to
+/// name — so the assertion is the absence of an answer, and the control is that
+/// the challenges already held still confirm.
+#[tokio::test]
+async fn a_handshake_past_the_pending_cap_is_not_offered_a_challenge() {
+    const CAP: usize = 32;
+    let broker = FakeBroker::start().await;
+    let creds = legacy_pairing(&broker, "pair_cap");
+    let server = serve(&broker, creds.clone()).await;
+    broker
+        .wait_for_sub("p.pair_cap.cmd.>", Duration::from_secs(10))
+        .await;
+    let client = async_nats::connect(broker.url()).await.unwrap();
+
+    let mut held = None;
+    for index in 0..CAP {
+        let device = Device::new(&format!("dev_cap_{index}"));
+        let answer = request(&client, &creds.pair_id, handshake_command(&creds, &device)).await;
+        assert_eq!(
+            answer["success"], true,
+            "challenge {index} refused: {answer}"
+        );
+        let nonce = answer["data"]["desktopNonce"].as_str().unwrap().to_string();
+        let bridge = answer["data"]["bridgeInstanceId"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        held = Some((device, nonce, bridge));
+    }
+    let (held_device, held_nonce, held_bridge) = held.expect("the cap was filled");
+
+    let overflow_subject = "reply.cap.overflow";
+    let overflow = Device::new("dev_cap_overflow");
+    client
+        .publish_with_reply(
+            format!("p.{}.cmd.handshake", creds.pair_id),
+            overflow_subject.to_string(),
+            serde_json::to_vec(&handshake_command(&creds, &overflow))
+                .unwrap()
+                .into(),
+        )
+        .await
+        .expect("the fixture broker accepts the publish");
+    client.flush().await.expect("the publish is flushed");
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert!(
+        broker.published_on(overflow_subject).is_empty(),
+        "a handshake past the cap must not be answered at all"
+    );
+
+    // The control: a challenge the table already holds still confirms, so the
+    // silence above is the cap and not a dead command loop or a lost reply.
+    let signed = transcript(&creds, &held_bridge, &held_device, &held_nonce);
+    let confirmed = request(
+        &client,
+        &creds.pair_id,
+        json!({
+            "type": "pair_handshake_confirm",
+            "pairId": creds.pair_id,
+            "deviceId": held_device.device_id,
+            "desktopNonce": held_nonce,
+            "clientSignature": URL_SAFE_NO_PAD.encode(
+                held_device.key.sign(signed.as_bytes()).expect("a seed-derived key signs")
+            ),
+        }),
+    )
+    .await;
+    assert_eq!(
+        confirmed["success"], true,
+        "a challenge the table still holds must confirm: {confirmed}"
+    );
+    server.stop();
+}
+
+/// A first confirmation takes the machine even when the pointer names a device
+/// this machine no longer has.
+///
+/// A start reads the controller back from the credential store, and another
+/// writer (a second window, an unpaired device, a store restored from a backup)
+/// can leave that pointer naming a slot nobody serves. It cannot be in front of
+/// the computer — [`Supervisor::held_by_another`] is asked exactly this question
+/// — so the device that just paired takes the machine, and the pointer it
+/// displaced is told it is a standby on the lane that device would have had.
+#[tokio::test]
+async fn a_first_confirmation_displaces_a_pointer_that_names_a_device_this_machine_lost() {
+    let broker = FakeBroker::start().await;
+    let creds = legacy_pairing(&broker, "pair_stale");
+    let host = Arc::new(MemoryHost::default());
+    host.slots.lock().unwrap().push(creds.clone());
+    let server = Supervisor::new(host.clone(), Arc::new(BridgeExecutor));
+    // What `start` does with that store: adopt the pointer as it stands.
+    server.restore_active(Some("pair_gone".to_string()));
+    assert!(
+        !server.held_by_another("pair_stale"),
+        "a pointer with no slot behind it does not hold the machine"
+    );
+    server.start_requested.store(true, Ordering::Release);
+    let epoch = server.access.current();
+    server
+        .start_slot(
+            SlotPlan {
+                creds: creds.clone(),
+                pairing_code: Some(
+                    "futureos://remote/pair?pairId=pair_stale&secret=fixture".into(),
+                ),
+                pairing_code_expires_at: Some(now_secs() + 600),
+            },
+            epoch,
+            true,
+            false,
+        )
+        .await
+        .expect("the bridge is served");
+    broker
+        .wait_for_sub("p.pair_stale.cmd.>", Duration::from_secs(10))
+        .await;
+
+    let client = async_nats::connect(broker.url()).await.unwrap();
+    let device = Device::new("dev_stale");
+    let answer = request(&client, &creds.pair_id, handshake_command(&creds, &device)).await;
+    assert_eq!(answer["success"], true, "challenge refused: {answer}");
+    let desktop_nonce = answer["data"]["desktopNonce"]
+        .as_str()
+        .expect("a desktop nonce");
+    let bridge = answer["data"]["bridgeInstanceId"]
+        .as_str()
+        .expect("the challenge names the generation");
+    let signed = transcript(&creds, bridge, &device, desktop_nonce);
+    let confirmed = request(
+        &client,
+        &creds.pair_id,
+        json!({
+            "type": "pair_handshake_confirm",
+            "pairId": creds.pair_id,
+            "deviceId": device.device_id,
+            "desktopNonce": desktop_nonce,
+            "clientSignature": URL_SAFE_NO_PAD.encode(
+                device.key.sign(signed.as_bytes()).expect("a seed-derived key signs")
+            ),
+        }),
+    )
+    .await;
+    assert_eq!(confirmed["success"], true, "confirm refused: {confirmed}");
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while server.active_pair().as_deref() != Some("pair_stale") {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the first confirmation never displaced the stale pointer (active: {:?})",
+            server.active_pair()
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
     server.stop();
     server.shutdown(Duration::from_secs(2)).await.unwrap();
 }

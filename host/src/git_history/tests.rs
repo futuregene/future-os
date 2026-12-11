@@ -958,3 +958,167 @@ fn a_pipe_past_the_limit_is_drained_marked_and_cut_at_the_limit() {
         "the kept prefix is the input's own bytes"
     );
 }
+
+/// A commit id that is well-formed but unknown to this repository is refused as
+/// an error, not answered with an empty detail a reader would draw as a commit
+/// with no message and no files.
+#[test]
+fn a_well_formed_id_this_repository_does_not_have_is_an_error() {
+    let repo = Repo::new();
+    repo.commit("base");
+    let unknown = "a".repeat(40);
+    let error = detail(&repo.path().display().to_string(), &unknown)
+        .expect_err("an unknown commit must not read as an empty detail");
+    assert!(
+        !error.to_string().is_empty(),
+        "the failure carries git's own words, not a bare status"
+    );
+}
+
+/// A repository with no commits at all is a page with no rows: the reader is
+/// told there is no history yet, rather than shown the error git prints when
+/// asked to walk a branch that does not exist.
+#[test]
+fn a_repository_without_commits_reads_as_an_empty_page() {
+    let repo = Repo::new();
+    let listing = list(&repo.path().display().to_string(), "")
+        .expect("an empty repository is a page with no rows, not a failure");
+    assert!(listing.is_repo, "the directory is a repository");
+    assert!(listing.commits.is_empty(), "{:?}", listing.commits);
+    assert!(
+        listing.cursor.is_empty(),
+        "nothing to continue from, so no cursor: {:?}",
+        listing.cursor
+    );
+    assert!(!listing.truncated, "an empty page is not a truncated one");
+}
+
+/// A merge whose second parent the first already reaches, which is the one
+/// shape the layout has an arm for: the lane opened for that parent would never
+/// draw a commit of its own, so it is dropped and the page laid out again.
+///
+/// Porcelain refuses to *create* this — `git merge --no-ff <ancestor>` answers
+/// "Already up to date" and writes nothing (measured on Git 2.50.1) — so the
+/// commit is written with `git commit-tree`. Nothing in the object format
+/// forbids it, and a DAG a tool other than `git merge` produced is exactly what
+/// the lane graph has to draw without inventing a column.
+#[test]
+fn a_merge_that_names_an_ancestor_twice_draws_the_ancestor_once() {
+    let repo = Repo::new();
+    repo.commit("base");
+    repo.commit("between");
+    let between = repo.git(&["rev-parse", "HEAD"]).trim().to_string();
+    repo.commit("tip");
+    let tip = repo.git(&["rev-parse", "HEAD"]).trim().to_string();
+
+    let tree = repo.git(&["rev-parse", &format!("{tip}^{{tree}}")]);
+    let instant = repo.instant();
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(repo.path())
+        .args([
+            "commit-tree",
+            tree.trim(),
+            "-p",
+            &tip,
+            "-p",
+            &between,
+            "-m",
+            "merge names the ancestor twice",
+        ])
+        .env("GIT_AUTHOR_DATE", &instant)
+        .env("GIT_COMMITTER_DATE", &instant)
+        .output()
+        .expect("git commit-tree");
+    assert!(
+        output.status.success(),
+        "commit-tree: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let merge = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    repo.git(&["update-ref", "refs/heads/main", &merge]);
+    repo.git(&["reset", "-q", "--hard", &merge]);
+
+    let listing = repo.listing();
+    // Nothing is dropped from the page: four commits, the merge first.
+    assert_eq!(
+        listing
+            .commits
+            .iter()
+            .map(|row| row.subject.as_str())
+            .collect::<Vec<_>>(),
+        ["merge names the ancestor twice", "tip", "between", "base"],
+        "the page keeps every commit, newest first"
+    );
+    // The merge has two parents, so its own glyph joins lines.
+    assert_eq!(
+        listing.commits[0].graph.trim_end(),
+        "M",
+        "a commit with two parents is drawn as a join: {:?}",
+        listing.commits[0].graph
+    );
+    // And the second line leaves no column behind: no thread, no elbow, no
+    // second gutter. A page that drew it would have a `│` or a junction beside
+    // "between"'s own mark.
+    for row in &listing.commits {
+        assert!(
+            row.graph
+                .chars()
+                .all(|cell| matches!(cell, ' ' | 'o' | 'M')),
+            "the dropped link draws no lane: {:?} for {}",
+            row.graph,
+            row.subject
+        );
+    }
+}
+
+/// A ref read is best-effort: the detail page is about the patch, and a failed
+/// `for-each-ref` says "no refs known" rather than failing the read. Both ways
+/// it can fail — `git` never started, and `git` ran and refused — answer the
+/// same empty set.
+#[test]
+fn a_ref_read_that_fails_answers_no_refs_rather_than_an_error() {
+    let sha = "a".repeat(40);
+    // The directory is gone, so the spawn itself fails.
+    let missing = Refs::of(Path::new("/nonexistent-futureos-ref-fixture"), &sha);
+    assert!(
+        missing.branches.is_empty() && missing.remotes.is_empty() && missing.tags.is_empty(),
+        "a spawn that never happened names no refs: {missing:?}"
+    );
+    assert!(!missing.head, "and no HEAD to point at");
+    // A directory git runs in and refuses: `for-each-ref` exits non-zero.
+    let plain = tempfile::tempdir().unwrap();
+    let refused = Refs::of(plain.path(), &sha);
+    assert!(
+        refused.branches.is_empty() && refused.remotes.is_empty() && refused.tags.is_empty(),
+        "a refused read names no refs either: {refused:?}"
+    );
+    assert!(!refused.head, "and no HEAD");
+    // Positive control: in a repository the same call does name the branch.
+    let repo = Repo::new();
+    repo.commit("base");
+    let head = repo.git(&["rev-parse", "HEAD"]).trim().to_string();
+    let found = Refs::of(repo.path(), &head);
+    assert_eq!(found.branches, ["main"], "a real read names the branch");
+    assert!(found.head, "and says HEAD is here");
+}
+
+/// A ref git cannot resolve makes the walk fail, and that failure is shown with
+/// git's own words: a bad object in a repository is content the reader can act
+/// on, unlike the unborn-branch case, which is an empty log.
+#[test]
+fn a_history_git_cannot_walk_is_reported_in_gits_own_words() {
+    let repo = Repo::new();
+    repo.commit("base");
+    // A loose ref pointing at something that is not an object: `git log
+    // --branches` refuses to walk it, with a message that is not the
+    // "does not have any commits" one, so it is not an empty history.
+    std::fs::write(repo.path().join(".git/refs/heads/broken"), "1234\n").unwrap();
+    let error = list(&repo.path().display().to_string(), "")
+        .expect_err("a broken ref must not read as an empty page");
+    let text = error.to_string();
+    assert!(
+        text.contains("bad object"),
+        "git's own words travel, not a sentence of our own: {text:?}"
+    );
+}

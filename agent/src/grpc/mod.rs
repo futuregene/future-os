@@ -906,6 +906,125 @@ mod tests {
         }
     }
 
+    /// A choice card's answer submitted over gRPC has to reach the waiting row a
+    /// client reads back. The row re-offers the card's options so a reader can still
+    /// switch, which means the structured answer — not the sentence it sends — has to
+    /// survive the proto hop with every option in card order.
+    #[tokio::test]
+    async fn an_enqueued_choice_reaches_the_waiting_row_with_every_option() {
+        let service = FutureAgentService {
+            state: grpc_app_state(false),
+        };
+        // A session with a run in flight takes the next prompt into its queue, and
+        // that queue is what the chip is rebuilt from.
+        let live = service.state.sessions.read()["default"].clone();
+        // The harness derives a unique cwd that no test creates; a prompt will not be
+        // accepted into a workspace that is not there, so make this one real.
+        let cwd = live.read().cwd.clone();
+        std::fs::create_dir_all(&cwd).expect("workspace");
+        let first = proto::RpcCommand {
+            id: "cmd-first".to_string(),
+            r#type: "prompt".to_string(),
+            session_id: "default".to_string(),
+            message: "start a run".to_string(),
+            client_request_id: "req-first".to_string(),
+            ..Default::default()
+        };
+        let first_accepted = service
+            .execute_command(business_request(first))
+            .await
+            .expect("first prompt")
+            .into_inner();
+        assert!(first_accepted.success, "{}", first_accepted.error);
+
+        let cmd = proto::RpcCommand {
+            id: "cmd-choice".to_string(),
+            r#type: "prompt".to_string(),
+            session_id: "default".to_string(),
+            message: "[Which two? \u{2192} Alpha]".to_string(),
+            client_request_id: "req-choice".to_string(),
+            choice: Some(proto::QueuedRunChoice {
+                mode: "multi".to_string(),
+                title: "Which two?".to_string(),
+                options: vec![
+                    proto::QueuedRunChoiceOption {
+                        id: "a".to_string(),
+                        label: "Alpha".to_string(),
+                    },
+                    proto::QueuedRunChoiceOption {
+                        id: "b".to_string(),
+                        label: "Beta".to_string(),
+                    },
+                ],
+                selected_ids: vec!["a".to_string()],
+            }),
+            ..Default::default()
+        };
+        let accepted = service
+            .execute_command(business_request(cmd))
+            .await
+            .expect("prompt accepted")
+            .into_inner();
+        assert!(accepted.success, "{}", accepted.error);
+
+        let state_cmd = proto::RpcCommand {
+            id: "cmd-state".to_string(),
+            r#type: "get_state".to_string(),
+            session_id: "default".to_string(),
+            ..Default::default()
+        };
+        let state = service
+            .execute_command(business_request(state_cmd))
+            .await
+            .expect("state read")
+            .into_inner();
+        let data = future_rpc::decode::response_data(&state);
+        let row = &data["queuedRuns"][0];
+        assert_eq!(row["state"], "queued", "{row}");
+        let chip = &row["choice"];
+        assert_eq!(chip["mode"], "multi", "{chip}");
+        assert_eq!(chip["title"], "Which two?", "{chip}");
+        let options = chip["options"]
+            .as_array()
+            .expect("the chip lists its options");
+        assert_eq!(options.len(), 2, "{chip}");
+        assert_eq!(options[1]["id"], "b", "{chip}");
+        assert_eq!(options[1]["label"], "Beta", "{chip}");
+        assert_eq!(chip["selectedIds"], serde_json::json!(["a"]), "{chip}");
+
+        // Control: a prompt that answered no card must not grow a chip, or the row
+        // would offer a switch the user never made.
+        let plain = proto::RpcCommand {
+            id: "cmd-plain".to_string(),
+            r#type: "prompt".to_string(),
+            session_id: "default".to_string(),
+            message: "just text".to_string(),
+            client_request_id: "req-plain".to_string(),
+            ..Default::default()
+        };
+        let plain_accepted = service
+            .execute_command(business_request(plain))
+            .await
+            .expect("plain prompt")
+            .into_inner();
+        assert!(plain_accepted.success, "{}", plain_accepted.error);
+        let state_cmd = proto::RpcCommand {
+            id: "cmd-state-2".to_string(),
+            r#type: "get_state".to_string(),
+            session_id: "default".to_string(),
+            ..Default::default()
+        };
+        let state = service
+            .execute_command(business_request(state_cmd))
+            .await
+            .expect("state read")
+            .into_inner();
+        let data = future_rpc::decode::response_data(&state);
+        let plain_row = &data["queuedRuns"][1];
+        assert_eq!(plain_row["clientRequestId"], "req-plain", "{plain_row}");
+        assert_eq!(plain_row["choice"], serde_json::Value::Null, "{plain_row}");
+    }
+
     #[tokio::test]
     async fn broadcast_overflow_records_lag_through_grpc_mapper() {
         let broadcaster = SseBroadcaster::new();
@@ -952,12 +1071,7 @@ mod tests {
     }
 
     fn grpc_app_state(verbose: bool) -> AppState {
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let cwd = std::env::temp_dir()
-            .join(format!("futureos-grpc-test-{stamp}"))
+        let cwd = crate::test_support::unique_temp_path("grpc-test")
             .to_string_lossy()
             .to_string();
         let session_dir = std::env::temp_dir().join(format!(

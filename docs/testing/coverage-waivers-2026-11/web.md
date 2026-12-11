@@ -66,8 +66,8 @@ exists), and the falsifier. The ledger convention (`docs/testing/waiver-ledger.m
 | 20 | `desktop/src/features/settings/CommunityEditionSection.tsx:27` | **W2** | `handleSwitch`'s `if (selected === communityEdition) return` | *(static: the save button is disabled on that same comparison)* |
 | 21 | `desktop/src/features/runs/RunsPanel.tsx:167` | **W2** | `archiveFinished`'s `if (archiving \|\| finishedCount === 0) return` | `src/features/runs/RunsPanel.test.tsx` :: *renders the first page and appends another page near the bottom* |
 | 22 | `desktop/src/features/terminal/TerminalPanel.tsx:469` | **W2** | `ErrorBar`'s `if (!error) return null` | `src/features/terminal/TerminalPanel.test.tsx` :: *shows a create failure with a retry and no home-fallback shortcut* |
-| 23 | `desktop/src/components/layout/AppShell.tsx:1608` | **W2** | `handlePreviewLeftPanel`'s `if (showLeftPanel) return` | `src/components/layout/AppShell.test.tsx` :: *previews the collapsed rail on hover and drops it again on leave* |
-| 24 | `desktop/src/components/layout/AppShell.tsx:1829` | **W2** | `openRemoteConversation`'s `if (conversation.desktopId === null) return` | `src/components/layout/AppShell.test.tsx` :: *opens a remote conversation on the machine that owns it* |
+| 23 | `desktop/src/components/layout/AppShell.tsx:1612` | **W2** | `handlePreviewLeftPanel`'s `if (showLeftPanel) return` | `src/components/layout/AppShell.test.tsx` :: *previews the collapsed rail on hover and drops it again on leave* |
+| 24 | `desktop/src/components/layout/AppShell.tsx:1833` | **W2** | `openRemoteConversation`'s `if (conversation.desktopId === null) return` | `src/components/layout/AppShell.test.tsx` :: *opens a remote conversation on the machine that owns it* |
 | 25 | `desktop/src/components/layout/ActivityRail.tsx:1826` | **W2** | `stepConversation`'s `if (walkableRows.length === 0) return` | `src/components/layout/ActivityRail.nav.test.tsx` :: *leaves the keys unclaimed on a section with no list* |
 | 26 | `desktop/src/components/layout/ActivityRail.tsx:1844` | **W2** | `stepGroup`'s `if (groupStops.length === 0) return` | `src/components/layout/ActivityRail.nav.test.tsx` :: *walks to the next and previous conversation in the drawn order* |
 | 27 | `desktop/src/components/layout/ActivityRail.tsx:1884` | **W2** | `stepDevice`'s `if (!onChangeDeviceFilter) return` | `src/components/layout/ActivityRail.remote.test.tsx` :: *shows only the chosen machine's conversations when one is filtered* |
@@ -385,7 +385,10 @@ examined closely and is recorded here as **reachable**, because the difference m
   a state a test can build by changing the store between opening the dialog and pressing Delete,
   which is exactly why it is a work item and not a W2 arm.
 
-## 23. `AppShell.tsx:1608` — W2
+## 23. `AppShell.tsx:1612` — W2
+
+（重锚：合并 `dev-huichen@573f2eb27` 后该文件在上方多出 4 行，守卫现在在 **1612**；
+下文引用的行号是采集时的。）
 
 The left panel's hover-preview is armed by two elements, and **both are rendered only
 while the panel is collapsed**:
@@ -410,7 +413,9 @@ a guard written for a third caller that does not exist yet.
   `!showLeftPanel &&` on line 1664) → with the panel shown, a hover reaches line 1058.
 - **Falsifier**: any call site outside a `!showLeftPanel` branch.
 
-## 24. `AppShell.tsx:1829` — W2
+## 24. `AppShell.tsx:1833` — W2
+
+（重锚：同上 +4，守卫现在在 **1833**。）
 
 The rail's merged-row opener splits the two kinds before it calls this shell handler:
 
@@ -690,11 +695,28 @@ recorded so the next session starts where this one stopped.
 
 | file:line | what is missing |
 |---|---|
-| `desktop/src/components/layout/AppShell.tsx:573-575` | The `pinCreated` callback handed to `useNewConversation`. `AppShell.test.tsx` mocks that hook wholesale (`:375-381`), so the callback never exists in any test; reaching it needs an AppShell suite that keeps the real hook — and the mock preamble it would have to reproduce is ~40 `vi.mock` blocks / ~300 lines for three lines of coverage. **Cost ruled it out for 3 lines**; the cheaper route is a product-side seam (exporting the callback, or a hook option that takes a `RefObject`), which is a design change this campaign may not make. |
-| `desktop/src/components/layout/AppShell.tsx:1790` | The remote draft flow: an open remote draft plus `activeRemotePeer`, then the chooser's "open workspace" action. Needs a `RemoteDraftTargetChooser` fixture on top of the remote-conversation setup. |
-| `desktop/src/features/vibe/VibeStage.tsx:676` | The cell's `onOpenInShell` arrow. `VibeRemoteCell`'s own mapping is covered (`VibeRemoteCell.test.tsx` :: *opens the conversation in the shell for both fork and usage*), but the arrow at this call site needs the **real** cell to invoke it: `onOpenUsage` only renders under `chrome === "full"` (the panel passes `"read"`), and `onFork` needs a persisted, forkable turn in a remote timeline fixture. |
-| `desktop/src/components/layout/hooks/useRemotePeers.ts:467` | `readNumber`'s non-object branch. The suite's "version is not an object" case does not reach it — the catalog-version gate refuses the payload earlier — so a fixture has to get a non-object past that gate first. |
+| `desktop/src/features/vibe/VibeStage.tsx:754` | With the add menu's exclusion of what the panel already shows (`:736`) opened, the row's `cells.find` still misses: the existing pin clicks a recent row that is not yet a cell. Needs a click on a conversation that **is** already a cell. Round 6 measured the gate (it is that exclusion) and could not make the existing test click through it — `coverage/2026-12/web6/adjudication.md`. |
+| `desktop/src/features/vibe/VibeStage.tsx:945` | The cell menu is only drawn on a focused cell, so `disabled: !focused` is dead where it is drawn. Needs a seam or a second entry point that draws the menu with no focus — not a fixture. |
+| `desktop/src/features/agent/Composer.tsx:908` | The call at `:936` runs synchronously after `captureOperation()` with the editor mounted, so all three disjuncts are invariants of the call site. Needs a product seam (or a send that outlives the editor) — `coverage/2026-12/web6/adjudication.md`. |
 | `desktop/src/components/layout/hooks/useAppSettings.ts:55` | `adoptSettings(loadedAppSettings)`. Two attempts failed (a late-resolving load; the mount-time language sync removed) and both left the line at `DA:0`; the seam that produces "loaded, not default, not dirty" has not been found. |
+
+Three rows that stood here in the previous version are gone, and for the reason the audit can
+check rather than because the text got old: `AppShell.tsx:573-575` (the `pinCreated` callback
+behind a wholesale hook mock) and its dialog flows read `DA:573 = 728`, `DA:574 = 181`,
+`DA:1790 = 3` in the current lcov — covered by tests added in rounds 1/2 — and
+`useRemotePeers.ts:467` was re-anchored to the ledger's own row for `readNumber` (`:612`,
+adjudicated by pin repair in round 4).
+
+**Row 5 is not a waiver either, and it is not a fixture gap:** `NewConversation.tsx:176-182` is
+dead code. Opening the `?? workspaceOptions[0]` fallback above it executes the effect's
+`setSelectedWorkspace(first.id)` (`DA:181 = 2`) and the whole `NewConversation` suite stays green,
+i.e. nothing depends on the effect. Work item: delete it (product change, needs review).
+
+**Row 5 is not a waiver either, and it is not a fixture gap:** `NewConversation.tsx:176-182` is
+dead code. Opening the `?? workspaceOptions[0]` fallback above it executes the effect's
+`setSelectedWorkspace(first.id)` (`DA:181 = 2`) and the whole `NewConversation` suite stays green,
+i.e. nothing depends on the effect. Work item: delete it (product change, needs review).
+
 
 ## How to retire a row
 
@@ -869,3 +891,213 @@ rows 82  closed 0  missed 82  drifted 0
 ```
 
 `drifted` 非零时脚本退出码是 1，所以这行可以当门禁：**没有一条台账行需要靠"没有记录"来蒙混**。
+
+## 2026-12-09 第 6 轮复核（`test/cov2-web`，第 6 轮）
+
+第 4/5 轮把 82 条台账分成"measured / pin-repaired / dead producer / OPEN"，第 5 轮结束时
+OPEN 还有 **29** 条。本轮把这 29 条逐条裁决完：**16 条成为 measured 豁免**（本组 4 条，其余 12 条属远端组，
+明细在 `web-remote.md`）、**1 条根本不是豁免**（死代码）、**12 条仍需夹具**且每条都写明了
+下一步要跑的实验。本轮只退役了「该行已有命中」的 2 条（见 `web-remote.md`），其余条目原样
+保留，所以 `drifted 0` / `closed 0` 照旧。
+
+完整证据、每一条的 gate 补丁与 `DA` 读数：`coverage/2026-12/web6/adjudication.md`；
+每次实验的覆盖率与日志：`coverage/2026-12/web6/control/row<N>[bcd]/`。
+
+### 测量（口径 A）
+
+| | 开工（`1da54ce14`） | 收工（`1da54ce14`） | 合并前重测（`573f2eb27`） |
+|---|---|---|---|
+| `DA:0` | **233** 行 / 85 文件 | **232** 行 / 85 文件 | **232** 行 / 85 文件 |
+| 可执行行 | 20 125 | 20 125 | 20 149 |
+| 命中 | 19 892 | 19 893 | 19 917 |
+| 行覆盖（口径 A） | 98.842 % | 98.847 % | 98.849 % |
+| 套件 | 460 文件 / 6 650 例 | 460 文件 / **6 652** 例 | 460 文件 / 6 655 例 |
+| 墙钟 | 42.87 s | 30.67 s | 38.85 s |
+
+第三列是合并前在 `origin/dev-huichen@573f2eb27` 上重测的：这期间另一条 lane 改了
+`desktop/src`（`AppShell.tsx`、`ContextPanel.tsx`、`useContextData.ts`、`useFutureSubscription.ts`，
++172/−47），所以分母从 20 125 涨到 20 149、用例从 6 652 涨到 6 655，而 `DA:0` 仍是 **232**。
+代价是 `AppShell.tsx` 上方多出 4 行：本文件第 23、24 行已重锚（1608→1612、1829→1833），
+重锚后审计回到 `drifted 0`。
+
+分母两次相同，所以 −1 是一行：`useRemoteTimeline.ts:1085`（`readRaw` 的 catch），由新加的
+用例钉住。**另外 15 条裁决一行都不动**，而这正是结论：它们背后的行不是"暂时没人写"，
+而是生产代码永远不会画出那条路径。
+
+### 本轮成为 measured 豁免的 16 条（按文件）
+
+| 构造 | 被哪个 gate 关掉 | 开 gate 后 `DA` | 行自带用例 |
+|---|---|---|---|
+| `lib/theme.ts:229` | `setThemeMode` 先清掉待重读的定时器（`:276-279`） | **1** | 绿 |
+| `features/vibe/VibeStage.tsx:674` | 单元的宿主总在 `catalogs` 里 | **42** | 绿 |
+| `components/layout/ActivityRail.tsx:2107` | `featureItems` 是常量 `[]`（`:279`） | **1** | **红** |
+| `components/layout/ActivityRail.tsx:2762` | 同一死生产者（收起态） | **1** | **红** |
+| `features/remote-peer/RemoteComposer.tsx:578` | `disabled={uploading \|\| locked}` | **1** | **红** |
+| `features/remote-peer/RemoteComposer.tsx:1231` | 文本框恒挂载（`:1637` 的 ref） | **202** | 绿 |
+| `features/remote-peer/DeviceChoiceDialog.tsx:104` | `listRef` 恒挂载（`:165`） | **28** | 绿 |
+| `features/remote-peer/DeviceChoiceDialog.tsx:107` | 本机那一行恒可用，`rows.length === 0` 画不出来 | **1** | 绿 |
+| `features/remote-peer/DeviceChoiceDialog.tsx:198` | `chosenRows` 只在非空 list 上调用（`:76`、`:105`） | **9** | 绿 |
+| `features/remote-peer/RemoteWorkspaceCreateDialog.tsx:42` | `disabled={busy \|\| !path.trim()}` | **1** | **红** |
+| `features/remote-peer/useRemoteTimeline.ts:1075` | 监听器的 desktop/session/type 三重过滤（`:936`、`:815-818`） | **6** | — |
+| `features/remote-peer/useRemoteTimeline.ts:1188` | 同上 | **79** | — |
+| `features/remote-peer/useRemoteTimeline.ts:1196` | `eventPayload` 自己 catch 了 `JSON.parse`（`eventPayload.ts:22-23`） | **1** | — |
+| `features/settings/CustomProviderDialog.tsx:316` | 探测循环自己的过期检查（`:297`）先生效 | **3** | **红** |
+| `features/settings/UpdatePage.tsx:91` | `{status.hasUpdate ? … }`（`:236`） | **1** | 绿 |
+| `features/settings/UpdatePage.tsx:154` | `{presentation.repair && !downloading ? … }`（`:211`） | **1** | 绿 |
+
+### 被推翻的三个说法（本轮实测）
+
+1. **"无花括号 `if` 下一行的 `DA:0` 是 v8 的归属假象"**（第 5 轮对 `:810` 的结论）——
+   不成立。把同一条语句改写成带花括号的三行（行号不变）后 `DA:1191` 仍是 **0**，
+   把该臂改成 `throw` 既不报错也不改变任何用例：那一臂是真的没跑到。
+2. **"解码后的 body 会走到 `readJson` 的对象分支"**——不会：监听器在 `:940`
+   （`data: readRaw(value.payload, "data") ?? ""`）先把 body 重新编码成字符串，
+   `readJson` 只见过字符串。`:1191` 的 gate 就是这个重编码。
+3. **第 5 条是防御性守卫**——不是。打开 `?? workspaceOptions[0]` 上面的 gate 后该行执行
+   （`DA:181 = 2`）而 `NewConversation` 全套仍是绿的：这个 effect 是死代码，应该删。
+
+### 仍 OPEN 的本文件条目
+
+`VibeStage.tsx:754`、`VibeStage.tsx:945`、`Composer.tsx:908`、`useAppSettings.ts:55`——
+四条的原因与下一步实验写在上面「OPEN — work items」表里。远端文件的 8 条见 `web-remote.md`。
+
+## 2026-12-10 第 7 轮复核（`test/cov2-web7`，第 7 轮）
+
+第 6 轮收在 **232 行 / 85 文件**，并把 16 条裁决成 measured 豁免。本轮换了一件更基础的事：
+**先把"分母里到底有多少行"这件事钉死**，再按新口径清理。结论：本轮 lcov 里的
+**test-only 行是 0**，所以 `DA:0` 与"生产 `DA:0`"是同一个数；`232` 那份快照里同样没有
+测试文件行，它一直就是生产数。口径定义见 `docs/testing/coverage-metric.md`（Metric A）。
+
+### 口径：生产行 / test-only 行（`scripts/coverage/line-classes.py`）
+
+```bash
+# 注意 --repo 必须锚到 desktop/：lcov 的 SF 是相对 desktop 的 `src/...`
+python3 scripts/coverage/line-classes.py \
+  --default ../coverage/2026-12/web7/final5/raw/lcov.info \
+  --filter src/ --repo "$PWD/desktop" --json .../metric.json --per-file
+```
+
+| 类别 | `DA:0` | 可执行行 |
+|---|---|---|
+| production | **179** | **20 164** |
+| test-only（被排除） | 0 | 0 |
+
+三条支持证据：
+
+1. **默认口径本身就不含测试文件。** `desktop/vite.config.ts` 的 coverage 配置里
+   `exclude: ["src/**/*.test.{ts,tsx}", "src/test/**", "src/**/*.d.ts"]`，而 vitest/v8 的
+   默认 `exclude` 也会剔掉 `**/*.{test,spec}.*`。本轮 lcov 的 461 个 `SF:` 中，匹配
+   `.test.` / `.spec.` / `__tests__` / `/test/` 的是 **0** 个。
+2. **对照实验。** 把 `--coverage.exclude` 收窄成 `src/**/*.d.ts` 再跑一次
+   （`coverage/2026-12/web7/control-all/`）：多出 2 个文件（`src/test/installShortcuts.tsx`、
+   `src/test/renderHook.ts`）共 **25 可执行 / 0 未命中**，而**生产侧仍是 233 / 20 164**。
+   也就是说"把测试辅助代码算进分母"只会让分母 +25、`DA:0` 一动不动。
+3. **旧快照复核。** 第 6 轮合并前重测的 `coverage/2026-12/web6/rebased/lcov.info`：460 个
+   `SF:`，其中匹配测试路径的是 **0** 个。所以第 6 轮那句"20 149 / 232 含测试文件行"是**错的**，
+   它一开始就是生产数；本轮不需要"扣掉测试行"这一步，只需要把口径写下来。
+
+### 工具改动（本轮唯一非测试改动）
+
+`scripts/coverage/line-classes.py`：
+
+- 新增 TS 分支：`*.test.*` / `*.spec.*` / `__tests__/` / `__mocks__/` / `src/test/` 判为
+  test-only 整文件，其余 `.ts/.tsx` 整文件算生产；`.rs` 的 span 判据与两个 self-test 未改。
+- 新增 `ts_self_test()` 夹具（一个生产文件 + 三个测试位置），并用变异验证过
+  （把函数改成恒 `False` 会打印 `TS SELF-TEST FAILED`）。
+- **修正一件会骗人的事**：一份 lcov 若在 `--repo` 下锚不到任何记录，过去会算出
+  想当然的 `0 missed / 0 executable`；现在打印
+  `error: no lcov record under --filter ... was found in --repo ...` 并以 **2** 退出。
+  工单里那条 `--repo .worktrees/cov2-web7` 现在就是这条路（它锚不到 `src/`），
+  正确写法是 `--repo <worktree>/desktop`。
+
+### 测量
+
+| | 开工（`531707a59`，`web7/raw`） | 收工（`531707a59`，`web7/final5/raw`） |
+|---|---|---|
+| 生产 `DA:0` | **233** 行 / 86 文件 | **179** 行 / 67 文件 |
+| 可执行行 | 20 164 | 20 164 |
+| 命中 | 19 931 | 19 985 |
+| 行覆盖（口径 A） | 98.844 % | **99.112 %** |
+| 套件 | 461 文件 / 6 668 例 | **471** 文件 / **6 716** 例 |
+| 墙钟 | 20.44 s | 21.90 s |
+
+分母一行没动（同一棵树、同一版 `vite.config.ts`），所以 **−54 就是 54 行真的被跑到**，
+不是分母缩水也不是重新归属。
+
+### 与旧 232 的差集
+
+以第 6 轮快照（460 SF / 20 149 / 232）为基准，三个集合都算了：**新命中的 0 条**、
+**新漏掉的 0 条**、净实收 53 条。
+
+| | 第 6 轮 | 第 7 轮 | 差 |
+|---|---|---|---|
+| 可执行行 | 20 149 | 20 164 | **+15** |
+| `DA:0` | 232 | 179 | **−53** |
+| 只在第 7 轮可执行 | — | 26 行 | +26 |
+| 只在第 6 轮可执行 | 11 行 | — | −11 |
+| 第 7 轮新漏（`DA:0` 只在收工侧） | — | **0 条** | — |
+
++26 / −11 全部落在两个**产品文件的行号位移**上（不是本轮写的测试）：`newestReply.ts` +14、
+`MessageList.tsx` +12/−11（这两处是 `web6` 快照之后、本工作树基线上的改动，与本轮无关）。
+本轮是纯测试改动，一条产品行都没增删——`git status --short` 里没有任何 `.tsx` 生产文件。
+
+### 清掉的行（25 文件 / 54 行）
+
+| 文件 | 行 | 钉住它的用例 |
+|---|---|---|
+| `components/layout/WorkspaceDialogs.tsx` | 39-43, 52 | `WorkspaceDialogs.description.test.tsx`（名称/描述框的禁用与提交守卫） |
+| `components/layout/ActivityRailAccountFooter.tsx` | 216, 217 | `ActivityRailAccountFooter.plan.test.tsx`（套餐行点到订阅页） |
+| `components/layout/hooks/useFutureSubscription.ts` | 67, 68 | `useFutureSubscription.test.ts`（运行结束后重读失败 → 清掉套餐） |
+| `components/layout/hooks/useRemotePeers.ts` | 397, 905, 918, 930, 931, 961 | `useRemotePeers.test.ts`（两台主机的推送分块 + 标签重读） |
+| `components/ui/SelectMenu.tsx` | 69, 70, 71 | `SelectMenu.scroll.test.tsx`（页面滚动关面板、面板内滚动不关） |
+| `features/agent/AgentActivityList.tsx` | 61, 370 | `AgentActivityList.test.tsx`（fusion 分发、`interrupted` 文案） |
+| `features/agent/ThinkingBlock.tsx` | 78, 89 | `ThinkingBlock.test.tsx`（加载中折叠再展开、读取被拒） |
+| `features/agent/composer/SendChoiceMenu.tsx` | 58, 91, 109, 125 | `SendChoiceMenu.test.tsx`（方向键走行 + Enter、输入法/已被处理才放行、指针跟随、层被 dismiss） |
+| `features/agent/composer/mentionDom.ts` | 165, 166 | `mentionDom.choicePill.test.ts`（选择卡的 pill 属性） |
+| `features/agent/composerDraft.ts` | 112 | `composerDraft.test.ts`（`restoreComposerDraft(undefined, …)`） |
+| `features/agent/messages/newestReply.ts` | 44 | `newestReply.test.ts`（空 answer 不算回复） |
+| `features/filetree/FileTreePanel.tsx` | 148 | `FileTreePanel.test.tsx`（目录行的 Show in folder 指目录本身） |
+| `features/git-history/GitHistoryPanel.tsx` | 209, 299, 408, 409 | `GitHistoryPanel.test.tsx`（刷新重读、双击只翻一页、patch 读失败） |
+| `features/git-history/LaneGraph.tsx` | 50 | `LaneGraph.test.tsx`（null 几何不画 `<svg>`；`o │ ` 画 1 线 1 圆） |
+| `features/markdown/MarkdownContent.tsx` | 118 | `MarkdownContent.test.tsx` |
+| `features/markdown/renderers/MarkdownImageView.tsx` | 103, 147 | `imageGallery.test.tsx`（3 图二次滑动节流、单图 ArrowRight） |
+| `features/remote-peer/useRemoteChoiceCards.ts` | 47, 48 | `useRemoteChoiceCards.invalidation.test.tsx` |
+| `features/remote-peer/useRemoteFusionAvailability.ts` | 16, 17 | `useRemoteFusionAvailability.invalidation.test.tsx` |
+| `features/review/ReviewPanel.tsx` | 220 | `ReviewPanel.test.tsx`（读别的页签后回到 History） |
+| `features/settings/AccountPage.tsx` | 106, 117, 144 | `AccountPage.test.tsx`（套餐/计划链接 + 失败告警、缺 `windowEnd`） |
+| `features/settings/useFutureTokenPlan.ts` | 34, 46 | `useFutureTokenPlan.test.ts`（不计费时运行结束不读、过期请求的失败被丢弃） |
+| `features/terminal/localTransport.ts` | 72 | `localTransport.test.ts`（未知帧类型按种类丢弃，绝不把帧头敲进 shell） |
+| `integrations/storage/runs.ts` | 48, 72 | `runs.commands.test.ts`（`dismiss_thread_choice` / `stop_threads` 的线协议） |
+| `integrations/storage/threads.ts` | 152 | `threads.commands.test.ts` 表里新增 `list_threads_page` 一行 |
+
+### 本轮试过但写不出用例的 5 条（下一次的候选，不是豁免）
+
+| 行 | 机制 |
+|---|---|
+| `features/settings/AccountPage.tsx:101`、`:112` | 行内 `if (!platformUrl) return`；但这两个按钮的 `onClick` 与 `disabled` 由同一个 `platformUrl` 决定，测试里把 `disabled` 去掉再 `click()` 也进不到 handler——守卫在 UI 之后 |
+| `features/remote-peer/RemotePeersView.tsx:589` | `save()` 首行 `if (busy \|\| (!nameChanged && !iconChanged)) return`；保存按钮 `disabled={busy \|\| (!nameChanged && !iconChanged)}`，同一表达式已经把这条路关掉 |
+| `features/artifacts/ArtifactsPanel.tsx:166` | `if (!artifact.path) return`；"Attach to context" 菜单项只在有 `path` 时渲染 |
+| `features/filetree/FileTreePanel.tsx:108` | `handleOpenFile` 的 `if (entry.isDir) return`；双击目录走的是展开，不是 `handleOpenFile` |
+| `features/agent/threadMessageCache.ts:49`、`useFileTree.ts:55`、`tabs.ts:169` 等 | 已在台账里按 `W2`/`W8` 记着（eviction 的 `break`、`used.size + 1` 等），本轮没动 |
+
+这 5 条本轮**没有**写进台账新行：它们的机制是"同一条件已在调用方求过值"，
+但要把它们写成豁免，得先有各自的正控用例把那个条件钉住 —— 那是下一轮的事。
+
+### 台账审计
+
+```
+python3 coverage/2026-12/web/waiver-audit.py --docs docs/testing/coverage-waivers-2026-11 \
+  coverage/2026-12/web7/final5/raw/lcov.info
+rows 80  closed 0  missed 80  drifted 0
+```
+
+80 条行号全部仍指向同一构造（`drifted 0`），且本轮清掉的 54 行**没有一条落在豁免行上**
+（`closed 0`、`missed 80`）——豁免与被清的集合互不相交，这是本轮刻意保持的。
+未豁免的 `DA:0` = 179 − 80 = **99 行**。
+
+### 门禁
+
+- `npx vitest run`（`desktop/`，全量 + coverage）：**471 文件 / 6 716 例全绿**。
+- `npx tsc --noEmit`：仓库根与 `desktop/` 均无输出。
+- `git status --short`：只有测试文件、本文件、以及 `scripts/coverage/line-classes.py`。
+- 生产代码零改动；无 `istanbul ignore` / `c8 ignore`。

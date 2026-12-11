@@ -207,6 +207,97 @@ mod tests {
             Err(failure(FailureKind::OutputLimit, "exhausted"))
         }
     }
+    #[test]
+    fn every_capacity_cut_lands_on_a_character_boundary() {
+        // Ten ASCII bytes followed by 2-byte characters, swept across every capacity from
+        // just-above-the-notice upwards: several of those cuts land on an odd byte offset,
+        // which is not a char boundary. Without the backoff loop in fit_text the slice
+        // would panic, so a clean sweep is itself the evidence that the loop ran.
+        let text = format!("{}{}", "a".repeat(10), "é".repeat(200));
+        let notice_len = forwarded_bytes("analyzing", "\n[Report shortened to fit context; remaining material is retained in the discussion record.]")
+            .unwrap();
+        let mut cut_somewhere = 0;
+        for capacity in notice_len..=400 {
+            let fitted = fit_text(&text, capacity)
+                .unwrap_or_else(|error| panic!("capacity {capacity} failed: {error}"));
+            let body = fitted
+                .strip_suffix("\n[Report shortened to fit context; remaining material is retained in the discussion record.]")
+                .expect("the notice must be present");
+            assert!(
+                text.starts_with(body),
+                "capacity {capacity}: the fitted body must be a prefix of the original"
+            );
+            assert!(
+                forwarded_bytes("analyzing", &fitted).unwrap() <= capacity,
+                "capacity {capacity}: the fitted text must fit"
+            );
+            if body.len() < text.len() {
+                cut_somewhere += 1;
+            }
+        }
+        assert!(
+            cut_somewhere > 50,
+            "the sweep must actually cut, not just pass the original through: {cut_somewhere} cuts"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_repair_keeps_the_original_report_and_says_why() {
+        // The first report fails validation, then the single repair attempt dies with
+        // InvalidOutput: the host must keep the original text (so the work is not lost)
+        // and record the reason on the report rather than failing the step.
+        struct RepairDies {
+            calls: usize,
+        }
+        impl ReportSession for RepairDies {
+            async fn generate(&mut self, _: String, report_only: bool) -> Result<String> {
+                self.calls += 1;
+                if report_only {
+                    Err(failure(
+                        FailureKind::InvalidOutput,
+                        "repair returned nothing",
+                    ))
+                } else {
+                    Ok("draft without the required field".into())
+                }
+            }
+        }
+        for phase in ["analyzing", "reviewing"] {
+            let mut session = RepairDies { calls: 0 };
+            let report = collect(&mut session, "Task".into(), phase, 100, |text| {
+                ensure!(
+                    text.contains("COMPLETE"),
+                    "the report is missing its required marker"
+                );
+                Ok(text.to_owned())
+            })
+            .await
+            .unwrap();
+            assert_eq!(session.calls, 2, "one generation plus one repair attempt");
+            assert_eq!(report.text, "draft without the required field");
+            assert_eq!(report.generation, 0);
+            assert_eq!(
+                report.validation_errors.len(),
+                1,
+                "{:?}",
+                report.validation_errors
+            );
+            let recorded = &report.validation_errors[0];
+            assert!(
+                recorded.contains("the report is missing its required marker"),
+                "the first failure must stay visible: {recorded}"
+            );
+            assert!(
+                recorded.contains("Report repair did not complete"),
+                "the repair failure must be named: {recorded}"
+            );
+            assert!(
+                recorded.contains("repair returned nothing"),
+                "the underlying error must be quoted: {recorded}"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn output_limit_ends_step_without_a_second_host_submission() {
         for phase in ["analyzing", "issue_mapping", "reviewing", "synthesizing"] {
@@ -377,5 +468,124 @@ mod tests {
             forwarded_bytes("synthesizing", text).unwrap(),
             serde_json::to_string(text).unwrap().len()
         );
+    }
+
+    /// A generation that passes validation after the empty-response retry must
+    /// be accepted as generation 1 with no validation errors — the recovery is
+    /// not a degradation when the second answer is usable.
+    #[tokio::test]
+    async fn a_usable_empty_response_recovery_is_accepted_clean() {
+        struct Recovers;
+        impl ReportSession for Recovers {
+            async fn generate(&mut self, _: String, report_only: bool) -> Result<String> {
+                if report_only {
+                    Ok("Recovered report".into())
+                } else {
+                    Err(failure(
+                        FailureKind::InvalidOutput,
+                        "Missing Fusion model response",
+                    ))
+                }
+            }
+        }
+        let mut session = Recovers;
+        let report = collect(&mut session, "Task".into(), "synthesizing", 0, |text| {
+            Ok(text.to_owned())
+        })
+        .await
+        .unwrap();
+        assert_eq!(report.text, "Recovered report");
+        assert_eq!(report.generation, 1);
+        assert!(report.validation_errors.is_empty());
+    }
+
+    /// A participant report is still useful when the single repair attempt
+    /// itself fails: the original is kept, generation stays 0, and both the
+    /// first error and the repair's failure are handed upstream as diagnostics.
+    #[tokio::test]
+    async fn a_failed_repair_keeps_the_participant_report_and_reports_both_errors() {
+        struct RepairDies(Vec<String>);
+        impl ReportSession for RepairDies {
+            async fn generate(&mut self, _: String, _: bool) -> Result<String> {
+                self.0.push("charged".into());
+                if self.0.len() == 1 {
+                    Ok("original analysis".into())
+                } else {
+                    Err(failure(FailureKind::PanelTimeout, "the panel timed out"))
+                }
+            }
+        }
+        for phase in ["analyzing", "reviewing"] {
+            let mut session = RepairDies(vec![]);
+            let report = collect(&mut session, "Task".into(), phase, 0, |_| {
+                anyhow::bail!("Invalid citation")
+            })
+            .await
+            .unwrap();
+            assert_eq!(session.0.len(), 2, "{phase}: exactly one repair attempt");
+            assert_eq!(report.text, "original analysis", "{phase}");
+            assert_eq!(
+                report.generation, 0,
+                "{phase}: no repaired text was accepted"
+            );
+            assert_eq!(report.validation_errors.len(), 1, "{phase}");
+            let diagnostic = &report.validation_errors[0];
+            assert!(
+                diagnostic.contains("Invalid citation") && diagnostic.contains("did not complete"),
+                "{phase}: {diagnostic}"
+            );
+        }
+    }
+
+    /// Outside a participant phase a dead repair is fatal: the moderator's own
+    /// report cannot be passed on unvalidated, so the error propagates.
+    #[tokio::test]
+    async fn a_dead_repair_fails_the_moderator_report() {
+        struct RepairDies(Vec<u8>);
+        impl ReportSession for RepairDies {
+            async fn generate(&mut self, _: String, _: bool) -> Result<String> {
+                self.0.push(1);
+                if self.0.len() == 1 {
+                    Ok("moderator draft".into())
+                } else {
+                    Err(failure(FailureKind::InvalidOutput, "no usable repair"))
+                }
+            }
+        }
+        let mut session = RepairDies(vec![]);
+        let error = collect(&mut session, "Task".into(), "synthesizing", 0, |_| {
+            anyhow::bail!("Invalid citation")
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(failure_kind(&error), FailureKind::InvalidOutput);
+        assert_eq!(session.0.len(), 2);
+    }
+
+    /// Truncation cuts on a character boundary at every capacity, including
+    /// ones whose byte budget ends inside a three-byte character.
+    #[test]
+    fn fitting_a_multibyte_report_never_splits_a_character() {
+        let original = "中".repeat(400);
+        let mut shortened = 0;
+        for capacity in 120..200 {
+            let fitted = fit_text(&original, capacity).unwrap();
+            assert!(
+                forwarded_bytes("analyzing", &fitted).unwrap() <= capacity,
+                "capacity {capacity}: {fitted:?}"
+            );
+            let body = fitted
+                .split("\n[Report shortened")
+                .next()
+                .expect("a body before the notice");
+            assert!(
+                original.starts_with(body),
+                "capacity {capacity}: the kept text is not a character-aligned prefix"
+            );
+            if body.len() < original.len() {
+                shortened += 1;
+            }
+        }
+        assert!(shortened > 4, "the probe must actually truncate");
     }
 }

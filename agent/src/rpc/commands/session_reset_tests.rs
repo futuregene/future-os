@@ -937,3 +937,138 @@ fn accepted_queued_work_blocks_destructive_reset_even_between_runtime_leases() {
         .load(std::sync::atomic::Ordering::Acquire));
     assert_eq!(session.read().scheduler.queued().len(), 1);
 }
+
+/// The handler's own guard against a reset already in flight. The dispatcher
+/// refuses `reset_session_history` whenever the flag is set, so this layer is
+/// only reachable by calling it directly — but it is not dead: the dispatcher's
+/// read and the flag transition below are two separate steps, so a reset that
+/// passed the dispatcher can still find the flag taken by the reset that won.
+/// Both layers must agree, and the refusal must leave the winner's flag alone.
+#[test]
+fn the_handler_itself_refuses_a_reset_while_one_is_in_flight() {
+    use std::sync::atomic::Ordering;
+
+    let state = make_app_state();
+    save_via(&state, "inflight-1", "mock-model", seeded_entries());
+    hydrate(&state, "inflight-1");
+    let session = state.sessions.read().get("inflight-1").cloned().unwrap();
+    let before = stored_ids(&state, "inflight-1");
+    // The flag the admitted reset holds for the whole rewrite.
+    session
+        .read()
+        .history_reset_in_progress
+        .store(true, Ordering::Release);
+
+    let response = parse_response(
+        &crate::rpc::commands::session_reset::handle_reset_session_history(
+            &state,
+            &session,
+            &reset_cmd(
+                "inflight-1",
+                apply(HistoryReset {
+                    all: Some(true),
+                    ..Default::default()
+                }),
+            ),
+            "direct-call",
+        ),
+    );
+    assert_eq!(response["success"], false, "{response}");
+    assert_eq!(response["error_code"], json!("session_busy"), "{response}");
+    assert_eq!(
+        response["error_data"]["busy_reason"],
+        json!("history_reset"),
+        "{response}"
+    );
+    assert_eq!(response["error_data"]["retryable"], json!(true));
+    assert_eq!(
+        stored_ids(&state, "inflight-1"),
+        before,
+        "a refused second reset rewrites nothing"
+    );
+    assert!(
+        session
+            .read()
+            .history_reset_in_progress
+            .load(Ordering::Acquire),
+        "the refusal must leave the in-flight reset's flag set"
+    );
+    assert!(
+        backup_files(&state).is_empty(),
+        "a refused second reset backs up nothing"
+    );
+
+    // Control: with the flag released, the same direct call is admitted, so the
+    // refusal above was the flag and not some other state of this session.
+    session
+        .read()
+        .history_reset_in_progress
+        .store(false, Ordering::Release);
+    let ok = parse_response(
+        &crate::rpc::commands::session_reset::handle_reset_session_history(
+            &state,
+            &session,
+            &reset_cmd(
+                "inflight-1",
+                apply(HistoryReset {
+                    all: Some(true),
+                    ..Default::default()
+                }),
+            ),
+            "direct-call",
+        ),
+    );
+    assert_eq!(ok["success"], true, "{ok}");
+}
+
+/// A reset that cannot fence the writes before it must be refused *before* the
+/// store is asked to rewrite, and must hand the admission back: a failed reset
+/// that kept its flag would leave the session unable to start a run again.
+#[test]
+fn a_reset_that_cannot_fence_prior_writes_is_refused() {
+    let state = make_app_state();
+    save_via(&state, "fence-1", "mock-model", seeded_entries());
+    hydrate(&state, "fence-1");
+    let session = state.sessions.read().get("fence-1").cloned().unwrap();
+    let before = stored_ids(&state, "fence-1");
+    // The session's persistence worker is gone (this is what a reset racing a
+    // shutdown sees): the barrier cannot be taken.
+    session.read().persistence.close().unwrap();
+
+    let response = run(
+        &state,
+        "fence-1",
+        apply(HistoryReset {
+            all: Some(true),
+            ..Default::default()
+        }),
+    );
+    assert_eq!(response["success"], false, "{response}");
+    assert_eq!(response["error_code"], json!("reset_failed"), "{response}");
+    let message = response["error"].as_str().unwrap_or_default();
+    assert!(
+        message.contains("could not fence prior session writes"),
+        "{response}"
+    );
+    assert_eq!(
+        response["error_data"]["retryable"],
+        json!(true),
+        "the caller may retry once persistence is back"
+    );
+    assert_eq!(
+        stored_ids(&state, "fence-1"),
+        before,
+        "a reset that cannot fence must not rewrite the transcript"
+    );
+    assert!(
+        backup_files(&state).is_empty(),
+        "a reset that cannot fence backs up nothing"
+    );
+    assert!(
+        !session
+            .read()
+            .history_reset_in_progress
+            .load(std::sync::atomic::Ordering::Acquire),
+        "a failed fence releases the admission it took"
+    );
+}

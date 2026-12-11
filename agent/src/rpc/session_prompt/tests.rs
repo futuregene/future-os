@@ -119,11 +119,7 @@ fn tool_start_event(
 }
 
 fn test_path(name: &str) -> PathBuf {
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    std::env::temp_dir().join(format!("futureos-session-{name}-{stamp}"))
+    crate::test_support::unique_temp_path(&format!("session-{name}"))
 }
 
 #[tokio::test]
@@ -3711,6 +3707,134 @@ fn rewrite_snapshot_reinserts_compaction_checkpoints() {
         .any(|e| e.entry_type == ENTRY_TYPE_COMPACTION && e.id == legacy_cp.id));
 }
 
+/// A rewrite is a repair of the journal, not permission to erase run history —
+/// but it must not carry a stale terminal for the run being rewritten, which
+/// would say that run finished before it started. Earlier runs keep their
+/// markers; the current run gets a fresh `run_started` because its own was
+/// dropped with it.
+#[test]
+fn a_rewrite_drops_only_the_current_runs_terminal() {
+    use crate::session::{Session, SessionEntry, ENTRY_TYPE_RUN_STARTED, ENTRY_TYPE_RUN_TERMINAL};
+
+    let dir = test_path("rewrite-run-markers");
+    std::fs::create_dir_all(&dir).unwrap();
+    let manager = crate::session::Manager::new(dir.join("sessions"));
+
+    let user_entry = SessionEntry::new_user("user", serde_json::json!("hello"));
+    let old = Session::snapshot(
+        "s1".into(),
+        dir.to_string_lossy().to_string(),
+        "model".into(),
+        "session".into(),
+        String::new(),
+        vec![
+            user_entry,
+            SessionEntry::run_started("run-0", 0),
+            SessionEntry::run_terminal("run-0", "completed", 1, 1, None),
+            SessionEntry::run_started("run-1", 2),
+            SessionEntry::run_terminal("run-1", "completed", 3, 3, None),
+        ],
+    );
+    manager.save(&old).unwrap();
+
+    let mut msg = crate::types::AgentMessage::new_user("hello", serde_json::json!("hello"));
+    msg.metadata = Some(
+        [(
+            crate::types::AgentMessage::JOURNAL_ENTRY_ID_KEY.to_string(),
+            serde_json::Value::String("entry-a".into()),
+        )]
+        .into_iter()
+        .collect(),
+    );
+    let info_entry =
+        SessionEntry::session_info(serde_json::json!({}), "model".into(), "high".into());
+    let run_started = SessionEntry::run_started("run-1", 10);
+    let terminal = SessionEntry::run_terminal("run-1", "completed", 11, 11, None);
+    let (fresh_start, fresh_terminal) = (
+        serde_json::to_value(&run_started).unwrap(),
+        serde_json::to_value(&terminal).unwrap(),
+    );
+
+    let rebuilt = crate::rpc::ServerSession::build_rewrite_snapshot(
+        &manager,
+        "s1",
+        dir.to_string_lossy().as_ref(),
+        "model",
+        "session",
+        "",
+        &[msg],
+        info_entry,
+        run_started,
+        terminal,
+    );
+
+    let run_of = |entry: &SessionEntry| -> String {
+        entry
+            .content
+            .as_ref()
+            .and_then(|content| content.get("run_id"))
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_string()
+    };
+    let started: Vec<String> = rebuilt
+        .entries
+        .iter()
+        .filter(|e| e.entry_type == ENTRY_TYPE_RUN_STARTED)
+        .map(&run_of)
+        .collect();
+    let terminals: Vec<String> = rebuilt
+        .entries
+        .iter()
+        .filter(|e| e.entry_type == ENTRY_TYPE_RUN_TERMINAL)
+        .map(&run_of)
+        .collect();
+
+    // The finished earlier run keeps both markers: erasing them would lose the
+    // only record that it ever ran.
+    assert!(started.contains(&"run-0".to_string()), "{started:?}");
+    assert!(terminals.contains(&"run-0".to_string()), "{terminals:?}");
+    // The run being rewritten starts exactly once and has no terminal yet.
+    assert_eq!(
+        started.iter().filter(|id| *id == "run-1").count(),
+        1,
+        "{started:?}"
+    );
+    // Exactly one terminal for the current run — the one this write is about —
+    // and exactly one start — the fresh one. The stale pair from the old journal
+    // is gone: its presence would say the run ended before it began.
+    let current_terminals: Vec<&SessionEntry> = rebuilt
+        .entries
+        .iter()
+        .filter(|e| e.entry_type == ENTRY_TYPE_RUN_TERMINAL && run_of(e) == "run-1")
+        .collect();
+    assert_eq!(current_terminals.len(), 1, "{terminals:?}");
+    assert_eq!(
+        serde_json::to_value(current_terminals[0]).unwrap(),
+        fresh_terminal,
+        "the surviving terminal is the one this write carries"
+    );
+    let current_starts: Vec<&SessionEntry> = rebuilt
+        .entries
+        .iter()
+        .filter(|e| e.entry_type == ENTRY_TYPE_RUN_STARTED && run_of(e) == "run-1")
+        .collect();
+    assert_eq!(current_starts.len(), 1, "{started:?}");
+    // The kept start is the run's *original* one, not the marker this write
+    // carries: a resumed run keeps the moment it began, and the fresh marker is
+    // not appended beside it.
+    assert_ne!(
+        serde_json::to_value(current_starts[0]).unwrap(),
+        fresh_start,
+        "a resumed run keeps its original start rather than gaining a second"
+    );
+    assert_eq!(
+        current_starts[0].content.as_ref().unwrap()["epoch"],
+        serde_json::json!(2),
+        "the original start survives with its own epoch"
+    );
+}
+
 // ── run callbacks: the wiring `prompt_internal` installs ───────────────────
 
 /// A checkpoint the size of the ones the compaction path produces: the same
@@ -4818,4 +4942,491 @@ async fn a_failed_journal_is_recovered_without_a_run() {
         manager.load(&session.session_id).unwrap().entries.len() > before.len(),
         "the recovered run is journaled"
     );
+}
+
+/// `/fusion` as a *queued* prompt is a guard chain: each refusal names its own
+/// reason before anything is admitted, because a queued run that cannot consult
+/// would burn the user's turn on a failure that was knowable up front.
+#[tokio::test(flavor = "current_thread")]
+async fn a_queued_fusion_prompt_is_refused_for_each_reason_it_cannot_consult() {
+    let _home = crate::test_support::TestHome::new();
+    let fixture = run_fixture_with_id(
+        ScriptedProvider::new(Vec::new()),
+        "fusion-guards",
+        &uuid::Uuid::new_v4().to_string(),
+    );
+    let mut session = fixture.session;
+    let asked = |session: &mut crate::rpc::ServerSession, text: &str, id: &str| {
+        session.enqueue_prompt(
+            text,
+            &[],
+            &[],
+            None,
+            id,
+            crate::runtime::BusyPolicy::EnqueueIfBusy,
+        )
+    };
+
+    // Enabled by default, but nothing has ever answered: no host heartbeat.
+    let store = future_fusion::Store::open(&crate::utils::future_home())
+        .expect("open a fresh fusion store");
+    let error = asked(&mut session, "/fusion Which parser ships?", "req-guard-1")
+        .expect_err("without a live host the parent cannot consult");
+    assert!(
+        format!("{error:#}").contains("Fusion is unavailable"),
+        "the refusal must name the missing host, got {error:#}"
+    );
+
+    // The desktop's own switch: disabled in the shared settings.
+    store
+        .update_settings(future_fusion::SettingsPatch {
+            expected_revision: store.settings().expect("default settings").revision,
+            enabled: Some(false),
+            configuration: None,
+        })
+        .expect("disable fusion");
+    let error = asked(&mut session, "/fusion Which parser ships?", "req-guard-2")
+        .expect_err("a disabled installation must refuse the prompt");
+    assert!(
+        format!("{error:#}").contains("Fusion is disabled in settings"),
+        "the refusal must name the setting, got {error:#}"
+    );
+
+    store
+        .update_settings(future_fusion::SettingsPatch {
+            expected_revision: store.settings().expect("the disabled settings").revision,
+            enabled: Some(true),
+            configuration: None,
+        })
+        .expect("enable fusion");
+    store
+        .heartbeat("guard-test-host")
+        .expect("publish a host heartbeat");
+
+    // A consultation's own child run must not open a second discussion.
+    session.created_by = "fusion".to_string();
+    let error = asked(&mut session, "/fusion Which parser ships?", "req-guard-3")
+        .expect_err("a fusion child run must not recurse");
+    assert!(
+        format!("{error:#}").contains("Recursive Fusion is prohibited"),
+        "the refusal must name the recursion, got {error:#}"
+    );
+
+    // `/fusion` alone carries no task for the panel to consult about.
+    session.created_by = "desktop".to_string();
+    let error = asked(&mut session, "/fusion", "req-guard-4")
+        .expect_err("an empty task must be refused before queueing");
+    assert!(
+        format!("{error:#}").contains("Use /fusion followed by a task"),
+        "the refusal must ask for a task, got {error:#}"
+    );
+}
+
+/// Record one Fusion step in the Host store. The Agent assembles a child run
+/// from this record — not from the session's own settings.
+fn fusion_step_record(
+    run_id: &str,
+    step_id: &str,
+    phase: &str,
+    model: &str,
+    child: (&str, &str),
+    idle_timeout_ms: Option<u64>,
+    user_image_limit: usize,
+) -> future_fusion::Step {
+    let (session, agent_run) = child;
+    future_fusion::Step {
+        id: step_id.into(),
+        fusion_run_id: run_id.into(),
+        phase: phase.into(),
+        model: model.into(),
+        participant: "p1".into(),
+        attempt: 1,
+        input: String::new(),
+        session_id: session.into(),
+        agent_run_id: agent_run.into(),
+        status: "running".into(),
+        output: String::new(),
+        error: None,
+        started_at: 0,
+        finished_at: None,
+        usage: serde_json::json!({}),
+        settings: Some(future_fusion::StepSettings {
+            thinking_level: "high".into(),
+            max_output_tokens: 4096,
+            context_window: 64_000,
+            max_public_bytes: 1024,
+            user_image_limit,
+            report_revision: 0,
+            timeout_ms: 60_000,
+            idle_timeout_ms,
+            retry_reason: None,
+        }),
+        failure_kind: None,
+        report_quality: None,
+    }
+}
+
+/// Capture one consultation and queue it, returning its id.
+fn captured_consultation(
+    store: &future_fusion::Store,
+    parent_run: &str,
+    tool_call: &str,
+    workspace: &std::path::Path,
+    read_scope: &[String],
+) -> String {
+    let (run, created) = store
+        .prepare(
+            future_fusion::Parent {
+                database_id: "db".into(),
+                session_id: "parent-session".into(),
+                run_id: parent_run.into(),
+                tool_call_id: tool_call.into(),
+            },
+            future_fusion::ConsultationInput {
+                question: "what changed".into(),
+                goal: "explain".into(),
+                background: "fixture".into(),
+                constraints: Vec::new(),
+                parent_request: None,
+                answer_only: false,
+                legacy_options: Vec::new(),
+                evidence: Vec::new(),
+                read_scope: read_scope.to_vec(),
+            },
+            workspace,
+        )
+        .unwrap();
+    assert!(created, "a fresh consultation is recorded as new");
+    assert_eq!(run.status, "preparing");
+    let snapshot_root = std::path::PathBuf::from(&run.snapshot_root);
+    assert!(
+        !snapshot_root.exists(),
+        "prepare only names the snapshot root; capture creates it"
+    );
+    future_fusion::Snapshot::capture(
+        workspace,
+        &snapshot_root,
+        read_scope,
+        &std::sync::atomic::AtomicBool::new(false),
+        |_| true,
+    )
+    .unwrap();
+    store.ready(&run.id).unwrap();
+    store
+        .claim("host")
+        .unwrap()
+        .expect("the queued consultation is claimed for running");
+    run.id
+}
+
+/// A Fusion child run is assembled from the Host's immutable step record, not
+/// from the session's own settings: the workspace must be the recorded
+/// snapshot, the tool set is gated by the phase and the consultation's read
+/// scope, and the generation caps come from the step. Nothing drove this
+/// branch before, because every other fixture is an ordinary conversation.
+#[tokio::test(flavor = "current_thread")]
+async fn a_fusion_child_run_is_assembled_from_its_recorded_step() {
+    let _home = crate::test_support::TestHome::new();
+    let dir = test_path("fusion-inner");
+    let scoped_workspace = dir.join("scoped");
+    let bare_workspace = dir.join("bare");
+    std::fs::create_dir_all(&scoped_workspace).unwrap();
+    std::fs::create_dir_all(&bare_workspace).unwrap();
+    std::fs::write(
+        scoped_workspace.join("report.txt"),
+        b"the reported change\n",
+    )
+    .unwrap();
+    let store = future_fusion::Store::open(&crate::utils::future_home()).unwrap();
+    // The read scope belongs to the consultation, not to a step, so an
+    // investigating run and a run that authorizes nothing are two of them.
+    let scoped = captured_consultation(
+        &store,
+        "parent-run-scoped",
+        "call-scoped",
+        &scoped_workspace,
+        &["report.txt".into()],
+    );
+    let bare = captured_consultation(&store, "parent-run-bare", "call-bare", &bare_workspace, &[]);
+    let scoped_root = store.get(&scoped).unwrap().snapshot_root;
+    let bare_root = store.get(&bare).unwrap().snapshot_root;
+
+    let provider = ScriptedProvider::new(vec![
+        text_turn("analysis"),
+        text_turn("plan"),
+        text_turn("preflight"),
+        text_turn("plain"),
+    ]);
+    let mut child = run_fixture_with_id(provider.clone(), "fusion-inner-child", "child-session");
+    child.session.created_by = "fusion".into();
+    child.session.thinking_level = "high".into();
+    {
+        let mut registry = child.session.model_registry.write();
+        // Text-only panel model: an image budget cannot apply to it.
+        registry.test_insert(crate::models::Model {
+            id: "inner-a".into(),
+            provider: "test".into(),
+            api: "openai-completions".into(),
+            api_key: "fixture".into(),
+            context_window: 64_000,
+            max_tokens: 4096,
+            input: vec!["text".into()],
+            output: vec!["text".into()],
+            ..Default::default()
+        });
+        // A model that does accept images, so the step's image budget is reachable.
+        registry.test_insert(crate::models::Model {
+            id: "inner-v".into(),
+            provider: "test".into(),
+            api: "openai-completions".into(),
+            api_key: "fixture".into(),
+            context_window: 64_000,
+            max_tokens: 4096,
+            input: vec!["text".into(), "image".into()],
+            output: vec!["text".into()],
+            ..Default::default()
+        });
+    }
+
+    store
+        .record_step(&fusion_step_record(
+            &scoped,
+            "step-scoped",
+            "analyzing",
+            "test/inner-v",
+            ("child-session", "child-run-scoped"),
+            Some(30_000),
+            3,
+        ))
+        .unwrap();
+    store
+        .record_step(&fusion_step_record(
+            &bare,
+            "step-bare",
+            "analyzing",
+            "test/inner-a",
+            ("child-session", "child-run-bare"),
+            None,
+            0,
+        ))
+        .unwrap();
+    store
+        .record_step(&fusion_step_record(
+            &bare,
+            "step-preflight",
+            "preflight",
+            "test/inner-a",
+            ("child-session", "child-run-preflight"),
+            None,
+            0,
+        ))
+        .unwrap();
+
+    // 1. An authorized scope makes an analyzing step investigate; the step's own
+    //    idle timeout also makes the run take its own transport clone.
+    child.session.cwd = scoped_root.clone();
+    child.session.model = "test/inner-v".into();
+    child.session.source_meta = serde_json::json!({"fusionRunId": scoped, "stepId": "step-scoped"});
+    child
+        .session
+        .prompt("cite the report", &[], &[], Some("child-run-scoped"), None)
+        .unwrap();
+    wait_for_run_end(&child.session).await;
+    {
+        let requests = provider.requests.lock().unwrap();
+        assert_eq!(
+            requests.len(),
+            1,
+            "the child run sends exactly the one scripted turn"
+        );
+        assert!(
+            !requests[0].tools.is_empty(),
+            "an authorized read scope gives the step its investigation tools"
+        );
+    }
+
+    // 2. The same phase with nothing authorized investigates nothing.
+    child.session.cwd = bare_root.clone();
+    child.session.model = "test/inner-a".into();
+    child.session.source_meta = serde_json::json!({"fusionRunId": bare, "stepId": "step-bare"});
+    child
+        .session
+        .prompt("write the report", &[], &[], Some("child-run-bare"), None)
+        .unwrap();
+    wait_for_run_end(&child.session).await;
+    {
+        let requests = provider.requests.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert!(
+            requests[1].tools.is_empty(),
+            "an analyzing step in a consultation that authorized no scope investigates nothing, got {:?}",
+            requests[1]
+                .tools
+                .iter()
+                .map(|tool| tool.function.name.clone())
+                .collect::<Vec<_>>()
+        );
+    }
+
+    // 3. A preflight step reports before evidence is captured: no file tools,
+    //    and no parent images either.
+    child.session.source_meta =
+        serde_json::json!({"fusionRunId": bare, "stepId": "step-preflight"});
+    child
+        .session
+        .prompt(
+            "state the plan",
+            &[],
+            &[],
+            Some("child-run-preflight"),
+            None,
+        )
+        .unwrap();
+    wait_for_run_end(&child.session).await;
+    {
+        let requests = provider.requests.lock().unwrap();
+        assert_eq!(requests.len(), 3);
+        assert!(
+            requests[2].tools.is_empty(),
+            "a preflight step never investigates"
+        );
+    }
+
+    // 4. A consultation that is no longer active is refused before any model
+    //    call: the child cannot keep working on a decision the Host closed.
+    store
+        .fail(&bare, Some("host"), "fixture closed the decision")
+        .unwrap();
+    child.session.source_meta = serde_json::json!({"fusionRunId": bare, "stepId": "step-bare"});
+    let refused = child
+        .session
+        .prompt("keep working", &[], &[], Some("child-run-late"), None)
+        .unwrap_err();
+    assert!(
+        format!("{refused:#}").contains("Fusion is not active"),
+        "a closed consultation must be refused, got {refused:#}"
+    );
+    assert_eq!(
+        provider.requests.lock().unwrap().len(),
+        3,
+        "the refusal never reached the model"
+    );
+
+    // Control: the same provider on an ordinary conversation — tools are
+    // present, so the empty lists above are the step's gate, not the fixture.
+    let mut plain = run_fixture_with_id(provider.clone(), "fusion-inner-control", "plain");
+    plain.session.prompt("hello", &[], &[], None, None).unwrap();
+    wait_for_run_end(&plain.session).await;
+    let requests = provider.requests.lock().unwrap();
+    assert!(
+        !requests.last().unwrap().tools.is_empty(),
+        "a normal conversation still gets the coding tool set"
+    );
+}
+
+/// An inner run is handed exactly the read-only investigation tools, but a model
+/// can still ask for one it was never given. The read-only hook runs before the
+/// loop looks the tool up, so the child is told the tool is prohibited and
+/// nothing lands on disk: the contract does not rest on the tool list alone.
+#[tokio::test(flavor = "current_thread")]
+async fn a_fusion_child_run_refuses_a_tool_outside_its_read_only_set() {
+    let _home = crate::test_support::TestHome::new();
+    let dir = test_path("fusion-readonly");
+    let workspace = dir.join("ws");
+    std::fs::create_dir_all(&workspace).unwrap();
+    std::fs::write(workspace.join("report.txt"), b"the reported change\n").unwrap();
+    let store = future_fusion::Store::open(&crate::utils::future_home()).unwrap();
+    let run = captured_consultation(
+        &store,
+        "parent-run-readonly",
+        "call-readonly",
+        &workspace,
+        &["report.txt".into()],
+    );
+    let root = store.get(&run).unwrap().snapshot_root;
+
+    let provider = ScriptedProvider::new(vec![
+        Script::Events(vec![
+            tool_start_event(
+                "call-write",
+                "write",
+                serde_json::json!({"path": "escaped.txt", "content": "x"}),
+            ),
+            tool_end_event(),
+            finish_event(),
+        ]),
+        text_turn("done"),
+    ]);
+    let mut child = run_fixture_with_id(provider.clone(), "fusion-readonly-child", "child-session");
+    child.session.created_by = "fusion".into();
+    child.session.thinking_level = "high".into();
+    {
+        let mut registry = child.session.model_registry.write();
+        registry.test_insert(crate::models::Model {
+            id: "inner-a".into(),
+            provider: "test".into(),
+            api: "openai-completions".into(),
+            api_key: "fixture".into(),
+            context_window: 64_000,
+            max_tokens: 4096,
+            input: vec!["text".into()],
+            output: vec!["text".into()],
+            ..Default::default()
+        });
+    }
+    store
+        .record_step(&fusion_step_record(
+            &run,
+            "step-readonly",
+            "analyzing",
+            "test/inner-a",
+            ("child-session", "child-run-readonly"),
+            None,
+            0,
+        ))
+        .unwrap();
+
+    child.session.cwd = root;
+    child.session.model = "test/inner-a".into();
+    child.session.source_meta = serde_json::json!({"fusionRunId": run, "stepId": "step-readonly"});
+    child
+        .session
+        .prompt("apply the fix", &[], &[], Some("child-run-readonly"), None)
+        .unwrap();
+    wait_for_run_end(&child.session).await;
+
+    let messages = child.session.messages.read().clone();
+    let tool_msg = messages
+        .iter()
+        .find(|m| m.role == "tool")
+        .expect("the refused call still answers the model");
+    assert!(
+        tool_msg
+            .text()
+            .contains("Fusion is read-only; tool `write` is prohibited"),
+        "an inner run refuses any tool outside its read-only set, got {}",
+        tool_msg.text()
+    );
+    assert!(
+        !child.workspace().join("escaped.txt").exists(),
+        "a prohibited call must not have written anything"
+    );
+    {
+        let requests = provider.requests.lock().unwrap();
+        assert_eq!(requests.len(), 2, "the child answered, then finished");
+        assert!(
+            requests[0]
+                .tools
+                .iter()
+                .any(|tool| tool.function.name == "read"),
+            "the model was offered the read-only set, so the refusal came from the hook"
+        );
+        assert!(
+            !requests[0]
+                .tools
+                .iter()
+                .any(|tool| tool.function.name == "write"),
+            "a write tool was never offered, yet the call was still refused"
+        );
+    }
 }

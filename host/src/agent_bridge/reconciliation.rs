@@ -1656,6 +1656,194 @@ mod settled_run_tests {
         );
     }
 
+    /// The scan costs one `get_state` per call, so it must not pay for calls it
+    /// cannot use: a conversation with nothing running is answered from the
+    /// store alone, and a row that cannot even be looked up is left exactly as
+    /// it was rather than settled on an absence the scan never observed.
+    ///
+    /// What this pins, measured: the store read failing (`list_runs`) is the arm
+    /// this drives — with `HOME` removed the scan cannot list the conversation's
+    /// runs at all, so it gives up before asking anyone. The Agent-side arms of
+    /// the same function (`connect_agent` failing, `execute_command` failing, a
+    /// `success: false` reply) need a socket path that points nowhere instead of
+    /// a missing `HOME`, and stay OPEN until one is built.
+    #[tokio::test]
+    async fn a_quiet_conversation_and_an_unreadable_store_settle_nothing() {
+        let home = TestHome::new("settle-queued-quiet");
+        let workspace = seed_workspace(home.path(), "ws");
+        let quiet = seed_thread(&workspace.id, Some("sess-quiet"));
+        let mock = mock_agent();
+
+        settle_queued_runs("sess-quiet", &quiet.id).await;
+        assert!(
+            mock.requests_of("get_state").is_empty(),
+            "nothing is running, so the Agent is not asked: {:?}",
+            mock.requests_of("get_state")
+        );
+
+        // Now with a row that is not terminal, but no Agent listening: the scan
+        // gives up quietly. Settling here would report a run the Agent may still
+        // own as finished.
+        let unreached = seed_thread(&workspace.id, Some("sess-unreached"));
+        let queued = seed_run(&unreached.id);
+        let previous = break_home();
+        settle_queued_runs("sess-unreached", &unreached.id).await;
+        restore_home(previous);
+        let record = store::get_run(&queued.id)
+            .expect("get run")
+            .expect("exists");
+        assert_eq!(
+            record.status, "running",
+            "an unreachable Agent is not evidence that the prompt died"
+        );
+    }
+
+    /// A queued prompt the Agent answers with `cancelled` or `failed` never ran,
+    /// and the reader is owed the reason it did not: the Agent's own wording when
+    /// it gave one, and the queue's plain sentence when it did not. An ack that
+    /// names no run belongs to nobody and must not stop the scan.
+    #[tokio::test]
+    async fn a_dropped_prompt_carries_the_agents_reason_or_the_queues_own() {
+        let home = TestHome::new("settle-queued-reasons");
+        let workspace = seed_workspace(home.path(), "ws");
+        let thread = seed_thread(&workspace.id, Some("sess-reasons"));
+        let dropped = seed_run(&thread.id);
+        let broken = seed_run(&thread.id);
+        let explained = seed_run(&thread.id);
+        let unnamed = seed_run(&thread.id);
+        let mock = mock_agent();
+        mock.push_data(
+            "get_state",
+            serde_json::json!({
+                "recentTerminalAcks": [
+                    {"runId": dropped.id, "state": "cancelled"},
+                    {"runId": broken.id, "state": "failed"},
+                    {"runId": explained.id, "state": "failed", "reason": "provider down"},
+                    {"state": "cancelled", "reason": "no run identity"}
+                ]
+            }),
+        );
+
+        settle_queued_runs("sess-reasons", &thread.id).await;
+
+        let record = |id: &str| store::get_run(id).expect("get run").expect("exists");
+        let dropped = record(&dropped.id);
+        assert_eq!(dropped.status, "cancelled");
+        assert_eq!(
+            dropped.error_message.as_deref(),
+            Some("Removed from the send queue."),
+            "a cancellation without a reason still says what happened"
+        );
+        let broken = record(&broken.id);
+        assert_eq!(broken.status, "failed");
+        assert_eq!(
+            broken.error_message.as_deref(),
+            Some("Future Agent could not queue this message."),
+            "a failure without a reason still says what happened"
+        );
+        let explained = record(&explained.id);
+        assert_eq!(
+            explained.error_message.as_deref(),
+            Some("Future Agent could not queue this message (provider down)."),
+            "the Agent's own reason travels with the failure"
+        );
+        assert_eq!(
+            record(&unnamed.id).status,
+            "running",
+            "an ack naming no run settles nothing — and does not stop the scan"
+        );
+    }
+
+    /// The scan's three Agent-side refusals: an endpoint nothing answers on, a
+    /// transport error, and an Agent that answers `success: false`.
+    ///
+    /// All three look identical from the store's side — rows that are not
+    /// terminal — and none of them is evidence that a prompt died. The Agent may
+    /// still own the run, so every row is left exactly as it was rather than
+    /// settled on a refusal that says nothing about the work.
+    #[tokio::test]
+    async fn an_agent_that_refuses_the_scan_leaves_the_queue_alone() {
+        let home = TestHome::new("settle-queued-agent-refusals");
+        let workspace = seed_workspace(home.path(), "ws");
+        // The mock guard is also the process-wide lock every test that drives the
+        // shared channel holds, so moving the endpoint below cannot race another
+        // test's connection. The endpoint is restored before this test returns.
+        let mock = mock_agent();
+        let endpoint = std::env::var("FUTURE_AGENT_GRPC_ADDR").expect("mock endpoint");
+        let status = |id: &str| store::get_run(id).expect("get run").expect("exists").status;
+
+        // (a) Nothing listens: `connect_agent` fails before any request exists.
+        let unreachable = seed_thread(&workspace.id, Some("sess-unreachable-agent"));
+        let queued = seed_run(&unreachable.id);
+        std::env::set_var("FUTURE_AGENT_GRPC_ADDR", "http://[::1");
+        settle_queued_runs("sess-unreachable-agent", &unreachable.id).await;
+        std::env::set_var("FUTURE_AGENT_GRPC_ADDR", &endpoint);
+        assert_eq!(
+            status(&queued.id),
+            "running",
+            "an endpoint nothing answers on is not a verdict about the prompt"
+        );
+
+        // (b) The connection is refused in transport: same conclusion.
+        let transport = seed_thread(&workspace.id, Some("sess-transport-refused"));
+        let queued = seed_run(&transport.id);
+        mock.push(
+            "get_state",
+            Reply::Status(tonic::Code::Unavailable, "agent is down"),
+        );
+        settle_queued_runs("sess-transport-refused", &transport.id).await;
+        assert_eq!(
+            status(&queued.id),
+            "running",
+            "a transport error carries no acknowledgement to settle from"
+        );
+
+        // (c) The Agent answers, and answers "no": it named no ack, so there is
+        // nothing to settle the row from either.
+        let refusing = seed_thread(&workspace.id, Some("sess-answer-refused"));
+        let queued = seed_run(&refusing.id);
+        mock.push("get_state", Reply::Reject("no session".to_string()));
+        settle_queued_runs("sess-answer-refused", &refusing.id).await;
+        assert_eq!(
+            status(&queued.id),
+            "running",
+            "a refused state read is not an empty acknowledgement list"
+        );
+    }
+
+    /// An ack whose state this build does not know is not folded into any of the
+    /// four it does: a newer Agent naming a fifth outcome must leave the row
+    /// where it is, to be settled once both ends agree on what it means.
+    #[tokio::test]
+    async fn an_ack_state_this_build_does_not_know_leaves_the_row_alone() {
+        let home = TestHome::new("settle-queued-runs-unknown-ack");
+        let workspace = seed_workspace(home.path(), "ws");
+        let thread = seed_thread(&workspace.id, Some("sess-unknown"));
+        let run = seed_run(&thread.id);
+        let mock = mock_agent();
+        mock.push_data(
+            "get_state",
+            serde_json::json!({
+                "queuedRuns": [],
+                "recentTerminalAcks": [
+                    {"runId": run.id, "state": "superseded", "reason": "a state from a newer Agent"}
+                ]
+            }),
+        );
+
+        settle_queued_runs("sess-unknown", &thread.id).await;
+
+        let row = store::get_run(&run.id).expect("get").expect("exists");
+        assert_eq!(
+            row.status, "running",
+            "an unrecognised ack settles nothing: {row:?}"
+        );
+        assert!(
+            row.error_type.is_none(),
+            "and it writes no reason a client would render: {row:?}"
+        );
+    }
+
     /// The sweep never invents a state: a row the Agent has no ack for is left
     /// alone, because "not in the queue any more" cannot tell a folded run from
     /// one the Agent simply has not started.

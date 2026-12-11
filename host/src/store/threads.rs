@@ -1213,6 +1213,32 @@ mod tests {
     use rusqlite::{params, Connection};
     use std::path::PathBuf;
 
+    /// One refusal text serves every archive path, so its three parts are
+    /// exercised here rather than through three archive calls: names quoted in
+    /// order, at most three of them, and a count of the rest.
+    #[test]
+    fn the_archive_refusal_names_three_running_members_and_counts_the_rest() {
+        let conflict = |title: &str| super::ArchiveConflict {
+            thread_id: format!("t-{title}"),
+            title: title.to_string(),
+        };
+        assert_eq!(
+            super::archive_refusal(&[conflict("Alpha")]).to_string(),
+            "Conversation \"Alpha\" is still running; finish or stop it before archiving."
+        );
+        assert_eq!(
+            super::archive_refusal(&[
+                conflict("Alpha"),
+                conflict("Beta"),
+                conflict("Gamma"),
+                conflict("Delta"),
+                conflict("Epsilon"),
+            ])
+            .to_string(),
+            "Conversation \"Alpha\", \"Beta\", \"Gamma\" and 2 more is still running; finish or stop it before archiving."
+        );
+    }
+
     fn test_conn() -> Connection {
         let conn = Connection::open_in_memory().expect("open in-memory database");
         conn.execute_batch(SCHEMA).expect("initialize test schema");

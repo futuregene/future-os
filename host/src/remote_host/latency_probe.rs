@@ -510,6 +510,333 @@ async fn a_silent_handler_is_recorded_as_a_failure() {
     );
 }
 
+/// A command that parses is *dispatched*, not merely parsed: the sink is
+/// written, the reply is encoded, and the default iteration count applies when a
+/// spec omits it. A spec whose command the dispatcher refuses is a legitimate
+/// measurement — the refusal has a cost a client feels — so it must still be
+/// timed and reported as a failed reply rather than dropped.
+#[test]
+fn a_parseable_command_is_dispatched_encoded_and_timed() {
+    use crate::test_support::agent::TestHome;
+
+    /// The wire word a business command refuses an unknown conversation with
+    /// (`remote_host::business::prompt::UNKNOWN_SESSION_CODE`, private to that
+    /// module). Asserting the literal is the point: it is what a client branches
+    /// on, and a probe that reported the refusal as a success would hide it.
+    const UNKNOWN_SESSION_CODE: &str = "session_not_on_desktop";
+
+    with_big_stack(|| {
+        let _home = TestHome::new("probe-dispatch");
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a test runtime")
+            .block_on(async {
+                let spec: ProbeSpec = serde_json::from_value(json!({
+                    "label": "terminal_list:unknown",
+                    "command": {"type": "terminal_list", "sessionId": "session-that-is-not-here"},
+                    "warmup": 1
+                }))
+                .expect("the spec parses without an iterations field");
+
+                let result = run_spec(spec, true).await;
+
+                assert!(
+                    result.parse_error.is_none(),
+                    "a parseable command is never reported as a parse failure: {:?}",
+                    result.parse_error
+                );
+                assert_eq!(result.command, "terminal_list");
+                assert_eq!(
+                    result.iterations,
+                    default_iterations(),
+                    "an omitted iteration count is the documented default, not zero"
+                );
+                assert_eq!(result.samples.len(), result.iterations);
+                let cold = result.cold.as_ref().expect("the first call is kept");
+                assert!(!cold.success, "the dispatcher refused the conversation");
+                assert!(
+                    cold.error
+                        .as_deref()
+                        .is_some_and(|error| error.starts_with(UNKNOWN_SESSION_CODE)),
+                    "{:?}",
+                    cold.error
+                );
+                assert_eq!(result.replies, 0, "no iteration answered successfully");
+                assert!(
+                    result.reply_bytes > 0 && result.json_bytes > 0,
+                    "the refusal is encoded the way a phone receives it: {} bytes",
+                    result.reply_bytes
+                );
+                // A spaced run sleeps between every call and still records each
+                // one: the spacing is a measurement parameter, not a filter.
+                let spaced: ProbeSpec = serde_json::from_value(json!({
+                    "label": "terminal_list:spaced",
+                    "command": {"type": "terminal_list", "sessionId": "session-that-is-not-here"},
+                    "warmup": 1,
+                    "iterations": 2,
+                    "spacingMs": 1
+                }))
+                .expect("the spaced spec parses");
+                let spaced = run_spec(spaced, false).await;
+                assert_eq!(spaced.samples.len(), 2);
+                assert_eq!(spaced.iterations, 2);
+
+                assert!(
+                    result.min_ms <= result.p50_ms
+                        && result.p50_ms <= result.max_ms
+                        && result.p95_ms <= result.max_ms,
+                    "percentiles stay inside the measured series: min {} p50 {} p95 {} max {}",
+                    result.min_ms,
+                    result.p50_ms,
+                    result.p95_ms,
+                    result.max_ms
+                );
+            })
+    });
+}
+
+/// The content-request branch is a fixture read, not a measurement: an event body
+/// that the Agent did not inline carries `content_refs`, and only a real page has
+/// it. Two states, one test, because the mock answers `get_events_since`
+/// process-wide.
+///
+/// Big stack for the same reason the parse test has one: `derive_content_request`
+/// awaits `measure_once`, whose debug frame does not fit a 2 MB test thread.
+#[test]
+fn a_content_request_is_lifted_from_the_largest_reference_or_named_as_missing() {
+    use crate::test_support::agent::{mock_agent, TestHome};
+
+    with_big_stack(|| {
+        let _home = TestHome::new("probe-content-request");
+        let mock = mock_agent();
+        let body = |cursor: i64, max_bytes: i64| {
+            json!({
+                "idx": 1,
+                "kind": "delta",
+                "data": json!({
+                    "content_refs": {
+                        "output": {
+                            "databaseId": "db-1",
+                            "restoreGeneration": "gen-1",
+                            "epoch": 1,
+                            "cursor": cursor,
+                            "field": "output",
+                            "offset": 0,
+                            "maxBytes": max_bytes
+                        }
+                    }
+                })
+                .to_string()
+            })
+        };
+
+        // (a) A page whose events carry references: the largest body wins, and the
+        // rows that cannot be used are skipped rather than aborting the walk.
+        mock.script(
+            "get_events_since",
+            true,
+            json!({
+                "events": [
+                    body(9, 100),
+                    body(7, 900),
+                    {"idx": 2, "kind": "delta", "data": "not json at all"},
+                    {"idx": 3, "kind": "delta", "data": json!({
+                        "content_refs": {"output": {"databaseId": "", "field": "output", "maxBytes": 9999}}
+                    }).to_string()},
+                    {"idx": 4, "kind": "delta"},
+                    {"idx": 5, "kind": "delta", "data": json!({"plain": true}).to_string()},
+                    {"idx": 6, "kind": "delta", "data": 42},
+                ],
+                "watermark": 4,
+                "hasMore": false
+            }),
+            "",
+        );
+        // (c) The discovery page itself failed: its error is the reason, not a
+        // generic "no reference", so a nightly run says which side broke.
+        mock.script("get_events_since", false, json!({}), "snapshot not ready");
+        // (b) No usable reference anywhere in the page.
+        mock.script(
+            "get_events_since",
+            true,
+            json!({
+                "events": [{"idx": 1, "kind": "delta", "data": "plain text"}],
+                "watermark": 1,
+                "hasMore": false
+            }),
+            "",
+        );
+        // (d) A page that does carry one, so the derived request is the command
+        // the probe times.
+        mock.script(
+            "get_events_since",
+            true,
+            json!({
+                "events": [body(5, 500)],
+                "watermark": 1,
+                "hasMore": false
+            }),
+            "",
+        );
+
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a test runtime")
+            .block_on(async {
+                let command = json!({
+                    "type": "get_event_content_range",
+                    "sessionId": "sess-ref",
+                    "runId": "run-ref"
+                });
+                let request = derive_content_request(&command)
+                    .await
+                    .expect("a reference is lifted out of the page");
+                assert_eq!(
+                    request["cursor"],
+                    json!(7),
+                    "the largest body is the one worth reading: {request}"
+                );
+                assert_eq!(request["databaseId"], json!("db-1"));
+
+                let failure = derive_content_request(&command)
+                    .await
+                    .expect_err("a failed page cannot yield a reference");
+                assert!(
+                    failure.contains("snapshot not ready"),
+                    "the page's own error travels: {failure}"
+                );
+
+                let spec: ProbeSpec = serde_json::from_value(json!({
+                    "label": "get_event_content_range:missing",
+                    "iterations": 0,
+                    "spacingMs": 1,
+                    "deriveContentRequest": true,
+                    "command": {
+                        "type": "get_event_content_range",
+                        "sessionId": "sess-ref",
+                        "runId": "run-ref"
+                    }
+                }))
+                .expect("the spec parses");
+
+                let result = run_spec(spec, false).await;
+                assert!(
+                    result
+                        .parse_error
+                        .as_deref()
+                        .is_some_and(|error| error.starts_with("content request not derivable:")),
+                    "a page with no reference is stated: {:?}",
+                    result.parse_error
+                );
+                assert!(
+                    result.samples.is_empty(),
+                    "zero iterations measures nothing and says so"
+                );
+                assert_eq!(
+                    result.p50_ms, 0.0,
+                    "an empty series has no percentile to invent"
+                );
+                assert_eq!(result.reply_bytes, 0, "no sample, no byte count");
+
+                // A page that does carry a reference: the derived request is what
+                // the timed command carries.
+                let deriving: ProbeSpec = serde_json::from_value(json!({
+                    "label": "get_event_content_range:derived",
+                    "iterations": 1,
+                    "spacingMs": 1,
+                    "deriveContentRequest": true,
+                    "command": {
+                        "type": "get_event_content_range",
+                        "sessionId": "sess-ref",
+                        "runId": "run-ref"
+                    }
+                }))
+                .expect("the deriving spec parses");
+                let derived = run_spec(deriving, false).await;
+                assert!(
+                    derived.parse_error.is_none(),
+                    "a usable page gives a request to time: {:?}",
+                    derived.parse_error
+                );
+                assert_eq!(derived.samples.len(), 1);
+            });
+    });
+}
+
+/// A page whose bodies simply have no references is a *negative* result the
+/// probe must name, not an empty request it can measure with: the request would
+/// be silent about the body it never fetched.
+#[test]
+fn a_page_whose_bodies_carry_no_reference_names_the_missing_reference() {
+    use crate::test_support::agent::{mock_agent, TestHome};
+
+    with_big_stack(|| {
+        let _home = TestHome::new("probe-no-reference");
+        let mock = mock_agent();
+        mock.script(
+            "get_events_since",
+            true,
+            json!({
+                "events": [
+                    {"idx": 1, "kind": "delta", "data": json!({"plain": true}).to_string()},
+                    {"idx": 2, "kind": "delta", "data": 42},
+                ],
+                "watermark": 2,
+                "hasMore": false
+            }),
+            "",
+        );
+
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a test runtime")
+            .block_on(async {
+                let error = derive_content_request(&json!({
+                    "type": "get_event_content_range",
+                    "sessionId": "sess-ref",
+                    "runId": "run-ref"
+                }))
+                .await
+                .expect_err("a page of plain bodies has no reference to lift");
+                assert_eq!(
+                    error, "no event in the page carried a content_refs body",
+                    "the negative result is named, not turned into a request"
+                );
+            });
+    });
+}
+
+/// The command list is data the runner writes, and a list that does not parse is
+/// a broken run rather than an empty one.
+#[test]
+fn the_command_list_is_read_from_the_path_the_runner_passes() {
+    let home = crate::test_support::agent::TestHome::new("probe-specs");
+    let path = std::path::Path::new(home.path()).join("commands.json");
+    std::fs::write(
+        &path,
+        json!([
+            {"label": "list_sessions", "command": {"type": "list_sessions"}},
+            {"label": "list_tasks:page", "iterations": 2, "command": {"type": "list_tasks", "limit": 20}}
+        ])
+        .to_string(),
+    )
+    .expect("write the command list");
+
+    let parsed = specs(path.to_str().expect("a utf-8 path"));
+    assert_eq!(parsed.len(), 2);
+    assert_eq!(parsed[0].label, "list_sessions");
+    assert_eq!(
+        parsed[0].iterations,
+        default_iterations(),
+        "each spec keeps the default it did not state"
+    );
+    assert_eq!(parsed[1].iterations, 2);
+    assert_eq!(parsed[1].command["type"], json!("list_tasks"));
+}
+
 /// The whole probe: read the command list, measure it against the isolated
 /// snapshot, write the raw samples. Never modifies the snapshot's data — every
 /// command in the list is a read (the runner refuses anything else).

@@ -686,6 +686,52 @@ mod tests {
         assert!(err.to_string().contains("Nothing to reveal"), "{err}");
     }
 
+    /// The command's own wrapper, not its injectable seam: `reveal_in_file_manager` is the
+    /// function the webview calls, and nothing had ever called it. A blank path is refused by
+    /// the shared validation *before* the OS layer is reached, so this runs the wrapper end to
+    /// end without opening a window — the half that does open one is the platform lane's.
+    #[test]
+    fn the_reveal_command_refuses_a_blank_path_before_the_file_manager() {
+        let _home = crate::auth_store::test_support::HomeGuard::new("files_reveal_command");
+        let err = reveal_in_file_manager("   ".into()).unwrap_err();
+        assert!(err.to_string().contains("cannot be empty"), "{err}");
+    }
+
+    /// The macOS OS layer's failure arm: a path that is gone makes `open -R` answer with an
+    /// error, and that error is what a user's "Show in folder" reports. Nothing opens — `open`
+    /// refuses a missing item rather than falling back to a window — so the case needs no
+    /// display and leaves none behind.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn revealing_a_path_that_vanished_reports_the_opens_own_words() {
+        let gone = std::path::Path::new("/futureos-no-such-root-cov100/gone/report.pdf");
+        let err = reveal_with_system(gone).unwrap_err();
+        assert!(
+            err.to_string()
+                .starts_with("Failed to reveal /futureos-no-such-root-cov100"),
+            "{err}"
+        );
+    }
+
+    /// The *folder* fallback of a reveal: when the item is gone, the deepest folder that still
+    /// exists is opened instead — and when that folder has gone too, the OS's refusal is what the
+    /// user sees. Same shape as
+    /// [`revealing_a_path_that_vanished_reports_the_opens_own_words`], one branch over, and the
+    /// only arm of it a suite can enter: the success half hands a path to the OS file manager and
+    /// opens a window.
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn the_folder_fallback_reports_the_opens_own_words_when_the_folder_is_gone() {
+        let gone = std::path::Path::new("/futureos-no-such-root-cov100/gone");
+        let error = open_folder_with_system(gone).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .starts_with("Failed to open /futureos-no-such-root-cov100/gone:"),
+            "{error}"
+        );
+    }
+
     #[test]
     fn open_external_url_with_injects_the_opener_for_both_arms() {
         assert!(open_external_url_with("https://ok.example/", |_| Ok(())).is_ok());

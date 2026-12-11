@@ -32,6 +32,10 @@ fn switch_session_reports_an_unreadable_store_as_retryable() {
 
 #[test]
 fn delete_session_refuses_while_compaction_holds_the_session() {
+    // Deletion reaches the Fusion store through `future_home()`, so this test
+    // has to hold the home lock: another test that replaces the ambient home
+    // (see `TestHome`) would otherwise decide which `fusion.db` it opens.
+    let _home = TestHome::new();
     let state = make_app_state();
     let session = state.sessions.read().get("default").cloned().unwrap();
     session
@@ -162,6 +166,7 @@ fn cross_session_history_search_dispatches_without_a_session() {
 
 #[test]
 fn delete_session_fences_admission_and_reclaims_queued_snapshots() {
+    let _home = TestHome::new();
     let state = make_app_state();
     let session = state.get_session("default").unwrap();
     session
@@ -205,6 +210,7 @@ fn delete_session_fences_admission_and_reclaims_queued_snapshots() {
 
 #[test]
 fn delete_idle_session_removes_the_live_runtime() {
+    let _home = TestHome::new();
     let state = make_app_state();
     let session = state.get_session("default").unwrap();
     assert!(state.sessions.read().contains_key("default"));
@@ -229,6 +235,7 @@ fn delete_idle_session_removes_the_live_runtime() {
 /// instead of showing a conversation the Agent can no longer load.
 #[test]
 fn delete_session_publishes_global_session_deleted() {
+    let _home = TestHome::new();
     let state = make_app_state();
     let mut rx = state.control_plane.global_events_broadcaster().subscribe();
 
@@ -300,6 +307,7 @@ fn refused_delete_session_does_not_announce_removal() {
 
 #[test]
 fn delete_reclaims_taskless_persistence_degraded_session() {
+    let _home = TestHome::new();
     let state = make_app_state();
     let session = state.get_session("default").unwrap();
     let lease = session
@@ -583,6 +591,7 @@ fn switch_session_validates_and_succeeds() {
 
 #[test]
 fn delete_session_requires_session_id() {
+    let _home = TestHome::new();
     let state = make_app_state();
     let cmd = make_cmd_for("delete_session", "");
     let resp = parse_response(&handle_command_internal(&state, cmd));
@@ -595,6 +604,7 @@ fn delete_session_requires_session_id() {
 
 #[test]
 fn delete_session_reports_unremovable_disk_file() {
+    let _home = TestHome::new();
     let state = make_app_state();
     save_via(
         &state,
@@ -2157,6 +2167,7 @@ fn list_sessions_reports_enumeration_error() {
 
 #[test]
 fn delete_session_with_active_run_returns_deleting() {
+    let _home = TestHome::new();
     let state = make_app_state();
     let session = state.get_session("default").unwrap();
     session
@@ -2335,6 +2346,7 @@ fn fork_and_clone_report_save_errors() {
 
 #[test]
 fn delete_session_reports_close_failure() {
+    let _home = TestHome::new();
     let state = make_app_state();
     state
         .get_session("default")
@@ -2929,8 +2941,16 @@ fn new_session_reports_an_unopenable_store_instead_of_minting_one() {
 #[test]
 fn session_lists_do_not_wait_for_a_busy_session_command_lock() {
     let state = make_app_state();
+    // The listed row carries an identity no other test can claim. `list_sessions`
+    // drops every id the Fusion store under `future_home()` reports as a child
+    // session, and `cmd_list_sessions` reads that process-wide home — while
+    // `a_session_delete_through_its_fusion_cascade_...` (same file) records a
+    // step whose `session_id` is the fixture's own "default". Under parallel
+    // execution that write lands in the same store this test reads, so a shared
+    // id makes the assertion depend on that interleaving instead of on the lock.
+    let listed = format!("listed-{}", crate::utils::generate_id());
     let mut persisted = crate::session::Session::new("/tmp", "mock");
-    persisted.id = "default".into();
+    persisted.id = listed.clone();
     persisted
         .entries
         .push(crate::session::SessionEntry::new_user(
@@ -2938,6 +2958,15 @@ fn session_lists_do_not_wait_for_a_busy_session_command_lock() {
             serde_json::json!("hello"),
         ));
     state.session_manager.save(&persisted).unwrap();
+    // Registered so the row reports its streaming flag; the id stays out of
+    // `state.sessions`, which is what `list_streaming_sessions` enumerates, so
+    // that list keeps containing only the fixture's session.
+    let listed_flag = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    state
+        .control_plane
+        .register_streaming(&listed, &listed_flag);
+    // The guard held below is the fixture's own session: the point is that the
+    // list commands return without waiting for it.
     let session = state.sessions.read()["default"].clone();
     session
         .read()
@@ -2958,11 +2987,14 @@ fn session_lists_do_not_wait_for_a_busy_session_command_lock() {
     worker.join().unwrap();
     let (list, streaming) = response.expect("lists must not wait for a session write guard");
     assert_eq!(list["success"], true);
-    assert!(list["data"]["sessions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|row| row["id"] == "default" && row["isStreaming"] == true));
+    assert!(
+        list["data"]["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["id"] == listed.as_str() && row["isStreaming"] == true),
+        "list={list} streaming={streaming}"
+    );
     assert_eq!(
         streaming["data"]["sessionIds"],
         serde_json::json!(["default"])
@@ -3046,6 +3078,137 @@ fn delete_session_reports_a_fusion_cleanup_storage_failure_as_delete_failed() {
     assert!(message.contains("(sqlite code 26)"), "{resp}");
 }
 
+/// A parent whose consultation still has children cannot be deleted yet. The
+/// cascade cancels each child run and deletes its child sessions first, and
+/// refuses the parent when a child could not be stopped — as `session_busy`
+/// with `retryable`, because nothing of the parent was destroyed and the next
+/// attempt finishes the delete once the child is free. Silently deleting the
+/// parent here would orphan a live consultation.
+#[test]
+fn delete_refuses_a_parent_while_its_fusion_children_cannot_be_stopped() {
+    let _home = TestHome::new();
+    let state = make_app_state();
+    // The child is the live startup session, held mid-compaction: the one state
+    // in which a child session cannot be stopped.
+    let child = state.sessions.read().get("default").cloned().unwrap();
+    child
+        .read()
+        .compaction_in_progress
+        .store(true, std::sync::atomic::Ordering::Release);
+    save_via(
+        &state,
+        "parent",
+        "mock",
+        vec![crate::session::SessionEntry::new_user(
+            "user",
+            serde_json::json!("ask"),
+        )],
+    );
+    let identity = state
+        .session_manager
+        .storage()
+        .unwrap()
+        .storage_identity()
+        .unwrap();
+
+    let store = future_fusion::Store::open(&crate::utils::future_home()).expect("open the store");
+    let current = store.settings().expect("read settings");
+    store
+        .update_settings(future_fusion::SettingsPatch {
+            expected_revision: current.revision,
+            enabled: Some(true),
+            configuration: None,
+        })
+        .expect("enable fusion");
+    let (run, _) = store
+        .prepare(
+            future_fusion::Parent {
+                database_id: format!("{}:0", identity.database_id),
+                session_id: "parent".into(),
+                run_id: "parent-run".into(),
+                tool_call_id: "call-1".into(),
+            },
+            future_fusion::ConsultationInput {
+                question: "Which way?".into(),
+                goal: "decide".into(),
+                background: "because".into(),
+                constraints: vec![],
+                parent_request: None,
+                answer_only: false,
+                legacy_options: vec![],
+                evidence: vec![],
+                read_scope: vec![],
+            },
+            &crate::utils::future_home(),
+        )
+        .expect("admit the consultation");
+    // The step names a live child session, which is what makes the cascade have
+    // something to stop.
+    store
+        .record_step(&future_fusion::Step {
+            id: "step-1".into(),
+            fusion_run_id: run.id.clone(),
+            phase: "analyzing".into(),
+            model: "model-a".into(),
+            participant: "participant-a".into(),
+            attempt: 0,
+            input: "the participant's private prompt".into(),
+            session_id: "default".into(),
+            agent_run_id: "child-run".into(),
+            status: "running".into(),
+            output: String::new(),
+            error: None,
+            started_at: 0,
+            finished_at: None,
+            usage: serde_json::json!({}),
+            settings: None,
+            failure_kind: None,
+            report_quality: None,
+        })
+        .expect("record the step");
+
+    let resp = parse_response(&handle_command_internal(
+        &state,
+        make_cmd_for("delete_session", "parent"),
+    ));
+
+    assert_eq!(resp["success"], false, "{resp}");
+    assert_eq!(resp["error_code"], "session_busy", "{resp}");
+    assert_eq!(resp["error_data"]["retryable"], true, "{resp}");
+    assert!(
+        resp["error"]
+            .as_str()
+            .unwrap()
+            .contains("Fusion child runs are stopping"),
+        "{resp}"
+    );
+    assert!(
+        state.session_manager.load("parent").is_ok(),
+        "a refused cascade leaves the parent in place: {resp}"
+    );
+    // The child run was cancelled on the way, so a retry finds it settled rather
+    // than live: the refusal is about the child session, not about the run.
+    let after = store.get(&run.id).expect("the run still exists");
+    assert_ne!(after.status, "running", "the cascade cancels the child run");
+    assert!(
+        state.sessions.read().contains_key("default"),
+        "a refused cascade deletes no child"
+    );
+
+    // Once the child is free the same request goes through, and the parent's
+    // Fusion retention rows go with it rather than waiting for a later sweep.
+    child
+        .read()
+        .compaction_in_progress
+        .store(false, std::sync::atomic::Ordering::Release);
+    let resp = parse_response(&handle_command_internal(
+        &state,
+        make_cmd_for("delete_session", "parent"),
+    ));
+    assert_eq!(resp["success"], true, "{resp}");
+    assert_eq!(resp["data"]["deleted"], true, "{resp}");
+}
+
 // ── whole-history read of a session the canonical writer never touched ──
 
 /// A format-1 session has no pages: its whole history is read in one call, and
@@ -3116,5 +3279,228 @@ fn a_legacy_session_is_served_whole_once_and_materialized_by_that_read() {
             .cached_display_projection("legacy-full", &after)
             .is_none(),
         "an unmaterialized revision is not cached under the materialized one"
+    );
+}
+
+/// A session still bound to the legacy journal keeps its workspace, thinking
+/// level and parent link out of the transcript, so a run on it records them in
+/// its own `session_info` — otherwise reloading the transcript loses them.
+///
+/// The record it builds is committed through the canonical (format 2) store,
+/// whose run metadata is a fixed allowlist (`session/content/metadata.rs::
+/// run_fields`). So this scenario drives the control-plane arms and pins the
+/// projection that follows them: the run-owned counters survive the commit while
+/// the control-plane fields stay in the legacy transcript.
+struct OneShotProvider;
+
+#[async_trait::async_trait]
+impl crate::types::LLMProvider for OneShotProvider {
+    async fn stream_model(
+        &self,
+        _request: crate::llm::schema::ModelRequest,
+    ) -> anyhow::Result<tokio_stream::wrappers::ReceiverStream<crate::llm::schema::ModelStreamEvent>>
+    {
+        let (tx, rx) = tokio::sync::mpsc::channel(4);
+        tx.send(crate::llm::schema::ModelStreamEvent::TextDelta {
+            id: "text".into(),
+            text: "ok".to_string(),
+        })
+        .await
+        .expect("the channel is open");
+        tx.send(crate::llm::schema::ModelStreamEvent::Finish {
+            reason: crate::llm::schema::FinishReason::Stop,
+            usage: None,
+        })
+        .await
+        .expect("the channel is open");
+        drop(tx);
+        Ok(tokio_stream::wrappers::ReceiverStream::new(rx))
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_run_on_a_segmentless_session_records_its_control_plane() {
+    let state = make_legacy_app_state_with_provider(std::sync::Arc::new(OneShotProvider));
+    let session = state.get_session("default").unwrap();
+    std::fs::create_dir_all(&session.read().cwd).unwrap();
+    assert!(
+        !session.read().broadcaster.uses_segmented_storage(),
+        "the fixture is the legacy, segment-less shape"
+    );
+
+    // Provenance is stamped when the session is created, not by the prompt
+    // command, so a legacy session carries it from its own record.
+    {
+        let mut live = session.write();
+        live.created_by = "desktop".to_string();
+        live.creator_id = "creator-1".to_string();
+        live.source_meta = serde_json::json!({"threadId": "t-1"});
+    }
+
+    let mut cmd = make_cmd("prompt");
+    cmd.message = "legacy prompt".to_string();
+    cmd.busy_policy = "enqueue_if_busy".to_string();
+    cmd.client_request_id = "legacy-control-plane".to_string();
+    let resp = parse_response(&handle_command_internal(&state, cmd));
+    assert_eq!(resp["success"], true, "{resp}");
+
+    // The snapshot is written when the run settles, not when it starts.
+    let mut settled = false;
+    for _ in 0..200 {
+        if session.read().scheduler.active().is_none() {
+            settled = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(settled, "the one-shot run settles");
+
+    let entries = state
+        .session_manager
+        .storage()
+        .unwrap()
+        .entries("default")
+        .unwrap();
+    let stored = entries
+        .iter()
+        .rfind(|entry| entry["type"] == "session_info")
+        .expect("the settled run writes a session_info snapshot");
+    let content = stored["content"]
+        .as_object()
+        .expect("run metadata is an object");
+    for kept in [
+        "tokens_in",
+        "tokens_out",
+        "total_cost",
+        "cost_split_complete",
+    ] {
+        assert!(
+            content.contains_key(kept),
+            "{kept} survives the run commit: {stored}"
+        );
+    }
+    for projected in ["cwd", "created_by", "creator_id", "source_meta"] {
+        assert!(
+            !content.contains_key(projected),
+            "{projected} belongs to the legacy transcript, not to canonical run metadata: {stored}"
+        );
+    }
+}
+
+/// A session that exists on disk but cannot be re-read must fail the create —
+/// never be silently replaced by an empty one.
+///
+/// This is the shape a fork takes when its parent's transcript is half-written:
+/// the row is there, the parse is not. Dropping the reader's error would look
+/// exactly like a successful create and would destroy a conversation.
+#[test]
+fn new_session_refuses_to_replace_an_existing_session_it_cannot_read() {
+    let state = make_app_state();
+    let created = parse_response(&handle_command_internal(
+        &state,
+        make_cmd_for("new_session", "ns-corrupt"),
+    ));
+    assert_eq!(created["success"], true, "{created}");
+
+    let mut history = crate::session::Session::new(".", "mock");
+    history.id = "ns-corrupt".into();
+    history
+        .entries
+        .push(crate::session::SessionEntry::run_started("earlier", 1));
+    state.session_manager.save(&history).unwrap();
+
+    // Schema-valid JSON of the wrong shape: what a partial write leaves behind.
+    // `content_json` is opaque to the reader; the entry metadata is not.
+    state
+        .session_manager
+        .test_execute("UPDATE entries SET metadata_json='[]' WHERE session_id='ns-corrupt'");
+
+    // The premise the guard exists for: present for `contains`, unreadable for
+    // `load`.
+    assert!(
+        state.session_manager.contains("ns-corrupt").unwrap(),
+        "the row still exists"
+    );
+    assert!(
+        state.session_manager.load("ns-corrupt").is_err(),
+        "the transcript no longer parses"
+    );
+
+    let resp = parse_response(&handle_command_internal(
+        &state,
+        make_cmd_for("new_session", "ns-corrupt"),
+    ));
+    assert_eq!(resp["success"], false, "{resp}");
+    assert_eq!(resp["error_code"], "session_storage_unavailable", "{resp}");
+    // The side effect that must not happen: the original row is still there and
+    // was not re-registered as a fresh session.
+    assert!(
+        state.session_manager.contains("ns-corrupt").unwrap(),
+        "the unreadable session must not be dropped"
+    );
+    // And it must not have been overwritten by a fresh, empty one: the same
+    // torn row is still what a reader sees afterwards.
+    assert!(
+        state.session_manager.load("ns-corrupt").is_err(),
+        "a refused create must not replace the torn transcript with an empty one"
+    );
+}
+
+/// An unbounded compatibility read must report an unreadable transcript as an
+/// error, not as an empty history — an empty array is a valid answer, so a
+/// client cannot tell "this session said nothing" from "we could not read it".
+#[test]
+fn an_unbounded_read_reports_a_transcript_it_cannot_load() {
+    let state = make_app_state();
+    state
+        .session_manager
+        .seed_legacy_fixture(&crate::session::Session::snapshot(
+            "legacy-broken".into(),
+            state.welcome_cwd.clone(),
+            "mock".into(),
+            String::new(),
+            String::new(),
+            vec![crate::session::SessionEntry::new_user(
+                "user",
+                serde_json::json!("question"),
+            )],
+        ))
+        .unwrap();
+    // A torn write: still valid JSON (the schema's only requirement), but no
+    // longer an object, so the reader cannot reconstruct the entry.
+    state
+        .session_manager
+        .test_execute("UPDATE entries SET metadata_json='[]' WHERE session_id='legacy-broken'");
+    assert!(
+        state.session_manager.load("legacy-broken").is_err(),
+        "premise: the transcript cannot be reconstructed"
+    );
+    assert!(
+        state
+            .session_manager
+            .storage()
+            .unwrap()
+            .storage_format("legacy-broken")
+            .is_ok(),
+        "premise: the format itself is readable, so the failure is the load"
+    );
+
+    let resp = parse_response(&handle_command_internal(
+        &state,
+        make_cmd_for("get_session_entries", "legacy-broken"),
+    ));
+    assert_eq!(resp["success"], false, "{resp}");
+    assert_eq!(resp["error_code"], "session_history_unreadable", "{resp}");
+    assert!(
+        resp["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("Unable to load session history"),
+        "{resp}"
+    );
+    assert_eq!(resp["error_data"]["sessionId"], "legacy-broken");
+    assert!(
+        resp["data"].get("entries").is_none() || resp["data"]["entries"].is_null(),
+        "an unreadable transcript must not be reported as an empty one: {resp}"
     );
 }

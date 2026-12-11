@@ -27,6 +27,32 @@ pub fn app_handle() -> Option<&'static tauri::AppHandle> {
     crate::gui::APP_HANDLE.get()
 }
 
+/// Stop the Agent this process owns — the *absence* the watchdog exists to notice.
+///
+/// `spawn_agent_watchdog` is `#[cfg(not(test))]`, so `tests/gui_main_thread_drive` is its
+/// only host, and until this seam existed that host only ever saw a live Agent: the probe
+/// answered `Attached` on every look, `ReadinessLoss::confirmed` never returned true, and
+/// `AgentHost::recover` was never called from a test process. The stop below is the
+/// production call (`AgentHost::stop`, the same full cleanup `quit` runs) rather than a
+/// simulated absence, so the watchdog's own decision is what is under test.
+///
+/// Answers whether this process owned the Agent it stopped: an attached external Agent is
+/// somebody else's to stop, and the watchdog would not restart one either.
+#[cfg(feature = "gui")]
+pub fn stop_agent_for_tests() -> bool {
+    let host = crate::agent_host::host();
+    let owned = host.owns_agent();
+    let _ = host.stop();
+    owned
+}
+
+/// The host's phase, spelled the way the status page spells it, so a driver can wait for the
+/// replacement the watchdog started instead of guessing from the log.
+#[cfg(feature = "gui")]
+pub fn agent_phase_for_tests() -> String {
+    format!("{:?}", crate::agent_host::host().phase())
+}
+
 /// One `#[tauri::command]` wrapper whose argument is runtime-specific, re-exported so a
 /// test target that holds the real handle can call the command and not just its seam.
 #[cfg(feature = "gui")]
@@ -61,6 +87,35 @@ pub use crate::commands::probe_update_candidate_for_tests;
 /// path from `current_exe()`.
 #[cfg(all(feature = "gui", target_os = "macos"))]
 pub use crate::commands::confirm_update_for_tests;
+
+/// The bundle `current_exe()` names when this process runs from inside an `.app`.
+///
+/// `tests/gui_main_thread_drive` copies itself into `Foo.app/Contents/MacOS` and re-runs there
+/// for exactly this: every wrapper production reaches only through that path (`Prepared::new`,
+/// `confirm`) had no host, because a test binary lives in `target/*/deps`.
+#[cfg(all(feature = "gui", target_os = "macos"))]
+pub use crate::commands::installed_bundle_for_tests;
+
+/// [`crate::commands::prepare_installed_bundle_for_tests`]: the production preparation wrapper,
+/// which derives its target from `current_exe()`.
+#[cfg(all(feature = "gui", target_os = "macos"))]
+pub use crate::commands::prepare_installed_bundle_for_tests;
+
+/// [`crate::commands::confirm_installed_update_for_tests`]: the production confirmation
+/// wrapper, same derivation.
+#[cfg(all(feature = "gui", target_os = "macos"))]
+pub use crate::commands::confirm_installed_update_for_tests;
+
+/// [`crate::commands::capture_program_fingerprint_for_tests`]: the production program-fingerprint
+/// probe, whose tree is `current_exe()`'s bundle — `target/*/deps` from a test binary, i.e. the
+/// whole build output, which is why only an installed host can call it.
+#[cfg(all(feature = "gui", target_os = "macos"))]
+pub use crate::commands::capture_program_fingerprint_for_tests;
+
+/// [`crate::commands::prepare_and_commit_installed_for_tests`]: the platform adapters
+/// `install_app_update_inner` calls (`prepare` then `commit`), on the bundle this process is in.
+#[cfg(all(feature = "gui", target_os = "macos"))]
+pub use crate::commands::prepare_and_commit_installed_for_tests;
 
 /// How long a fixture waits for a fact about **another process**, and the seam that decides
 /// it.

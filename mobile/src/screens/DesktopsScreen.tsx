@@ -52,10 +52,13 @@ const label = (desktop: PairedDesktop) => readableDeviceName(desktop.name) ?? de
  * gear cannot. Settings for a device are not reachable from anywhere else, and
  * the phone's own settings deliberately do not list machines at all.
  *
- * The one list still serves as the startup picker, for a phone that has paired
- * desktops but no usable active pair: App renders this screen with no back
- * action there, and with nothing behind it the row itself is the choice (see
- * `picking`, and the comment on the row).
+ * The one list still serves as the startup picker, for the state where no
+ * machine is selected at all: App renders this screen with no back action
+ * there, and with nothing behind it the row itself is the choice (see
+ * `picking`, and the comment on the row). A phone that holds machines always
+ * has one open (see `usePairedDesktops`), so that state is the empty choice
+ * rather than a usual one — the page a reader reaches after losing a pairing
+ * is the app's own list, not this.
  */
 export function DesktopsScreen({ onBack, onAdd, onOpenConversation }: {
   onBack?(): void;
@@ -88,11 +91,11 @@ export function DesktopsScreen({ onBack, onAdd, onOpenConversation }: {
    */
   const machines = useMemo(() => pairedMachines({
     desktops: remote.desktops,
-    activeDesktopId: remote.credentials?.expectedDesktopId ?? null,
+    activeDesktopId: remote.credentials?.expectedDesktopId ?? remote.activeDesktopId ?? null,
     presence: remote.presence,
     presentation: remote.connectionPresentation,
     others: remote.catalogs.machines,
-  }), [remote.catalogs.machines, remote.connectionPresentation, remote.credentials?.expectedDesktopId, remote.desktops, remote.presence]);
+  }), [remote.activeDesktopId, remote.catalogs.machines, remote.connectionPresentation, remote.credentials?.expectedDesktopId, remote.desktops, remote.presence]);
 
   useEffect(() => {
     const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
@@ -166,7 +169,8 @@ export function DesktopsScreen({ onBack, onAdd, onOpenConversation }: {
             // cannot do is act. Assistive tech still gets it, and which machine a
             // conversation is created on is asked for where one is created,
             // marked there against the machine in use.
-            const selected = remote.credentials?.pairId === desktop.pairId;
+            const selected = (remote.credentials?.pairId ?? remote.desktops.find(
+              (item) => item.desktopId === remote.activeDesktopId)?.pairId) === desktop.pairId;
             const machine = machines.find(item => item.desktopId === desktop.desktopId);
             // The gear opens what this machine answers, so it is offered only
             // while the machine answers and is this phone's to drive. A machine

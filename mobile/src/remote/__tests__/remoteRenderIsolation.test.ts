@@ -202,7 +202,7 @@ function seedRuntime(): void {
       decideApproval: noop,
       refreshSessionUsage: noop,
     },
-    outbox: { sending: false, sendMessage: noop, continueRun: noop },
+    outbox: { sending: false, sendMessage: noop, continueRun: noop, uploadAttachments: async () => [] },
     management: {},
     selectedSessionId: "",
     selectedTitle: "",

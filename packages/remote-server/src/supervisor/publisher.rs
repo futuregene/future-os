@@ -295,7 +295,10 @@ impl Supervisor {
         }
     }
 
-    async fn heartbeat_loop(
+    /// `pub(super)` so a check can run one generation's beats and then the next
+    /// one's against the same instance — the recovery an episode reports is only
+    /// visible to a beat that comes after the failure.
+    pub(super) async fn heartbeat_loop(
         &self,
         client: async_nats::Client,
         pair_id: &str,
@@ -360,7 +363,10 @@ impl Supervisor {
             result = rx => result.ok(),
         }
     }
-    async fn catalog_loop(
+    /// `pub(super)` so a check can drive one tick sequence with the connection
+    /// state it needs (a socket already gone, a channel not yet activated);
+    /// nothing outside this module calls it.
+    pub(super) async fn catalog_loop(
         &self,
         epoch: u64,
         tick: Duration,

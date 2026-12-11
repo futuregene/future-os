@@ -256,22 +256,50 @@ pub async fn list_tool_calls(run_id: String) -> Result<Vec<store::ToolCallRecord
 /// round trip even when the channel is cached, and every run of a thread maps
 /// to the same session — paying either per run made this query the most
 /// expensive thing the panel polled, serially, on hundreds of runs.
+///
+/// The reads themselves overlap, a chunk at a time ([`TOOL_BATCH_CONCURRENCY`]):
+/// each is one `list_tool_calls` round trip, and a conversation's first look at
+/// this list asks for every run it has. The session lookups happen before any
+/// of them start, so the store is never hit from several readings at once.
 pub async fn list_tool_calls_bulk(
     run_ids: Vec<String>,
 ) -> Result<Vec<(String, Vec<store::ToolCallRecord>)>, crate::Error> {
     if run_ids.is_empty() {
         return Ok(Vec::new());
     }
-    let mut client = agent_bridge::connect_agent().await?;
+    let client = agent_bridge::connect_agent().await?;
     let mut sessions: HashMap<String, String> = HashMap::new();
-    let mut result = Vec::with_capacity(run_ids.len());
+    let mut targets = Vec::with_capacity(run_ids.len());
     for run_id in run_ids {
         let session_id = tool_session_cached(&run_id, &mut sessions)?;
-        let tools = fetch_agent_tools(&mut client, &session_id, &run_id).await?;
-        result.push((run_id, tools));
+        targets.push((run_id, session_id));
+    }
+
+    let mut result = Vec::with_capacity(targets.len());
+    for chunk in targets.chunks(TOOL_BATCH_CONCURRENCY) {
+        let reads = chunk.iter().map(|(run_id, session_id)| {
+            // A tonic client is a handle to the channel, not the connection
+            // itself, so a clone per reading shares the one `connect_agent`
+            // opened.
+            let mut client = client.clone();
+            let run_id = run_id.clone();
+            let session_id = session_id.clone();
+            async move {
+                let tools = fetch_agent_tools(&mut client, &session_id, &run_id).await?;
+                Ok::<_, crate::Error>((run_id, tools))
+            }
+        });
+        for read in futures::future::join_all(reads).await {
+            result.push(read?);
+        }
     }
     Ok(result)
 }
+
+/// How many `list_tool_calls` a batch keeps in flight. Wide enough to overlap
+/// the per-run round trips, narrow enough that one poll cannot flood the Agent
+/// with a conversation's whole run history at once.
+const TOOL_BATCH_CONCURRENCY: usize = 8;
 
 fn tool_session(run_id: &str) -> Result<String, crate::Error> {
     let run = store::get_run(run_id)?.ok_or_else(|| format!("Unknown run {run_id}"))?;
@@ -437,6 +465,221 @@ mod tests {
     #[tokio::test]
     async fn stop_threads_with_no_targets_is_a_no_op() {
         stop_threads(Vec::new()).await.expect("nothing to stop");
+    }
+
+    /// Stopping a conversation settles the run that is actually executing: the
+    /// local row names it, so the abort goes to the Agent by that id rather than
+    /// asking for the session's active run (which another client may have
+    /// replaced between the read and the confirm).
+    #[tokio::test]
+    async fn stopping_a_conversation_aborts_the_run_its_row_names() {
+        use crate::test_support::agent::mock_agent;
+
+        let (_home, thread) = seeded("cmd_stop_row_names_run");
+        let mock = mock_agent();
+        create_run(run_input(&thread.id, "run_stop")).expect("create run");
+        // A refusal is not an unavailable agent, so it is reported and the run is
+        // left alone — the row must not read "cancelled" while it still produces.
+        mock.reject_default("abort", "abort refused by the agent");
+
+        stop_threads(vec![thread.id.clone()])
+            .await
+            .expect("a refused abort is reported, not returned to the dialog");
+
+        let aborts = mock.requests_of("abort");
+        assert_eq!(aborts.len(), 1, "{aborts:?}");
+        assert_eq!(aborts[0].run_id, "run_stop");
+        assert_eq!(
+            aborts[0].session_id, "synthetic-session",
+            "the abort is addressed to the conversation's own agent session"
+        );
+        let row = store::get_run("run_stop").expect("run").expect("row");
+        assert_eq!(
+            row.status, "running",
+            "a refused abort must not settle the row locally: the run may still be producing"
+        );
+        assert_eq!(row.error_type, None);
+    }
+
+    /// An Agent that is simply not there is the tolerated case: the row is still
+    /// settled, because a row left "running" would keep the conversation's
+    /// composer blocked on work nobody is running any more.
+    #[tokio::test]
+    async fn an_unreachable_agent_still_settles_the_run_locally() {
+        use crate::test_support::agent::{mock_agent, Reply};
+
+        let (_home, thread) = seeded("cmd_stop_unreachable");
+        let mock = mock_agent();
+        create_run(run_input(&thread.id, "run_gone")).expect("create run");
+        mock.push(
+            "abort",
+            Reply::Status(tonic::Code::Unavailable, "backend is down"),
+        );
+
+        stop_threads(vec![thread.id.clone()])
+            .await
+            .expect("an unreachable agent is tolerated");
+
+        let row = store::get_run("run_gone").expect("run").expect("row");
+        assert_eq!(
+            row.status, "cancelled",
+            "the run is settled locally when the agent cannot be reached"
+        );
+        assert_eq!(row.error_type.as_deref(), Some("abort_requested"));
+    }
+
+    /// A conversation with nothing of its own running exists only as an Agent
+    /// session, so the stop asks the Agent for that session's live run instead of
+    /// naming one — an empty run id asks the Agent to stop whatever it has,
+    /// which is exactly right when this Desktop has no row to name.
+    #[tokio::test]
+    async fn a_conversation_with_nothing_running_asks_the_agent_for_its_active_run() {
+        use crate::test_support::agent::mock_agent;
+
+        let (_home, thread) = seeded("cmd_stop_probe");
+        let mock = mock_agent();
+
+        stop_threads(vec![thread.id.clone()])
+            .await
+            .expect("nothing running is a no-op");
+
+        let probes = mock.requests_of("get_state");
+        assert_eq!(probes.len(), 1, "{probes:?}");
+        assert_eq!(probes[0].session_id, "synthetic-session");
+        let aborts = mock.requests_of("abort");
+        assert_eq!(aborts.len(), 1, "{aborts:?}");
+        assert!(
+            aborts[0].run_id.is_empty(),
+            "no run is named when this Desktop has no row to name: {:?}",
+            aborts[0].run_id
+        );
+        assert!(
+            store::latest_run(&thread.id).expect("runs").is_none(),
+            "stopping must not mint a local run row for another client's session"
+        );
+    }
+
+    /// The Agent having no such session is definitive, not transient: the prompt
+    /// never reached it or the session was deleted, so there is nothing to abort
+    /// and no session-scoped command could succeed for that id.
+    #[tokio::test]
+    async fn a_session_the_agent_no_longer_has_is_not_aborted() {
+        use crate::test_support::agent::{mock_agent, Reply};
+
+        let (_home, thread) = seeded("cmd_stop_stale_session");
+        let mock = mock_agent();
+        mock.push_state_for_session(
+            "synthetic-session",
+            Reply::RejectCode(
+                future_rpc::session_errors::SESSION_NOT_FOUND_CODE,
+                "session not found — pass a valid session_id".to_string(),
+            ),
+        );
+
+        stop_threads(vec![thread.id.clone()])
+            .await
+            .expect("a stale session is a no-op");
+
+        assert!(
+            mock.requests_of("abort").is_empty(),
+            "an abort must not be guessed at a session the agent does not have: {:?}",
+            mock.requests_of("abort")
+        );
+    }
+
+    /// The window is what a pushed live preview re-reads after a gap: the bounds
+    /// are inclusive on the run's own span (`after` against its end, `before`
+    /// against its start), and the answer is newest first so the caller can take
+    /// the head without sorting.
+    #[test]
+    fn a_run_window_is_inclusive_on_both_ends_and_answers_newest_first() {
+        let (_home, thread) = seeded("cmd_run_window");
+        let first = create_run(run_input(&thread.id, "run_first")).expect("first run");
+        let second = create_run(run_input(&thread.id, "run_second")).expect("second run");
+
+        let all = list_runs_in_window(thread.id.clone(), None, None).expect("window");
+        assert_eq!(all.len(), 2, "{all:?}");
+        assert_eq!(all[0].id, "run_second", "newest first");
+        assert_eq!(all[1].id, "run_first");
+
+        // A bound past every run's span keeps nothing: `after` is compared with
+        // the run's end, `before` with its start.
+        let after_end = list_runs_in_window(
+            thread.id.clone(),
+            Some(first.updated_at.max(second.updated_at) + 1),
+            None,
+        )
+        .expect("window");
+        assert!(after_end.is_empty(), "{after_end:?}");
+        let before_start = list_runs_in_window(
+            thread.id.clone(),
+            None,
+            Some(first.created_at.min(second.created_at) - 1),
+        )
+        .expect("window");
+        assert!(before_start.is_empty(), "{before_start:?}");
+
+        // Both bounds are inclusive: a run that starts exactly at `before` is in.
+        let at_the_edge = list_runs_in_window(
+            thread.id.clone(),
+            None,
+            Some(second.created_at.max(first.created_at)),
+        )
+        .expect("window");
+        assert_eq!(at_the_edge.len(), 2, "{at_the_edge:?}");
+
+        // Another conversation's runs are never in this window. A second
+        // `HomeGuard` would deadlock on the process-wide home lock, so the second
+        // conversation lives in the same store.
+        let other = crate::store::create_thread(store::CreateThreadInput {
+            mode: "chat".into(),
+            title: Some("Elsewhere".into()),
+            workspace_id: None,
+            workspace_path: None,
+            workspace_name: None,
+            agent_session_id: None,
+        })
+        .expect("second thread");
+        let elsewhere = create_run(run_input(&other.id, "run_elsewhere")).expect("run");
+        assert_eq!(elsewhere.thread_id, other.id);
+        let scoped = list_runs_in_window(thread.id.clone(), None, None).expect("window");
+        assert_eq!(
+            scoped.len(),
+            2,
+            "a window is scoped to its own conversation"
+        );
+    }
+
+    /// The settle loop ends when the Agent stops reporting the conversation as
+    /// streaming — not after a fixed wait. A conversation that is still
+    /// streaming when the stop lands would otherwise let the archive that
+    /// follows run against live work.
+    #[tokio::test]
+    async fn the_settle_loop_ends_when_the_agent_stops_reporting_the_conversation() {
+        use crate::test_support::agent::mock_agent;
+
+        let (_home, thread) = seeded("cmd_stop_settle");
+        let mock = mock_agent();
+        mock.push_data(
+            "list_streaming_sessions",
+            serde_json::json!({ "sessionIds": [] }),
+        );
+
+        let started = std::time::Instant::now();
+        stop_threads(vec![thread.id.clone()])
+            .await
+            .expect("settles");
+
+        assert!(
+            started.elapsed() < STOP_SETTLE_TIMEOUT,
+            "an idle conversation settles on the first poll, not after the budget: {:?}",
+            started.elapsed()
+        );
+        assert_eq!(
+            mock.requests_of("list_streaming_sessions").len(),
+            1,
+            "one poll is enough when nothing is streaming"
+        );
     }
 
     #[test]
@@ -1139,6 +1382,46 @@ mod tests {
         assert_eq!(bulk[0].1.len(), 1);
         assert_eq!(bulk[0].1[0].run_id, "run_bulk_a");
         assert_eq!(bulk[1].1.len(), 1);
+        script_mock_agent(MockScript::default());
+    }
+
+    /// The batch reads its runs a chunk at a time, so the order the caller
+    /// asked in has to survive the overlap — and each run's rows must still be
+    /// its own. One chunk plus a short one, so both arms are walked.
+    #[tokio::test]
+    async fn tool_bulk_preserves_order_and_ownership_across_chunks() {
+        use crate::test_support::command_agent::{mock_agent_lock, script_mock_agent, MockScript};
+        use std::collections::HashMap;
+
+        let _lock = mock_agent_lock();
+        let (_home, thread) = seeded("cmd_tools_bulk_chunks");
+        let ids: Vec<String> = (0..TOOL_BATCH_CONCURRENCY + 3)
+            .map(|index| format!("run_chunk_{index}"))
+            .collect();
+        for id in &ids {
+            create_run(run_input(&thread.id, id)).expect("create run");
+        }
+        crate::test_support::command_agent::ensure_mock_agent();
+        script_mock_agent(MockScript {
+            data: HashMap::from([(
+                "list_tool_calls".to_string(),
+                "{\"tools\":[{\"toolCallId\":\"tc-1\",\"name\":\"Read\",\"status\":\"completed\",\"startedAtMs\":3}],\"hasMore\":false,\"nextOffset\":0}".to_string(),
+            )]),
+            ..Default::default()
+        });
+
+        let bulk = list_tool_calls_bulk(ids.clone()).await.expect("bulk tools");
+        assert_eq!(
+            bulk.iter()
+                .map(|(run_id, _)| run_id.clone())
+                .collect::<Vec<_>>(),
+            ids,
+            "the caller's order is what comes back"
+        );
+        for (run_id, tools) in &bulk {
+            assert_eq!(tools.len(), 1);
+            assert_eq!(&tools[0].run_id, run_id, "a run's rows belong to it");
+        }
         script_mock_agent(MockScript::default());
     }
 

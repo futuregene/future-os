@@ -1640,6 +1640,43 @@ mod tests {
         assert_eq!(command_subject("pair_1", "sess_9"), "p.pair_1.cmd.sess_9");
     }
 
+    /// One reply, two carriers, and the difference is not a detail a caller can
+    /// ignore: a page's bytes exist only in [`Reply::Page`], so an accessor that
+    /// claimed otherwise would drop a chunk without saying so. `Debug` prints the
+    /// length and never the bytes — a page is up to a whole chunk, and a failure
+    /// message that quoted one would put 192 KiB of it into every log line.
+    #[test]
+    fn a_page_reply_reports_its_bytes_and_keeps_them_out_of_its_debug() {
+        let data = json!({ "readChunk": { "id": "page_1", "offset": 0 } });
+        let body = vec![0xAB_u8; 5];
+        let page = Reply::Page {
+            data: data.clone(),
+            body: body.clone(),
+        };
+
+        assert_eq!(page.data(), &data);
+        let debug = format!("{page:?}");
+        assert!(debug.contains("bodyBytes: 5"), "{debug}");
+        assert!(!debug.contains("171"), "the body is not printed: {debug}");
+
+        assert_eq!(page.into_page(), (data.clone(), Some(body)));
+        assert_eq!(
+            Reply::Page {
+                data: data.clone(),
+                body: vec![1],
+            }
+            .into_data(),
+            data,
+            "dropping the bytes keeps the data they rode with"
+        );
+        assert_eq!(Reply::Data(data.clone()).into_page(), (data.clone(), None));
+        let ordinary = format!("{:?}", Reply::Data(data.clone()));
+        assert!(
+            ordinary.starts_with("Reply { data: ") && !ordinary.contains("bodyBytes"),
+            "an ordinary reply prints its document and no carrier of its own: {ordinary}"
+        );
+    }
+
     /// The declaration is why the host sends gzip replies, coalesced events and
     /// trimmed ones at all, and why the narrow event lane may be used: dropping
     /// any entry silently reverts this client to the legacy lanes. Asserted as a

@@ -494,3 +494,294 @@ fn every_dispatch_arm_is_a_registered_command() {
         );
     }
 }
+
+/// One model the Fusion settings page may select.
+fn fusion_model(id: &str, thinking: &str, output: &str) -> crate::models::Model {
+    crate::models::Model {
+        id: id.into(),
+        provider: "mock".into(),
+        api: "openai-completions".into(),
+        api_key: "fixture".into(),
+        input: vec!["text".into()],
+        output: vec![output.into()],
+        thinking_levels: vec![thinking.into()],
+        context_window: 128_000,
+        max_tokens: 4096,
+        ..Default::default()
+    }
+}
+
+fn fusion_profile(model: &str, thinking: &str) -> future_fusion::ModelConfig {
+    future_fusion::ModelConfig {
+        model: model.into(),
+        thinking_level: thinking.into(),
+        max_output_tokens: 0,
+        retry_max_output_tokens: 0,
+    }
+}
+
+fn fusion_configuration(
+    panel: &[&str],
+    moderator: &str,
+    thinking: &str,
+) -> future_fusion::Configuration {
+    future_fusion::Configuration {
+        panel: panel
+            .iter()
+            .map(|model| fusion_profile(model, thinking))
+            .collect(),
+        moderator: fusion_profile(moderator, thinking),
+        ..Default::default()
+    }
+}
+
+fn fusion_settings_json(configuration: future_fusion::Configuration) -> String {
+    serde_json::json!({
+        "expected_revision": 0,
+        "enabled": true,
+        "configuration": configuration,
+    })
+    .to_string()
+}
+
+/// The status header a client renders before the first consultation: it must
+/// name the agent instance, the database it would consult about, and the policy
+/// versions it will apply, or the client cannot tell a stale Host from a live
+/// one.
+#[test]
+fn fusion_status_names_the_agent_instance_database_and_policy_versions() {
+    let _home = crate::test_support::TestHome::new();
+    let state = make_app_state();
+
+    // With no fusion store yet the installation is enabled by default, which is
+    // the state a client sees before the desktop ever writes a setting.
+    assert!(
+        crate::fusion::settings_enabled().expect("the default setting"),
+        "a home with no fusion.db must read as enabled"
+    );
+
+    let response = parse_response(&handle_command_internal(
+        &state,
+        make_cmd("get_fusion_status"),
+    ));
+    assert_eq!(response["success"], true, "{response}");
+    let status = &response["data"];
+
+    assert_eq!(status["agent_instance_id"], "agent-test-instance");
+    assert_eq!(
+        status["config_revision"],
+        serde_json::json!(state.control_plane.current_config_revision()),
+        "the revision the client compares against must come from the live plane"
+    );
+    let identity = state
+        .session_manager
+        .storage()
+        .expect("the fixture session store")
+        .storage_identity()
+        .expect("the fixture store has an identity");
+    assert_eq!(
+        status["database_id"],
+        serde_json::json!(format!(
+            "{}:{}",
+            identity.database_id, identity.restore_generation
+        )),
+        "a restored database must not answer as the database it was restored from"
+    );
+    for (field, expected) in [
+        (
+            "context_budget_version",
+            future_fusion::CONTEXT_POLICY_VERSION,
+        ),
+        (
+            "generation_policy_version",
+            future_fusion::GENERATION_POLICY_VERSION,
+        ),
+        ("input_policy_version", future_fusion::INPUT_POLICY_VERSION),
+        (
+            "resilience_policy_version",
+            future_fusion::RESILIENCE_POLICY_VERSION,
+        ),
+    ] {
+        assert_eq!(
+            status[field],
+            serde_json::json!(expected),
+            "{field} must match the policy this agent applies"
+        );
+    }
+    // A fresh home has no fusion.db yet, which is the "enabled by default" arm.
+    assert_eq!(status["enabled"], true, "{status}");
+    let default_panel = future_fusion::Settings::default()
+        .configuration
+        .panel
+        .iter()
+        .map(|role| role.model.clone())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        status["panel_models"],
+        serde_json::json!(default_panel),
+        "a store with no saved configuration must answer with the default panel, in order"
+    );
+    assert_eq!(
+        status["moderator_model"],
+        serde_json::json!(
+            future_fusion::Settings::default()
+                .configuration
+                .moderator
+                .model
+        ),
+        "the moderator must be the configured default, not a client-side guess"
+    );
+}
+
+/// The settings page may only store a panel the registry can actually run, and
+/// what it stores must be the identity the request will use later — not the
+/// short name the client happened to type.
+#[test]
+fn fusion_settings_reject_profiles_the_registry_cannot_run_and_qualify_the_rest() {
+    let _home = crate::test_support::TestHome::new();
+    let state = make_app_state();
+
+    // The payload bound comes before any store or registry work.
+    let mut cmd = make_cmd("update_fusion_settings");
+    cmd.fusion_settings_json = "x".repeat(16 * 1024 + 1);
+    let response = parse_response(&handle_command_internal(&state, cmd));
+    assert_eq!(response["success"], false, "{response}");
+    assert!(
+        response["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("Fusion settings exceed size limit"),
+        "{response}"
+    );
+
+    let update = |configuration: future_fusion::Configuration| {
+        let mut cmd = make_cmd("update_fusion_settings");
+        cmd.fusion_settings_json = fusion_settings_json(configuration);
+        parse_response(&handle_command_internal(&state, cmd))
+    };
+
+    // A panel member the registry cannot resolve is refused by name.
+    let response = update(fusion_configuration(
+        &["missing/m1", "missing/m2"],
+        "missing/m1",
+        "medium",
+    ));
+    assert!(
+        response["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("Fusion model unavailable: missing/m1"),
+        "{response}"
+    );
+
+    state
+        .model_registry
+        .write()
+        .test_insert(fusion_model("m1", "medium", "text"));
+    state
+        .model_registry
+        .write()
+        .test_insert(fusion_model("m2", "medium", "text"));
+
+    // A thinking level the model does not declare is refused, never coerced.
+    let response = update(fusion_configuration(&["m1", "m2"], "m1", "high"));
+    assert!(
+        response["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("Unsupported thinking level for m1: high"),
+        "{response}"
+    );
+
+    // A model that cannot emit text cannot moderate a discussion.
+    state
+        .model_registry
+        .write()
+        .test_insert(fusion_model("img", "medium", "image"));
+    let response = update(fusion_configuration(&["img", "m2"], "m1", "medium"));
+    assert!(
+        response["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("Fusion requires a text model"),
+        "{response}"
+    );
+
+    // Nothing above may have reached the store.
+    let response = parse_response(&handle_command_internal(
+        &state,
+        make_cmd("get_fusion_settings"),
+    ));
+    assert_eq!(response["success"], true, "{response}");
+    assert_eq!(
+        response["data"]["revision"], 0,
+        "a rejected patch must not bump the revision: {response}"
+    );
+
+    // A runnable panel is stored with every profile qualified to `provider/id`.
+    let response = update(fusion_configuration(&["m1", "m2"], "m1", "medium"));
+    assert_eq!(response["success"], true, "{response}");
+    assert_eq!(response["data"]["revision"], 1, "{response}");
+    assert_eq!(
+        response["data"]["configuration"]["panel"][0]["model"], "mock/m1",
+        "the stored profile must be the identity the request resolves: {response}"
+    );
+    assert_eq!(
+        response["data"]["configuration"]["panel"][1]["model"], "mock/m2",
+        "{response}"
+    );
+    assert_eq!(
+        response["data"]["configuration"]["moderator"]["model"], "mock/m1",
+        "{response}"
+    );
+
+    // And the settings page reads back exactly what was stored.
+    let response = parse_response(&handle_command_internal(
+        &state,
+        make_cmd("get_fusion_settings"),
+    ));
+    assert_eq!(response["data"]["revision"], 1, "{response}");
+    assert_eq!(
+        response["data"]["configuration"]["panel"][0]["model"], "mock/m1",
+        "{response}"
+    );
+}
+
+/// The settings page's on/off switch is a patch that carries no panel. It must
+/// leave the stored panel exactly as it was: a toggle that silently wiped the
+/// consultation would make every later consultation fail to start.
+#[test]
+fn a_settings_patch_without_a_panel_keeps_the_stored_one() {
+    let _home = crate::test_support::TestHome::new();
+    let state = make_app_state();
+    state
+        .model_registry
+        .write()
+        .test_insert(fusion_model("m1", "medium", "text"));
+    state
+        .model_registry
+        .write()
+        .test_insert(fusion_model("m2", "medium", "text"));
+
+    let mut cmd = make_cmd("update_fusion_settings");
+    cmd.fusion_settings_json =
+        fusion_settings_json(fusion_configuration(&["m1", "m2"], "m1", "medium"));
+    let response = parse_response(&handle_command_internal(&state, cmd));
+    assert_eq!(response["success"], true, "{response}");
+    let panel = response["data"]["configuration"]["panel"].clone();
+
+    // Only the switch, no `configuration` field at all.
+    let mut cmd = make_cmd("update_fusion_settings");
+    cmd.fusion_settings_json = serde_json::json!({
+        "expected_revision": 1,
+        "enabled": false,
+    })
+    .to_string();
+    let response = parse_response(&handle_command_internal(&state, cmd));
+    assert_eq!(response["success"], true, "{response}");
+    assert_eq!(response["data"]["enabled"], false, "{response}");
+    assert_eq!(
+        response["data"]["configuration"]["panel"], panel,
+        "a patch with no panel must not touch the stored one: {response}"
+    );
+}

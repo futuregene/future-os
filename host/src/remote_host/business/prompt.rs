@@ -70,18 +70,32 @@ pub(super) async fn execute(cmd: &IncomingCmd, sink: &dyn ReplySink) {
             .await
         }
         "edit_queued_run" => {
-            reply_unit(
-                sink,
-                crate::agent_bridge::edit_queued_run_with_choice(
-                    &cmd.session_id,
-                    &cmd.run_id,
-                    &cmd.message,
-                    parse_command_choice(cmd.choice.as_ref()),
-                )
-                .await
-                .map(|_| ()),
+            // Files the reader added to a waiting message ride on this same
+            // command (see `claim_added_attachments`): they are claimed here and
+            // appended by the Agent, so the row keeps the place it was given
+            // instead of being cancelled and sent again at the back of the queue.
+            let appended = match claim_added_attachments(&cmd.session_id, &cmd.attachments) {
+                Ok(items) => items,
+                Err(error) => {
+                    reply(sink, false, Value::Null, Some(&error.to_string())).await;
+                    return;
+                }
+            };
+            let result = crate::agent_bridge::edit_queued_run_with_files(
+                &cmd.session_id,
+                &cmd.run_id,
+                &cmd.message,
+                parse_command_choice(cmd.choice.as_ref()),
+                appended.clone(),
             )
-            .await
+            .await;
+            // A refused edit leaves the row as it was, so the copies made for it
+            // belong to nothing: remove them rather than leave a file no prompt
+            // will ever read.
+            if result.is_err() {
+                crate::remote_host::files::rollback_claimed(&appended);
+            }
+            reply_unit(sink, result.map(|_| ())).await
         }
         "get_prompt_receipt" => match remote_prompt_receipt(&cmd.prompt_id) {
             Ok(receipt) => reply(sink, true, receipt.unwrap_or(Value::Null), None).await,
@@ -169,6 +183,29 @@ pub(super) async fn execute(cmd: &IncomingCmd, sink: &dyn ReplySink) {
         }
         _ => unreachable!("prompt handler received {}", cmd.cmd_type),
     }
+}
+
+/// Claim the files a phone added to one of its waiting messages.
+///
+/// The bytes are already on this machine — a chunked upload into the transfer
+/// store — so claiming copies them into the conversation's attachment store and
+/// hands the Agent the absolute paths it reads at run time, exactly as a prompt's
+/// attachments are claimed. An edit that names no files claims nothing: that is
+/// the words-only (and answer-only) path every build already served.
+pub(crate) fn claim_added_attachments(
+    session_id: &str,
+    references: &[crate::remote_host::files::UploadReference],
+) -> Result<Vec<crate::agent_commands::AttachmentInput>, crate::Error> {
+    if references.is_empty() {
+        return Ok(Vec::new());
+    }
+    let thread = crate::store::find_thread_by_agent_session(session_id)?.ok_or_else(|| {
+        crate::Error::Message(format!(
+            "{UNKNOWN_SESSION_CODE}: this conversation is not on this desktop. \
+             Open it from the machine that owns it, or start a new conversation."
+        ))
+    })?;
+    crate::remote_host::files::claim_uploads(references, &thread.id)
 }
 
 async fn acknowledge_prepared(
@@ -613,6 +650,40 @@ pub(crate) fn derive_thread_title(content: &str) -> String {
 mod tests {
     use super::*;
 
+    /// Files named by an edit are claimed against the conversation they are added
+    /// to — and an edit that names none claims nothing, which is the words-only
+    /// path every build already served.
+    ///
+    /// A conversation this desktop does not have is refused with the code the
+    /// phone maps to a sentence, rather than copying a file into the attachment
+    /// store of a session that will never read it.
+    #[test]
+    fn an_edit_claims_files_against_its_own_conversation_only() {
+        use crate::remote::test_support::HomeGuard;
+
+        let _home = HomeGuard::new("business-prompt-edit-attachments");
+        crate::remote::test_support::init_store();
+
+        assert!(
+            claim_added_attachments("sess_missing", &[])
+                .expect("nothing to claim")
+                .is_empty(),
+            "a words-only edit claims no files"
+        );
+        let error = claim_added_attachments(
+            "sess_missing",
+            &[crate::remote_host::files::UploadReference {
+                upload_id: "upload-1".to_string(),
+            }],
+        )
+        .expect_err("a conversation this desktop does not have cannot take the file")
+        .to_string();
+        assert!(
+            error.starts_with(UNKNOWN_SESSION_CODE),
+            "the phone maps this token to its own sentence: {error}"
+        );
+    }
+
     /// A policy a client names is a decision the Agent acts on, so the three
     /// values are passed through and nothing else is guessed at.
     #[test]
@@ -979,6 +1050,178 @@ mod tests {
             json!("sess_cont"),
             "and the session the phone asked about"
         );
+    }
+
+    /// The three queue verbs all need the run they name. Without one there is
+    /// nothing to take back, send now, or rewrite — and the refusal has to reach
+    /// the client as a failed reply, not as a success it would draw as "done".
+    #[tokio::test]
+    async fn a_queue_verb_without_a_run_id_is_refused_before_the_agent_is_asked() {
+        use crate::remote::test_support::RecordingSink;
+
+        for verb in ["cancel_queued_run", "release_queued_run"] {
+            let sink = RecordingSink::default();
+            execute(
+                &IncomingCmd {
+                    cmd_type: verb.into(),
+                    session_id: "sess_queue".into(),
+                    ..Default::default()
+                },
+                &sink,
+            )
+            .await;
+            let error = sink.error_text();
+            assert!(
+                error.contains("Run id is required"),
+                "{verb} answered {error:?}"
+            );
+        }
+
+        // `edit_queued_run` carries the same guard, and an answer-only edit is
+        // still an edit: the empty message is not what refuses it.
+        let sink = RecordingSink::default();
+        execute(
+            &IncomingCmd {
+                cmd_type: "edit_queued_run".into(),
+                session_id: "sess_queue".into(),
+                message: String::new(),
+                ..Default::default()
+            },
+            &sink,
+        )
+        .await;
+        let error = sink.error_text();
+        assert!(error.contains("Run id is required"), "{error}");
+    }
+
+    /// A command that names no session has no queue to read. The answer is the
+    /// empty shape the client already renders — not an error, and not an agent
+    /// round trip that would fail on a session id that does not exist.
+    #[tokio::test]
+    async fn a_queue_read_from_an_unnamed_session_is_the_empty_shape() {
+        use crate::remote::test_support::RecordingSink;
+
+        let sink = RecordingSink::default();
+        execute(
+            &IncomingCmd {
+                cmd_type: "get_queue".into(),
+                ..Default::default()
+            },
+            &sink,
+        )
+        .await;
+        let (success, data, error) = sink.only();
+        assert!(success, "{error:?}");
+        assert_eq!(data["activeRunId"], Value::Null);
+        assert_eq!(data["queued"], json!([]));
+        assert_eq!(data["recentTerminalAcks"], json!([]));
+    }
+
+    /// A receipt the store never recorded is `null`, not a failure: the phone
+    /// asks for it after a reconnect and "that send was never accepted here" is
+    /// an ordinary answer it acts on by resending.
+    #[tokio::test]
+    async fn a_receipt_the_store_never_recorded_is_null() {
+        use crate::remote::test_support::{init_store, HomeGuard, RecordingSink};
+
+        let _home = HomeGuard::new("business-prompt-receipt-miss");
+        init_store();
+
+        let sink = RecordingSink::default();
+        execute(
+            &IncomingCmd {
+                cmd_type: "get_prompt_receipt".into(),
+                prompt_id: "cmd-never-sent".into(),
+                ..Default::default()
+            },
+            &sink,
+        )
+        .await;
+        let (success, data, error) = sink.only();
+        assert!(success, "{error:?}");
+        assert_eq!(data, Value::Null);
+    }
+
+    /// The busy policy is a decision the Agent acts on, so an unknown one is
+    /// refused with the value quoted — and refused before the store or the Agent
+    /// is touched, which is what keeps a client's typo from starting a run.
+    #[tokio::test]
+    async fn an_unknown_busy_policy_is_refused_without_starting_anything() {
+        use crate::remote::test_support::{init_store, HomeGuard, RecordingSink};
+
+        let _home = HomeGuard::new("business-prompt-busy-typo");
+        init_store();
+
+        let sink = RecordingSink::default();
+        execute(
+            &IncomingCmd {
+                cmd_type: "prompt".into(),
+                session_id: "sess_typo".into(),
+                message: "hello".into(),
+                busy_policy: "queue_it".into(),
+                mode: "chat".into(),
+                ..Default::default()
+            },
+            &sink,
+        )
+        .await;
+        let error = sink.error_text();
+        assert!(error.contains("queue_it"), "{error}");
+    }
+
+    /// A choice card's answer arrives as loose JSON, so anything that cannot
+    /// draw a row reads as "no answer" rather than as an empty card the row
+    /// would offer a change onto.
+    #[test]
+    fn a_card_answer_needs_a_title_and_at_least_one_complete_option() {
+        assert!(parse_command_choice(None).is_none());
+        assert!(
+            parse_command_choice(Some(&json!({}))).is_none(),
+            "a carrier without a title answers no card"
+        );
+        assert!(
+            parse_command_choice(Some(&json!({"title": "   "}))).is_none(),
+            "a blank title names nothing"
+        );
+        assert!(
+            parse_command_choice(Some(&json!({"title": "Pick", "options": []}))).is_none(),
+            "a card with no option cannot be drawn"
+        );
+        assert!(
+            parse_command_choice(Some(&json!({
+                "title": "Pick",
+                "options": [{"id": "a"}, {"label": "B only"}]
+            })))
+            .is_none(),
+            "an option missing half of itself is dropped, and dropping all of them is no card"
+        );
+
+        let answered = parse_command_choice(Some(&json!({
+            "title": " Pick ",
+            "mode": "multi",
+            "options": [{"id": "a", "label": "A"}, {"id": "b", "label": "B"}],
+            "selectedIds": ["b", 3]
+        })))
+        .expect("a drawable card");
+        assert_eq!(answered.title, "Pick", "the card's question, trimmed");
+        assert_eq!(answered.mode, "multi");
+        assert_eq!(answered.options.len(), 2);
+        assert_eq!(answered.options[1].label, "B", "card order is kept");
+        assert_eq!(
+            answered.selected_ids,
+            vec!["b".to_string()],
+            "a selection that is not an id selects nothing"
+        );
+
+        // An unnamed mode is a single-choice card: that is what the row draws,
+        // and nothing is preselected until the reader picks.
+        let single = parse_command_choice(Some(&json!({
+            "title": "One",
+            "options": [{"id": "x", "label": "X"}]
+        })))
+        .expect("a drawable card");
+        assert_eq!(single.mode, "single");
+        assert!(single.selected_ids.is_empty());
     }
 
     /// The prompt family is a closed set of five commands; a name from another

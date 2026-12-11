@@ -1571,3 +1571,2184 @@ in `net/` with `net/results.tsv`, `fusion-classification.md`,
 `fusion-buckets.py`, `flake/` (six rounds), `gate.sh` / `gate-*.log` and
 `report.md`. The commits are `fe5c73e12`, `e320e33cb`, `a532aeb17` — tests only,
 no product line changed.
+
+---
+
+## 2026-12 campaign — current raw measurement (supersedes the *count* above)
+
+The classification in §1–§4 was measured on a tree a month older than the one
+this section describes. What follows is the 2026-12 campaign's raw `DA:0` count
+for the same scope (`/host/src/`), anchored to artifacts that exist on this
+machine. **The bucket split above (switch 2016 / waived 97 / open 257 = 2370) has
+not been re-derived for this tree**, and is deliberately *not* scaled or
+estimated here: the record in `host-lane.json` is unchanged, so
+`python3 scripts/coverage/lane-check.py docs/testing/coverage-waivers-2026-11/host-lane.json`
+still passes, and re-deriving the split from the per-line inventory is the next
+task for this lane.
+
+| pass | commit | `host/src` DA:0 | artifact |
+|---|---|---:|---|
+| before | `4c3aadb58` | 4 976 | `coverage/2026-12/host3/before.info` |
+| after round 3 | `09cc668ce` | 4 831 | `coverage/2026-12/host3/after.info` |
+| after3 (merged tip, +2 other lanes) | `d1fdf1bdd` | **4 837** | `coverage/2026-12/host3/after3.info` |
+| `fusion.rs` only, round 4 before → after | `45a21f8f9` | 1 029 → **459** | `coverage/2026-12/host4/fusion-{before,after}.info` |
+
+Recompute, per-line, metric A:
+
+```bash
+python3 coverage/2026-12/host3/da0.py coverage/2026-12/host3/after3.info
+#   -> ... host/src   4837/ 83936 DA:0
+python3 coverage/2026-12/host4/one_file.py \
+  coverage/2026-12/host4/fusion-before.info "host/src/fusion.rs" \
+  coverage/2026-12/host4/fusion-after.info  "host/src/fusion.rs"
+```
+
+Whole-scope totals: **47 482 → 47 696** lines (the crate grew by other lanes
+while `DA:0` fell). Rounds 3 and 4 changed **no product line** except a 4-line
+extraction (`serve()` now delegates to `serve_until(&STOPPING)`), so every
+closed line above came from a test.
+
+### What closed (rounds 3–4, tests only)
+
+`fusion.rs` −73 → then −570 under a `fusion::` filter (the admit loop drags
+`execute` end to end); `store/paging.rs` 24 → 4; `workspaces.rs` 14 → 1;
+`store/runs.rs` 14 → 3; `tasks/service.rs` 11 → 1; `agent_bridge/models.rs`
+8 → **0**; `files.rs` 8 → 2. Round 2's claim that `rpc`/`settings`/`query`/`abort`
+needed a live Agent was wrong: `remote::test_support`'s mock answers any verb, and
+68 of those lines fell with no seam.
+
+### OPEN — with reasons, not waivers
+
+- `fusion::serve` panic arm (`Err(_) => "Fusion executor panicked; inspect diagnostics"`,
+  `fusion.rs:121`) — reachable in principle, but needs an executor that panics;
+  no existing fixture provokes one, and inventing a panicking production path to
+  cover one line is not acceptable. **OPEN**, next candidate for a test seam.
+- `execute`/`with_retry`/`step_inner`/`ChildSession` deliberation arms — reachable;
+  partially covered by round 4's admit fixture. The remainder needs the
+  failure-arm scripts the seam proposal prices.
+- Race arms (`agent_bridge/global_loop.rs:65`, `agent_host.rs:717`,
+  `scheduler.rs:227`) — **measured hit in one pass and missed in another on the
+  same code**. That is ±3 lines of measurement jitter, not coverable state:
+  never waive them, and never chase a 1–3 line delta between two passes.
+- `remote::verify_e2e` / `relay_e2e` / `download_tiers_network` `#[ignore]`d
+  legs — 2 green, 6 red at their own first fixture assertion; class C (needs
+  real broker captures this machine cannot produce).
+
+### Why this lane's gate is `lane-check.py`, not `cargo test`
+
+`cargo test -p future-host` is 2 460 tests **serialized** on `TEST_HOME_LOCK`
+(`host/src/lib.rs:44`; the contract at `agent_bridge/review.rs:334` holds it for
+a test's whole body, because product code reads `HOME`/`PATH` from the shared
+process environment). A plain, uninstrumented pass takes **564 s** — 4.7× the
+goal kernel's 120 s `DEFAULT_TIMEOUT` — while one test alone runs in 0.03 s and
+all 84 `bridge_tests` run in 17 s with a fresh `HOME`. The clock therefore
+measures the lock queue, not the code: thirteen consecutive validator runs
+failed with `timeout after 120000ms` and not one carried a test verdict. Use
+`lane-check.py` (seconds, deterministic, red on real drift) as the per-turn
+gate; run the full suite off the per-turn path.
+
+### Reconciliation with §14, and what stayed OPEN (verified 2026-12-09)
+
+- **The two 2026-12 numbers are on one scale.** `future-host` declares exactly one
+  target — `[lib] path = "src/lib.rs"` (`host/Cargo.toml:8`), with no `[[bin]]` and no
+  `host/tests/` — so `cargo llvm-cov -p future-host` and `--lib` compile the same target
+  set and differ only in filter. §14's **5 177** (`8567e7414`) and this section's
+  **4 837** (`d1fdf1bdd`) are therefore comparable: the campaign closed **340** lines
+  between them, and no part of that drop is a scope artefact.
+- **`serve`'s panic arm needs a seam, not a fixture.** `execute`'s only panics are mutex
+  `unwrap`s (`fusion.rs:269, 599, 642, 1190, 1218`); nothing a fixture writes can poison
+  them, so `fusion.rs:121` (`Err(_) => "Fusion executor panicked…"`) stays **OPEN**
+  until a deliberately panicking executor exists under `cfg(test)`. A test that
+  manufactured a poisoned lock would be measuring the harness, not the product.
+- **The duplicate fusion fixture is settled in code but not in git history.**
+  `host/src/fusion/{fixture.rs, execute_tests.rs}` are present on `test/cov2-host`
+  (`aef5105fa` … `380612c3c`) and **absent from `dev-huichen`**: the round's fixture
+  tests are written but unmerged, carried by three commits (`3df7b4679`, `bf46294b3`,
+  `380612c3c`) that need their author — or the PR sweep — to land before this lane's
+  numbers include them.
+  **Correction, minutes later:** the paragraph above was true when written and is not
+  any more — `test/cov2-host-fixture` was merged into `dev-huichen` as `48b5483ee`
+  immediately afterwards, so `fixture.rs` and `execute_tests.rs` are on the integration
+  branch now. The three commits landed through that merge; no follow-up is needed.
+
+### Re-anchored at the integration tip (2026-12-09 23:30)
+
+| pass | commit | suite | `host/src` DA:0 |
+|---|---|---|---:|
+| previous anchor | `d1fdf1bdd` | 2 436 passed / 0 failed | 4 837 |
+| **current** | **`278601c79`** | **2 455 passed / 0 failed / 15 ignored** (537.49 s) + the two `#[ignore]` legs | **3 969** |
+
+**−868** since the last anchor, on a green pass with no red contamination:
+`coverage/2026-12/host4/tip-full.info` (lcov) and `tip-full.log` (the run,
+`suite exit=0`, `broker exit=0`, `catalog exit=0`, `report exit=0`). Recompute
+with `python3 coverage/2026-12/host3/da0.py coverage/2026-12/host4/tip-full.info`
+→ `host/src 3969/84288 DA:0`.
+
+Two things this measurement corrected in the lane's own method, worth keeping:
+
+- The `#[ignore]` legs must be invoked with `--ignored`; without it cargo reports
+  `0 passed; 1 ignored` and the pass silently omits them. This run's first
+  attempt did exactly that (logged at `test result: ok. 0 passed … 1 ignored`);
+  the two legs were then re-run with `--ignored` and the report regenerated. The
+  total did not move — the suite already covers those lines — but a reader must
+  not assume the legs contributed.
+- `fusion.rs` at this tip reads **323** DA:0 (from 459 before the fixture merge),
+  so the fixture and the follow-up fix are worth **−136** on that file.
+
+The bucket split (switch/waived/open) is still not re-derived for this tree; the
+record in `host-lane.json` is unchanged, so `lane-check.py` continues to pass on
+the count it carries. Re-deriving it from a per-line inventory of
+`tip-full.info` remains the open accounting task.
+
+### Anchor at `1c8265f69` — the fixture, the seams and the fence are in it
+
+| | tip | suite | `host/src` DA:0 |
+|---|---|---|---:|
+| previous anchor | `278601c79` | 2 455 passed / 0 failed / 15 ignored | 3 969 |
+| **current** | **`1c8265f69`** | **2 464 passed / 0 failed / 15 ignored** (528.42 s) | **3 794** |
+
+**−175** at that tip, measured on a green pass: `coverage/2026-12/host9b/ledger.info`
+(lcov) with `suite.log` (`suite exit=0`), `report.log`, `progress.log`. Recipe and
+its three traps in `coverage/2026-12/host9b/README.md`. Recompute with
+`python3 /tmp/tot2.py coverage/2026-12/host9b/ledger.info` → `host/src 3794/84380`.
+
+What the −175 is made of, per file: `fusion.rs` 323 → **201** (the fixture plus
+`da26a4aa9`, the session-order fix), `fusion/deliberation.rs` 71 → **22** (the
+packet test), `serve_tests`/`execute_tests` new coverage. `fusion.rs` reads 214
+under the narrower `fusion::` filter, which omits `execute_tests` — the two
+numbers are not interchangeable.
+
+Two later commits (`d96ee9661`, citation rule for `deliberation.rs:377-386`,
+22 → 12) are **not** folded into 3 794; a full pass after them would read ~3 784.
+
+#### `fusion.rs` at this tip: what is left, and why it is OPEN
+
+`201` lines, largest ranges `879-889` (11), `866-875` (10), `361-369` (9),
+`417-424` (8), `850-857` (8), `1380-1387` (8), `133-139` (7), `180-186` (7),
+`733-739` (7), `1207-1213` (7), `1351-1357` (7).
+
+- `30-44` — `start()` owns the process-global `STARTED`/`STOPPING` pair. Needs the
+  same `start_until(&flag)` extraction `serve` got; **the last product seam** in
+  the file. OPEN, not waived.
+- `866-875` / `879-889` — provider-unavailable and budget-exhausted *inside* the
+  retry loop. Reachable with the reject seam in principle; not yet attempted.
+- `1207-1213` — the answer-only lineage sub-branch.
+- `121` — the "executor panicked" arm. `execute`'s only panics are mutex
+  `unwrap`s; nothing a fixture writes can poison them. OPEN until a `cfg(test)`
+  panicking-executor seam exists; a manufactured poisoned lock would measure the
+  harness, not the product.
+
+#### A load flake this lane found and does not own
+
+`tasks::tests::a_command_past_its_deadline_is_killed_and_reported_as_a_timeout`
+(`host/src/tasks.rs:1639`) gives a 1 s deadline a **3 s** bound. At load 23–30 the
+command's 5 s sleep outlives it: observed 5.36 s, run 1 red. It passes alone in
+1.02 s and passed in the two neighbouring runs. Recorded here because a lane that
+reports only its own diff's verdict would have called that run "unexplained red".
+
+### Anchor at `1327e48ea` — the service lifecycle is measured too
+
+| | tip | suite | `host/src` DA:0 |
+|---|---|---|---:|
+| previous anchor | `1c8265f69` | 2 464 passed / 0 failed / 15 ignored | 3 794 |
+| **current** | **`1327e48ea`** | **2 462 passed / 0 failed / 15 ignored** (475.09 s) | **3 783** |
+
+The two commits the previous section said were *not* folded in are in this one:
+`d96ee9661` (citation rule) and `1327e48ea` (service start). Artifact
+`coverage/2026-12/host9b/ledger-final.info` with `final-suite.log`
+(`suite exit=0`) and `final-progress.log`. Recompute:
+`python3 /tmp/tot2.py coverage/2026-12/host9b/ledger-final.info` → `host/src 3783/84353`.
+
+Plain runs at the same tree, two consecutive greens (the discipline's closing
+check): 2 462 passed / 0 failed / 15 ignored in 502.54 s and 517.57 s
+(`run4.log`, `run5.log`). Run 1 earlier in the same session was red on the
+`tasks.rs:1639` load flake — see below.
+
+#### `fusion.rs:30-44` — the last product seam, now closed
+
+`start()` looped on the process-global `STARTED`/`STOPPING`, so its body could
+not run in a test. It now delegates to `start_until(started, stop)`, which takes
+both flags; production passes the same two statics and `serve()` — which existed
+only to bind `STOPPING` — is gone (it became dead code the moment `start_until`
+spawned `serve_until(stop)` directly).
+
+The test drives the whole lifecycle: a second start is refused **without
+clearing the stop flag** (that clear is the first thing a real start does, so
+leaving it set proves the guard returned early), a start spawns a loop that ends
+when `stop_admission()` sets the switch, and the loop's own exit clears
+`STARTED` so a later start is accepted. It may only do this while holding
+`mock_agent_lock()` — that lock is what guarantees no other loop is running to
+inherit either switch, and the module header now says so.
+
+`fusion.rs` **214 → 197** under `-- 'fusion::'` (201 → 197 on the full suite,
+because `execute_tests` already reached part of that region). **Line 47 is the
+only line left dark in it**: the `tracing::error!` on a `serve_until` that
+returns `Err`, which needs `Store::open` to fail at `future_home_root()` — the
+fixture's `HomeGuard` is what prevents that. OPEN with that reason.
+
+#### Remaining in `fusion.rs` (197 lines, largest ranges)
+
+`885-895` (11), `872-881` (10), `367-375` (9), `423-430` (8), `856-863` (8),
+`1386-1393` (8), `139-145`, `186-192`, `739-745`, `1213-1219`, `1357-1363` (7
+each). All are inside the retry/consultation machinery (`866-895`: provider and
+budget failure *inside* the retry loop; `1213-1219`: the answer-only lineage
+sub-branch), except `121` (the panicking-executor arm), which stays OPEN until a
+`cfg(test)` seam exists.
+
+### Anchor at `8f77f77cc` — a revisit's sources, and a flake named twice
+
+| | tip | suite | `host/src` DA:0 |
+|---|---|---|---:|
+| previous anchor | `1327e48ea` | 2 462 passed / 0 failed / 15 ignored | 3 783 |
+| **current** | **`8f77f77cc`** | **2 463 passed / 0 failed / 15 ignored** (601.25 s) | **3 779** |
+
+Artifact `coverage/2026-12/host9b/ledger-f3.info` with `f3-suite.log` (`suite exit=0`).
+Recompute: `python3 /tmp/tot2.py coverage/2026-12/host9b/ledger-f3.info` →
+`host/src 3779/84353`. `fusion.rs` **190**.
+
+The attributable part is `fusion.rs` **197 → 190** (−7, `1213-1219` now hit); the
+lane total moved −4, the rest of that being the ±3 jitter this crate shows
+between passes on a loaded box.
+
+#### `fusion.rs:1213-1219` — a sealed follow-up cites the previous request
+
+`execute` adds `lineage.previous_input.parent_request` to the task list that
+`answer::validate_sources` checks against. Nothing reached it: the only
+answer-only fixture had no lineage, and `Store::prepare_with_revisit` refuses a
+revisit without a **completed** compatible decision in the same conversation.
+
+The test therefore does the whole thing: runs a first answer-only decision to
+`delivering`, marks it `delivered` through the store, then prepares a sealed
+follow-up whose source check quotes a phrase only the *previous* request
+contains (`parity budget`). It can only pass by treating that request as
+supplied — if the second task were dropped, the check would fail on line 71 of
+`answer.rs`.
+
+Three product rules surfaced and are now pinned by the fixture:
+
+- a closed answer's scope **is** its parent request: `question` must equal
+  `parent_request` or `ConsultationInput::validate` refuses the row;
+- a reopen must carry `decision_update` (`Reopened decision requires
+  decision_update`), and `maintain` additionally requires the answer to be
+  unchanged from the prior conclusion;
+- a sealed follow-up is recognised by `answer_only` + a new parent run + a
+  different parent request, which is what lets the question change legally.
+
+#### Two red passes in `tasks`, same mechanism
+
+Two full runs in this session were red, both in a module this lane does not own:
+
+| test | assertion | observed |
+|---|---|---|
+| `tasks::tests::a_command_past_its_deadline_is_killed_and_reported_as_a_timeout` (`tasks.rs:1639`) | `elapsed < 3 s` for a 1 s deadline | 5.36 s |
+| `tasks::tests::a_killed_command_takes_its_children_with_it` (`tasks.rs:1694`) | same | 5.37 s |
+
+Both observations equal the child's own lifetime (`SLEEP_FIVE`), which is the
+tell: the command's kill only happens when `tokio::time::timeout` **wins** the
+race (`tasks.rs:878`), so a timer that arrives late leaves `child.wait()`
+resolving normally — no kill, no timeout, elapsed = the full sleep. This is
+timer starvation from 2 470-way test parallelism plus other lanes' builds, not a
+product defect and not this lane's tests; both pass alone (1.02 s, 0.01 s) and
+both passed in the green runs. A lane reporting only its own diff's verdict
+would have called these "unexplained red" twice.
+
+#### A provider known to be down, and why the seam could not be a cache key
+
+`with_retry` guards every attempt three times: once before it assembles one
+(`fusion.rs:852-864`), and again at the top of each loop iteration
+(`872-881`). All three were dead in tests, because the mock answers every
+scripted prompt — no failure ever reaches `observe_failure`, so no circuit ever
+opens.
+
+The obvious seam was to insert the state `circuit()` reads, but that map is
+keyed `scope:provider` where the scope is the
+`database_id:agent_instance_id:config_revision` string `execute` builds
+(`fusion.rs:175`). A test that replicated it compiled, ran, and silently did
+nothing — the run delivered normally and the assertion was the first warning,
+which is the worst failure mode a seam can have. Measured, not guessed: a
+`Runtime` built with the same scope string *did* see the trip
+(`probe.circuit(...).is_some()` passed) while the run itself did not, i.e. the
+key a test can construct is not the key `execute` consults.
+
+So the seam declares the provider down by name:
+`resilience::declare_provider_down`, consulted by `ensure_provider` before the
+cache, cleared in `forget_health()` with the rest of the process-global state.
+The test moves the panel onto its own provider (`panel/advisor-N`) so the
+moderator's readiness probe still passes, declares that provider down, and
+drives the loop. Result: the run fails, each of the three participants has a
+`step_skipped` row with `failure_kind = CircuitOpen`, and the analysis prompt
+never leaves the Host. `fusion.rs` **190 → 183**.
+
+**Left OPEN, with the reason a fixture cannot close it:**
+
+- `fusion.rs:872-881` — the loop's defensive re-check of the circuit. It can
+  only fire if the circuit opens inside the window between the entry guard and
+  the first iteration; with the provider fixed down or up and `COOLDOWN` driven
+  only by this run's own failures, no deterministic test produces that window.
+  A test that produced it would be a race, not a measurement.
+- `fusion.rs:862` — the `?` on `ctx.skip(...)`: its early-return region runs
+  only if `Store::save_report` fails inside `ctx.skip`, i.e. a persistence
+  error mid-run. Same class as line 47.
+
+#### Six statuses, one or-pattern
+
+`fusion.rs:1386-1393` looked like a single unreachable arm — a child session that
+ends outside completion. It is six alternatives in one `|` pattern (`failed`,
+`error`, `cancelled`, `interrupted`, `interrupted_by_restart`, `incomplete`),
+and llvm-cov counts each alternative as its own region, so a test driving one
+status covers one line and leaves five dark. Driving only `failed` moved the
+file by three lines and looked like the arm was mostly unreachable.
+
+Driving all six through one fixture — accept the mapping prompt, report the
+status from `get_state` — produced the table the product actually implements,
+which is not uniform:
+
+| child status | run | run-level error |
+|---|---|---|
+| `failed` | `delivering` | none |
+| `error` | `delivering` | none |
+| `interrupted` | `delivering` | none |
+| `interrupted_by_restart` | `delivering` | none |
+| `incomplete` | `delivering` | none |
+| `cancelled` | `failed` | `Inner model cancelled: null` |
+
+Five of the six cost the map, not the run: the strategy degrades to
+analysis-only and the answer is still delivered from the analyses. Only a
+cancellation ends the run. The test asserts the whole table rather than a single
+row, so a change that promoted any of the other five to a run-level failure
+fails here. `fusion.rs` **183 → 174**, and `1386-1393` is fully covered.
+
+## 2026-12 round 4, continued — the lane re-anchored on a tree that grew 1 141 lines
+
+The previous anchor (3 779 / 84 353 at `8f77f77cc`) could not be carried
+forward: `host/src` gained **1 141 lines** from other lanes
+(`agent_bridge/observer.rs`, `application/queue.rs`,
+`remote_host/business/history.rs`, `tasks.rs`, `terminal/service.rs`). The lane
+was therefore re-measured at the integration tip rather than adjusted.
+
+| tip | command | suite | `host/src` DA:0 | executable |
+|---|---|---|---:|---:|
+| `2e4148af8` | `cargo llvm-cov -p future-host --lib --no-report` | **2 494 passed / 0 failed / 15 ignored**, 685.45 s | **3 567** | 85 194 |
+
+Per-file at that tip: `host/src/fusion.rs` **165**, `host/src/fusion/deliberation.rs`
+**12**. Both legs that can run here are green with the instrumented build:
+`remote::verify_e2e::verify_e2e_real_broker_round_trip` (0.88 s) and
+`remote::verify_e2e::measure_catalog_activity_lane` (2.86 s).
+
+The closing pair, plain `cargo test -p future-host --lib` on the same tree:
+**2 494 passed / 0 failed / 15 ignored** at 506.12 s and 497.69 s — two
+consecutive greens, with no `tasks.rs` timer-starvation failure in either.
+
+### The recipe had a leg that filtered out everything
+
+`measure_catalog_activity_lane` lives in `remote::verify_e2e`, not
+`remote::catalog`. Filtered with the wrong path, cargo reports
+`ok. 0 passed; 2 509 filtered out` and exits **0** — a leg that looks green
+while running nothing. That is the same silent-skip class as the earlier
+missing `--ignored`, which reported `0 passed; 1 ignored`. Every leg in a recipe
+must therefore assert a non-zero pass count, not just an exit code.
+
+`--ignored` also does not mean "the 15 ignored tests all run": they are the
+network and measurement harnesses (`real_network`, `download_tiers_network`,
+`relay_e2e`, `verify_e2e`'s four transport cases, `tasks`, `agent_bridge`,
+`remote_host`'s two snapshot harnesses), and each needs a broker, a live relay,
+an isolated DB snapshot or script-produced inputs. Round 3 measured them one at
+a time: two green, six red at their own first fixture assertion.
+
+### `fusion.rs` 174 → 166 — one advisor is not a panel
+
+`configuration.validate()` accepts 2–5 panel models, but nothing guarantees the
+Agent catalog offers all of them. When only one advisor remains callable,
+`execute` takes the `single_advisor` strategy — skipping both the issue map and
+the cross-review — and the default policy never produces that state, so the
+branch was dark.
+
+The fixture now advertises a filtered catalog (`catalog()` extracted,
+`script_handshake_with_catalog` scripts `list_models` **twice**, because an
+unusable `future/*` model makes the host sync the catalog and list it again) and
+scripts a report with **one** disposition, since the packet then carries a single
+`support:P1` objection and `deliberation::validate` rejects unknown IDs:
+
+```
+decision_audit.dispositions[1] (support:P2): unknown objection ID
+decision_audit.dispositions[2] (support:P3): unknown objection ID
+```
+
+The test asserts the row reaches `delivering`, the ineligible advisor is recorded
+as `participant_unavailable` rather than dropped, and the durable report carries
+`strategy = "single_advisor"` with `issue_mapping` and `reviewing` in
+`skipped_phases`. `fusion.rs` **174 → 166**; `359-365` all hit.
+
+### Still OPEN in `fusion.rs`, with the reason a fixture cannot close it
+
+| lines | why |
+|---|---|
+| `30-32`, `47` | `start()`'s production entry and the loop's `Err` log need `Store::open` to fail at `future_home_root()`; the fixture's `HomeGuard` exists to prevent exactly that |
+| `862` | the `?` on `ctx.skip(...)` needs `Store::save_report` to fail mid-run |
+| `872-881`, `885-895` | the loop's defensive circuit re-checks can only fire if a circuit opens between the entry guard and the first iteration — with the provider fixed and `COOLDOWN` driven by the run's own failures, a test would measure a race |
+| `367-375`, `423-430`, `491-496` | the budget arms need `available == 0`, but `summary_reserve_ms ≤ run/3`, so it is unreachable at elapsed 0; closing them needs an aged `created_at` (SQL) or a mock delay knob |
+
+### `application/threads.rs` 33 → 13 — the batch archive's cleanup loop
+
+`application::threads::batch_archive_threads` is the only caller of the store's
+batch archive that reads the **skip set** afterwards: it hands every selection
+that was *not* held back to `archive_cleanup::thread_tree_if_enabled`. Nothing
+tested that loop, so an off-by-one there would have cleaned up a live tree with
+no test noticing.
+
+A mock Agent reporting one session as streaming (`MockScript.streaming_ids`,
+mapped to a thread id by `reconcile_streaming_observers` →
+`find_thread_by_agent_session`) drives both branches: the streaming conversation
+stays `active` and is named in `skipped`, the idle one becomes `archived`, and
+`list_active_threads` shows the same reading from the other side.
+`application/threads.rs` **33 → 13** (−20); `242-258` and `280-283` all run.
+
+Lane at that tree: **`host/src` 3 546 / 85 225**, from 3 567 / 85 194 — DA:0 down
+21 while the denominator rose 31 from the new test code.
+
+**Anchor base matters here.** That figure describes `f32b670d7` + this test.
+Verified: the agent-lane merge after it (`fd8b74611`) touches no file under
+`host/src`, so the number describes the tip as of that moment. Two merges then
+landed the terminal family (`terminal/{manager,service,session}`, +109/−16) and
+`agent_bridge/reconciliation.rs` (+33), so the *current* tip's `host/src` DA:0 is
+higher and must be re-measured rather than carried.
+
+### A `DatabaseBusy` failure in `remote_host::pairing`, and what caused it
+
+One full run in five (with the new test present) failed in
+`remote_host::pairing::http_tests::response_error_defaults_and_filters`:
+`expected Remote, got Database(SqliteFailure(DatabaseBusy, "database is locked"))`
+at `pairing.rs:1825`. The module is green alone (37 passed, twice, 0.30 s), so it
+needs full-suite parallelism.
+
+The only delta between the all-green pair before the new test and the failing run
+after it was that test, and one of its lines took a write lock for nothing —
+`restore_thread_tree(...)` "for the next fixture", where the fixture's
+`HomeGuard` deletes the home immediately afterwards. Removed; the following pair
+was green twice (**2 495 passed / 0 failed / 15 ignored**, 490.22 s and 492.78 s).
+The pairing test's own weakness stands unfixed and belongs to its owner: it
+asserts an error classification that a busy database can produce, so it reports
+contention as a mapping bug.
+
+### `application/archive_cleanup.rs` 22 → 0 — a whole file closed
+
+The highest uncovered *ratio* in the crate (22 of 57 executable lines) and the
+module the batch-archive test already calls into. It decides whether an archived
+conversation's Shell output may be dropped, and each of its promises was
+unmeasured:
+
+| promise | test |
+|---|---|
+| switched off means **nothing attempted** (the product default is **on** — `read_value(...).unwrap_or(true)`) | `cleanup_attempts_nothing_once_it_is_switched_off` |
+| a conversation that never reached an Agent needs no Agent call, and still counts as purged | `a_conversation_without_a_session_id_is_counted_and_skipped` |
+| a confirmed purge is recorded **only on terminal runs** | `a_confirmed_purge_marks_the_runs_and_is_not_repeated` |
+| a broken store is reported against the selection, never propagated | `a_store_failure_is_recorded_against_the_selection` |
+
+Two store behaviours had to be learned to write them, and both are worth
+knowing before writing another fixture here:
+
+- `store::create_thread` with `mode: "chat"` **always** resolves the chat
+  workspace and ignores `workspace_id` (`threads.rs:145`); only workspace mode
+  honours a named workspace, and the id must already exist in `workspaces`.
+- `store::mark_run_logs_purged` rewrites `status IN (terminal)` only. A *queued*
+  run takes the purge (the Agent was asked and confirmed) while its row stays
+  unmarked — so an assertion on `logs_purged_at` after a fresh `create_run` fails
+  for a real reason, not a fixture bug.
+
+Lane at that tree: **`host/src` 3 524 / 85 360** (from 3 546 / 85 225), suite
+**2 499 passed / 0 failed / 15 ignored** in 491.11 s, both legs green.
+
+The full pass then found **one** remaining uncovered line in this file — inside my
+own helper: the `"chat"` arm of a mode choice whose every caller passes a
+workspace. Removed rather than covered, so the file measures **0** (verified on a
+module-scoped instrumented pass, `archive_cleanup.rs: DA:0 = 0`). That removes
+one executable line, so the lane reads 3 523 on a pass taken after it.
+
+### 2026-12-10 — `terminal/mod.rs` 11 → 6, and why `install_service` is OPEN
+
+`terminal::shutdown(grace)` had **no caller in any test**: it is the path an
+entry point takes on the way out, and `MANAGER.get()` made it look unreachable
+from a fixture. It is not — every terminal test builds its **own**
+`Manager::new()` (`manager.rs:451,474,479`, `service.rs:226…420`), so the
+process's one registry holds no shells, and `shutdown(Duration::ZERO)` is the
+idle case an entry point runs when nobody ever opened a tab.
+
+New test: `terminal::tests::shutting_down_an_idle_registry_leaves_it_installed`
+— it initialises the registry, tears it down, and pins that the shutdown takes
+shells down **without replacing** the registry (`Arc::ptr_eq` before/after).
+Lines `76-80` now execute; the file reads **6**.
+
+**`install_service()` (61-63, 67-69) is OPEN, on measured evidence, not
+suspicion.** `terminal_service::install` is a process-global `OnceLock`
+(`host/src/terminal_service.rs:148`: `SERVICE.set(service).is_ok()`), and
+`remote_host::business::terminal`'s nine tests claim it first through their own
+`registry()` helper (`terminal.rs:377-385`, which asserts the install succeeds
+and caches its recording service). A test that calls `install_service()`
+installs the **real** registry, wins that race, and makes all nine fail at
+`assert!(terminal_service::install(dynamic))`.
+
+Reproduction, run both ways:
+- with the test: `cargo test -p future-host --lib -- terminal::tests` →
+  `4 passed; 9 failed`, every failure `terminal.rs:381`;
+- without it: `terminal::tests` **12 passed**, and
+  `remote_host::business::terminal::tests` **10 passed**.
+
+So the arm needs a seam, and the seam is in test support, not product code:
+`terminal_service` would need a `#[cfg(test)]` reset (or a `install_for_test`
+that replaces the service), which every one of those nine tests would then have
+to cooperate with. Until that exists the six lines stay OPEN with this note; a
+commented-out test was rejected as padding, and so was a test that installs a
+*dummy* service — that measures the dummy.
+
+**Lane anchor at `170ea3176`** (this tree, verified: the worktree was reset to
+that commit before the pass): `host/src` **3 444 / 85 616**, down from
+3 524 / 85 360. Green instrumented pass: **2 519 passed / 0 failed / 15
+ignored** in 523.88 s, both `#[ignore]` legs `1 passed` each (broker 0.91 s,
+catalog 6.77 s). Artifacts `coverage/2026-12/host9b/{ledger5.info,ledger5.log}`;
+recompute with `python3 /tmp/tot2.py coverage/2026-12/host9b/ledger5.info`.
+The recipe change this time: the catalog leg's name is
+`remote::verify_e2e::measure_catalog_activity_lane` (not `remote::catalog::…`),
+and the script now counts `test result: ok. 1 passed` lines instead of trusting
+the leg's exit code — a leg that filters everything out exits 0.
+
+### 2026-12-10 — `auto_archive.rs` 16 → 11: the foreground conversation is skipped
+
+`set_foreground_thread` is the desktop's statement of which conversation a
+person is looking at, and it had **no caller in any test** — the sweep's
+"skip the one on screen" arm could not be exercised at all, because every
+fixture passed `None` for `foreground`. It is `pub` and process-global
+(`FOREGROUND_THREAD_ID: LazyLock<RwLock<Option<String>>>`), so the test sets it,
+runs the sweep, and clears it:
+
+- two idle conversations, the first announced as foreground →
+  `archived_trees == 1`, the announced one stays `active`, the other is
+  `archived`;
+- the slot is cleared afterwards and reads `None`, because a headless host
+  never announces one and a leaked id would silently pin a conversation.
+
+Product detail the fixture had to satisfy: `auto_archive_now` returns
+immediately unless `app_settings.auto_archive_enabled` is true — the opt-in is
+the product's, not a test switch, and forgetting it makes the test measure the
+early return (`archived_trees == 0`).
+
+Remaining 11 lines are single-line short-circuit arms in the selector
+(`53`, `56`, `68-69`, `73`: empty member list, duplicate tree key, a tree with
+an active run, activity in the future or inside the idle window) and in the
+per-candidate revalidation (`105`, `119`, `122`, `132`, `134`, `137`). They stay
+as measured misses rather than being claimed: each needs a tree shape the store
+does not make easy to build (a workspace whose members disagree about the
+candidate key, or a candidate that stops being one between the two selection
+passes). `remote_host/latency_probe.rs` (162) and the four `remote/*_network.rs`
+files remain class C: their harness needs the isolated real snapshot the perf
+runner produces.
+
+**Lane anchor at `e403338be`** (worktree reset to that commit before the pass):
+`host/src` **3 438 / 85 657**, from 3 444 / 85 616. Green instrumented pass:
+**2 522 passed / 0 failed / 15 ignored** in 497.13 s, both legs `1 passed`
+(0.83 s, 2.73 s), and one plain run on the same tree: **2 522 / 0** in 492.26 s.
+Artifacts `coverage/2026-12/host9b/{ledger6.info,ledger6.log}`,
+`coverage/2026-12/host4/{autoarch.info,p9-1.log}`; recompute with
+`python3 /tmp/tot2.py coverage/2026-12/host9b/ledger6.info`.
+
+### 2026-12-10 — `shadow_review/process.rs` 25 → 18: the guard, the poisoned lock, the early cancel
+
+Three arms of the shadow-review command runner had no test, and all three are
+deterministic once the fixture is in place:
+
+- **`ReapedChild`'s `Deref`/`DerefMut` (22-24)** — nothing derefed the guard, so
+  the two impls that let callers keep using `Child` methods were unmeasured. The
+  test reads `id()` through `Deref`, takes `stdin` through `DerefMut`, and waits
+  for the fixture child.
+- **`with_lock`'s poisoned branch (52-54)** — the lock only serialises work, it
+  protects nothing, so a poisoned mutex must still run the job. The test poisons
+  it from a panicking thread and asserts the job's own result comes back.
+- **`run_with_policy`'s "cancelled before it starts" return (82)** — a stop
+  request that arrives first must leave **no** child behind; the test passes a
+  predicate that is already true and asserts the fixture's marker file was never
+  written, which is the observable difference from the existing
+  "cancellation after the child starts" test.
+
+Still uncovered, with the reason each needs something that is not a test:
+
+- `34-35` (`Drop` kills a still-running child) — proving the child is gone needs
+  a liveness probe: `kill(pid, 0)` on macOS/Linux (`terminal/pty.rs:274` uses it)
+  has no Windows equivalent, and a timing assertion would measure the machine.
+- `48` (`with_lock` sees a stop request) and `58` (its 30 s timeout) — the first
+  needs the process-global stop flag set, which no fixture may do while other
+  tests run; the second costs `COMMAND_TIMEOUT` = 30 s of suite time for one line.
+- `123-126` (`try_wait` itself failing) — `waitpid` errors on a pid the kernel
+  still owns are not something a test can provoke.
+- `179-185` is the **test fixture's** own re-exec branch, not product code.
+
+**Lane anchor at `936b60900`** (worktree reset to that commit before the pass):
+`host/src` **3 414 / 85 756**, from 3 438 / 85 657. Green instrumented pass:
+**2 530 passed / 0 failed / 15 ignored** in 517.34 s, both legs `1 passed`, and a
+plain run on the same tree: **2 530 / 0** in 490.47 s. Artifacts
+`coverage/2026-12/host9b/{ledger7.info,ledger7.log}`,
+`coverage/2026-12/host4/{shadowproc.info,p10-1.log}`; recompute with
+`python3 /tmp/tot2.py coverage/2026-12/host9b/ledger7.info`.
+
+### 2026-12-10 — `fusion/review.rs` 28 → 11: every refusal names the field it objects to
+
+The validator's error text is what a model is asked to repair from, and the
+existing tests only asserted `is_err()` — so all nine messages were unmeasured.
+One test drives them and asserts the *field*, not just the failure:
+
+| mutation | message pinned |
+|---|---|
+| `responses[0].reason = "   "` | `responses[0].reason is empty` |
+| an objection quoting a sentence nobody wrote | `objections[0] requires a visible attributed quote` |
+| `self_review[0].original_quote = "I never wrote this"` | `… does not match` |
+| `updated_position = ""` | `needs updated_position and reason` |
+| expanded `summary_quote` not in the moderator map | `must identify a visible moderator statement` |
+| expanded `source_quote` not in any visible excerpt | `lacks a visible original source` |
+| a correction with blank text | `needs correction and reason` |
+| `additions[0].content = "   "` | `content is empty` |
+
+One incident worth recording for the next reader: the ledger's line numbers
+pointed at arms that had **already moved** — `305-311` was not the
+`original_quote` message but the `source_quote` one — so the first run of the
+test read 22 rather than the 11 it now reads. Line numbers in a ledger describe
+a commit, not a file; re-reading the source before writing the assertion is what
+caught it.
+
+The six ranges still dark are `strings`'s numeric-leaf arm (`122`) and
+`select_text`'s unproduced path forms (`180-184`, `187-188`, `191`, `206`,
+`209`) — each needs a packet shape the prompt builder never emits today.
+
+**Lane anchor at `6b777adc5`** (worktree reset to that commit before the pass):
+`host/src` **3 295 / 85 952**, from 3 414 / 85 756 — the denominator grew 196
+lines from other lanes landing in the same window, so the two anchors are not a
+like-for-like delta. Green instrumented pass: **2 534 passed / 0 failed / 15
+ignored** in 491.43 s, both legs `1 passed`; plain run on the same tree:
+**2 534 / 0** in 511.35 s. Artifacts
+`coverage/2026-12/host9b/{ledger8.info,ledger8.log}`,
+`coverage/2026-12/host4/{rev4.info,p11-1.log}`; recompute with
+`python3 /tmp/tot2.py coverage/2026-12/host9b/ledger8.info`.
+
+## Round 17 — report repair arms, and `latency_probe.rs` classified by measurement
+
+### What was dark and is now measured
+
+`fusion/reports.rs` had four unmeasured arms of `collect`, all reachable through
+the module's own `ReportSession` mock — no seam needed:
+
+| arm | what the test pins |
+|---|---|
+| a usable answer after the empty-response retry | generation 1, **no** validation errors — the recovery is clean when the second answer validates |
+| a participant report whose one repair itself dies | original kept at generation 0, and **both** the first error and the retry's failure handed upstream as diagnostics (a participant report is still attributed material) |
+| a moderator report whose repair dies | propagated — a moderator report is never passed on unvalidated |
+| `fit_text`'s character-boundary back-off | capacities 120..200 over three-byte characters; the kept text must be a **character-aligned prefix** of the original, so a future capacity change cannot split a character |
+
+`fusion/reports.rs` **17 → 1** DA:0 (module scope and full-suite scope agree).
+The single remaining line is `94`, the second operand of the four-part guard in
+`collect`'s repair-failure arm; every outcome of that guard is measured (the
+recoverable path, the propagated path), so what is left is a region llvm-cov
+attributes to a short-circuited operand on one of the two `&&` steps rather than
+an untaken branch. Recorded here rather than waived, since a waiver needs a
+reason and this one is an accounting artefact of the condition's shape.
+
+### `remote_host/latency_probe.rs`: class C, 61 lines, split exactly
+
+The file was previously listed at 162 and left as "the perf harness". Measured
+at `ledger8.info` it is **61**, and the split is by line, not by estimate:
+
+| lines | where | why it cannot be measured by a unit test |
+|---:|---|---|
+| 52 | `measure_real_snapshot` (740-810) | `#[ignore]`d harness: it needs `FUTURE_AGENT_GRPC_ADDR` on loopback, a `HOME` that carries `MEASUREMENT_ISOLATED_HOME`, and a migrated isolated app store — all produced by `scripts/perf/remote-commands/measure-remote-latency.py` |
+| 6 | `derive_content_request` (269-272, 282, 288) | the skip arms of a **live** page read: they fire when an event's body is not a JSON string, does not parse, or carries no `content_refs` — only a real Agent page can present those shapes |
+| 3 | `run_spec` (314, 341, 352) | the `derive_content_request` failure branch, the verbose cold line and the spacing sleep — each needs either a live page or a configured delay |
+
+Recompute the split with
+`python3 /tmp/split_lat.py coverage/2026-12/host9b/ledger8.info host/src/remote_host/latency_probe.rs`.
+This is a waiver **with a runner named**, which is what the campaign asks for:
+the lines are reachable, by `measure-remote-latency.py`, and not by the suite.
+
+### Lane anchor at `438251671`
+
+`host/src` **3 278 / 86 037**, from 3 295 / 85 952 (the denominator grew 85
+lines from other lanes in the same window, so the two are not a like-for-like
+delta; the measured drop is 17, of which 16 is `reports.rs` and 1 is measurement
+noise in a file another lane touched).
+
+Green instrumented pass: **2 538 passed / 0 failed / 15 ignored** in 496.64 s,
+both `#[ignore]` legs `1 passed`. Artifacts
+`coverage/2026-12/host9b/{ledger9.info,ledger9.log}`,
+`coverage/2026-12/host4/{reports1.info,p12-1.log}`; recompute with
+`python3 /tmp/tot2.py coverage/2026-12/host9b/ledger9.info`.
+The pass ran in the worktree at `0e3142c38`, whose source is byte-identical to
+the landed `438251671` (`git diff --stat` between them is empty).
+
+## Round 18 — the class C set closed, and a test refused for flakiness
+
+No DA:0 change this round. The lane anchor stands at **3 278 / 86 037** at
+`438251671` because no product or test line changed; what follows is
+classification by measurement, which is what the campaign's waiver rule asks
+for, plus one test written, measured and **reverted**.
+
+### `remote_host/sync_measurement.rs`: class C, 49 lines
+
+All 49 are inside `serve_real_snapshot`:
+
+| lines | where | gate |
+|---:|---|---|
+| 17 | 823-839 | reads `FUTURE_AGENT_GRPC_ADDR`, a `HOME` carrying `MEASUREMENT_ISOLATED_HOME`, `SYNC_MEASURE_SAMPLES`, `SYNC_MEASURE_WEB_ROOT`/`PORT` |
+| 8 | 853-860 | installs the Agent channel runtime the entry normally installs |
+| 24 | 866-889 | migrates the isolated store, binds the port, prints `SYNC_BROWSER_READY`, serves probe requests until killed |
+
+The `#[ignore]` attribute names the runner: `scripts/measure/measure-sync-browser.py`.
+Recompute with
+`python3 /tmp/ranges.py coverage/2026-12/host9b/ledger9.info host/src/remote_host/sync_measurement.rs`.
+With this, every file above 45 DA:0 in the lane is either class C with a named
+runner or a listed OPEN arm.
+
+### `terminal/pty.rs`: 31 lines, none of them product logic a test can reach here
+
+| lines | count | why |
+|---|---:|---|
+| 158, 193-197, 656-657, 671, 677 | 12 | `cfg!(windows)` arms — the Windows literals and the ConPTY code-page block. Measured on macOS; a Linux/Windows lane is where they belong |
+| 178-183 | 6 | `apply_environment`'s `PATH` prepend, which fires only when a `future` sits beside the **running** executable. In a lib test that is `target/debug/deps/future_host-<hash>`, where cargo never places one |
+| 469, 491 | 2 | `wait_for_exit`'s 20 s timeout returns — needs a child that outlives its own death |
+| 809-811, 862-867, 978-980 | 11 | assertion-failure arms **inside tests** (`assert!(Instant::now() < deadline, …)`). They can only execute when a teardown is broken, so a campaign that counts them is counting its own alarm paths |
+
+The last row is a metric artefact worth naming once for the whole lane: test
+code lives under `host/src/`, so every `assert!` message in a test registers as
+an uncovered line that by construction never runs on a green suite.
+
+### Cross-lane lines: measured here, exercised there
+
+Four functions in this lane have no host-side caller — their only callers are
+`desktop/src-tauri/src/*` or `cli/src/headless/mod.rs`:
+
+| function | DA:0 | only caller |
+|---|---:|---|
+| `cli_tool::ProbeDeadlineGuard::without_deadline` | 3 | `desktop/src-tauri/src/{skills_bootstrap.rs,commands/update.rs}`, `cli/src/headless/mod.rs` |
+| `cli_tool::ProbeDeadlineGuard::inherited` | 3 | `desktop/src-tauri/src/commands/update.rs:1716` |
+| `remote_peer::runtime::sessions_page` | 6 | `desktop/src-tauri/src/commands/remote_peer.rs:139` |
+| `remote_peer::runtime::request_within` | 11 | `desktop/src-tauri/src/commands/remote_peer.rs:191` |
+
+Writing host-lane tests for these would duplicate another lane's coverage of the
+same three lines through a thinner wrapper. They are recorded as cross-lane, not
+as gaps — and that judgement is checkable with
+`grep -rn "without_deadline\|\.inherited()\|sessions_page\|request_within" host/src desktop/src-tauri/src cli/src`.
+
+### A test written, measured and reverted
+
+`Attachment::write` (`terminal/session.rs:157-159`, the path a remote client's
+keystrokes take) had no caller in the suite. The test spawned a `read`-then-print
+fixture, typed `pong` through the attachment and asserted the child printed
+`typed:pong`:
+
+| tree | runs | result |
+|---|---|---|
+| with the test | 4 | 29 passed; then 5 failed; then 1 failed; then 1 failed |
+| without it (`git checkout` the file) | 3 | **28 passed, 0 failed, three times** |
+
+The failures moved between tests each run (`tail_cursor_skips_history`,
+`live_output_reaches_an_activated_viewer`, `a_lagging_inactive_viewer_is_cut_loose…`,
+`attaching_to_an_exited_session…`, `detach_stops_delivery…`) — always a test that
+asserts on a **timing window** (drain, lag, idle). One extra live child through
+`spawn_with` shifts those windows enough to miss them.
+
+So the test was reverted rather than landed: a module that fails one run in two
+would poison every measurement taken after it. The finding is the interesting
+part — `terminal::session`'s suite is green only while no test there holds a
+child while another measures a window, which is a latent fragility, not a
+coverage gap. Whoever owns `terminal` can decide whether the windows need
+widening; it is not a coverage-lane change.
+
+## Round 19 — the buckets, derived and closing (the deferred accounting gap)
+
+Every previous section of this file reported a single `DA:0` number and left the
+campaign's switch/waived/open split to the older 2026-11 record. This round
+derives it at the current tip, per line, from the source — and the derivation
+asserts its own closure, so it cannot report a split that does not add up.
+
+**Anchor at `87665219c`** (worktree reset to that commit before the pass):
+`host/src` **3 256 / 86 256**. Green instrumented pass: **2 544 passed /
+0 failed / 15 ignored** in 488.17 s, both `#[ignore]` legs `1 passed`.
+Artifacts `coverage/2026-12/host9b/{ledger10.info,ledger10.log}`; recompute with
+`python3 /tmp/tot2.py coverage/2026-12/host9b/ledger10.info`.
+
+### The split
+
+```
+host/src DA:0 = 3 256
+buckets       = 3 256   (switch 1 957 + ignored 179 + open 1 120)
+closure: OK
+```
+
+| bucket | lines | how a line lands here |
+|---|---:|---|
+| **switch** | 1 957 | in one of six files whose own `#[ignore]` attribute names the runner that reaches it: `remote/{real_network,download_tiers_network,verify_e2e,relay_e2e}.rs`, `remote_host/{latency_probe,sync_measurement}.rs` |
+| **ignored** | 179 | inside a function carrying `#[ignore]` in a file that is otherwise product code — the snapshot harnesses (`remote_host/catalog.rs`'s 600-conversation latency body at 554-638, `remote_host/session_files.rs:872-933`, `tasks.rs`'s two at 2882-2920 and 2932-2967) |
+| **open** | 1 120 | everything else: product lines the suite does not reach yet. This is the lane's real debt |
+
+Two things make this trustworthy rather than arithmetic:
+
+- **the buckets close**: the script sums per-line attributions and refuses to
+  print unless they equal the measured `host/src` total (`closure: OK` above);
+- **an independent cross-check**: the `ignored` bucket is **179**, which is
+  exactly the figure §14 of this file reported for `#[ignore]` bodies on a
+  different tree and with a different script. Two classifiers agreeing on a
+  number that neither was tuned to is the strongest evidence available here that
+  the `#[ignore]` attribution is right.
+
+The split is reproducible: `python3 /tmp/buckets_tip.py <lcov> <worktree>` (the
+script is 130 lines, kept beside this artifact set). Its first version was
+**wrong** and the numbers said so — it matched a doc comment that merely
+mentioned `#[ignore]`, which collapsed `catalog.rs`'s 85-line harness body into a
+one-line range and put 175 lines in `open` that belong to `ignored`. The fix was
+a brace-depth stack (a function ends where the depth returns to its declaration
+depth), and the 179-vs-175 discrepancy is why the earlier figure was not quoted.
+
+### What this changes about the remaining work
+
+60 % of what is left is not this lane's to write: 1 957 lines need a broker, a
+live relay, an isolated DB snapshot or the perf runner. Inside the `open` 1 120,
+the top files are `fusion.rs` 165, `remote/test_support.rs` 99 (the mock's own
+defaults — test-support code, measured as product because it lives under
+`host/src/`), `tasks.rs` 46, `git_history.rs` 39, `scheduler.rs` 35,
+`terminal/pty.rs` 31, `agent_host.rs` 27.
+
+`host-lane.json` is deliberately **not** updated to this split. Its `record` is
+`host/rust-lib at cc2f93d42 — 2 370 uncovered (2 016 switch / 97 waived / 257
+open)` and `lane-check.py` validates that record against a doc section **and**
+against an lcov artifact when one is present on the machine; substituting a
+3 256-line split would make the record disagree with the artifact it was built
+from while the 97 waiver rows are still unnumbered for this tree. The split above
+is therefore recorded here, with its script, until someone re-derives the 97 rows
+— which is the one remaining accounting step, and a bigger job than a coverage
+round.
+
+## Round 20 — the same split at the live tip
+
+The round-19 anchor was taken at `87665219c`. By the time it landed, another
+lane had merged `agent_bridge/reconciliation.rs` (+91 lines), so the number was
+precisely stale rather than roughly so: `git diff 87665219c origin/dev-huichen --
+host/src` printed that one file and nothing else. Re-measured at the new tip:
+
+**Anchor at `ad1f912cb`** (worktree reset to origin before the pass): `host/src`
+**3 251 / 86 314**. Green instrumented pass **2 546 passed / 0 failed /
+15 ignored** in 481.25 s, both `#[ignore]` legs `1 passed`; plain run on the same
+tree **2 546 / 0 / 15 ignored** in 492.62 s — two consecutive greens.
+Artifacts `coverage/2026-12/host9b/{ledger11.info,ledger11.log}`.
+
+```
+host/src DA:0 = 3 251
+buckets       = 3 251   (switch 1 957 + ignored 179 + open 1 115)
+closure: OK
+```
+
+Against round 19 that is **+58 executable lines and −5 uncovered**. The whole
+delta is other lanes' work: the +91-line `reconciliation.rs` arrived with tests
+that reach it, so it added lines without adding debt, and the −5 is drift inside
+files I did not touch. Neither the switch bucket (1 957) nor the `ignored`
+bucket (179) moved, which is the expected shape — a bucket is a property of a
+file's own `#[ignore]` attributes, not of how much of the file runs.
+
+So the campaign's open debt for this lane is **1 115 lines**, and 60 % of the
+file's total residual (1 957 of 3 251) needs a broker, a live relay, an isolated
+DB snapshot or the perf runner to measure at all.
+
+### A ranking that keeps moving under the lane
+
+`tasks.rs` is the clearest case: it read **46** open in the round-19 split and
+reads **46** again at this tip, while the *file table* for the same artifact
+prints **114** for it. The difference is that the table counts every `DA:0` line
+in the file, including the 68 inside its two `#[ignore]` snapshot harnesses
+(2 882-2 920, 2 932-2 967) — the buckets put those in `ignored`, the table cannot.
+Two numbers for one file are not a contradiction, but only one of them is debt.
+Read the bucket, not the table, when choosing a target.
+
+## Round 21 — four OPEN rows turned into evidence, and the one that stayed open honestly
+
+Four arms this lane has carried as `OPEN — needs X` for many rounds were read
+against the code that gates them. Three are **unreachable by construction** and
+are now recorded as such, with the mechanism and the line that enforces it; one
+is reachable only through a race and stays open with its partner named.
+
+### `fusion.rs` 186-192, 366-377, 486-498, 1043-1051 — dead under policy v3
+
+Every one of these is the `Err` arm of `ctx.timeout(..)` / `step_timeout(..)`,
+and `Runtime::timeout` (`fusion/resilience.rs:241-250`) has exactly two ways to
+fail:
+
+1. `ensure!(!self.store.get(..)?.terminal(), "Fusion stopped")` — the row went
+   terminal between the claim and the call;
+2. `future_fusion::phase_timeout_ms` returning `Err`.
+
+Route 2 cannot happen at `GENERATION_POLICY_VERSION = 3`:
+
+- `phase_timeout_ms` (`orchestration/fusion/src/resilience.rs:254-261`) returns
+  `Ok(None)` on its **first** line whenever `config.inactivity_timeout_secs()`
+  is `Some`;
+- `inactivity_timeout_secs` (`orchestration/fusion/src/config.rs:79-81`) is
+  `(self.version >= 3).then_some(..)` — so at v3 it is *always* `Some`;
+- reaching the budget arithmetic needs `version < 3`, and `validate()`
+  (`config.rs:88-93`) refuses any non-zero `step_timeout_secs`/`run_timeout_secs`,
+  which is the only way `available` can reach zero;
+- a v2 configuration cannot be persisted to reach it either: `update_settings`
+  calls `upgrade_generation_policy()` **then** `validate()`
+  (`orchestration/fusion/src/store.rs:104-105`), which rewrites v2 to v3;
+- and a historical v2 row that escaped that rewrite fails `config.validate()?`
+  at `host/src/fusion.rs:161`, before `Runtime::new` exists — so it never
+  reaches a `timeout` call at all.
+
+That leaves route 1 for all five ranges: the run must go terminal inside a
+window that begins after the claim and ends at the next `timeout` call, with one
+`rpc(get_fusion_status)` await (line 162) as the only suspension point between
+them. A test cannot hit it without a seam that delays a reply until the test has
+cancelled the row — and a delayed reply is not something this lane's mock
+can express (`MockScript` has no per-command delay; `script_phase_reject*`
+answers immediately). So these rows are recorded as **unreachable without a
+delayed-reply seam**, which is a test-support gap, not product debt. That is
+narrower and more useful than the "budget reserve" wording they carried before:
+at v3 there is no wall deadline to reserve budget *for*.
+
+### `git_history.rs` 579-580 — a git-version arm, measured
+
+The `else if output.stderr.contains("does not have any commits")` fallback runs
+only if `git log --branches --remotes --tags` **fails** on an unborn branch.
+Measured on this machine (`git version 2.50.1 (Apple Git-155)`):
+
+```
+$ git init -q --initial-branch=main && git log --decorate=short --date-order \
+    --max-count=11 --pretty=format:%x1e%h --branches --remotes --tags --
+rc=0   stdout=0 bytes   stderr=(empty)
+```
+
+It **succeeds with empty output**, so `output.success` is true and the fallback
+is skipped. The row is therefore a compatibility arm for gits that error here,
+not dead code — and the behaviour it guards (an unborn branch reads as an empty
+log) is already asserted by `a_fresh_repository_has_a_name_and_no_commits`
+(`git_history/tests.rs:237`), which passes through the *success* side. It stays
+OPEN as version-conditional, with this measurement as the evidence.
+
+### `shadow_review/snapshot.rs` 458-461 — post-filter race
+
+`StageFailure::Ignored` is produced when `git add`'s stderr names ignored paths.
+`capture` runs `filter_ignored` first (`snapshot.rs:390`), so a path that is
+already ignored is dropped before staging; the arm is reachable only when a path
+becomes ignored **between** the check and the add — which is exactly what
+`396-402` exists to merge (a named path that the re-check did not see is added to
+`dropped`). A deterministic test would have to change `.gitignore` inside that
+window; the merge at 396-402 is the product's own answer to it and is covered by
+the round-trip tests. Recorded as a race pair, not a gap.
+
+### What was *not* taken, and why
+
+`remote/test_support.rs` 99 stays unclassified-but-named rather than covered:
+42 of its lines are `reconnect_secure_channel` (a NATS handshake that needs a
+broker and is exercised from the relay e2e harness), and the rest are the mock's
+own verb answers — a test that calls a mock and asserts its canned reply
+measures the harness. `fusion.rs` 1342-1346 and 1357-1363 (the `activeRun` and
+`modelOutputProgress` progress arms) are reachable only by making the phase
+binding report an `activeRun` that a *completed* prompt does not have — a lie in
+the fixture rather than a state the product produces — so they are left dark
+rather than bought with an inaccurate mock.
+
+---
+
+## 22. Round 22 — a held answer reaches the budget arms (2026-12-10, tip `e0a4f7bc0`)
+
+### 22.1 The arm that needed a reply in flight
+
+`execute` sends `get_fusion_status` and only *then* asks whether its budget is
+still there, so the refusal at 185-192 fires only when the run went terminal
+**between the claim and that round trip**. No fixture could produce the window:
+the mock answered every command immediately, so a cancellation always landed
+before or after it.
+
+`MockAgent::delay_command(command, Duration)` holds that one command's answer.
+The state lock is released before the sleep, so other commands keep flowing
+while a request is held. `clear_scripts()` drops the delays with the rest of
+the script, so a test cannot leave a stall behind for its neighbour — the
+leak-into-the-next-test failure a process-global script table invites.
+
+The test (`a_run_stopped_during_its_readiness_round_trip_is_refused_at_the_budget_check`)
+claims a queued row, holds `get_fusion_status` for 600 ms, cancels the run
+150 ms into that hold, and asserts the consequences: `execute` returns a stop
+error, the row stays `cancelled` (the executor does not overwrite a stop with a
+failure), no `summary_budget_reserved` degradation is recorded, and **no
+`prompt` request was ever sent** — the preflight never left the Host.
+
+| line | before | after | what it is |
+|---|---|---|---|
+| 185-191 | miss | **hit** | `if let Err(error) = ctx.timeout("preflight")` and the note whose `?` refuses the write |
+| 192 | miss | **miss** | `return Err(error)` — see 22.2 |
+
+`fusion.rs` **165 → 159** (−6), measured twice: under `-- 'fusion::'` (159) and
+on the full suite (159), the cross-check that the scoped filter did not invent
+the number.
+
+### 22.2 Line 192 is dead under policy v3, and the chain is two methods long
+
+Reaching 192 needs `ctx.timeout(..)` to return `Err` **and** the following
+`ctx.note(..)` to succeed — because 191's `?` exits the function whenever the
+note fails.
+
+- `Runtime::timeout` (`host/src/fusion/resilience.rs:242-254`) has exactly two
+  error sources at v3: `ensure!(!terminal)` and `phase_timeout_ms`. The second
+  returns `Ok(None)` on its first statement once `inactivity_timeout_secs()` is
+  `Some`, which is always at v3 (round 21 recorded that chain). So an `Err`
+  here means **the row is terminal**.
+- A terminal row makes `Store::change` return `Ok(false)`
+  (`orchestration/fusion/src/store.rs:416-418`: `if run.terminal() || owner
+  mismatch { return Ok(false) }`), and `save_report` converts that to
+  `Err("Fusion stopped or ownership changed")` (`:441-444`). `Runtime::note`
+  is `update(..)` over `save_report` (`resilience.rs:221-238`), so the note
+  fails by construction in precisely the state that made `timeout` fail.
+
+So 191 propagates and 192 never runs. That is also why the test's third
+assertion ("no `summary_budget_reserved` degradation") is real rather than lucky: the degradation is refused by the
+store, not skipped by the product. The measurement agrees line for line: 191
+hit, 192 dark.
+
+### 22.3 An instrumented abort, and why it is not this diff
+
+The first attempt at this tip's anchor (`ledger12.info`) is **unusable and was
+not used**. The instrumented suite died with SIGABRT after 1 454 of 2 563
+tests:
+
+```
+thread 'remote::commands::bridge_tests::prompt_workspace_mode_and_prepare_failures' panicked
+  at host/src/remote/commands.rs:331: bridge reply: Error { kind: TimedOut, source: Some(Elapsed(())) }
+thread ... panicked at host/src/runtime.rs:215:
+  test tasks must stop before changing HOME: … registered at host/src/agent_bridge/prompt.rs:346:9
+thread caused non-unwinding panic. aborting.
+```
+
+Two things made it fatal rather than a red test. The bridge request hit its own
+deadline (load was 17-22, and two `remote_host::business::catalog::dispatch_tests`
+were already past their 60 s marker), and the panic then unwound into the
+`HomeGuard`'s `cancel_test_tasks()`, which refuses to reset a registry whose
+background task is still alive — a panic while unwinding aborts the process.
+
+Discriminators, in the order collected: that test passes **alone in 0.34 s**;
+the same tree's plain suite is green (**2 548 passed / 0 failed / 15 ignored**,
+505.78 s); and the retry at load 5.8 is green with no abort (`ledger13`,
+`suite rc=0 at=490s`, both legs `1 passed`). The abort is instrumented-run
+contention, not this diff. Worth recording: an abort, unlike a red test, leaves
+no per-test record of what ran — so an aborted artifact must never be read as a
+measurement, which is why this round has two runs of the same suite and only one
+anchor.
+
+### 22.4 Anchor and split at this tip
+
+| | value |
+|---|---|
+| `host/src` DA:0 | **3 242 / 86 354** (from 3 251 / 86 314) |
+| instrumented pass | **2 548 passed / 0 failed / 15 ignored**, 490 s; both legs `1 passed` |
+| buckets | switch **1 957** + ignored **179** + open **1 106** = 3 242, `closure: OK` |
+| `fusion.rs` | **165 → 159** |
+
+The denominator grew 40 executable lines from other lanes in the same window, so
+the honest statement is: **−9 uncovered, 6 of it this round's `fusion.rs` arm**,
+on a tree 40 lines larger. `open` fell 1 115 → 1 106.
+
+### 22.5 What `delay_command` did *not* buy yet
+
+- `739-745` (the panel's poll-timer arm, 7 lines): `PANEL_MINIMUM_RUNTIME` is
+  **30 minutes** (`host/src/fusion/resilience.rs:41`), so an unconfigured panel
+  waits half an hour for a silent worker. The configured route
+  (`panel_timeout_secs`, which replaces that with a real deadline) is now
+  *reachable* through `Admission::new_with` + a held `prompt`, but it needs its
+  own discovery run — asserting it blind would have produced a test whose
+  outcome I could not state in advance.
+- `872-881` / `885-895`: the defensive re-checks need the circuit to open inside
+  a two-statement window.
+- `139-145` (the loop's failure cleanup): needs a step still `running` when
+  `execute` returns `Err`; the fence path records its step, so it does not
+  qualify.
+
+### 22.6 The closing pair, reported as it came out
+
+Two plain runs at this tree, and they did not form a consecutive pair:
+
+| run | result |
+|---|---|
+| `p15-1.log` | **2 548 passed / 0 failed / 15 ignored**, 505.78 s |
+| `p15-2.log` | **2 547 passed / 1 failed / 15 ignored**, 506.68 s |
+
+The one failure is not this lane's file and not this diff:
+`remote_peer::runtime_tests::a_supervisor_reconnect_keeps_delivering_to_the_registered_emitter`
+panicked at `runtime_tests.rs:67` with *"the recovered host's event never
+reached the emitter"*, and it passes **three times out of three alone** (2.25 s,
+2.41 s, 2.50 s). It waits for an event that a loaded machine delivers late — the
+same shape as the `tasks.rs` timer-starvation rows recorded earlier, and the
+same class as the SIGABRT in 22.3. The instrumented pass on the same tree is
+green with no abort, so the tree is sound; what this lane cannot claim is two
+consecutive plain greens at this tip.
+
+
+---
+
+## 23. Round 23 — the panel's own deadline (2026-12-10, tip `33ab793cc`)
+
+### 23.1 What gated the arm, and the lever that un-gated it
+
+`fusion.rs:739-745` is the poll timer's `Err` branch: the panel computed a
+wake-up, nothing arrived by it, and the stop is signalled from the timer rather
+than by a worker. Reaching it needs a participant that outlasts the wake with
+none finished.
+
+`PanelDeadline::cutoff` (`resilience.rs:95-108`) makes the unconfigured route
+useless for a test: `PANEL_MINIMUM_RUNTIME` is **30 minutes** (`:41`), so a
+silent worker would be waited for for half an hour. The lever is
+`panel_timeout_secs`: set it and `phase_deadline` is real, `cutoff` becomes
+`min(legacy, phase_deadline)`, and the wake is that deadline rather than the
+15-second poll.
+
+Round 22's `delay_command` supplies the rest: hold every `prompt` past the
+deadline and no participant can finish first. The test uses a one-second
+deadline and a 1.8-second hold, and the arm runs: **739-745 all hit**, measured
+in `coverage/2026-12/host4/paneldl{1,2,3,4}.info`.
+
+`fusion.rs` **159 → 152** (−7).
+
+### 23.2 What the arm does *not* leave behind — and the assertion that follows
+
+Firing the deadline does not fail the run. The three participants had already
+submitted, and the drain the loop performs after signalling
+(`748-751`) accepts their answers: the run reaches `delivering`, all three
+`analyzing` steps carry no error, synthesis runs on the drained analyses, and
+`report.degradations` is empty. A probe run printed exactly that — no
+degradation, no failed step, `strategy=direct_synthesis`, `skipped=["reviewing"]`.
+
+So there is no durable trace of the stop, and the test must not pretend there
+is. It asserts the drain contract instead, which is a real guarantee: a
+deadline that fires mid-prompt neither loses an accepted answer nor fails the
+run. A regression that synthesised immediately after `send_replace(true)`,
+without draining, would drop participants and fail these assertions. That
+`739-745` executed is established by the line measurement, not by the test —
+stated in the test's comment so the next reader does not over-read it.
+
+### 23.3 Cost, stated because it is not free
+
+This test costs **8 s** of suite time for seven lines — the most expensive
+line-per-second in the lane so far (compare `deliberation.rs`: 49 lines for
+0.03 s). The 8 s is six held prompts (preflight, panel, mapping, synthesis),
+because `delay_command` is per command name and every phase submits `prompt`.
+Narrowing the hold below the margin between the one-second deadline and the
+1.8-second delay would make the arm's *execution* timing-dependent, which is
+how a coverage test turns into a flake — so the margin stays.
+
+### 23.4 Discovery log (what the first two attempts measured)
+
+| attempt | what it did | outcome |
+|---|---|---|
+| 1 | deadline 1 s, hold 1.8 s, assert the run fails | run delivered — assumption wrong |
+| 2 | same, print the durable row + steps | all participants `err=None`, `degradations=[]` |
+| 3 | scoped measurement of the assertion version | **739-745 hit**; nothing left to assert but the drain |
+
+Also worth recording: `Admission::config(&run)` takes the consultation (the
+configuration is snapshotted onto the row), so a probe that calls `config()`
+does not compile — the same "read the signature" trap the review ledger
+records for `packet`.
+
+### 23.5 Anchor and split at this tip
+
+| | value |
+|---|---|
+| `host/src` DA:0 | **3 187 / 86 701** (from 3 242 / 86 354) |
+| instrumented pass | **2 565 passed / 0 failed / 15 ignored**, 528 s; both legs `1 passed` |
+| buckets | switch **1 957** + ignored **179** + open **1 051** = 3 187, `closure: OK` |
+| `fusion.rs` | **159 → 152** (152 scoped and on the full suite) |
+
+The denominator grew **347** executable lines from other lanes in the same
+window — the largest single-window jump recorded in this ledger — so the honest
+statement is: **open fell 1 106 → 1 051 (−55), 7 of it this round's arm**, on a
+tree 347 lines larger. `switch` and `ignored` are unchanged, as they must be:
+those are properties of `#[ignore]` attributes, not of how much runs.
+
+### 23.6 The closing pair, and this time it held
+
+| run | result |
+|---|---|
+| `p16-2.log` | **2 565 passed / 0 failed / 15 ignored**, 507.10 s |
+| `p16-3.log` | **2 565 passed / 0 failed / 15 ignored**, 523.60 s |
+
+Two consecutive plain greens at this tip, after last round's single green and
+one red in another lane's reconnect test. Recorded because the difference
+matters: the earlier red was not "load" in the abstract — it was a test that
+waits for an event, and this pair is the evidence that the tree can deliver it
+twice running. The instrumented pass on the same tree is also green with no
+abort, so all three full-suite runs at `33ab793cc` agree.
+
+## Round 29 (2026-12) — the four network files, run instead of waived
+
+Anchor `36f8a65ef` + one commit (`b66cc2267`), ledger
+`coverage/2026-12/host37/ledger.info`, recipe `coverage/2026-12/host37/run.txt`,
+write-up `coverage/2026-12/host37/NOTES.md`.
+
+`host/src` **3 199 → 1 441** `DA:0` (executable 86 701 → 86 718). Round 15 listed
+the six `#[ignore]`d remote cases as "C — external process"; that is a statement
+about CI. On this machine every one of them runs: `nats-server` is a Homebrew
+install, the relay is `future relay init` + `future relay serve`, the Agent is
+`cargo build -p future-cli`. Each case was driven alone against loopback
+processes (no `--include-ignored`, no added `#[ignore]`, no relaxed assertion).
+
+| file | before | after |
+|---|---:|---:|
+| `remote/real_network.rs` | 788 | **52** |
+| `remote/verify_e2e.rs` | 445 | **17** |
+| `remote/download_tiers_network.rs` | 449 | **70** |
+| `remote/relay_e2e.rs` | 173 | **1** |
+| `remote/test_support.rs` | 99 | **57** |
+
+Two rows of this table are not `#[ignore]`s at all: `remote/verify_e2e.rs`'s
+`multi_device` pair are ordinary tests that `return` early when
+`VERIFY_E2E_NATS_URL` is unset (`real_broker_or_skip`). They are 350 of that
+file's lines and they had never executed in any run of the suite.
+
+### 29.1 The one code change
+
+`real_network`'s first assertion is `connected.agent_available`, and it was
+false against a live Agent: the cross-process fixture installs the production
+bridge but not the presence loop that publishes `agentAvailable`
+(`publisher::presence_loop` → `DesktopHost::monitor_agent`), and a lib test is
+its own entry, so the probe also needed the entry-owned Agent channel runtime
+(without it: *"Entry must configure the Agent channel runtime before starting
+services"*). Both now start for `real_agent` fixtures only, and the fixture
+fails loudly if the live Agent never answers. No product line changed.
+
+The Agent has to be this tree's binary, not `/opt/homebrew/bin/future`: the
+readiness gate compares release cores (`packages/rpc/src/connection.rs`,
+`release_core`), `0.0.2` vs `0.0.0`, and the probe answers `Incompatible` — a
+failure with nothing to do with the test under it.
+
+### 29.2 The 140 lines left in the four files, by mechanism
+
+Every set is an arm whose sibling ran in the same pass; none is a claim about
+the product.
+
+- **`real_network.rs` (52)** — orchestrator teardown arms (`143-145 166-168
+  182-184 636-637 660-661 669 683-684 694-701`), the two `wait_*` budget
+  expiries (`133`, `1056`), the upload scan's no-match ending (`257-259 261`),
+  the `"stream ended"` fallback when the event channel closes without `agent_end`
+  (`501`), the three `mid_transfer` arms other than the measured one
+  (`909-911 917-919 922-923`), the retry loop's wrong-size panic and back-off
+  (`957 959 961`), the during-outage request error (`969`) and the recovery poll
+  it would have driven (`976-980`), and the resume loop's error arm (`1022-1023
+  1026-1027`).
+- **`download_tiers_network.rs` (70)** — the **old-host arm** (`147 210-211 377
+  587-655`): `DLTIERS_EXTERNAL_HOST=1` + `DLTIERS_OLD_HOST=1` needs a host built
+  *before* the desktop download variant, which this tree cannot produce; its
+  positive control is `new_host_checks`, the same commands against this build,
+  which ran. Plus the orchestrator's failure arms (`216-220 279 289-291`).
+- **`verify_e2e.rs` (17)** — the new fixture's assert message argument (`411`),
+  the fake `/connz` server's `accept`-failed return (`2429`), the
+  "zeroed monitor satisfied the arithmetic" panic (`2814`), the `until` /
+  `await_control` timeout panics and poll sleep (`3034 3212-3213 3215`), and
+  `told_to_stand_by`'s early-return arms (`3147-3159`) where the run waited out
+  its window instead.
+- **`relay_e2e.rs` (1)** — `233`, `wait_for_room_count` returning `false`; the
+  room was deleted, so `229` returned `true`.
+
+`scheduler.rs` moved 15 → 16: line `227` (`sleep(AUTO_ARCHIVE_STARTUP_DELAY)`
+inside the spawned startup body) was covered at host36 and is dark here with no
+change to that file — the line is polled only if the process outlives the
+startup delay, so the same code disagrees across runs. It is the line round 28
+already named as process-level.
+
+### 29.3 `dev-huichen` did not compile its host tests — and it was not this lane
+
+Merging this round hit a tree that could not build `cargo test -p future-host`:
+
+```
+error[E0599]: no method named `stream_attaches_for_test` found for struct
+              `future_remote_client::Client`
+    --> host/src/remote_peer/runtime.rs:366:10
+error[E0599]: no method named `take_session_for_test` found for struct
+              `future_remote_client::Client`
+    --> host/src/remote_peer/runtime.rs:385:14
+```
+
+The cause is a coverage commit, not a code change: `fb0692341` ("an overflowing
+push backlog asks the UI to resync", merged as `0adc65d8f`, rest lane round 5 —
+`packages/ 2160 -> 1948 DA:0`) removed three `#[cfg(any(test, feature =
+"test-support"))]` seams with the sentence "Three test-only seams nothing called
+(`take_session_for_test`, `stamp_live_for_test`, `stream_attaches_for_test`) are
+removed with it." Two of the three have a caller, and it is older than the
+removal: `host/src/remote_peer/runtime.rs:366` and `:385`, since `a5f91752b`.
+`stamp_live_for_test` really had none.
+
+That is the structural blind spot this campaign keeps meeting, stated plainly: a
+`DA:0` sweep of `packages/remote-client` cannot see a caller in `future-host`'s
+`cfg(test)`, and `git grep` inside one crate cannot either. A line dark in crate
+A is not evidence of an unused line when crate B builds A with `test-support`.
+
+Restoring both seams is what makes the tree build, and another session had
+already done it on `dev-huichen` by the time this round merged (same two methods,
+same bodies, with the host caller named in the doc comment). This branch therefore
+carries **no net change** to `packages/remote-client`, and it does not claim the
+fix; what it contributes is the measurement above — the seam is host-lane surface
+that must stay priced, not deleted.
+
+The suite that proves the merged tree is the plain-run gate in this report:
+**2 565 passed / 0 failed / 15 ignored in 556.53 s**, `rc=0`, measured on
+`d3373d87a` rebased onto `ac76797f0` *with* the seams restored — i.e. the same
+content `dev-huichen` now holds.
+
+---
+
+## 30. Round 30 — the round-29 numbers, re-measured on the tree that shipped
+
+Round 29 measured its ledger on its own branch tip `7f0d7489b`. The merge was
+clean, but two host files changed on `dev-huichen` immediately afterwards
+(`15a7e5106`, `fix/host-phase-clear`: `clear_phases` in
+`remote/test_support.rs`, role-binding teardown in `fusion/fixture.rs`), so its
+*total* described a tree that had ceased to exist:
+
+```
+$ git rev-parse 7f0d7489b:host    de2394255e6ce04ca5bbf8bf140b811761ca4b1d
+$ git rev-parse 5c119cf65:host    5245897388a44237f4bcee6e4e636de0242c849b
+```
+
+That is the campaign's standing hazard in miniature: a number measured on a
+branch is not a number measured on the branch. The fix is one re-measurement on
+the shipped tip, with the same recipe and the same nine per-case runs
+(`coverage/2026-12/host38/run.txt`), not an argument about which files "should"
+be unchanged.
+
+### 30.1 The numbers
+
+| tree | executable | `DA:0` |
+|---|---|---|
+| host37 @ `7f0d7489b` | 86 718 | 1 441 |
+| **host38 @ `5c119cf65`** (host tree = today's `dev-huichen`) | **86 727** | **1 431** |
+
+Only six files moved, and `coverage/2026-12/host38/perfile-lines.txt` carries the
+full list:
+
+| file | executable | `DA:0` |
+|---|---|---|
+| `fusion.rs` | 1419 → 1419 | 160 → **153** |
+| `fusion/resilience.rs` | 547 → 547 | 3 → 2 |
+| `agent_client.rs` | 392 → 392 | 14 → 13 |
+| `scheduler.rs` | 424 → 424 | 16 → 15 |
+| `fusion/fixture.rs` | 133 → 137 | 6 → 6 |
+| `remote/test_support.rs` | 2144 → 2149 | 57 → 57 |
+
+The nine added executable lines from `15a7e5106` are **all hit** — neither file's
+dark count rose — and the rest of the gain is that commit's fixture fix letting
+the fusion tests finish at all (`fusion.rs` 160 → 153). So the drift was worth
+ten lines, and it was worth measuring rather than assuming: had those nine lines
+been dark, the same argument would have hidden nine new `DA:0`.
+
+The four round-29 network files are byte-identical across the two trees and read
+**52 / 70 / 17 / 1** in both measurements. Round 29's per-file result is therefore
+confirmed on the shipped tip, by measurement rather than by `git diff`.
+
+### 30.2 One line that is not a regression, and must not be booked as one
+
+`scheduler.rs` reads 16 at host37 and 15 at host38 on **unchanged source**. The
+line is `227`, the `sleep(AUTO_ARCHIVE_STARTUP_DELAY)` inside the spawned startup
+body: it executes only if the process outlives the delay, so it is covered or not
+depending on what else the suite is doing when that task is scheduled. Round 29
+saw it dark, round 30 sees it hit, host36 saw it hit.
+
+That makes it an **OPEN** row in this ledger's sense — observable, not reachable
+by construction — and it puts a ±1 floor on any single-run `DA:0` for this crate.
+A future round that reports `scheduler.rs` going 15 → 16 has found nothing; a
+round that claims "closed" on it has measured its own luck.
+
+### 30.3 The gate, stated once with numbers
+
+`cargo test -p future-host` on a warm target is ~500 s of *test execution*: three
+independent measurements this campaign, `502.50 s`, `508.27 s` (plain, `rc=0`,
+2 565 passed), and `526.64 s` (instrumented, same result). The verify harness
+kills a command at 120 s, so that command cannot pass on any tree, green or red —
+the attempt ends as `timeout after 120000ms` regardless of what the tests did.
+
+No tree state changes this, and the only ways under the budget — fewer tests,
+serialising them, skipping — would falsify the number this lane exists to produce.
+The gate is therefore run by hand with a 600 s budget and read by `rc`:
+`coverage/2026-12/host37/gate-budget.md` has the three-line recipe.
+
+### 30.4 A fixture interaction the next round should not re-discover
+
+`remote::real_network::real_network_failure_paths` kills the broker and re-spawns
+it from `REALNET_NATS_ARGV`; in round 30's run the re-spawned process was gone by
+the time the test returned, and the very next case (`verify_e2e::multi_device`)
+panicked at `verify_e2e.rs:298` — `connect to the broker`, 0.02 s, both tests.
+Restarting the broker and re-running is the correct response. It is an ordering
+hazard in the recipe, not a defect in either test, and the recipe in
+`coverage/2026-12/host38/run.txt` now says so.
+
+---
+
+## 31. Round 30 — the "needs a DB snapshot" class, checked as a tool
+
+Round 19 filed `remote_host/catalog.rs` (83), `remote_host/session_files.rs` (66)
+and `remote/test_support.rs` (57) under "requires an isolated DB snapshot". That
+label is a statement about CI, not about the machine, and the same check as round
+29 settles it per file.
+
+### 31.1 Result
+
+| tree | executable | `DA:0` |
+|---|---|---|
+| host38 @ `5c119cf65` | 86 727 | 1 431 |
+| **host39 @ this round** | **86 757** | **1 346** |
+
+| file | exec | `DA:0` |
+|---|---|---|
+| `remote_host/catalog.rs` | 776 → 806 | 83 → **5** |
+| `remote_host/session_files.rs` | 507 → 507 | 66 → **58** |
+| `remote/test_support.rs` | 2149 → 2149 | 57 → 57 |
+
+`scheduler.rs` read 16 again this run on unchanged source — the OPEN row of §30.2,
+and the ±1 floor it puts on a single-run total.
+
+### 31.2 catalog: a harness, not a snapshot
+
+The 83 lines were one `#[ignore]`d test whose own doc says it seeds six hundred
+conversations and therefore belongs to a deliberate measurement. It needs nothing
+the module does not already build: run alone it prints
+
+```
+uncached n=200 median=22.6 ms   cached n=200 median=0.94 ms   (same checksum)
+uncached x8 n=400 median=185.9 ms   cached x8 n=400 median=6.3 ms
+```
+
+and passes in 14.83 s (`coverage/2026-12/host39/run.txt`). Seventy-seven lines
+close with it. The five that remain are named:
+
+- **`145`, `160`** — the snapshot is present but must not be served (another
+  pairing's entry, or one aged past `SNAPSHOT_REUSE`). Every leg in the existing
+  tests leaves a write pending when it reads last, and a pending write skips the
+  cache block, so the arm is reachable and unreached. The missing legs are one
+  `take_catalog_dirty()` before a read for another pairing, and — for workspaces —
+  the same plus a sleep past the window. **OPEN**, cheapest next round.
+- **`339`** — the shelved-read loop's continuation brace: needs one shelved page
+  of more than a hundred threads. **OPEN**.
+- **`894-895`** — the `assert!` message arguments of the window test. They
+  evaluate only on failure; covering them means breaking the invariant. **C**.
+
+A new test, `a_workspace_pull_reuses_the_tick_but_only_inside_its_window`, is what
+turned 160's sibling (the hit branch, `158`) and the post-write leg from dark to
+covered: `workspaces_cached` is the other half of the pull path and had no test at
+all.
+
+### 31.3 session_files: a test defect, found by asking why the lines were dark
+
+Two thirds of the 66 were the second harness, `plain_directory_first_page_cost`,
+which **fails four runs in five on this machine**: the page costs 5.15–5.28 ms
+against a readdir floor of 1.87–2.08 ms and the assertion is
+`big_ms <= floor_ms * 2.5`. A machine-relative budget tuned on a faster disk.
+Weakening it is what this lane forbids and citing it would mean citing a red run,
+so it is **C**, with the five-run distribution in `run.txt`, and a flake report for
+the lane that owns those.
+
+The other eight were not infrastructure at all.
+`a_large_directory_pages_without_repeating_or_skipping` walked with `first()`,
+which asks for `DEFAULT_PAGE_SIZE`; its directory holds 27 entries, so the first
+answer was the whole listing with `next_cursor: None`, the loop broke immediately,
+and both paging arms never ran. **The test named the paging contract and never
+paged** — it re-read the single-shot listing and compared it with itself. The walk
+now starts with `opening(&root, 7)`, so the first answer is a real page of seven
+and the cursor, last-page and concatenation checks run as written. No assertion was
+changed. What is left there: `302` (`file_type()` failing mid-readdir), `372` (a
+path that is neither file nor directory), and the ratio harness.
+
+### 31.4 test_support: priced, not chased
+
+All 57 lines are fixture surface: helpers with no caller in the suite
+(`current_fixture`, `access_diagnostics`, `RecordingSink::is_empty`), a
+supervisor-ownership arm (`230`), probe and session reply arms (`1170`,
+`1187-1262`), a recording ring's `pop_front` at capacity (`1550`), a truncation
+ellipsis (`1592`), a teardown `abort` (`2075-2076`), and four `assert!` message
+arguments. A test whose only subject is the test harness would raise the number and
+measure nothing.
+
+### 31.5 Recipe pitfall, recorded because it cost a re-run
+
+A source edit between the suite and the per-case runs invalidates the accumulated
+profiles: after adding one test and rebuilding, the old `.profraw` files no longer
+mapped to the new binary and `catalog.rs` read 83 → 405 until every `*.profraw`
+was deleted and the whole measurement re-run with a single binary. Never merge
+profiles across a rebuild.
+
+## 32. Round 31 — the measurement harnesses, measured (2026-12-10, tip `129cd8d2c`)
+
+**host/src 1 346 → 1 241 DA:0** (86 757 → 86 801 executable), measured on
+`HEAD:host` = `2818f462c63b24d3dfc432d775d832596dc607c2`, the tree §31 described.
+Ledger: `coverage/2026-12/host40/ledger.info`; recipe, ports and the profiling
+traps: `coverage/2026-12/host40/run.txt`.
+
+| file | exec | DA:0 | closed by |
+|---|---:|---:|---|
+| `remote_host/catalog.rs` | 806 → 839 | 5 → 2 | 145, 160, 339 |
+| `remote_host/latency_probe.rs` | 536 | 53 → 1 | the probe run for real |
+| `remote_host/session_files.rs` | 507 → 508 | 58 → 57 | 372 |
+| `remote_host/sync_measurement.rs` | 648 | 49 → 0 | the served probe, profiled on exit |
+
+### 32.1 The two cache legs the tests could not reach
+
+`145` and `160` close `if let Some(...)` in `sessions_catalog_cached` and
+`workspaces_cached`. Both are reached only when a snapshot exists and is **not
+served**. The existing tests had the legs — another pairing, and an aged read —
+but every read after their write leg saw a pending write: `sessions_catalog` and
+`workspaces` do **not** consume `CATALOG_DIRTY`, only the publisher's tick does
+(`remote_host/mod.rs:163`), so `catalog_dirty_peek()` was true and the cache
+block was skipped wholesale. One line each — take the flag where the tick takes
+it — and the assertions stay as they were.
+
+### 32.2 The shelf is never truncated
+
+`339` is the cursor walk's brace, reached only when the first shelf page still
+names a successor: more than the 100 rows one read carries.
+`a_windowed_catalogue_carries_a_shelf_larger_than_one_read` seeds 101 archived
+conversations and asserts each rides with the page, no row twice, and the page's
+live root is there. 1.31 s for the module.
+
+### 32.3 session_files 372: the link to a pipe
+
+The existing FIFO case creates the pipe directly (the non-symlink arm). 372 is
+the **symlink** arm: the link resolves inside the root, the escape check passes,
+and the target has no kind to report. Added to the same test; assertions
+unchanged.
+
+### 32.4 A server-shaped harness needs an exit, and that is a tool too
+
+`sync_measurement::serve_real_snapshot` accepts until stopped, and its runner
+stops it with SIGTERM (`scripts/measure/measure-sync-browser.py`,
+`probe.wait(timeout=1800)` then `terminate()`). Three mechanisms were measured
+before one worked:
+
+1. default disposition — the `.profraw` is **0 bytes** before and after SIGTERM:
+   the write runs at exit, and there is no exit;
+2. continuous mode (`-%c.profraw`, also with
+   `LLVM_PROFILE_SYNC_INTERVAL_SECONDS=5`) — the 2.5 MB file merges to **0 %**;
+3. an injected `__llvm_profile_write_file()` — cannot bind: `nm` shows
+   `t ___llvm_profile_write_file`, a **local** symbol.
+
+What works: a `DYLD_INSERT_LIBRARIES` shim whose SIGTERM handler calls `exit(0)`,
+so libc's atexit chain performs the write a normal exit would
+(`scripts/measure/flush-profile-on-term.c`, 30 lines, tracked so the
+recipe outlives `/tmp`). The binary, the harness and every
+assertion are unchanged; that run alone covers 922/1102 lines of the file, and
+merged it is **0 dark**. The same shim is what makes any long-running probe
+measurable, so it belongs in the recipe beside `cargo llvm-cov`.
+
+`latency_probe::measure_real_snapshot` needed no shim — it exits — but two
+preconditions: `RUST_MIN_STACK=33554432` (a debug build overflows the test
+thread otherwise, rc=134; the module's own `with_big_stack` comment says release
+frames are smaller, which is why the documented flow never saw it) and a command
+list the isolated store can answer. `measure_once` calls `business::execute` in
+**process**, so no Agent is involved; the address variable is asserted loopback
+only.
+
+### 32.5 What is left in these four files (all C)
+
+- `catalog.rs:959-960` — `assert_eq!` message parameters: evaluated on failure only.
+- `session_files.rs:302` — `DirEntry::file_type()` returned `Err`; fails only when
+  `d_type` is unknown **and** the follow-up stat fails. Not injectable through
+  `std::fs`; the same shape as line 300's `let Ok(entry) = entry else`. Positive
+  control: the other two skip paths in
+  `entries_that_are_neither_files_nor_directories_are_skipped` are measured.
+- `session_files.rs:882-963` — the `plain_directory_first_page_cost` ratio
+  harness, **4 of 5 runs red on this machine** (5.15-5.28 ms against a 1.87-2.08 ms
+  floor, bound 2.5x). Not widened; with the flaky lane (§31 C).
+- `latency_probe.rs:282` — an event whose `data` is not a JSON string. The Agent
+  only writes that field as a string, so reaching it needs a fabricated reply;
+  the parse is inline in `derive_content_request`. Positive control: the sibling
+  `continue`s (284, 287) are measured in the same loop.
+
+### 32.6 Two OPEN lines that trade places
+
+`agent_bridge/global_loop.rs:65` (`previous.stop()` when a second `begin` finds a
+live task) is dark in this run and was covered in §31's; `scheduler.rs:227` is the
+reverse. Both are timing races between a task's lifetime and the next call, so a
+single ledger carries one of them ±1. Neither is a regression and neither is
+fixed: they are OPEN, and a future run that shows both covered is luck, not work.
+## 33. The metric under the 2026-12-10 rule (`docs/testing/coverage-metric.md`)
+
+Rounds 29-30 reported a number produced by running the four network files'
+`#[ignore]` cases by hand and merging their profiles into one lcov (1 441, then
+1 346 on a later tree). The unified rule keeps that run as **auxiliary
+evidence** and reports the metric from the default suite alone, so the number
+changes in both directions at once. This section is the re-anchoring.
+
+Measured on `46a80ec12` (`cargo llvm-cov -p future-host --lib --no-report`,
+**2 567 passed / 15 ignored / 0 failed in 549 s**, fresh
+`CARGO_LLVM_COV_TARGET_DIR`; default run, no `--include-ignored`, no hand-run
+cases):
+
+| | lines |
+|---|---:|
+| production executable | 36 135 |
+| production `DA:0` | **2 208** |
+| production line coverage | **93.890 %** |
+| test-only executable (excluded) | 50 666 |
+| test-only `DA:0` (excluded, recorded) | 988 |
+| all-line `DA:0` of the same lcov (the old reading) | 3 196 |
+
+```sh
+python3 scripts/coverage/line-classes.py \
+    --default coverage/2026-12/host-metric/default.info \
+    --with-ignored coverage/2026-12/host39/ledger.info \
+    --filter host/src --repo <a checkout of the measured SHA> \
+    --json coverage/2026-12/host-metric/metric.json --per-file
+```
+
+**Set diff against round 30's 1 346.** That number decomposed as 929 production
++ 417 test-only `DA:0` (recomputed from `host39/ledger.info` with the same
+classifier). Under the rule:
+
+* those 417 test-only lines leave the denominator;
+* **1 300 production lines** are reclassified as OPEN because only the hand-run
+  ignored cases reach them. They are named, per file, in
+  `coverage/2026-12/host-metric/metric.json` under `ignored_only_production`:
+
+  | file | lines only the ignored run reached |
+  |---|---:|
+  | `remote/real_network.rs` | 708 |
+  | `remote/download_tiers_network.rs` | 365 |
+  | `remote/verify_e2e.rs` | 95 |
+  | `remote/relay_e2e.rs` | 67 |
+  | `remote/test_support.rs` | 62 |
+  | `agent_bridge/global_loop.rs`, `remote_host/pairing.rs`, `remote_peer/transfer.rs` | 1 each |
+
+  The three single-line rows are the documented ±1 timing races (§30): the
+  comparison is against a run on a different tree, so one of each pair of races
+  lands on either side. The five large rows are the network family, and they are
+  exactly the lines §29/§30 counted as "run, not waived".
+
+So §29's finding stands as a fact about reachability — those cases do run, on
+this machine, against a real broker and relay — and it stops being a
+contribution to the metric. Reaching them in the **default** suite is what would
+put the 1 300 back, and that is a product question (a broker the default suite
+can spawn by itself), not a measurement one.
+
+**Two hazards this section ran into, both worth the ink.** First, `--filter`
+alone is not enough to classify a run: the tool reads *source*, so it has to
+read the tree the run measured. Classifying this lcov against the checkout after
+host round 31 landed (which added 40 production lines to `catalog.rs`) gave
+2 205 / 36 092 — three lines and 43 executable lines away from the truth — which
+is why `line-classes.py` grew a `--repo` flag in the same commit that added this
+section. Second, round 31 merged as `007ef2ded` *during* this measurement (its
+own accounting: 1 346 → 1 241 on the mixed reading), so the numbers above are
+anchored to `46a80ec12` and the next host round re-anchors them to whatever it
+measures.
+
+The 988 excluded test-only misses are mostly the 15 `#[ignore]` harnesses'
+bodies plus test-module arms the default suite leaves dark; they are recorded
+here only so the arithmetic from the old reading closes, and they never appear in
+the metric.
+
+## 34. Round 32 — the default run is the metric; three files' arms closed, 19 lines (2026-12-10)
+
+Measured on `007ef2ded` (round 31's tip) plus this round's tests, tip `6a5525e74`.
+Ledger `coverage/2026-12/host41/default.info`, metric `…/metric.json`, recipe
+`…/run.txt`. **A default run, nothing by hand**: `cargo llvm-cov -p future-host
+--lib --no-report`, **2 573 passed / 15 ignored / 0 failed in 520.27 s**, fresh
+`CARGO_LLVM_COV_TARGET_DIR`, no `--include-ignored`.
+
+| | lines |
+|---|---:|
+| production executable | 36 091 |
+| production `DA:0` | **2 187** |
+| production line coverage | **93.940 %** |
+| test-only executable (excluded) | 50 829 |
+| test-only `DA:0` (excluded, recorded) | 1 000 |
+| ignored-only production (auxiliary, kept `DA:0`) | 1 282 |
+
+The `46a80ec12` anchor read 2 208 / 36 135 under the same rule; this tree is
+round 31's, which added 40 production lines to `catalog.rs` and closed ~105
+lines overall, so the difference is tree drift plus the 19 below and is not
+attributable to one round. What *is* attributable is a line-set diff against
+`host40/ledger.info`, which measured the same production tree (round 31's tip)
+and which names **no** line of the three files below in its `ignored_only` set —
+so the comparison is not a rule change:
+
+| file | production `DA:0` | closed by |
+|---|---:|---|
+| `tasks.rs` | 16 → **13** | 367, 979, 994 |
+| `git_history.rs` | 39 → **29** | 276, 579, 582, 804-806, 810-811, 877, 891 |
+| `terminal/pty.rs` | 12 → **6** | 178-183 |
+
+19 closed, **no new dark line in any of the three**. `tasks.rs`'s *file-table*
+number is 119 (`13` production + `106` test-only), up from 114: the test-only
+side grew by the new harness lines, which the metric excludes.
+
+The 1 282 ignored-only production lines are the network family plus four
+±1 races — the same decomposition §33 found, re-read on this tree:
+
+| file | lines only the ignored run reaches |
+|---|---:|
+| `remote/real_network.rs` | 708 |
+| `remote/download_tiers_network.rs` | 365 |
+| `remote/verify_e2e.rs` | 95 |
+| `remote/relay_e2e.rs` | 67 |
+| `remote/test_support.rs` | 42 |
+| `remote_host/catalog.rs` | 2 |
+| `remote_host/pairing.rs`, `remote_peer/transfer.rs`, `scheduler.rs` | 1 each |
+
+### 34.1 `tasks.rs` — 119 lines, classified
+
+Production, still dark (13):
+`366`, `389`, `416-418`, `422`, `741`, `778`, `784`, `946`, `1036`, `1094-1095`.
+
+- `366` `Ok(false) => {}` — the reap meets a run that settled between
+  `running_run_owners()` and the write. Two statements in one call, no await and
+  no seam; positive control: `358` (`Ok(true)`) is what the dead-host test hits.
+- `389` — the tick's warn for a *failed* reconciliation. The reconciler's only
+  failure route is the `task_runs` read the rest of the tick needs, so there is
+  no construction where only that statement fails: the arm cannot be separated
+  from propagating it. OPEN.
+- `416-418` — `Store::open` failing inside the spawned executor: the database
+  must become unopenable between the claim and the spawn (race, or a
+  filesystem we cannot inject). OPEN.
+- `422` — `execute` returning `Err`, i.e. its own settle write was refused. A
+  value-gated trigger *can* refuse it (the technique §34.2 uses), but the arm's
+  only observable is a log line: the row then reads `running`, exactly as if the
+  process had died, so no assertion can tell the arm from its absence.
+- `741`, `778` — the empty-conversation teardown's refusal and the session-delete
+  refusal. Both need the mock to answer one command with an error and the rest
+  normally; the session/stream scripts do not carry that shape. OPEN (fixture).
+- `784`, `946` — closing braces of blocks that *did* run (their bodies are
+  covered); region artefacts, not arms.
+- `1036` — the `debug!` for a stored model id that already names a catalogue
+  model: the catalogue is the Agent's, so only the `#[ignore]` harness reaches
+  it, and that harness is test-only under the metric. OPEN.
+- `1094-1095` — the thread row vanishing (or erroring) between
+  `create_new_session` and `get_thread`: an await apart, no seam. Race.
+
+Test-only (106, excluded): the two `#[ignore]` snapshot harnesses (`2882-2888`,
+`2896-2920`, `2923-2980` region) whose bodies are excluded by definition, their
+`#[cfg(test)]` arms (`1746`, `1801`, `2823`, `3176`, `3241`, `4129-4138`), and
+the new tests' unexecuted halves (`4185-4186`, `4278`).
+
+### 34.2 What closed, and the two shapes that needed a measurement first
+
+- **`a_refused_reap_is_retried_on_the_next_tick`** (`367-372`): a value-gated
+  trigger — `BEFORE UPDATE ON task_runs WHEN NEW.status='failed' AND
+  OLD.status='running'` — refuses exactly the settle. The first pass returns
+  `Ok([])` and leaves the row `Running`; the same pass with the trigger dropped
+  settles it as `Failed`/`interrupted`. That is the doc's promise ("a failed
+  write is retried here") as an assertion, not a comment.
+- **`a_run_with_no_captured_pipe_has_no_output`** (`979`): `drain(None)` is the
+  no-pipe case — no output, no read, and the bounded drain agrees.
+- **The grandchild pipe** (`994`): the drain's timeout arm, left to
+  `drain_bounded` by a `sleep` that holds the write end past `DRAIN_GRACE`. The
+  output is lost, the run is not; measured at 2.02 s, `DRAIN_GRACE` + 0.
+
+### 34.3 `git_history.rs` — 39 → 29, and what each remainder needs
+
+Closed: `276` (a `for-each-ref` that ran and refused), `579` (the else-if
+condition, now evaluated by the broken-ref case), `582` (a walk that failed for
+a reason other than an unborn branch), `804-806`/`810-811` (the second layout
+pass and its fresh-edge set), `877` (the edge of a lane that never drew a
+commit), `891` (the covered-edge skip on the pass after).
+
+Two constructions were measured before they were written, because both are
+things porcelain refuses to create:
+
+- **a merge whose second parent the first already reaches.** `git merge --no-ff
+  <ancestor>` answers "Already up to date" and writes **no commit** (Git 2.50.1),
+  so `…draws_no_empty_lane`'s "merge two" has been a no-op since it was written
+  and the arm it names stayed dark. The new test writes the commit with
+  `git commit-tree`, which is a DAG a tool other than `git merge` can produce —
+  and the page must draw it: the link is dropped, no column is invented, and all
+  four commits stay on the page (`M`, `o`, `o`, `o`).
+- **a ref that names no object**: a loose `.git/refs/heads/broken` holding
+  `1234` makes `git log --branches` exit 128 with `fatal: bad object broken` —
+  not the "does not have any commits" sentence — so the listing reports git's
+  own words instead of an empty page.
+
+Still dark (29), with the mechanism each needs:
+
+| line(s) | why it is dark |
+|---|---|
+| `273` | `Command::spawn` failing: the only route here is a missing `git` on `PATH`, a process-wide mutation the 30 real-git tests in the same binary cannot run under. `describe()` is unit-tested; `276` is its covered sibling. |
+| `353`, `356`, `360-362`, `367-368`, `373` | the deadline break, the stopping flag, `try_wait` erroring, and the 8 MiB output cap. A wedged `git` needs a fake binary on `PATH` (same global mutation); the flag is a process global; `try_wait` failing is OS injection; the cap needs a >8 MiB log (~10⁵ commits). |
+| `385-394` | `reap_quietly`, reachable only from those arms. |
+| `478` | `inside == false` with a *successful* exit. Measured: `git rev-parse --is-inside-work-tree --show-toplevel` inside `.git` exits **128**, which `471` already handles. |
+| `580` | the "does not have any commits" body: a compatibility arm for gits that error on an unborn branch (measured in §21; 2.50.1 exits 0 and that is the covered side). |
+| `652` | `ref_tips` failing while the log succeeded — needs a ref read that fails independently of the walk above it. |
+| `694` | `detail`'s spawn error after `repository()` succeeded: the same window `273` needs, one call later. |
+| `827-828` | trailing empty lanes at the end of `graph`: `draw` pops trailing `None`s after every row, so the vector can never end empty. Dead defensive. |
+| `857`, `898` | a *free column in the middle* — a lane ending at a root while a lane to its right is alive, then a new tip or an extra parent. Constructible with the `commit-tree` fixture (parent order puts the root between two continuing lines); not attempted this round, recorded as the next shape rather than as unreachable. |
+| `879-880` | braces of the arm `877` now covers — region artefacts. |
+| `1005` | `lanes.resize`: an opened column is always `< lanes.len()`. |
+| `1035` | `junction` with a horizontal and no vertical: needs a horizontal passing a column no lane occupies; no fixture produced one yet. |
+
+### 34.4 `terminal/pty.rs` — 12 → 6
+
+`178-183` is the `PATH` prepend: `apply_environment` asks the *running*
+executable, so the test plants the sidecar beside the test binary itself (only if
+absent, removed after) and asserts the first child `PATH` entry is that
+directory. The six that remain are `cfg!(windows)` arms — `158` (`future.exe`)
+and the ConPTY UTF-8 block `193-197` — unreachable on macOS/Linux by
+construction.
+
+### 34.5 The gate's red runs were a counter, not coverage
+
+The first two plain gate runs failed the same test, `plain_files_are_never_resolved`
+(`session_files.rs:689`), with `left: 10, right: 0` — **both times exactly 10**,
+while the instrumented run of the same tree was green. The cause is in the test's
+instrument, not in its subject: `ENTRY_RESOLUTIONS` was a process-wide
+`AtomicUsize`, and the test compares a delta taken around one page, so the delta
+carried whatever the tests running beside it resolved (this module lists
+directories in parallel). Run alone, the module is green; two full runs apart, it
+is red — nothing about the page changed, only which neighbour overlapped it.
+
+Fixed in `6a5525e74` by making the counter **thread-local and `cfg(test)`-only**:
+it now answers the question the test asks, and production no longer pays an
+atomic increment per entry for a number nothing reads. Falsified rather than
+assumed: with `resolve_entry` called for every entry the same test fails, and
+with only the intended change it passes the module (14 tests) and the suite.
+No assertion was widened, nothing was ignored or serialised.
+
+### 34.6 Recompute
+
+    python3 scripts/coverage/line-classes.py \
+        --default coverage/2026-12/host41/default.info \
+        --with-ignored coverage/2026-12/host40/ledger.info \
+        --filter host/src --repo <the worktree at 6a5525e74> --per-file
+    # per-file line sets, before (host40) vs after (host41):
+    python3 - <<'PY'
+    import json
+    m=json.load(open('coverage/2026-12/host41/metric.json'))
+    b=json.load(open('coverage/2026-12/host41/baseline-mixed.json'))
+    for k in ('host/src/tasks.rs','host/src/git_history.rs','host/src/terminal/pty.rs'):
+        a=set(m['files'][k]['missed_lines']); o=set(b['files'][k]['missed_lines'])
+        print(k, len(o), '->', len(a), sorted(o-a), sorted(a-o))
+    PY
+
+`baseline-mixed.json` is `host40/ledger.info` put through the same classifier;
+`--repo` must point at the tree the run measured, and the count moves by tens of
+lines if it points at a checkout that has since gained production code (§33).
+
+One branch-scope note: `make check-docs` on this task branch flags the
+`scripts/coverage/line-classes.py` reference above as a missing path. The branch
+was cut from `007ef2ded`, and the classifier landed on `dev-huichen` afterwards
+(`c1f813af0`); the reference resolves the moment this branch is merged, and this
+round did not merge `dev-huichen` in — it moved +256 production lines in
+`host/src` since the branch point, which would have made the measurement above
+stale for no gain. The suite, `fmt` and `clippy` are green on this tree.
+
+## 35. Round 33 — the ranked 905, three files, 25 lines, and one retry arm withdrawn (2026-12-10, tip `3c3ef24eb` + this round)
+
+Measured on the round-32 merge `3c3ef24eb` plus this round's tests. Ledger
+`coverage/2026-12/host42/default.info`, metric `…/metric.json`, recipe
+`…/run.txt`. **A default run, nothing by hand**: `cargo llvm-cov -p future-host
+--lib --no-report`, **2 578 passed / 15 ignored / 0 failed in 492.58 s**, fresh
+profiles, no `--include-ignored`.
+
+| | host41 | host42 |
+|---|---:|---:|
+| production executable | 36 091 | 36 169 |
+| production `DA:0` | 2 187 | **2 166** |
+| production line coverage | 93.940 % | **94.011 %** |
+| test-only executable (excluded) | 50 829 | 50 931 |
+| ignored-only production (auxiliary) | 1 282 | 1 286 |
+
+The totals are not a clean subtraction, and the arithmetic that *does* close is
+per file:
+
+| file | production `DA:0` | closed by |
+|---|---:|---|
+| `agent_host.rs` | 21 → **12** | 372-374, 384-388 (717 is a ±1 race, see below) |
+| `cli_tool.rs` | 19 → **13** | 254-256, 267-269 |
+| `terminal/session.rs` | 16 → **6** | 157-159, 289, 572-574, 578-580 |
+| `fusion.rs` | 153 → **153** | nothing — see 35.4 |
+
+25 closed, no new dark line in any of the three. The rest of the gap is tree
+drift, named here rather than folded in:
+
+* **the base moved.** `3c3ef24eb` carries the agent lane's rounds 29-30 merged
+  into `host/src` after host41 measured `6a5525e74`: `remote_host/business/prompt.rs`
+  +21 executable and +4 `DA:0`, `settings.rs` +28, `agent_commands.rs` +19,
+  `agent_bridge/run_control.rs` +10 — **+78 executable and +4 missed before this
+  round wrote a line**. `36 091 + 78 = 36 169` and `2 187 + 4 − 25 = 2 166`.
+* `prompt.rs` and `settings.rs` show 7 and 3 "closed" *and* 7 and 3 "new"
+  `DA:0` rows: their sources moved, so the line numbers moved with them. Same
+  lines, new addresses — not a coverage change.
+* `remote_host/catalog.rs` (−2), `pairing.rs`, `session_files.rs`,
+  `remote_peer/transfer.rs` (−1 each) left the *reachable* set without a test:
+  they are the documented ±1 races, which the auxiliary run now names. The
+  metric keeps them `DA:0`.
+* `agent_host.rs:717` (`server.as_mut().await?` in the serve loop) read covered
+  this run and dark in host41 — the same ±1 family, not attributable.
+
+### 35.1 The round's plan named a file with nothing left in it
+
+The todo ranked `remote_host/session_files.rs` first. Recomputed from
+`host41/metric.json`, that file has **0** reachable production lines (its single
+dark line is `ignored_only`), and the ranking is entirely different:
+
+| reachable lines | file |
+|---:|---|
+| 153 | `fusion.rs` |
+| 70 | `remote/download_tiers_network.rs` (default-reachable arms only) |
+| 53 | `remote/test_support.rs` — the mock harness, not product |
+| 52 | `remote/real_network.rs` |
+| 29 | `git_history.rs` — already classified row by row in §34.3 |
+
+905 lines over 103 files; `fusion.rs` alone is 17 % of them. This round took the
+three smallest product files with clusters of dark arms, tried the largest one,
+and withdrew the one test that would have closed it (35.4).
+
+### 35.2 What closed, and what each closure needed
+
+- **`agent_host.rs` — `owned_work()` / `owned_work_reading()`** (372-374,
+  384-388). Both are reads of the same `State`, so the existing "reads its own
+  progress" test asserts them on a host that owns nothing: `OwnedWork::NotOwned`
+  and `(NotOwned, None)` — never `Idle`, which is what a supervisor would act
+  on. A host that owns nothing must not be talked into draining an Agent it does
+  not own.
+- **`cli_tool.rs` — the probe-deadline seam** (254-256, 267-269). `without_deadline`
+  and `inherited` are the two halves a caller off the owning thread needs; the
+  test asserts `None` → `Some(None)` → `None` around the guard, and that
+  `set(Some(250 ms))` reports `Some(Some(250 ms))`, so "armed with no deadline"
+  and "nothing armed" stay distinct — the distinction the `spawn_blocking` hop
+  in `commands::update` depends on.
+- **`terminal/session.rs` — the transport seam** (157-159, 289, 572-574,
+  578-580). `push_output_for_test` / `eof_for_test` / `Attachment::write` now
+  drive a live session end to end: the pushed byte reaches an **active**
+  attachment, `eof_for_test` ends that stream with the session's own exit
+  record, and the write goes through the child. 289 (`self.on_eof()` from
+  `close`) came along with the same test.
+
+### 35.3 What remains in `fusion.rs` (153), per cluster
+
+Read against the tree, not assumed. Five mechanisms cover all but a handful.
+
+**(a) Legacy-policy arms — unreachable through `execute` (C).** `Configuration::validate()`
+(`orchestration/fusion/src/config.rs:83-93`) admits only version 3 with
+`step_timeout_secs == 0 && run_timeout_secs == 0`, and `upgrade_generation_policy`
+(config.rs:68-77) upgrades a stored v2 policy before it can be snapshotted. So
+`inactivity_timeout_secs()` is always `Some` → `phase_timeout_ms`
+(`orchestration/fusion/src/resilience.rs:259-261`) always returns `Ok(None)`, and
+`attempt_settings` (fusion.rs:813-815) therefore always sets `idle_timeout_ms`.
+Consequences: **965-968** (the wall-deadline branch) is never taken, **970**
+(`task.await`) needs `idle` *and* `timeout` absent — mutually exclusive by that
+same pair — and **1047-1050** ("retry would consume final summary reserve")
+needs `Some(remaining)`. Positive control: the unit test at fusion.rs:1553
+builds a v2 policy by hand and shows `attempt_settings` producing a deadline —
+a configuration `execute` refuses. A queued run snapshotted before the policy
+change is failed by `validate`, not executed under the old deadlines.
+
+**(b) Terminal-state races — need the run cancelled between two awaits (C).**
+Under (a) `Runtime::timeout` (resilience.rs:241-243) can only fail on
+`ensure!(!terminal)`, so **367-375**, **423-430** (`BudgetReserved` as a *kind*
+has no producer left: its only one was 1047), **491-496**, **885-897**, and
+**869** (`panel_stop` already set when a worker starts) are cancellation paths,
+not budget paths. Positive controls: the same check at 852-863 is covered three
+times (the preflight refusal), and `a_run_stopped_during_its_readiness_round_trip_is_refused_at_the_budget_check`
+covers the top-of-loop shape. A deterministic version needs a cancel injected
+between the analysis and mapping phases — the next shape, not this round.
+
+**(c) Concurrency-only arms (C).** **872-881**: the in-loop `ensure_provider`
+fails at attempt 0 only if *another* panel worker tripped the provider between
+the top check (852) and the loop (871) — nothing runs between them at attempt 0.
+**1016-1026** (the failed analysis's last text) needs one participant to fail
+transiently without its provider reaching the two-model trip
+(`resilience.rs:262-272`), i.e. participants on distinct providers.
+
+**(d) Region artefacts — the statement above the line is covered.** 150, 220,
+229, 237, 252, 262, 280, 297, 318, 377, 432, 606, 650, 706, 862, 903, 1107,
+1117, 1121, 1123, 1226, 1262, 1277 — every one is a `)?;`, `}` or `}` of an
+`if let` whose body ran.
+
+**(e) Reachable with a fixture shape not attempted this round (A).**
+**619-621** a failing synthesis (`script_phase_reject(SYNTHESIS_PROMPT, …)`);
+**643-646** and **658** the plain-text conclusion and `completeness = "full"`
+(a run with reviews and no degradation); **404-406** issue ids minted for a
+non-empty `issues` array (every fixture maps `"issues": []`); **673**
+`report_truncated` (an oversized participant report); **762/768** a refused
+`stop_error` write inside `panel` — the value-gated-trigger technique of §34.2;
+**1001** a step whose child session was never created (a refused `new_session`);
+**1198/1247** `stop_before_retry`'s no-status and abort-failure halves;
+**1329-1330** a cancelled child run; **1342-1346/1357-1365/1376-1377/1395/1397-1399**
+the mid-stream observation arms (participant started, content bytes, missing
+response, the 300 ms poll tail). Everything still dark in `fusion.rs` is one of
+(a)-(e); nothing was waived.
+
+### 35.4 The retry backoff: reachable, measured, and not shippable in this binary
+
+**1042-1045, 1051-1052, 1054-1055** — the wait before a transient retry — was
+the round's first target: a moderator mapping that fails with
+`[UPSTREAM_DISCONNECTED]` is the one kind the run may repeat, and one model of a
+provider does not trip the circuit, so the retry reaches the backoff. A mock
+knob (`script_phase_reject_then(needle, error, text)`) made attempt 0 fail and
+attempt 1 answer, because the existing `script_phase_reject` refuses *every*
+attempt — the fence case, not this one. Under a narrow instrumentation run the
+test closed all eight lines, and its assertions separated the arm from a second
+dispatch on the heels of the first (both step rows, `attempt 1` completed, the
+run ≥ 1 s, the retried mapping kept with `direct_synthesis`).
+
+**It was withdrawn, and the reason is measured, not stylistic.** The 1.0-1.5 s
+wait spans RPC round trips, and this binary's endpoint is process-global: at
+least ten tests overwrite `FUTURE_AGENT_GRPC_ADDR` with a malformed value for a
+few hundred milliseconds each and restore it — `agent_bridge/session_events.rs:449-459`
+(600 ms, and it *removes* the variable when it captured `None`),
+`agent_bridge/run_control.rs:1899-1903`, `agent_bridge/config.rs:247-250`,
+`tasks.rs:3716-3720`, and siblings. None of them take a lock a fusion test
+holds. Three full-suite runs: the first failed exactly there (`unable to connect
+to Future Agent (unix:///tmp/future-501/c61c681319c0d7e9.sock)`, the client's
+fallback when the variable is absent), the second too
+(`…c69dc612357daaec.sock`, the same shape in a later phase); the third, with the
+test removed, was green. Nothing in the assertions was weakened — the test was
+taken out rather than serialised, retried or gated, because a 2-in-3 red test is
+worse than eight dark lines.
+
+What that leaves is a real, named gap rather than a waiver: the arm is live code
+(the narrow run proves it), and covering it in the **default** suite needs one
+of two things the harness does not have today — a process-global lock that every
+endpoint-redirecting test takes, or a run that does not need the shared endpoint
+for the duration of the wait (a second process, as `agent_host`'s `host_fixture`
+uses, is the obvious candidate). Recorded as OPEN with that mechanism.
+
+### 35.5 The gates
+
+`cargo fmt -p future-host --check` clean; `cargo clippy -p future-host
+--all-targets -- -D warnings` clean (33 s); `cargo test -p future-host --lib`
+twice, plain builds, default parallelism — see `coverage/2026-12/host42/run.txt`
+for the two run results. `make check-docs` passes (427 docs).
+
+## 36. Round 34 — `fusion.rs`, per file: 14 lines closed, two C-class rulings, one lock withdrawn (2026-12-10, base `8c0b92763` + this round)
+
+Measured with the §35 rule (`docs/testing/coverage-metric.md`, `scripts/coverage/line-classes.py`,
+`--repo .` in this worktree). **Before** is `coverage/2026-12/host43/` — the branch point
+`8c0b92763` with no test change — and **after** is `coverage/2026-12/host44/`, the same tree plus the
+five tests below. `dev-huichen` has since moved to `f025b308f`; that merge touched `desktop/src`,
+`docs/testing/…/web.md` and the classifier's TypeScript branch only — `git diff --stat 8c0b92763
+f025b308f -- host/src` is empty, and the `.rs` code path of `line-classes.py` is unchanged
+(`classes(src, …)` on the same `#[cfg(test)]` spans), so both numbers hold on the newer base. Both are **default runs**: `cargo llvm-cov -p future-host --lib --no-report`, fresh
+profiles (`*.profraw` deleted first, `CARGO_LLVM_COV_TARGET_DIR=/tmp/r34/lc`), no
+`--include-ignored`. Before: **2 578 passed / 15 ignored / 0 failed in 558.92 s**. After:
+**2 583 / 15 / 0 / 547.80 s**.
+
+| | before (host43) | after (host44) |
+|---|---:|---:|
+| production executable | 36 168 | 36 168 |
+| production `DA:0` | 2 167 | **2 152** |
+| production line coverage | 94.009 % | **94.050 %** |
+| test-only executable (excluded) | 50 931 | 50 931 |
+
+Both denominators are identical, line for line, and that is not luck: the 462 added lines sit in
+`host/src/fusion/execute_tests.rs`, a separate `#[cfg(test)] mod` file that the report does not cover at
+all — 0 of the report's 481 `SF:` entries end in `tests.rs` — so the tests moved nothing but the 15
+production lines they reached. The ticket's own baseline is `2 166 / 36 169` (§35, measured on `host42`);
+this round re-measured its own before on this tree and got the documented ±1 difference, so both are
+quoted and the arithmetic below starts from the number this tree actually produced.
+
+### 36.1 The per-file arithmetic, which is the one that closes
+
+| file | before | after | |
+|---|---:|---:|---|
+| `fusion.rs` | 153 / 1 155 | **139 / 1 155** | 404-406, 658, 673, 762, 768, 1001, 1012, 1329, 1330, 1395, 1398, 1399 |
+| `fusion/fixture.rs` | 6 / 137 | **3 / 137** | 181-183 — `script_phase_reject` first caller |
+| `agent_host.rs` | 12 / 496 | 13 / 496 | one line went dark: 717 (±1 race, §35) |
+| `terminal/session.rs` | 6 / 308 | 7 / 308 | one line went dark: 289 (±1 race, §35.2) |
+
+`2 167 − 14 − 3 + 1 + 1 = 2 152`. Neither of the two dark flips is in a file this round touched: their
+covering tests ran and passed in the same run (`agent_host::tests::the_host_reads_its_own_progress_and_only_detaches_what_it_merely_attached_to`,
+`terminal::session::tests::pushed_output_and_eof_drive_an_active_attachment` and
+`on_eof_is_bounded_and_idempotent_on_a_live_child`), and both lines read covered in host43 — the same
+two-way flip §35 recorded for `agent_host.rs:717` and the same `close`-versus-reader race as `session.rs:289`
+(that line is only taken when `close` finds the reader still live). Recorded, not explained away.
+
+### 36.2 What each test needed, and the line it was for
+
+Five tests, all in `host/src/fusion/execute_tests.rs`, each holding `mock_agent_lock()` first.
+
+- **`a_mapped_issue_is_numbered_and_a_reviewed_run_completes_full`** — 404-406, 658. Every earlier
+  fixture mapped `"issues": []`; the executor numbers what it stores, so a non-empty map is what reaches
+  the minting (`I{n}`). The same run has the whole panel review and nothing degrading it, which is the
+  only combination `completeness` calls `full`. Asserts the three reviewed participants, empty
+  `degradations` / `skipped_phases`, the stored `I1` row in `fusion_issues`, and that the audit disposed
+  of exactly that minted id.
+- **`a_report_larger_than_its_share_is_shortened_and_the_run_is_partial`** — 673. ~40 KiB reports are
+  inside the per-report capacity the panel's window leaves (~55 KiB) and above the sixth of the
+  moderator's room (~166 KiB) six packed entries have to share, so the packer shortens them and the run
+  notes `report_truncated` per participant and reports itself `partial`. No assertion was relaxed to get
+  there: the test asserts the note, the `partial` status, and that the synthesizing prompt received the
+  shortened text rather than the full report.
+- **`a_participant_failure_that_cannot_be_persisted_fails_the_run`** — 762, 768. The value-gated SQLite
+  trigger of §34.2 on `fusion_runs`' UPDATE, fired only when the payload carries `participant_failed`:
+  the run cannot record the participant's failure, so it must fail instead of delivering, and the
+  refused note must not appear on the row. The trigger is the state the code reads, not a sleep. Run
+  alone under instrumentation this test hits 762/768 and nothing else — the two lines are its own. (The
+  cancel test below also lands on them, because a store refuses a note written to an already-cancelled
+  run; that is the same arm reached from a second direction, not a second closure.)
+- **`a_step_whose_child_session_was_never_created_is_fenced_without_an_abort`** — 1001. A one-shot
+  `new_session` failure plus a unique `config_revision` (9 931) so the readiness probe cannot be skipped
+  as already-proven: the step fails with no session, so there is nothing to fence — `fenced` is true for
+  the empty session, no `abort` and no `prompt` is sent at all.
+- **`a_run_cancelled_while_a_child_streams_fences_the_child_and_stops`** — 1329, 1330, 1395, 1398, 1399,
+  and 1012. The test waits for P1's durable step row to read `running` and only then cancels the run, so
+  the cancellation is entered by the state the code reads: the streaming observer's own bail
+  (`Fusion cancelled`, 1329-1330) and its tail (`_ => {}`, the provider check and the 300 ms poll at
+  1395/1398/1399). 1012 is the one line here that is a *behaviour* rather than an artefact: the cancelled
+  step cannot confirm its child's fence, so it notes `retry_abort_unconfirmed` (1012) and stops instead of
+  retrying — run alone, this test hits 1012 and leaves 1016 (`fenced == true` on a live phase) at 0, which
+  is what separates the two branches. Asserts the run is `cancelled`, P1's step failed for the run's own
+  reason, and the accepted child received an `abort` for its own session id.
+
+Verified line by line against a narrow instrumentation run of just these five tests
+(`/tmp/r34/narrow.info`, `cargo llvm-cov … -- fusion::execute_tests`): every line above reads a positive
+hit count, and `643-646` reads **0** — which is the ruling below, not an omission.
+
+### 36.3 Two C-class rulings, each with the mechanism and a positive control
+
+- **`fusion.rs:643-646` — the plain-text conclusion, dead by construction.** `deliberation::packet`
+  inserts a `support:<participant>` objection for every current report, so `required()` is always true and
+  the run can only accept an audited (JSON) conclusion; the non-audit arm that would parse plain text is
+  never taken. Positive control: the happy-path test added this round asserts the JSON-audit conclusion
+  and its dispositions, i.e. the arm that *is* reachable, on the same code. Not waived — classified C.
+- **`agent_host.rs:658` — the `future_logging::open` failure arm in `run_selected`, unreachable in the
+  default suite.** Every embedded local Agent start lives inside the env-gated `host_fixture` child
+  process (`CASE` env, `run_case`); the default tests stop before `AgentService::with_local_start`, so the
+  arm that warns and continues with `None` has no default-suite caller. Positive control: `host_fixture`
+  case `storage-error-chain` reads that same log path after a real local start, so the arm is live code
+  with an auxiliary witness, not a rewrite candidate. (This is the ticket's item 3; it stays OPEN as
+  auxiliary-only, and stays `DA:0` in the metric.)
+
+### 36.4 Item 2 of the ticket: the endpoint lock, withdrawn with its mechanism
+
+The ticket's other suggestion was a process-level lock so the fusion retry-backoff lines (1042-1052)
+could be covered in the default suite. **Abandoned, and the reason is measured.** Redirecting the
+endpoint is not one mechanism but 62 mutation sites of `FUTURE_AGENT_GRPC_ADDR` across 16 files, and the
+established order is documented at `host/src/agent_bridge/config.rs`: *every caller holds the mock guard
+first*, then the endpoint variable. A fusion test that held the endpoint across the mock guard would
+invert that order, and the two orders crossed is a deadlock cycle rather than a serialisation. Making the
+lock real would mean rewriting 62 sites in 16 files — a refactor of the harness, not a test — so §35.4's
+OPEN ruling stands unchanged: the arm is live (`/tmp/r34/narrow.info` proved it in the withdrawn test),
+and the default suite needs a second process or a run that never touches the shared endpoint.
+
+### 36.5 Recompute
+
+    python3 scripts/coverage/line-classes.py \
+        --default coverage/2026-12/host44/default.info \
+        --filter host/src --repo . \
+        --json coverage/2026-12/host44/metric.json --per-file
+    # production  : 2152 missed / 36168 executable
+    # test-only   : 1000 missed / 50931 executable (excluded)
+
+The before/after of one file is the check that matters, and it needs the missed line sets, not the counts:
+
+    python3 - <<'PY'
+    import json
+    a=json.load(open('coverage/2026-12/host43/metric.json'))
+    b=json.load(open('coverage/2026-12/host44/metric.json'))
+    for f in ('host/src/fusion.rs','host/src/fusion/fixture.rs'):
+        x,y=set(a['files'][f]['missed_lines']),set(b['files'][f]['missed_lines'])
+        print(f, len(x), '->', len(y), 'closed', sorted(x-y), 'new', sorted(y-x))
+    PY
+
+`--repo` must point at the tree the run measured (§33): the same lcov read against another checkout
+moves the count by tens of lines.
+
+### 36.6 The gates
+
+`cargo fmt -p future-host --check` clean; `cargo clippy -p future-host --all-targets -- -D warnings`
+clean (17.8 s); `cargo test -p future-host --lib` twice on plain builds at default parallelism —
+**2 583 passed / 0 failed / 15 ignored** both times (533.37 s and 499.15 s), see
+`/tmp/r34-gate1.log`, `/tmp/r34-gate2.log` and `coverage/2026-12/host44/run.log` for the instrumented
+run of the same tree).

@@ -3,12 +3,6 @@ use super::*;
 pub fn with_gzip<T>(enabled: bool, run: impl FnOnce() -> T) -> T {
     REPLY_GZIP.sync_scope(enabled, run)
 }
-pub fn reply_gzip_allowed() -> bool {
-    super::reply_gzip_allowed()
-}
-pub fn encode_reply_payload(body: &Value) -> Vec<u8> {
-    super::encode_reply_payload(body)
-}
 pub fn set_business(state: &mut HandshakeState, host: Arc<dyn BusinessHost>) {
     state.host = host;
 }
@@ -110,4 +104,13 @@ pub async fn publish_reply_payload(
     bytes: Vec<u8>,
 ) {
     super::publish_reply_payload(client, msg, bytes).await;
+}
+
+/// How many cached command replies a connection is still holding.
+///
+/// The map is the connection's, and a test can only see it through here: a
+/// retired slot is invisible to a client (the next send just executes), so
+/// "the timer removed it" needs the map read directly.
+pub fn reply_slot_count(slots: &ReplySlots) -> usize {
+    slots.0.lock().unwrap().len()
 }

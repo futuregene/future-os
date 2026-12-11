@@ -2982,6 +2982,18 @@ done
                 return;
             }
 
+            // The whole parent body, because it both reads and relies on the
+            // ambient environment: the child below is a *fork of this process's
+            // environment*, so another test's guard landing mid-loop changes
+            // what the child resolves. Measured 2026-12-09: two full-suite
+            // passes failed in `serves` mode with the child answering "unknown
+            // MCP server 'fake' … writes <temp>/mcp/mcp.json" — the same
+            // tempdir this loop wrote `<temp>/mcp.json` into — because
+            // `an_unavailable_sandbox_broker_keeps_registry_reads_working_and_refuses_writes`
+            // held the lock with `SANDBOX_MCP_BROKER_ENV` set, the child
+            // inherited it, and `load_config` then skips `prepare_mcp_config`
+            // (which is what migrates the legacy file this test writes).
+            let _guard = crate::test_env::lock_env().await;
             for (mode, server, requests) in [
                 (
                     "serves",
@@ -3007,6 +3019,14 @@ done
                     .env(CHILD, home.path())
                     .env(MODE, mode)
                     .env("MCP_START_LOG", &log)
+                    // The child must resolve this loop's config the way this
+                    // loop wrote it (legacy `<home>/mcp.json`, migrated on
+                    // first load). A broker marker inherited from another
+                    // test's guard makes `load_config` skip that migration, so
+                    // the child would report a server that is right there as
+                    // missing. `commands::mcp_client` strips the same variable
+                    // from its children for the same reason.
+                    .env_remove(SANDBOX_MCP_BROKER_ENV)
                     .stdin(std::process::Stdio::piped())
                     .stdout(std::process::Stdio::piped())
                     .stderr(std::process::Stdio::piped())

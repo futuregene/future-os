@@ -51,6 +51,7 @@ import { ImageViewer } from "./components/ImageViewer";
 import { SessionUsageSheet } from "./components/SessionUsageSheet";
 import { NativeFileActionSheet } from "./components/NativeFileActionSheet";
 import { newestFirst } from "./timelineListModel";
+import { newestReplyId } from "./newestReply";
 import { isParkedSessionQueueRow, sessionQueueNoticeReason, useSessionQueue, type SessionQueueAttachment, type SessionQueueRow } from "../../remote/sessionQueue";
 import { showToast } from "./utils";
 
@@ -688,6 +689,32 @@ export function ChatScreen() {
         });
       };
       changeQueue(async () => {
+        // A desktop that can add files to a waiting message (`queued_attachments_v1`)
+        // does exactly that: the bytes go up, then one edit appends them to the
+        // prompt the session already holds. The row keeps its place, nothing that
+        // is already on it is sent again, and this never enters the composer's
+        // prompt lane — so a photo added while another message is still on its way
+        // is not answered with "the previous message is still sending".
+        //
+        // The cancel-and-send-again below is what a desktop without that
+        // capability gets: it re-uploads every file the row carried and puts the
+        // amended message behind everything queued after it, which is why it is
+        // no longer the first answer.
+        if (remote.capabilities?.has("queued_attachments_v1")) {
+          try {
+            const uploaded = await remote.uploadPromptAttachments(added);
+            await remote.editQueuedRun(sessionId, row.runId, row.text, undefined, uploaded);
+            return;
+          }
+          catch (error) {
+            // A refused edit changed nothing on the session, so the files are
+            // still the reader's to keep — and the row may have left the queue
+            // while the picker was open (`run_not_queued`), which is the one
+            // outcome they cannot undo.
+            keepPicked();
+            throw error;
+          }
+        }
         try {
           await resendQueuedMessage(row, row.text, async () => [
             ...(await Promise.all(kept.map(materializeQueuedAttachment))),
@@ -702,7 +729,7 @@ export function ChatScreen() {
         }
       });
     })();
-  }, [changeQueue, materializeQueuedAttachment, queueAttachRow, resendQueuedMessage, setAttachments, t]);
+  }, [changeQueue, materializeQueuedAttachment, queueAttachRow, remote, resendQueuedMessage, sessionId, setAttachments, t]);
 
   /** Send, then read the queue: the row that send may have made is now real. */
   const sendAndReadQueue = useCallback(async (
@@ -728,14 +755,17 @@ export function ChatScreen() {
     () => newestFirst(transcriptItems),
     [transcriptItems],
   );
-  const latestAssistantId = useMemo(() => {
-    for (let index = transcriptItems.length - 1; index >= 0; index -= 1) {
-      const item = transcriptItems[index];
-      if (item?.kind === "message")
-        return item.role === "assistant" ? item.id : null;
-    }
-    return null;
-  }, [transcriptItems]);
+  /**
+   * The thread's newest *reply* — the one row that may answer a `futureos-choice`
+   * card with the draft, and the only one offering retry/continue.
+   *
+   * Not "the last message row": a compaction divider and the live lane's empty
+   * shells are assistant-role rows that answered nothing, and while one of them
+   * sat at the tail the reply above it wore a read-only card with nothing
+   * visible underneath (`newestReply`). A trailing prompt ends the search: the
+   * reader has already moved past whatever card is up there.
+   */
+  const latestAssistantId = useMemo(() => newestReplyId(transcriptItems), [transcriptItems]);
   const pendingApprovals = useMemo(
     () =>
       timelineItems.filter(

@@ -168,13 +168,18 @@ describe("usePairedDesktops", () => {
       expect(pairing.current.activeDesktopId).toBeNull();
     });
 
-    test("a dangling active pointer leaves the picker rather than a broken pairing", async () => {
-      cast<jest.Mock>(loadPairedDesktops).mockResolvedValue([first] as PairedDesktop[]);
+    // A pointer that names a machine nobody has is not an error, and it is not
+    // a reason to send the phone to the chooser either: the screens need a
+    // machine, and there is one. The first registration is opened and the
+    // pointer is rewritten, so the next launch starts from the same machine.
+    test("a dangling active pointer opens the first machine rather than a chooser", async () => {
+      cast<jest.Mock>(loadPairedDesktops).mockResolvedValue([first, other] as PairedDesktop[]);
       cast<jest.Mock>(loadActiveDesktopId).mockResolvedValue("desktop-gone");
       render();
       await flush();
-      expect(pairing.current.desktops).toEqual([first]);
-      expect(pairing.current.activeDesktopId).toBeNull();
+      expect(pairing.current.desktops).toEqual([first, other]);
+      expect(pairing.current.activeDesktopId).toBe("desktop");
+      expect(setActiveDesktop).toHaveBeenCalledWith("desktop");
       expect(pairing.current.error).toBeNull();
     });
 
@@ -311,7 +316,11 @@ describe("usePairedDesktops", () => {
       expect(clearCredentials).not.toHaveBeenCalled();
     });
 
-    test("a desktop removed by another reader leaves the selection empty", async () => {
+    // The machine the phone was reading is gone (removed here or by another
+    // reader). The selection moves to the machine that is left rather than to
+    // nothing: every screen behind the app's shell reads a machine, and
+    // "nothing selected" is the startup chooser — a page with no back arrow.
+    test("a desktop removed under the reader hands the selection to the one left", async () => {
       cast<jest.Mock>(loadPairedDesktops).mockResolvedValue([first, other] as PairedDesktop[]);
       cast<jest.Mock>(loadActiveDesktopId).mockResolvedValue("desktop-2");
       render();
@@ -319,7 +328,20 @@ describe("usePairedDesktops", () => {
       expect(pairing.current.activeDesktopId).toBe("desktop-2");
       cast<jest.Mock>(loadPairedDesktops).mockResolvedValue([first] as PairedDesktop[]);
       await act(async () => { await pairing.current.removeDesktop("desktop-2"); });
+      expect(pairing.current.activeDesktopId).toBe("desktop");
+      expect(setActiveDesktop).toHaveBeenCalledWith("desktop");
+    });
+
+    test("the last desktop going leaves no selection at all", async () => {
+      cast<jest.Mock>(loadPairedDesktops).mockResolvedValue([first] as PairedDesktop[]);
+      cast<jest.Mock>(loadActiveDesktopId).mockResolvedValue("desktop");
+      render();
+      await flush();
+      expect(pairing.current.activeDesktopId).toBe("desktop");
+      cast<jest.Mock>(loadPairedDesktops).mockResolvedValue([] as PairedDesktop[]);
+      await act(async () => { await pairing.current.unpair(); });
       expect(pairing.current.activeDesktopId).toBeNull();
+      expect(pairing.current.desktops).toEqual([]);
     });
   });
 

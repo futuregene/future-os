@@ -241,6 +241,40 @@ pub(super) fn excerpt_window(source: &str, excerpt: &str, limit: usize) -> Optio
 mod tests {
     use super::*;
     #[test]
+    fn a_report_json_is_searched_through_arrays_and_through_values_that_are_not_text() {
+        // The excerpt sits in an array element whose stored value contains a newline the
+        // JSON escapes, so the raw document text cannot match it: only walking the parsed
+        // value finds it.
+        let source = serde_json::json!({"items": ["alpha\nbeta"]}).to_string();
+        assert!(
+            contains_report(&source, "alpha beta"),
+            "an array element must be searched: {source}"
+        );
+        // A document whose leaves are numbers has no text to match; the walk must refuse
+        // rather than accept the raw form.
+        assert!(!contains_report("{\"count\": 5}", "six"));
+    }
+
+    #[test]
+    fn an_excerpt_window_clips_a_long_render_and_marks_the_cut() {
+        let source =
+            "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron";
+        // One fragment (no ellipsis inside the quote) takes the first_end branch.
+        let window = excerpt_window(source, "zeta", 200).expect("excerpt is present");
+        assert!(window.contains("zeta"), "{window}");
+        // A limit shorter than the rendered window forces the clipped form.
+        let clipped = excerpt_window(source, "zeta", 5).expect("excerpt is present");
+        assert!(
+            clipped.ends_with('…'),
+            "a clipped window must mark the cut: {clipped:?}"
+        );
+        assert!(
+            clipped.chars().count() <= 7,
+            "clipping must respect the limit (plus the two ellipses): {clipped:?}"
+        );
+    }
+
+    #[test]
     fn a_rendered_math_variable_matches_its_source_without_losing_meaning() {
         assert!(contains(
             "and $A$ replies by giving $B$ the number",

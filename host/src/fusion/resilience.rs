@@ -324,6 +324,44 @@ impl<'a> Runtime<'a> {
             .unwrap_or_else(|e| e.into_inner())
             .remove(&self.health_key);
     }
+}
+
+/// Forget every cached health verdict and cooldown.
+///
+/// Both maps are process-global and live for 60 s, so without this a test that
+/// needs the readiness probe to run is decided by whichever test marked the
+/// same moderator healthy a moment earlier — the probe is skipped, the run
+/// proceeds, and the arm under test never executes. Test-only, because the
+/// production cache is meant to outlive a run.
+/// Providers a test has declared down.
+///
+/// The arms that only run while a provider is unavailable cannot be reached
+/// through the mock: it answers every scripted prompt, so no failure ever reaches
+/// `observe_failure` and the circuit stays closed. Tripping the circuit cache
+/// directly would mean replicating the cache key — `scope:provider`, where the
+/// scope is the `database_id:agent_instance_id:config_revision` string `execute`
+/// builds — so this declares the provider down by name instead, which is what
+/// the arms actually test.
+#[cfg(test)]
+static DOWN: LazyLock<Mutex<std::collections::BTreeSet<String>>> =
+    LazyLock::new(|| Mutex::new(std::collections::BTreeSet::new()));
+
+/// Declare every model of `provider` unreachable for the rest of the test.
+#[cfg(test)]
+pub(super) fn declare_provider_down(provider: &str) {
+    DOWN.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(provider.to_string());
+}
+
+#[cfg(test)]
+pub(super) fn forget_health() {
+    HEALTH.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    COOLDOWN.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    DOWN.lock().unwrap_or_else(|e| e.into_inner()).clear();
+}
+
+impl<'a> Runtime<'a> {
     pub fn skip(
         &self,
         phase: &str,
@@ -371,6 +409,17 @@ impl<'a> Runtime<'a> {
         self.update(|report| report.retain(step, text))
     }
     pub fn ensure_provider(&self, model: &str) -> Result<()> {
+        #[cfg(test)]
+        if DOWN
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(provider(model))
+        {
+            return Err(failure(
+                FailureKind::CircuitOpen,
+                "Fusion provider circuit is open",
+            ));
+        }
         if self.circuit(model).is_some() {
             return Err(failure(
                 FailureKind::CircuitOpen,
@@ -390,6 +439,14 @@ pub(super) fn safe_error(error: &anyhow::Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_panel_timeout_constructor_is_classified_as_a_panel_timeout() {
+        // The panel budget is reported as its own kind so callers can distinguish a
+        // timed-out panel from an exhausted output allowance or a transport fault.
+        let error = panel_timeout();
+        assert_eq!(failure_kind(&error), FailureKind::PanelTimeout);
+    }
 
     #[test]
     fn repeated_provider_outages_back_off_without_unbounded_delay() {
@@ -634,5 +691,56 @@ mod tests {
         assert!(other.circuit(first).is_none());
         other.observe_failure(first, FailureKind::Quota).unwrap();
         assert_eq!(other.circuit(first), Some(FailureKind::Quota));
+    }
+
+    #[test]
+    fn a_provider_outage_is_recorded_once_and_then_blocks_that_provider_only() {
+        // The executor asks this before sending a request: once a provider has
+        // tripped, every later call on it must be refused rather than attempted.
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let parent = future_fusion::Parent {
+            database_id: "db".into(),
+            session_id: "s".into(),
+            run_id: "r".into(),
+            tool_call_id: "t".into(),
+        };
+        let input = future_fusion::ConsultationInput {
+            question: "choose".into(),
+            goal: "decide".into(),
+            background: "facts".into(),
+            constraints: vec![],
+            answer_only: false,
+            parent_request: None,
+            legacy_options: vec![],
+            evidence: vec![],
+            read_scope: vec![],
+        };
+        let (run, _) = store.prepare(parent, input, dir.path()).unwrap();
+        store.ready(&run.id).unwrap();
+        store.claim("owner").unwrap();
+        let ctx = Runtime::new(&store, "owner", &run, uuid::Uuid::new_v4().to_string()).unwrap();
+        let model = |provider: &str| format!("{provider}/model");
+
+        let first = model("openai");
+        assert!(ctx.ensure_provider(&first).is_ok());
+        ctx.observe_failure(&first, FailureKind::Quota).unwrap();
+        // A second outage of the same provider is the same degradation, not two.
+        ctx.observe_failure(&first, FailureKind::Quota).unwrap();
+        let degradations = ctx.report().degradations;
+        assert_eq!(degradations.len(), 1, "{degradations:?}");
+        assert_eq!(degradations[0].code, "provider_unavailable");
+        assert_eq!(degradations[0].provider.as_deref(), Some("openai"));
+
+        // A different provider keeps its own entry.
+        let second = model("anthropic");
+        ctx.observe_failure(&second, FailureKind::Quota).unwrap();
+        assert_eq!(ctx.report().degradations.len(), 2);
+
+        let error = ctx.ensure_provider(&first).unwrap_err();
+        assert_eq!(failure_kind(&error), FailureKind::CircuitOpen);
+        assert!(error.to_string().contains("circuit is open"), "{error}");
+        // Only the tripped provider is refused.
+        assert!(ctx.ensure_provider(&model("google")).is_ok());
     }
 }

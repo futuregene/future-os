@@ -69,6 +69,52 @@ fn settle_budget() -> Duration {
     }
 }
 
+/// How long to wait for the watchdog to bring a stopped Agent back, in seconds — unset means
+/// "do not run the recovery phase at all".
+///
+/// **Why an environment variable and not a length of the settle window.** Recovery needs the
+/// watchdog's own clock, not more time on a loaded app: `ReadinessLoss::confirmed` is
+/// "≥3 failed probes **and** ≥15 s since the first one" (`packages/rpc/src/supervision.rs`),
+/// the probes are three seconds apart (`WATCHDOG_LOOK_INTERVAL`), and only then is
+/// `AgentHost::recover` reached. A suite run must not pay those ~20 s, and a measurement run
+/// that wants them says so here.
+#[cfg(feature = "test-support")]
+const RECOVERY_ENV: &str = "FUTUREOS_DRIVE_RECOVERY_SECS";
+
+/// [`RECOVERY_ENV`] as a duration; `None` leaves the phase out.
+#[cfg(feature = "test-support")]
+fn recovery_budget() -> Option<Duration> {
+    std::env::var(RECOVERY_ENV)
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|secs| *secs > 0)
+        .map(Duration::from_secs)
+}
+
+/// How long to hold the watchdog on an Agent this process owns but cannot probe, in seconds —
+/// unset means "do not run the busy phase at all". Stays unset in every suite run.
+///
+/// **Why the phase exists.** It is the one state the ledger's §16.6 named and could not build:
+/// an owned Agent whose probe fails. The ledger assumed the missing half was a *fixture state*
+/// no client seam could hold open (a streaming RPC across the readiness window). Measured here,
+/// the probe is the half a test can move: `raw_agent_addr()`
+/// (`host/src/agent_client.rs:106`) re-reads `FUTURE_AGENT_GRPC_ADDR` on **every look**, so
+/// pointing that variable at a listener which accepts the connection and never answers the
+/// readiness handshake is enough — no product change, no seam, and the Agent keeps serving on
+/// the endpoint it bound.
+#[cfg(feature = "test-support")]
+const BUSY_ENV: &str = "FUTUREOS_DRIVE_BUSY_SECS";
+
+/// [`BUSY_ENV`] as a duration; `None` leaves the phase out.
+#[cfg(feature = "test-support")]
+fn busy_budget() -> Option<Duration> {
+    std::env::var(BUSY_ENV)
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|secs| *secs > 0)
+        .map(Duration::from_secs)
+}
+
 /// Set on the primary process to publish the data root a **notification child** must share.
 ///
 /// The child has to reuse the primary's root, not make its own: the single-instance socket
@@ -81,6 +127,20 @@ const ROOT_ENV: &str = "FUTUREOS_DRIVE_ROOT";
 /// How long a notification child may take to hand the request over and exit. It exits
 /// inside the plugin's `setup` (`std::process::exit(0)`), so this is a generous bound.
 const CHILD_BUDGET: Duration = Duration::from_secs(20);
+
+/// Opt-in phase: copy this driver into `Foo.app/Contents/MacOS` and re-run it **there**, so
+/// `current_exe()` names a bundle and the update wrappers production derives from it
+/// (`Prepared::new`, `confirm`) have a host at all.
+///
+/// `1` on the primary asks for the phase; the copy is started with `child`, and a `child` runs
+/// the phase and nothing else (no app, no window). Unset — every suite run — the phase costs
+/// nothing, the same shape as [`RECOVERY_ENV`]: what it buys is one measurement's worth of
+/// lines, not a reason to copy a 200 MB binary in every `cargo test`.
+#[cfg(feature = "test-support")]
+const INSTALLED_APP_ENV: &str = "FUTUREOS_DRIVE_INSTALLED_APP";
+/// The value that marks the re-executed copy.
+#[cfg(feature = "test-support")]
+const INSTALLED_APP_CHILD: &str = "child";
 
 /// The latency that distinguishes a hand-off from its absence.
 ///
@@ -470,6 +530,27 @@ pub fn main() {
         }
     }
 
+    // The installed-app child: this same binary, copied into `Foo.app/Contents/MacOS`, so
+    // `current_exe()` names a bundle. It runs the bundle-derived wrappers and nothing else —
+    // no app, no window, no agent — and shares the primary's isolated root for its journal.
+    #[cfg(all(feature = "test-support", target_os = "macos"))]
+    if std::env::var(INSTALLED_APP_ENV).ok().as_deref() == Some(INSTALLED_APP_CHILD) {
+        let root = std::env::var_os(ROOT_ENV)
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir)
+            .join("installed-app-home");
+        let _ = std::fs::create_dir_all(root.join("future"));
+        // SAFETY: set before anything reads them; this process starts no app at all.
+        std::env::set_var("HOME", &root);
+        std::env::set_var("FUTURE_HOME", root.join("future"));
+        let completed = run_installed_app_phase(&root);
+        finish(if completed {
+            "installed-app phase completed"
+        } else {
+            "installed-app phase reported a mismatch"
+        });
+    }
+
     // A notification child (`ROOT_ENV` set) reuses the primary's root so it lands on the
     // same single-instance socket; a primary makes its own and is the one that removes it.
     // The same flag decides which of the two this process is: only a primary notifies, or
@@ -511,6 +592,11 @@ pub fn main() {
             // outlives its deadline).
             exercise_update_installation(root);
             exercise_update_probe_timeout(root);
+            // Opt-in: the wrappers that derive the bundle from `current_exe()`, which needs a
+            // process that really is inside an `.app`.
+            if std::env::var(INSTALLED_APP_ENV).ok().as_deref() == Some("1") {
+                exercise_installed_app(root);
+            }
         }
     }
 
@@ -575,9 +661,27 @@ pub fn main() {
         if !is_companion {
             notify_self();
         }
+        // The Agent's absence, for the one leg that can observe what follows it. Opt-in, so
+        // the suite's default cost is unchanged; see [`recovery_budget`]. The seam it calls is
+        // a `test-support` symbol, so a default build of this target does not arm the phase at
+        // all (`cargo test -p futureos` builds the driver without that feature).
+        #[cfg(feature = "test-support")]
+        if !is_companion {
+            exercise_agent_recovery(&app_log);
+        }
         // Let the callback (delivered on the app's runtime) and the settle window finish,
         // then end the process — the profile is written on a normal exit.
         std::thread::sleep(settle_budget());
+        // **Last**, after the settle window: the phase diverts the probe, so the watchdog's next
+        // confirmed look restarts the Agent at the address that just failed — which is the
+        // production answer to an absence, not a defect, but it leaves this process without an
+        // Agent. Running it after the settle keeps that from costing the lines the settle window
+        // is what buys (`Attached::Stable` at 60 s, see `settle_budget`).
+        #[cfg(feature = "test-support")]
+        if !is_companion {
+            exercise_agent_blocked_wait(&app_log);
+            exercise_agent_busy_wait(&app_log);
+        }
         let readiness = if ready { "with" } else { "without" };
         finish(&format!(
             "driver completed {readiness} {READY_EVIDENCE:?}; listener_up={listener_up} elapsed={:.1}s",
@@ -595,6 +699,575 @@ pub fn main() {
              skipped rather than failed"
         )),
     }
+}
+
+/// Stop the embedded Agent and wait for the watchdog to replace it.
+///
+/// This is the one production sequence no other leg can run: `spawn_agent_watchdog` is
+/// `#[cfg(not(test))]`, and every earlier run of this driver held a live Agent for its whole
+/// life, so `ReadinessLoss::confirmed` never returned true and `AgentHost::recover` had no
+/// caller in any test process (§2.9's `T1`-adjacent rows).
+///
+/// What runs, in the watchdog's own order: the probe fails for the whole loss window, the
+/// first confirmation is logged, the owned work reading comes back empty (the stop was a
+/// clean one), the restart budget allows the first attempt, and `recover` starts a
+/// replacement. The assertion is the *replacement*: the host must report `Ready` again, so a
+/// watchdog that logged a restart without performing one fails here rather than passing on
+/// its own log line.
+///
+/// A companion is excluded by the call site: it exits inside `Builder::build` and owns no
+/// Agent. The phase is skipped when `FUTUREOS_DRIVE_RECOVERY_SECS` is unset, which is every
+/// ordinary run of this target.
+#[cfg(feature = "test-support")]
+fn exercise_agent_recovery(app_log: &std::path::Path) {
+    let Some(window) = recovery_budget() else {
+        return;
+    };
+    let owned = futureos_lib::test_support::stop_agent_for_tests();
+    if !owned {
+        eprintln!(
+            "gui_main_thread_drive: recovery phase skipped; this process does not own the Agent"
+        );
+        return;
+    }
+    let deadline = Instant::now() + window;
+    let mut stopped_seen = false;
+    let mut confirmed_seen = false;
+    let mut recovered = false;
+    while Instant::now() < deadline {
+        if let Ok(log) = std::fs::read_to_string(app_log) {
+            // The stop is the phase's own doing; "confirmed" and "recovery" are the
+            // watchdog's, and they are what the assertions are about.
+            stopped_seen |= log.contains("Agent readiness loss confirmed");
+            confirmed_seen |= log.contains("Agent recovery: the Agent is gone");
+        }
+        if futureos_lib::test_support::agent_phase_for_tests() == "Ready"
+            && confirmed_seen
+            && stopped_seen
+        {
+            recovered = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    // A phase that only *reported* the outcome would pass on a watchdog that logged a restart
+    // without performing one: the run would exit 0 with a diagnostic nobody reads. The
+    // assertion is therefore the failure, not the print — the prints below are the evidence,
+    // and the panic is what makes a non-recovery a red run.
+    //
+    // This is the one deliberate exception to the contract stated on `report_checks` ("never
+    // fail this target"): that contract exists so an environment-dependent observation cannot
+    // red a suite whose subject is not its own code. It does not apply here, because the
+    // phase cannot run unless `FUTUREOS_DRIVE_RECOVERY_SECS` is set — no default suite run can
+    // reach this code — and a measurement run that reports a failed recovery and exits 0 is a
+    // measurement that would be quoted as if the watchdog had recovered.
+    if recovered {
+        eprintln!(
+            "gui_main_thread_drive: the watchdog confirmed the loss and recovered the Agent \
+             within {}s",
+            window.as_secs()
+        );
+        return;
+    }
+    assert!(
+        confirmed_seen,
+        "gui_main_thread_drive: the stop was not confirmed by the watchdog within {}s \
+         (phase={}) — read the watchdog's own line in the app log before trusting this phase",
+        window.as_secs(),
+        futureos_lib::test_support::agent_phase_for_tests()
+    );
+    panic!(
+        "gui_main_thread_drive: the loss was confirmed but no replacement reached Ready within \
+         {}s (phase={})",
+        window.as_secs(),
+        futureos_lib::test_support::agent_phase_for_tests()
+    );
+}
+
+/// Hold the watchdog on an Agent this process owns but cannot probe, and record what the loop
+/// did with it.
+///
+/// The probe is pointed at a local listener that **accepts and never answers**. That is the
+/// shape `probe_local_agent` classifies `Unverified` → `Unresponsive`
+/// (`packages/rpc/src/supervision.rs:147-160`), and the only failing shape the loop does not
+/// short-circuit: `Blocked` resets the window and `Attached` ends it.
+///
+/// What the phase reports — prints, not assertions, because the outcome *is* the evidence:
+///
+/// * **confirmed** — `ReadinessLoss::confirmed` (≥3 failed looks and ≥15 s above it) really
+///   returned true against this Agent, which is the first half §16.6 said was missing;
+/// * **busy wait** — the loop took `BusyDecision::Wait` ("reports work in flight"). Only an
+///   Agent that also reports work can produce this, so its absence is a measurement of the
+///   *third* half: an idle owned Agent, restarted as it should be;
+/// * **spell ended** — after the address is restored, the next `Attached` look ends the spell
+///   with its own line, which needs a spell to have started.
+///
+/// A failed phase is not made red on purpose: this is an observation about a state the product
+/// may legitimately not be in, and the run's number is what it contributes. The recovery phase
+/// next door is the opposite case — it asserts, because "the Agent comes back" is a promise.
+#[cfg(feature = "test-support")]
+fn exercise_agent_busy_wait(app_log: &std::path::Path) {
+    let Some(window) = busy_budget() else {
+        return;
+    };
+    // Accept and hold, never answer: the client's connect succeeds and its readiness handshake
+    // times out, which is `ConnectionError::Unverified`.
+    let listener = match std::net::TcpListener::bind(("127.0.0.1", 0)) {
+        Ok(listener) => listener,
+        Err(error) => {
+            eprintln!("gui_main_thread_drive: busy phase skipped; no loopback listener: {error}");
+            return;
+        }
+    };
+    let Ok(port) = listener.local_addr().map(|address| address.port()) else {
+        eprintln!("gui_main_thread_drive: busy phase skipped; the listener has no address");
+        return;
+    };
+    std::thread::spawn(move || {
+        // Held, not read: the connection must stay open for the whole handshake budget.
+        let mut held = Vec::new();
+        for stream in listener.incoming() {
+            match stream {
+                Ok(stream) => held.push(stream),
+                Err(_) => break,
+            }
+        }
+    });
+    // Counted, not searched: the recovery phase's own confirmation is already in this file, and
+    // a substring test would read it as this phase's.
+    let count = |needle: &str| -> usize {
+        std::fs::read_to_string(app_log)
+            .map(|log| log.matches(needle).count())
+            .unwrap_or(0)
+    };
+    const CONFIRMED: &str = "Agent readiness loss confirmed";
+    const WAIT: &str = "reports work in flight";
+    const SPELL_END: &str = "the busy wait ended without a restart";
+    let (confirmed_before, wait_before, end_before) =
+        (count(CONFIRMED), count(WAIT), count(SPELL_END));
+
+    let previous = std::env::var_os("FUTURE_AGENT_GRPC_ADDR");
+    let diverted = format!("127.0.0.1:{port}");
+    std::env::set_var("FUTURE_AGENT_GRPC_ADDR", &diverted);
+    let deadline = Instant::now() + window;
+    let mut confirmed = false;
+    while Instant::now() < deadline {
+        if count(CONFIRMED) > confirmed_before {
+            confirmed = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    // The look that confirmed the loss is also the look that decides the busy verdict, and its
+    // line is written after the confirmation's: a short grace is what reads it.
+    std::thread::sleep(Duration::from_secs(3));
+    let busy_wait = count(WAIT) > wait_before;
+
+    match previous {
+        Some(address) => std::env::set_var("FUTURE_AGENT_GRPC_ADDR", address),
+        None => std::env::remove_var("FUTURE_AGENT_GRPC_ADDR"),
+    }
+    let mut spell_end = false;
+    if busy_wait {
+        // The Agent answers again: the loop's next look is `Attached`, and a spell that was open
+        // ends with its own line.
+        let end_deadline = Instant::now() + Duration::from_secs(40);
+        while Instant::now() < end_deadline {
+            if count(SPELL_END) > end_before {
+                spell_end = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+    }
+    let phase = futureos_lib::test_support::agent_phase_for_tests();
+    report_checks(
+        "busy wait",
+        &format!(
+            "probe diverted to {diverted} for {}s: confirmed={confirmed} wait={busy_wait} \
+             spell_end={spell_end} phase={phase}",
+            window.as_secs()
+        ),
+        &[(
+            "the loss was confirmed against an owned Agent",
+            confirmed,
+            String::new(),
+        )],
+    );
+    if !busy_wait {
+        // Not a mismatch: this is the measurement. The loop reached the busy region (recovery is
+        // only decided after it) and read an **idle** owned Agent, which is `NotBusy`, so it went
+        // on to restart — exactly what an Agent with no work in flight must get. The `Wait` arm
+        // needs an Agent that also reports work, and no driver process has one: the only work a
+        // client can keep in flight is a run, which needs a model provider in this process.
+        eprintln!(
+            "gui_main_thread_drive: busy wait: the loop read an idle owned Agent and restarted it \
+             (no work in flight; the Wait arm's third half is missing, not the probe's)"
+        );
+    }
+}
+
+/// A gRPC endpoint that answers the connection and refuses the readiness RPC.
+///
+/// This is what a **foreign or stale** service on the Agent's endpoint looks like: the socket
+/// speaks gRPC, so the probe's connect succeeds, but `get_agent_readiness` comes back
+/// `UNIMPLEMENTED`. [`read_readiness`] maps that to `ConnectionError::Incompatible`
+/// (`packages/rpc/src/connection.rs:236-241`) and `classify_selection` turns every refusal that
+/// is neither transport-level nor an instance-lock yield into `Blocked`
+/// (`packages/rpc/src/supervision.rs:170`).
+#[cfg(feature = "test-support")]
+struct ReadinessRefusing;
+
+#[cfg(feature = "test-support")]
+#[tonic::async_trait]
+impl future_rpc::proto::future_agent_server::FutureAgent for ReadinessRefusing {
+    async fn execute_command(
+        &self,
+        _request: tonic::Request<future_rpc::proto::RpcCommand>,
+    ) -> Result<tonic::Response<future_rpc::proto::RpcResponse>, tonic::Status> {
+        Err(tonic::Status::unimplemented(
+            "this endpoint is not a Future Agent",
+        ))
+    }
+
+    type StreamEventsStream =
+        tokio_stream::Empty<Result<future_rpc::proto::StreamEvent, tonic::Status>>;
+
+    async fn stream_events(
+        &self,
+        _request: tonic::Request<future_rpc::proto::StreamRequest>,
+    ) -> Result<tonic::Response<Self::StreamEventsStream>, tonic::Status> {
+        Ok(tonic::Response::new(tokio_stream::empty()))
+    }
+}
+
+/// The watchdog's **Blocked** look, made deterministic.
+///
+/// `probe_local_agent` has four answers and `agent_supervisor`'s loop has an arm for each. The
+/// `Blocked` arm (`src/agent_supervisor.rs:411-419`) resets both windows, drops any open busy
+/// spell, warns at most once every 30 s and — crucially — keeps the Agent instead of recovering
+/// it. Until r12 it had only ever run by accident: on byte-identical source, the `before` profile
+/// had lines 412-414 and 417-418 covered and `final` did not, because some start-up look caught a
+/// transient refusal that no run can ask for. The warn itself (415-416) had never executed.
+///
+/// Same lever as the busy phase next door — `raw_agent_addr()` re-reads
+/// `FUTURE_AGENT_GRPC_ADDR` on every look — with an endpoint that refuses the handshake instead
+/// of never answering it, so the classification lands on `Blocked` rather than `Unresponsive`.
+/// No product change: the stub lives in this test target, and the Agent serving on its own
+/// endpoint is only never *probed* for these few seconds.
+#[cfg(feature = "test-support")]
+fn exercise_agent_blocked_wait(app_log: &std::path::Path) {
+    let Some(window) = busy_budget() else {
+        return;
+    };
+    let (announce, address) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let Ok(runtime) = tokio::runtime::Runtime::new() else {
+            let _ = announce.send(Err("no tokio runtime".to_string()));
+            return;
+        };
+        runtime.block_on(async move {
+            let listener = match tokio::net::TcpListener::bind(("127.0.0.1", 0)).await {
+                Ok(listener) => listener,
+                Err(error) => {
+                    let _ = announce.send(Err(error.to_string()));
+                    return;
+                }
+            };
+            let Ok(local) = listener.local_addr() else {
+                let _ = announce.send(Err("the listener has no address".to_string()));
+                return;
+            };
+            let _ = announce.send(Ok(local.port()));
+            let incoming = tokio_stream::wrappers::TcpListenerStream::new(listener);
+            let _ = tonic::transport::Server::builder()
+                .add_service(future_rpc::proto::future_agent_server::FutureAgentServer::new(
+                    ReadinessRefusing,
+                ))
+                .serve_with_incoming(incoming)
+                .await;
+        });
+    });
+    let port = match address.recv_timeout(Duration::from_secs(15)) {
+        Ok(Ok(port)) => port,
+        Ok(Err(error)) => {
+            eprintln!("gui_main_thread_drive: blocked phase skipped; stub server: {error}");
+            return;
+        }
+        Err(_) => {
+            eprintln!("gui_main_thread_drive: blocked phase skipped; stub server never bound");
+            return;
+        }
+    };
+    let count = |needle: &str| -> usize {
+        std::fs::read_to_string(app_log)
+            .map(|log| log.matches(needle).count())
+            .unwrap_or(0)
+    };
+    // The `reason` the warn carries, unique to this stub's answer: the other `Blocked`-shaped
+    // notice ("the previous Agent did not finish its cleanup") shares the message prefix.
+    const REFUSED: &str = "does not implement readiness";
+    let before = count(REFUSED);
+    let previous = std::env::var_os("FUTURE_AGENT_GRPC_ADDR");
+    let diverted = format!("127.0.0.1:{port}");
+    std::env::set_var("FUTURE_AGENT_GRPC_ADDR", &diverted);
+    let deadline = Instant::now() + window.min(Duration::from_secs(20));
+    let mut blocked = false;
+    while Instant::now() < deadline {
+        if count(REFUSED) > before {
+            blocked = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    // Hold the refusal across a **second** look: the 30 s rate limit then skips the body, which is
+    // the one path that keeps line 417 (`}` after `last_notice = Some(now)`) unentered when only
+    // one Blocked look happens. Measured, the warn stays at one line while the loop looks twice.
+    if blocked {
+        std::thread::sleep(Duration::from_secs(6));
+    }
+    let warned = count(REFUSED) - before;
+    match previous {
+        Some(address) => std::env::set_var("FUTURE_AGENT_GRPC_ADDR", address),
+        None => std::env::remove_var("FUTURE_AGENT_GRPC_ADDR"),
+    }
+    // One look interval plus its probe: the loop's next pass must see the real endpoint again
+    // before the busy phase diverts it a second time.
+    std::thread::sleep(Duration::from_secs(4));
+    let phase = futureos_lib::test_support::agent_phase_for_tests();
+    report_checks(
+        "blocked wait",
+        &format!(
+            "probe diverted to {diverted} for {}s: blocked={blocked} warns={warned} phase={phase}",
+            window.min(Duration::from_secs(20)).as_secs()
+        ),
+        &[(
+            "the refusal was classified as Blocked and kept the Agent",
+            blocked,
+            String::new(),
+        )],
+    );
+}
+
+/// The two wrappers production reaches only from an executable **inside** an `.app`, run by a
+/// copy of this driver that lives in one.
+///
+/// `Prepared::new` and `confirm` differ from the facades above in one line each: they derive the
+/// installed bundle from `current_exe()`. From `target/llvm-cov-target/debug/deps` that reading
+/// is a build-output directory, and `prepare_with` refuses a target that is not a `.app` before
+/// any of the chain runs — which is why the two wrappers, and not their `_at` bodies, had never
+/// executed. Copying this binary into `Foo.app/Contents/MacOS` and running it there makes the
+/// production reading answer a bundle **without touching the product path**: no seam, no
+/// argument, no environment the wrapper reads.
+///
+/// The child is this same instrumented binary, so its profile merges like the primary's; it
+/// starts no app, so it costs a second rather than a settle window.
+#[cfg(all(feature = "test-support", target_os = "macos"))]
+fn exercise_installed_app(root: &std::path::Path) {
+    const INFO_PLIST: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
+<plist version=\"1.0\"><dict>\n\
+<key>CFBundleExecutable</key><string>gui_main_thread_drive</string>\n\
+<key>CFBundleIdentifier</key><string>test.futureos.installed-app</string>\n\
+<key>CFBundleName</key><string>Foo</string>\n\
+<key>CFBundlePackageType</key><string>APPL</string>\n\
+</dict></plist>\n";
+    let case = root.join("installed-app");
+    let _ = std::fs::remove_dir_all(&case);
+    let contents = case.join("Foo.app/Contents");
+    let binary = contents.join("MacOS/gui_main_thread_drive");
+    let staged = (|| -> Result<(), String> {
+        std::fs::create_dir_all(binary.parent().expect("MacOS dir"))
+            .map_err(|e| format!("create the bundle: {e}"))?;
+        let me = std::env::current_exe().map_err(|e| e.to_string())?;
+        std::fs::copy(&me, &binary).map_err(|e| format!("copy this driver into the bundle: {e}"))?;
+        std::fs::write(contents.join("Info.plist"), INFO_PLIST)
+            .map_err(|e| format!("write the bundle's Info.plist: {e}"))?;
+        Ok(())
+    })();
+    let mut checks: Vec<(&str, bool, String)> = Vec::new();
+    match staged {
+        Err(error) => checks.push(("the fake bundle holds this driver", false, error)),
+        Ok(()) => checks.push((
+            "the fake bundle holds this driver",
+            true,
+            binary.display().to_string(),
+        )),
+    }
+    if checks.iter().all(|(_, ok, _)| *ok) {
+        let output = std::process::Command::new(&binary)
+            .env(INSTALLED_APP_ENV, INSTALLED_APP_CHILD)
+            .env(ROOT_ENV, root)
+            .output();
+        let (ran, detail) = match output {
+            Err(error) => (false, format!("could not start the installed copy: {error}")),
+            Ok(output) => {
+                let stdout = String::from_utf8_lossy(&output.stdout);
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                let completed = output.status.success() && stdout.contains(MARKER);
+                // The child's own lines are the evidence a measurement reads; keep them.
+                for line in stderr.lines().filter(|line| line.contains("installed-app")) {
+                    eprintln!("{line}");
+                }
+                (
+                    completed,
+                    format!(
+                        "status={} marker={} stderr tail={}",
+                        output.status,
+                        stdout.contains(MARKER),
+                        stderr.lines().last().unwrap_or("-")
+                    ),
+                )
+            }
+        };
+        checks.push((
+            "the installed copy runs the bundle-derived wrappers and completes",
+            ran,
+            detail,
+        ));
+    }
+    let failed: Vec<&str> = checks
+        .iter()
+        .filter(|(_, ok, _)| !ok)
+        .map(|(name, _, detail)| {
+            eprintln!("gui_main_thread_drive: installed-app MISMATCH: {name} ({detail})");
+            *name
+        })
+        .collect();
+    eprintln!(
+        "gui_main_thread_drive: installed-app phase ran the bundle-derived wrappers \
+         ({}/{}){}",
+        checks.len() - failed.len(),
+        checks.len(),
+        if failed.is_empty() {
+            String::new()
+        } else {
+            format!("; failed: {}", failed.join(", "))
+        }
+    );
+    // Under the driver's isolated root, so `finish` removes it with everything else.
+    let _ = std::fs::remove_dir_all(&case);
+}
+
+/// The child half: the wrappers themselves, in a process whose `current_exe()` is a bundle.
+///
+/// Reported rather than asserted, like every other update phase here.
+#[cfg(all(feature = "test-support", target_os = "macos"))]
+fn run_installed_app_phase(root: &std::path::Path) -> bool {
+    let mut checks: Vec<(&str, bool, String)> = Vec::new();
+    let bundle = match futureos_lib::test_support::installed_bundle_for_tests() {
+        Ok(path) => {
+            checks.push((
+                "current_exe() names a .app bundle",
+                path.extension().and_then(|e| e.to_str()) == Some("app"),
+                path.display().to_string(),
+            ));
+            Some(path)
+        }
+        Err(error) => {
+            checks.push(("current_exe() names a .app bundle", false, error));
+            None
+        }
+    };
+    if let Some(bundle) = bundle {
+        let payload = root.join("installed-app-payload");
+        let _ = std::fs::remove_dir_all(&payload);
+        let parent = bundle.parent().map(std::path::Path::to_path_buf).unwrap_or_default();
+        match build_update_payload(&payload, "installed-app") {
+            Err(error) => checks.push(("the fixture bundle is ad-hoc signed and tarred", false, error)),
+            Ok(bytes) => {
+                // `Prepared::new`: the target is `current_exe()`'s bundle, the helper is this
+                // executable (it re-enters as `--app-update-macos-worker`), and the drop is the
+                // cancel path — the staging directory must not survive it.
+                let outcome = futureos_lib::test_support::prepare_installed_bundle_for_tests(
+                    "9.9.7", &bytes,
+                );
+                checks.push((
+                    "Prepared::new stages beside the bundle current_exe() names",
+                    outcome.is_ok(),
+                    format!("{outcome:?}"),
+                ));
+                let leftovers: Vec<String> = directory_entries(&parent)
+                    .into_iter()
+                    .filter(|name| name.starts_with(".futureos-"))
+                    .collect();
+                checks.push((
+                    "the cancelled preparation removed its staging directory",
+                    leftovers.is_empty(),
+                    format!("{leftovers:?}"),
+                ));
+            }
+        }
+        // `confirm(id)`: the production wrapper removes the staging directory beside the bundle
+        // it names — armed here with one, so the removal is the assertion.
+        let id = "update-installed-app";
+        let staging = parent.join(format!(".futureos-{id}"));
+        let armed = std::fs::create_dir_all(&staging).is_ok();
+        let confirmed = futureos_lib::test_support::confirm_installed_update_for_tests(id);
+        checks.push((
+            "confirm(id) removes the staging directory current_exe() names",
+            armed && confirmed.is_ok() && !staging.exists(),
+            format!("armed={armed} {confirmed:?}"),
+        ));
+        // `capture()`: the program fingerprint production saves before an install. Its tree is
+        // the bundle, so this reads `Contents/MacOS` and the CLI this host resolves — not the
+        // build-output directory a test binary would name.
+        let captured = futureos_lib::test_support::capture_program_fingerprint_for_tests();
+        checks.push((
+            "capture() fingerprints the installation current_exe() names",
+            captured.is_ok(),
+            format!("{captured:?}"),
+        ));
+        // Last, because it *replaces* the bundle this process is running from: the two platform
+        // adapters `install_app_update_inner` calls — `prepare` (the same `Prepared::new`, behind
+        // the adapter) and `commit`, which hands the prepared bundle to this executable as the
+        // worker and exchanges the directories.
+        let install = root.join("installed-app-install-payload");
+        let _ = std::fs::remove_dir_all(&install);
+        match build_update_payload(&install, "installed-app-commit") {
+            Err(error) => checks.push((
+                "the install fixture is ad-hoc signed and tarred",
+                false,
+                error,
+            )),
+            Ok(bytes) => {
+                let install =
+                    futureos_lib::test_support::prepare_and_commit_installed_for_tests(
+                        "9.9.6", &bytes,
+                    );
+                let completion: Option<serde_json::Value> = install
+                    .as_ref()
+                    .ok()
+                    .and_then(|text| serde_json::from_str(text).ok());
+                checks.push((
+                    "adapters::prepare + commit exchange the bundle current_exe() names",
+                    completion.as_ref().is_some_and(|value| value["ok"] == true),
+                    format!("{install:?}"),
+                ));
+            }
+        }
+        let _ = std::fs::remove_dir_all(&install);
+        let _ = std::fs::remove_dir_all(&payload);
+    }
+    let failed: Vec<&str> = checks
+        .iter()
+        .filter(|(_, ok, _)| !ok)
+        .map(|(name, _, detail)| {
+            eprintln!("gui_main_thread_drive: installed-app child MISMATCH: {name} ({detail})");
+            *name
+        })
+        .collect();
+    eprintln!(
+        "gui_main_thread_drive: installed-app child ran the production wrappers ({}/{}){}",
+        checks.len() - failed.len(),
+        checks.len(),
+        if failed.is_empty() {
+            String::new()
+        } else {
+            format!("; failed: {}", failed.join(", "))
+        }
+    );
+    failed.is_empty()
 }
 
 /// The update-preparation chain (`commands::update_macos`), end to end, reported rather than

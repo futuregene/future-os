@@ -137,6 +137,61 @@ mod tests {
         }
     }
 
+    /// One-shot HTTP server answering a license probe with `body` — the same fixture
+    /// [`http_results_follow_the_license_contract`] uses, kept here so a case that drives
+    /// [`refresh_from`] does not have to repeat the whole status table.
+    fn serve_license(body: &'static str) -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/license", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut sink = [0; 4096];
+            let _ = stream.read(&mut sink);
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        });
+        url
+    }
+
+    /// An installation that has not chosen an edition asks the endpoint, and what comes back
+    /// decides it: a community answer leaves the state undecided — so a later launch asks again,
+    /// which is the contract the module's own header states — and a commercial answer is written
+    /// down.
+    ///
+    /// [`explicit_editions_do_not_send_a_request`] covers only `refresh_from`'s early return, so
+    /// the request, the community return and the commercial write had never been executed by a
+    /// test. This is the same fixture with the state left null.
+    #[test]
+    fn an_undecided_installation_records_what_the_endpoint_answers() {
+        crate::install_rustls_provider();
+        let _home = crate::auth_store::test_support::HomeGuard::new("license_undecided");
+        let conn = future_app_settings::connect().unwrap();
+        assert!(read_community_edition(&conn).unwrap().is_none());
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+
+        // Community: nothing is written, so the installation stays undecided.
+        let community = serve_license("community");
+        runtime.block_on(refresh_from(&community)).unwrap();
+        assert_eq!(
+            read_community_edition(&conn).unwrap(),
+            None,
+            "a community answer must leave the installation undecided"
+        );
+
+        // Commercial: it is written down as an explicit choice.
+        let commercial = serve_license("commercial");
+        runtime.block_on(refresh_from(&commercial)).unwrap();
+        assert_eq!(
+            read_community_edition(&conn).unwrap(),
+            Some(false),
+            "a commercial answer is recorded, not re-asked"
+        );
+    }
+
     #[test]
     fn explicit_editions_do_not_send_a_request() {
         let _home = crate::auth_store::test_support::HomeGuard::new("license_explicit");

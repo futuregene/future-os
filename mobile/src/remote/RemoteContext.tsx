@@ -23,7 +23,11 @@ import { useAppLifecycle } from "./useAppLifecycle";
 import { useDesktopManagement } from "./useDesktopManagement";
 import { useDesktopRuntime, type DesktopRuntime } from "./useDesktopRuntime";
 import { usePairedDesktops } from "./usePairedDesktops";
-import type { SessionQueueChoice, SessionQueueSnapshot } from "./sessionQueue";
+import type {
+  QueuedAttachmentUpload,
+  SessionQueueChoice,
+  SessionQueueSnapshot,
+} from "./sessionQueue";
 import type { TimelineState } from "@future-os/remote-client/timeline";
 import type { CatalogEntry } from "./mergeSessions";
 import { DEFAULT_THINKING_LEVEL } from "./types";
@@ -54,6 +58,17 @@ interface RemoteContextValue extends ReturnType<typeof useDesktopManagement> {
   phase: ConnectionPhase;
   error: string | null;
   credentials: RemoteCredentials | null;
+  /**
+   * The machine the screens read.
+   *
+   * The *selection*, not the connection: a phone with machines always has one
+   * (see `usePairedDesktops`), so this is null only when nothing is paired at
+   * all. The screens that must draw a machine before its credentials have been
+   * read — a bootstrap, or a pairing whose credential is unusable — read this
+   * rather than `credentials`, or they would show the chooser to a phone that
+   * has already chosen.
+   */
+  activeDesktopId: string | null;
   desktops: PairedDesktop[];
   /** Read another paired desktop. Instant: its runtime is already connected. */
   switchDesktop(desktopId: string): Promise<void>;
@@ -231,7 +246,28 @@ interface RemoteContextValue extends ReturnType<typeof useDesktopManagement> {
     runId: string,
     message: string,
     choice?: SessionQueueChoice,
+    /**
+     * Files to ADD to the row, already uploaded (`uploadPromptAttachments`).
+     *
+     * The desktop appends them to what the session accepted, so the waiting
+     * message keeps the place it was given. Omitted is the words-only edit — and
+     * it is what a desktop without `queued_attachments_v1` gets, where the caller
+     * has to cancel the row and send it again instead.
+     */
+    attachments?: readonly QueuedAttachmentUpload[],
   ): Promise<void>;
+  /**
+   * Upload files for a message that is already waiting, without sending anything.
+   *
+   * A "+" on a queued row is not a send: the bytes go up first and the edit names
+   * them, which is why this does not take the composer's prompt lane. The upload
+   * belongs to the desktop that answered it; a link re-paired mid-transfer is
+   * reported as `pairing_changed` rather than addressed at the wrong machine.
+   */
+  uploadPromptAttachments(
+    attachments: MobileAttachment[],
+    onUploadProgress?: (completedBytes: number, totalBytes: number) => void,
+  ): Promise<QueuedAttachmentUpload[]>;
   /** Request manual context compaction; resolves with the operation to correlate. */
   compactContext(): Promise<{ sessionId: string; operationId: string }>;
   /** Await that operation's terminal outcome (never rejects; `timeout` on expiry). */
@@ -648,6 +684,7 @@ function machineSurface(
     editQueuedRun: runtime?.queue?.edit ?? (async () => {
       throw new Error("not_connected");
     }),
+    uploadPromptAttachments: runtime?.outbox.uploadAttachments ?? (async () => []),
     compactContext: runtime?.conversation.compactContext ?? (async () => {
       throw new Error("not_connected");
     }),
@@ -1188,7 +1225,7 @@ export function RemoteProvider({ children }: PropsWithChildren) {
 
   const value = useMemo<RemoteControls>(() => {
     // A selected desktop whose runtime has not reported yet is *starting*, not
-    // absent: the picker is for "which desktop", asked because there is none.
+    // absent: nothing being selected is the state that asks "which desktop".
     const fallbackPhase: ConnectionPhase = pairing.booting
       ? "booting"
       : activeDesktopId
@@ -1205,6 +1242,7 @@ export function RemoteProvider({ children }: PropsWithChildren) {
         clearError: pairing.clearError,
       }),
       credentials,
+      activeDesktopId,
       desktops: pairing.desktops,
       switchDesktop,
       renameDesktop: pairing.renameDesktop,

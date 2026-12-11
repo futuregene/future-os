@@ -881,6 +881,62 @@ fn edit_queued_run_rewrites_the_text_and_keeps_the_order() {
     assert_eq!(queued[1].payload["message"], "queued 2, corrected");
 }
 
+/// Files the reader adds to a waiting message are appended by that same in-place
+/// edit, so adding a photo never cancels the row and sends it again — which put
+/// the amended message behind everything the reader queued after it (reported
+/// 2026-12-09: two waiting messages swapped places after a photo was added).
+#[test]
+fn edit_queued_run_appends_files_without_moving_the_row() {
+    let state = make_app_state();
+    let session = state.get_session("default").unwrap();
+    session
+        .read()
+        .runtime
+        .begin(Some("run-active"), Some("request-active"))
+        .unwrap();
+    for number in 1..=2 {
+        let mut prompt = make_cmd("prompt");
+        prompt.message = format!("queued {number}");
+        prompt.busy_policy = "enqueue_if_busy".to_string();
+        prompt.client_request_id = format!("request-{number}");
+        prompt.requested_run_id = format!("run-{number}");
+        assert_eq!(
+            parse_response(&handle_command_internal(&state, prompt))["success"],
+            true
+        );
+    }
+
+    let mut edit = make_cmd("edit_queued_run");
+    edit.run_id = "run-1".to_string();
+    // The words are restated, which is what the phone sends: the row already knows
+    // what it says, so adding a file cannot blank it.
+    edit.message = "queued 1".to_string();
+    edit.attachments = vec![crate::types::Attachment {
+        path: "/definitely/not/a/real/photo.png".to_string(),
+        kind: "image".to_string(),
+        name: "photo.png".to_string(),
+        ..Default::default()
+    }];
+    let response = parse_response(&handle_command_internal(&state, edit));
+    assert_eq!(response["success"], true, "{response}");
+
+    let queued = session.read().scheduler.queued();
+    assert_eq!(
+        queued
+            .iter()
+            .map(|run| run.run_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["run-1", "run-2"],
+        "adding a file does not move the row"
+    );
+    let attachments = queued[0].payload["attachments"]
+        .as_array()
+        .expect("the file is on the row");
+    assert_eq!(attachments.len(), 1);
+    assert_eq!(attachments[0]["name"], "photo.png");
+    assert_eq!(queued[0].payload["message"], "queued 1");
+}
+
 #[test]
 fn edit_queued_run_requires_a_run_id_and_some_text() {
     let state = make_app_state();
@@ -1033,4 +1089,223 @@ fn prompt_reports_busy_configuration_error() {
         .as_str()
         .unwrap()
         .contains("run configuration is busy"));
+}
+
+#[test]
+fn release_queued_run_requires_a_run_id() {
+    let state = make_app_state();
+    let resp = parse_response(&handle_command_internal(
+        &state,
+        make_cmd("release_queued_run"),
+    ));
+    assert_eq!(resp["success"], false);
+    assert_eq!(resp["error_code"], "run_not_held");
+    assert_eq!(resp["error"], "run_id is required");
+    assert_eq!(resp["error_data"], serde_json::json!({}));
+}
+
+/// Releasing names one parked prompt. A run the queue is not holding must be
+/// reported as such — and the run it *is* holding must still be releasable, so
+/// the answer is about which id was asked for, not about the shape of any id.
+#[test]
+fn release_queued_run_reports_a_run_it_is_not_holding() {
+    let state = make_app_state();
+    let session = state.get_session("default").unwrap();
+    session
+        .read()
+        .runtime
+        .begin(Some("run-active"), Some("request-active"))
+        .unwrap();
+
+    let mut prompt = make_cmd("prompt");
+    prompt.message = "left behind".to_string();
+    prompt.busy_policy = "enqueue_if_busy".to_string();
+    prompt.requested_run_id = "run-held".to_string();
+    assert_eq!(
+        parse_response(&handle_command_internal(&state, prompt))["success"],
+        true
+    );
+
+    // Park it the way the idle boundary does, without waiting an hour.
+    session
+        .read()
+        .scheduler
+        .test_backdate("run-held", std::time::Duration::from_secs(3_600));
+    assert_eq!(
+        session
+            .read()
+            .scheduler
+            .park_stale(crate::runtime::QueueBoundary::Idle)
+            .len(),
+        1
+    );
+    assert!(session.read().scheduler.is_held("run-held"));
+
+    let mut ghost = make_cmd("release_queued_run");
+    ghost.run_id = "run-ghost".to_string();
+    let resp = parse_response(&handle_command_internal(&state, ghost));
+    assert_eq!(resp["success"], false);
+    assert_eq!(resp["error_code"], "run_not_held");
+    assert_eq!(resp["error_data"]["run_id"], "run-ghost");
+    assert!(
+        resp["error"].as_str().unwrap().contains("is not queued"),
+        "the error names the id it could not find: {resp}"
+    );
+    assert!(
+        session.read().scheduler.is_held("run-held"),
+        "a refused release leaves the parked prompt parked"
+    );
+
+    let mut real = make_cmd("release_queued_run");
+    real.run_id = "run-held".to_string();
+    let resp = parse_response(&handle_command_internal(&state, real));
+    assert_eq!(resp["success"], true, "{resp}");
+    assert_eq!(resp["data"]["state"], "released");
+    assert_eq!(resp["data"]["run_id"], "run-held");
+    assert!(!session.read().scheduler.is_held("run-held"));
+}
+
+/// Correcting a waiting prompt must respect the same size ceilings as sending
+/// one: an edit that would push the request (or the queue) past its budget is
+/// refused, and the words already queued are left exactly as they were.
+#[test]
+fn edit_queued_run_refuses_a_message_past_the_request_limit() {
+    let state = make_app_state();
+    let session = state.get_session("default").unwrap();
+    session
+        .read()
+        .runtime
+        .begin(Some("run-active"), Some("request-active"))
+        .unwrap();
+    let mut prompt = make_cmd("prompt");
+    prompt.message = "queued 1".to_string();
+    prompt.busy_policy = "enqueue_if_busy".to_string();
+    prompt.requested_run_id = "run-1".to_string();
+    assert_eq!(
+        parse_response(&handle_command_internal(&state, prompt))["success"],
+        true
+    );
+
+    let mut edit = make_cmd("edit_queued_run");
+    edit.run_id = "run-1".to_string();
+    edit.message = "x".repeat(crate::runtime::DEFAULT_REQUEST_BYTES + 1);
+    let resp = parse_response(&handle_command_internal(&state, edit));
+    assert_eq!(resp["success"], false);
+    assert_eq!(resp["error_code"], "request_too_large");
+    assert!(
+        resp["error_data"]["actual_bytes"].as_u64().unwrap()
+            > crate::runtime::DEFAULT_REQUEST_BYTES as u64
+    );
+    assert_eq!(
+        resp["error_data"]["limit_bytes"],
+        crate::runtime::DEFAULT_REQUEST_BYTES as u64
+    );
+    assert_eq!(
+        session.read().scheduler.queued()[0].payload["message"],
+        "queued 1",
+        "a refused edit leaves the queued words alone"
+    );
+}
+
+#[test]
+fn edit_queued_run_refuses_text_past_the_queue_byte_budget() {
+    // Small enough to admit the three-byte prompt, far too small for a rewrite.
+    let state = make_app_state_with(
+        test_session_dir(),
+        Arc::new(crate::runtime::GlobalQueueBudget::new(usize::MAX, 4_096)),
+    );
+    let session = state.get_session("default").unwrap();
+    session
+        .read()
+        .runtime
+        .begin(Some("run-active"), Some("request-active"))
+        .unwrap();
+    let mut prompt = make_cmd("prompt");
+    prompt.message = "abc".to_string();
+    prompt.busy_policy = "enqueue_if_busy".to_string();
+    prompt.requested_run_id = "run-1".to_string();
+    assert_eq!(
+        parse_response(&handle_command_internal(&state, prompt))["success"],
+        true
+    );
+
+    let mut edit = make_cmd("edit_queued_run");
+    edit.run_id = "run-1".to_string();
+    edit.message = "y".repeat(8_192);
+    let resp = parse_response(&handle_command_internal(&state, edit));
+    assert_eq!(resp["success"], false);
+    assert_eq!(resp["error_code"], "queue_memory_limit");
+    assert_eq!(resp["error_data"]["limit_bytes"], 4_096);
+    assert_eq!(
+        session.read().scheduler.queued()[0].payload["message"],
+        "abc",
+        "a refused edit leaves the queued words alone"
+    );
+}
+
+/// A client that retries a run recorded only in a **pre-block-array** transcript
+/// must be refused as a duplicate rather than executed twice.
+///
+/// Legacy sessions have no run index and no per-run journal row, so this is the
+/// one arm that decides from an entry's `content.run_id`. It is deliberately an
+/// error, not an admission: the caller learns the run exists, and nothing new
+/// starts.
+#[test]
+fn a_legacy_retry_is_refused_from_the_transcript_run_id() {
+    let state = make_legacy_app_state();
+    state
+        .session_manager
+        .seed_legacy_fixture(&crate::session::Session::snapshot(
+            "default".into(),
+            state.welcome_cwd.clone(),
+            "mock".into(),
+            String::new(),
+            String::new(),
+            vec![crate::session::SessionEntry::new_assistant(
+                serde_json::json!({"run_id": "run-legacy", "message": "already answered"}),
+                vec![],
+            )],
+        ))
+        .unwrap();
+    let store = state.session_manager.storage().unwrap();
+    // Premises: only the transcript can answer, and only the legacy scan can
+    // read it — the segmented index and the event log both come up empty.
+    assert!(
+        !state
+            .get_session("default")
+            .unwrap()
+            .read()
+            .broadcaster
+            .uses_segmented_storage(),
+        "premise: this session reads its transcript the legacy way"
+    );
+    assert!(
+        !store.has_events("default", "run-legacy").unwrap(),
+        "premise: the event log cannot answer for this run"
+    );
+    // (Both readers can see this run — `has_transcript_run` also matches an
+    // entry's `content.run_id` — so the flag above is what decides which arm
+    // runs, and the directed measurement is what proves it.)
+
+    let mut cmd = make_cmd("prompt");
+    cmd.message = "retry".to_string();
+    cmd.busy_policy = "enqueue_if_busy".to_string();
+    cmd.requested_run_id = "run-legacy".to_string();
+    cmd.client_request_id = "request-retry".to_string();
+    let resp = parse_response(&handle_command_internal(&state, cmd));
+    assert_eq!(resp["success"], false, "{resp}");
+    assert_eq!(resp["error_code"], "scheduler_error", "{resp}");
+    let error = resp["error"].as_str().unwrap_or_default();
+    assert!(error.contains("run-legacy"), "{error}");
+    assert!(error.contains("already exists"), "{error}");
+    let session = state.get_session("default").unwrap();
+    let session = session.read();
+    assert!(
+        session.scheduler.queued().is_empty(),
+        "a refused replay must not queue work"
+    );
+    assert!(
+        session.runtime.snapshot().is_none(),
+        "a refused replay must not start a run"
+    );
 }

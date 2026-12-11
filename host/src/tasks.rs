@@ -1316,6 +1316,11 @@ mod tests {
     #[cfg(not(windows))]
     const SLEEP_FIVE: &str = "sleep 5";
 
+    /// Prints, then kills its own process with a signal — so the child has
+    /// output but no exit code at all.
+    #[cfg(not(windows))]
+    const KILL_SELF: &str = "printf 'dying\\n'; kill -9 $$";
+
     /// A store rooted at a throwaway directory (the real `future_home()` is
     /// never touched by these tests).
     fn store() -> (TempDir, Store) {
@@ -1607,6 +1612,105 @@ mod tests {
         // The failure note says where the output went, for a list that only
         // shows the note.
         assert!(finished.finish_note.unwrap().contains("stderr"));
+    }
+
+    /// An `existing` task reuses the conversation it was bound to. Every way
+    /// that binding can be unusable is named here, because the run fails on it
+    /// before the Agent is asked anything — a bare "task failed" would leave the
+    /// user with no idea which conversation or which field is wrong.
+    #[test]
+    fn a_bound_conversation_is_read_back_and_every_unusable_binding_is_named() {
+        use crate::store::test_support::{seed_thread, seed_workspace};
+
+        let home = crate::agent_bridge::test_support::TestHome::new("tasks-bound-thread");
+        let workspace = seed_workspace(home.path(), "tasks-bound");
+        let store = Store::open(home.path()).unwrap();
+
+        let mut bound_task = task("bound");
+        bound_task.session_policy = SessionPolicy::Existing;
+        assert_eq!(
+            bound_thread(&store, &bound_task).unwrap(),
+            None,
+            "a task that has not run yet has no binding to reuse"
+        );
+
+        let bound = seed_thread(&workspace.id, Some("sess_bound"));
+        bound_task.thread_id = Some(bound.id.clone());
+        assert_eq!(
+            bound_thread(&store, &bound_task).unwrap(),
+            Some((bound.id.clone(), "sess_bound".to_string())),
+            "the binding is the conversation and the session it already holds"
+        );
+
+        // A conversation row without an agent session cannot be resumed: the
+        // run has no session to continue and no id to report.
+        let unbound = seed_thread(&workspace.id, None);
+        bound_task.thread_id = Some(unbound.id.clone());
+        assert_eq!(
+            bound_thread(&store, &bound_task).unwrap_err(),
+            "bound task thread has no agent session"
+        );
+
+        // A binding whose conversation was deleted is refused by name rather
+        // than silently opening a fresh conversation under the same task.
+        bound_task.thread_id = Some("thread_missing".to_string());
+        assert_eq!(
+            bound_thread(&store, &bound_task).unwrap_err(),
+            "bound task thread is missing"
+        );
+    }
+
+    /// A command that dies on a signal has no exit code at all. Both places a
+    /// person reads must name that rather than print `exit 0` or a blank code:
+    /// the run's recorded error and the summary's status line.
+    ///
+    /// Unix only by construction: producing "no exit code" needs a signal, and
+    /// on Windows a killed child still reports one. The arm itself is platform
+    /// neutral — `command_finish_reason(None)` is what it maps.
+    #[cfg(not(windows))]
+    #[tokio::test]
+    async fn a_command_killed_by_a_signal_is_named_as_such_not_as_a_missing_code() {
+        let _home = crate::agent_bridge::test_support::TestHome::new("tasks-command-signal");
+        let dir = TempDir::new().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+
+        let mut t = task("cmd-signal");
+        t.action = TaskAction::Command {
+            command: KILL_SELF.to_string(),
+            timeout_secs: None,
+        };
+        t.cwd = dir.path().display().to_string();
+        store.insert_task(&t).unwrap();
+        let run = claim(&store, &t, ClaimReason::Explicit).unwrap();
+
+        let notified: Notifier = std::sync::Arc::new(|_: Option<&str>| {});
+        execute(&notified, store, t.clone(), run.clone())
+            .await
+            .expect("execute");
+
+        let store = Store::open(dir.path()).unwrap();
+        let finished = store.get_run(&run.id).unwrap().unwrap();
+        assert_eq!(finished.status, RunStatus::Failed, "{finished:?}");
+        assert_eq!(
+            finished.finish_reason.as_deref(),
+            Some(finish_reason::COMMAND_FAILED),
+            "a signalled command did not succeed: {finished:?}"
+        );
+        assert_eq!(
+            finished.error_message.as_deref(),
+            Some("the command was killed by a signal"),
+            "{finished:?}"
+        );
+        let summary = finished.result_summary.as_deref().unwrap();
+        assert!(summary.contains("killed by signal"), "{summary}");
+        assert!(
+            !summary.contains("exit 0"),
+            "a signalled command must not read as a clean exit: {summary}"
+        );
+        assert!(
+            summary.contains("dying"),
+            "what the command printed before it died is still the report: {summary}"
+        );
     }
 
     /// A command still running at its deadline is killed, and the run says so
@@ -2784,6 +2888,19 @@ mod tests {
                 || spelled.starts_with("/private/tmp/"),
             "refusing to spend credit against a home that is not a throwaway: {spelled}"
         );
+        // Two entry-owned preconditions, exactly as `future host` installs them.
+        // The Agent channel lives on a process-lifetime runtime, and a lib test
+        // is the entry: without this every command answered "Entry must
+        // configure the Agent channel runtime before starting services", so the
+        // documented flow below could not have run since the host extraction.
+        let _ = crate::agent_client::provide_channel_runtime("tasks-real-agent-channel", || {
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(1)
+                .enable_all()
+                .thread_name("tasks-real-agent-channel")
+                .build()
+                .expect("build the harness's Agent channel runtime")
+        });
         // The host does this at startup; a bare `Store` on a fresh home has no
         // schema, and "no such table: workspaces" is what a run reports then.
         crate::store::initialize_app_store().expect("app store");
@@ -3321,6 +3438,104 @@ mod tests {
         std::env::remove_var("FUTURE_HOME");
         reset_for_test();
     }
+
+    /// A settle the store *refuses* is logged and the row left alone, and the
+    /// next pass settles it -- the reconciler's own promise ("a failed write is
+    /// retried here") rather than a run that reads as running until a restart.
+    ///
+    /// The refusal is gated on the value, like the reconciliation test above: a
+    /// trigger firing on any UPDATE of `task_runs` would fail a different
+    /// statement and this arm would stay as dark as before.
+    #[test]
+    fn a_refused_reap_is_retried_on_the_next_tick() {
+        let (dir, store) = store();
+        let t = task("reap-refused");
+        store.insert_task(&t).unwrap();
+        let orphan = future_tasks::TaskRun {
+            id: future_tasks::new_run_id(),
+            task_id: t.id.clone(),
+            kind: RunKind::Main,
+            origin: RunOrigin::Schedule,
+            actor: None,
+            due_at: None,
+            // No owner recorded: written by this process and left behind, or by a
+            // build that did not stamp one -- both are orphans.
+            status: RunStatus::Running,
+            thread_id: None,
+            session_id: None,
+            run_id: None,
+            prompt_version: Some(1),
+            result_summary: None,
+            feedback: None,
+            feedback_note: None,
+            started_at: Some(1),
+            finished_at: None,
+            error_message: None,
+            session_deleted: false,
+            finish_reason: None,
+            finish_note: None,
+        };
+        store.insert_run(&orphan).unwrap();
+        drop(store);
+
+        let path = future_tasks::store::store_path(dir.path());
+        let raw = rusqlite::Connection::open(&path).unwrap();
+        raw.execute_batch(
+            "CREATE TRIGGER hostile_reap BEFORE UPDATE ON task_runs
+             WHEN NEW.status = 'failed' AND OLD.status = 'running'
+             BEGIN SELECT RAISE(ABORT, 'reap refused'); END;",
+        )
+        .unwrap();
+        drop(raw);
+
+        let store = Store::open(dir.path()).unwrap();
+        let reaped = reap_orphaned_runs(&store, now_ms())
+            .expect("a refused settle is reported, not returned to the caller");
+        assert!(
+            reaped.is_empty(),
+            "nothing was settled while the store refused: {reaped:?}"
+        );
+        assert_eq!(
+            store.get_run(&orphan.id).unwrap().unwrap().status,
+            RunStatus::Running,
+            "a refused write leaves the row where it was"
+        );
+
+        let raw = rusqlite::Connection::open(&path).unwrap();
+        raw.execute_batch("DROP TRIGGER hostile_reap;").unwrap();
+        drop(raw);
+
+        let reaped = reap_orphaned_runs(&store, now_ms()).expect("the retry settles it");
+        assert_eq!(
+            reaped,
+            vec![orphan.id.clone()],
+            "the retry after the refusal is what settles the run"
+        );
+        let settled = store.get_run(&orphan.id).unwrap().unwrap();
+        assert_eq!(settled.status, RunStatus::Failed, "{settled:?}");
+        assert_eq!(
+            settled.finish_reason.as_deref(),
+            Some(future_tasks::finish_reason::INTERRUPTED),
+            "{settled:?}"
+        );
+    }
+
+    /// A run started with no captured pipe has no output to wait for, and the
+    /// drain says so without reading: the pipe's absence is not an error.
+    #[tokio::test]
+    async fn a_run_with_no_captured_pipe_has_no_output() {
+        let text = drain(None::<tokio::io::Empty>).await;
+        assert!(
+            text.is_empty(),
+            "no pipe is no output, not a read of nothing: {text:?}"
+        );
+        let bounded = drain_bounded(tokio::spawn(drain(None::<tokio::io::Empty>))).await;
+        assert!(
+            bounded.is_empty(),
+            "and the bounded drain answers the same: {bounded:?}"
+        );
+    }
+
     /// claimed run "running" forever: dropping it settles the run as failed with
     /// the reason, and leaves an already-settled run alone.
     #[test]
@@ -3601,6 +3816,43 @@ mod tests {
             elapsed < Duration::from_secs(2),
             "the retry ladder (5.5 s) must not be spent on a non-transport failure: {elapsed:?}"
         );
+    }
+
+    /// A reader a *grandchild* holds open must not hold the run.
+    ///
+    /// The shell can exit while something it backgrounded still owns the write
+    /// end of the pipe, and then `read_to_end` never finishes. The drain bounds
+    /// that wait instead: the output is lost, the run is not.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_pipe_a_grandchild_holds_open_does_not_hold_the_run() {
+        let mut child = tokio::process::Command::new("sh")
+            .arg("-c")
+            // The shell returns at once; `sleep` inherits the pipe and keeps it
+            // open longer than the drain's grace.
+            .arg("sleep 8 & echo answered")
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("spawn the fixture shell");
+        let stdout = child.stdout.take();
+        let reader = tokio::spawn(drain(stdout));
+
+        let started = std::time::Instant::now();
+        let text = drain_bounded(reader).await;
+        let waited = started.elapsed();
+        assert!(
+            text.is_empty(),
+            "the output behind a held pipe is lost, not the run: {text:?}"
+        );
+        assert!(
+            waited >= DRAIN_GRACE,
+            "the drain gives the reader its grace before giving up: {waited:?}"
+        );
+        assert!(
+            waited < DRAIN_GRACE + Duration::from_secs(5),
+            "and no longer than that: {waited:?}"
+        );
+        let _ = child.kill().await;
     }
 
     // ─── settling an empty or cut-off run ────────────────────────────────

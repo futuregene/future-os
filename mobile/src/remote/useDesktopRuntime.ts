@@ -12,6 +12,7 @@ import {
   editSessionQueuedRun,
   fetchSessionQueue,
   releaseSessionQueuedRun,
+  type QueuedAttachmentUpload,
   type SessionQueueChoice,
   type SessionQueueSnapshot,
 } from "./sessionQueue";
@@ -90,7 +91,21 @@ export interface DesktopRuntime {
     get(sessionId: string): Promise<SessionQueueSnapshot>;
     cancel(sessionId: string, runId: string): Promise<void>;
     release(sessionId: string, runId: string): Promise<void>;
-    edit(sessionId: string, runId: string, message: string): Promise<void>;
+    /**
+     * Correct one waiting row where it already holds its place.
+     *
+     * `attachments` are files the caller already uploaded (`outbox.uploadAttachments`)
+     * and wants *added* to the row. They are appended to what the session accepted,
+     * so the row keeps its position — a cancel and a re-send would move it to the
+     * back of a queue the reader ordered by hand.
+     */
+    edit(
+      sessionId: string,
+      runId: string,
+      message: string,
+      choice?: SessionQueueChoice,
+      attachments?: readonly QueuedAttachmentUpload[],
+    ): Promise<void>;
   };
   selectedSessionId: string;
   selectedTitle: string;
@@ -419,10 +434,11 @@ export function useDesktopRuntime({
       runId: string,
       message: string,
       choice?: SessionQueueChoice,
+      attachments?: readonly QueuedAttachmentUpload[],
     ) => {
       const client = clientRef.current;
       if (!client) throw new Error("not_connected");
-      await editSessionQueuedRun(client, sessionId, runId, message, choice);
+      await editSessionQueuedRun(client, sessionId, runId, message, choice, attachments);
     },
   }), []);
 

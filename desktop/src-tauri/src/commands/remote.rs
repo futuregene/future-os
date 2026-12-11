@@ -177,11 +177,26 @@ mod tests {
     use super::*;
     use crate::auth_store::test_support::HomeGuard;
 
+    /// Every command whose body is reported across an `await`: the malformed body must be
+    /// refused *by the wrapper's generated deserialization*, which is the arm the
+    /// `#[tauri::command]` attribute line carries (W5). `remote_start` was the only one
+    /// listed, so the three device commands' attribute lines were never executed — their
+    /// bodies call into `remote::`, which is covered, but the rejection path was not.
     #[test]
     fn async_command_wrapper_rejects_malformed_body() {
         crate::commands::ipc_harness::assert_all_reject_bad_body(
-            tauri::generate_handler![remote_start],
-            &["remote_start"],
+            tauri::generate_handler![
+                remote_start,
+                remote_unpair_device,
+                remote_disconnect_device,
+                remote_takeover
+            ],
+            &[
+                "remote_start",
+                "remote_unpair_device",
+                "remote_disconnect_device",
+                "remote_takeover",
+            ],
         );
     }
 
@@ -244,6 +259,33 @@ mod tests {
         assert!(!matches!(status.phase, remote::RemotePhase::Ready));
         let stopped = tauri::async_runtime::block_on(remote_stop()).expect("stop");
         assert!(!matches!(stopped.phase, remote::RemotePhase::Ready));
+    }
+
+    /// The two per-device supervisor actions, driven from this machine's own UI.
+    ///
+    /// Neither wrapper has a body beyond the delegation, so what is asserted is
+    /// that the *supervisor* produced the answer: a device this machine is not
+    /// serving is refused with the supervisor's own vocabulary
+    /// (`device_offline`), which nothing in this layer can invent.
+    #[tokio::test]
+    async fn the_per_device_actions_are_the_supervisors_answers() {
+        let _home = HomeGuard::new("remote_device_actions");
+
+        let disconnect = remote_disconnect_device("pair_nobody".into())
+            .await
+            .expect_err("a device this machine does not serve cannot be disconnected");
+        assert!(
+            disconnect.to_string().contains("device_offline"),
+            "the supervisor's refusal, not the command's: {disconnect}"
+        );
+
+        let takeover = remote_takeover("pair_nobody".into())
+            .await
+            .expect_err("a device with no bridge here cannot take control");
+        assert!(
+            takeover.to_string().contains("device_offline"),
+            "the supervisor's refusal, not the command's: {takeover}"
+        );
     }
 
     /// The switch *is* the preference: turning the remote desktop on stores it,

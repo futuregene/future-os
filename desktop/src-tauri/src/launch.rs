@@ -1,4 +1,4 @@
-﻿//! The graphical entry point's command line.
+//! The graphical entry point's command line.
 //!
 //! `futureos` shows the window; the flags it accepts are about what that window
 //! should do, not about how remote access is implemented. Managing the devices
@@ -221,5 +221,62 @@ mod tests {
         let first = prepare_host_environment();
         let second = prepare_host_environment();
         assert_eq!(first, second);
+    }
+    /// `--relay` / `--relay-ca` on the **command line** reach the runtime: the flags are read
+    /// from `std::env::args()`, which a test body cannot forge, so the case runs in a child of
+    /// the test binary spawned with them after `--` (the pattern `lib.rs`'s
+    /// `in_child_process` uses for its own argv-shaped paths).
+    ///
+    /// What it pins: the parser's two arms (`--relay` and `--relay-ca`, including the "flag with
+    /// no value" case, where `args.get(index)` answers `None` and the launch keeps the official
+    /// relay). A `set_launch` that dropped either would leave the runtime talking to the wrong
+    /// relay, which is the failure this line of code exists to prevent.
+    #[test]
+    fn the_relay_flags_on_the_command_line_reach_this_launch() {
+        const MARKER: &str = "FUTUREOS_RELAY_ARGV_CHILD";
+        const CASE: &str = "launch::tests::the_relay_flags_on_the_command_line_reach_this_launch";
+        if std::env::var_os(MARKER).is_some() {
+            // The environment wins over the flags in both getters, so a developer's own
+            // `FUTURE_RELAY_*` must not decide what this case asserts.
+            std::env::remove_var("FUTURE_RELAY_URL");
+            std::env::remove_var("FUTURE_RELAY_CA");
+            apply_relay_from_argv();
+            assert_eq!(
+                future_host::remote::relay::endpoint().as_deref(),
+                Some("http://relay.test:1234"),
+                "the --relay value did not reach the launch"
+            );
+            assert_eq!(
+                future_host::remote::relay::ca_path().map(|path| path.display().to_string()),
+                Some("/tmp/relay-ca.pem".to_string()),
+                "the --relay-ca value did not reach the launch"
+            );
+            return;
+        }
+        let exe = std::env::current_exe().expect("test binary path");
+        let output = std::process::Command::new(&exe)
+            .args([
+                CASE,
+                "--exact",
+                "--nocapture",
+                "--",
+                "--relay",
+                "http://relay.test:1234",
+                "--relay-ca",
+                "/tmp/relay-ca.pem",
+            ])
+            .env(MARKER, "1")
+            .env_remove("FUTURE_RELAY_URL")
+            .env_remove("FUTURE_RELAY_CA")
+            .output()
+            .expect("spawn the argv child");
+        // Hoisted: a passing `assert!` never evaluates its message arguments, and a
+        // lazily built report is a line no measurement can ever see.
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert!(
+            output.status.success(),
+            "the child must pass (exit {}):\n{stderr}",
+            output.status
+        );
     }
 }

@@ -442,3 +442,22 @@ harness)** or exclude it by path — it is verification machinery, not product
 code, and its uncovered lines are not a product-coverage gap. The six ignored
 drivers that pre-existed this file keep their existing ledger rows; this ticket
 did not change their `#[ignore]` annotations or assertions.
+
+> **2026-12 correction (host lane, round 29).** "Unreachable in this
+> environment" was wrong for the machine the lane runs on, and the file must not
+> be excluded by path. A round-29 pass stood this environment up as §6 describes
+> and ran all of it: `real_network.rs` 788 → **52** `DA:0`, with the remaining
+> 52 named per arm in
+> `coverage/2026-12/host37/NOTES.md`; the neighbouring
+> `download_tiers_network.rs` (449 → 70), `verify_e2e.rs` (445 → 17) and
+> `relay_e2e.rs` (173 → 1) moved the same way. Two facts that cost the round
+> time:
+>
+> 1. the Agent has to be **this tree's** `target/debug/future`, because the
+>    readiness gate compares release cores (`packages/rpc/src/connection.rs`,
+>    `release_core`): `0.0.2-…` (an installed build) against `0.0.0` (the tree)
+>    answers `Incompatible`, and the probe failure looks like a test bug;
+> 2. the cross-process fixture now starts the presence loop's
+>    `monitor_agent` probe (and the entry-owned Agent channel runtime) for
+>    `real_agent` fixtures — without them `agentAvailable` was false against a
+>    live Agent and the very first assertion of the harness failed.
