@@ -1872,26 +1872,64 @@ impl FakeNats {
         );
     }
 
+    /// The highest connection id the broker has assigned so far.
+    ///
+    /// A subscription belongs to a *connection*, and a subscription's presence is
+    /// not the same as the connection under test having installed it: after a
+    /// client reconnects, the dropped connection's rows stay in this table until
+    /// the broker's reader has reaped the closed socket. Take an epoch before a
+    /// reconnect and hand it to [`Self::wait_for_sub_on_connection_after`] to
+    /// wait on the connection the client now holds.
+    pub fn connection_epoch(&self) -> u64 {
+        self.state.lock().unwrap().next_id
+    }
+
     /// Block until some connection subscribes to `pattern` (or panic).
+    ///
+    /// "Some connection" is only a question worth asking when nothing older can
+    /// answer it — a first connect against a fresh broker. After a reconnect use
+    /// [`Self::wait_for_sub_on_connection_after`].
     pub async fn wait_for_sub(&self, pattern: &str, timeout: std::time::Duration) {
+        self.wait_for_sub_on_connection_after(pattern, 0, timeout)
+            .await;
+    }
+
+    /// Block until a connection *newer than* `newer_than` subscribes to `pattern`
+    /// (or panic).
+    ///
+    /// `newer_than` is a [`Self::connection_epoch`] taken before the connection
+    /// was expected, which is what scopes the wait to it instead of to any row
+    /// still in the table.
+    pub async fn wait_for_sub_on_connection_after(
+        &self,
+        pattern: &str,
+        newer_than: u64,
+        timeout: std::time::Duration,
+    ) {
         let deadline = std::time::Instant::now() + timeout;
         loop {
-            let found = self
-                .state
-                .lock()
-                .unwrap()
-                .conns
-                .values()
-                .any(|conn| conn.subs.iter().any(|sub| sub.pattern == pattern));
-            if found {
+            if self.sub_on_connection_after(pattern, newer_than).is_some() {
                 return;
             }
             assert!(
                 std::time::Instant::now() < deadline,
-                "timed out waiting for a subscription to {pattern}"
+                "timed out waiting for a subscription to {pattern} on a connection \
+                 newer than {newer_than}"
             );
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
+    }
+
+    /// The id of a connection newer than `newer_than` subscribed to `pattern`.
+    ///
+    /// [`Self::wait_for_sub_on_connection_after`] is this question asked until it
+    /// has an answer, and the two are separate so a test can assert the *absence*
+    /// of an answer without waiting out a deadline.
+    pub fn sub_on_connection_after(&self, pattern: &str, newer_than: u64) -> Option<u64> {
+        let state = self.state.lock().unwrap();
+        state.conns.iter().find_map(|(id, conn)| {
+            (*id > newer_than && conn.subs.iter().any(|sub| sub.pattern == pattern)).then_some(*id)
+        })
     }
 
     /// Sever every connection and stop accepting (drives client-side
@@ -2995,6 +3033,57 @@ mod tests {
             bytes.push(byte[0]);
         }
         String::from_utf8_lossy(&bytes).to_string()
+    }
+
+    /// A wait scoped to a reconnect must not be answered by the connection that
+    /// was dropped.
+    ///
+    /// This is the property `remote_peer::runtime_tests` relies on after a
+    /// supervisor reconnect: the old connection's `SUB` row outlives the client
+    /// that opened it (its socket is reaped asynchronously), so a wait that asked
+    /// "is this pattern subscribed anywhere" could return on the dead lane, let
+    /// the test's one-shot publish go to a connection nobody reads, and fail
+    /// 15 s later as "the event never arrived" (the 2026-12-11 Linux red). The
+    /// epoch taken while the old connection is still the newest one is what makes
+    /// the newer wait name the recovered connection.
+    #[tokio::test]
+    async fn a_subscription_on_an_older_connection_never_satisfies_a_newer_wait() {
+        let nats = FakeNats::start().await;
+        let pattern = "p.epoch.evt.>";
+
+        let first = nats_connect(&nats).await;
+        // Bound, not discarded: a dropped `Subscriber` sends `UNSUB`, which would
+        // delete the very row this test needs to keep.
+        let _first_lane = first.subscribe(pattern.to_string()).await.unwrap();
+        // `subscribe` enqueues the `SUB`; the flush is what puts it on the wire,
+        // and without it the fixture's table stays empty until some later command
+        // happens to flush the buffer.
+        first.flush().await.unwrap();
+        nats.wait_for_sub(pattern, std::time::Duration::from_secs(5))
+            .await;
+        let epoch = nats.connection_epoch();
+
+        // The old row is exactly what an unscoped wait answers on, and exactly
+        // what a scoped one must ignore until a newer connection registers.
+        assert!(
+            nats.sub_on_connection_after(pattern, 0).is_some(),
+            "the old connection's subscription must still be in the table, or this \
+             test is not exercising the window it describes"
+        );
+        assert_eq!(
+            nats.sub_on_connection_after(pattern, epoch),
+            None,
+            "the dropped connection's subscription answered a wait scoped past it"
+        );
+
+        // The recovered connection, and only it, satisfies the scoped wait.
+        let second = nats_connect(&nats).await;
+        let _second_lane = second.subscribe(pattern.to_string()).await.unwrap();
+        second.flush().await.unwrap();
+        nats.wait_for_sub_on_connection_after(pattern, epoch, std::time::Duration::from_secs(5))
+            .await;
+        drop(first);
+        drop(second);
     }
 
     #[tokio::test]
