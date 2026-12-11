@@ -13,6 +13,56 @@ them from there:
   U+FFFD, so "garbled output" can be traced to an upstream dropped character or to local
   byte damage. Run by hand when someone reports it; not part of CI. See
   [how to read a hit](../docs/guide/session-history.md#replacement-characters-in-stored-text).
+- `run-rust-tests.mjs` — the Rust test runner behind `make test-agent` and friends: cargo
+  nextest when installed, `cargo test` otherwise, with the same selection flags either way.
+  See [the stalled-run watchdog](#stalled-run-watchdog---watchdog) for the opt-in stall
+  detector.
+- `test-watchdog.mjs` — the stall watchdog that `run-rust-tests.mjs --watchdog` uses; also
+  runnable through its own CLI-free API (see below).
+
+### Stalled-run watchdog (`--watchdog`)
+
+`cargo test -p future-agent --lib` (≈3.4k tests, ~140 s warm) occasionally stops making
+progress as a whole: one test parks in an unbounded wait and the rest pile up behind the
+`HOME_ENV_LOCK` that test holds for its whole body (analysis:
+`/Users/geilige/session-supervisor/reports/home-lock-starvation-2026-11-24.md`, §4.2.3).
+Before this switch, hitting it cost a full tool timeout and left no evidence at all.
+
+```bash
+# The suite, watched:
+node scripts/run-rust-tests.mjs -p future-agent --lib --watchdog
+
+# Tighter budget for a reproduction, stacks under an explicit directory:
+node scripts/run-rust-tests.mjs -p future-agent --lib --watchdog \
+  --watchdog-stall 120 --watchdog-capture 5 --watchdog-dir /tmp/agent-stacks
+```
+
+- **Flags.** `--watchdog` turns it on; `--watchdog-stall <seconds>` is the quiet window
+  (default 120), `--watchdog-capture <seconds>` how long `sample` observes (default 5), and
+  `--watchdog-dir <dir>` where stacks are written (default `target/test-watchdog/`). All
+  other arguments go to cargo unchanged; nothing after `--` is inspected, because that
+  belongs to libtest. `--watchdog` drives `cargo test`, not nextest, since the detector
+  reads libtest's progress lines.
+- **It only observes.** Test selection, `--test-threads` and results are untouched. Without
+  the flag the runner's command, stdout/stderr and exit code are unchanged.
+- **What counts as a stall.** It arms on `running N tests` and triggers after the stall
+  window passes with no completed `test … ... ok/FAILED` line, so compile time never counts.
+  A single slow test that still lets others finish does not trigger it; a suite-wide stop
+  does. Raise the window if your machine legitimately has tests slower than it.
+- **What it prints** (stderr, so stdout stays the test output): the stall duration, the last
+  completed test, the tests in flight when the stack was taken, and the stack file path.
+  It then stops the run and exits `124` — the `timeout` convention, so a stall cannot be
+  mistaken for a test failure.
+- **Capture.** macOS: `sample <pid> <seconds>`. Linux: `eu-stack -p <pid>`, falling back to
+  `gdb -p <pid> -batch -ex "thread apply all bt"`. Elsewhere it says the platform is not
+  supported. A failed capture prints its reason and still exits non-zero; the watchdog
+  never fails silently.
+- **Reading the stack.** Files are `target/test-watchdog/agent-test-stall-<timestamp>.log`
+  (gitignored with `target/`). The `Thread_…` lines name each test thread after its test —
+  the parked one is the thread that has no matching completion line, and its frames show
+  the wait it is stuck in.
+- **Tests.** `node --test scripts/tests/test-rust-test-watchdog.mjs` — a fake child prints
+  two progress lines, parks, and must be caught with a 2 s window (runs in ~7 s).
 
 ## build/
 
@@ -128,6 +178,9 @@ Offline regression tests and native acceptance scripts (not run by CI by default
 - `test-mobile-ios-share.py` — runs the real Swift share inbox tests.
 - `test-mobile-share-io.py` — Android share staging IO tests without an SDK or emulator.
 - `test-profile-isolated.py` — subprocess tests for `../measure/profile-isolated.py`.
+- `test-rust-test-watchdog.mjs` — regression tests for `../test-watchdog.mjs` and the
+  `--watchdog` switch: a parked fake child must be caught with a stack (or a stated
+  failure), stall duration and exit 124. `node --test scripts/tests/test-rust-test-watchdog.mjs`.
 - `test-windows-installer-preflight.ps1` — NSIS installer lifecycle acceptance using the fixtures below.
 - `test-windows-sandbox.ps1` — Windows native sandbox acceptance (invoked manually, not by CI).
 - `test-windows-sandbox-lifecycle.ps1` — sandbox lifecycle acceptance actions
