@@ -3,13 +3,17 @@
 //! `WebSocketTransport` wraps a tokio-tungstenite WebSocket. A single
 //! reader task fans inbound text frames and close events out to a broadcast
 //! channel (multiple subscribers = the CdpConnection dispatch loop and any
-//! test observers). `close()` is bounded so a Chrome that never completes
-//! the close handshake cannot hang the CLI.
+//! test observers), and — because that channel is a bounded ring that drops
+//! what it cannot hold — also to a lossless lane for the frames that a
+//! dropped copy would turn into a timeout (see [`WebSocketTransport::take_reply_lane`]).
+//! `close()` is bounded so a Chrome that never completes the close handshake
+//! cannot hang the CLI.
 
 use crate::browser::target::SocketSpec;
 use futures_util::{SinkExt, StreamExt};
+use serde_json::Value;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{broadcast, mpsc};
 use tokio_tungstenite::tungstenite::protocol::Message;
@@ -29,6 +33,9 @@ pub struct WebSocketTransport {
     sink: mpsc::UnboundedSender<Message>,
     closed: Arc<AtomicBool>,
     events: broadcast::Sender<TransportEvent>,
+    /// The lossless reply lane's receiving half, taken once by the connection
+    /// that owns this transport. See [`Self::take_reply_lane`].
+    replies: Mutex<Option<mpsc::UnboundedReceiver<TransportEvent>>>,
     /// Kept alive so the runtime keeps the reader/writer tasks running while
     /// the transport lives.
     _tasks: Vec<tokio::task::JoinHandle<()>>,
@@ -105,6 +112,13 @@ impl WebSocketTransport {
         let (mut sink, mut stream) = ws.split();
         let (sink_tx, mut sink_rx) = mpsc::unbounded_channel::<Message>();
         let (events_tx, _) = broadcast::channel::<TransportEvent>(1024);
+        // Command replies and the close notice also travel this lane: the ring
+        // above is bounded and drops the oldest frames when a receiver falls
+        // behind, which is fine for events but turns an *answered* command into
+        // a timeout once its reply is the frame that got dropped. A browser
+        // that pushes a burst larger than the ring while a command is in flight
+        // does exactly that (`dispatch_loop_survives_lagged_broadcast`).
+        let (reply_tx, reply_rx) = mpsc::unbounded_channel::<TransportEvent>();
         let closed = Arc::new(AtomicBool::new(false));
 
         // Writer task: forwards queued frames to the socket.
@@ -119,26 +133,30 @@ impl WebSocketTransport {
         // Reader task: forwards text frames, notifies close.
         let reader_closed = closed.clone();
         let reader_events = events_tx.clone();
+        let reader_replies = reply_tx.clone();
         let reader = tokio::spawn(async move {
             loop {
                 match stream.next().await {
                     Some(Ok(Message::Text(text))) => {
-                        if reader_events
-                            .send(TransportEvent::Message(text.to_string()))
-                            .is_err()
-                        {
+                        let text = text.to_string();
+                        if answers_a_command(&text) {
+                            let _ = reader_replies.send(TransportEvent::Message(text.clone()));
+                        }
+                        if reader_events.send(TransportEvent::Message(text)).is_err() {
                             break; // no subscribers left
                         }
                     }
                     Some(Ok(Message::Close(_))) | None => {
-                        let _ =
-                            reader_events.send(TransportEvent::Close(Some("closed".to_string())));
+                        let close = TransportEvent::Close(Some("closed".to_string()));
+                        let _ = reader_replies.send(close.clone());
+                        let _ = reader_events.send(close);
                         break;
                     }
                     Some(Ok(_)) => continue, // binary/ping/pong — ignore
                     Some(Err(e)) => {
-                        let _ = reader_events
-                            .send(TransportEvent::Close(Some(format!("WebSocket error: {e}"))));
+                        let close = TransportEvent::Close(Some(format!("WebSocket error: {e}")));
+                        let _ = reader_replies.send(close.clone());
+                        let _ = reader_events.send(close);
                         break;
                     }
                 }
@@ -150,8 +168,21 @@ impl WebSocketTransport {
             sink: sink_tx,
             closed,
             events: events_tx,
+            replies: Mutex::new(Some(reply_rx)),
             _tasks: vec![writer, reader],
         }
+    }
+
+    /// Hand the owning connection its lossless lane: every frame that answers a
+    /// command, plus the close notice.
+    ///
+    /// The event ring is bounded and drops what a lagging receiver cannot hold,
+    /// so a reply that rode only that ring could be gone before the dispatch
+    /// loop ever polled it — a command that Chrome answered would then wait out
+    /// its whole timeout. Replies are therefore delivered here as well, where
+    /// nothing is dropped and nothing has to be drained in time.
+    pub fn take_reply_lane(&self) -> Option<mpsc::UnboundedReceiver<TransportEvent>> {
+        self.replies.lock().expect("reply lane").take()
     }
 
     /// `send(message)` — fire-and-forget; no-op once closed.
@@ -191,6 +222,24 @@ impl WebSocketTransport {
         })
         .await;
     }
+}
+
+/// Whether the frame answers a command: a top-level numeric `id` and no
+/// `method` — the same rule `CdpConnection::handle_message` uses to tell a
+/// reply from an event. The `"id"` scan is a sound prefilter (a reply always
+/// carries that key, so a frame without it is never parsed), which keeps the
+/// flood path — thousands of events per burst — off the JSON parser here.
+fn answers_a_command(text: &str) -> bool {
+    if !text.contains("\"id\"") {
+        return false;
+    }
+    let Ok(value) = serde_json::from_str::<Value>(text) else {
+        return false;
+    };
+    let Some(object) = value.as_object() else {
+        return false;
+    };
+    object.get("id").and_then(Value::as_u64).is_some() && !object.contains_key("method")
 }
 
 #[cfg(test)]
@@ -550,6 +599,85 @@ mod tests {
         }
         transport.close().await;
         let _ = tokio::time::timeout(std::time::Duration::from_secs(2), server).await;
+    }
+
+    /// The lane's admission rule: a reply is a top-level numeric `id` with no
+    /// `method`. An event whose params mention an id must not be mistaken for
+    /// one, and a frame without the key is never parsed at all.
+    #[test]
+    fn only_a_frame_that_answers_a_command_takes_the_reply_lane() {
+        assert!(answers_a_command(r#"{"id":7,"result":{}}"#));
+        assert!(!answers_a_command(
+            r#"{"method":"Test.flood","params":{"id":7}}"#
+        ));
+        assert!(!answers_a_command(r#"{"method":"Page.loadEventFired"}"#));
+        assert!(!answers_a_command(r#"["id"]"#));
+        assert!(!answers_a_command(r#"{"id":"7"}"#));
+        assert!(!answers_a_command("not json"));
+    }
+
+    /// A burst larger than the event ring must not cost a command its reply.
+    ///
+    /// The ring's only receiver here never drains, so it is guaranteed to wrap
+    /// and drop the reply — the state a loaded runner put the live flood test
+    /// in. The reply still arrives, on the lossless lane, while the idle ring
+    /// receiver reports the gap it skipped: `Page.enable`'s reply is the first
+    /// of 4 097 frames, so a reply that rode only the ring would be gone. This
+    /// is the deterministic form of that race, which is why the live test does
+    /// not have to win a scheduling race to prove it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_reply_reaches_the_lossless_lane_when_the_event_ring_overflows() {
+        use crate::test_cdp::MockCdp;
+        use serde_json::json;
+
+        let mock = MockCdp::start().await;
+        let flood: Vec<serde_json::Value> = (0..4_096)
+            .map(|i| json!({"method": "Test.flood", "params": {"i": i}}))
+            .collect();
+        mock.state
+            .lock()
+            .unwrap()
+            .events_after_response
+            .insert("Page.enable".to_string(), flood);
+        let transport = WebSocketTransport::connect(&mock.ws_url, 5_000)
+            .await
+            .unwrap();
+        // A subscriber that never reads: the 1 024-slot ring wraps and drops
+        // frames, the reply among them.
+        let mut idle = transport.subscribe();
+        let mut lane = transport
+            .take_reply_lane()
+            .expect("a transport hands out its reply lane once");
+        transport.send(r#"{"id":1,"method":"Page.enable"}"#);
+        // The follow-up command is read by the peer only after it has written
+        // the whole burst, so its reply proves the reader is past every flood
+        // frame — and the ring, still unread, has necessarily wrapped.
+        transport.send(r#"{"id":2,"method":"Page.getFrameTree"}"#);
+
+        let replies = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            let mut replies = Vec::new();
+            while replies.len() < 2 {
+                if let Some(TransportEvent::Message(text)) = lane.recv().await {
+                    replies.push(text);
+                }
+            }
+            replies
+        })
+        .await
+        .expect("both replies arrive on the lossless lane");
+        assert!(replies[0].contains(r#""id":1"#), "{}", replies[0]);
+        assert!(replies[1].contains(r#""id":2"#), "{}", replies[1]);
+
+        // The ring really did overflow — the replies above were not merely
+        // waiting there for whoever read first.
+        assert!(
+            matches!(
+                idle.recv().await,
+                Err(broadcast::error::RecvError::Lagged(_))
+            ),
+            "the unread ring must report the frames it dropped"
+        );
+        transport.close().await;
     }
 
     /// Binary and ping frames are ignored; text keeps flowing.
