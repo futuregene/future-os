@@ -3,12 +3,17 @@
 //
 // The important case is the negative one: a child that prints a few libtest
 // lines and then hangs must produce a stack (or an explicit capture failure),
-// the stall duration, and a non-zero exit — within the test's own budget, not
-// after the hang would have ended.
+// the stall duration, and a non-zero exit — and the whole run must end, not
+// hang. A test-level `{ timeout }` alone is not enough for that: when the
+// watchdog itself is broken, the parked child and the watchdog's own interval
+// keep the event loop alive, so node marks the test failed and then waits
+// forever. The two parked-child cases therefore run the watchdog in their own
+// process group and kill that group at their budget; the `{ timeout }` on each
+// test is the outer belt.
 //
 // `node --test scripts/tests/test-rust-test-watchdog.mjs`
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -17,8 +22,16 @@ import { fileURLToPath } from 'node:url';
 import { parseWatchdogArgs, runMonitored } from '../test-watchdog.mjs';
 
 const SCRIPTS = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const WATCHDOG = join(SCRIPTS, 'test-watchdog.mjs');
 const RUNNER = join(SCRIPTS, 'run-rust-tests.mjs');
 const isWindows = process.platform === 'win32';
+// A healthy parked-child run takes ~4 s (2 s window + 1 s sample). The budget
+// only decides how long a *broken* watchdog may hang before it is killed and
+// reported; it leaves room for Linux's gdb fallback (30 s inside the capture).
+// The two budgets sum below the 90 s outer limit even when both cases regress.
+const TEST_TIMEOUT_MS = 90_000;
+const HANG_BUDGET_MS = 40_000; // 2 s window + up to 30 s gdb + slack
+const FAILURE_BUDGET_MS = 20_000; // injected capture failure: no stack to take
 
 const tempDirs = [];
 function tempDir(prefix) {
@@ -124,6 +137,81 @@ function collector() {
   return { lines, stream: { write: (chunk) => lines.push(chunk.toString()) } };
 }
 
+/**
+ * Runs one watchdog invocation in a child process. The watchdog must stop the
+ * parked run itself; if it does not, `runWatchdogInChild` kills the process
+ * group and fails the test instead of leaving a hang behind.
+ */
+function watchdogRunner(dir) {
+  const runner = join(dir, 'watchdog-runner.mjs');
+  writeFileSync(
+    runner,
+    `const config = JSON.parse(process.argv[2]);
+const { runMonitored } = await import(config.module);
+const result = await runMonitored({
+  command: process.execPath,
+  args: [config.driver],
+  stallSeconds: config.stallSeconds,
+  captureSeconds: config.captureSeconds,
+  outDir: config.outDir,
+  ...(config.captureFailure ? { captureStack: () => ({ ok: false, reason: config.captureFailure }) } : {}),
+});
+process.stdout.write(JSON.stringify(result) + '\\n');
+process.exitCode = result.exitCode;
+`,
+  );
+  return runner;
+}
+
+async function runWatchdogInChild(config, budgetMs) {
+  const child = spawn(process.execPath, [watchdogRunner(config.dir), JSON.stringify({ ...config, module: WATCHDOG })], {
+    stdio: ['ignore', 'pipe', 'pipe'],
+    detached: !isWindows,
+  });
+  const stdout = [];
+  const stderr = [];
+  child.stdout.on('data', (chunk) => stdout.push(chunk.toString()));
+  child.stderr.on('data', (chunk) => stderr.push(chunk.toString()));
+  const closed = new Promise((resolve) => child.on('close', (code, signal) => resolve({ code, signal })));
+  let timer;
+  const expired = new Promise((resolve) => {
+    timer = setTimeout(() => resolve({ expired: true }), budgetMs);
+  });
+  const outcome = await Promise.race([closed, expired]);
+  clearTimeout(timer);
+
+  if (outcome.expired) {
+    killProcessGroup(child.pid);
+    await Promise.race([closed, new Promise((resolve) => setTimeout(resolve, 3000))]);
+    throw new Error(
+      `the watchdog did not exit within ${budgetMs}ms: a stall must stop the run and exit non-zero, not hang`,
+    );
+  }
+  return { exitCode: outcome.code, exitSignal: outcome.signal, stdout: stdout.join(''), stderr: stderr.join('') };
+}
+
+function killProcessGroup(pid) {
+  if (isWindows) {
+    spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore' });
+    return;
+  }
+  try {
+    process.kill(-pid, 'SIGKILL');
+  } catch {
+    try {
+      process.kill(pid, 'SIGKILL');
+    } catch {
+      // Already gone.
+    }
+  }
+}
+
+/** The runner writes the watchdog's result as the last stdout line. */
+function watchdogResult(run) {
+  const lines = run.stdout.trim().split('\n');
+  return JSON.parse(lines[lines.length - 1]);
+}
+
 test('the switch is stripped from cargo args and off by default', () => {
   const plain = parseWatchdogArgs(['-p', 'future-agent', '--lib', '--', '--exact', 'foo']);
   assert.equal(plain.options.enabled, false);
@@ -142,27 +230,25 @@ test('the switch is stripped from cargo args and off by default', () => {
   assert.throws(() => parseWatchdogArgs(['--watchdog=0']), /positive number/);
 });
 
-test('a hanging child gets a stack (or a stated failure), the stall duration and a non-zero exit', async () => {
+test('a hanging child gets a stack (or a stated failure), the stall duration and a non-zero exit', { timeout: TEST_TIMEOUT_MS }, async () => {
   const dir = tempDir('watchdog-hang-');
   const { driver, pidFile } = hangingDriver(dir);
-  const stdout = collector();
-  const report = collector();
   const started = Date.now();
 
-  const result = await runMonitored({
-    command: process.execPath,
-    args: [driver],
+  const run = await runWatchdogInChild({
+    dir,
+    driver,
     stallSeconds: 2,
     captureSeconds: 1,
     outDir: join(dir, 'stacks'),
-    io: { out: stdout.stream, err: stdout.stream, report: report.stream },
-  });
+  }, HANG_BUDGET_MS);
 
   const elapsed = (Date.now() - started) / 1000;
-  const text = report.lines.join('');
+  const result = watchdogResult(run);
+  const text = run.stderr;
   assert.equal(result.stalled, true);
-  assert.notEqual(result.exitCode, 0);
   assert.equal(result.exitCode, 124);
+  assert.equal(run.exitCode, 124);
   assert.match(text, /\[watchdog\] STALL: no completed test for \d+\.\d+s/);
   assert.match(text, /\[watchdog\] stall duration: \d+\.\d+s/);
   assert.match(text, /last completed test: fake::two/);
@@ -173,7 +259,7 @@ test('a hanging child gets a stack (or a stated failure), the stall duration and
     assert.ok(readFileSync(result.stackFile, 'utf8').length > 0);
   }
   // Forwarded bytes are untouched.
-  assert.match(stdout.lines.join(''), /test fake::two \.\.\. ok/);
+  assert.match(run.stdout, /test fake::two \.\.\. ok/);
   // It stopped the run instead of leaving the parked child behind.
   const parked = Number(readFileSync(pidFile, 'utf8'));
   for (let i = 0; i < 40 && !isGone(parked); i += 1) await new Promise((resolve) => setTimeout(resolve, 50));
@@ -181,26 +267,25 @@ test('a hanging child gets a stack (or a stated failure), the stall duration and
   assert.ok(elapsed < 60, `watchdog took ${elapsed}s`);
 });
 
-test('a capture failure is reported with its reason and still exits non-zero', async () => {
+test('a capture failure is reported with its reason and still exits non-zero', { timeout: TEST_TIMEOUT_MS }, async () => {
   const dir = tempDir('watchdog-fail-');
   const { driver } = hangingDriver(dir);
-  const stdout = collector();
-  const report = collector();
 
-  const result = await runMonitored({
-    command: process.execPath,
-    args: [driver],
+  const run = await runWatchdogInChild({
+    dir,
+    driver,
     stallSeconds: 2,
     captureSeconds: 1,
     outDir: join(dir, 'stacks'),
-    io: { out: stdout.stream, err: stdout.stream, report: report.stream },
-    captureStack: () => ({ ok: false, reason: 'simulated: sample is not installed' }),
-  });
+    captureFailure: 'simulated: sample is not installed',
+  }, FAILURE_BUDGET_MS);
 
-  const text = report.lines.join('');
+  const result = watchdogResult(run);
+  assert.equal(result.stalled, true);
   assert.equal(result.exitCode, 124);
-  assert.match(text, /\[watchdog\] stall duration: \d+\.\d+s/);
-  assert.match(text, /\[watchdog\] stack capture FAILED: simulated: sample is not installed/);
+  assert.equal(run.exitCode, 124);
+  assert.match(run.stderr, /\[watchdog\] stall duration: \d+\.\d+s/);
+  assert.match(run.stderr, /\[watchdog\] stack capture FAILED: simulated: sample is not installed/);
 });
 
 test('without a stall the wrapper output and exit code are identical', () => {
