@@ -109,7 +109,21 @@ export function ModelsSettingsPage({ settings, disabled, onChange }: {
     }),
     [hidden, enabled, settings?.entitledModels],
   );
-  const isVisible = (model: RemoteModel) => isModelPickerVisible(model, visibility);
+  /**
+   * Whether this desktop speaks the shortened picker's second list.
+   *
+   * A desktop older than the shortened picker answers the snapshot without
+   * `enabledModels` and refuses a patch that carries it: its write surface
+   * rejects fields it does not know, so the whole save failed with "unknown
+   * field `enabledModels`" (the released v2.1.2 host, measured 2026-12-11). The
+   * snapshot's own keys are the signal — the desktop echoes every writable
+   * field — so a key it never sent is one it cannot accept, and the page keeps
+   * that desktop's rule: hidden wins, everything else is listed.
+   */
+  const hostKnowsEnabledModels = settings?.enabledModels !== undefined;
+  const isVisible = (model: RemoteModel) => hostKnowsEnabledModels
+    ? isModelPickerVisible(model, visibility)
+    : !hidden.has(modelReference(model));
   // Adjust during render rather than in an effect: the overlay exists only
   // until a snapshot that already carries the write arrives, and re-syncing it
   // in an effect would paint one frame of the old value first.
@@ -153,6 +167,18 @@ export function ModelsSettingsPage({ settings, disabled, onChange }: {
    * the picker. A model the reader connected themselves needs no entry: it is
    * visible unless turned off.
    */
+  /**
+   * The patch for one visibility change.
+   *
+   * `enabledModels` is sent only to a desktop that answered with the key: an
+   * older one rejects the whole patch rather than ignoring half of it, and the
+   * hidden set alone already says what its picker (which lists every model it
+   * was given) has to honour.
+   */
+  const writeVisibility = (hiddenModels: ReadonlySet<string>, enabledModels: ReadonlySet<string>) =>
+    hostKnowsEnabledModels
+      ? { hiddenModels: [...hiddenModels], enabledModels: [...enabledModels] }
+      : { hiddenModels: [...hiddenModels] };
   const setVisibility = (models: RemoteModel[], visible: boolean) => {
     if (!settings || disabled) return;
     const keys = models.map(modelReference);
@@ -163,7 +189,7 @@ export function ModelsSettingsPage({ settings, disabled, onChange }: {
       const nextEnabled = new Set([...enabled].filter(key => !keySet.has(key)));
       setPendingHidden(nextHidden);
       setPendingEnabled(nextEnabled);
-      onChange({ hiddenModels: [...nextHidden], enabledModels: [...nextEnabled] });
+      onChange(writeVisibility(nextHidden, nextEnabled));
       return;
     }
     const nextHidden = new Set([...hidden].filter(key => !keySet.has(key)));
@@ -173,7 +199,7 @@ export function ModelsSettingsPage({ settings, disabled, onChange }: {
     const nextEnabled = new Set([...enabled, ...toEnable]);
     setPendingHidden(nextHidden);
     setPendingEnabled(nextEnabled);
-    onChange({ hiddenModels: [...nextHidden], enabledModels: [...nextEnabled] });
+    onChange(writeVisibility(nextHidden, nextEnabled));
   };
   const toggleFolded = (id: string) => setFolded(current => {
     const next = new Set(current);

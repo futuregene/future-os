@@ -89,6 +89,29 @@ async fn wait_for_the_events_lane(fx: &Fixture) {
         .await;
 }
 
+/// [`wait_for_the_events_lane`] for a lane a *reconnect* has to install.
+///
+/// `wait_for_the_events_lane` asks whether **any** connection is subscribed,
+/// which is enough for a first connect (the fixture's broker holds nothing
+/// older) and wrong after a supervisor reconnect: the dropped session's `SUB`
+/// row stays in the broker's table until its socket is reaped, so an
+/// any-connection wait can return on the dead lane, the one-shot publish then
+/// reaches only that lane, and NATS Core has no replay — 15 s later the test
+/// reads as "the recovered host's event never reached the emitter"
+/// (2026-12-11 Linux, and the stale rows are visible in the fixture's connection
+/// table at the moment the supervisor returns). `dropped` is the broker's
+/// connection epoch taken before the drop, so the wait names the connection the
+/// runtime now holds rather than the one it let go.
+async fn wait_for_the_events_lane_on_a_recovered_connection(fx: &Fixture, dropped: u64) {
+    fx.nats
+        .wait_for_sub_on_connection_after(
+            &format!("p.{}.evt.>", fx.pair_id),
+            dropped,
+            std::time::Duration::from_secs(10),
+        )
+        .await;
+}
+
 /// Every catalogue packet this peer emitted under `domain`, oldest first.
 ///
 /// The domain is the reader's own tag for a packet's *shape*, so filtering on
@@ -1787,6 +1810,9 @@ async fn a_supervisor_reconnect_keeps_delivering_to_the_registered_emitter() {
         .await
         .expect("connect with a stream");
 
+    // The connection this test is about to lose is the newest the broker has, so
+    // the lane that matters afterwards must be registered by a later one.
+    let dropped = fx.nats.connection_epoch();
     // The drop, without the command path noticing.
     forget_connection_for_test(&desktop_id).await;
     let handle = spawn_supervisor(desktop_id.clone(), None);
@@ -1803,55 +1829,32 @@ async fn a_supervisor_reconnect_keeps_delivering_to_the_registered_emitter() {
     // The recovered connection's `SUB` has left the client (`stream_count` is
     // client-side); `connect_with_emitter` flushes without awaiting an
     // acknowledgement, so the broker may not have applied it yet and NATS Core
-    // does not replay. Same race as the 2026-10-29 macOS red ("the burst never
-    // fully arrived"), so wait for the lane like the siblings that assert on a
-    // delivered event do.
-    wait_for_the_events_lane(&fx).await;
-    // That wait accepts *any* connection's subscription, including the one left
-    // by the connection this test just forgot, and NATS Core does not replay: a
-    // publish that lands on the stale entry is simply gone, and the recovered
-    // client never sees it. The Linux runner loses that race where macOS did
-    // not. Publish again while the emitter stays quiet — a reconnect that never
-    // delivers still fails at the deadline — with a fresh event id each time so
-    // the client's own deduplication cannot hide a later attempt.
-    let delivered = seen.clone();
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
-    for attempt in 0..10 {
-        crate::remote::publish_event(
-            "sess_rt_after_reconnect",
-            "agent_text",
-            r#"{"text":"back"}"#,
-            "run-1",
-            1,
-            1,
-            &format!("evt-{attempt}"),
-            "2026-01-01T00:00:00Z",
-            1,
-            1,
-        );
-        let arrived = tokio::time::timeout(std::time::Duration::from_secs(2), async {
-            loop {
-                if delivered
-                    .lock()
-                    .unwrap()
-                    .iter()
-                    .any(|event| event.kind == "event")
-                {
-                    break;
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-            }
-        })
-        .await
-        .is_ok();
-        if arrived {
-            break;
-        }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "the recovered host's event never reached the emitter"
-        );
-    }
+    // does not replay. Wait for the broker's table — and for the *recovered*
+    // connection's row in it, because the dropped connection's row is still
+    // there until its socket is reaped.
+    wait_for_the_events_lane_on_a_recovered_connection(&fx, dropped).await;
+    crate::remote::publish_event(
+        "sess_rt_after_reconnect",
+        "agent_text",
+        r#"{"text":"back"}"#,
+        "run-1",
+        1,
+        1,
+        "evt-1",
+        "2026-01-01T00:00:00Z",
+        1,
+        1,
+    );
+    wait_for(
+        "the recovered host's event never reached the emitter",
+        || {
+            seen.lock()
+                .unwrap()
+                .iter()
+                .any(|event| event.kind == "event")
+        },
+    )
+    .await;
 
     teardown(&fx.pair_id).await;
 }

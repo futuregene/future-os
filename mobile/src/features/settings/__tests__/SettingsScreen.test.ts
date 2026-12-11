@@ -126,7 +126,7 @@ beforeEach(async () => {
   // is therefore rebuilt here (`mockImplementation` replaces whatever the last
   // test pinned), so each test starts where the module factory left off.
   jest.clearAllMocks();
-  stored = { autoTitleFirstTurn: true, autoUpgradeSkills: true, autoConnectRemote: false, hiddenModels: ["one/same", "other/hidden"] };
+  stored = { autoTitleFirstTurn: true, autoUpgradeSkills: true, autoConnectRemote: false, hiddenModels: ["one/same", "other/hidden"], enabledModels: [] };
   installed = [{ id: "skill", name: "Skill", description: "", version: "1.0.0" }];
   mockLanguage = "en";
   // An unpaired phone: the device-id row exists only once pairing minted one.
@@ -857,6 +857,43 @@ test("a platform model the catalogue does not recommend reads off until it is tu
     hiddenModels: ["one/same", "other/hidden"],
     enabledModels: ["future/deepseek-v4-pro"],
   });
+  expect(byLabel("DeepSeek V4 Pro").props.value).toBe(true);
+});
+
+test("a desktop that predates the shortened picker is never sent its enabled list", async () => {
+  mockRemote.capabilities = new Set(["desktop_settings_v1", "skill_management_v1", "provider_management_v1"]);
+  // The released v2.1.2 host answers without `enabledModels` and its settings
+  // patch refuses unknown fields, so a write that carried the key failed whole
+  // ("unknown field `enabledModels`", measured 2026-12-11). The snapshot's shape
+  // is the contract: no key, no field.
+  stored = { autoTitleFirstTurn: true, autoUpgradeSkills: true, autoConnectRemote: false, hiddenModels: ["other/hidden"] };
+  mockRemote.listSettingsModels.mockImplementation(async () => [
+    { id: "same", provider: "one" },
+    { id: "deepseek-v4-pro", provider: "future", label: "DeepSeek V4 Pro" },
+  ]);
+  await remount();
+  await act(async () => link("desktopSettings.models").props.onPress());
+  const byLabel = (label: string) => tree.root.findAllByType(SettingsSwitch)
+    .find(node => node.props.label === label)!;
+  await act(async () => byLabel("DeepSeek V4 Pro").props.onChange(false));
+  expect(mockRemote.updateDesktopSettings).toHaveBeenLastCalledWith({ hiddenModels: ["other/hidden", "future/deepseek-v4-pro"] });
+});
+
+test("an older desktop's rule lists a platform model it does not recommend", async () => {
+  mockRemote.capabilities = new Set(["desktop_settings_v1", "skill_management_v1", "provider_management_v1"]);
+  // With no `enabledModels` in the snapshot the desktop predates the shortened
+  // picker, and that picker listed every model it was given unless hidden. The
+  // switch must say so instead of claiming a setting that desktop cannot store.
+  stored = { autoTitleFirstTurn: true, autoUpgradeSkills: true, autoConnectRemote: false, hiddenModels: [] };
+  mockRemote.listSettingsModels.mockImplementation(async () => [
+    { id: "kimi-k3.1-pro", provider: "future", label: "Kimi", recommended: true, isDefault: true },
+    { id: "deepseek-v4-pro", provider: "future", label: "DeepSeek V4 Pro" },
+  ]);
+  await remount();
+  await act(async () => link("desktopSettings.models").props.onPress());
+  const byLabel = (label: string) => tree.root.findAllByType(SettingsSwitch)
+    .find(node => node.props.label === label)!;
+  expect(byLabel("Kimi").props.value).toBe(true);
   expect(byLabel("DeepSeek V4 Pro").props.value).toBe(true);
 });
 
