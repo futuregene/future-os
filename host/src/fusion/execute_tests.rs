@@ -1043,7 +1043,12 @@ async fn a_panel_deadline_refuses_a_child_that_is_still_running() {
     let _lock = mock_agent_lock();
     let mut configuration = Configuration::default();
     configuration.panel.truncate(2);
-    configuration.panel_timeout_secs = Some(1);
+    // The budget is measured from the start of the panel phase, so it has to
+    // outlive the setup that runs before any prompt is sent plus the survivor's
+    // own answer on a loaded runner. A one-second budget reproduces the Windows
+    // failure described in `serve_tests::a_panel_past_its_configured_deadline…`
+    // — there the slow `new_session` alone spent it before the panel existed.
+    configuration.panel_timeout_secs = Some(8);
     let fx = FusionFixture::new_with("fusion_deadline_running_child", configuration);
     fx.capture_snapshot();
     fx.script_handshake();

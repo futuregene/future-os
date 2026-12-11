@@ -980,11 +980,18 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn dispatch_loop_survives_lagged_broadcast() {
-        // Flooding tens of thousands of queued events in one burst makes the
-        // dispatch loop's receiver lag; the loop must skip the gap and keep
-        // going.
+        // A live socket must stay usable while the browser pushes a burst of
+        // events at it: the follow-up command below is still answered, and the
+        // subscriber still sees the flood. The lag arm itself (`Err(Lagged) =>
+        // continue`) is covered deterministically by
+        // `dispatch_loop_skips_lagged_broadcast_deterministically`, which forces
+        // the ring to overflow with a one-slot channel — this test cannot, and
+        // must not, depend on how fast the runner drains a 1 024-slot one. Eight
+        // rings' worth of frames keeps the burst honest while staying well
+        // inside the command timeout; a forty-thousand frame burst outran a 10 s
+        // default on a loaded macOS runner without covering a different arm.
         let mock = MockCdp::start().await;
-        let flood: Vec<Value> = (0..40_000)
+        let flood: Vec<Value> = (0..8_192)
             .map(|i| json!({"method": "Test.flood", "params": {"i": i}}))
             .collect();
         mock.state
@@ -1003,9 +1010,17 @@ mod tests {
                 s.fetch_add(1, Ordering::SeqCst);
             }),
         );
-        conn.send("Page.enable", None, None).await.unwrap();
+        // The commands after the flood are answered after the burst drains, so
+        // they get a deadline sized for a loaded CI runner rather than the
+        // 10 s default.
+        conn.send_with_timeout("Page.enable", None, None, 120_000)
+            .await
+            .unwrap();
         // A follow-up command still gets answered after the flood.
-        let result = conn.send("Page.getFrameTree", None, None).await.unwrap();
+        let result = conn
+            .send_with_timeout("Page.getFrameTree", None, None, 120_000)
+            .await
+            .unwrap();
         assert!(result.get("frameTree").is_some());
         let s = seen.clone();
         assert!(crate::test_env::wait_for(move || s.load(Ordering::SeqCst) > 0).await);
