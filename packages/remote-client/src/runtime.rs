@@ -857,6 +857,12 @@ fn read_chunk_of(reply: &Value) -> Option<&Value> {
     reply.get("readChunk").filter(|chunk| chunk.is_object())
 }
 
+/// Whether this command is the one that moves control, whose answer is therefore
+/// the host's own word on who drives that machine (`note_control_active`).
+fn asks_for_control(command: &Value) -> bool {
+    command.get("type").and_then(Value::as_str) == Some("takeover")
+}
+
 /// How large a reassembled page may be.
 ///
 /// The host's own snapshot ceiling (`MAX_SNAPSHOT_BYTES`), restated because this
@@ -3028,6 +3034,9 @@ impl Client {
         // Read before the command is consumed: the chunk fetches have to name the
         // same session and run as the page they are completing.
         let owner = ChunkOwner::from(&command);
+        // …and whether the answer decides who drives that machine, which is
+        // applied once the answer is whole (see `note_control_active`).
+        let takeover = asks_for_control(&command);
         let reply = self
             .send_request_bound(desktop_id, command, lane, expected)
             .await?;
@@ -3037,18 +3046,67 @@ impl Client {
         // base64, or behind the JSON as part of the frame — and `PageChunk` is
         // where those two become one shape.
         let (data, body) = reply.into_page();
-        match read_chunk_of(&data) {
+        let data = match read_chunk_of(&data) {
             Some(meta) => {
                 let first = PageChunk::new(meta, body)?;
                 self.reassemble(desktop_id, lane, first, &owner, expected)
-                    .await
+                    .await?
             }
             // A frame that carries no page address is a host bug, not a document
             // with a body attached: the bytes would have nowhere to go, and
             // returning `data` alone would answer with a fragment the caller
             // cannot see is a fragment.
-            None if body.is_some() => Err(page_shape_error()),
-            None => Ok(data),
+            None if body.is_some() => return Err(page_shape_error()),
+            None => data,
+        };
+        if takeover {
+            self.note_control_active(desktop_id, &data).await;
+        }
+        Ok(data)
+    }
+    /// Take the host's own word that this device now drives that machine.
+    ///
+    /// The `takeover` answer carries `control: "active"`: the machine moved its
+    /// pointer and says so on the reply itself. Presence repeats the fact on its
+    /// next tick, and the phone has always applied the answer directly for
+    /// exactly that reason — this client waited for the tick instead, so a
+    /// connection whose presence lane had gone quiet kept the row saying
+    /// "taken over by <somebody>" after a takeover that had actually gone
+    /// through. The row went on offering "Take over", and because a standby
+    /// host is asked for no catalogue, the machine's conversations stayed out of
+    /// the list for the rest of the session.
+    ///
+    /// A refusal never reaches here — the command layer answers one with
+    /// `success: false`, which [`request`] turns into an error — and an answer
+    /// that does not name control at all is left alone: silence is not a state,
+    /// the same rule [`Control::apply_presence`] follows.
+    async fn note_control_active(&self, desktop_id: &str, answer: &Value) {
+        if answer.get("control").and_then(Value::as_str) != Some("active") {
+            return;
+        }
+        let (control, emitter) = {
+            let live = self.inner.state.lock().await;
+            let Some(session) = live.live.get(desktop_id) else {
+                return;
+            };
+            (
+                session.control_for_stream(),
+                live.emitters.get(desktop_id).cloned(),
+            )
+        };
+        control
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .apply_control(&json!({ "control": "active" }));
+        // The same event a control packet delivers, so the UI re-reads the
+        // catalogue it dropped when the machine was somebody else's — whichever
+        // way it was told control came back.
+        if let Some(emitter) = emitter {
+            emitter(PeerEvent {
+                desktop_id: desktop_id.to_string(),
+                kind: "control",
+                payload: json!({ "control": "active" }),
+            });
         }
     }
     /// One round trip: the command and its reply, unreassembled.
