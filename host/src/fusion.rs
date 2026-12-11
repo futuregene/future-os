@@ -687,6 +687,19 @@ async fn panel(
             .panel_timeout_secs
             .map(|seconds| tokio::time::Instant::now() + Duration::from_secs(seconds)),
     );
+    // A test can hold this phase's configured budget (see
+    // `resilience::HeldBudget`), so the expiry is re-read on every wait instead
+    // of being fixed by the wall clock the panel opened on.
+    #[cfg(test)]
+    let held_budget = resilience::take_held_budget(&ctx.run.id);
+    #[cfg(test)]
+    let poll = if held_budget.is_some() {
+        resilience::HELD_POLL
+    } else {
+        resilience::PANEL_POLL
+    };
+    #[cfg(not(test))]
+    let poll = resilience::PANEL_POLL;
     let mut pending = futures::stream::FuturesUnordered::new();
     let (stop, panel_stop) = watch::channel(false);
     let review_snapshot = review_material
@@ -726,8 +739,14 @@ async fn panel(
     // Only this phase's participants may extend this phase's wait.
     ctx.progress.reset();
     loop {
+        #[cfg(test)]
+        {
+            if let Some(held) = &held_budget {
+                deadline.adopt(held.expiry());
+            }
+        }
         let next = if deadline.is_armed() && !*stop.borrow() {
-            let poll_at = tokio::time::Instant::now() + resilience::PANEL_POLL;
+            let poll_at = tokio::time::Instant::now() + poll;
             let wake = deadline
                 .cutoff(pending.len(), &ctx.progress)
                 .map_or(poll_at, |cutoff| cutoff.min(poll_at));

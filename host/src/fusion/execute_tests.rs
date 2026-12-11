@@ -1043,14 +1043,18 @@ async fn a_panel_deadline_refuses_a_child_that_is_still_running() {
     let _lock = mock_agent_lock();
     let mut configuration = Configuration::default();
     configuration.panel.truncate(2);
-    // The budget is measured from the start of the panel phase, so it has to
-    // outlive the setup that runs before any prompt is sent plus the survivor's
-    // own answer on a loaded runner. A one-second budget reproduces the Windows
-    // failure described in `serve_tests::a_panel_past_its_configured_deadline…`
-    // — there the slow `new_session` alone spent it before the panel existed.
+    // The configured budget is measured from the start of the panel phase, and
+    // the phase's workers create their child sessions inside it. A runner that
+    // pays a pipe handshake per RPC (Windows) can spend the whole budget on that
+    // setup: an eight-second budget still reproduced "All Fusion participants
+    // failed" on CI, because P2 was stopped before it was asked anything. So the
+    // deadline is held here and released once both participants are durably in
+    // the phase — P2's answer is the mock's own and P1's child is running — which
+    // is exactly the premise this arm needs, whatever the runner's speed.
     configuration.panel_timeout_secs = Some(8);
     let fx = FusionFixture::new_with("fusion_deadline_running_child", configuration);
     fx.capture_snapshot();
+    let budget = fx.hold_panel_budget();
     fx.script_handshake();
     fx.script_phase(FusionFixture::PREFLIGHT_PROMPT, "READY");
     fx.script_phase_turns("Your participant ID is P1.\n", &[("running", "")]);
@@ -1060,9 +1064,45 @@ async fn a_panel_deadline_refuses_a_child_that_is_still_running() {
         &audited(P2_ANSWER, vec![accepting_support("support:P2")]),
     );
 
+    let store = fx.store.clone();
+    let agent = fx.agent.clone();
+    let run_id = fx.run.id.clone();
+    let releaser = tokio::spawn(async move {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+        loop {
+            let steps = store.steps(&run_id).unwrap_or_default();
+            let step = |participant: &str| {
+                steps
+                    .iter()
+                    .find(|step| step.phase == "analyzing" && step.participant == participant)
+            };
+            // P2's prompt has reached the mock, which answers that run completed,
+            // and P1's child is running. The deadline may pass now without
+            // costing the survivor anything, whatever order the two workers got
+            // their sessions in.
+            let survivor_answered = step("P2").is_some_and(|p2| {
+                !p2.session_id.is_empty()
+                    && agent
+                        .requests()
+                        .iter()
+                        .any(|(command, session)| command == "prompt" && session == &p2.session_id)
+            });
+            if survivor_answered && step("P1").is_some_and(|p1| p1.status == "running") {
+                budget.release();
+                return;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the survivor's prompt never reached the Agent while P1 ran: {steps:#?}"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    });
+
     fx.execute()
         .await
         .expect("the surviving participant can still answer as a single advisor");
+    releaser.await.expect("the releaser finishes");
 
     let run = fx.finished();
     assert_eq!(run.status, "delivering", "{run:?}");
@@ -1077,6 +1117,12 @@ async fn a_panel_deadline_refuses_a_child_that_is_still_running() {
         .expect("the timed-out participant step");
     assert_eq!(participant.status, "failed", "{participant:?}");
     assert_eq!(participant.failure_kind, Some(FailureKind::PanelTimeout));
+    assert!(
+        steps.iter().any(|step| step.phase == "analyzing"
+            && step.participant == "P2"
+            && step.status == "completed"),
+        "the survivor's answer is the one that reached synthesis: {steps:#?}"
+    );
 }
 
 // ─── a synthesis that never reports ───────────────────────────────────────
