@@ -1613,3 +1613,195 @@ async fn a_panel_past_its_configured_deadline_stops_the_participants_it_waits_fo
         report.degradations
     );
 }
+
+/// A step row a crashed Host would leave behind: mid-flight, naming the child
+/// request it started. `serve_until` reads exactly these (`unfinished_steps`)
+/// and a real run cannot produce one that outlives its own executor, so the
+/// restart fence can only be driven by seeding it.
+fn running_step(run: &str, session: &str, agent_run: &str) -> Step {
+    serde_json::from_value(json!({
+        "id": format!("step-{session}"),
+        "fusion_run_id": run,
+        "phase": "analyzing",
+        "model": "future/qwen3.8-flash",
+        "participant": "P1",
+        "attempt": 1,
+        "input": "analyse",
+        "session_id": session,
+        "agent_run_id": agent_run,
+        "status": "running",
+        "output": "",
+        "started_at": 1,
+        "usage": {},
+    }))
+    .expect("a step record")
+}
+
+/// The startup fence: a child request that outlived a crashed Host is aborted
+/// before admission, and the step that named it is closed rather than left
+/// looking live.
+#[tokio::test]
+async fn the_restart_fence_aborts_the_child_a_dead_host_left_running() {
+    let _lock = mock_agent_lock();
+    let fx = Admission::new("serve_restart_fence");
+    let run = fx.prepare("call-orphan");
+    // What a Host killed mid-participant leaves: the run unfinished and the
+    // step it was streaming still `running` with its child named.
+    fx.store
+        .record_step(&running_step(&run.id, "child-orphan", "run-orphan"))
+        .expect("seed the orphan step");
+
+    // The flag is already set, so the loop reconciles and fences and returns
+    // without claiming anything: the abort can only be the fence's.
+    super::serve_until(&AtomicBool::new(true))
+        .await
+        .expect("a stopped loop returns");
+
+    let sent = fx
+        .agent
+        .last_full_request("abort")
+        .expect("the orphaned child is aborted before admission");
+    assert_eq!(
+        sent.session_id, "child-orphan",
+        "the child the dead Host started"
+    );
+    assert_eq!(
+        sent.run_id, "run-orphan",
+        "the exact child run, not its session"
+    );
+
+    // The fence is not only the abort: what reconcile returned is closed, so a
+    // later reader cannot take the step for one still in flight.
+    let steps = fx.store.steps(&run.id).expect("steps");
+    let step = steps.first().expect("the seeded step");
+    assert_eq!(step.status, "interrupted");
+    assert_eq!(
+        step.error.as_deref(),
+        Some("Host restarted; this step was interrupted")
+    );
+    assert!(step.finished_at.is_some(), "the fence stamps the step");
+    assert_eq!(fx.status(&run.id), "interrupted");
+}
+
+/// A run the loop claimed and then lost leaves nothing in flight: every step it
+/// had open is aborted and closed, even when the store refuses to record the
+/// failure itself — which is precisely the case where that bookkeeping is the
+/// only durable evidence the failure happened.
+#[tokio::test]
+async fn a_failure_the_store_refuses_to_record_still_closes_the_steps_it_left() {
+    let _lock = mock_agent_lock();
+    let fx = Admission::new("serve_refused_failure");
+    let (stop, handle, _canary) = started(&fx).await;
+
+    // A second connection to the same database, so the refusal is a state of
+    // the store rather than a stub of the executor. The gate is this failure's
+    // own text: the handshake refuses a parent from another Agent database, and
+    // nothing else ever writes that sentence into a run row.
+    let db = rusqlite::Connection::open(crate::future_home_root().join("fusion").join("fusion.db"))
+        .expect("the fixture store");
+    db.execute_batch(
+        "CREATE TRIGGER hostile_failure BEFORE UPDATE ON fusion_runs
+         WHEN instr(NEW.data,'restore generation') > 0
+          AND instr(coalesce(OLD.data,''),'restore generation') = 0
+         BEGIN SELECT RAISE(ABORT, 'hostile failure'); END;",
+    )
+    .expect("install the trigger");
+
+    let refused = fx.prepare("call-refused-failure");
+    fx.store
+        .record_step(&running_step(&refused.id, "child-refused", "run-refused"))
+        .expect("seed the run's open step");
+    fx.script_handshake(&refused, "some-other-database");
+    fx.ready(&refused);
+
+    let store = fx.store.clone();
+    let id = refused.id.clone();
+    let closed = tokio::task::spawn_blocking(move || {
+        wait_for("the refused run's step to be closed", || {
+            store
+                .steps(&id)
+                .ok()?
+                .into_iter()
+                .find(|step| step.status == "interrupted")
+        })
+    })
+    .await
+    .expect("the step probe");
+    assert_eq!(
+        closed.failure_kind,
+        Some(FailureKind::Cancelled),
+        "a step the Host gave up on is a cancellation, not a model failure"
+    );
+    assert!(closed.finished_at.is_some(), "{closed:?}");
+    let sent = fx
+        .agent
+        .last_full_request("abort")
+        .expect("the step's child is aborted, not left running");
+    assert_eq!(sent.session_id, "child-refused");
+
+    // The trigger did its job: the failure itself could not be written, so the
+    // row stays exactly as the loop claimed it. That is what makes the mark
+    // above the only record that the attempt ended.
+    let row = fx.store.get(&refused.id).expect("the refused row");
+    assert_eq!(row.status, "running", "{row:?}");
+    assert_eq!(row.error, None, "{row:?}");
+
+    // The positive control, same failure without the trigger: the row *does*
+    // fail, and its step is closed by the same arm — so what the case above
+    // measures is the store's refusal, not a different code path.
+    db.execute_batch("DROP TRIGGER hostile_failure;")
+        .expect("drop the trigger");
+    let recorded = fx.prepare("call-recorded-failure");
+    fx.store
+        .record_step(&running_step(
+            &recorded.id,
+            "child-recorded",
+            "run-recorded",
+        ))
+        .expect("seed the second run's open step");
+    fx.script_handshake(&recorded, "some-other-database");
+    fx.ready(&recorded);
+    let store = fx.store.clone();
+    let id = recorded.id.clone();
+    let error = tokio::task::spawn_blocking(move || {
+        wait_for("the recorded failure", || {
+            let row = store.get(&id).ok()?;
+            (row.status == "failed").then_some(row.error)
+        })
+    })
+    .await
+    .expect("the failure probe");
+    assert!(
+        error.unwrap_or_default().contains("another Agent database"),
+        "the durable failure names the refusal"
+    );
+    // The row is written *before* its steps are closed — the failure arm calls
+    // `store.fail` and only then interrupts what the run left open — so a step
+    // read taken the moment the row turns "failed" can still see the step
+    // "running". Wait for the close itself; the row's status is not that signal.
+    let store = fx.store.clone();
+    let id = recorded.id.clone();
+    tokio::task::spawn_blocking(move || {
+        wait_for("the recorded failure's step to be closed", || {
+            store
+                .steps(&id)
+                .ok()?
+                .iter()
+                .any(|step| step.status == "interrupted")
+                .then_some(())
+        })
+    })
+    .await
+    .expect("the step probe");
+    let steps = fx.store.steps(&recorded.id).expect("steps");
+    assert!(
+        steps.iter().any(|step| step.status == "interrupted"),
+        "the control closes its step too: {steps:?}"
+    );
+
+    stop.store(true, Ordering::Release);
+    handle
+        .await
+        .expect("the loop returns")
+        .expect("admission stops cleanly");
+}

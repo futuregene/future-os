@@ -135,6 +135,28 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn status_marks_a_log_that_exists_as_present() {
+        let _guard = crate::test_env::lock_env().await;
+        let _home = crate::test_env::EnvGuard::temp_home();
+        let root = future_rpc::home::future_home();
+        let path = COMPONENTS
+            .iter()
+            .find(|component| component.name() == "cli")
+            .expect("cli component")
+            .path(&root);
+        std::fs::create_dir_all(path.parent().expect("log parent")).expect("log directory");
+        std::fs::write(&path, b"one line\n").expect("log file");
+
+        let text = run_captured(&[]).expect("status");
+        let row = text
+            .lines()
+            .find(|line| line.starts_with("cli "))
+            .unwrap_or_else(|| panic!("cli row missing: {text}"));
+        assert!(row.contains("  present  "), "expected present row: {row}");
+        assert!(row.contains(&path.display().to_string()), "{row}");
+    }
+
     #[test]
     fn status_as_json_is_one_document_every_component_and_this_builds_version() {
         let text =

@@ -1,0 +1,3793 @@
+{
+ "filter": "agent/src",
+ "default_lcov": "coverage/2026-12/agent2r38/after.info",
+ "with_ignored_lcov": null,
+ "production_exec": 51698,
+ "production_missed": 1499,
+ "test_only_exec": 48556,
+ "test_only_missed_excluded": 202,
+ "ignored_only_production": [],
+ "files": {
+  "agent/src/agent/mod.rs": {
+   "production_exec": 420,
+   "production_missed": 2,
+   "test_only_exec": 688,
+   "test_only_missed_excluded": 4,
+   "missed_lines": [
+    578,
+    579
+   ],
+   "test_only_missed_lines": [
+    1290,
+    1579,
+    1580,
+    1581
+   ],
+   "ignored_only_lines": []
+  },
+  "agent/src/agent/run_loop.rs": {
+   "production_exec": 1689,
+   "production_missed": 39,
+   "test_only_exec": 5565,
+   "test_only_missed_excluded": 16,
+   "missed_lines": [
+    363,
+    364,
+    609,
+    660,
+    735,
+    736,
+    737,
+    756,
+    758,
+    824,
+    964,
+    1387,
+    1388,
+    1431,
+    1432,
+    1494,
+    1495,
+    1687,
+    1688,
+    1969,
+    1970,
+    1997,
+    2041,
+    2042,
+    2052,
+    2053,
+    2066,
+    2067,
+    2068,
+    2070,
+    2071,
+    2122,
+    2141,
+    2142,
+    2347,
+    2349,
+    2350,
+    2353,
+    2354
+   ],
+   "test_only_missed_lines": [
+    2676,
+    2686,
+    2687,
+    2688,
+    2689,
+    2690,
+    2691,
+    2692,
+    5016,
+    5023,
+    6679,
+    6712,
+    7327,
+    7337,
+    9606,
+    9699
+   ],
+   "ignored_only_lines": []
+  },
+  "agent/src/approval_review/action.rs": {
+   "production_exec": 90,
+   "production_missed": 0,
+   "test_only_exec": 0,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/approval_review/budget.rs": {
+   "production_exec": 30,
+   "production_missed": 0,
+   "test_only_exec": 0,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/approval_review/context.rs": {
+   "production_exec": 147,
+   "production_missed": 0,
+   "test_only_exec": 18,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/approval_review/evidence.rs": {
+   "production_exec": 449,
+   "production_missed": 4,
+   "test_only_exec": 0,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    143,
+    316,
+    573,
+    574
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/approval_review/fingerprint.rs": {
+   "production_exec": 65,
+   "production_missed": 0,
+   "test_only_exec": 30,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/approval_review/mod.rs": {
+   "production_exec": 7,
+   "production_missed": 0,
+   "test_only_exec": 0,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/approval_review/policy.rs": {
+   "production_exec": 80,
+   "production_missed": 0,
+   "test_only_exec": 0,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/approval_review/prompt.rs": {
+   "production_exec": 6,
+   "production_missed": 0,
+   "test_only_exec": 0,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/approval_review/provider.rs": {
+   "production_exec": 109,
+   "production_missed": 1,
+   "test_only_exec": 0,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    192
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/approval_review/redaction.rs": {
+   "production_exec": 34,
+   "production_missed": 0,
+   "test_only_exec": 0,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/approval_review/tool_evidence.rs": {
+   "production_exec": 28,
+   "production_missed": 0,
+   "test_only_exec": 0,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/approval_review/types.rs": {
+   "production_exec": 24,
+   "production_missed": 0,
+   "test_only_exec": 3,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/auth/mod.rs": {
+   "production_exec": 61,
+   "production_missed": 0,
+   "test_only_exec": 161,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/cli.rs": {
+   "production_exec": 278,
+   "production_missed": 88,
+   "test_only_exec": 347,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    231,
+    245,
+    252,
+    253,
+    291,
+    292,
+    294,
+    296,
+    299,
+    304,
+    305,
+    306,
+    308,
+    309,
+    320,
+    321,
+    323,
+    325,
+    335,
+    336,
+    337,
+    376,
+    387,
+    388,
+    389,
+    434,
+    447,
+    448,
+    450,
+    452,
+    454,
+    455,
+    462,
+    463,
+    464,
+    465,
+    466,
+    468,
+    469,
+    470,
+    471,
+    473,
+    474,
+    475,
+    476,
+    477,
+    507,
+    537,
+    538,
+    539,
+    541,
+    543,
+    544,
+    545,
+    546,
+    547,
+    548,
+    549,
+    550,
+    551,
+    552,
+    553,
+    555,
+    557,
+    558,
+    560,
+    561,
+    563,
+    564,
+    567,
+    569,
+    570,
+    612,
+    613,
+    614,
+    615,
+    619,
+    620,
+    621,
+    622,
+    623,
+    624,
+    625,
+    626,
+    627,
+    641,
+    642,
+    649
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/cli/shutdown.rs": {
+   "production_exec": 67,
+   "production_missed": 0,
+   "test_only_exec": 133,
+   "test_only_missed_excluded": 3,
+   "missed_lines": [],
+   "test_only_missed_lines": [
+    259,
+    260,
+    261
+   ],
+   "ignored_only_lines": []
+  },
+  "agent/src/compaction/budget.rs": {
+   "production_exec": 42,
+   "production_missed": 0,
+   "test_only_exec": 112,
+   "test_only_missed_excluded": 2,
+   "missed_lines": [],
+   "test_only_missed_lines": [
+    207,
+    208
+   ],
+   "ignored_only_lines": []
+  },
+  "agent/src/compaction/durable.rs": {
+   "production_exec": 235,
+   "production_missed": 8,
+   "test_only_exec": 0,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    62,
+    73,
+    78,
+    162,
+    163,
+    164,
+    166,
+    281
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/compaction/mod.rs": {
+   "production_exec": 273,
+   "production_missed": 0,
+   "test_only_exec": 281,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/compaction/semantic.rs": {
+   "production_exec": 540,
+   "production_missed": 4,
+   "test_only_exec": 1907,
+   "test_only_missed_excluded": 2,
+   "missed_lines": [
+    414,
+    592,
+    703,
+    806
+   ],
+   "test_only_missed_lines": [
+    1467,
+    1761
+   ],
+   "ignored_only_lines": []
+  },
+  "agent/src/compaction/semantic/evidence.rs": {
+   "production_exec": 606,
+   "production_missed": 20,
+   "test_only_exec": 0,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    281,
+    302,
+    303,
+    304,
+    340,
+    394,
+    404,
+    427,
+    536,
+    578,
+    603,
+    605,
+    612,
+    619,
+    632,
+    681,
+    682,
+    683,
+    698,
+    753
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/config/mod.rs": {
+   "production_exec": 101,
+   "production_missed": 0,
+   "test_only_exec": 213,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/config/providers.rs": {
+   "production_exec": 483,
+   "production_missed": 6,
+   "test_only_exec": 933,
+   "test_only_missed_excluded": 1,
+   "missed_lines": [
+    239,
+    240,
+    241,
+    242,
+    243,
+    384
+   ],
+   "test_only_missed_lines": [
+    2066
+   ],
+   "ignored_only_lines": []
+  },
+  "agent/src/console.rs": {
+   "production_exec": 46,
+   "production_missed": 1,
+   "test_only_exec": 158,
+   "test_only_missed_excluded": 9,
+   "missed_lines": [
+    82
+   ],
+   "test_only_missed_lines": [
+    414,
+    415,
+    416,
+    512,
+    516,
+    517,
+    783,
+    784,
+    785
+   ],
+   "ignored_only_lines": []
+  },
+  "agent/src/engine/mod.rs": {
+   "production_exec": 93,
+   "production_missed": 0,
+   "test_only_exec": 174,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/fusion.rs": {
+   "production_exec": 602,
+   "production_missed": 14,
+   "test_only_exec": 1493,
+   "test_only_missed_excluded": 10,
+   "missed_lines": [
+    58,
+    323,
+    331,
+    332,
+    333,
+    334,
+    335,
+    336,
+    337,
+    338,
+    339,
+    340,
+    342,
+    375
+   ],
+   "test_only_missed_lines": [
+    1068,
+    1070,
+    1096,
+    1124,
+    1126,
+    1372,
+    1374,
+    1828,
+    2608,
+    2609
+   ],
+   "ignored_only_lines": []
+  },
+  "agent/src/grpc/mod.rs": {
+   "production_exec": 366,
+   "production_missed": 16,
+   "test_only_exec": 1144,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    74,
+    102,
+    103,
+    469,
+    690,
+    691,
+    692,
+    831,
+    832,
+    834,
+    835,
+    840,
+    841,
+    850,
+    851,
+    864
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/grpc/read_admission.rs": {
+   "production_exec": 48,
+   "production_missed": 3,
+   "test_only_exec": 28,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    20,
+    21,
+    32
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/lib.rs": {
+   "production_exec": 0,
+   "production_missed": 0,
+   "test_only_exec": 203,
+   "test_only_missed_excluded": 11,
+   "missed_lines": [],
+   "test_only_missed_lines": [
+    144,
+    148,
+    149,
+    150,
+    151,
+    152,
+    153,
+    197,
+    227,
+    229,
+    436
+   ],
+   "ignored_only_lines": []
+  },
+  "agent/src/llm/adapters/anthropic.rs": {
+   "production_exec": 454,
+   "production_missed": 0,
+   "test_only_exec": 828,
+   "test_only_missed_excluded": 3,
+   "missed_lines": [],
+   "test_only_missed_lines": [
+    1185,
+    1188,
+    1196
+   ],
+   "ignored_only_lines": []
+  },
+  "agent/src/llm/adapters/mod.rs": {
+   "production_exec": 63,
+   "production_missed": 0,
+   "test_only_exec": 219,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/llm/adapters/openai_chat.rs": {
+   "production_exec": 397,
+   "production_missed": 3,
+   "test_only_exec": 887,
+   "test_only_missed_excluded": 6,
+   "missed_lines": [
+    220,
+    247,
+    279
+   ],
+   "test_only_missed_lines": [
+    854,
+    938,
+    1001,
+    1066,
+    1084,
+    1099
+   ],
+   "ignored_only_lines": []
+  },
+  "agent/src/llm/adapters/openai_responses.rs": {
+   "production_exec": 928,
+   "production_missed": 5,
+   "test_only_exec": 1298,
+   "test_only_missed_excluded": 3,
+   "missed_lines": [
+    659,
+    911,
+    912,
+    913,
+    937
+   ],
+   "test_only_missed_lines": [
+    1242,
+    1293,
+    2497
+   ],
+   "ignored_only_lines": []
+  },
+  "agent/src/llm/mod.rs": {
+   "production_exec": 546,
+   "production_missed": 21,
+   "test_only_exec": 2052,
+   "test_only_missed_excluded": 5,
+   "missed_lines": [
+    180,
+    183,
+    184,
+    185,
+    186,
+    188,
+    211,
+    212,
+    213,
+    214,
+    215,
+    216,
+    343,
+    345,
+    374,
+    518,
+    567,
+    569,
+    613,
+    634,
+    745
+   ],
+   "test_only_missed_lines": [
+    1756,
+    1920,
+    2012,
+    2628,
+    3393
+   ],
+   "ignored_only_lines": []
+  },
+  "agent/src/llm/probe.rs": {
+   "production_exec": 100,
+   "production_missed": 5,
+   "test_only_exec": 242,
+   "test_only_missed_excluded": 5,
+   "missed_lines": [
+    121,
+    226,
+    227,
+    228,
+    229
+   ],
+   "test_only_missed_lines": [
+    268,
+    279,
+    291,
+    292,
+    293
+   ],
+   "ignored_only_lines": []
+  },
+  "agent/src/llm/schema.rs": {
+   "production_exec": 589,
+   "production_missed": 1,
+   "test_only_exec": 647,
+   "test_only_missed_excluded": 1,
+   "missed_lines": [
+    581
+   ],
+   "test_only_missed_lines": [
+    1835
+   ],
+   "ignored_only_lines": []
+  },
+  "agent/src/llm/sse.rs": {
+   "production_exec": 63,
+   "production_missed": 0,
+   "test_only_exec": 105,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/logfile.rs": {
+   "production_exec": 115,
+   "production_missed": 5,
+   "test_only_exec": 130,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    239,
+    240,
+    241,
+    242,
+    246
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/models/builtin/mod.rs": {
+   "production_exec": 7,
+   "production_missed": 0,
+   "test_only_exec": 0,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/models/future.rs": {
+   "production_exec": 492,
+   "production_missed": 6,
+   "test_only_exec": 1013,
+   "test_only_missed_excluded": 2,
+   "missed_lines": [
+    259,
+    882,
+    886,
+    917,
+    918,
+    1027
+   ],
+   "test_only_missed_lines": [
+    2060,
+    2061
+   ],
+   "ignored_only_lines": []
+  },
+  "agent/src/models/mod.rs": {
+   "production_exec": 787,
+   "production_missed": 2,
+   "test_only_exec": 1116,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    246,
+    1093
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/prompt/choice_card.rs": {
+   "production_exec": 246,
+   "production_missed": 8,
+   "test_only_exec": 185,
+   "test_only_missed_excluded": 3,
+   "missed_lines": [
+    141,
+    265,
+    284,
+    335,
+    349,
+    361,
+    409,
+    413
+   ],
+   "test_only_missed_lines": [
+    442,
+    443,
+    444
+   ],
+   "ignored_only_lines": []
+  },
+  "agent/src/prompt/mod.rs": {
+   "production_exec": 567,
+   "production_missed": 1,
+   "test_only_exec": 602,
+   "test_only_missed_excluded": 1,
+   "missed_lines": [
+    746
+   ],
+   "test_only_missed_lines": [
+    1925
+   ],
+   "ignored_only_lines": []
+  },
+  "agent/src/prompt/project_context.rs": {
+   "production_exec": 15,
+   "production_missed": 0,
+   "test_only_exec": 30,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/rpc/approval.rs": {
+   "production_exec": 467,
+   "production_missed": 4,
+   "test_only_exec": 21,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    618,
+    655,
+    656,
+    691
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/rpc/approval/escalation.rs": {
+   "production_exec": 104,
+   "production_missed": 1,
+   "test_only_exec": 6,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    93
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/rpc/approval/shape.rs": {
+   "production_exec": 243,
+   "production_missed": 0,
+   "test_only_exec": 0,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/rpc/broadcaster/admission.rs": {
+   "production_exec": 69,
+   "production_missed": 5,
+   "test_only_exec": 3,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    112,
+    113,
+    114,
+    115,
+    116
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/rpc/broadcaster/content_sequence.rs": {
+   "production_exec": 110,
+   "production_missed": 2,
+   "test_only_exec": 81,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    72,
+    143
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/rpc/broadcaster/journal.rs": {
+   "production_exec": 375,
+   "production_missed": 20,
+   "test_only_exec": 56,
+   "test_only_missed_excluded": 1,
+   "missed_lines": [
+    90,
+    92,
+    129,
+    157,
+    158,
+    159,
+    160,
+    161,
+    231,
+    234,
+    247,
+    249,
+    311,
+    315,
+    455,
+    456,
+    457,
+    458,
+    464,
+    465
+   ],
+   "test_only_missed_lines": [
+    396
+   ],
+   "ignored_only_lines": []
+  },
+  "agent/src/rpc/broadcaster/journal_control.rs": {
+   "production_exec": 84,
+   "production_missed": 4,
+   "test_only_exec": 88,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    139,
+    141,
+    143,
+    145
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/rpc/broadcaster/journal_metrics.rs": {
+   "production_exec": 34,
+   "production_missed": 0,
+   "test_only_exec": 0,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/rpc/broadcaster/journal_writer.rs": {
+   "production_exec": 157,
+   "production_missed": 14,
+   "test_only_exec": 345,
+   "test_only_missed_excluded": 4,
+   "missed_lines": [
+    312,
+    314,
+    317,
+    320,
+    337,
+    338,
+    341,
+    342,
+    345,
+    346,
+    347,
+    349,
+    351,
+    357
+   ],
+   "test_only_missed_lines": [
+    449,
+    450,
+    451,
+    455
+   ],
+   "ignored_only_lines": []
+  },
+  "agent/src/rpc/broadcaster/mod.rs": {
+   "production_exec": 353,
+   "production_missed": 18,
+   "test_only_exec": 0,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    63,
+    270,
+    275,
+    276,
+    405,
+    406,
+    407,
+    428,
+    429,
+    430,
+    533,
+    534,
+    535,
+    536,
+    537,
+    538,
+    555,
+    572
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/rpc/broadcaster/projection.rs": {
+   "production_exec": 106,
+   "production_missed": 1,
+   "test_only_exec": 40,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    170
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/rpc/broadcaster/reasoning.rs": {
+   "production_exec": 68,
+   "production_missed": 1,
+   "test_only_exec": 46,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    112
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/rpc/broadcaster/replay.rs": {
+   "production_exec": 394,
+   "production_missed": 5,
+   "test_only_exec": 0,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    176,
+    222,
+    489,
+    493,
+    551
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/rpc/commands/database_maintenance.rs": {
+   "production_exec": 53,
+   "production_missed": 9,
+   "test_only_exec": 79,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    17,
+    18,
+    19,
+    20,
+    21,
+    24,
+    25,
+    26,
+    27
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/rpc/commands/mod.rs": {
+   "production_exec": 367,
+   "production_missed": 11,
+   "test_only_exec": 0,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    210,
+    212,
+    216,
+    217,
+    218,
+    219,
+    220,
+    221,
+    222,
+    553,
+    572
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/rpc/commands/observability.rs": {
+   "production_exec": 453,
+   "production_missed": 16,
+   "test_only_exec": 485,
+   "test_only_missed_excluded": 3,
+   "missed_lines": [
+    306,
+    319,
+    443,
+    513,
+    543,
+    544,
+    545,
+    546,
+    547,
+    548,
+    549,
+    550,
+    612,
+    656,
+    657,
+    658
+   ],
+   "test_only_missed_lines": [
+    1203,
+    1313,
+    1315
+   ],
+   "ignored_only_lines": []
+  },
+  "agent/src/rpc/commands/providers.rs": {
+   "production_exec": 529,
+   "production_missed": 17,
+   "test_only_exec": 0,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    418,
+    419,
+    420,
+    421,
+    422,
+    423,
+    437,
+    438,
+    439,
+    613,
+    646,
+    647,
+    648,
+    765,
+    766,
+    767,
+    772
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/rpc/commands/run_control.rs": {
+   "production_exec": 357,
+   "production_missed": 11,
+   "test_only_exec": 0,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    34,
+    35,
+    36,
+    37,
+    38,
+    39,
+    201,
+    217,
+    320,
+    388,
+    450
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/rpc/commands/session_lifecycle.rs": {
+   "production_exec": 877,
+   "production_missed": 16,
+   "test_only_exec": 56,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    492,
+    822,
+    849,
+    998,
+    1051,
+    1058,
+    1059,
+    1060,
+    1061,
+    1062,
+    1063,
+    1074,
+    1115,
+    1123,
+    1142,
+    1144
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/rpc/commands/session_reset.rs": {
+   "production_exec": 159,
+   "production_missed": 5,
+   "test_only_exec": 9,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    184,
+    185,
+    186,
+    187,
+    188
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/rpc/commands/session_title.rs": {
+   "production_exec": 209,
+   "production_missed": 4,
+   "test_only_exec": 554,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    125,
+    179,
+    180,
+    181
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/rpc/commands/settings.rs": {
+   "production_exec": 658,
+   "production_missed": 42,
+   "test_only_exec": 0,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    12,
+    13,
+    14,
+    17,
+    18,
+    19,
+    28,
+    29,
+    30,
+    31,
+    40,
+    48,
+    49,
+    50,
+    51,
+    58,
+    59,
+    60,
+    61,
+    357,
+    358,
+    359,
+    363,
+    364,
+    365,
+    366,
+    367,
+    627,
+    628,
+    629,
+    630,
+    631,
+    634,
+    635,
+    636,
+    637,
+    638,
+    639,
+    640,
+    641,
+    649,
+    650
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/rpc/commands/skills.rs": {
+   "production_exec": 23,
+   "production_missed": 1,
+   "test_only_exec": 0,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    27
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/rpc/commands/test_support.rs": {
+   "production_exec": 180,
+   "production_missed": 0,
+   "test_only_exec": 38,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/rpc/control_plane.rs": {
+   "production_exec": 78,
+   "production_missed": 0,
+   "test_only_exec": 20,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/rpc/export_html.rs": {
+   "production_exec": 395,
+   "production_missed": 1,
+   "test_only_exec": 446,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    248
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/rpc/mod.rs": {
+   "production_exec": 465,
+   "production_missed": 9,
+   "test_only_exec": 1098,
+   "test_only_missed_excluded": 6,
+   "missed_lines": [
+    175,
+    178,
+    250,
+    362,
+    363,
+    385,
+    397,
+    399,
+    609
+   ],
+   "test_only_missed_lines": [
+    1609,
+    1614,
+    1618,
+    1655,
+    1660,
+    1664
+   ],
+   "ignored_only_lines": []
+  },
+  "agent/src/rpc/prompt_helpers.rs": {
+   "production_exec": 406,
+   "production_missed": 0,
+   "test_only_exec": 543,
+   "test_only_missed_excluded": 1,
+   "missed_lines": [],
+   "test_only_missed_lines": [
+    833
+   ],
+   "ignored_only_lines": []
+  },
+  "agent/src/rpc/protocol.rs": {
+   "production_exec": 94,
+   "production_missed": 1,
+   "test_only_exec": 0,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    287
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/rpc/run_snapshot.rs": {
+   "production_exec": 188,
+   "production_missed": 1,
+   "test_only_exec": 231,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    219
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/rpc/session.rs": {
+   "production_exec": 1278,
+   "production_missed": 24,
+   "test_only_exec": 3981,
+   "test_only_missed_excluded": 6,
+   "missed_lines": [
+    34,
+    655,
+    659,
+    705,
+    872,
+    894,
+    895,
+    896,
+    930,
+    939,
+    1073,
+    1197,
+    1548,
+    1672,
+    1705,
+    1746,
+    1755,
+    1766,
+    1767,
+    1877,
+    1880,
+    1947,
+    1948,
+    2093
+   ],
+   "test_only_missed_lines": [
+    2409,
+    2412,
+    3286,
+    4231,
+    4447,
+    7464
+   ],
+   "ignored_only_lines": []
+  },
+  "agent/src/rpc/session_prompt.rs": {
+   "production_exec": 1848,
+   "production_missed": 48,
+   "test_only_exec": 75,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    525,
+    657,
+    661,
+    703,
+    706,
+    707,
+    708,
+    709,
+    799,
+    802,
+    1028,
+    1139,
+    1151,
+    1425,
+    1432,
+    1442,
+    1479,
+    1487,
+    1772,
+    1773,
+    1774,
+    1775,
+    1776,
+    1777,
+    1778,
+    1780,
+    2007,
+    2023,
+    2024,
+    2028,
+    2029,
+    2030,
+    2031,
+    2032,
+    2033,
+    2034,
+    2035,
+    2036,
+    2037,
+    2038,
+    2039,
+    2041,
+    2042,
+    2116,
+    2117,
+    2126,
+    2191,
+    2702
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/rpc/standalone_compaction.rs": {
+   "production_exec": 371,
+   "production_missed": 5,
+   "test_only_exec": 0,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    380,
+    381,
+    413,
+    464,
+    474
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/runtime/run_request.rs": {
+   "production_exec": 19,
+   "production_missed": 0,
+   "test_only_exec": 26,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/runtime/run_state.rs": {
+   "production_exec": 292,
+   "production_missed": 5,
+   "test_only_exec": 265,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    182,
+    274,
+    310,
+    343,
+    366
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/runtime/scheduler_queue.rs": {
+   "production_exec": 724,
+   "production_missed": 22,
+   "test_only_exec": 1045,
+   "test_only_missed_excluded": 3,
+   "missed_lines": [
+    157,
+    158,
+    159,
+    160,
+    162,
+    680,
+    681,
+    682,
+    683,
+    851,
+    869,
+    876,
+    877,
+    878,
+    879,
+    880,
+    881,
+    882,
+    899,
+    900,
+    901,
+    902
+   ],
+   "test_only_missed_lines": [
+    385,
+    386,
+    387
+   ],
+   "ignored_only_lines": []
+  },
+  "agent/src/runtime/session_runtime.rs": {
+   "production_exec": 254,
+   "production_missed": 2,
+   "test_only_exec": 363,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    275,
+    290
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/sandbox/backend.rs": {
+   "production_exec": 37,
+   "production_missed": 0,
+   "test_only_exec": 28,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/sandbox/diagnostics.rs": {
+   "production_exec": 18,
+   "production_missed": 0,
+   "test_only_exec": 25,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/sandbox/file_request.rs": {
+   "production_exec": 106,
+   "production_missed": 3,
+   "test_only_exec": 186,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    117,
+    136,
+    152
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/sandbox/linux/glob_scan.rs": {
+   "production_exec": 230,
+   "production_missed": 4,
+   "test_only_exec": 212,
+   "test_only_missed_excluded": 24,
+   "missed_lines": [
+    211,
+    212,
+    298,
+    326
+   ],
+   "test_only_missed_lines": [
+    613,
+    614,
+    615,
+    616,
+    617,
+    618,
+    619,
+    620,
+    621,
+    622,
+    623,
+    624,
+    625,
+    626,
+    627,
+    628,
+    629,
+    630,
+    631,
+    632,
+    633,
+    634,
+    636,
+    639
+   ],
+   "ignored_only_lines": []
+  },
+  "agent/src/sandbox/linux/plan.rs": {
+   "production_exec": 344,
+   "production_missed": 0,
+   "test_only_exec": 602,
+   "test_only_missed_excluded": 2,
+   "missed_lines": [],
+   "test_only_missed_lines": [
+    807,
+    817
+   ],
+   "ignored_only_lines": []
+  },
+  "agent/src/sandbox/linux/post_scan.rs": {
+   "production_exec": 17,
+   "production_missed": 0,
+   "test_only_exec": 31,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/sandbox/linux/probe.rs": {
+   "production_exec": 229,
+   "production_missed": 1,
+   "test_only_exec": 419,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    299
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/sandbox/linux/report.rs": {
+   "production_exec": 30,
+   "production_missed": 0,
+   "test_only_exec": 73,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/sandbox/linux/request.rs": {
+   "production_exec": 111,
+   "production_missed": 0,
+   "test_only_exec": 217,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/sandbox/linux/runner.rs": {
+   "production_exec": 88,
+   "production_missed": 0,
+   "test_only_exec": 174,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/sandbox/linux/violation.rs": {
+   "production_exec": 60,
+   "production_missed": 0,
+   "test_only_exec": 139,
+   "test_only_missed_excluded": 3,
+   "missed_lines": [],
+   "test_only_missed_lines": [
+    285,
+    286,
+    287
+   ],
+   "ignored_only_lines": []
+  },
+  "agent/src/sandbox/mcp_broker.rs": {
+   "production_exec": 174,
+   "production_missed": 1,
+   "test_only_exec": 254,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    109
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/sandbox/mcp_storage.rs": {
+   "production_exec": 506,
+   "production_missed": 15,
+   "test_only_exec": 381,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    237,
+    290,
+    292,
+    294,
+    295,
+    310,
+    311,
+    427,
+    478,
+    480,
+    482,
+    522,
+    543,
+    663,
+    664
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/sandbox/mod.rs": {
+   "production_exec": 478,
+   "production_missed": 4,
+   "test_only_exec": 625,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    331,
+    1072,
+    1090,
+    1123
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/sandbox/paths.rs": {
+   "production_exec": 87,
+   "production_missed": 0,
+   "test_only_exec": 106,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/sandbox/rules.rs": {
+   "production_exec": 518,
+   "production_missed": 1,
+   "test_only_exec": 525,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    703
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/sandbox/seatbelt.rs": {
+   "production_exec": 89,
+   "production_missed": 0,
+   "test_only_exec": 91,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/sandbox/windows/capability.rs": {
+   "production_exec": 269,
+   "production_missed": 0,
+   "test_only_exec": 206,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/sandbox/windows_plan.rs": {
+   "production_exec": 80,
+   "production_missed": 0,
+   "test_only_exec": 211,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/sandbox/windows_request.rs": {
+   "production_exec": 140,
+   "production_missed": 3,
+   "test_only_exec": 287,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    136,
+    211,
+    213
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/service/activity.rs": {
+   "production_exec": 51,
+   "production_missed": 5,
+   "test_only_exec": 0,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    37,
+    38,
+    39,
+    40,
+    41
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/service/config.rs": {
+   "production_exec": 24,
+   "production_missed": 0,
+   "test_only_exec": 15,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/service/instance.rs": {
+   "production_exec": 55,
+   "production_missed": 2,
+   "test_only_exec": 99,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    17,
+    36
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/service/lifecycle.rs": {
+   "production_exec": 21,
+   "production_missed": 2,
+   "test_only_exec": 33,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    60,
+    68
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/service/mod.rs": {
+   "production_exec": 288,
+   "production_missed": 33,
+   "test_only_exec": 0,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    103,
+    175,
+    176,
+    177,
+    178,
+    179,
+    180,
+    181,
+    182,
+    185,
+    186,
+    187,
+    202,
+    226,
+    227,
+    232,
+    281,
+    312,
+    313,
+    315,
+    316,
+    317,
+    318,
+    319,
+    320,
+    321,
+    322,
+    323,
+    324,
+    325,
+    326,
+    327,
+    328
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/service/progress.rs": {
+   "production_exec": 22,
+   "production_missed": 0,
+   "test_only_exec": 44,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/service/shutdown.rs": {
+   "production_exec": 281,
+   "production_missed": 33,
+   "test_only_exec": 0,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    146,
+    147,
+    148,
+    149,
+    159,
+    160,
+    161,
+    165,
+    166,
+    184,
+    185,
+    186,
+    187,
+    197,
+    198,
+    226,
+    260,
+    262,
+    263,
+    282,
+    283,
+    284,
+    285,
+    423,
+    424,
+    426,
+    429,
+    430,
+    431,
+    432,
+    433,
+    434,
+    435
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/service/startup.rs": {
+   "production_exec": 195,
+   "production_missed": 15,
+   "test_only_exec": 0,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    29,
+    30,
+    32,
+    35,
+    149,
+    159,
+    219,
+    220,
+    221,
+    235,
+    294,
+    307,
+    308,
+    309,
+    310
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/service/work.rs": {
+   "production_exec": 150,
+   "production_missed": 5,
+   "test_only_exec": 75,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    196,
+    197,
+    198,
+    201,
+    202
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/session/checkpoint.rs": {
+   "production_exec": 142,
+   "production_missed": 0,
+   "test_only_exec": 256,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/session/compaction_ops.rs": {
+   "production_exec": 102,
+   "production_missed": 30,
+   "test_only_exec": 0,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    53,
+    54,
+    55,
+    56,
+    57,
+    58,
+    59,
+    60,
+    61,
+    62,
+    63,
+    64,
+    65,
+    66,
+    67,
+    68,
+    69,
+    70,
+    71,
+    72,
+    73,
+    74,
+    75,
+    76,
+    77,
+    78,
+    79,
+    80,
+    81,
+    107
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/session/content/acceptance_realistic.rs": {
+   "production_exec": 247,
+   "production_missed": 6,
+   "test_only_exec": 0,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    18,
+    170,
+    188,
+    210,
+    296,
+    305
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/session/content/checkpoint.rs": {
+   "production_exec": 348,
+   "production_missed": 12,
+   "test_only_exec": 0,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    80,
+    99,
+    108,
+    116,
+    131,
+    178,
+    203,
+    236,
+    237,
+    440,
+    441,
+    468
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/session/content/checkpoint_retirement.rs": {
+   "production_exec": 63,
+   "production_missed": 3,
+   "test_only_exec": 0,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    13,
+    64,
+    75
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/session/content/compact.rs": {
+   "production_exec": 396,
+   "production_missed": 3,
+   "test_only_exec": 0,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    72,
+    368,
+    437
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/session/content/compress.rs": {
+   "production_exec": 138,
+   "production_missed": 7,
+   "test_only_exec": 0,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    44,
+    162,
+    175,
+    176,
+    177,
+    178,
+    179
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/session/content/entries.rs": {
+   "production_exec": 534,
+   "production_missed": 14,
+   "test_only_exec": 7,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    265,
+    289,
+    332,
+    340,
+    356,
+    366,
+    410,
+    437,
+    448,
+    456,
+    491,
+    587,
+    641,
+    659
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/session/content/entry_stages.rs": {
+   "production_exec": 71,
+   "production_missed": 2,
+   "test_only_exec": 0,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    80,
+    97
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/session/content/extensions.rs": {
+   "production_exec": 101,
+   "production_missed": 2,
+   "test_only_exec": 0,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    109,
+    113
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/session/content/fork.rs": {
+   "production_exec": 202,
+   "production_missed": 4,
+   "test_only_exec": 53,
+   "test_only_missed_excluded": 1,
+   "missed_lines": [
+    41,
+    134,
+    161,
+    254
+   ],
+   "test_only_missed_lines": [
+    221
+   ],
+   "ignored_only_lines": []
+  },
+  "agent/src/session/content/journal.rs": {
+   "production_exec": 883,
+   "production_missed": 17,
+   "test_only_exec": 0,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    30,
+    148,
+    204,
+    280,
+    335,
+    510,
+    511,
+    512,
+    513,
+    514,
+    773,
+    774,
+    775,
+    799,
+    854,
+    1021,
+    1131
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/session/content/legacy_migrate.rs": {
+   "production_exec": 146,
+   "production_missed": 1,
+   "test_only_exec": 20,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    40
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/session/content/metadata.rs": {
+   "production_exec": 202,
+   "production_missed": 2,
+   "test_only_exec": 0,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    166,
+    249
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/session/content/mod.rs": {
+   "production_exec": 435,
+   "production_missed": 17,
+   "test_only_exec": 17,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    253,
+    254,
+    255,
+    303,
+    304,
+    385,
+    386,
+    387,
+    388,
+    389,
+    390,
+    391,
+    480,
+    610,
+    624,
+    636,
+    649
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/session/content/operations.rs": {
+   "production_exec": 16,
+   "production_missed": 1,
+   "test_only_exec": 0,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    26
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/session/content/reader.rs": {
+   "production_exec": 777,
+   "production_missed": 30,
+   "test_only_exec": 3,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    148,
+    259,
+    493,
+    494,
+    512,
+    632,
+    642,
+    644,
+    645,
+    646,
+    653,
+    674,
+    726,
+    761,
+    762,
+    764,
+    766,
+    815,
+    816,
+    822,
+    863,
+    864,
+    866,
+    867,
+    879,
+    882,
+    932,
+    933,
+    936,
+    1072
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/session/content/reader_derived.rs": {
+   "production_exec": 69,
+   "production_missed": 6,
+   "test_only_exec": 0,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    44,
+    45,
+    47,
+    48,
+    49,
+    108
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/session/content/reader_intent.rs": {
+   "production_exec": 69,
+   "production_missed": 8,
+   "test_only_exec": 0,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    57,
+    58,
+    59,
+    60,
+    61,
+    86,
+    87,
+    88
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/session/content/reader_recall.rs": {
+   "production_exec": 276,
+   "production_missed": 18,
+   "test_only_exec": 10,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    51,
+    52,
+    53,
+    54,
+    55,
+    56,
+    59,
+    64,
+    109,
+    124,
+    125,
+    127,
+    236,
+    314,
+    315,
+    316,
+    318,
+    337
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/session/content/reader_summary.rs": {
+   "production_exec": 251,
+   "production_missed": 13,
+   "test_only_exec": 0,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    71,
+    126,
+    130,
+    132,
+    137,
+    138,
+    139,
+    145,
+    219,
+    233,
+    234,
+    309,
+    313
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/session/content/rechunk.rs": {
+   "production_exec": 58,
+   "production_missed": 2,
+   "test_only_exec": 0,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    42,
+    75
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/session/content/recovery.rs": {
+   "production_exec": 491,
+   "production_missed": 19,
+   "test_only_exec": 3,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    272,
+    273,
+    285,
+    296,
+    312,
+    313,
+    331,
+    352,
+    355,
+    357,
+    385,
+    386,
+    431,
+    432,
+    439,
+    473,
+    498,
+    569,
+    575
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/session/content/reset.rs": {
+   "production_exec": 235,
+   "production_missed": 6,
+   "test_only_exec": 0,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    71,
+    77,
+    104,
+    162,
+    166,
+    173
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/session/content/retire.rs": {
+   "production_exec": 157,
+   "production_missed": 6,
+   "test_only_exec": 0,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    47,
+    59,
+    109,
+    125,
+    210,
+    219
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/session/content/stream.rs": {
+   "production_exec": 235,
+   "production_missed": 15,
+   "test_only_exec": 107,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    37,
+    73,
+    130,
+    172,
+    173,
+    186,
+    187,
+    188,
+    189,
+    190,
+    191,
+    218,
+    228,
+    238,
+    367
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/session/content/stream_body.rs": {
+   "production_exec": 100,
+   "production_missed": 0,
+   "test_only_exec": 0,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/session/content/stream_entry.rs": {
+   "production_exec": 350,
+   "production_missed": 14,
+   "test_only_exec": 0,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    128,
+    211,
+    225,
+    233,
+    252,
+    276,
+    289,
+    292,
+    305,
+    317,
+    326,
+    373,
+    379,
+    413
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/session/content/symbols.rs": {
+   "production_exec": 83,
+   "production_missed": 0,
+   "test_only_exec": 0,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/session/content/terminal.rs": {
+   "production_exec": 76,
+   "production_missed": 2,
+   "test_only_exec": 0,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    19,
+    26
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/session/content/transport.rs": {
+   "production_exec": 257,
+   "production_missed": 3,
+   "test_only_exec": 0,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    212,
+    320,
+    333
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/session/database/connection.rs": {
+   "production_exec": 126,
+   "production_missed": 6,
+   "test_only_exec": 3,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    35,
+    38,
+    111,
+    134,
+    148,
+    184
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/session/database/metrics.rs": {
+   "production_exec": 45,
+   "production_missed": 0,
+   "test_only_exec": 0,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/session/database/mod.rs": {
+   "production_exec": 245,
+   "production_missed": 20,
+   "test_only_exec": 16,
+   "test_only_missed_excluded": 3,
+   "missed_lines": [
+    156,
+    203,
+    204,
+    205,
+    206,
+    211,
+    212,
+    213,
+    214,
+    215,
+    223,
+    224,
+    225,
+    226,
+    227,
+    228,
+    289,
+    296,
+    316,
+    386
+   ],
+   "test_only_missed_lines": [
+    109,
+    112,
+    113
+   ],
+   "ignored_only_lines": []
+  },
+  "agent/src/session/database/readers.rs": {
+   "production_exec": 110,
+   "production_missed": 9,
+   "test_only_exec": 0,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    20,
+    68,
+    69,
+    70,
+    74,
+    132,
+    135,
+    137,
+    147
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/session/database/reclamation.rs": {
+   "production_exec": 37,
+   "production_missed": 2,
+   "test_only_exec": 21,
+   "test_only_missed_excluded": 1,
+   "missed_lines": [
+    17,
+    48
+   ],
+   "test_only_missed_lines": [
+    79
+   ],
+   "ignored_only_lines": []
+  },
+  "agent/src/session/database/request.rs": {
+   "production_exec": 83,
+   "production_missed": 1,
+   "test_only_exec": 28,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    70
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/session/database/schema.rs": {
+   "production_exec": 125,
+   "production_missed": 5,
+   "test_only_exec": 19,
+   "test_only_missed_excluded": 8,
+   "missed_lines": [
+    36,
+    82,
+    103,
+    155,
+    170
+   ],
+   "test_only_missed_lines": [
+    121,
+    122,
+    124,
+    125,
+    126,
+    127,
+    128,
+    129
+   ],
+   "ignored_only_lines": []
+  },
+  "agent/src/session/database/slow.rs": {
+   "production_exec": 55,
+   "production_missed": 4,
+   "test_only_exec": 62,
+   "test_only_missed_excluded": 3,
+   "missed_lines": [
+    54,
+    55,
+    84,
+    85
+   ],
+   "test_only_missed_lines": [
+    116,
+    117,
+    118
+   ],
+   "ignored_only_lines": []
+  },
+  "agent/src/session/database/snapshots.rs": {
+   "production_exec": 124,
+   "production_missed": 7,
+   "test_only_exec": 52,
+   "test_only_missed_excluded": 1,
+   "missed_lines": [
+    67,
+    94,
+    95,
+    96,
+    99,
+    100,
+    101
+   ],
+   "test_only_missed_lines": [
+    245
+   ],
+   "ignored_only_lines": []
+  },
+  "agent/src/session/database/transactions.rs": {
+   "production_exec": 43,
+   "production_missed": 0,
+   "test_only_exec": 0,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/session/database/wal.rs": {
+   "production_exec": 54,
+   "production_missed": 3,
+   "test_only_exec": 69,
+   "test_only_missed_excluded": 1,
+   "missed_lines": [
+    96,
+    134,
+    138
+   ],
+   "test_only_missed_lines": [
+    71
+   ],
+   "ignored_only_lines": []
+  },
+  "agent/src/session/database_backup.rs": {
+   "production_exec": 89,
+   "production_missed": 15,
+   "test_only_exec": 41,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    22,
+    39,
+    64,
+    70,
+    89,
+    110,
+    113,
+    115,
+    121,
+    128,
+    137,
+    140,
+    141,
+    142,
+    144
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/session/entry.rs": {
+   "production_exec": 159,
+   "production_missed": 2,
+   "test_only_exec": 88,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    88,
+    92
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/session/entry_records.rs": {
+   "production_exec": 279,
+   "production_missed": 7,
+   "test_only_exec": 240,
+   "test_only_missed_excluded": 3,
+   "missed_lines": [
+    63,
+    212,
+    231,
+    234,
+    241,
+    313,
+    326
+   ],
+   "test_only_missed_lines": [
+    468,
+    487,
+    619
+   ],
+   "ignored_only_lines": []
+  },
+  "agent/src/session/fork.rs": {
+   "production_exec": 304,
+   "production_missed": 5,
+   "test_only_exec": 583,
+   "test_only_missed_excluded": 2,
+   "missed_lines": [
+    87,
+    131,
+    155,
+    218,
+    400
+   ],
+   "test_only_missed_lines": [
+    500,
+    525
+   ],
+   "ignored_only_lines": []
+  },
+  "agent/src/session/history/display_index.rs": {
+   "production_exec": 378,
+   "production_missed": 15,
+   "test_only_exec": 0,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    76,
+    177,
+    228,
+    233,
+    252,
+    258,
+    299,
+    302,
+    303,
+    346,
+    406,
+    414,
+    421,
+    468,
+    485
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/session/history/display_projection.rs": {
+   "production_exec": 146,
+   "production_missed": 2,
+   "test_only_exec": 78,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    118,
+    119
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/session/history/fragment_cache.rs": {
+   "production_exec": 156,
+   "production_missed": 13,
+   "test_only_exec": 50,
+   "test_only_missed_excluded": 3,
+   "missed_lines": [
+    28,
+    29,
+    30,
+    42,
+    43,
+    44,
+    89,
+    233,
+    234,
+    235,
+    236,
+    237,
+    238
+   ],
+   "test_only_missed_lines": [
+    251,
+    278,
+    296
+   ],
+   "ignored_only_lines": []
+  },
+  "agent/src/session/history/paging.rs": {
+   "production_exec": 369,
+   "production_missed": 18,
+   "test_only_exec": 15,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    159,
+    315,
+    334,
+    343,
+    433,
+    434,
+    437,
+    444,
+    447,
+    448,
+    475,
+    482,
+    483,
+    609,
+    657,
+    658,
+    669,
+    670
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/session/history/purge.rs": {
+   "production_exec": 61,
+   "production_missed": 1,
+   "test_only_exec": 88,
+   "test_only_missed_excluded": 4,
+   "missed_lines": [
+    33
+   ],
+   "test_only_missed_lines": [
+    148,
+    207,
+    212,
+    225
+   ],
+   "ignored_only_lines": []
+  },
+  "agent/src/session/history/recall.rs": {
+   "production_exec": 227,
+   "production_missed": 3,
+   "test_only_exec": 0,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    101,
+    259,
+    279
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/session/history/recovery.rs": {
+   "production_exec": 167,
+   "production_missed": 19,
+   "test_only_exec": 159,
+   "test_only_missed_excluded": 4,
+   "missed_lines": [
+    55,
+    56,
+    57,
+    82,
+    92,
+    105,
+    109,
+    147,
+    154,
+    162,
+    167,
+    168,
+    169,
+    176,
+    185,
+    191,
+    206,
+    221,
+    228
+   ],
+   "test_only_missed_lines": [
+    277,
+    297,
+    367,
+    438
+   ],
+   "ignored_only_lines": []
+  },
+  "agent/src/session/identity.rs": {
+   "production_exec": 155,
+   "production_missed": 3,
+   "test_only_exec": 86,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    105,
+    110,
+    191
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/session/journal_compaction.rs": {
+   "production_exec": 540,
+   "production_missed": 21,
+   "test_only_exec": 12,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    189,
+    193,
+    275,
+    299,
+    346,
+    348,
+    349,
+    353,
+    433,
+    477,
+    584,
+    589,
+    614,
+    714,
+    719,
+    821,
+    826,
+    827,
+    853,
+    857,
+    895
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/session/journal_compaction_tests/replay.rs": {
+   "production_exec": 87,
+   "production_missed": 0,
+   "test_only_exec": 0,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/session/journal_compaction_tests/scheduling.rs": {
+   "production_exec": 62,
+   "production_missed": 1,
+   "test_only_exec": 0,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    34
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/session/journal_compaction_tests/transactions.rs": {
+   "production_exec": 208,
+   "production_missed": 3,
+   "test_only_exec": 0,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    88,
+    117,
+    141
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/session/journal_compaction_tests/validation.rs": {
+   "production_exec": 181,
+   "production_missed": 5,
+   "test_only_exec": 0,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    20,
+    55,
+    123,
+    149,
+    177
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/session/journal_compactor.rs": {
+   "production_exec": 49,
+   "production_missed": 3,
+   "test_only_exec": 11,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    48,
+    60,
+    103
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/session/journal_reclaim.rs": {
+   "production_exec": 743,
+   "production_missed": 40,
+   "test_only_exec": 77,
+   "test_only_missed_excluded": 4,
+   "missed_lines": [
+    152,
+    161,
+    191,
+    235,
+    252,
+    268,
+    271,
+    272,
+    282,
+    314,
+    352,
+    355,
+    376,
+    485,
+    556,
+    566,
+    709,
+    744,
+    748,
+    749,
+    757,
+    918,
+    919,
+    920,
+    979,
+    980,
+    981,
+    1001,
+    1002,
+    1003,
+    1025,
+    1026,
+    1027,
+    1047,
+    1048,
+    1049,
+    1068,
+    1069,
+    1070,
+    1071
+   ],
+   "test_only_missed_lines": [
+    128,
+    656,
+    665,
+    669
+   ],
+   "ignored_only_lines": []
+  },
+  "agent/src/session/legacy_import.rs": {
+   "production_exec": 485,
+   "production_missed": 19,
+   "test_only_exec": 334,
+   "test_only_missed_excluded": 1,
+   "missed_lines": [
+    216,
+    260,
+    276,
+    281,
+    300,
+    309,
+    316,
+    344,
+    345,
+    346,
+    347,
+    377,
+    394,
+    433,
+    488,
+    490,
+    491,
+    493,
+    494
+   ],
+   "test_only_missed_lines": [
+    89
+   ],
+   "ignored_only_lines": []
+  },
+  "agent/src/session/maintenance.rs": {
+   "production_exec": 169,
+   "production_missed": 12,
+   "test_only_exec": 0,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    28,
+    71,
+    72,
+    73,
+    100,
+    141,
+    142,
+    143,
+    144,
+    184,
+    185,
+    205
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/session/manager/display_cache.rs": {
+   "production_exec": 42,
+   "production_missed": 0,
+   "test_only_exec": 0,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/session/manager/fork.rs": {
+   "production_exec": 337,
+   "production_missed": 80,
+   "test_only_exec": 0,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    85,
+    86,
+    87,
+    88,
+    90,
+    91,
+    92,
+    93,
+    94,
+    95,
+    96,
+    97,
+    98,
+    99,
+    100,
+    103,
+    104,
+    206,
+    213,
+    223,
+    240,
+    241,
+    242,
+    243,
+    244,
+    299,
+    331,
+    343,
+    344,
+    345,
+    346,
+    347,
+    348,
+    349,
+    350,
+    351,
+    352,
+    353,
+    354,
+    355,
+    356,
+    357,
+    358,
+    359,
+    360,
+    361,
+    362,
+    364,
+    365,
+    366,
+    367,
+    368,
+    369,
+    370,
+    371,
+    374,
+    375,
+    378,
+    379,
+    380,
+    381,
+    382,
+    383,
+    384,
+    385,
+    386,
+    387,
+    388,
+    389,
+    390,
+    391,
+    392,
+    393,
+    394,
+    397,
+    398,
+    400,
+    401,
+    402,
+    443
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/session/manager/loading.rs": {
+   "production_exec": 251,
+   "production_missed": 5,
+   "test_only_exec": 0,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    36,
+    117,
+    177,
+    208,
+    249
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/session/manager/metadata.rs": {
+   "production_exec": 26,
+   "production_missed": 0,
+   "test_only_exec": 0,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/session/manager/mod.rs": {
+   "production_exec": 367,
+   "production_missed": 18,
+   "test_only_exec": 58,
+   "test_only_missed_excluded": 3,
+   "missed_lines": [
+    129,
+    166,
+    202,
+    206,
+    207,
+    208,
+    276,
+    335,
+    338,
+    406,
+    407,
+    408,
+    410,
+    411,
+    412,
+    413,
+    440,
+    454
+   ],
+   "test_only_missed_lines": [
+    56,
+    88,
+    508
+   ],
+   "ignored_only_lines": []
+  },
+  "agent/src/session/manager/startup.rs": {
+   "production_exec": 17,
+   "production_missed": 1,
+   "test_only_exec": 0,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    22
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/session/model.rs": {
+   "production_exec": 50,
+   "production_missed": 0,
+   "test_only_exec": 52,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/session/persistence.rs": {
+   "production_exec": 342,
+   "production_missed": 1,
+   "test_only_exec": 1061,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    766
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/session/presence.rs": {
+   "production_exec": 74,
+   "production_missed": 5,
+   "test_only_exec": 27,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    34,
+    67,
+    72,
+    101,
+    110
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/session/projection.rs": {
+   "production_exec": 286,
+   "production_missed": 1,
+   "test_only_exec": 530,
+   "test_only_missed_excluded": 4,
+   "missed_lines": [
+    147
+   ],
+   "test_only_missed_lines": [
+    1046,
+    1070,
+    1101,
+    1122
+   ],
+   "ignored_only_lines": []
+  },
+  "agent/src/session/queued_receipts.rs": {
+   "production_exec": 181,
+   "production_missed": 8,
+   "test_only_exec": 166,
+   "test_only_missed_excluded": 2,
+   "missed_lines": [
+    43,
+    49,
+    100,
+    201,
+    202,
+    209,
+    210,
+    227
+   ],
+   "test_only_missed_lines": [
+    254,
+    446
+   ],
+   "ignored_only_lines": []
+  },
+  "agent/src/session/repair.rs": {
+   "production_exec": 168,
+   "production_missed": 1,
+   "test_only_exec": 75,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    105
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/session/reset.rs": {
+   "production_exec": 571,
+   "production_missed": 10,
+   "test_only_exec": 7,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    491,
+    492,
+    493,
+    494,
+    495,
+    503,
+    509,
+    521,
+    542,
+    857
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/session/run_journal.rs": {
+   "production_exec": 84,
+   "production_missed": 0,
+   "test_only_exec": 102,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/session/sqlite_store/events.rs": {
+   "production_exec": 474,
+   "production_missed": 8,
+   "test_only_exec": 150,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    142,
+    356,
+    451,
+    452,
+    453,
+    484,
+    503,
+    639
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/session/sqlite_store/mod.rs": {
+   "production_exec": 145,
+   "production_missed": 2,
+   "test_only_exec": 14,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    113,
+    153
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/session/sqlite_store/transcript.rs": {
+   "production_exec": 454,
+   "production_missed": 14,
+   "test_only_exec": 0,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    22,
+    51,
+    200,
+    224,
+    262,
+    272,
+    282,
+    287,
+    334,
+    375,
+    441,
+    455,
+    479,
+    486
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/session/summary.rs": {
+   "production_exec": 93,
+   "production_missed": 6,
+   "test_only_exec": 444,
+   "test_only_missed_excluded": 1,
+   "missed_lines": [
+    56,
+    96,
+    97,
+    98,
+    99,
+    114
+   ],
+   "test_only_missed_lines": [
+    213
+   ],
+   "ignored_only_lines": []
+  },
+  "agent/src/session/title_preview.rs": {
+   "production_exec": 210,
+   "production_missed": 3,
+   "test_only_exec": 0,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    66,
+    161,
+    262
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/session/tools.rs": {
+   "production_exec": 110,
+   "production_missed": 1,
+   "test_only_exec": 236,
+   "test_only_missed_excluded": 1,
+   "missed_lines": [
+    136
+   ],
+   "test_only_missed_lines": [
+    175
+   ],
+   "ignored_only_lines": []
+  },
+  "agent/src/session/tools_canonical.rs": {
+   "production_exec": 171,
+   "production_missed": 3,
+   "test_only_exec": 0,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    30,
+    68,
+    87
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/skill_reco/mod.rs": {
+   "production_exec": 389,
+   "production_missed": 15,
+   "test_only_exec": 901,
+   "test_only_missed_excluded": 5,
+   "missed_lines": [
+    217,
+    223,
+    321,
+    569,
+    570,
+    571,
+    572,
+    573,
+    574,
+    592,
+    593,
+    647,
+    785,
+    787,
+    816
+   ],
+   "test_only_missed_lines": [
+    1178,
+    1553,
+    1852,
+    2138,
+    2272
+   ],
+   "ignored_only_lines": []
+  },
+  "agent/src/skills/manager.rs": {
+   "production_exec": 680,
+   "production_missed": 24,
+   "test_only_exec": 946,
+   "test_only_missed_excluded": 5,
+   "missed_lines": [
+    246,
+    256,
+    275,
+    276,
+    304,
+    305,
+    306,
+    307,
+    308,
+    309,
+    328,
+    330,
+    353,
+    358,
+    359,
+    394,
+    482,
+    621,
+    630,
+    631,
+    647,
+    651,
+    714,
+    716
+   ],
+   "test_only_missed_lines": [
+    2166,
+    2167,
+    2168,
+    2324,
+    2329
+   ],
+   "ignored_only_lines": []
+  },
+  "agent/src/skills/mod.rs": {
+   "production_exec": 319,
+   "production_missed": 0,
+   "test_only_exec": 409,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/skills/registry.rs": {
+   "production_exec": 73,
+   "production_missed": 4,
+   "test_only_exec": 68,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    176,
+    179,
+    224,
+    238
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/system_one.rs": {
+   "production_exec": 52,
+   "production_missed": 0,
+   "test_only_exec": 40,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/tools/cmd_exe_rewrite.rs": {
+   "production_exec": 51,
+   "production_missed": 0,
+   "test_only_exec": 47,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/tools/mod.rs": {
+   "production_exec": 671,
+   "production_missed": 0,
+   "test_only_exec": 1269,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/tools/shell/execution.rs": {
+   "production_exec": 392,
+   "production_missed": 44,
+   "test_only_exec": 40,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    9,
+    10,
+    11,
+    412,
+    414,
+    416,
+    517,
+    518,
+    519,
+    526,
+    705,
+    706,
+    707,
+    708,
+    709,
+    710,
+    712,
+    725,
+    726,
+    727,
+    762,
+    763,
+    764,
+    765,
+    766,
+    767,
+    768,
+    769,
+    770,
+    771,
+    772,
+    773,
+    775,
+    779,
+    780,
+    781,
+    782,
+    783,
+    785,
+    786,
+    787,
+    788,
+    790,
+    791
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/tools/shell/guidance.rs": {
+   "production_exec": 13,
+   "production_missed": 0,
+   "test_only_exec": 0,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/tools/shell/mod.rs": {
+   "production_exec": 188,
+   "production_missed": 1,
+   "test_only_exec": 0,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    149
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/tools/shell/params.rs": {
+   "production_exec": 45,
+   "production_missed": 0,
+   "test_only_exec": 0,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/tools/shell/projection.rs": {
+   "production_exec": 3,
+   "production_missed": 0,
+   "test_only_exec": 0,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/types/mod.rs": {
+   "production_exec": 626,
+   "production_missed": 2,
+   "test_only_exec": 831,
+   "test_only_missed_excluded": 0,
+   "missed_lines": [
+    824,
+    839
+   ],
+   "test_only_missed_lines": [],
+   "ignored_only_lines": []
+  },
+  "agent/src/utils/mod.rs": {
+   "production_exec": 245,
+   "production_missed": 0,
+   "test_only_exec": 472,
+   "test_only_missed_excluded": 2,
+   "missed_lines": [],
+   "test_only_missed_lines": [
+    697,
+    720
+   ],
+   "ignored_only_lines": []
+  }
+ }
+}

@@ -337,6 +337,49 @@ pub(crate) mod test_support {
         }
     }
 
+    /// One environment variable, put back the way it was when this guard drops.
+    ///
+    /// [`TestHome`] is the fixture that owns a whole home; this is the guard for
+    /// a test that redirects a single variable for its own body. It exists so
+    /// the restore cannot be skipped: a test that saves the value and calls
+    /// [`restore_env`] on its last line restores nothing when it panics, and the
+    /// redirected root then outlives it — every later test in the process
+    /// resolves `future_home()`/`home_dir()` inside a fixture that is already
+    /// gone, or (worse) inside the *next* fixture's directory, which is how a
+    /// sibling's absence assertion sees a store it never created.
+    ///
+    /// Callers must already hold [`home_env_lock`]: this guard restores the value
+    /// but cannot exclude a redirect in another thread. Nesting it inside a live
+    /// [`TestHome`] is fine (same thread, the lock is already held), and the
+    /// values compose in drop order.
+    pub(crate) struct EnvVar {
+        key: &'static str,
+        previous: Option<std::ffi::OsString>,
+    }
+
+    impl EnvVar {
+        /// Set `key` for the rest of the caller's scope; the previous value (or
+        /// its absence) comes back on drop, including on unwind.
+        pub(crate) fn set(key: &'static str, value: impl AsRef<std::ffi::OsStr>) -> Self {
+            let previous = std::env::var_os(key);
+            std::env::set_var(key, value);
+            Self { key, previous }
+        }
+
+        /// Remove `key` for the rest of the caller's scope.
+        pub(crate) fn remove(key: &'static str) -> Self {
+            let previous = std::env::var_os(key);
+            std::env::remove_var(key);
+            Self { key, previous }
+        }
+    }
+
+    impl Drop for EnvVar {
+        fn drop(&mut self) {
+            restore_env(self.key, &self.previous);
+        }
+    }
+
     /// A provider whose stream never yields events. Shared by every test
     /// that needs a provider the run never actually queries for content —
     /// per-line coverage counts each uncalled mock's body, so there is
@@ -435,6 +478,54 @@ pub(crate) mod test_support {
             assert_eq!(std::env::var(key).as_deref(), Ok("saved"));
             super::restore_env(key, &None);
             assert!(std::env::var_os(key).is_none());
+        }
+
+        /// The guard is what makes a redirect survive a *panicking* body, which
+        /// is the state a hand-written `restore_env` could not: the redirect
+        /// outlived the test and every later test in the process resolved its
+        /// home inside a fixture that was already gone.
+        #[test]
+        fn env_var_guard_restores_after_a_panic_and_for_both_arms() {
+            let _guard = super::home_env_lock();
+            const KEY: &str = "FUTURE_TEST_ENV_VAR_GUARD";
+
+            // Present before the guard: the previous value comes back.
+            std::env::set_var(KEY, "original");
+            {
+                let _redirect = super::EnvVar::set(KEY, "redirected");
+                assert_eq!(std::env::var(KEY).as_deref(), Ok("redirected"));
+            }
+            assert_eq!(std::env::var(KEY).as_deref(), Ok("original"));
+
+            // Absent before the guard: the variable is gone again, not empty.
+            std::env::remove_var(KEY);
+            {
+                let _redirect = super::EnvVar::set(KEY, "redirected");
+                assert_eq!(std::env::var(KEY).as_deref(), Ok("redirected"));
+            }
+            assert!(std::env::var_os(KEY).is_none());
+
+            // Remove-on-drop, for a test that has to prove the default root.
+            std::env::set_var(KEY, "original");
+            {
+                let _removed = super::EnvVar::remove(KEY);
+                assert!(std::env::var_os(KEY).is_none());
+            }
+            assert_eq!(std::env::var(KEY).as_deref(), Ok("original"));
+
+            // And through an unwind: the redirect is undone by the guard, not by
+            // a line the panic skipped.
+            let unwound = std::panic::catch_unwind(|| {
+                let _redirect = super::EnvVar::set(KEY, "redirected");
+                panic!("the body fails with the redirect in place");
+            });
+            assert!(unwound.is_err());
+            assert_eq!(
+                std::env::var(KEY).as_deref(),
+                Ok("original"),
+                "a panicking body must not leave its redirect behind"
+            );
+            std::env::remove_var(KEY);
         }
     }
 }

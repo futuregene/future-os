@@ -118,6 +118,41 @@ fn a_host_whose_log_cannot_be_opened_reports_it_and_still_starts() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn a_storage_mode_flag_is_applied_and_recorded_by_the_running_host() {
+    use std::time::Duration;
+
+    let home = tempfile::tempdir().unwrap();
+    let mut command = foreground(home.path());
+    command.args(["--storage-mode", "nfs"]);
+    let mut guard = ChildGuard(command.spawn().unwrap());
+    let child = &mut guard.0;
+    let mut log = Stderr::take(child);
+    log.wait_for("Not signed in to FutureOS", Duration::from_secs(300));
+    log.wait_for("Remote: Stopped", Duration::from_secs(300));
+
+    let selected = home.path().join(".future/storage-mode");
+    wait_for_path(&selected, Duration::from_secs(30));
+    assert_eq!(
+        std::fs::read_to_string(&selected).unwrap_or_else(|error| {
+            panic!(
+                "{} should record nfs: {error}; logs: {}",
+                selected.display(),
+                log.collected
+            )
+        }),
+        "nfs\n"
+    );
+    signal(child, "-INT");
+    let status = wait_for_signal_exit(child, &mut log, Duration::from_secs(120));
+    assert!(
+        status.success(),
+        "SIGINT must stop it cleanly: {status}\n{}",
+        log.collected
+    );
+}
+
 /// Successor to `a_plain_launch_needs_no_headless_flag`, which guarded two
 /// properties at once:
 ///

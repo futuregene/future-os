@@ -154,9 +154,25 @@ fn get_fusion_refuses_reads_that_cannot_name_their_parent() {
         "{response}"
     );
 
-    // A well-formed parent, with a store present: the pairing rule is checked
-    // before the store is read, so this half of the pair is refused rather than
-    // answered with `pending`.
+    // The store is read before the run/tool pair is checked, so a home with no
+    // usable `fusion.db` answers "unavailable" even for a well-formed parent:
+    // that is the order the handler enforces, and the client shows the message
+    // verbatim.
+    //
+    // This arm reads the *ambient* home (`crate::utils::future_home()`, i.e.
+    // `FUTURE_HOME`/`HOME` on every call), so the fixture has to hold the
+    // process-global home lock for its whole body — which `TestHome` does — and
+    // no test that writes under a home-derived path may run without that same
+    // lock (`test_support::home_env_lock`; redirects are RAII via `TestHome` or
+    // `EnvVar`, so a panicking body cannot leak one).
+    //
+    // The absence is made structural rather than asserted: `fusion.db` is a
+    // *directory*, so `Store::existing` cannot accept it no matter what any
+    // concurrent writer does. A merely missing file was the round-34 flake —
+    // one 3 320-test run had a sibling create the store under this fixture's
+    // home between the redirect and this call, which turned the refusal into
+    // `pending`. `Store::open` cannot make a database out of a directory
+    // either, so the arm below that opens a real store removes it first.
     save_via(
         &state,
         "parent",
@@ -166,19 +182,29 @@ fn get_fusion_refuses_reads_that_cannot_name_their_parent() {
             serde_json::json!("question"),
         )],
     );
-    // The "Fusion is unavailable" arm (a home with no `fusion.db`) is **not**
-    // asserted here, and deliberately: the handler resolves the store through
-    // `crate::utils::future_home()`, which reads `FUTURE_HOME`/`HOME` from the
-    // process environment on every call, while a handful of tests in this binary
-    // set those variables without taking `TestHome`'s lock. Under the full
-    // parallel suite another test can therefore point the handler at a home that
-    // does have `fusion.db`, and the absence arm then answers `pending` — this
-    // assertion failed exactly that way in a 3 320-test run while passing alone.
-    // It is recorded OPEN in `agent.md` round 34 with the harness fix it needs (a
-    // process-wide environment lock shared by every test that touches home), not
-    // waived: an assertion that can be falsified by a sibling's timing is not a
-    // measurement.
+    let resolved = crate::utils::future_home();
+    assert_eq!(
+        resolved,
+        crate::sandbox::paths::canonicalize_lenient(_home.path()).join(".future"),
+        "the handler would read a home that is not this fixture's"
+    );
+    let unusable = resolved.join("fusion/fusion.db");
+    let _ = std::fs::remove_file(&unusable);
+    std::fs::create_dir_all(&unusable).expect("a directory where the database belongs");
+    let response = parse_response(&handle_command_internal(
+        &state,
+        fusion_read("parent", "", ""),
+    ));
+    assert_eq!(response["success"], false, "{response}");
+    assert!(
+        response["error"]
+            .as_str()
+            .unwrap()
+            .contains("Fusion is unavailable"),
+        "{response}"
+    );
 
+    std::fs::remove_dir(&unusable).expect("clear the unusable database path");
     future_fusion::Store::open(&crate::utils::future_home()).expect("open the fusion store");
 
     // Half a pair cannot address one consultation: the tool call id alone does

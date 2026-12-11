@@ -47,6 +47,25 @@ model does not itself compact; its own next request checks its limits. An input 
 fits is not cut merely for crossing the trigger when no older history is compactable, and
 mandatory content that cannot fit fails explicitly rather than being silently truncated.
 
+### UI percentage and admission headroom use different measures
+
+The **Context** percentage in `session status` and clients comes from the provider-reported
+`prompt_tokens` and its calibrated value. Request admission instead uses the conservative
+local estimate of system text, tools, message framing and bodies. They are different
+measures, so the percentage is not a promise of token headroom below the admission bound.
+A measured session showed **188K / 262K (71.6%)** while its local total was **230095**
+against an admission limit of **227328**: roughly 71K of displayed window remained even
+though the locally estimated request could not be admitted.
+
+Crossing the local admission bound attempts automatic compaction even when the calibrated
+value is still below the economic trigger. If a projection with an existing checkpoint is
+still over the bound, or the compaction result itself exceeds it, the error must offer an
+actionable exit: **fork from an earlier message, reset to remove old history, or start a
+new session**. It must not repeat only `reduce input or compact history`.
+`future session reset` really deletes the selected history, with a lossless backup and
+confirmation before applying; fork preserves the original session and continues from an
+earlier point.
+
 ## The projection
 
 1. Covered user text and selected assistant originals.

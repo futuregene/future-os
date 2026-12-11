@@ -89,6 +89,18 @@ pub(crate) struct Desktop {
     /// When set, a pull is answered with a refusal instead of bytes: the host
     /// declining to serve, which is what a transfer's release path exists for.
     pub pull_refusal: StdMutex<Option<String>>,
+    /// When set, an *upload* chunk is answered with a refusal instead of being
+    /// stored: the host declining the write (a full disk, a transfer it already
+    /// released). The bytes are dropped rather than kept, so a test that asserts
+    /// on what arrived cannot be fooled by a chunk the host refused.
+    pub chunk_refusal: StdMutex<Option<String>>,
+    /// An upload chunk index the host accepts and then never answers.
+    ///
+    /// A host that is busy (or a relay that is dying) is not a host that
+    /// refused: the chunk reached *something* and no answer is coming back, so
+    /// the caller waits out its budget. That is the state a transport failure —
+    /// and the failure bookkeeping behind it — exists for.
+    pub stall_chunk: StdMutex<Option<u64>>,
     /// Command types this host accepts and then never answers.
     ///
     /// A host that is busy is not a host that is gone: the command is served by
@@ -225,6 +237,8 @@ impl Fixture {
             served: StdMutex::new(HashMap::new()),
             uploaded: StdMutex::new(HashMap::new()),
             pull_refusal: StdMutex::new(None),
+            chunk_refusal: StdMutex::new(None),
+            stall_chunk: StdMutex::new(None),
             silent: StdMutex::new(Vec::new()),
             frames: StdMutex::new(None),
         });
@@ -277,6 +291,11 @@ impl Fixture {
                             failure = Some(reason);
                         }
                     }
+                    if failure.is_none() && *direction == "chunk" {
+                        if let Some(reason) = file.chunk_refusal.lock().unwrap().clone() {
+                            failure = Some(reason);
+                        }
+                    }
                     if failure.is_none() && *direction == "pull" {
                         // The host publishes the chunk *before* it acknowledges the
                         // pull — and publishes nothing at all when it has no such
@@ -290,7 +309,7 @@ impl Fixture {
                             file.chunk(transfer, index, &file.served_chunk(transfer, index))
                                 .await;
                         }
-                    } else if *direction == "chunk" {
+                    } else if failure.is_none() && *direction == "chunk" {
                         file.uploaded
                             .lock()
                             .unwrap()
@@ -300,6 +319,14 @@ impl Fixture {
                         .lock()
                         .unwrap()
                         .push((subject.clone(), json!({ "lane": "transfer" })));
+                    // A chunk this host is told to hold: it is recorded (the test
+                    // waits on that) and then nothing leaves, which is a caller
+                    // that must wait out its budget.
+                    if *direction == "chunk"
+                        && file.stall_chunk.lock().unwrap().as_ref() == Some(&index)
+                    {
+                        continue;
+                    }
                     let body = match failure {
                         Some(reason) => json!({ "success": false, "error": reason }),
                         None => json!({ "success": true, "data": {} }),
@@ -743,4 +770,34 @@ pub(crate) struct Connect {
     pub host: Arc<BrokerHost>,
     pub seen: Arc<StdMutex<Vec<PeerEvent>>>,
     pub summary: crate::PeerSummary,
+}
+
+/// A self-hosted relay whose pairing token URL is plaintext connects over
+/// plaintext; a platform pairing (https) still demands TLS, and says so.
+#[tokio::test]
+async fn a_plaintext_token_url_connects_without_tls_and_an_https_one_requires_it() {
+    let fixture = Fixture::start().await;
+    let plain = crate::session::connect(
+        &fixture.phone,
+        &ConnectionOptions::new("Fixture Phone", "computer"),
+    )
+    .await
+    .map(|_| ());
+    assert!(
+        plain.is_ok(),
+        "a plaintext pairing's token URL is what permits an unencrypted relay: {plain:?}"
+    );
+
+    let mut tls = fixture.phone.clone();
+    tls.token_url = "https://127.0.0.1:1/client/v1/remote/auth/token".to_string();
+    let refused =
+        crate::session::connect(&tls, &ConnectionOptions::new("Fixture Phone", "computer"))
+            .await
+            .map(|_| ());
+    assert!(
+        refused.is_err(),
+        "the same plaintext relay is refused once the pairing demands TLS"
+    );
+
+    fixture.broker.shutdown();
 }

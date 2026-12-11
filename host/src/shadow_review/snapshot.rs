@@ -794,6 +794,17 @@ mod tests {
     }
 
     #[test]
+    fn ancestor_dirs_stop_when_an_earlier_path_already_walked_the_parent() {
+        let paths = vec![
+            "a/b/c.txt".to_string(),
+            "a/d/e.txt".to_string(),
+            "f/g.txt".to_string(),
+        ];
+
+        assert_eq!(ancestor_dirs(&paths), ["a/b", "a", "a/d", "f"]);
+    }
+
+    #[test]
     fn reuse_commit_only_reuses_matching_after_tree() {
         let s = setup("reuse");
         // phase "before" never reuses.
@@ -864,6 +875,83 @@ mod tests {
             .expect_err("a git that cannot be spawned must be reported")
             .to_string();
         assert!(error.contains("failed to spawn"), "{error}");
+    }
+
+    /// A successful git process whose answer is not the four-field
+    /// `check-ignore -z` format must fail closed. Real git does not emit this;
+    /// a stand-in on `PATH` exercises the parser boundary without changing the
+    /// production command.
+    #[cfg(unix)]
+    #[test]
+    fn filter_ignored_rejects_a_garbled_successful_git_answer() {
+        use std::os::unix::fs::PermissionsExt;
+        if crate::test_support::reexec_test() {
+            return;
+        }
+        let s = setup("filter-ignored-garbled");
+        let index = s.repo.prepare_temp_index("filter-ignored-garbled").unwrap();
+        let fixture = tempfile::tempdir().unwrap();
+        let git = fixture.path().join("git");
+        std::fs::write(&git, "#!/bin/sh\nprintf 'orphan\\000'\n").unwrap();
+        std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let _path = crate::test_support::EnvGuard::set("PATH", fixture.path().as_os_str());
+
+        let error = filter_ignored(&s.repo, &index, &["keep.txt".to_string()])
+            .expect_err("an unparseable answer must not mean 'nothing ignored'")
+            .to_string();
+
+        assert!(error.contains("returned 1 unparseable fields"), "{error}");
+    }
+
+    /// Git can refuse an untracked path as ignored even when the preceding
+    /// `check-ignore` reported no rule (the tracked-index/ignored-directory
+    /// disagreement this module handles). A protocol-faithful stand-in makes
+    /// that refusal deterministic: the path named by `add` must be merged into
+    /// the exclusion list with no invented rule.
+    #[cfg(unix)]
+    #[test]
+    fn stage_merges_the_paths_named_by_an_ignored_add_refusal() {
+        use std::os::unix::fs::PermissionsExt;
+        if crate::test_support::reexec_test() {
+            return;
+        }
+        let s = setup("stage-named-ignored");
+        let index = s.repo.prepare_temp_index("stage-named-ignored").unwrap();
+        let fixture = tempfile::tempdir().unwrap();
+        let git = fixture.path().join("git");
+        std::fs::write(
+            &git,
+            r#"#!/bin/sh
+case " $* " in
+*" check-ignore "*) exit 1 ;;
+*" add "*)
+  printf '%s\n' 'The following paths are ignored by one of your .gitignore files:' 'ignored.txt' >&2
+  exit 1 ;;
+esac
+exit 0
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let _path = crate::test_support::EnvGuard::set("PATH", fixture.path().as_os_str());
+
+        let outcome = stage(&s.repo, &index, &["ignored.txt".to_string()])
+            .expect("an ignored candidate is excluded rather than failing the snapshot");
+
+        assert!(outcome.paths.is_empty());
+        assert_eq!(outcome.ignored.len(), 1);
+        assert_eq!(outcome.ignored[0].path, "ignored.txt");
+        assert_eq!(outcome.ignored[0].rule, None);
+    }
+
+    #[test]
+    fn an_ignored_stage_failure_keeps_its_original_error_when_not_absorbed() {
+        let failure = StageFailure::Ignored {
+            paths: vec!["ignored.txt".to_string()],
+            message: "ignored refusal".to_string(),
+        };
+
+        assert_eq!(failure.into_error().to_string(), "ignored refusal");
     }
 
     /// The one shape that makes a candidate ignored *between* candidate

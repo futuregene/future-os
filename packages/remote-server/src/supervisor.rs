@@ -1569,3 +1569,6 @@ mod command_refusal_tests;
 
 #[cfg(test)]
 mod status_tests;
+
+#[cfg(test)]
+mod slot_plan_tests;

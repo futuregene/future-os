@@ -139,3 +139,84 @@ fn a_legacy_parent_is_copied_intact_and_materialized_by_the_fork_entry() {
         "a missing parent must be reported, got {error}"
     );
 }
+
+/// A replay whose child is still hidden is a fork that a previous process
+/// started and never published: the durable receipt names exactly that
+/// staging session, so replaying the request discards the staging copy and
+/// creates the fork again — instead of answering a session id no reader can
+/// load, or copying the parent on top of a half-written child.
+#[test]
+fn a_replay_over_a_hidden_staging_fork_discards_it_and_forks_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let manager = Manager::new(dir.path().join("sessions"));
+    super::legacy_state::legacy_session(&manager, "parent", 3);
+
+    let cut = request("req-hidden", "parent");
+    let first = manager.create_fork(cut.clone()).unwrap();
+    assert!(first.created);
+    let staged = first.session.id.clone();
+
+    // The state a crash between staging and publication leaves behind: the
+    // child exists, its format is the compact one, and it is still hidden.
+    let store = manager.storage().unwrap();
+    let id = staged.clone();
+    store
+        .db
+        .call(move |db| {
+            let id = crate::session::identity::BoundIdentity::session(db, &id)?;
+            assert_eq!(
+                db.execute("UPDATE sessions SET revision=-1 WHERE id=?1", [&id])
+                    .unwrap(),
+                1
+            );
+            let format: i64 = db
+                .query_row(
+                    "SELECT format FROM session_formats WHERE session_id=?1",
+                    [&id],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(format, 2, "a hidden fork keeps the compact format");
+            Ok(())
+        })
+        .unwrap();
+    assert!(
+        manager.load(&staged).is_err(),
+        "a hidden staging session is not readable as a session"
+    );
+
+    let replay = manager.create_fork(cut).unwrap();
+    assert!(
+        replay.created,
+        "discarding a staging fork must not report the discarded child as the answer"
+    );
+    assert_ne!(replay.session.id, staged, "the replay stages a fresh child");
+    assert_eq!(
+        replay.session.entries.len(),
+        first.session.entries.len(),
+        "the replayed fork copies the same transcript"
+    );
+    let gone = staged.clone();
+    assert!(
+        manager
+            .storage()
+            .unwrap()
+            .db
+            .read(move |db| {
+                let count: i64 =
+                    db.query_row("SELECT COUNT(*) FROM sessions WHERE id=?1", [&gone], |r| {
+                        r.get(0)
+                    })?;
+                Ok(count)
+            })
+            .unwrap()
+            == 0,
+        "the discarded staging session is deleted, not left for startup to find"
+    );
+    // And the request now answers its published child, as a replay must.
+    let again = manager
+        .create_fork(request("req-hidden", "parent"))
+        .unwrap();
+    assert!(!again.created);
+    assert_eq!(again.session.id, replay.session.id);
+}

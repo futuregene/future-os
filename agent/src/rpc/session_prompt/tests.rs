@@ -676,6 +676,212 @@ fn fusion_policy_reaches_the_provider_and_does_not_leak_to_an_ordinary_run() {
         .any(|tool| tool.function.name == "fusion"));
 }
 
+/// With no built-in tools, `/fusion` is a closed answer-only run. The preserved
+/// parent question, not a fresh tool schema from the model, is what reaches the
+/// consultation store; observing that durable input also gives this test a
+/// bounded point at which to cancel the otherwise host-waiting invocation.
+#[tokio::test(flavor = "current_thread")]
+async fn a_fusion_only_parent_preserves_its_question_as_an_answer_only_run() {
+    let _home = crate::test_support::TestHome::new();
+    let store = future_fusion::Store::open(&crate::utils::future_home()).unwrap();
+    store.heartbeat("fusion-answer-only-fixture").unwrap();
+    let provider = ScriptedProvider::new(vec![Script::Events(vec![
+        tool_start_event(
+            "call-fusion",
+            "fusion",
+            serde_json::json!({
+                "question": "a model-supplied question",
+                "goal": "Answer the preserved user request.",
+                "background": "Use the supplied question and its original scope."
+            }),
+        ),
+        tool_end_event(),
+        finish_event(),
+    ])]);
+    let fixture = run_fixture_with_id(
+        provider.clone(),
+        "fusion-answer-only",
+        &uuid::Uuid::new_v4().to_string(),
+    );
+    let mut session = fixture.session;
+    session.disable_tools();
+    let lease = session
+        .prompt("/fusion Which parser ships?", &[], &[], None, None)
+        .unwrap();
+
+    let mut consultation = None;
+    for _ in 0..500 {
+        consultation = store
+            .runs_for_parent(&session.session_id)
+            .unwrap()
+            .into_iter()
+            .next();
+        if consultation.is_some() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let consultation = consultation.expect("the closed run records its consultation");
+    assert!(consultation.input.answer_only, "{consultation:?}");
+    assert_eq!(consultation.input.question, "Which parser ships?");
+    {
+        let requests = provider.requests.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(
+            requests[0]
+                .tools
+                .iter()
+                .map(|tool| tool.function.name.as_str())
+                .collect::<Vec<_>>(),
+            ["fusion"]
+        );
+    }
+
+    session.abort_run(Some(&lease.run_id)).unwrap();
+    wait_for_run_end(&session).await;
+}
+
+/// A `/fusion` parent freezes the images the panel may need *before* the run:
+/// the parent's own model may be text-only while a panel member is a vision
+/// model, so the encoded candidates are collected here — from the inline image
+/// the client sent and from each image attachment's file, while those files are
+/// still the ones the user attached. A parent run that skipped this would hand
+/// its panel either nothing or whatever the file happens to hold later.
+#[tokio::test(flavor = "current_thread")]
+async fn a_fusion_parent_freezes_the_images_its_panel_may_need() {
+    let _home = crate::test_support::TestHome::new();
+    // A live host is what makes the parent turn a consultation at all: the
+    // prompt is refused before the images are considered without it.
+    future_fusion::Store::open(&crate::utils::future_home())
+        .expect("open the fusion store")
+        .heartbeat("fusion-images-fixture")
+        .expect("claim the host");
+    let provider = ScriptedProvider::new(vec![text_turn("considered")]);
+    let fixture = run_fixture_with_id(provider, "fusion-images", &uuid::Uuid::new_v4().to_string());
+    let workspace = fixture.workspace().clone();
+    let png = workspace.join("attached.png");
+    // The header bytes a PNG detector accepts; the encoder only needs bytes.
+    std::fs::write(
+        &png,
+        [0x89u8, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0],
+    )
+    .unwrap();
+    let mut session = fixture.session;
+    // The fixture's registry holds no catalog entry for `mock`, so the parent
+    // model is text-only: the panel's need for the image is what keeps it.
+    assert!(!session
+        .model_registry
+        .read()
+        .request_model_accepts_images("mock"));
+    let inline = crate::types::ImageContent {
+        content_type: "image".into(),
+        mime_type: Some("image/png".into()),
+        data: Some(
+            "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGMAAQAABQAB"
+                .into(),
+        ),
+        source: None,
+        file_path: Some(png.to_string_lossy().to_string()),
+    };
+    let attachment = crate::types::Attachment {
+        path: png.to_string_lossy().to_string(),
+        kind: "image".to_string(),
+        name: "attached.png".to_string(),
+        ..Default::default()
+    };
+    session
+        .prompt(
+            "/fusion Which detail of this screenshot matters?",
+            &[inline],
+            &[attachment],
+            None,
+            None,
+        )
+        .unwrap();
+    wait_for_run_end(&session).await;
+
+    let messages = session.messages.read().clone();
+    let user = messages.first().expect("the prompt is in the history");
+    assert!(
+        user.text().contains("/fusion"),
+        "the parent turn keeps its text: {user:?}"
+    );
+    assert!(
+        user.content
+            .iter()
+            .any(|block| matches!(block, crate::types::ContentBlock::Image { .. })),
+        "an inline image on a text-only parent is still carried in its own turn: {user:?}"
+    );
+}
+
+/// The other half of the same contract: when the parent's model *does* accept
+/// images, the attachment is encoded from its file and handed to the model as
+/// `image_url` — and the same encoding is what the panel candidate holds, so a
+/// panel member sees the bytes the parent's model saw rather than re-reading a
+/// file that may have changed.
+#[tokio::test(flavor = "current_thread")]
+async fn a_vision_parent_encodes_the_image_it_attached() {
+    let _home = crate::test_support::TestHome::new();
+    future_fusion::Store::open(&crate::utils::future_home())
+        .expect("open the fusion store")
+        .heartbeat("fusion-vision-fixture")
+        .expect("claim the host");
+    let provider = ScriptedProvider::new(vec![text_turn("seen")]);
+    let fixture = run_fixture_with_id(provider, "fusion-vision", &uuid::Uuid::new_v4().to_string());
+    let workspace = fixture.workspace().clone();
+    let png = workspace.join("vision.png");
+    // A real 1x1 PNG: the encoder decodes the stream before it hands the bytes
+    // on, so a header-only fixture would be skipped as unreadable.
+    const PNG_1X1: &[u8] = &[
+        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 2,
+        0, 0, 0, 144, 119, 83, 222, 0, 0, 0, 12, 73, 68, 65, 84, 120, 218, 99, 248, 207, 192, 0, 0,
+        3, 1, 1, 0, 247, 3, 65, 67, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+    ];
+    std::fs::write(&png, PNG_1X1).unwrap();
+    let mut session = fixture.session;
+    session
+        .model_registry
+        .write()
+        .test_insert(crate::models::Model {
+            id: "mock".into(),
+            provider: "mock".into(),
+            api: "openai-completions".into(),
+            api_key: "fixture".into(),
+            input: vec!["text".into(), "image".into()],
+            output: vec!["text".into()],
+            ..Default::default()
+        });
+    assert!(session
+        .model_registry
+        .read()
+        .request_model_accepts_images("mock"));
+    let attachment = crate::types::Attachment {
+        path: png.to_string_lossy().to_string(),
+        kind: "image".to_string(),
+        name: "vision.png".to_string(),
+        ..Default::default()
+    };
+    session
+        .prompt(
+            "/fusion What does this image show?",
+            &[],
+            &[attachment],
+            None,
+            None,
+        )
+        .unwrap();
+    wait_for_run_end(&session).await;
+
+    let messages = session.messages.read().clone();
+    let user = messages.first().expect("the prompt is in the history");
+    assert!(
+        user.content
+            .iter()
+            .any(|block| matches!(block, crate::types::ContentBlock::Image { .. })),
+        "a vision parent gets the attachment encoded from its file: {user:?}"
+    );
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn prompt_text_run_completes_and_persists() {
     let fixture = run_fixture(
@@ -732,6 +938,31 @@ async fn prompt_text_run_completes_and_persists() {
     assert!(types.contains(&"assistant"), "{types:?}");
     assert!(types.contains(&crate::session::ENTRY_TYPE_RUN_STARTED));
     assert!(types.contains(&crate::session::ENTRY_TYPE_RUN_TERMINAL));
+}
+
+/// A clean reply ending in a real choice card marks its durable terminal, so
+/// session lists can show that the conversation is waiting for an answer
+/// without loading and reparsing the assistant's whole reply.
+#[tokio::test(flavor = "current_thread")]
+async fn a_reply_with_a_choice_card_marks_the_run_terminal() {
+    const REPLY: &str = "Here are the two routes.\n\n```futureos-choice\ntitle: Which route?\noption: parser | Fix the parser\noption: docs | Document the limitation\n```\n";
+    let fixture = run_fixture(
+        ScriptedProvider::new(vec![text_turn(REPLY)]),
+        "choice-terminal",
+    );
+    let mut session = fixture.session;
+    let lease = session
+        .prompt("compare the routes", &[], &[], None, None)
+        .unwrap();
+    wait_for_run_end(&session).await;
+
+    let terminal = session
+        .session_manager
+        .run_terminal("s1", &lease.run_id)
+        .unwrap()
+        .expect("the run has a durable terminal");
+    assert_eq!(terminal["state"], crate::session::RUN_STATE_COMPLETED);
+    assert_eq!(terminal["offers_choice"], true);
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -1975,6 +2206,51 @@ async fn an_edited_queued_prompt_is_corrected_where_it_waits() {
     );
     // A prompt that is not waiting is not the queue's to correct.
     assert!(session.edit_queued_run(&first.run_id, "nope").is_err());
+
+    session.abort_run(Some(&first.run_id)).unwrap();
+}
+
+/// Ephemeral sessions keep the same in-memory queue editor but deliberately
+/// have no durable receipt to rewrite. Editing a waiting run must therefore
+/// return after the scheduler update, without manufacturing a transcript.
+#[tokio::test(flavor = "current_thread")]
+async fn an_ephemeral_edit_updates_the_queue_without_a_durable_receipt() {
+    let provider = ScriptedProvider::new(vec![
+        Script::Stall(vec![text_event("stalled")]),
+        Script::Stall(vec![text_event("second")]),
+    ]);
+    let fixture = run_fixture(provider, "ephemeral-edit-queued");
+    let mut session = fixture.session;
+    session.set_ephemeral(true).unwrap();
+
+    let first = session.prompt("first", &[], &[], None, None).unwrap();
+    for _ in 0..200 {
+        if session.runtime.snapshot().is_some() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    let queued = session
+        .enqueue_prompt(
+            "fix me",
+            &[],
+            &[],
+            None,
+            "req-ephemeral-edit",
+            crate::runtime::BusyPolicy::EnqueueIfBusy,
+        )
+        .unwrap();
+    session.edit_queued_run(&queued.run_id, "fixed").unwrap();
+
+    let waiting = session.scheduler.queued();
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(waiting[0].run_id, queued.run_id);
+    assert_eq!(waiting[0].payload["message"], "fixed");
+    assert_eq!(Some(waiting[0].run_sequence), queued.run_sequence);
+    assert!(
+        !session.session_manager.contains("s1").unwrap(),
+        "an ephemeral edit never creates a durable receipt"
+    );
 
     session.abort_run(Some(&first.run_id)).unwrap();
 }

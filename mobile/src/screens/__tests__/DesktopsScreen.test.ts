@@ -10,7 +10,10 @@ import { lightColors } from "../../theme/tokens";
 import { DesktopsScreen } from "../DesktopsScreen";
 
 const mockRemote: {
-  credentials: { pairId: string; expectedDesktopId?: string };
+  credentials: { pairId: string; expectedDesktopId?: string } | null;
+  /** The machine the app has open, which outlives a runtime that has not
+   * reported its credentials yet. */
+  activeDesktopId: string | null;
   desktops: PairedDesktop[];
   switchDesktop: jest.Mock;
   removeDesktop: jest.Mock;
@@ -19,6 +22,7 @@ const mockRemote: {
   catalogs: { machines: MachineSummary[] };
 } = {
   credentials: { pairId: "pair-1", expectedDesktopId: "desktop-1" },
+  activeDesktopId: "desktop-1",
   desktops: [
     { desktopId: "desktop-1", pairId: "pair-1" },
     { desktopId: "desktop-2", pairId: "pair-2" },
@@ -131,6 +135,7 @@ beforeEach(async () => {
   jest.clearAllMocks();
   mockScopes.length = 0;
   mockRemote.credentials = { pairId: "pair-1", expectedDesktopId: "desktop-1" };
+  mockRemote.activeDesktopId = "desktop-1";
   mockRemote.desktops = [
     { desktopId: "desktop-1", pairId: "pair-1" },
     { desktopId: "desktop-2", pairId: "pair-2" },
@@ -160,6 +165,25 @@ test("draws the machine in use plainly, saying which it is only to assistive tec
   expect(tree.root.findAll(
     (node) => StyleSheet.flatten(node.props.style)?.backgroundColor === lightColors.accentSoft,
   )).toHaveLength(0);
+});
+
+/**
+ * A machine that is open but whose runtime has not reported yet is still the
+ * machine in use: the pairing names it, and a picker that read as "nothing
+ * selected" for the seconds its connection takes to come up would make the
+ * reader choose a machine the app already chose.
+ */
+test("a machine still starting is the one in use from the pairing, not from its credentials", async () => {
+  // The runtime is still booting, so no credentials have arrived from it…
+  mockRemote.credentials = null;
+  // …and the app's own record of the open machine is what names it.
+  mockRemote.activeDesktopId = "desktop-2";
+  await act(async () => { tree.update(createElement(DesktopsScreen, { onBack, onAdd, onOpenConversation })); });
+
+  expect({
+    desktop1: row("desktop-1").props.accessibilityState.selected,
+    desktop2: row("desktop-2").props.accessibilityState.selected,
+  }).toEqual({ desktop1: false, desktop2: true });
 });
 
 /**

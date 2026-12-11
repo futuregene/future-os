@@ -473,6 +473,93 @@ async fn a_snapshot_that_finishes_after_control_moved_is_not_published() {
     broker.shutdown();
 }
 
+/// A catalogue read that finishes after the reader declared a window is thrown
+/// away, and the next tick is the connection's first packet.
+///
+/// `secure_ready` writes the declarations and then makes the channel
+/// publishable, so a tick that read the flags *before* it can finish *after* it
+/// and seal its packet with the key the new declaration installed. What that
+/// delivers is the rows the previous declaration selected: the whole list, as a
+/// windowed client's first packet. The rows are read with the declaration they
+/// were selected under, and a packet is only sealed for a declaration that still
+/// holds.
+#[tokio::test]
+async fn a_snapshot_that_finishes_after_the_declaration_moved_is_not_published() {
+    let broker = FakeBroker::start().await;
+    let (_creds, _identity) = saved_pairing(&broker, "pair_declared_late");
+    let host = Arc::new(MemoryHost::default());
+    *host.directory.lock().unwrap() = Some(directory(
+        json!([
+            row("s1", 100, "s1", "w"),
+            row("s2", 200, "s2", "w"),
+            row("s3", 300, "s3", "w"),
+        ]),
+        "w",
+    ));
+    // The newest page of three roots holds two of them.
+    *host.window_page.lock().unwrap() = Some((
+        json!([row("s2", 200, "s2", "w"), row("s3", 300, "s3", "w")]),
+        Some("cursor_a".to_string()),
+        3,
+    ));
+    let server = Arc::new(Supervisor::new(host.clone(), Arc::new(BridgeExecutor)));
+    server
+        .catalog_delta("pair_declared_late")
+        .store(true, Ordering::Release);
+    // The tick under test is inside the store read, which is the window the
+    // declaration can land in.
+    let (entered, entered_rx) = tokio::sync::oneshot::channel();
+    let (release, released) = std::sync::mpsc::channel();
+    *host.catalog_pause.lock().unwrap() = Some((entered, released));
+    let client = async_nats::connect(broker.url())
+        .await
+        .expect("connect to the fixture broker");
+    let lane = spawn_lane(
+        &server,
+        client.clone(),
+        "pair_declared_late",
+        secure::Transport::legacy_fixture(),
+    );
+    entered_rx.await.expect("the lane reached the store read");
+
+    // The client's `secure_ready` lands now: the rows it will not be sent are
+    // already being read.
+    server
+        .catalog_window("pair_declared_late")
+        .store(true, Ordering::Release);
+    release.send(()).expect("the read is still waiting");
+
+    // Whatever this connection is sent first is read under the window it
+    // declared — not under the empty declaration the in-flight tick started
+    // with.
+    carried(&broker, &sessions_subject("pair_declared_late")).await;
+    let published = broker.published_on(&sessions_subject("pair_declared_late"));
+    let plain = future_remote_protocol::json::plain_json_bytes(&published[0].payload)
+        .expect("the packet is JSON");
+    let first: Value = serde_json::from_slice(&plain).expect("the packet is JSON");
+    let rows: Vec<&str> = first["rows"]
+        .as_array()
+        .expect("a delta packet has rows")
+        .iter()
+        .filter_map(|row| row["sessionId"].as_str())
+        .collect();
+    assert_eq!(
+        rows,
+        ["s2", "s3"],
+        "the first packet carries the rows the previous declaration selected: {first}"
+    );
+    assert_eq!(first["nextCursor"], "cursor_a", "{first}");
+    assert_eq!(first["totalRoots"], json!(3), "{first}");
+    assert!(
+        !lane.is_finished(),
+        "skipping a tick the declaration outran ended the lane"
+    );
+
+    lane.abort();
+    server.shutdown(Duration::from_secs(2)).await.unwrap();
+    broker.shutdown();
+}
+
 /// A lane whose epoch had already moved when its first tick landed reads
 /// nothing and ends.
 ///

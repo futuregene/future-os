@@ -1122,3 +1122,82 @@ fn a_history_git_cannot_walk_is_reported_in_gits_own_words() {
         "git's own words travel, not a sentence of our own: {text:?}"
     );
 }
+
+/// Process cleanup is testable without putting a fake `git` on `PATH`: give the
+/// reaper a real live child and require the OS wait result to be terminal when
+/// it returns. This is the same `Child` API the timed-out Git path owns.
+#[cfg(unix)]
+#[test]
+fn reap_quietly_kills_and_reaps_a_live_child() {
+    let mut child = Command::new("sleep")
+        .arg("60")
+        .spawn()
+        .expect("spawn the live child fixture");
+
+    reap_quietly(&mut child);
+
+    assert!(
+        child.try_wait().expect("read the reaped status").is_some(),
+        "the child must not still be running after the bounded reap"
+    );
+}
+
+/// A horizontal crossing a column with no vertical is a plain horizontal rule.
+/// The graph builder need not manufacture a rare DAG to exercise the glyph
+/// function's own total mapping.
+#[test]
+fn a_horizontal_without_a_vertical_is_a_plain_rule() {
+    assert_eq!(junction(false, false, true, false), '─');
+    assert_eq!(junction(false, false, false, true), '─');
+}
+
+/// A page that is not a plain history: one commit whose id two lanes wait for,
+/// with a third line open to the right. Closing the duplicate leaves a hole in
+/// the middle of the lane row, and the next commit — a tip no lane waits for —
+/// has to fill that hole instead of pushing the picture one column wider.
+/// `git log --date-order` produces this shape for a history a branch was merged
+/// into twice; the fixture writes the entries directly so the shape is exact
+/// instead of reproduced by luck.
+#[test]
+fn a_tip_that_is_not_waited_for_fills_the_leftmost_hole() {
+    // `m` merges three lines: `b` is named twice, so two lanes wait for the same
+    // commit, and `c` sits to their right.
+    let entry = |id: &str, parents: &[&str]| Entry {
+        short: id.to_string(),
+        id: id.to_string(),
+        parents: parents.iter().map(|parent| parent.to_string()).collect(),
+        when: String::new(),
+        who: String::new(),
+        decorations: String::new(),
+        subject: id.to_string(),
+    };
+    let entries = vec![
+        entry("m", &["a", "b", "b", "c"]),
+        entry("a", &[]),
+        entry("b", &["p"]),
+        // A tip of its own: nothing on the page waits for it.
+        entry("z", &["z1", "z2"]),
+    ];
+
+    let (rows, ended) = graph(&entries, &[]);
+
+    // The merge opens its two extra lines beside its first parent.
+    assert_eq!(rows[0].trim_end(), "M─┬─┐", "{rows:?}");
+    // `a` ends, and its column stays empty while the two `b` lanes and `c` keep
+    // it open on either side.
+    assert!(rows[1].starts_with('o'), "{rows:?}");
+    // `b` is drawn in the lane that waited for it, in column 1: column 0 is the
+    // hole `a` left behind, and the duplicate lane closes beside `b`.
+    assert_eq!(rows[2], "  o │ ", "{rows:?}");
+    // The tip takes the hole `a` left at column 0 — it is *not* drawn after the
+    // open lanes, which is what keeps a page from widening for history that has
+    // already ended.
+    assert!(
+        rows[3].starts_with('M'),
+        "the tip must fill the free column, not open a new one: {rows:?}"
+    );
+    // Its extra parent leaves to the right of it, and every lane still waiting
+    // for a commit is carried to the next page in its own column.
+    assert!(rows[3].contains('┐'), "the merge leaves a line: {rows:?}");
+    assert_eq!(ended, ["z1", "p", "c", "z2"], "{rows:?}");
+}

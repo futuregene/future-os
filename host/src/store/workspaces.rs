@@ -1815,4 +1815,43 @@ mod tests {
         assert_eq!(found.id, "ws-alias");
         assert_eq!(found.path, aliased);
     }
+
+    /// Shelving a workspace has three answers the sidebar and the phone both
+    /// depend on: a non-user container is refused by name, a running
+    /// conversation inside it blocks the shelving, and shelving twice answers
+    /// the same row instead of moving the timestamp the archive page sorts by.
+    #[test]
+    fn archive_refuses_a_container_and_a_running_member_and_is_idempotent() {
+        let (_home, conn) = guarded_conn("ws_archive_arms");
+        conn.execute_batch(
+            "INSERT INTO workspaces (id, name, kind, path, created_at, updated_at)
+                 VALUES ('ws_temp', 'T', 'temporary', '/tmp/ws_temp', 1, 1),
+                        ('ws_user', 'U', 'user', '/tmp/ws_user', 1, 1);
+             INSERT INTO threads (id, workspace_id, mode, title, status, pinned,
+                 readonly, created_at, updated_at)
+                 VALUES ('t_busy', 'ws_user', 'workspace', 'Busy', 'active', 0, 0, 1, 1);",
+        )
+        .expect("seed");
+
+        let error = archive_workspace("ws_temp", &[]).expect_err("a container is not shelved");
+        assert!(
+            error.to_string().contains("Only user workspaces"),
+            "{error}"
+        );
+
+        // A conversation that is still streaming is a request the user can see,
+        // so hiding its workspace would hide the request with it.
+        let error = archive_workspace("ws_user", &["t_busy".to_string()])
+            .expect_err("a running member blocks the shelf");
+        assert!(error.to_string().contains("still running"), "{error}");
+
+        let archived = archive_workspace("ws_user", &[]).expect("archive");
+        let at = archived.archived_at.expect("the workspace is shelved");
+        let again = archive_workspace("ws_user", &[]).expect("a second archive");
+        assert_eq!(
+            again.archived_at,
+            Some(at),
+            "an already-shelved workspace keeps its place in the archive"
+        );
+    }
 }
