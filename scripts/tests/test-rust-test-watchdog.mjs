@@ -123,6 +123,35 @@ function pathWith(dir) {
   return `${dir}${sep}${process.env.PATH ?? ''}`;
 }
 
+/** A `cargo` whose nextest subcommand records the arguments it was invoked with. */
+function fakeNextestCargo(dir, logFile) {
+  const driver = join(dir, 'fake-nextest-cargo.mjs');
+  writeFileSync(
+    driver,
+    `import { appendFileSync } from 'node:fs';
+const args = process.argv.slice(2);
+if (args[0] === 'nextest' && args[1] === '--version') process.exit(0);
+if (args[0] === 'nextest' && args[1] === 'run' && args.includes('--help')) {
+  process.stdout.write('      --tool-config-file <TOOL:ABS_PATH>\\n');
+  process.exit(0);
+}
+if (args[0] === 'nextest' && args[1] === 'run') {
+  appendFileSync(${JSON.stringify(logFile)}, args.join(' ') + '\\n');
+  process.stdout.write('    Starting 1 test across 1 binary\\n        PASS [   0.001s] (1/1) fake::ok\\n     Summary [   0.001s] 1 test run: 1 passed, 0 skipped\\n');
+  process.exit(0);
+}
+process.exit(2);
+`,
+  );
+  if (isWindows) {
+    writeFileSync(join(dir, 'cargo.cmd'), `@echo off\r\n"${process.execPath}" "${driver}" %*\r\n`);
+    return;
+  }
+  const cargo = join(dir, 'cargo');
+  writeFileSync(cargo, `#!/bin/sh\nexec "${process.execPath}" "${driver}" "$@"\n`);
+  chmodSync(cargo, 0o755);
+}
+
 function isGone(pid) {
   try {
     process.kill(pid, 0);
@@ -318,6 +347,43 @@ test('the watchdog leaves a green run green and does not invent a stall', async 
   assert.equal(result.stalled, false);
   assert.equal(result.exitCode, 0);
   assert.match(stdout.lines.join(''), /test result: ok\. 2 passed/);
+});
+
+test('the nextest path injects the slow-test config and the environment switch removes it', { skip: isWindows ? 'the fake cargo is a .cmd shim; the runner spawns cargo without a shell' : false }, () => {
+  const dir = tempDir('watchdog-nextest-');
+  const log = join(dir, 'nextest-args.log');
+  fakeNextestCargo(dir, log);
+  const env = { ...process.env, PATH: pathWith(dir) };
+
+  const on = spawnSync(process.execPath, [RUNNER, '-p', 'fake'], { encoding: 'utf8', env });
+  assert.equal(on.error, undefined);
+  assert.equal(on.status, 0);
+  assert.match(
+    on.stdout,
+    /\$ cargo nextest run --no-fail-fast --no-tests=pass --tool-config-file future-test-watchdog:.+nextest-watchdog\.toml -p fake/,
+  );
+  assert.match(readFileSync(log, 'utf8').trim().split('\n').pop(), /--tool-config-file future-test-watchdog:.+nextest-watchdog\.toml/);
+
+  const off = spawnSync(process.execPath, [RUNNER, '-p', 'fake'], { encoding: 'utf8', env: { ...env, RUST_TEST_SLOW_TERMINATE: '0' } });
+  assert.equal(off.status, 0);
+  assert.match(off.stdout, /slow-test termination disabled \(RUST_TEST_SLOW_TERMINATE=0\)/);
+  assert.match(off.stdout, /\$ cargo nextest run --no-fail-fast --no-tests=pass -p fake/);
+  assert.doesNotMatch(readFileSync(log, 'utf8').trim().split('\n').pop(), /--tool-config-file/);
+});
+
+test('the cargo-test stall watchdog is on by default and the environment switch turns it off', { skip: isWindows ? 'the fake cargo is a .cmd shim; the runner spawns cargo without a shell' : false }, () => {
+  const dir = tempDir('watchdog-stall-default-');
+  fakeCargo(dir);
+  const env = { ...process.env, PATH: pathWith(dir) };
+
+  const on = spawnSync(process.execPath, [RUNNER, '-p', 'fake'], { encoding: 'utf8', env });
+  assert.equal(on.error, undefined);
+  assert.equal(on.status, 0);
+  assert.doesNotMatch(on.stdout, /stall watchdog disabled/);
+
+  const off = spawnSync(process.execPath, [RUNNER, '-p', 'fake'], { encoding: 'utf8', env: { ...env, RUST_TEST_STALL_WATCHDOG: '0' } });
+  assert.equal(off.status, 0);
+  assert.match(off.stdout, /stall watchdog disabled \(RUST_TEST_STALL_WATCHDOG=0\)/);
 });
 
 test('bad flag values exit 2 with a reason', () => {

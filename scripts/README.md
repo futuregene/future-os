@@ -15,36 +15,71 @@ them from there:
   [how to read a hit](../docs/guide/session-history.md#replacement-characters-in-stored-text).
 - `run-rust-tests.mjs` — the Rust test runner behind `make test-agent` and friends: cargo
   nextest when installed, `cargo test` otherwise, with the same selection flags either way.
-  See [the stalled-run watchdog](#stalled-run-watchdog---watchdog) for the opt-in stall
-  detector.
-- `test-watchdog.mjs` — the stall watchdog that `run-rust-tests.mjs --watchdog` uses; also
+  Both paths are guarded against a hung suite — see
+  [hang protection](#hang-protection-in-the-test-runner).
+- `nextest-watchdog.toml` — the nextest profile the runner injects: a test running longer
+  than 120 s is terminated, named and failed.
+- `test-watchdog.mjs` — the stall watchdog the runner uses on the `cargo test` path; also
   runnable through its own CLI-free API (see below).
 
-### Stalled-run watchdog (`--watchdog`)
+### Hang protection in the test runner
 
-`cargo test -p future-agent --lib` (≈3.4k tests, ~140 s warm) occasionally stops making
-progress as a whole: one test parks in an unbounded wait and the rest pile up behind the
-`HOME_ENV_LOCK` that test holds for its whole body (analysis:
+The suite can stop making progress as a whole: one test parks in an unbounded wait and the
+rest pile up behind the `HOME_ENV_LOCK` it holds for its whole body (analysis:
 `/Users/geilige/session-supervisor/reports/home-lock-starvation-2026-11-24.md`, §4.2.3).
-Before this switch, hitting it cost a full tool timeout and left no evidence at all.
+A hung run used to eat the whole tool timeout and leave no evidence. Both runner paths now
+stop it by default:
+
+| Path | What stops it | Turn it off |
+|---|---|---|
+| cargo nextest (`make test-*` when nextest is installed) | a test that runs longer than **120 s** is terminated (`terminate-after = 1`, 10 s grace), named in the report, and fails the run | `RUST_TEST_SLOW_TERMINATE=0` |
+| `cargo test` (fallback when nextest is absent, or `--watchdog`) | **120 s** with no completed test → stack samples of the test binary, last completed test, stall duration, exit `124` | `RUST_TEST_STALL_WATCHDOG=0` |
+
+The thresholds count a test's or the suite's *own* silence, never compilation, and 120 s is
+~35x the slowest test here (3.4 s) and shorter than the ~50 s the whole agent suite needs,
+so a legitimate slow test does not hit either one. Injected nextest settings are a
+*tool* config: a workspace `.config/nextest.toml` or a user profile still wins. An older
+cargo-nextest without `--tool-config-file` prints a warning and runs unguarded.
+
+#### nextest path
+
+The runner passes `--tool-config-file future-test-watchdog:scripts/nextest-watchdog.toml`.
+On a timeout nextest prints `TERMINATING`/`TIMEOUT` with the package and test name (and the
+test's captured output) and exits non-zero, e.g.:
+
+```
+ TERMINATING [>120.000s] (───) hang-fixture sleeping_hang
+     TIMEOUT [ 120.004s] (2/2) hang-fixture sleeping_hang
+     Summary [ 120.005s] 2 tests run: 1 passed, 1 timed out, 0 skipped
+error: test run failed
+```
+
+Set `RUST_TEST_SLOW_TERMINATE=0` for the previous behaviour (nextest's own defaults, which
+do not terminate an unbounded test — measured still running at 150 s). The recorded run ID
+and timings are unchanged otherwise; the flags live only in the printed `$ cargo …` line.
+
+#### `cargo test` path
+
+The stall watchdog is on by default here because this is the path the 27-minute libtest
+hang appeared on; set `RUST_TEST_STALL_WATCHDOG=0` for the old direct `cargo test`
+behaviour. `--watchdog` forces this path (and the watchdog) even when nextest is
+installed, which is only useful when debugging the runner itself:
 
 ```bash
-# The suite, watched:
 node scripts/run-rust-tests.mjs -p future-agent --lib --watchdog
-
-# Tighter budget for a reproduction, stacks under an explicit directory:
 node scripts/run-rust-tests.mjs -p future-agent --lib --watchdog \
   --watchdog-stall 120 --watchdog-capture 5 --watchdog-dir /tmp/agent-stacks
 ```
 
-- **Flags.** `--watchdog` turns it on; `--watchdog-stall <seconds>` is the quiet window
-  (default 120), `--watchdog-capture <seconds>` how long `sample` observes (default 5), and
+- **Flags.** `--watchdog-stall <seconds>` is the quiet window (default 120),
+  `--watchdog-capture <seconds>` how long `sample` observes (default 5), and
   `--watchdog-dir <dir>` where stacks are written (default `target/test-watchdog/`). All
   other arguments go to cargo unchanged; nothing after `--` is inspected, because that
-  belongs to libtest. `--watchdog` drives `cargo test`, not nextest, since the detector
-  reads libtest's progress lines.
-- **It only observes.** Test selection, `--test-threads` and results are untouched. Without
-  the flag the runner's command, stdout/stderr and exit code are unchanged.
+  belongs to libtest.
+- **It only observes.** Test selection, `--test-threads` and results are untouched. On a
+  green run it prints nothing, and the test output is forwarded byte for byte (libtest
+  auto-colour is off because its stdout is now a pipe; pass `-- --color always` if you
+  want colour on a terminal).
 - **What counts as a stall.** It arms on `running N tests` and triggers after the stall
   window passes with no completed `test … ... ok/FAILED` line, so compile time never counts.
   A single slow test that still lets others finish does not trigger it; a suite-wide stop
@@ -61,8 +96,10 @@ node scripts/run-rust-tests.mjs -p future-agent --lib --watchdog \
   (gitignored with `target/`). The `Thread_…` lines name each test thread after its test —
   the parked one is the thread that has no matching completion line, and its frames show
   the wait it is stuck in.
-- **Tests.** `node --test scripts/tests/test-rust-test-watchdog.mjs` — a fake child prints
-  two progress lines, parks, and must be caught with a 2 s window (runs in ~7 s).
+- **Tests.** `node --test scripts/tests/test-rust-test-watchdog.mjs` — fake nextest/cargo
+  binaries and a fake child that parks: the nextest wiring, the environment switches, and
+  the stall report (runs in ~7 s).
+
 
 ## build/
 
@@ -179,8 +216,9 @@ Offline regression tests and native acceptance scripts (not run by CI by default
 - `test-mobile-share-io.py` — Android share staging IO tests without an SDK or emulator.
 - `test-profile-isolated.py` — subprocess tests for `../measure/profile-isolated.py`.
 - `test-rust-test-watchdog.mjs` — regression tests for `../test-watchdog.mjs` and the
-  `--watchdog` switch: a parked fake child must be caught with a stack (or a stated
-  failure), stall duration and exit 124. `node --test scripts/tests/test-rust-test-watchdog.mjs`.
+  runner's hang protection: the nextest slow-test wiring and its environment switch, plus a
+  parked fake child that must be caught with a stack (or a stated failure), stall duration
+  and exit 124. `node --test scripts/tests/test-rust-test-watchdog.mjs`.
 - `test-windows-installer-preflight.ps1` — NSIS installer lifecycle acceptance using the fixtures below.
 - `test-windows-sandbox.ps1` — Windows native sandbox acceptance (invoked manually, not by CI).
 - `test-windows-sandbox-lifecycle.ps1` — sandbox lifecycle acceptance actions
