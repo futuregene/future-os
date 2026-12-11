@@ -897,9 +897,9 @@ nothing moved - that is a success, printed as one, not a refusal.
 
 Asked of the running Desktop: the connection that carries the command, and this
 machine's own live control state, exist only in that process. With no Desktop
-running the command says so instead of pretending. The row's word in `list`
-follows the host's next presence tick, so `tookOver` in the answer is what to
-read for "did it move".
+running the command says so instead of pretending. The takeover's own answer is
+applied as it arrives, so the row in `list` already reads the state the move
+left behind.
 
 --json prints {desktopRunning, answered, tookOver, peers}, where peers is the
 list as `future remote peers list --json` prints it."#;

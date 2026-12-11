@@ -168,6 +168,96 @@ async fn a_control_packet_is_announced_and_applied() {
     client.client.disconnect(DESKTOP).await;
 }
 
+/// A takeover's own answer moves control, without waiting for a presence tick.
+///
+/// The answer is the host's word that the machine is this device's now. Waiting
+/// for the next tick instead left a machine held for the rest of the session
+/// whenever that tick did not arrive — the row went on offering "Take over" for
+/// a takeover that had gone through, and its conversations stayed out of the
+/// list, because a standby host is asked for no catalogue.
+#[tokio::test]
+async fn a_takeover_answer_moves_control_without_a_tick() {
+    let fixture = Fixture::with_handler(|_, _, command| {
+        (command["type"] == "takeover").then(|| {
+            if command["probe"] == json!("no-control") {
+                // A host that answers without naming control: silence is not a
+                // state, so it must leave the one in force alone.
+                json!({ "changed": true })
+            } else {
+                json!({ "control": "active", "changed": true, "previous": "pair_other" })
+            }
+        })
+    })
+    .await;
+    let client = connected(&fixture).await;
+    // Somebody else drives it, as the last tick that arrived said.
+    fixture
+        .desktop
+        .push(
+            &state("control"),
+            &json!({ "control": "standby", "pairId": "pair_other" }),
+        )
+        .await;
+    wait_for(
+        &client.seen,
+        |event| event.kind == "control" && event.payload["control"] == json!("standby"),
+        EVENT_BUDGET,
+    )
+    .await;
+    assert_eq!(
+        client.client.list().await.expect("the book reads")[0].control,
+        Some(crate::session::ControlState::Standby)
+    );
+
+    // An answer that does not name control changes nothing.
+    let answered = client
+        .client
+        .request(
+            DESKTOP,
+            json!({ "type": "takeover", "probe": "no-control" }),
+            "list",
+        )
+        .await
+        .expect("the host answers");
+    assert_eq!(answered["changed"], json!(true));
+    assert_eq!(
+        client.client.list().await.expect("the book reads")[0].control,
+        Some(crate::session::ControlState::Standby),
+        "an answer without a control field must not be read as a state"
+    );
+
+    // The real answer, with nothing else published afterwards: no presence tick
+    // and no control packet — the reply is all there is.
+    let answered = client
+        .client
+        .request(DESKTOP, json!({ "type": "takeover" }), "list")
+        .await
+        .expect("the host answers");
+    assert_eq!(answered["control"], json!("active"));
+    let listed = client.client.list().await.expect("the book reads");
+    assert_eq!(
+        listed[0].control,
+        Some(crate::session::ControlState::Active),
+        "the host's answer moved control on this side"
+    );
+    assert!(
+        listed[0].holder.is_none(),
+        "the device that held it is gone with the standby"
+    );
+    let packet = wait_for(
+        &client.seen,
+        |event| event.kind == "control" && event.payload["control"] == json!("active"),
+        EVENT_BUDGET,
+    )
+    .await;
+    assert_eq!(
+        packet.desktop_id, DESKTOP,
+        "the UI is told the same way a control packet tells it, so it re-reads \
+         the catalogue it dropped while the machine was somebody else's"
+    );
+    client.client.disconnect(DESKTOP).await;
+}
+
 /// The host-wide mirror is read only while the event lane is narrowed; the
 /// snapshots are forwarded as catalogue updates with their domain named.
 #[tokio::test]
