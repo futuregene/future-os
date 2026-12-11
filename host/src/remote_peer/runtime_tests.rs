@@ -1807,28 +1807,51 @@ async fn a_supervisor_reconnect_keeps_delivering_to_the_registered_emitter() {
     // fully arrived"), so wait for the lane like the siblings that assert on a
     // delivered event do.
     wait_for_the_events_lane(&fx).await;
-    crate::remote::publish_event(
-        "sess_rt_after_reconnect",
-        "agent_text",
-        r#"{"text":"back"}"#,
-        "run-1",
-        1,
-        1,
-        "evt-1",
-        "2026-01-01T00:00:00Z",
-        1,
-        1,
-    );
-    wait_for(
-        "the recovered host's event never reached the emitter",
-        || {
-            seen.lock()
-                .unwrap()
-                .iter()
-                .any(|event| event.kind == "event")
-        },
-    )
-    .await;
+    // That wait accepts *any* connection's subscription, including the one left
+    // by the connection this test just forgot, and NATS Core does not replay: a
+    // publish that lands on the stale entry is simply gone, and the recovered
+    // client never sees it. The Linux runner loses that race where macOS did
+    // not. Publish again while the emitter stays quiet — a reconnect that never
+    // delivers still fails at the deadline — with a fresh event id each time so
+    // the client's own deduplication cannot hide a later attempt.
+    let delivered = seen.clone();
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
+    for attempt in 0..10 {
+        crate::remote::publish_event(
+            "sess_rt_after_reconnect",
+            "agent_text",
+            r#"{"text":"back"}"#,
+            "run-1",
+            1,
+            1,
+            &format!("evt-{attempt}"),
+            "2026-01-01T00:00:00Z",
+            1,
+            1,
+        );
+        let arrived = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            loop {
+                if delivered
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|event| event.kind == "event")
+                {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .is_ok();
+        if arrived {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the recovered host's event never reached the emitter"
+        );
+    }
 
     teardown(&fx.pair_id).await;
 }
