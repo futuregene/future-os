@@ -275,7 +275,20 @@ async fn a_windowed_delta_keeps_a_row_that_only_left_the_page() {
 
     let subject = session_subject("pair_window");
     let mut seen = 0;
-    let first = next_packet(&broker, &mut phone, &subject, &mut seen).await;
+    // The catalogue can be published before the phone's declaration of the
+    // window lands, so the first packet a phone receives is sometimes the
+    // unwindowed snapshot; the windowed one follows. A slower runner loses that
+    // race far more often, so wait for the windowed packet rather than reading
+    // whichever arrived first as the answer.
+    let window_deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let mut first = next_packet(&broker, &mut phone, &subject, &mut seen).await;
+    while first["nextCursor"] != json!("cursor_a") {
+        assert!(
+            std::time::Instant::now() < window_deadline,
+            "the windowed catalogue never arrived: {first}"
+        );
+        first = next_packet(&broker, &mut phone, &subject, &mut seen).await;
+    }
     assert_eq!(first["full"], json!(true), "{first}");
     assert_eq!(ids(&first, "rows"), vec!["s2", "s3"]);
     assert_eq!(first["nextCursor"], "cursor_a", "{first}");
@@ -292,7 +305,21 @@ async fn a_windowed_delta_keeps_a_row_that_only_left_the_page() {
         4,
     ));
     *host.still_exists.lock().unwrap() = vec!["s1".to_string(), "s2".to_string()];
-    let shifted = next_packet(&broker, &mut phone, &subject, &mut seen).await;
+    let shift_deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let mut shifted = next_packet(&broker, &mut phone, &subject, &mut seen).await;
+    while shifted["nextCursor"] != json!("cursor_b") {
+        // A packet published before the page moved is not the answer, but it
+        // must never name a row that merely left the page either.
+        assert!(
+            ids(&shifted, "removed").is_empty(),
+            "a row that only left the page is not deleted: {shifted}"
+        );
+        assert!(
+            std::time::Instant::now() < shift_deadline,
+            "the cursor_b packet never arrived: {shifted}"
+        );
+        shifted = next_packet(&broker, &mut phone, &subject, &mut seen).await;
+    }
     assert!(
         ids(&shifted, "removed").is_empty(),
         "a row that only left the page is not deleted: {shifted}"
@@ -309,7 +336,15 @@ async fn a_windowed_delta_keeps_a_row_that_only_left_the_page() {
         3,
     ));
     *host.still_exists.lock().unwrap() = vec!["s1".to_string(), "s3".to_string()];
-    let gone = next_packet(&broker, &mut phone, &subject, &mut seen).await;
+    let gone_deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let mut gone = next_packet(&broker, &mut phone, &subject, &mut seen).await;
+    while ids(&gone, "removed").is_empty() {
+        assert!(
+            std::time::Instant::now() < gone_deadline,
+            "the removal was never named: {gone}"
+        );
+        gone = next_packet(&broker, &mut phone, &subject, &mut seen).await;
+    }
     assert_eq!(
         ids(&gone, "removed"),
         vec!["s2"],

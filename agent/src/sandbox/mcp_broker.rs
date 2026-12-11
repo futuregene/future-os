@@ -63,7 +63,13 @@ impl BrokerAddress {
     }
 }
 
-fn home_id(home: &Path) -> [u8; HOME_ID_LEN] {
+/// The broker's identity for `home`: the digest of its canonical spelling.
+///
+/// The broker and the sandboxed shell must derive the same value from the same
+/// home, so the spelling is [`super::paths::canonicalize_lenient`] — never
+/// `Path::canonicalize`, whose Windows form carries the `\\?\` extended-length
+/// prefix and would name a different home.
+pub fn mcp_broker_home_id(home: &Path) -> [u8; HOME_ID_LEN] {
     let home = super::paths::canonicalize_lenient(home);
     Sha256::digest(home.as_os_str().as_encoded_bytes()).into()
 }
@@ -86,7 +92,7 @@ impl McpBroker {
         let address = BrokerAddress {
             port,
             tokens,
-            home_id: home_id(&home),
+            home_id: mcp_broker_home_id(&home),
         };
         let marker = format!(
             "{port}:{}:{}",
@@ -212,14 +218,15 @@ pub async fn verify_mcp_broker() -> Result<(), String> {
 /// Check which FutureOS home the inherited marker names, without opening a
 /// socket. Verify the live broker before any mutation or managed launch.
 pub fn sandbox_mcp_broker_for_home(home: &Path) -> bool {
-    BrokerAddress::from_environment().is_some_and(|address| address.home_id == home_id(home))
+    BrokerAddress::from_environment()
+        .is_some_and(|address| address.home_id == mcp_broker_home_id(home))
 }
 
 async fn request_from_shell(body: &[u8]) -> Result<(), String> {
     let address = BrokerAddress::from_environment()
         .ok_or("the FutureOS sandbox MCP broker is unavailable")?;
     let home = crate::utils::future_home();
-    if address.home_id != home_id(&home) {
+    if address.home_id != mcp_broker_home_id(&home) {
         return Err("the FutureOS sandbox MCP broker belongs to a different FutureOS home".into());
     }
     exchange(&address, body).await
@@ -294,7 +301,7 @@ mod tests {
         let registry = home.path().join("mcp").join("mcp.json");
         assert!(!registry.exists());
 
-        assert_eq!(address.home_id, home_id(home.path()));
+        assert_eq!(address.home_id, mcp_broker_home_id(home.path()));
         exchange(&address, &[]).await.unwrap();
         assert!(!registry.exists());
         exchange(&address, &body).await.unwrap();
@@ -581,7 +588,7 @@ mod tests {
     async fn an_answer_frame_past_the_limit_fails_the_exchange() {
         let _home = crate::test_support::TestHome::new();
         let root = crate::utils::future_home();
-        let home_id = home_id(&root);
+        let home_id = mcp_broker_home_id(&root);
         let tokens = [3u8; TOKEN_LEN * 2];
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let port = listener.local_addr().unwrap().port();

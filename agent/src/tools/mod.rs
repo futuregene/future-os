@@ -1583,9 +1583,9 @@ mod tests {
     #[test]
     fn rejects_recursive_rm_of_a_redirected_futureos_home() {
         let _guard = crate::test_support::home_env_lock();
-        let previous = std::env::var_os(future_rpc::home::FUTURE_HOME_ENV);
         let isolated = std::env::temp_dir().join("futureos-redirected-home");
-        std::env::set_var(future_rpc::home::FUTURE_HOME_ENV, &isolated);
+        let _redirect =
+            crate::test_support::EnvVar::set(future_rpc::home::FUTURE_HOME_ENV, &isolated);
 
         let path = isolated.to_string_lossy().to_string();
         assert!(reject_dangerous_command(&format!("rm -rf {path}")).is_err());
@@ -1593,8 +1593,6 @@ mod tests {
         assert!(reject_dangerous_command("rm -rf $FUTURE_HOME").is_err());
         // Deeper paths stay removable — the sandbox is the primary boundary.
         assert!(reject_dangerous_command(&format!("rm -rf {path}/agent/logs")).is_ok());
-
-        crate::test_support::restore_env(future_rpc::home::FUTURE_HOME_ENV, &previous);
     }
 
     #[test]

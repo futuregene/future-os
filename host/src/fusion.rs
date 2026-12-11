@@ -1576,6 +1576,60 @@ mod tests {
         );
     }
 
+    /// The wall-deadline arms in this file are dead production code, and this
+    /// is the control that says so rather than the suite missing them: a policy
+    /// with no inactivity timeout is only expressible in an older generation,
+    /// and `execute` validates the snapshot before any model request. Every
+    /// reachable policy therefore carries an inactivity timeout, so
+    /// `phase_timeout_ms` answers `Ok(None)` and each attempt runs under
+    /// `IdleProgress` instead of a wall clock.
+    #[test]
+    fn no_reachable_policy_runs_without_an_inactivity_timeout() {
+        let mut config = Configuration {
+            version: future_fusion::GENERATION_POLICY_VERSION - 1,
+            step_timeout_secs: 300,
+            run_timeout_secs: 2_700,
+            idle_timeout_secs: None,
+            ..Default::default()
+        };
+        // The old shape: a wall deadline and no inactivity timer at all.
+        assert!(
+            config.inactivity_timeout_secs().is_none(),
+            "a pre-change policy has no inactivity timeout"
+        );
+        // It is the only shape that would ask for a wall deadline instead: the
+        // legacy budget is what every timeout arm in this file reads.
+        assert!(
+            future_fusion::phase_timeout_ms(&config, "issue_mapping", 0)
+                .expect("a legacy phase budget")
+                .is_some(),
+            "a legacy policy bounds a phase by the run budget, not the clock"
+        );
+        let error = config.validate().expect_err("the executor refuses it");
+        assert!(
+            format!("{error}").contains("Unsupported Fusion generation policy"),
+            "{error}"
+        );
+
+        // The current generation always has one, whatever the row stores: a
+        // saved policy has no step or run deadline, and an unset inactivity
+        // timeout means the default rather than none.
+        config.version = future_fusion::GENERATION_POLICY_VERSION;
+        config.step_timeout_secs = 0;
+        config.run_timeout_secs = 0;
+        config.validate().expect("a current policy is acceptable");
+        assert_eq!(
+            config.inactivity_timeout_secs(),
+            Some(future_fusion::IDLE_TIMEOUT_SECS),
+            "a current policy without a stored value takes the default"
+        );
+        assert_eq!(
+            future_fusion::phase_timeout_ms(&config, "issue_mapping", 0).expect("a phase budget"),
+            None,
+            "the inactivity timeout, not a wall deadline, bounds every phase"
+        );
+    }
+
     /// The settings verbs are two `rpc()` calls: the crate's in-process mock
     /// Agent answers them, so the envelope, the patch the desktop sends and the
     /// Agent's own refusal are all asserted without a live process. The mock is

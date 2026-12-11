@@ -168,6 +168,80 @@ async fn the_publisher_reaches_the_paired_device() {
     server.stop();
 }
 
+/// The first secure pairing to complete a handshake on a machine whose control
+/// pointer names a device this machine no longer has *displaces* that pointer
+/// and tells it so — the pointer is stale, so nobody consults it, but a
+/// replacement that left it alone would report two controllers.
+///
+/// The announcement goes to a pair nothing serves, so the only observable half
+/// is the move itself plus the presence the device is then sent; the row this
+/// closes is the publish call, which a build that skipped it would make
+/// unreachable while still passing every assertion about control.
+#[tokio::test]
+async fn a_first_secure_pairing_displaces_a_pointer_that_names_a_lost_device() {
+    let broker = FakeBroker::start().await;
+    let (creds, identity) = saved_pairing(&broker, "pair_take");
+    let (_host, server) = paired_host(creds.clone());
+    server
+        .start_requested
+        .store(true, std::sync::atomic::Ordering::Release);
+    let epoch = server.access.current();
+    // An invitation that is still on screen: the device that redeems it has
+    // never confirmed a pairing here, which is what makes its handshake a
+    // *first* one — an already-paired slot's handshake is a reconnect and
+    // deliberately never claims.
+    server
+        .start_slot(
+            SlotPlan {
+                creds: creds.clone(),
+                pairing_code: Some(
+                    "futureos://remote/pair?pairId=pair_take&secret=fixture".to_string(),
+                ),
+                pairing_code_expires_at: Some(now_secs() + 600),
+            },
+            epoch,
+            true,
+            false,
+        )
+        .await
+        .expect("the invitation is served");
+    // What a process start does when the book still names the device that held
+    // control last time and that device is not here.
+    server.restore_active(Some("pair_gone".to_string()));
+    assert!(
+        !server.held_by_another("pair_take"),
+        "a pointer with no slot behind it does not hold the machine"
+    );
+
+    let mut phone = Phone::paired(&broker, "pair_take", &creds.desktop_id, &identity).await;
+    // The claim runs after the handshake's reply; the move is what to wait for.
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while server.active_pair().as_deref() != Some("pair_take") {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the first secure pairing never displaced the stale pointer (active: {:?})",
+            server.active_pair()
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(
+        server.in_control("pair_take"),
+        "the device that displaced the pointer drives the machine"
+    );
+    let presence = phone
+        .request("state", json!({ "type": "get_presence" }))
+        .await;
+    assert_eq!(presence["success"], true, "get_presence: {presence}");
+    assert_eq!(
+        presence["data"]["control"],
+        json!("active"),
+        "and is told it controls: {presence}"
+    );
+    drop(phone);
+    server.stop();
+    server.shutdown(Duration::from_secs(2)).await.unwrap();
+}
+
 /// A stopped bridge stops answering: the phone's next request finds no lane.
 #[tokio::test]
 async fn a_stopped_bridge_stops_answering_the_phone() {

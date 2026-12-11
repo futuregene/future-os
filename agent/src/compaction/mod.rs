@@ -302,6 +302,12 @@ pub enum ContextPreparation {
     },
 }
 
+pub(crate) fn post_compaction_admission_message(tokens_after: u64, input_limit: u64) -> String {
+    format!(
+        "context remains too large after compaction (input total {tokens_after} exceeds admission limit {input_limit}); fork from an earlier message or reset the session to remove old history, or start a new session before retrying"
+    )
+}
+
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum ContextError {
     #[error("context compaction found no valid journal boundary")]

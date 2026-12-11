@@ -24,6 +24,8 @@ pub mod secure;
 pub mod services;
 pub mod supervisor;
 mod tasks;
+#[cfg(all(test, not(miri)))]
+mod tasks_tests;
 pub mod transfer;
 pub mod types;
 pub mod wire_limits;

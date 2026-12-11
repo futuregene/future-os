@@ -401,4 +401,47 @@ mod tests {
         set_foreground_thread(None);
         assert_eq!(foreground_thread_id(), None);
     }
+
+    /// A conversation whose turn is still running is not archived however idle
+    /// its last message is: the sweep would otherwise take a workspace out from
+    /// under a request the user is waiting on.
+    #[tokio::test]
+    async fn a_conversation_with_a_live_run_is_never_a_candidate() {
+        let _home = crate::auth_store::test_support::HomeGuard::new("auto-archive-live-run");
+        crate::store::initialize_app_store().unwrap();
+        let now = crate::store::now_millis();
+        let idle = crate::store::create_thread(crate::store::CreateThreadInput {
+            mode: "chat".into(),
+            title: Some("busy".into()),
+            workspace_id: None,
+            workspace_path: None,
+            workspace_name: None,
+            agent_session_id: Some("busy-session".into()),
+        })
+        .unwrap();
+        crate::store::record_thread_message_activity(&idle.id, now - 31 * 24 * 60 * 60 * 1000)
+            .unwrap();
+        // A run the store cannot write itself: the turn is live, and only the
+        // Agent's own bridge ends it.
+        let conn = crate::remote::test_support::raw_store_connection();
+        conn.execute(
+            "INSERT INTO runs (id, thread_id, status, created_at, updated_at)
+                 VALUES ('live-run', ?1, 'running', 1, 1)",
+            rusqlite::params![idle.id],
+        )
+        .expect("seed a live run");
+
+        let candidates = candidate_tree_ids(
+            &crate::store::list_threads().unwrap(),
+            &HashSet::new(),
+            None,
+            now,
+            30,
+        )
+        .unwrap();
+        assert!(
+            candidates.is_empty(),
+            "a live turn keeps its conversation out of the sweep: {candidates:?}"
+        );
+    }
 }

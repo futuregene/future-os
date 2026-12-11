@@ -618,7 +618,15 @@ impl Loop {
                     .estimated_input_tokens
                     .max(prompt.usage.input_tokens.unwrap_or(0));
                 if !manager.admits(&prompt.usage, local_total) {
-                    return Err(anyhow!("context input exceeds model capacity after reserving system/tools and output; reduce input or compact history"));
+                    let message = if active_checkpoint.is_some() {
+                        crate::compaction::post_compaction_admission_message(
+                            local_total,
+                            manager.input_limit(&prompt),
+                        )
+                    } else {
+                        "context input exceeds model capacity after reserving system/tools and output; reduce input or compact history".to_string()
+                    };
+                    return Err(anyhow!(message));
                 }
             }
             // The request about to be sent, for the provider's usage to pair with
@@ -4290,6 +4298,48 @@ mod tests {
             .load(std::sync::atomic::Ordering::SeqCst));
     }
 
+    /// The idle timeout is its own category, not the generic request timeout:
+    /// a run that stalled with no bytes for the idle budget is what the client
+    /// continues, while a whole-request timeout means the upstream never
+    /// answered at all. The two arrive through the same `[RESPONSE_TIMEOUT]`
+    /// prefix, so the narrower one has to be matched first — the sibling test
+    /// above is its control (`request_timeout` for the bare prefix).
+    #[tokio::test(flavor = "current_thread")]
+    async fn an_idle_timeout_is_categorised_separately_from_a_request_timeout() {
+        let provider = ScriptedProvider::new(vec![Script::Events(vec![
+            ev_text("prefix"),
+            ModelStreamEvent::Error {
+                message: "[RESPONSE_TIMEOUT] idle_timeout 120s elapsed without a byte".to_string(),
+            },
+        ])]);
+        let mut loop_ = Loop::new(provider, "mock");
+        loop_.verbose = true;
+        let (text, messages) = loop_
+            .run_streaming_with_messages(
+                user_messages("hi"),
+                &StreamContext::default(),
+                noop_on_text,
+                |_| {},
+                None,
+            )
+            .await
+            .expect("an idle timeout ends the run with a partial answer");
+        assert!(text.is_empty());
+        assert!(messages.last().unwrap().text().contains("prefix"));
+        let truncation = loop_
+            .stream_truncation
+            .lock()
+            .clone()
+            .expect("the truncated run records why");
+        assert_eq!(
+            truncation.detected_by, "idle_timeout",
+            "an idle stall must not be reported as a request timeout"
+        );
+        assert!(loop_
+            .stream_incomplete
+            .load(std::sync::atomic::Ordering::SeqCst));
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn run_marks_truncated_stop_as_incomplete() {
         // fd budget: this test builds a runtime and holds its own
@@ -7194,6 +7244,50 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn run_fills_empty_tool_id_from_delta() {
+        // Keep the non-segmented control: a later delta may supply the id when
+        // no start-time regeneration is involved.
+        crate::test_support::ensure_fd_headroom();
+        let provider = ScriptedProvider::new(vec![
+            Script::Events(vec![
+                ModelStreamEvent::ToolInputStart {
+                    index: 0,
+                    id: String::new(),
+                    name: "echo".into(),
+                    arguments: Some(serde_json::json!("{}")),
+                    provider_metadata: Default::default(),
+                },
+                ModelStreamEvent::ToolInputDelta {
+                    index: 0,
+                    id: "t1".into(),
+                    delta: String::new(),
+                    snapshot: false,
+                },
+                ev_toolcall_end(),
+                ev_stop(),
+            ]),
+            Script::Events(vec![ev_text("done"), ev_stop()]),
+        ]);
+        let loop_ = Loop::new(provider, "mock").with_tools(vec![echo_tool()]);
+        let (_, messages) = loop_
+            .run_streaming_with_messages(
+                user_messages("hi"),
+                &StreamContext::default(),
+                noop_on_text,
+                noop_on_event,
+                None,
+            )
+            .await
+            .unwrap();
+        assert!(messages.iter().any(|message| {
+            message
+                .content
+                .iter()
+                .any(|block| matches!(block, ContentBlock::ToolCall { id, .. } if id == "t1"))
+        }));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn run_fills_empty_tool_id_for_segmented_storage() {
         // fd budget: this test builds a runtime and holds its own
         // descriptors while its neighbours do the same.
         crate::test_support::ensure_fd_headroom();
@@ -7218,16 +7312,40 @@ mod tests {
             Script::Events(vec![ev_text("done"), ev_stop()]),
         ]);
         let loop_ = Loop::new(provider, "mock").with_tools(vec![echo_tool()]);
-        loop_
+        let (_, messages) = loop_
             .run_streaming_with_messages(
                 user_messages("hi"),
-                &StreamContext::default(),
+                &StreamContext {
+                    segmented_storage: true,
+                    ..Default::default()
+                },
                 noop_on_text,
                 noop_on_event,
                 None,
             )
             .await
             .unwrap();
+
+        let call_id = messages
+            .iter()
+            .filter(|message| message.role == "assistant")
+            .flat_map(|message| &message.content)
+            .find_map(|block| match block {
+                ContentBlock::ToolCall { id, .. } => Some(id.clone()),
+                _ => None,
+            })
+            .expect("the tool call is in the history");
+        assert!(!call_id.is_empty(), "segmented entries require an id");
+        let result_id = messages
+            .iter()
+            .filter(|message| message.role == "tool")
+            .flat_map(|message| &message.content)
+            .find_map(|block| match block {
+                ContentBlock::ToolResult { tool_call_id, .. } => Some(tool_call_id.clone()),
+                _ => None,
+            })
+            .expect("the tool result is in the history");
+        assert_eq!(result_id, call_id, "the result joins the regenerated id");
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -8211,6 +8329,63 @@ mod tests {
             error.to_string().contains("exceeds model capacity"),
             "{error}"
         );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn post_compaction_admission_failure_recommends_reset_or_fork() {
+        let provider = ScriptedProvider::new(vec![]);
+        let mut loop_ = Loop::new(provider.clone(), "mock");
+        loop_.context_manager = Some(crate::compaction::ContextManager {
+            enabled: false,
+            reserve_tokens: 1,
+            keep_recent_tokens: 1,
+            context_window: 8_192,
+            model: "mock".into(),
+        });
+        *loop_.active_checkpoint.lock() = Some(crate::compaction::ContextCheckpoint {
+            entry_id: "checkpoint-entry".into(),
+            checkpoint_id: "cp-existing".into(),
+            covered_from_entry_id: None,
+            cutoff_entry_id: None,
+            summary: vec![ContentBlock::text("an earlier compaction")],
+            protected_entry_ids: Vec::new(),
+            tokens_before: 100,
+            tokens_after: 50,
+            trigger: crate::compaction::CompactionTrigger::Manual,
+            phase: Some(crate::compaction::CompactionPhase::Standalone),
+            algorithm_version: "test".into(),
+            summary_outcome: None,
+            model: "mock".into(),
+            context_window: 8_192,
+            created_at: chrono::Utc::now(),
+        });
+
+        let error = loop_
+            .run_streaming_with_messages(
+                compactable_messages(400_000),
+                &StreamContext::default(),
+                noop_on_text,
+                |_| {},
+                None,
+            )
+            .await
+            .unwrap_err();
+        let message = error.to_string();
+        assert!(
+            message.contains("context remains too large after compaction"),
+            "{message}"
+        );
+        assert!(
+            message.contains("fork from an earlier message"),
+            "{message}"
+        );
+        assert!(message.contains("reset the session"), "{message}");
+        assert!(message.contains("start a new session"), "{message}");
+        assert!(
+            !message.contains("reduce input or compact history"),
+            "{message}"
+        );
+        assert!(provider.requests.lock().is_empty());
     }
 
     /// A handoff summary is a billed model call: its final usage chunk must reach

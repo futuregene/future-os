@@ -945,6 +945,19 @@ mod tests {
         let parsed: serde_json::Value = serde_json::from_str(&text(captured.out)).unwrap();
         assert_eq!(parsed.as_array().unwrap().len(), 1);
         assert_eq!(parsed[0]["name"], "active");
+
+        let (out, captured) = Output::memory();
+        workspace(Some("restore"), &args(&["shelved"]), &out)
+            .await
+            .expect("the group dispatches restore");
+        assert!(text(captured.out).contains("Restored workspace shelved"));
+        let (out, captured) = Output::memory();
+        list(&[], &out).unwrap();
+        let printed = text(captured.out);
+        assert!(
+            row(&printed, &shelved).is_some(),
+            "restored workspace returns to the active shelf: {printed}"
+        );
     }
 
     /// An empty archived view says so instead of reusing the "add one" advice,

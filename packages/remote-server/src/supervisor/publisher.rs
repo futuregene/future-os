@@ -92,11 +92,21 @@ fn compact_catalogue(
 fn catalog_activity_subject(pair: &str) -> String {
     format!("p.{pair}.state.activity")
 }
-type CatalogRead = (
-    bool,
-    Option<SessionsCatalog>,
-    Option<(serde_json::Value, String)>,
-);
+/// What one tick read off the host, together with the window declaration the
+/// rows were selected under.
+///
+/// The declaration travels with the rows because the publisher has to know, at
+/// delivery time, that it still describes the connection it is about to send
+/// them to: `secure_ready` can land while the host read is in flight, and the
+/// packet it would then answer contains the rows the *previous* declaration
+/// chose.
+struct CatalogRows {
+    /// Whether the reader's newest-page window selected these rows.
+    windowed: bool,
+    dirty: bool,
+    sessions: Option<SessionsCatalog>,
+    workspaces: Option<(serde_json::Value, String)>,
+}
 
 impl Supervisor {
     #[allow(clippy::too_many_arguments)]
@@ -326,13 +336,16 @@ impl Supervisor {
         }
     }
 
-    async fn catalog_snapshot(&self, epoch: u64, pair: &str) -> Option<CatalogRead> {
+    async fn catalog_snapshot(&self, epoch: u64, pair: &str) -> Option<CatalogRows> {
         let host = self.host.clone();
         let access = self.access.clone();
         // A client that reads the catalogue as a window gets the newest roots
         // now and the rest on request; a client that does not is sent every row,
-        // exactly as before. Read once per tick, like the other declarations.
-        let window = if self.catalog_window(pair).load(Ordering::Acquire) {
+        // exactly as before. Read once per tick, like the other declarations —
+        // and returned beside the rows it selected, because the declaration can
+        // move while the host read is in flight (see `catalog_loop`).
+        let windowed = self.catalog_window(pair).load(Ordering::Acquire);
+        let window = if windowed {
             future_remote_protocol::CATALOG_WINDOW_ROOTS
         } else {
             0
@@ -360,7 +373,12 @@ impl Supervisor {
         tokio::select! {
             biased;
             _ = self.access.cancelled(epoch) => None,
-            result = rx => result.ok(),
+            result = rx => result.ok().map(|(dirty, sessions, workspaces)| CatalogRows {
+                windowed,
+                dirty,
+                sessions,
+                workspaces,
+            }),
         }
     }
     /// `pub(super)` so a check can drive one tick sequence with the connection
@@ -429,7 +447,12 @@ impl Supervisor {
 
             // 2. Sessions: the whole list when its structure moved, the moved
             //    rows alone when only their recency did.
-            let Some((dirty, sessions, workspaces)) = self.catalog_snapshot(epoch, &pair_id).await
+            let Some(CatalogRows {
+                windowed,
+                dirty,
+                sessions,
+                workspaces,
+            }) = self.catalog_snapshot(epoch, &pair_id).await
             else {
                 return;
             };
@@ -469,7 +492,7 @@ impl Supervisor {
                     // or joins the list — not while one of them streams — and it
                     // exists only for a client that asked for a window, so every
                     // other connection's packet stays byte for byte what it was.
-                    let windowed = catalog
+                    let page = catalog
                         .payload
                         .get("windowed")
                         .and_then(serde_json::Value::as_bool)
@@ -490,7 +513,7 @@ impl Supervisor {
                         .collect();
                     let mut removed: Vec<String> = Vec::new();
                     for (session, signature) in departed {
-                        if windowed && self.host.session_still_exists(&session) {
+                        if page && self.host.session_still_exists(&session) {
                             // Keep it tracked as told: the row is still the client's,
                             // and re-asking on every tick would cost a store read
                             // per shift for an answer that does not change.
@@ -509,7 +532,7 @@ impl Supervisor {
                     });
                     let window_sig = window.to_string();
                     let window_moved =
-                        windowed && delivered_window.as_deref() != Some(window_sig.as_str());
+                        page && delivered_window.as_deref() != Some(window_sig.as_str());
                     if full
                         || !changed.is_empty()
                         || !removed.is_empty()
@@ -532,36 +555,62 @@ impl Supervisor {
                         }
                         let bytes =
                             serde_json::to_vec(&body).expect("a delta Value always serializes");
-                        let sealed = bytes.len();
-                        self.note_catalogue_packet(&pair_id, sealed);
-                        match secure::publish_json(
-                            &client,
-                            &security,
-                            format!("p.{pair_id}.state.sessions"),
-                            bytes,
-                        )
-                        .await
-                        {
-                            // Same rule as the other lanes: what this connection
-                            // believes it has been told only advances for what
-                            // actually left the endpoint.
-                            Ok(pushed) if pushed.delivered => {
-                                self.note_catalogue_delivery(
-                                    &pair_id,
-                                    pushed,
-                                    security.activated_at(),
-                                );
-                                delivered_rows = next_rows;
-                                if dictionary_moved {
-                                    delivered_dictionary = Some(dictionary_sig);
+                        let plain = bytes.len();
+                        self.note_catalogue_packet(&pair_id, plain);
+                        let subject = format!("p.{pair_id}.state.sessions");
+                        match secure::seal_json(&security, &subject, bytes) {
+                            Ok(sealed) => {
+                                // These rows were selected under `windowed`, the
+                                // declaration read beside them. Sealing is the point
+                                // past which the packet can be observed, and it only
+                                // succeeds because a connection activated — which a
+                                // client does immediately after the `secure_ready`
+                                // that wrote its declaration. So a declaration that
+                                // moved while the host read was in flight would
+                                // otherwise be answered with the previous reader's
+                                // rows: a windowed client's first packet would be the
+                                // whole list, and the base it records would be a
+                                // catalogue it never asked for. Nothing leaves the
+                                // endpoint unless the declaration still holds; the
+                                // next tick reads the rows again under the one that
+                                // does.
+                                if self.catalog_window(&pair_id).load(Ordering::Acquire) != windowed
+                                {
+                                    self.retract_catalogue_packet(&pair_id, plain);
+                                    continue;
                                 }
-                                if window_moved {
-                                    delivered_window = Some(window_sig);
+                                match secure::publish_sealed(&client, subject, sealed).await {
+                                    // Same rule as the other lanes: what this
+                                    // connection believes it has been told only
+                                    // advances for what actually left the endpoint.
+                                    Ok(pushed) if pushed.delivered => {
+                                        self.note_catalogue_delivery(
+                                            &pair_id,
+                                            pushed,
+                                            security.activated_at(),
+                                        );
+                                        delivered_rows = next_rows;
+                                        if dictionary_moved {
+                                            delivered_dictionary = Some(dictionary_sig);
+                                        }
+                                        if window_moved {
+                                            delivered_window = Some(window_sig);
+                                        }
+                                    }
+                                    Ok(_) => self.retract_catalogue_packet(&pair_id, plain),
+                                    Err(e) => {
+                                        self.retract_catalogue_packet(&pair_id, plain);
+                                        if let Some(line) =
+                                            self.publisher_failures.record("state_publish", e)
+                                        {
+                                            future_remote_protocol::remote_log!("{line}");
+                                        }
+                                        return;
+                                    }
                                 }
                             }
-                            Ok(_) => self.retract_catalogue_packet(&pair_id, sealed),
                             Err(e) => {
-                                self.retract_catalogue_packet(&pair_id, sealed);
+                                self.retract_catalogue_packet(&pair_id, plain);
                                 if let Some(line) =
                                     self.publisher_failures.record("state_publish", e)
                                 {

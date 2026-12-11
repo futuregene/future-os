@@ -107,4 +107,24 @@ mod dispatch_tests {
         };
         execute(&cmd, &sink).await;
     }
+
+    #[tokio::test]
+    async fn a_malformed_thinking_level_probe_is_refused_before_the_agent() {
+        let sink = crate::remote::test_support::RecordingSink::default();
+        let cmd = IncomingCmd {
+            cmd_type: "probe_thinking_level".into(),
+            probe: Value::Null,
+            ..Default::default()
+        };
+
+        execute(&cmd, &sink).await;
+
+        let (success, data, error) = sink.only();
+        assert!(!success);
+        assert_eq!(data, Value::Null);
+        assert_eq!(
+            error.as_deref(),
+            Some("The provider payload could not be read.")
+        );
+    }
 }

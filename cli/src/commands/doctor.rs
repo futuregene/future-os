@@ -1332,6 +1332,22 @@ mod tests {
             "an issue, not a warning: {stdout}"
         );
         assert!(!stdout.contains("All checks passed."), "{stdout}");
+
+        let (out, cap) = Output::memory();
+        doctor(&["--json".to_string()], &out)
+            .await
+            .expect("a diagnosed issue is still a successful report");
+        let printed = String::from_utf8(cap.out.lock().unwrap().clone()).unwrap();
+        let report: serde_json::Value = serde_json::from_str(&printed).expect("one JSON report");
+        let sessions = report["checks"]
+            .as_array()
+            .and_then(|checks| checks.iter().find(|check| check["name"] == "Sessions"))
+            .unwrap_or_else(|| panic!("Sessions check missing: {report}"));
+        assert_eq!(sessions["status"], "issue", "{sessions}");
+        assert!(
+            report["counts"]["issue"].as_u64().unwrap_or(0) >= 1,
+            "{report}"
+        );
     }
 
     /// The other half of the lookup contract (the test above): with a lookup

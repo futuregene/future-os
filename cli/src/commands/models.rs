@@ -462,6 +462,39 @@ mod tests {
         assert!(stdout.starts_with("{\"error\":"), "stdout: {stdout}");
     }
 
+    #[tokio::test]
+    async fn provider_model_and_probe_are_dispatched_from_the_models_group() {
+        let _guard = crate::test_env::lock_env().await;
+        let agent = crate::test_server::MockAgent::respond(
+            "list_providers",
+            r#"{"builtin":[],"custom":[]}"#,
+        );
+        let addr = crate::test_server::spawn_mock(agent.clone()).await;
+        let _env = crate::test_env::EnvGuard::set(&[(
+            "FUTURE_AGENT_GRPC_ADDR",
+            std::ffi::OsString::from(addr),
+        )]);
+
+        let (out, cap) = Output::memory();
+        models(&["providers".to_string()], &out)
+            .await
+            .expect("providers dispatch");
+        let printed = String::from_utf8(cap.out.lock().unwrap().clone()).unwrap();
+        assert!(printed.contains("0 built-in providers"), "{printed}");
+        assert_eq!(agent.seen_of("list_providers").len(), 1);
+
+        for subcommand in ["provider", "model", "probe"] {
+            let (out, _cap) = Output::memory();
+            let error = models(&[subcommand.to_string()], &out)
+                .await
+                .expect_err("a missing operand is a usage error");
+            assert!(
+                error.contains(&format!("future models {subcommand}")),
+                "{subcommand}: {error}"
+            );
+        }
+    }
+
     /// Mock agent serving two providers' worth of models.
     async fn models_mock() -> (String, crate::test_server::MockAgent) {
         let agent = crate::test_server::MockAgent::respond(
