@@ -81,13 +81,27 @@ pub(super) fn protected_text(original: &AgentMessage) -> Option<AgentMessage> {
         return None;
     }
     let id = original.journal_entry_id()?;
+    // A turn is anchored for its visible text; its reasoning trace rides along
+    // because a thinking-format API (DeepSeek) refuses a replayed assistant
+    // turn whose `reasoning_content` was dropped: HTTP 400 "The
+    // `reasoning_content` in the thinking mode must be passed back to the
+    // API". The trace is ours to lose only when the turn has no text to
+    // anchor, and then the whole entry is dropped below.
+    let mut anchored_text = false;
     let content = original
         .content
         .iter()
-        .filter(|b| matches!(b, ContentBlock::Text { text } if !text.trim().is_empty()))
+        .filter(|b| match b {
+            ContentBlock::Text { text } if !text.trim().is_empty() => {
+                anchored_text = true;
+                true
+            }
+            ContentBlock::Reasoning { .. } => original.role == "assistant",
+            _ => false,
+        })
         .cloned()
         .collect::<Vec<_>>();
-    if content.is_empty() {
+    if !anchored_text {
         return None;
     }
     let mut metadata = serde_json::Map::new();
@@ -833,6 +847,129 @@ mod tests {
 
     /// A recovered placeholder has no journal entry, so a checkpoint must never
     /// take its invented ID as a boundary — that commit can only be refused.
+    /// A protected assistant anchor keeps the reasoning trace its turn was
+    /// written with. A thinking-format provider (DeepSeek) refuses the replayed
+    /// turn with HTTP 400 unless `reasoning_content` comes back, and a compacted
+    /// conversation replays these anchors on every later request — so losing the
+    /// trace here turns a long session into a permanently refused one.
+    #[test]
+    fn protected_assistant_anchor_keeps_its_reasoning_trace() {
+        let start = entry_id_message("user", "u1", "start");
+        let mut anchor = entry_id_message("assistant", "a1", "I will read the file");
+        anchor.content.insert(
+            0,
+            ContentBlock::reasoning("read first, then answer", Default::default()),
+        );
+        let after = entry_id_message("user", "u2", "and then?");
+        let checkpoint = ContextCheckpoint {
+            entry_id: "checkpoint-entry".into(),
+            checkpoint_id: "cp-1".into(),
+            covered_from_entry_id: Some("u1".into()),
+            cutoff_entry_id: Some("a1".into()),
+            summary: vec![ContentBlock::text("summary")],
+            protected_entry_ids: vec!["a1".into()],
+            tokens_before: 100,
+            tokens_after: 10,
+            trigger: CompactionTrigger::Automatic,
+            phase: None,
+            algorithm_version: "v2".into(),
+            summary_outcome: None,
+            model: "model".into(),
+            context_window: 200,
+            created_at: chrono::Utc::now(),
+        };
+
+        let projected =
+            project_prompt_context(&[start, anchor, after], Some(&checkpoint), None, 200);
+        let anchored = projected
+            .messages
+            .iter()
+            .find(|message| message.source_entry_ids == vec!["a1".to_string()])
+            .expect("the protected turn is replayed ahead of the summary");
+        assert_eq!(anchored.message.role, "assistant");
+        assert!(
+            anchored.message.text().contains("I will read the file"),
+            "the anchor still carries its visible text"
+        );
+        assert_eq!(
+            anchored.message.reasoning_text(),
+            "read first, then answer",
+            "an anchored assistant turn must replay its reasoning_content"
+        );
+        assert!(
+            !anchored.message.has_tool_calls(),
+            "the anchor replays as text; a tool call would be a different unit"
+        );
+    }
+
+    /// The anchor is still text-only in shape: a turn with no visible text is
+    /// not anchored at all, so its reasoning alone must not resurface as a
+    /// replayed message (a reasoning-only assistant entry is refused on its own).
+    #[test]
+    fn a_reasoning_only_turn_is_not_anchored() {
+        let mut bare = entry_id_message("assistant", "a1", "placeholder");
+        bare.content = vec![ContentBlock::reasoning("thinking", Default::default())];
+        let checkpoint = ContextCheckpoint {
+            entry_id: "checkpoint-entry".into(),
+            checkpoint_id: "cp-1".into(),
+            covered_from_entry_id: Some("a1".into()),
+            cutoff_entry_id: Some("a1".into()),
+            summary: vec![ContentBlock::text("summary")],
+            protected_entry_ids: vec!["a1".into()],
+            tokens_before: 100,
+            tokens_after: 10,
+            trigger: CompactionTrigger::Automatic,
+            phase: None,
+            algorithm_version: "v2".into(),
+            summary_outcome: None,
+            model: "model".into(),
+            context_window: 200,
+            created_at: chrono::Utc::now(),
+        };
+        let projected = project_prompt_context(&[bare], Some(&checkpoint), None, 200);
+        assert!(
+            projected
+                .messages
+                .iter()
+                .all(|message| message.source_entry_ids != vec!["a1".to_string()]),
+            "a reasoning-only turn has nothing to anchor"
+        );
+    }
+
+    /// A protected user anchor never carries reasoning: only assistant turns
+    /// have a trace, so the replay must not invent one for the user's side.
+    #[test]
+    fn a_user_anchor_carries_no_reasoning() {
+        let mut user = entry_id_message("user", "u1", "please read it");
+        user.content
+            .push(ContentBlock::reasoning("not ours", Default::default()));
+        let checkpoint = ContextCheckpoint {
+            entry_id: "checkpoint-entry".into(),
+            checkpoint_id: "cp-1".into(),
+            covered_from_entry_id: Some("u1".into()),
+            cutoff_entry_id: Some("u1".into()),
+            summary: vec![ContentBlock::text("summary")],
+            protected_entry_ids: vec!["u1".into()],
+            tokens_before: 100,
+            tokens_after: 10,
+            trigger: CompactionTrigger::Automatic,
+            phase: None,
+            algorithm_version: "v2".into(),
+            summary_outcome: None,
+            model: "model".into(),
+            context_window: 200,
+            created_at: chrono::Utc::now(),
+        };
+        let projected = project_prompt_context(&[user], Some(&checkpoint), None, 200);
+        let anchored = projected
+            .messages
+            .iter()
+            .find(|message| message.source_entry_ids == vec!["u1".to_string()])
+            .expect("the protected user turn is replayed");
+        assert_eq!(anchored.message.reasoning_text(), "");
+        assert!(anchored.message.text().contains("please read it"));
+    }
+
     #[test]
     fn recovered_tool_placeholder_is_covered_by_the_entry_that_issued_its_call() {
         let owner = entry_id_message("assistant", "a1", "I will read the file");
