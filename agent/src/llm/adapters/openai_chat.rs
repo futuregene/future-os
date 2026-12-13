@@ -304,7 +304,15 @@ fn lower_messages(request: &ModelRequest, replay_reasoning: bool) -> Vec<Value> 
         if !content.is_empty() {
             wire.insert("content".into(), Value::Array(content));
         }
-        if replay_reasoning && has_payload && !reasoning.is_empty() {
+        if replay_reasoning && has_payload {
+            // The field must be present on every assistant turn, not only the
+            // ones that kept a trace: DeepSeek's thinking mode refuses a
+            // follow-up with tools unless every earlier assistant turn is
+            // passed back with its `reasoning_content` (HTTP 400, "The
+            // `reasoning_content` in the thinking mode must be passed back to
+            // the API"). A turn this client recorded without a trace — older
+            // history, or a turn generated while thinking was off — still
+            // travels as `""` rather than vanishing from the request.
             wire.insert("reasoning_content".into(), Value::String(reasoning));
         }
         if !tool_calls.is_empty() {
