@@ -71,7 +71,11 @@ libc = "0.2"
 # the OS answer, not the `COMPUTERNAME` copy a launcher may have re-encoded.
 # Same crate and feature the instance lock already uses for the same reason.
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_System_WindowsProgramming"] }
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_System_Console",
+    "Win32_System_WindowsProgramming",
+] }
 
 
 [dev-dependencies]

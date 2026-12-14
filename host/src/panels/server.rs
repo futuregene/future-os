@@ -503,12 +503,17 @@ impl Supervisor {
         if watch_parent {
             command.arg("--watch-parent");
         }
-        let mut child = command.spawn().map_err(|error| {
-            format!(
-                "cannot start panel host ({}): {error}",
-                interpreter.program.display()
-            )
-        })?;
+        // The host outlives the command that started it, so it must not come
+        // away with a copy of this process's stdout: on Windows that copy is the
+        // pipe a caller captured us with, and it would stay open for as long as
+        // the host runs.
+        let mut child =
+            crate::proc::spawn_inheriting_only_stdio(&mut command).map_err(|error| {
+                format!(
+                    "cannot start panel host ({}): {error}",
+                    interpreter.program.display()
+                )
+            })?;
         let stdout = child.stdout.take().expect("piped stdout");
         let stderr = child.stderr.take().expect("piped stderr");
         let (ready_tx, ready_rx) = mpsc::channel::<String>();
