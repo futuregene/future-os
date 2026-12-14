@@ -250,6 +250,9 @@ pub struct ServerSession {
     /// rebuilt per run, and a fresh run must judge the prompt by the provider's
     /// real size instead of the heuristic's inflated one.
     pub prompt_anchor: Arc<parking_lot::Mutex<Option<crate::compaction::PromptAnchor>>>,
+    /// Live session-local ceiling learned from a provider context rejection.
+    /// Never written to the model registry or shared by independent sessions.
+    pub session_context_ceiling: Arc<std::sync::atomic::AtomicI64>,
     /// Approval gate: holds pending approval requests and their decisions.
     pub approval_gate: ApprovalGate,
     /// Cancellation generation for direct shell RPCs, including idle sessions.
@@ -404,7 +407,7 @@ impl ServerSession {
             tracing::error!(session_id, "failed to configure event journal: {error:#}");
         }
         // Clone token counter Arcs and queue senders from the agent loop for lock-free access
-        let (ti, to, tcr, tcw, lpt, prompt_anchor, active_checkpoint) =
+        let (ti, to, tcr, tcw, lpt, prompt_anchor, session_context_ceiling, active_checkpoint) =
             if let Ok(loop_) = agent_loop.try_read() {
                 (
                     loop_.cumulative_input_tokens.clone(),
@@ -413,6 +416,7 @@ impl ServerSession {
                     loop_.cumulative_cache_write_tokens.clone(),
                     loop_.last_prompt_tokens.clone(),
                     loop_.prompt_anchor.clone(),
+                    loop_.session_context_ceiling.clone(),
                     loop_.active_checkpoint.clone(),
                 )
             } else {
@@ -423,6 +427,7 @@ impl ServerSession {
                     Arc::new(std::sync::atomic::AtomicI64::new(0)),
                     Arc::new(std::sync::atomic::AtomicI64::new(0)),
                     Arc::new(parking_lot::Mutex::new(None)),
+                    Arc::new(std::sync::atomic::AtomicI64::new(0)),
                     Arc::new(parking_lot::Mutex::new(None)),
                 )
             };
@@ -494,6 +499,7 @@ impl ServerSession {
             cost_split_complete: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             last_prompt_tokens: lpt,
             prompt_anchor,
+            session_context_ceiling,
             approval_gate,
             permission_level: DEFAULT_PERMISSION_LEVEL.to_string(),
             sandbox_policy: None,
@@ -1180,6 +1186,10 @@ impl ServerSession {
         // historical identity. It owns no target and therefore must resolve or
         // replace that identity from the Registry at request time.
         loop_.provider = new_provider;
+        if self.model != previous_model {
+            self.session_context_ceiling
+                .store(0, std::sync::atomic::Ordering::Relaxed);
+        }
         drop(loop_);
 
         // Persist through the same ordered queue as run appends/finalization.
