@@ -2555,6 +2555,20 @@ impl Loop {
                 self.session_context_ceiling
                     .store(ceiling, std::sync::atomic::Ordering::Relaxed);
             }
+            let declared_window = self
+                .context_manager
+                .as_ref()
+                .map(|manager| manager.context_window.max(1) as u64)
+                .unwrap_or(0);
+            if declared_window > 0 && declared_window != rejected_input {
+                tracing::warn!(
+                    session_id = self.session_id,
+                    declared_window,
+                    rejected_input,
+                    ceiling,
+                    "model catalog window differs from the provider-rejected input; using the session-local ceiling"
+                );
+            }
             tracing::warn!(
                 session_id = self.session_id,
                 rejected_input,

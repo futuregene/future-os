@@ -454,6 +454,7 @@ mod tests {
             "contextTokens": "252821",
             "contextWindow": "1000000",
             "contextPercent": 25.28,
+            "catalogueFetchedAt": 42,
             "contextFiles": ["CLAUDE.md"],
             "skills": ["a", "b", "c"],
             "queryCount": 4,
@@ -883,6 +884,7 @@ mod tests {
         let parsed: Value = serde_json::from_str(&stdout).expect("json");
         assert_eq!(parsed["permissionLevel"], "workspace");
         assert_eq!(parsed["contextPercent"], json!(25.28));
+        assert_eq!(parsed["catalogueFetchedAt"], 42);
         assert!(parsed.get("runtimeMetrics").is_none());
     }
 

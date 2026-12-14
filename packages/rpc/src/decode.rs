@@ -339,6 +339,7 @@ pub(crate) fn session_state_from_proto(state: &proto::SessionState) -> GetStateP
         context_window: state.context_window,
         context_tokens: state.context_tokens,
         context_percent: state.context_percent,
+        catalogue_fetched_at: state.catalogue_fetched_at,
         usage: state
             .usage
             .as_ref()
@@ -666,6 +667,7 @@ fn list_models_from_proto(
         models: response.models.iter().map(model_entry_from_proto).collect(),
         default_model: response.default_model.clone(),
         is_scoped: response.is_scoped,
+        catalogue_fetched_at: response.catalogue_fetched_at,
         builtin_providers: if response.builtin_providers.is_empty() {
             None
         } else {
@@ -1208,6 +1210,7 @@ mod tests {
                 duration_ms: Some(20),
                 error: Some("boom".to_string()),
             }),
+            catalogue_fetched_at: Some(42),
             ..Default::default()
         };
         let resp = resp_with_payload(Kind::GetState(state));
@@ -1220,8 +1223,10 @@ mod tests {
         assert!(ack.get("run_id").is_none());
         assert!(ack.get("run_sequence").is_none());
         assert_eq!(value["requestedRun"]["error"], json!("boom"));
+        assert_eq!(value["catalogueFetchedAt"], 42);
 
         let payload = decode_get_state(&resp).unwrap();
+        assert_eq!(payload.catalogue_fetched_at, Some(42));
         assert_eq!(payload.session_id.as_deref(), Some("s1"));
         assert_eq!(payload.extensions, Some(vec!["ext-a".to_string()]));
     }
@@ -1576,6 +1581,7 @@ mod tests {
             }],
             default_model: "m1".to_string(),
             is_scoped: true,
+            catalogue_fetched_at: Some(42),
             builtin_providers: std::collections::HashMap::from([(
                 "future".to_string(),
                 proto::BuiltinProvider {
@@ -1588,6 +1594,7 @@ mod tests {
         let payload = decode_list_models(&resp).unwrap();
         assert_eq!(payload.models[0].id, "m1");
         assert!(payload.is_scoped);
+        assert_eq!(payload.catalogue_fetched_at, Some(42));
         assert_eq!(payload.builtin_providers.unwrap()["future"].model_count, 2);
 
         let resp = resp_with_data(

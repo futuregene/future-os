@@ -10,7 +10,10 @@ mod future;
 #[cfg(test)]
 mod reasoning_tests;
 pub use future::set_future_models_sync_callback;
-pub(crate) use future::{cached_model_count, display_base_url_from_auth, sweep_stale_cache_temps};
+pub(crate) use future::{
+    cached_model_count, display_base_url_from_auth, future_catalogue_fetched_at,
+    sweep_stale_cache_temps,
+};
 use future::{
     derive_thinking_compat, get_future_models_with_cache,
     request_future_models_refresh as request_future_models_refresh_inner, resolve_future_base_url,

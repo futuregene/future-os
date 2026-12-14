@@ -96,6 +96,10 @@ pub struct ListModelsPayload {
     pub models: Vec<ModelEntryPayload>,
     pub default_model: String,
     pub is_scoped: bool,
+    /// Last successful Future catalogue fetch (Unix seconds), absent on an
+    /// older agent or before the first successful fetch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catalogue_fetched_at: Option<u64>,
     /// Built-in provider catalog summary keyed by provider id; present only
     /// when the command set include_builtin_providers.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -412,6 +416,7 @@ mod tests {
             }],
             default_model: "m1".to_string(),
             is_scoped: false,
+            catalogue_fetched_at: None,
             builtin_providers: None,
         };
         let value = serde_json::to_value(&payload).unwrap();
@@ -452,6 +457,7 @@ mod tests {
             }],
             default_model: "custom/m1".to_string(),
             is_scoped: false,
+            catalogue_fetched_at: None,
             builtin_providers: None,
         };
         let value = serde_json::to_value(&payload).unwrap();

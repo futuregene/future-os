@@ -398,6 +398,15 @@ pub(crate) fn cached_model_count() -> usize {
         .unwrap_or(0)
 }
 
+/// Last successful Future catalogue fetch, in Unix seconds. Memory wins so a
+/// freshly landed background refresh is visible before any disk re-read.
+pub(crate) fn future_catalogue_fetched_at() -> Option<u64> {
+    if let Some(cache) = FUTURE_MODELS_MEMORY_CACHE.read().as_ref() {
+        return Some(cache.fetched_at);
+    }
+    load_future_models_cache().map(|cache| cache.fetched_at)
+}
+
 fn resolve_future_platform_url() -> String {
     // Try to read base_url or platform_base_url from auth.json
     let auth_path = crate::utils::default_config_dir().join("auth.json");
@@ -505,27 +514,43 @@ fn fetch_future_models(api_key: &str, base_url: &str) -> Option<FutureCatalog> {
 
     std::thread::spawn(move || {
         let url = format!("{}/v1/models", base_url.trim_end_matches('/'));
-        let response = FUTURE_MODELS_HTTP_CLIENT
+        let response = match FUTURE_MODELS_HTTP_CLIENT
             .get(&url)
             .header("Authorization", format!("Bearer {}", api_key))
             .timeout(std::time::Duration::from_secs(10))
             .send()
-            .ok()?;
+        {
+            Ok(response) => response,
+            Err(error) => {
+                tracing::warn!(url = %url, error = %error, "Future model catalog refresh failed; retaining the previous cache");
+                return None;
+            }
+        };
 
         if !response.status().is_success() {
+            tracing::warn!(url = %url, status = %response.status(), "Future model catalog refresh failed; retaining the previous cache");
             return None;
         }
 
-        let body: serde_json::Value = response.json().ok()?;
+        let body: serde_json::Value = match response.json() {
+            Ok(body) => body,
+            Err(error) => {
+                tracing::warn!(url = %url, error = %error, "Future model catalog returned an unreadable response; retaining the previous cache");
+                return None;
+            }
+        };
 
         // Handle both array response and {data: [...]} response
         let entries: Vec<FutureModelEntry> =
-            if let Ok(resp) = serde_json::from_value::<FutureModelsResponse>(body.clone()) {
-                resp.data.unwrap_or_default()
-            } else if let Ok(arr) = serde_json::from_value::<Vec<FutureModelEntry>>(body) {
-                arr
-            } else {
-                return None;
+            match serde_json::from_value::<FutureModelsResponse>(body.clone()) {
+                Ok(resp) => resp.data.unwrap_or_default(),
+                Err(_) => match serde_json::from_value::<Vec<FutureModelEntry>>(body) {
+                    Ok(arr) => arr,
+                    Err(error) => {
+                        tracing::warn!(url = %url, error = %error, "Future model catalog had an invalid model array; retaining the previous cache");
+                        return None;
+                    }
+                },
             };
 
         let models_url = format!("{}/v1", base_url.trim_end_matches('/'));
@@ -2297,6 +2322,61 @@ mod tests {
             first_tick + 30
         );
         wait_for_refresh();
+    }
+
+    #[test]
+    fn maintenance_cycle_publishes_mock_catalogue_and_advances_fetched_at() {
+        let _guard = future_test_lock();
+        let home = crate::test_support::TestHome::new();
+        let _gate = future_refresh_gate();
+        reset_future_caches_for_tests_unlocked();
+        let old = FutureModelsCache {
+            fetched_at: 1,
+            default_model: None,
+            models: vec![Model {
+                id: "old-model".into(),
+                provider: "future".into(),
+                ..Default::default()
+            }],
+        };
+        save_future_models_cache_inner(&old);
+        *FUTURE_MODELS_MEMORY_CACHE.write() = Some(old);
+
+        let base = mock_json_server(
+            200,
+            r#"{"data":[{"id":"deepseek-flash","name":"Corrected Flash","context_length":262144,"max_tokens":32768}]}"#.to_string(),
+        );
+        let auth_path = home.auth_path();
+        std::fs::create_dir_all(auth_path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &auth_path,
+            format!(r#"{{"future":{{"type":"api_key","key":"k","base_url":"{base}/api"}}}}"#),
+        )
+        .unwrap();
+
+        assert!(request_future_models_refresh_at(1_800_000_000));
+        for _ in 0..1_000 {
+            if FUTURE_MODELS_REFRESH_IN_FLIGHT.load(Ordering::Relaxed) == 0 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert_eq!(FUTURE_MODELS_REFRESH_IN_FLIGHT.load(Ordering::Relaxed), 0);
+        let (fetched_at, models) = {
+            let guard = FUTURE_MODELS_MEMORY_CACHE.read();
+            let cache = guard.as_ref().unwrap();
+            (cache.fetched_at, cache.models.clone())
+        };
+        assert!(fetched_at > 1, "the maintenance fetch must advance time");
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0].id, "deepseek-flash");
+        assert_eq!(models[0].context_window, 262_144);
+        assert_eq!(models[0].max_tokens, 32_768);
+        assert_eq!(
+            future_catalogue_fetched_at(),
+            Some(fetched_at),
+            "the JSON surface reads this same successful fetch"
+        );
     }
 
     #[test]
