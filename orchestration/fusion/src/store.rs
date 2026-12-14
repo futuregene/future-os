@@ -4,6 +4,15 @@ use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
+/// How long a Host heartbeat is trusted by [`Store::host_available`].
+///
+/// The Host publishes every few hundred milliseconds, so this is many missed
+/// beats, and it stays this tight on purpose: it gates queueing *new* work.
+/// Ending something that is already queued takes more evidence than one
+/// expired read — on a loaded machine the heartbeat write and the read that
+/// judges it are delayed together, so the Agent confirms silence first.
+pub const HOST_LEASE_MS: i64 = 5_000;
+
 #[derive(Debug, Clone)]
 pub struct Store {
     root: PathBuf,
@@ -148,21 +157,44 @@ impl Store {
         Ok(())
     }
 
+    /// The `at` stamp of the last heartbeat published by a Host this Agent can
+    /// talk to, or `None` when the store holds no compatible record (no Host
+    /// ever started here, or the last one predates this input contract).
+    ///
+    /// A caller that must tell "gone" from "merely late" watches this stamp:
+    /// only the Host advances it, so silence is confirmed by it not moving.
+    pub fn host_heartbeat_at(&self) -> Option<i64> {
+        self.host_record()
+            .ok()
+            .as_ref()
+            .and_then(Self::compatible_heartbeat)
+    }
+
+    /// Whether a compatible Host beat inside the lease: the tight gate for
+    /// queueing *new* work. A run that is already queued must not be failed on
+    /// one expired read of this gate — the Agent confirms silence first.
     pub fn host_available(&self) -> bool {
-        (|| -> Result<bool> {
-            let raw: Option<String> = self
-                .connect()?
-                .query_row("SELECT value FROM fusion_meta WHERE key='host'", [], |r| {
-                    r.get(0)
-                })
-                .optional()?;
-            let value: Value = serde_json::from_str(raw.as_deref().unwrap_or("null"))?;
-            let age = now_ms().saturating_sub(value["at"].as_i64().unwrap_or(0));
-            Ok((0..5000).contains(&age)
-                && value["input_policy_version"].as_u64()
-                    == Some(u64::from(crate::INPUT_POLICY_VERSION)))
-        })()
-        .unwrap_or(false)
+        self.host_record().is_ok_and(|record| {
+            Self::compatible_heartbeat(&record)
+                .is_some_and(|at| (0..HOST_LEASE_MS).contains(&now_ms().saturating_sub(at)))
+        })
+    }
+
+    fn host_record(&self) -> Result<Value> {
+        let raw: Option<String> = self
+            .connect()?
+            .query_row("SELECT value FROM fusion_meta WHERE key='host'", [], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        Ok(serde_json::from_str(raw.as_deref().unwrap_or("null"))?)
+    }
+
+    fn compatible_heartbeat(record: &Value) -> Option<i64> {
+        record["input_policy_version"]
+            .as_u64()
+            .filter(|version| *version == u64::from(crate::INPUT_POLICY_VERSION))
+            .and_then(|_| record["at"].as_i64())
     }
 
     pub fn get(&self, id: &str) -> Result<Consultation> {
