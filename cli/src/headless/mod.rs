@@ -934,11 +934,16 @@ impl ShutdownSignals {
         // like faults (a cancelled run, a rebuilt remote generation, a cleanup
         // deadline), and none of them say why the entry decided to stop. Mirrored
         // into the host log, because a detached terminal keeps no scrollback.
-        future_host::environment::report(&format!(
-            "received {}; stopping. This is a clean shutdown request, not a crash: cleanup stages \
-             follow and a failure in them is reported as this exit's error.",
-            cause.describe()
-        ));
+        // `Info`, not `Warn`: a requested stop is the expected end of this entry,
+        // and the line exists to explain the ones after it.
+        future_host::environment::report(
+            future_host::environment::Level::Info,
+            &format!(
+                "received {}; stopping. This is a clean shutdown request, not a crash: cleanup \
+                 stages follow and a failure in them is reported as this exit's error.",
+                cause.describe()
+            ),
+        );
         cause
     }
 }

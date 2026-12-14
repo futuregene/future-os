@@ -124,17 +124,18 @@ pub fn log_file_path() -> std::path::PathBuf {
         .path(&future_rpc::home::future_home())
 }
 
-pub fn report(level: future_remote_protocol::diagnostics::Level, message: &str) {
+/// How loud a [`report`] line is, re-exported because [`report`] takes it and
+/// an entry point that reports (the CLI's `future host`) does not depend on the
+/// remote protocol itself.
+pub use future_remote_protocol::diagnostics::Level;
+
+pub fn report(level: Level, message: &str) {
     // `host_report` is the event every remote line already carried; the level is
     // what separates the ones a reader has to act on (a link that is stuck and
     // says how to unstick it) from the narration of a retry in progress.
     match level {
-        future_remote_protocol::diagnostics::Level::Info => {
-            tracing::info!(event = "host_report", message)
-        }
-        future_remote_protocol::diagnostics::Level::Warn => {
-            tracing::warn!(event = "host_report", message)
-        }
+        Level::Info => tracing::info!(event = "host_report", message),
+        Level::Warn => tracing::warn!(event = "host_report", message),
     }
 }
 

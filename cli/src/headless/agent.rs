@@ -150,7 +150,13 @@ impl Agent {
             .await
             .map_err(|error| error.to_string())?;
         if let Err(error) = &result {
-            future_host::environment::report(&format!("Agent recovery: {error}"));
+            // The Agent this process could not repair is why it exits next when
+            // `recovery_requires_restart` holds, so the failure is the line a
+            // reader has to act on rather than background narration.
+            future_host::environment::report(
+                future_host::environment::Level::Warn,
+                &format!("Agent recovery: {error}"),
+            );
         }
         // A failed cleanup must exit so the process manager can safely replace
         // this process. Transient startup failures remain under supervision.
