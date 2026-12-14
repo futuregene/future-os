@@ -85,7 +85,11 @@ FutureOS 的多数持久用户状态存放在 `~/.future/` 下（Windows 为
   隔离 USERPROFILE），或用 `FUTURE_HOME` 把 Agent 指向另一个
   FutureOS home（见[多实例运行](#多实例运行future_home)）；仅更换 TCP 端口无法绕过单例锁。
 - `agent-instance.json` — 记录 PID、主机名、可执行文件路径、FutureOS home，以及
-  Windows 上的进程创建时间，供安装器核对进程身份。异常退出后文件可能残留；以操作系统锁为准。
+  Windows 上的进程创建时间，供安装器核对进程身份；还记录 `grpcAddr`，即 Agent 实际绑定的
+  地址（TCP 为 `127.0.0.1:50051`，按用户端点则为 `unix://…`），在监听器起来后写入。
+  异常退出后文件可能残留；以操作系统锁为准。`auto` 发现顺序先读 `grpcAddr`，找不到才退回
+  按用户端点——TCP Agent 不创建 socket，这是 CLI 能找到它的唯一途径；显式设置的
+  `FUTURE_AGENT_GRPC_ADDR` 则单独生效。
   锁冲突时，Agent 会报告持有者 PID、主机与可执行文件——以及该主机是否在本机可达——并给出
   停止它的命令或用 `FUTURE_HOME` 另立 home 并存的命令（在 HPC 集群这类共享家目录的主机上尤为重要：
   冲突的 Agent 可能运行在另一个节点上）。

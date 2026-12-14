@@ -30,9 +30,12 @@ already answering there is attached to; otherwise the embedded Agent binds that
 address and no socket is created. It is the same as setting
 `FUTURE_AGENT_GRPC_ADDR` to that address and `FUTURE_DESKTOP_AGENT_MODE=bind`,
 which is a third mode beside `auto` and `external`: it accepts loopback addresses
-only and refuses anything else instead of guessing at a local service. Clients on
-the same machine reach that Agent by putting the same value in
-`FUTURE_AGENT_GRPC_ADDR`, since nothing answers on the per-user endpoint.
+only and refuses anything else instead of guessing at a local service. A client
+that knows only this FutureOS home finds that Agent without any configuration:
+the Agent publishes the address it bound in `agent/agent-instance.json`, and
+`auto` discovery tries it (the value is exactly what `FUTURE_AGENT_GRPC_ADDR`
+accepts) before the per-user endpoint. `FUTURE_AGENT_GRPC_ADDR` still wins over
+it and is the way to reach an Agent in another FutureOS home or on another host.
 
 A release Desktop rejects attachment when its configured Future platform is
 non-production. It does not rewrite authentication or remove keys while an

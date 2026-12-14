@@ -1025,7 +1025,7 @@ fn a_cancellation_before_the_first_poll_is_reported_as_a_failed_start() {
         startup_cleanup_started: AtomicBool::new(false),
         work: Arc::new(work::ServiceWork::default()),
         handle: parking_lot::Mutex::new(None),
-        _instance: guard,
+        instance: guard,
     };
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -1163,7 +1163,7 @@ fn an_abandoned_listener_drain_ends_serving_without_waiting() {
         startup_cleanup_started: AtomicBool::new(false),
         work: Arc::new(work::ServiceWork::default()),
         handle: parking_lot::Mutex::new(None),
-        _instance: guard,
+        instance: guard,
     };
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -1229,7 +1229,7 @@ fn a_failed_start_waits_for_background_work_before_releasing_the_instance() {
         startup_cleanup_started: AtomicBool::new(false),
         work: work.clone(),
         handle: parking_lot::Mutex::new(None),
-        _instance: guard,
+        instance: guard,
     };
 
     let held = work.background().unwrap();
@@ -1362,7 +1362,7 @@ fn a_borrowed_scope_cannot_start_initialization_twice() {
         startup_cleanup_started: AtomicBool::new(false),
         work: Arc::new(work::ServiceWork::default()),
         handle: parking_lot::Mutex::new(None),
-        _instance: guard,
+        instance: guard,
     };
 
     let prepared = service
@@ -1407,7 +1407,7 @@ fn retirement_evidence_is_complete_only_after_the_work_is_retired() {
         startup_cleanup_started: AtomicBool::new(false),
         work: Arc::new(work::ServiceWork::default()),
         handle: parking_lot::Mutex::new(None),
-        _instance: guard,
+        instance: guard,
     };
 
     let retirement = service.retirement();

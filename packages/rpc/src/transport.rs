@@ -100,18 +100,74 @@ impl fmt::Display for ConnectError {
 
 impl std::error::Error for ConnectError {}
 
-/// Build the connection plan. `None`, an empty value, and `auto` select the
-/// per-user local transport. An explicit TCP endpoint is authoritative: a
-/// failed remote/development target must not silently redirect commands to an
+/// The TCP endpoint an explicit configuration names, if any.
+///
+/// `None`, an empty value and `auto` all mean "discover it": the running
+/// instance's published address first, the per-user local endpoint last. An
+/// explicit value is authoritative and deliberately has no fallback — a failed
+/// remote/development target must not silently redirect commands to an
 /// unrelated local Agent.
-pub fn connection_plan(configured: Option<&str>) -> Vec<AgentEndpoint> {
-    let configured = configured
+pub fn explicit_tcp_addr(configured: Option<&str>) -> Option<&str> {
+    configured
         .map(str::trim)
-        .filter(|value| !value.is_empty() && !value.eq_ignore_ascii_case(AUTO_ENDPOINT));
-    match configured {
-        Some(addr) => vec![AgentEndpoint::Tcp(addr.to_string())],
-        None => vec![AgentEndpoint::Local],
+        .filter(|value| !value.is_empty() && !value.eq_ignore_ascii_case(AUTO_ENDPOINT))
+}
+
+/// Build the connection plan. `None`, an empty value, and `auto` select
+/// discovery: the endpoint the running instance published in
+/// `<home>/agent/agent-instance.json` (how a TCP Agent is found at all — it
+/// binds no socket), then the per-user local transport. An explicit TCP
+/// endpoint is used alone.
+pub fn connection_plan(configured: Option<&str>) -> Vec<AgentEndpoint> {
+    connection_plan_in(&crate::home::future_home(), configured)
+}
+
+/// [`connection_plan`] for a specific FutureOS home, so discovery can be driven
+/// against a temp home in tests.
+pub fn connection_plan_in(
+    future_home: &std::path::Path,
+    configured: Option<&str>,
+) -> Vec<AgentEndpoint> {
+    if let Some(addr) = explicit_tcp_addr(configured) {
+        return vec![AgentEndpoint::Tcp(addr.to_string())];
     }
+    let mut plan = Vec::with_capacity(2);
+    match advertised_endpoint(future_home) {
+        // A published local label is the address this client derives anyway.
+        Some(AgentEndpoint::Local) | None => {}
+        Some(endpoint) => plan.push(endpoint),
+    }
+    plan.push(AgentEndpoint::Local);
+    plan
+}
+
+/// The endpoint the instance owning `future_home` published in
+/// `<home>/agent/agent-instance.json`, if any.
+///
+/// Advisory, exactly like the rest of that file: it is written by the process
+/// holding the instance lock, removed on a clean shutdown, and may name an
+/// address that is already gone after a crash. Discovery therefore treats it as
+/// the first attempt, never as the only one.
+pub fn advertised_endpoint(future_home: &std::path::Path) -> Option<AgentEndpoint> {
+    let bytes = std::fs::read(future_home.join("agent").join("agent-instance.json")).ok()?;
+    let metadata: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    advertised_endpoint_from(&metadata)
+}
+
+/// Read the published address out of the instance metadata.
+///
+/// The Agent records what it actually bound: `host:port` for a TCP Agent (the
+/// form `FUTURE_AGENT_GRPC_ADDR` accepts) or the local label (`unix://…` /
+/// `npipe://…`) for the per-user IPC endpoint.
+fn advertised_endpoint_from(metadata: &serde_json::Value) -> Option<AgentEndpoint> {
+    let raw = metadata.get("grpcAddr")?.as_str()?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    if raw.starts_with("unix://") || raw.starts_with("npipe://") {
+        return Some(AgentEndpoint::Local);
+    }
+    Some(AgentEndpoint::Tcp(raw.to_string()))
 }
 
 /// Connect to the first reachable endpoint in the discovery plan.
@@ -943,18 +999,93 @@ mod tests {
     #[cfg(unix)]
     use tokio_stream::StreamExt;
 
+    /// A home with no running instance has nothing to advertise: discovery is
+    /// the local endpoint, exactly as before the published address existed.
     #[test]
-    fn automatic_mode_never_falls_back_to_the_shared_tcp_port() {
-        assert_eq!(connection_plan(None), vec![AgentEndpoint::Local]);
-        assert_eq!(connection_plan(Some("")), vec![AgentEndpoint::Local]);
-        assert_eq!(connection_plan(Some("auto")), vec![AgentEndpoint::Local]);
+    fn automatic_mode_without_a_published_address_is_the_local_endpoint() {
+        let home = tempfile::tempdir().unwrap();
+        assert_eq!(
+            connection_plan_in(home.path(), None),
+            vec![AgentEndpoint::Local]
+        );
+        assert_eq!(
+            connection_plan_in(home.path(), Some("")),
+            vec![AgentEndpoint::Local]
+        );
+        assert_eq!(
+            connection_plan_in(home.path(), Some("auto")),
+            vec![AgentEndpoint::Local]
+        );
     }
 
+    /// A TCP Agent binds no socket, so the published address in
+    /// `agent-instance.json` is the only way discovery can find it. It comes
+    /// first, and the local endpoint stays as the fallback the file cannot be
+    /// trusted beyond (a crash leaves it behind).
     #[test]
-    fn explicitly_configured_tcp_never_falls_back_to_local_ipc() {
+    fn a_published_tcp_address_is_discovered_before_the_local_endpoint() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir(home.path().join("agent")).unwrap();
+        std::fs::write(
+            home.path().join("agent/agent-instance.json"),
+            serde_json::json!({"pid": 42, "grpcAddr": "127.0.0.1:50051"}).to_string(),
+        )
+        .unwrap();
         assert_eq!(
-            connection_plan(Some("http://127.0.0.1:50051")),
+            connection_plan_in(home.path(), Some("auto")),
+            vec![
+                AgentEndpoint::Tcp("127.0.0.1:50051".into()),
+                AgentEndpoint::Local
+            ]
+        );
+    }
+
+    /// An explicit endpoint is the whole plan: the published address never
+    /// redirects a caller that named its target.
+    #[test]
+    fn an_explicit_endpoint_ignores_the_published_address() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir(home.path().join("agent")).unwrap();
+        std::fs::write(
+            home.path().join("agent/agent-instance.json"),
+            serde_json::json!({"grpcAddr": "127.0.0.1:50051"}).to_string(),
+        )
+        .unwrap();
+        assert_eq!(
+            connection_plan_in(home.path(), Some("http://127.0.0.1:50051")),
             vec![AgentEndpoint::Tcp("http://127.0.0.1:50051".into())]
+        );
+        assert_eq!(
+            connection_plan_in(home.path(), Some("127.0.0.1:1")),
+            vec![AgentEndpoint::Tcp("127.0.0.1:1".into())]
+        );
+    }
+
+    /// A local label, or a file that cannot be read, adds nothing: the client
+    /// derives the same endpoint itself and must not try it twice.
+    #[test]
+    fn a_published_local_label_or_broken_file_leaves_the_plan_local() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir(home.path().join("agent")).unwrap();
+        let metadata = home.path().join("agent/agent-instance.json");
+        std::fs::write(
+            &metadata,
+            serde_json::json!({"grpcAddr": local_endpoint_label()}).to_string(),
+        )
+        .unwrap();
+        assert_eq!(
+            connection_plan_in(home.path(), None),
+            vec![AgentEndpoint::Local]
+        );
+        std::fs::write(&metadata, b"not json").unwrap();
+        assert_eq!(
+            connection_plan_in(home.path(), None),
+            vec![AgentEndpoint::Local]
+        );
+        std::fs::write(&metadata, serde_json::json!({"pid": 1}).to_string()).unwrap();
+        assert_eq!(
+            connection_plan_in(home.path(), None),
+            vec![AgentEndpoint::Local]
         );
     }
 

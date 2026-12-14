@@ -94,11 +94,9 @@ impl CompatibilityRequirements {
     pub fn for_endpoint(configured: &str, version: &str) -> Self {
         Self {
             version: version.to_owned(),
-            expected_home: matches!(
-                transport::connection_plan(Some(configured))[0],
-                transport::AgentEndpoint::Local
-            )
-            .then(crate::home::future_home),
+            expected_home: transport::explicit_tcp_addr(Some(configured))
+                .is_none()
+                .then(crate::home::future_home),
         }
     }
 }
@@ -580,11 +578,8 @@ fn select_from(
     match verified {
         Ok(client) => Ok(AgentSelection::External(Box::new(client))),
         Err(ConnectionError::Transport(error)) => {
-            let endpoint = match (
-                transport::connection_plan(Some(configured))[0].clone(),
-                bind,
-            ) {
-                (transport::AgentEndpoint::Local, _) => {
+            let endpoint = match (transport::explicit_tcp_addr(Some(configured)), bind) {
+                (None, _) => {
                     if bind == BindPermission::Serve {
                         return Err(ConnectionError::StartupBlocked(
                             "serving the Agent needs an explicit TCP address, not automatic discovery"
@@ -593,13 +588,13 @@ fn select_from(
                     }
                     PermitEndpoint::Local(transport::local_endpoint_label())
                 }
-                (transport::AgentEndpoint::Tcp(_), BindPermission::AttachOnly) => {
+                (Some(_), BindPermission::AttachOnly) => {
                     return Err(ConnectionError::StartupBlocked(format!(
                         "configured external endpoint is unavailable: {error}; no local fallback"
                     )));
                 }
-                (transport::AgentEndpoint::Tcp(addr), BindPermission::Serve) => {
-                    let bound = transport::parse_bind_addr(&addr)
+                (Some(addr), BindPermission::Serve) => {
+                    let bound = transport::parse_bind_addr(addr)
                         .map_err(|error| ConnectionError::StartupBlocked(error.to_string()))?;
                     if !bound.ip().is_loopback() {
                         return Err(ConnectionError::StartupBlocked(format!(
