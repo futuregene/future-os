@@ -121,14 +121,20 @@ fn check(rest: &[String], out: &Output) -> Result<()> {
         out.log(help::PANEL_CHECK_HELP);
         return Ok(());
     }
-    let ids: Vec<String> = if let Some(id) = positional(rest).first() {
-        vec![id.to_string()]
-    } else {
-        panels::list()
-            .panels
-            .into_iter()
-            .map(|panel| panel.id)
-            .collect()
+    // `check [<id>...]` is what the help and the panel skill promise: every id
+    // on the command line is checked, and the exit code answers for all of
+    // them. Taking only the first one made `check a b` silently drop `b`.
+    let ids: Vec<String> = {
+        let given = positional(rest);
+        if given.is_empty() {
+            panels::list()
+                .panels
+                .into_iter()
+                .map(|panel| panel.id)
+                .collect()
+        } else {
+            given.into_iter().map(str::to_string).collect()
+        }
     };
     if ids.is_empty() {
         out.log("No panels to check.");
@@ -183,7 +189,9 @@ fn open(rest: &[String], out: &Output) -> Result<()> {
         .first()
         .copied()
         .ok_or_else(|| format!("missing panel id\n\n{}", help::PANEL_OPEN_HELP))?;
-    let url = panels::server::open(id, None)?;
+    // The service must outlive this command: the printed URL is opened later,
+    // in a browser.
+    let url = panels::server::open_detached(id, None)?;
     out.log(&url);
     Ok(())
 }
