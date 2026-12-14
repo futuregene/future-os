@@ -489,6 +489,17 @@ impl RunningAgent<'_, '_> {
         let server = self.listener.serve(self.state, shutdown);
         tokio::pin!(server);
         tokio::pin!(abandoned);
+        // A long-lived host must eventually pick up catalog corrections without
+        // relying on restart or a model-picker RPC. Start after one full hour;
+        // startup keeps its existing refresh path, and the refresh's own 30 s
+        // backoff/single-flight gate makes this tick cheap when work is already
+        // running. Delay rather than burst after a suspended/loaded host wakes.
+        let maintenance_period = std::time::Duration::from_secs(60 * 60);
+        let mut catalog_maintenance = tokio::time::interval_at(
+            tokio::time::Instant::now() + maintenance_period,
+            maintenance_period,
+        );
+        catalog_maintenance.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         drop(admission);
         let mut ready = ready.map(|sender| (sender, self.ready));
         let mut server_completed = false;
@@ -503,6 +514,10 @@ impl RunningAgent<'_, '_> {
                     "Agent shutdown: dropping the RPC server instead of waiting for its clients"
                 );
                 return std::task::Poll::Ready(Ok(()));
+            }
+            if catalog_maintenance.poll_tick(cx).is_ready() {
+                let started = crate::models::request_future_models_refresh();
+                tracing::debug!(started, "periodic Future model catalog maintenance tick");
             }
             let result = std::future::Future::poll(server.as_mut(), cx);
             server_completed = result.is_ready();
