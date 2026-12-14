@@ -689,6 +689,87 @@ fn a_startup_refusal_renders_with_the_reason_it_was_refused_for() {
     );
 }
 
+/// A TCP Agent binds no local socket, so discovery has to read the address the
+/// Agent published in `agent-instance.json`. Before that field existed the plan
+/// was only the socket: `env -u FUTURE_AGENT_GRPC_ADDR future session list`
+/// against a TCP Agent failed with `unix:///…/agent.sock: transport error`
+/// while the Agent answered on 127.0.0.1:50051.
+#[tokio::test]
+// The environment lock is held across the awaits on purpose: the home has to
+// stay redirected for the whole discovery, and this test runs on a
+// current-thread runtime so nothing else shares the thread.
+#[allow(clippy::await_holding_lock)]
+async fn an_agent_published_over_tcp_is_reachable_with_no_local_socket() {
+    let _guard = crate::home::env_guard();
+    let home = tempfile::tempdir().unwrap();
+    let previous_home = std::env::var_os(crate::home::FUTURE_HOME_ENV);
+    let previous_socket = std::env::var_os("FUTURE_AGENT_SOCKET");
+    std::env::remove_var("FUTURE_AGENT_SOCKET");
+    std::env::set_var(crate::home::FUTURE_HOME_ENV, home.path());
+
+    // The Agent this home owns, serving TCP only.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    let mut info = mock_agent().info.lock().unwrap().clone();
+    info.data_root_id = data_root_id(home.path()).unwrap();
+    let (stop, task) = serve_mock(
+        listener,
+        MockAgent {
+            info: std::sync::Arc::new(std::sync::Mutex::new(info)),
+            ..mock_agent()
+        },
+    )
+    .await;
+
+    std::fs::create_dir_all(home.path().join("agent")).unwrap();
+    std::fs::write(
+        home.path().join("agent").join("agent-instance.json"),
+        serde_json::json!({"pid": std::process::id(), "grpcAddr": address}).to_string(),
+    )
+    .unwrap();
+    assert!(
+        !home.path().join("run").exists(),
+        "a TCP Agent creates no local endpoint; the socket cannot be the answer"
+    );
+
+    let selection = select_agent(
+        "auto",
+        "1.2.3",
+        Duration::from_secs(1),
+        Duration::from_secs(1),
+    )
+    .await
+    .expect("the published TCP Agent is reachable without a socket");
+    let AgentSelection::External(client) = selection else {
+        // The pre-fix behaviour, named in the failure so a regression reads the
+        // way the report did: an address-less client looked only for the socket.
+        let transport = connect_verified(
+            "auto",
+            "1.2.3",
+            Duration::from_secs(1),
+            Duration::from_secs(1),
+        )
+        .await
+        .err()
+        .map(|error| error.to_string())
+        .unwrap_or_default();
+        panic!("a published TCP Agent must be reachable without a local socket; got a local-start permit, transport: {transport}");
+    };
+    assert_eq!(client.readiness().agent_instance_id, "agent-a");
+
+    let _ = stop.send(());
+    task.await.unwrap();
+
+    match previous_socket {
+        Some(value) => std::env::set_var("FUTURE_AGENT_SOCKET", value),
+        None => std::env::remove_var("FUTURE_AGENT_SOCKET"),
+    }
+    match previous_home {
+        Some(value) => std::env::set_var(crate::home::FUTURE_HOME_ENV, value),
+        None => std::env::remove_var(crate::home::FUTURE_HOME_ENV),
+    }
+}
+
 /// A reachable, matching Agent is an external selection: the client keeps the
 /// verified readiness (that is what every later request is bound to).
 #[tokio::test]

@@ -123,7 +123,7 @@ pub struct AgentService<'lock> {
     startup_cleanup_started: AtomicBool,
     work: Arc<work::ServiceWork>,
     handle: parking_lot::Mutex<Option<AgentHandle>>,
-    _instance: instance::InstanceGuard<'lock>,
+    instance: instance::InstanceGuard<'lock>,
 }
 
 /// Evidence that a particular service drained its work and retired its storage.
@@ -208,7 +208,7 @@ impl AgentService<'_> {
             startup_cleanup_started: AtomicBool::new(false),
             work: Arc::new(work::ServiceWork::default()),
             handle: parking_lot::Mutex::new(None),
-            _instance: guard,
+            instance: guard,
         };
         work::install(&service.work, &service.config.future_home)?;
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| host(&service)));
@@ -361,10 +361,15 @@ impl<'owner, 'lock> PreparedAgent<'owner, 'lock> {
             self.synced_state,
         )
         .await?;
+        let endpoint = listener.endpoint();
+        // Discovery: a client that knows only this FutureOS home reads the
+        // bound address from `agent-instance.json` — a TCP Agent binds nothing
+        // else, so without this it is unreachable by address-less discovery.
+        self.owner.instance.publish_endpoint(&endpoint.advertised());
         let ready = AgentReady {
             agent_instance_id: state.agent_instance_id.clone(),
             version: state.welcome_version.clone(),
-            endpoint: listener.endpoint(),
+            endpoint,
         };
         let handle = AgentHandle {
             state: state.clone(),
@@ -387,6 +392,18 @@ impl<'owner, 'lock> PreparedAgent<'owner, 'lock> {
 pub enum AgentEndpoint {
     Local(String),
     Tcp(std::net::SocketAddr),
+}
+
+impl AgentEndpoint {
+    /// The address clients connect to, in the form they accept as
+    /// `FUTURE_AGENT_GRPC_ADDR`: `host:port` (IPv6 bracketed) for TCP, the
+    /// `unix://` / `npipe://` label for the per-user IPC endpoint.
+    pub fn advertised(&self) -> String {
+        match self {
+            Self::Local(label) => label.clone(),
+            Self::Tcp(address) => address.to_string(),
+        }
+    }
 }
 
 /// Startup identity notification; the business readiness RPC remains unchanged.

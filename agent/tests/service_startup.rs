@@ -77,6 +77,14 @@ fn library_startup_serves_native_local_ipc() {
     run_case("local");
 }
 
+/// A TCP Agent binds no local socket, so the address it bound is published in
+/// `agent-instance.json` — that is what lets an address-less client discover
+/// it. The file is read while the Agent is serving.
+#[test]
+fn the_bound_address_is_published_in_the_instance_metadata() {
+    run_case("metadata-address");
+}
+
 #[test]
 fn occupied_instance_never_initializes_a_second_store() {
     run_case("locked");
@@ -520,6 +528,21 @@ fn service_fixture() {
             let client = async {
                 let ready = ready_rx.await.context("service never announced ready")?;
                 assert_eq!(ready, expected);
+                if case == "metadata-address" {
+                    let AgentEndpoint::Tcp(address) = &ready.endpoint else {
+                        anyhow::bail!("the metadata case binds TCP, got {:?}", ready.endpoint);
+                    };
+                    assert_ne!(address.port(), 0, "the assigned port is the published one");
+                    let metadata: serde_json::Value = serde_json::from_slice(&std::fs::read(
+                        root.join("agent").join("agent-instance.json"),
+                    )?)?;
+                    assert_eq!(
+                        metadata["grpcAddr"],
+                        serde_json::json!(address.to_string()),
+                        "the published address is the bound one: {metadata}"
+                    );
+                    assert_eq!(metadata["pid"], serde_json::json!(std::process::id()));
+                }
                 verify_rpc(
                     &ready.endpoint,
                     &ready.agent_instance_id,

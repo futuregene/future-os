@@ -1979,6 +1979,7 @@ dependencies = [
  "base64 0.23.1",
  "chrono",
  "dirs",
+ "future-http",
  "future-logging",
  "future-rpc",
  "futures",
@@ -1989,7 +1990,6 @@ dependencies = [
  "prost-build",
  "reqwest",
  "rustls",
- "rustls-platform-verifier",
  "serde",
  "serde_json",
  "sha1 0.10.7",
@@ -2174,8 +2174,12 @@ dependencies = [
  "rand 0.8.8",
  "reqwest",
  "rustls",
+ "rustls-platform-verifier",
  "tempfile",
+ "thiserror 2.0.21",
  "tokio",
+ "tracing",
+ "webpki-roots 1.0.12",
 ]
 
 [[package]]
