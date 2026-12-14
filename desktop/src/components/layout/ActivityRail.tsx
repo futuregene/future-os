@@ -26,6 +26,7 @@ import {
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useCommand } from "../../features/keyboard/commands";
+import { PANELS_GLYPH } from "../../features/panels/panelIcons";
 import { archivedRemoteShelves, filterArchivedRemoteShelves, groupMergedRows, mergeConversations, rowKey } from "../../features/remote-peer/mergeConversations";
 import { PeerIconGlyph } from "../../features/remote-peer/PeerIconGlyph";
 import { peerCanArchive, peersDotState } from "../../features/remote-peer/peerStatus";
@@ -33,7 +34,6 @@ import { RemoteWorkspaceMenu } from "../../features/remote-peer/RemoteWorkspaceM
 import { SkillIntroBubble } from "../../features/skills/SkillIntroBubble";
 import { listInstalledSkills } from "../../integrations/skills/skillsClient";
 import { openPath } from "../../integrations/storage/files";
-import { PANELS_GLYPH } from "../../features/panels/panelIcons";
 import { cn } from "../../lib/cn";
 import { formatMessageTimestamp } from "../../lib/date";
 import { onFutureEvent } from "../../lib/futureEvents";

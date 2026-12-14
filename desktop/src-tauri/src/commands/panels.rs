@@ -16,19 +16,22 @@ pub async fn panels_list() -> Result<future_host::panels::PanelsSnapshot, AppErr
 /// it from the URL fragment so a panel opened while the app is dark stays dark.
 #[tauri::command]
 pub async fn panels_open(id: String, theme: Option<String>) -> Result<String, AppError> {
-    blocking(move || future_host::panels::server::open(&id, theme.as_deref())).await?
+    blocking(move || future_host::panels::server::open(&id, theme.as_deref()))
+        .await?
         .map_err(AppError::from)
 }
 
 #[tauri::command]
 pub async fn panels_set_pinned(id: String, pinned: bool) -> Result<(), AppError> {
-    blocking(move || future_host::panels::set_pinned(&id, pinned)).await?
+    blocking(move || future_host::panels::set_pinned(&id, pinned))
+        .await?
         .map_err(AppError::from)
 }
 
 #[tauri::command]
 pub async fn panels_restart() -> Result<future_host::panels::server::ServerInfo, AppError> {
-    blocking(future_host::panels::server::restart).await?
+    blocking(future_host::panels::server::restart)
+        .await?
         .map_err(AppError::from)
 }
 
