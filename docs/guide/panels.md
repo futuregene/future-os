@@ -74,9 +74,15 @@ already scopes access.
 
 **Lifetime.** The desktop starts it lazily (first panel open) and passes
 `--watch-parent`, so the service exits when the app's stdin pipe closes — no
-orphan process after a crash. `.state/server.json` carries the pid, port and
-control token, so a second client (the CLI, a second window) reuses a healthy
-service instead of starting another. `future panel serve` runs the same runtime
+orphan process after a crash. The CLI is the opposite case: `future panel open`
+prints a URL and returns, and a person opens that URL later, so it starts the
+host detached (no `--watch-parent`) and the service lives until it is closed
+(the desktop's stop/restart, or ending the pid recorded in `.state/server.json`).
+`.state/server.json` carries the pid, port and control token, so a second client
+(the CLI, a second window) reuses a healthy service instead of starting another.
+The host deletes that file when it exits, and only while the pid in it is still
+its own; any client that reads a record naming a dead service drops it too, so a
+stale pointer never survives on disk. `future panel serve` runs the same runtime
 in the foreground for debugging.
 
 **Reloading.** Static files are read per request with `no-cache`. A backend is

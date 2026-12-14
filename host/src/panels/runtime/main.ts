@@ -20,7 +20,7 @@
 
 import { createServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { createReadStream } from "node:fs";
+import { createReadStream, readFileSync, unlinkSync } from "node:fs";
 import { mkdir, readFile, realpath, stat } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
 import { extname, join, resolve, sep } from "node:path";
@@ -572,9 +572,33 @@ server.listen(PORT, "127.0.0.1", () => {
   process.stdout.write(`${JSON.stringify({ event: "ready", port, pid: process.pid })}\n`);
 });
 
+// The supervisor reads the ready line from stdout and drains everything after
+// it. A client that goes away — the CLI that printed a URL, or an app that
+// crashed — closes that pipe, and an unhandled EPIPE on the next log line would
+// take the whole service down with it. Losing the reader is not a failure of
+// the host, so the writes become no-ops instead.
+process.stdout.on("error", () => {});
+process.stderr.on("error", () => {});
+
 function shutdown(): void {
+  forgetStateFile();
   server.close(() => process.exit(0));
   setTimeout(() => process.exit(0), 1500).unref();
+}
+
+/// The supervisor keeps `.state/server.json` so the next client reuses this
+/// process instead of starting another. Once this process stops, the file only
+/// points at a dead port: `future panel list` would report a service that no
+/// longer answers. Remove it — but only when it still names this process, since
+/// a newer host may have replaced it already.
+function forgetStateFile(): void {
+  const path = join(HOME, ".state", "server.json");
+  try {
+    const state = JSON.parse(readFileSync(path, "utf8")) as { pid?: number };
+    if (state.pid === process.pid) unlinkSync(path);
+  } catch {
+    // Absent, or half-written by a client that is about to replace it.
+  }
 }
 
 process.on("SIGTERM", shutdown);

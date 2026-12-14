@@ -1387,7 +1387,10 @@ Usage:
 
 Starts the shared panel service if it is not running and prints a URL carrying a
 short-lived session token. Open it in any browser to work on the panel outside
-the desktop app. The desktop app uses the same endpoint."#;
+the desktop app. One service hosts every panel, and it keeps running after this
+command returns, so the printed URL still answers when you paste it later;
+`future panel list` says whether it is up. `future panel serve` runs the same
+runtime in the foreground instead."#;
 
 pub const PANEL_SERVE_HELP: &str = r#"future panel serve — run the panel service in the foreground
 

@@ -459,14 +459,14 @@ impl Supervisor {
         }
         // Another process (usually the desktop) may already serve this panel
         // root. Reuse it when its state file names a healthy service.
-        if let Some((info, token)) = read_state(root) {
-            if health_with(&info.url, &token).is_ok() {
-                self.info = Some(info.clone());
-                self.token = token;
+        if let Some(recorded) = read_state(root) {
+            if health_with(&recorded.info.url, &recorded.token).is_ok() {
+                self.info = Some(recorded.info.clone());
+                self.token = recorded.token;
                 self.log_path = log_path(root);
-                return Ok((info, false));
+                return Ok((recorded.info, false));
             }
-            let _ = std::fs::remove_file(state_path(root));
+            forget_state(root, &recorded.raw);
         }
         let info = self.start(root, watch_parent)?;
         Ok((info, true))
@@ -614,19 +614,39 @@ struct StateFile {
     token: String,
 }
 
-fn read_state(root: &Path) -> Option<(ServerInfo, String)> {
+/// A readable `server.json` and the bytes it was read from. Keeping the bytes
+/// lets a client drop a state file it has proved stale without deleting one
+/// another process wrote in between.
+struct RecordedState {
+    raw: String,
+    info: ServerInfo,
+    token: String,
+}
+
+fn read_state(root: &Path) -> Option<RecordedState> {
     let raw = std::fs::read_to_string(state_path(root)).ok()?;
     let state: StateFile = serde_json::from_str(&raw).ok()?;
     if state.port == 0 || state.token.is_empty() {
         return None;
     }
-    Some((
-        ServerInfo {
+    Some(RecordedState {
+        raw,
+        info: ServerInfo {
             url: format!("http://127.0.0.1:{}", state.port),
             port: state.port,
         },
-        state.token,
-    ))
+        token: state.token,
+    })
+}
+
+/// Drop a state file that names a service nobody answers for, but only while it
+/// is still the file that was read: the next client must find a clean slate
+/// instead of inheriting a dead port, and must never delete a fresh record.
+fn forget_state(root: &Path, stale: &str) {
+    let path = state_path(root);
+    if std::fs::read_to_string(&path).ok().as_deref() == Some(stale) {
+        let _ = std::fs::remove_file(path);
+    }
 }
 
 /// Start the service if it is not running. `watch_parent` ties the child to this
@@ -679,37 +699,81 @@ pub fn health() -> Result<Value, String> {
 /// "no live server"; `Some(Err(..))` means it is there but not answering.
 pub fn running_health() -> Option<Result<Value, String>> {
     let mut guard = supervisor().lock().unwrap();
-    let info = if guard.child.is_some() {
+    if guard.child.is_some() {
         if !guard.alive() {
             return None;
         }
-        guard.info.clone()
-    } else {
-        let root = manifest::root();
-        let (info, token) = read_state(&root)?;
-        guard.info = Some(info.clone());
-        guard.token = token;
-        Some(info)
-    };
-    let info = info?;
-    Some(health_with(&info.url, &guard.token))
+        let info = guard.info.clone()?;
+        return Some(health_with(&info.url, &guard.token));
+    }
+    let root = manifest::root();
+    let recorded = read_state(&root)?;
+    match health_with(&recorded.info.url, &recorded.token) {
+        Ok(value) => {
+            guard.info = Some(recorded.info);
+            guard.token = recorded.token;
+            Some(Ok(value))
+        }
+        Err(error) => {
+            // The file names a service that is gone. Prune it here too, so
+            // `future panel list` and `future panel doctor` heal the same way
+            // a start does, instead of leaving the next reader a dead port.
+            forget_state(&root, &recorded.raw);
+            Some(Err(error))
+        }
+    }
 }
 
+/// Mint a session against the service, starting it if needed.
+///
+/// This process keeps the host alive, which is what the desktop wants: the
+/// service exits with the app's stdin, so a crash leaves no orphan. A caller
+/// that prints a URL for later use wants [`session_detached`] instead.
 pub fn session(id: &str) -> Result<(String, String), String> {
+    session_with(true, id)
+}
+
+/// Mint a session against a host that outlives this process.
+///
+/// `future panel open` prints a URL and returns; the browser that follows it
+/// has to find a live service, so the host cannot die with the CLI's stdin.
+fn session_detached(id: &str) -> Result<(String, String), String> {
+    session_with(false, id)
+}
+
+fn session_with(watch_parent: bool, id: &str) -> Result<(String, String), String> {
     if !manifest::valid_id(id) {
         return Err(format!("invalid panel id {id:?}"));
     }
     let root = manifest::root();
     manifest::load(&root, id).map_err(|error| format!("{id}: {error}"))?;
     let mut guard = supervisor().lock().unwrap();
-    let (info, _) = guard.ensure(&root, true)?;
+    let (info, _) = guard.ensure(&root, watch_parent)?;
     let token = mint_with(&info.url, &guard.token, id)?;
     Ok((info.url, token))
 }
 
 pub fn open(id: &str, theme: Option<&str>) -> Result<String, String> {
+    open_with(false, id, theme)
+}
+
+/// The URL `future panel open` prints.
+///
+/// Same service, same token, one difference: a person opens the printed URL
+/// after the command has returned, so the host it starts is detached from this
+/// process — the desktop keeps [`open`], whose `--watch-parent` tie leaves no
+/// orphan behind when the app crashes.
+pub fn open_detached(id: &str, theme: Option<&str>) -> Result<String, String> {
+    open_with(true, id, theme)
+}
+
+fn open_with(detached: bool, id: &str, theme: Option<&str>) -> Result<String, String> {
     let root = manifest::root();
-    let (url, token) = session(id)?;
+    let (url, token) = if detached {
+        session_detached(id)?
+    } else {
+        session(id)?
+    };
     let _ = state::touch(&root, id);
     let theme = match theme {
         Some("dark") => "&__theme=dark",
