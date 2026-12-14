@@ -41,6 +41,10 @@ pub struct GetStatePayload {
     pub context_window: i64,
     pub context_tokens: i64,
     pub context_percent: f64,
+    /// Last successful Future platform catalogue fetch (Unix seconds). Absent
+    /// when no catalogue has ever landed or when talking to an older agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catalogue_fetched_at: Option<u64>,
     pub usage: crate::message::SessionUsage,
     pub permission_level: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -347,6 +351,7 @@ mod tests {
             context_window: 200_000,
             context_tokens: 10,
             context_percent: 0.5,
+            catalogue_fetched_at: None,
             usage: crate::message::SessionUsage {
                 input_tokens: 1,
                 output_tokens: 2,
@@ -586,6 +591,7 @@ mod tests {
             context_window: 200_000,
             context_tokens: 10,
             context_percent: 0.5,
+            catalogue_fetched_at: None,
             usage: crate::message::SessionUsage {
                 input_tokens: 1,
                 output_tokens: 2,

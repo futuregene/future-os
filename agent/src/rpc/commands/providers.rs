@@ -289,6 +289,7 @@ pub(crate) fn list_models_response(
         "models": payload_models,
         "defaultModel": effective_default,
         "isScoped": false,
+        "catalogueFetchedAt": crate::models::future_catalogue_fetched_at(),
     });
     if include_builtin_providers {
         // Catalog summaries so clients (GUI Providers page) can fetch the

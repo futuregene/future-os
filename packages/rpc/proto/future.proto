@@ -659,6 +659,9 @@ message ListModelsResponse {
   // Built-in provider catalog summary, keyed by provider id; present only
   // when the command set include_builtin_providers.
   map<string, BuiltinProvider> builtin_providers = 4;
+  // Last successful Future catalogue fetch, Unix seconds; absent before the
+  // first successful fetch or on an older agent.
+  optional uint64 catalogue_fetched_at = 5;
 }
 
 message ModelEntry {
@@ -1165,6 +1168,10 @@ message SessionState {
   // tell a writable session from a wedged one without asking. A typed
   // get_state carries no JSON fallback: a field missing here is silently lost.
   optional string event_journal_error = 45;
+
+  // Last successful Future catalogue fetch, Unix seconds. Optional so a typed
+  // get_state can distinguish "no fetch has landed" from an older agent.
+  optional uint64 catalogue_fetched_at = 46;
 }
 
 message SessionUsage {

@@ -75,6 +75,7 @@ pub(crate) fn get_state_to_proto(p: &GetStatePayload) -> proto::SessionState {
         context_tokens: p.context_tokens,
         context_window: p.context_window,
         context_percent: p.context_percent,
+        catalogue_fetched_at: p.catalogue_fetched_at,
         image_support: p.image_support,
         usage: Some(proto::SessionUsage {
             input_tokens: p.usage.input_tokens,
@@ -631,6 +632,7 @@ fn list_models(data: &Value) -> Option<proto::ListModelsResponse> {
         models: payload.models.iter().map(model_entry_to_proto).collect(),
         default_model: payload.default_model,
         is_scoped: payload.is_scoped,
+        catalogue_fetched_at: payload.catalogue_fetched_at,
         builtin_providers: payload
             .builtin_providers
             .unwrap_or_default()
