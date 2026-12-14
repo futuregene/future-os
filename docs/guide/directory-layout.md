@@ -101,8 +101,13 @@ vars:
   changing only the TCP port does not bypass the lock.
 - `agent-instance.json` — readable process identity for installer diagnostics
   (PID, host name, executable path, FutureOS home and, on Windows, process
-  creation time). It may remain after a crash; the operating-system lock is
-  authoritative. When the lock conflicts, the Agent reports the owning PID,
+  creation time), plus `grpcAddr`: the address the Agent actually bound, written
+  once the listener is up (`127.0.0.1:50051` for a TCP Agent, `unix://…` for the
+  per-user endpoint). It may remain after a crash; the operating-system lock is
+  authoritative. `auto` discovery reads `grpcAddr` first and only then tries the
+  per-user endpoint, which is how a CLI finds a TCP Agent at all — a TCP Agent
+  creates no socket. An explicit `FUTURE_AGENT_GRPC_ADDR` is used alone. When the
+  lock conflicts, the Agent reports the owning PID,
   host and executable — and whether that host is reachable from here — with
   the command to stop it or to run beside it via `FUTURE_HOME` (essential on
   shared-home hosts such as HPC clusters, where the conflicting Agent runs

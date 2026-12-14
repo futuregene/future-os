@@ -48,7 +48,7 @@ impl InstanceFile {
             }
         };
         Ok(InstanceGuard {
-            _metadata: metadata,
+            metadata,
             _guard: guard,
         })
     }
@@ -57,11 +57,46 @@ impl InstanceFile {
 /// Metadata drops before the lock guard; the borrowed file owner drops last.
 /// No allocation is leaked, and callers cannot return the guard from its scope.
 pub(super) struct InstanceGuard<'lock> {
-    _metadata: Option<InstanceMetadata>,
+    metadata: Option<InstanceMetadata>,
     _guard: fd_lock::RwLockWriteGuard<'lock, File>,
 }
 
+impl InstanceGuard<'_> {
+    /// Publish the address this Agent actually bound.
+    ///
+    /// A TCP Agent binds no local endpoint, so a client that only knows the
+    /// FutureOS home has nothing to connect to unless the address is written
+    /// down here. Advisory like the rest of the file: a failure is logged and
+    /// discovery falls back to the per-user endpoint.
+    pub(super) fn publish_endpoint(&self, endpoint: &str) {
+        let Some(metadata) = &self.metadata else {
+            return;
+        };
+        if let Err(error) = metadata.publish_endpoint(endpoint) {
+            tracing::warn!(event = "publish", error = %error, "Future Agent: could not publish the listening address: {error}");
+        }
+    }
+}
+
 struct InstanceMetadata(PathBuf);
+
+impl InstanceMetadata {
+    /// Record the bound endpoint in the file this guard owns.
+    ///
+    /// A read-modify-write keeps the identity fields (`pid`, `executable`,
+    /// `host`, the Windows creation time) that were published at acquire time;
+    /// this process is the only writer while it holds the lock.
+    fn publish_endpoint(&self, endpoint: &str) -> Result<()> {
+        let mut metadata: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(&self.0).with_context(|| format!("read {}", self.0.display()))?,
+        )
+        .with_context(|| format!("parse {}", self.0.display()))?;
+        metadata["grpcAddr"] = serde_json::json!(endpoint);
+        std::fs::write(&self.0, serde_json::to_vec(&metadata)?)
+            .with_context(|| format!("write {}", self.0.display()))?;
+        Ok(())
+    }
+}
 
 impl Drop for InstanceMetadata {
     fn drop(&mut self) {
@@ -164,6 +199,30 @@ mod tests {
     }
 
     #[test]
+    fn publishing_the_bound_address_keeps_the_owner_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let lock_path = dir.path().join("agent-instance.lock");
+        let mut file = InstanceFile::open(lock_path).unwrap();
+        let guard = file.acquire(dir.path()).unwrap();
+        guard.publish_endpoint("127.0.0.1:50051");
+        let path = dir.path().join("agent-instance.json");
+        let value: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(value["grpcAddr"], "127.0.0.1:50051");
+        // The identity published at acquire time survives the update: a client
+        // about to start an Agent still learns who holds the lock.
+        assert_eq!(value["pid"], std::process::id());
+        assert_eq!(value["futureHome"], dir.path().to_string_lossy().as_ref());
+        assert!(value["host"].as_str().is_some_and(|host| !host.is_empty()));
+        // A later bind (an Agent that restarted its listener) replaces it.
+        guard.publish_endpoint("unix:///tmp/agent.sock");
+        let value: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(value["grpcAddr"], "unix:///tmp/agent.sock");
+        assert_eq!(value["pid"], std::process::id());
+    }
+
+    #[test]
     fn agent_instance_metadata_is_separate_and_removed_before_unlock() {
         let dir = tempfile::tempdir().unwrap();
         let lock_path = dir.path().join("agent-instance.lock");
@@ -182,7 +241,7 @@ mod tests {
         #[cfg(windows)]
         assert!(value["startTimeFiletime"].as_u64().is_some());
         // Explicitly drop advisory metadata while the authoritative lock lives.
-        drop(guard._metadata);
+        drop(guard.metadata);
         assert!(!path.exists());
         let mut second = InstanceFile::open(lock_path).unwrap();
         assert!(second.acquire(dir.path()).is_err());

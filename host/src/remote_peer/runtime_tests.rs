@@ -2048,6 +2048,147 @@ async fn a_refused_grant_ends_its_generation_instead_of_looping() {
     teardown(&fx.pair_id).await;
 }
 
+/// A grant the relay refuses is replaced by a fresh mint, and the link comes
+/// back with no restart and no user action.
+///
+/// The other half of `a_refused_grant_ends_its_generation_instead_of_looping`:
+/// bounding the retries is right, but the 2026-12-14 desktop log showed that
+/// ending the generation was *all* that happened. The relay closed the socket
+/// whose grant expired, `async-nats` presented the same lapsed JWT and reported
+/// `max reconnection attempts reached (attempts=2, max_reconnects=1)`, and the
+/// client went silent while `future remote status` still said it was serving.
+/// The stored expiry still looked live (the relay ended the grant before our
+/// copy said it would), so no pre-emptive rotation was due and nothing else ever
+/// asked for a mint — the refusal itself has to. Reverting the renewal makes
+/// this test fail with the host still disconnected and no replacement grant
+/// presented.
+#[tokio::test]
+async fn a_refused_grant_is_renewed_and_the_link_comes_back() {
+    let (_home, fx) = start("peer-rt-refused-grant-renewed").await;
+    let desktop_id = fx.paired.creds.desktop_id.clone();
+    let old_jwt = fx.paired.creds.user_jwt.clone();
+    let (emitter, _seen) = counting_emitter();
+    connect_with_emitter(&desktop_id, Some(emitter))
+        .await
+        .expect("connect");
+    assert_eq!(fx.nats.jwt_attempts(&old_jwt), 1);
+    // The stored grant is comfortably inside its lifetime, so the renewal this
+    // test proves cannot come from `needs_refresh`: only the refusal can ask.
+    assert!(
+        fx.paired.creds.jwt_expires_at > crate::remote::test_support::now_secs() + 60,
+        "the fixture grant must not be inside the refresh window"
+    );
+
+    // The relay ends the socket that grant authorized and refuses it from now
+    // on; the platform answers the renewal with a *different* grant. A payload
+    // minted in the same second is the same string, which a revoked grant would
+    // refuse again and this test would read as "no recovery".
+    let replacement =
+        crate::remote::test_support::jwt(crate::remote::test_support::now_secs() + 7_200);
+    assert_ne!(replacement, old_jwt);
+    fx.platform.push(
+        "/client/v1/remote/auth/token",
+        200,
+        json!({
+            "user_jwt": replacement,
+            "nats_url": fx.nats.url(),
+            "nats_ws_url": fx.nats.url().replace("nats://", "ws://"),
+        }),
+    );
+    fx.nats.revoke_jwt(&old_jwt);
+    fx.nats.expire_jwt(&old_jwt);
+
+    // The link comes back under the *renewed* grant, not the refused one.
+    wait_for("the renewed grant was never presented", || {
+        fx.nats.jwt_attempts(&replacement) >= 1
+    })
+    .await;
+    wait_for("the link did not come back after the renewal", || {
+        futures::executor::block_on(async {
+            find(&list().await.expect("list"), &desktop_id).connected
+        })
+    })
+    .await;
+    assert_eq!(
+        fx.nats.presented_jwts().last().map(String::as_str),
+        Some(replacement.as_str()),
+        "the live connection presents the renewed grant"
+    );
+
+    // The renewal is persisted, so a restart presents it instead of minting
+    // again from a grant the relay has already thrown away.
+    let stored = creds::load().expect("the peer book reads");
+    let record = stored
+        .peers
+        .iter()
+        .find(|peer| peer.creds.desktop_id == desktop_id)
+        .expect("the paired host is in the book");
+    assert_eq!(
+        record.creds.user_jwt, replacement,
+        "the renewed grant must be what the next launch presents"
+    );
+
+    // And the superseded grant is not presented again after the renewal, which
+    // is what the library's own reconnect loop would have kept doing.
+    let refused_attempts = fx.nats.jwt_attempts(&old_jwt);
+    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+    assert_eq!(
+        fx.nats.jwt_attempts(&old_jwt),
+        refused_attempts,
+        "the grant the relay refused is still being presented"
+    );
+
+    teardown(&fx.pair_id).await;
+}
+
+/// The stored grant can be dead before this process ever presents it: the relay
+/// ended it while the app was closed, or another client of the same pairing
+/// rotated it away. That is the *first* connect, so no supervisor exists yet to
+/// renew anything — `connect_attempt` has to, or the user is told to re-pair a
+/// device whose pairing is fine.
+///
+/// This is the half a recovery loop cannot cover: `should_retry_connect` does
+/// not schedule a retry for an authorization verdict, precisely because the
+/// renewal is supposed to have happened inside the attempt. Reverting it leaves
+/// this test failing on the connect with no replacement grant presented.
+#[tokio::test]
+async fn a_stored_grant_the_relay_has_already_refused_is_renewed_on_connect() {
+    let (_home, fx) = start("peer-rt-stored-grant-refused").await;
+    let desktop_id = fx.paired.creds.desktop_id.clone();
+    let old_jwt = fx.paired.creds.user_jwt.clone();
+    let replacement =
+        crate::remote::test_support::jwt(crate::remote::test_support::now_secs() + 7_200);
+    assert_ne!(replacement, old_jwt);
+    // The relay refuses the grant on disk before this process presents anything,
+    // and the platform answers the renewal with a grant it has not seen.
+    fx.nats.revoke_jwt(&old_jwt);
+    fx.platform.push(
+        "/client/v1/remote/auth/token",
+        200,
+        json!({
+            "user_jwt": replacement,
+            "nats_url": fx.nats.url(),
+            "nats_ws_url": fx.nats.url().replace("nats://", "ws://"),
+        }),
+    );
+
+    connect_with_emitter(&desktop_id, Some(counting_emitter().0))
+        .await
+        .expect("the connect renews the refused grant instead of failing");
+    assert_eq!(
+        fx.nats.jwt_attempts(&old_jwt),
+        1,
+        "the grant the relay refused is presented once, not retried"
+    );
+    assert_eq!(
+        fx.nats.presented_jwts().last().map(String::as_str),
+        Some(replacement.as_str()),
+        "the live connection presents the renewed grant"
+    );
+
+    teardown(&fx.pair_id).await;
+}
+
 /// A live generation is rotated before its grant lapses.
 ///
 /// The socket can only reconnect with the JWT it was opened with, so a

@@ -92,13 +92,16 @@ pub fn start_logging() -> Result<future_logging::FileGuard, crate::Error> {
             "standard-stream log unavailable; missing streams use the null device"
         );
     }
-    report(&format!(
-        "host starting version={} pid={} mode={} log={}",
-        crate::build_info::VERSION,
-        std::process::id(),
-        std::env::var("FUTURE_DESKTOP_AGENT_MODE").unwrap_or_else(|_| "auto".into()),
-        path.display()
-    ));
+    report(
+        future_remote_protocol::diagnostics::Level::Info,
+        &format!(
+            "host starting version={} pid={} mode={} log={}",
+            crate::build_info::VERSION,
+            std::process::id(),
+            std::env::var("FUTURE_DESKTOP_AGENT_MODE").unwrap_or_else(|_| "auto".into()),
+            path.display()
+        ),
+    );
     // The budget `prepare_process_for` set before this log existed. A refused
     // raise is a warning because the launch then runs on the limit it inherited
     // and will report a descriptor ceiling as a store error later.
@@ -121,8 +124,19 @@ pub fn log_file_path() -> std::path::PathBuf {
         .path(&future_rpc::home::future_home())
 }
 
-pub fn report(message: &str) {
-    tracing::info!(event = "host_report", message);
+/// How loud a [`report`] line is, re-exported because [`report`] takes it and
+/// an entry point that reports (the CLI's `future host`) does not depend on the
+/// remote protocol itself.
+pub use future_remote_protocol::diagnostics::Level;
+
+pub fn report(level: Level, message: &str) {
+    // `host_report` is the event every remote line already carried; the level is
+    // what separates the ones a reader has to act on (a link that is stuck and
+    // says how to unstick it) from the narration of a retry in progress.
+    match level {
+        Level::Info => tracing::info!(event = "host_report", message),
+        Level::Warn => tracing::warn!(event = "host_report", message),
+    }
 }
 
 /// Path of the copy holding the previous run's tail: `desktop.prev.log` beside
@@ -398,6 +412,14 @@ mod tests {
             log.contains("remote: bridge diagnostic on a dead stderr"),
             "the remote stack's diagnostics must reach the host log: {log}"
         );
+        let warning = log
+            .lines()
+            .find(|line| line.contains("remote: a warning on a dead stderr"))
+            .expect("the remote warning must reach the host log");
+        assert!(
+            warning.contains("\"level\":\"WARN\""),
+            "a line saying how to recover has to be a WARN record, not INFO: {warning}"
+        );
         // Streamed model content is terminal output, separate from diagnostics.
         assert!(
             !log.contains("[output] streamed delta"),
@@ -466,7 +488,10 @@ mod tests {
         // left behind.
         let _armed = crate::crash_log::ReportingArmed::arm();
         let _logging = start_logging().expect("the host log opens");
-        report("the terminal is gone");
+        report(
+            future_remote_protocol::diagnostics::Level::Info,
+            "the terminal is gone",
+        );
         // Every remaining writer in the process, in the shape it has in the
         // host: `crate::console::*` is what a file imports over the prelude,
         // and `eprintln_mirror` is the Agent run loop's streaming path.
@@ -476,6 +501,10 @@ mod tests {
         // What the bridge and the client role report, in the shape their crates
         // use: no terminal, and the line must still reach this file.
         future_remote_protocol::remote_log!("remote: bridge diagnostic on a dead stderr");
+        // A line a reader has to act on is a WARN record, not INFO: that is what
+        // separates "this link is stuck, here is how to unstick it" from the
+        // narration of a retry that is still making progress.
+        future_remote_protocol::remote_warn!("remote: a warning on a dead stderr");
         tracing::info!("a tracing row with no terminal");
     }
 }

@@ -353,9 +353,11 @@ pub fn reconnect_attempt_budget() -> usize {
 /// Three conditions, all necessary, and each has a distinct reason:
 ///
 /// * **Transient** (`AppError::RemoteTransport`) — the network is the problem and
-///   a retry can help. An `AppError::RemoteAuthorization` is a rejected
-///   credential: retrying it forever repairs nothing (that variant's own doc
-///   says so), and it would also hide a re-pair the user has to do.
+///   a retry can help. An `AppError::RemoteAuthorization` is not scheduled here
+///   because it is not a retry decision at all: [`should_renew_on_refusal`] has
+///   already replaced the grant once by the time this sees the error, and a
+///   refusal that survives a *fresh* grant is a verdict on the pairing —
+///   retrying it would hide the re-pair the user has to do.
 /// * **Not user-stopped** — a host the user disconnected must stay disconnected.
 ///   The stop is only cleared by a successful connect, so if a retry were allowed
 ///   to run here it would resurrect the link the user just closed.
@@ -368,6 +370,77 @@ pub fn should_retry_connect(
     already_retrying: bool,
 ) -> bool {
     matches!(error, crate::Error::RemoteTransport(_)) && !user_stopped && !already_retrying
+}
+
+/// Whether a refused credential is worth one renewal before it is believed.
+///
+/// A relay says `authorization violation` for two faults that are
+/// indistinguishable on the wire: the grant lapsed (or was rotated away by
+/// another client of the same pairing) — which a fresh mint repairs — and the
+/// pairing itself was revoked, which nothing does. Both share one answer only
+/// because a renewal is the single cheap question that separates them.
+///
+/// This is the 2026-12-14 shape: the relay closed the socket whose grant
+/// expired, `async-nats` presented the same lapsed JWT once, the budget line
+/// followed (`max reconnection attempts reached`), and the client then treated
+/// the refusal as final — no mint, no reconnect, and no line saying so. A
+/// refusal is a verdict on the *credential*, so the credential is replaced and
+/// the attempt repeated exactly once — [`Client::connect_attempt`] owns both
+/// halves, so what bounds it is the shape of that function rather than a flag
+/// here — and a fresh grant that is refused too is a verdict on the pairing.
+pub fn should_renew_on_refusal(error: &crate::Error) -> bool {
+    matches!(error, crate::Error::RemoteAuthorization(_))
+}
+
+/// The wait before the next attempt after the `failures`-th consecutive
+/// *refusal* of a renewed credential.
+///
+/// A separate ladder from [`RECONNECT_DELAYS_SECS`] on purpose: a refusal is
+/// answered by minting, and a mint is a platform round trip, so it must not ride
+/// the network schedule's 1-30 s rungs. It starts above the ordinary first delay
+/// (a mint takes a moment, and the relay's own cache may need one too) and stops
+/// at ten minutes, which is what keeps a permanently refused pairing from
+/// costing more than a handful of requests per hour on a laptop.
+///
+/// It never reaches "gave up": the last two rungs are the same length, so a
+/// refusal that no mint repairs stays a slow retry with a warning beside it
+/// rather than silence.
+const REFUSAL_DELAYS_SECS: &[u64] = &[5, 15, 60, 300, 600];
+
+/// How many consecutive refusals have to happen before the warning is said.
+///
+/// The first four rungs are a relay cache catching up or a platform having a bad
+/// minute; from the fifth (ten minutes of mints) the reader deserves to be told
+/// rather than left with a log that simply stopped.
+const REFUSALS_BEFORE_WARNING: usize = 5;
+
+/// The rung of the refusal ladder for the `failures`-th consecutive refusal.
+fn refusal_rung_secs(failures: usize) -> u64 {
+    REFUSAL_DELAYS_SECS[failures
+        .saturating_sub(1)
+        .min(REFUSAL_DELAYS_SECS.len() - 1)]
+}
+
+fn refusal_delay(failures: usize) -> std::time::Duration {
+    std::time::Duration::from_secs_f64(
+        delay_unit().as_secs_f64() * refusal_rung_secs(failures) as f64,
+    )
+}
+
+/// The line said once renewing a refused credential has stopped helping.
+///
+/// Saying it is the difference between a link that keeps retrying and one that
+/// silently gave up: the reader is told what failed, how often it will be tried,
+/// and the one action that ends it. A `return` used to happen here instead — with
+/// no line at all — so a client that had given up looked exactly like one that
+/// was reconnecting (2026-12-14).
+fn refusal_warning(desktop_id: &str, refusals: usize, error: &crate::Error) -> String {
+    format!(
+        "remote_peer: the relay refused the credential for {desktop_id} and it has \
+         not been replaced after {refusals} attempts ({error}); retrying every {}s \
+         — re-pair this device if it stays refused",
+        refusal_rung_secs(refusals)
+    )
 }
 
 /// What a failed reconnect attempt says, with identical repeats folded.
@@ -1786,7 +1859,69 @@ impl Client {
         self.start_rotation_worker();
         self.connect_attempt(desktop_id, emitter, true).await
     }
+    /// Connect once, renewing the stored grant first if the relay refuses it.
+    ///
+    /// A refusal is a verdict on the *credential*, not necessarily on the
+    /// pairing: the relay can close a socket whose grant just lapsed, or refuse
+    /// one another client of the same pairing rotated away. Both are repaired by
+    /// a fresh mint, so exactly one renewal is tried and the connect repeated —
+    /// see [`should_renew_on_refusal`] for why this is not a retry of the same
+    /// bytes, and why it stops at one.
+    ///
+    /// The renewal's own failure rides with the refusal rather than replacing
+    /// it: a mint that fails while the relay's verdict is still on the table is
+    /// not a network fault to retry with the same bytes — it is the same refusal
+    /// plus a platform that did not answer. Reported alone (as it was before
+    /// 2026-12-14), the supervisor classified it as transport, the budget bought
+    /// another connect, and that connect presented the grant the relay had just
+    /// refused, again and again.
     async fn connect_attempt(
+        &self,
+        desktop_id: &str,
+        emitter: Option<Emitter>,
+        replace_supervisor: bool,
+    ) -> Result<PeerSummary, crate::Error> {
+        match self
+            .connect_once(desktop_id, emitter.clone(), replace_supervisor)
+            .await
+        {
+            Err(refusal) if should_renew_on_refusal(&refusal) => {
+                let verdict = refusal.to_string();
+                self.renew_refused_grant(desktop_id)
+                    .await
+                    .map_err(|error| {
+                        crate::Error::RemoteAuthorization(format!(
+                            "{verdict}; renewing it failed: {error}"
+                        ))
+                    })?;
+                future_remote_protocol::remote_log!(
+                    "remote_peer: the relay refused the credential for {desktop_id}; \
+                     renewed it and reconnecting"
+                );
+                self.connect_once(desktop_id, emitter, replace_supervisor)
+                    .await
+            }
+            other => other,
+        }
+    }
+    /// Mint a new grant after the relay refused the one on disk, and persist it.
+    ///
+    /// Deliberately *not* gated on [`PeerCreds::needs_refresh`]: a refusal is
+    /// stronger evidence than the recorded expiry, because the two disagree
+    /// exactly when this path matters — the relay ended the grant before our
+    /// copy said it would, or the platform rotated it away for another client.
+    /// A store another writer already moved on answers `false` from
+    /// `update_credentials`, which is not a failure: the connect that follows
+    /// presents whatever grant is on disk, and that is the newer one.
+    async fn renew_refused_grant(&self, desktop_id: &str) -> Result<(), crate::Error> {
+        let creds = self.stored_creds(desktop_id)?;
+        let fresh = self.while_running(self.inner.host.refresh(&creds)).await?;
+        let _ = self.inner.host.update_credentials(&creds, &fresh)?;
+        Ok(())
+    }
+    /// One connect attempt, with the renewal [`Client::connect_attempt`] owns
+    /// moved out so the refusal path can repeat exactly this and nothing else.
+    async fn connect_once(
         &self,
         desktop_id: &str,
         emitter: Option<Emitter>,
@@ -2369,11 +2504,34 @@ impl Client {
     pub fn spawn_supervisor(&self, desktop_id: String, emitter: Option<Emitter>) -> TaskHandle {
         let client = self.clone();
         self.spawn(async move {
+            /// What one iteration did, so the loop can tell a connect that came
+            /// back from a mint that is merely a step towards one.
+            enum SupervisorStep {
+                /// Refreshed if due, then connected.
+                Resumed,
+                /// A grant the relay had refused was replaced; nothing connected.
+                Renewed,
+            }
             let mut attempt = 0usize;
+            // Refusals after a renewal have their own ladder and their own count:
+            // a credential verdict is not a network failure, and must not spend
+            // the network budget (`should_retry_connect`'s doc says the same
+            // thing about scheduling one).
+            let mut refusals = 0usize;
+            // The grant the relay last refused, as the store held it at that
+            // moment. A refusal is a verdict on *those bytes*, so the loop never
+            // presents them again: it mints first and connects with what the mint
+            // stored. `connect_attempt` renews once inside a connect, but without
+            // this the very next iteration presented the refused grant again,
+            // which is the shape async-nats reported as
+            // `max reconnection attempts reached (attempts=2, max_reconnects=1)`
+            // before going silent (2026-12-14).
+            let mut refused: Option<String> = None;
             // One window's worth of failures, folded: see [`ReconnectLog`].
             let mut log = ReconnectLog::default();
+            let mut wait = reconnect_delay(attempt);
             loop {
-                tokio::time::sleep(reconnect_delay(attempt)).await;
+                tokio::time::sleep(wait).await;
                 if client.is_stopped()
                     || client
                         .inner
@@ -2414,13 +2572,48 @@ impl Client {
                         .get(&desktop_id)
                         .cloned(),
                 };
-                // One retry is being dispatched: this is the seam the budget
-                // counts. Recorded before the attempt, so a connect still in
-                // flight is already accounted for rather than only once it fails.
-                #[cfg(any(test, feature = "test-support"))]
-                client.note_retry_attempt(&desktop_id).await;
-                match client.resume(&desktop_id, watcher.clone()).await {
-                    Ok(()) => {
+                // A grant the relay already refused is not presented again: mint
+                // first, connect after. `None` — nothing was refused, or another
+                // writer already replaced the grant on disk — means the stored
+                // grant is fit to try. The store is read only when there is
+                // something to compare: an ordinary retry must not pay for a
+                // lookup it will not use.
+                let mint_first = match &refused {
+                    Some(refused_jwt) => matches!(
+                        client.stored_creds(&desktop_id),
+                        Ok(creds) if creds.user_jwt == *refused_jwt
+                    ),
+                    None => false,
+                };
+                let step = if mint_first {
+                    client
+                        .renew_refused_grant(&desktop_id)
+                        .await
+                        .map(|()| SupervisorStep::Renewed)
+                } else {
+                    // One retry is being dispatched. Recorded before the attempt, so a
+                    // connect still in flight is already accounted for rather than only
+                    // once it fails; the *budget* below counts the network ladder's
+                    // attempts, which refusals do not join.
+                    #[cfg(any(test, feature = "test-support"))]
+                    client.note_retry_attempt(&desktop_id).await;
+                    client
+                        .resume(&desktop_id, watcher.clone())
+                        .await
+                        .map(|()| SupervisorStep::Resumed)
+                };
+                match step {
+                    Ok(SupervisorStep::Resumed) => {
+                        // The recovered link says so. Every path that ends a
+                        // generation lands here, and until this line existed the
+                        // log only ever carried the failures that preceded a
+                        // recovery: a log that stopped after
+                        // `max reconnection attempts reached` could not be told
+                        // from one whose reconnect had worked.
+                        future_remote_protocol::remote_log!(
+                            "remote_peer: reconnected to {desktop_id} \
+                             (attempts={attempt}, refusals={refusals})"
+                        );
                         // Say so, and say it *after* the subscriptions are attached:
                         // a client told to catch up before the stream is live can
                         // still miss the events that arrive in between.
@@ -2433,19 +2626,48 @@ impl Client {
                         }
                         return;
                     }
+                    // The mint worked and stored a grant the relay has not seen
+                    // yet; the connect that follows is what reports, so this says
+                    // nothing. Go straight back round rather than waiting out a
+                    // network rung: the link is one handshake away, and a delay
+                    // here would be pure latency on a recovery the user is
+                    // watching for.
+                    Ok(SupervisorStep::Renewed) => {
+                        refused = None;
+                        wait = reconnect_delay(attempt);
+                        continue;
+                    }
                     Err(error) => {
                         let context = client.failure_context(&desktop_id, attempt).await;
                         for line in log.note_with(&desktop_id, &error.to_string(), Some(&context)) {
                             future_remote_protocol::remote_log!("{line}");
                         }
-                        // A refused credential is not a network fault. The same
-                        // grant cannot authenticate however often it is presented,
-                        // and retrying it is exactly the loop this supervisor was
-                        // bounded to avoid; the rotation worker (which renews) or a
-                        // user action is what can change it. The error is already
-                        // recorded by the attempt.
+                        // A refused credential is not a network fault, and it does
+                        // not belong on the network ladder: the grant has just been
+                        // through one renewal (or that renewal is itself why the
+                        // error reads the way it does), so what is left to do is wait
+                        // for the relay's cache or the platform to settle and mint
+                        // again — never to put the refused bytes back on the wire. The
+                        // rung is capped at ten minutes, and from the fifth one the
+                        // loop says what it is doing and how to stop needing to —
+                        // the case where a human has to act is exactly the case a
+                        // silent `return` used to hide.
                         if matches!(error, crate::Error::RemoteAuthorization(_)) {
-                            return;
+                            // Remember the bytes the relay refused, so the next
+                            // iteration mints instead of presenting them again.
+                            refused = client
+                                .stored_creds(&desktop_id)
+                                .ok()
+                                .map(|creds| creds.user_jwt);
+                            refusals += 1;
+                            wait = refusal_delay(refusals);
+                            if refusals == REFUSALS_BEFORE_WARNING {
+                                future_remote_protocol::remote_warn!(
+                                    "{}",
+                                    refusal_warning(&desktop_id, refusals, &error)
+                                );
+                            }
+                            continue;
                         }
                     }
                 }
@@ -2465,6 +2687,7 @@ impl Client {
                     tokio::time::sleep(delay_unit() * 300).await;
                     attempt = 0;
                 }
+                wait = reconnect_delay(attempt);
             }
         })
     }
