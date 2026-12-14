@@ -33,6 +33,7 @@ import { RemoteWorkspaceMenu } from "../../features/remote-peer/RemoteWorkspaceM
 import { SkillIntroBubble } from "../../features/skills/SkillIntroBubble";
 import { listInstalledSkills } from "../../integrations/skills/skillsClient";
 import { openPath } from "../../integrations/storage/files";
+import { PANELS_GLYPH } from "../../features/panels/panelIcons";
 import { cn } from "../../lib/cn";
 import { formatMessageTimestamp } from "../../lib/date";
 import { onFutureEvent } from "../../lib/futureEvents";
@@ -65,7 +66,7 @@ import { RemoteConversationRow } from "./RemoteConversationRow";
 import { ThreadListItem } from "./ThreadListItem";
 import { buildThreadTree, buildTree, threadParentIds, visibleArchivedThreadRows, visibleThreadRows, visibleTreeRows } from "./threadTree";
 
-export type ActivitySection = "chat" | "workspace" | "skill" | "tasks" | "remote" | "settings";
+export type ActivitySection = "chat" | "workspace" | "skill" | "tasks" | "remote" | "panels" | "settings";
 
 /** Development builds only: a packaged app strips the controls gated on this. */
 const DEV = import.meta.env.DEV;
@@ -80,6 +81,12 @@ const NO_FOLDED_GROUPS: ReadonlySet<string> = new Set<string>();
 interface ActivityRailProps {
   active: ActivitySection;
   expanded: boolean;
+  /**
+   * How many panels exist on disk. Zero hides the entry entirely: an entry that
+   * opens an empty page is worse than no entry, and panels are made by asking
+   * the agent, not by browsing to them.
+   */
+  panelCount?: number;
   floating?: boolean;
   activeThreadId: string | null;
   hasUpdate?: boolean;
@@ -282,6 +289,7 @@ export function ActivityRail({
   active,
   activeThreadId,
   expanded,
+  panelCount = 0,
   floating,
   hasUpdate,
   threads,
@@ -2033,6 +2041,27 @@ export function ActivityRail({
         >
           <PanelLeft className="size-3.5" />
         </button>
+        {/* The panel entry sits in the titlebar row, right of the sidebar
+            toggle: it opens a page, like the toggle opens the rail, so it
+            belongs to the chrome rather than to the conversation nav below.
+            Absent while there are no panels — see `panelCount`. */}
+        {expanded && panelCount > 0
+          ? (
+              <button
+                aria-label={t("activityRail.panels")}
+                className={cn(
+                  "absolute top-2 inline-flex size-8 items-center justify-center rounded-md border border-transparent transition-colors hover:bg-surface-subtle hover:text-ink",
+                  reserveTrafficLights ? "left-[7.25rem]" : "left-11",
+                  active === "panels" ? "bg-surface-subtle text-ink" : "text-ink-soft",
+                )}
+                onClick={() => onChange("panels")}
+                title={t("activityRail.panels")}
+                type="button"
+              >
+                <PANELS_GLYPH className="size-3.5" />
+              </button>
+            )
+          : null}
       </div>
       <div className={cn("flex min-h-0 flex-1 flex-col p-2", expanded ? "w-full" : "items-center gap-2")}>
         {expanded
@@ -2739,6 +2768,16 @@ export function ActivityRail({
             )
           : (
               <>
+                {panelCount > 0
+                  ? (
+                      <IconButton
+                        icon={<PANELS_GLYPH className="size-4" />}
+                        label={t("activityRail.panels")}
+                        active={active === "panels"}
+                        onClick={() => onChange("panels")}
+                      />
+                    )
+                  : null}
                 <IconButton
                   icon={<SquarePen className="size-4" />}
                   label={t("activityRail.newChatShort")}

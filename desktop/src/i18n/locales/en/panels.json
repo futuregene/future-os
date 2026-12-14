@@ -1,0 +1,31 @@
+{
+  "title": "Panels",
+  "count_one": "{{count}} panel",
+  "count_other": "{{count}} panels",
+  "search": "Search panels",
+  "refresh": "Refresh",
+  "showSidebar": "Show sidebar",
+  "pinned": "Pinned",
+  "pinnedMatches": "Pinned matches",
+  "allPanels": "All panels",
+  "noMatches": "No panel matches \"{{query}}\"",
+  "backend": "Backend",
+  "pin": "Pin",
+  "unpin": "Unpin",
+  "state": {
+    "ok": "Ready",
+    "invalid": "Invalid manifest",
+    "backendError": "Backend error"
+  },
+  "back": "Back to the list",
+  "reload": "Reload",
+  "openInBrowser": "Open in browser",
+  "loading": "Starting the panel service…",
+  "frameError": "The panel did not open",
+  "retry": "Retry",
+  "empty": {
+    "title": "No panels yet",
+    "body": "A panel is a small local app: HTML/JS for the screen, TypeScript for its data. Ask the agent to build one and it shows up here.",
+    "example": "Create a watchlist panel"
+  }
+}

@@ -1,0 +1,228 @@
+//! Panels: small local apps made of HTML/JS and an optional TypeScript backend.
+//!
+//! One Python-free service hosts every panel on one loopback port; the part in
+//! this module is discovery, scaffolding and the supervisor. The HTTP runtime and
+//! its contract are documented in `runtime/main.ts` and `docs/guide/panels.md`.
+
+pub mod manifest;
+pub mod runtime;
+pub mod server;
+pub mod skill;
+pub mod state;
+
+use std::path::Path;
+
+use serde::Serialize;
+use serde_json::Value;
+
+pub use manifest::{valid_id, PanelManifest, PanelStatus, PanelSummary};
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PanelsSnapshot {
+    pub panels: Vec<PanelSummary>,
+    pub server_running: bool,
+    pub runtime: Option<server::RuntimeInfo>,
+    pub error: Option<String>,
+}
+
+/// Everything the list needs: directories, pins, runtime discovery, and the
+/// live service's per-panel status when it happens to be running.
+pub fn list() -> PanelsSnapshot {
+    let root = manifest::root();
+    let state = state::read(&root);
+    let mut error = None;
+    let mut panels = match manifest::scan(&root) {
+        Ok(panels) => panels,
+        Err(scan_error) => {
+            error = Some(scan_error.to_string());
+            Vec::new()
+        }
+    };
+    panels = state::applied(panels, &state);
+    let mut server_running = false;
+    if let Some(health) = server::running_health() {
+        match health {
+            Ok(value) => {
+                server_running = true;
+                let live = value
+                    .get("panels")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                for panel in &mut panels {
+                    if let Some(entry) = live
+                        .iter()
+                        .find(|entry| entry.get("id").and_then(Value::as_str) == Some(&panel.id))
+                    {
+                        if entry.get("ok").and_then(Value::as_bool) == Some(false) {
+                            panel.status = PanelStatus::BackendError;
+                            panel.error = entry
+                                .get("error")
+                                .and_then(Value::as_str)
+                                .map(str::to_string);
+                        }
+                    }
+                }
+            }
+            Err(health_error) => {
+                if error.is_none() {
+                    error = Some(health_error);
+                }
+            }
+        }
+    }
+    PanelsSnapshot {
+        panels,
+        server_running,
+        runtime: server::runtime_info(),
+        error,
+    }
+}
+
+pub fn set_pinned(id: &str, pinned: bool) -> Result<(), String> {
+    if !valid_id(id) {
+        return Err(format!("invalid panel id {id:?}"));
+    }
+    state::set_pinned(&manifest::root(), id, pinned).map_err(|error| error.to_string())
+}
+
+fn write(path: &Path, contents: &str) -> Result<(), String> {
+    std::fs::write(path, contents).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+/// Scaffold a panel. The directory name is the id, and `panel.json` must agree,
+/// so both are written together.
+pub fn create(
+    id: &str,
+    title: &str,
+    description: Option<&str>,
+) -> Result<std::path::PathBuf, String> {
+    let title = title.trim();
+    if !valid_id(id) {
+        return Err(
+            "panel id must be 2–48 characters: lowercase letters, digits and dashes".to_string(),
+        );
+    }
+    if title.is_empty() || title.chars().count() > 80 {
+        return Err("title must be 1–80 characters".to_string());
+    }
+    let root = manifest::root();
+    let dir = manifest::panel_dir(&root, id);
+    if dir.exists() {
+        return Err(format!("panel {id} already exists at {}", dir.display()));
+    }
+    std::fs::create_dir_all(dir.join("data")).map_err(|error| error.to_string())?;
+    let manifest = serde_json::json!({
+        "id": id,
+        "title": title,
+        "description": description.unwrap_or(""),
+        "entry": "index.html",
+        "backend": "server.ts",
+        "createdAt": chrono::Utc::now().to_rfc3339(),
+        "version": 1,
+    });
+    write(
+        &dir.join("panel.json"),
+        &serde_json::to_string_pretty(&manifest).expect("manifest serializes"),
+    )?;
+    write(&dir.join("index.html"), runtime::TEMPLATE_INDEX)?;
+    write(&dir.join("app.js"), runtime::TEMPLATE_APP_JS)?;
+    write(&dir.join("style.css"), runtime::TEMPLATE_STYLE_CSS)?;
+    write(&dir.join("server.ts"), runtime::TEMPLATE_SERVER_TS)?;
+    Ok(dir)
+}
+
+/// Remove a panel and everything it stored under `data/`.
+pub fn remove(id: &str) -> Result<std::path::PathBuf, String> {
+    if !valid_id(id) {
+        return Err(format!("invalid panel id {id:?}"));
+    }
+    let dir = manifest::panel_dir(&manifest::root(), id);
+    if !dir.is_dir() {
+        return Err(format!("panel {id} does not exist"));
+    }
+    std::fs::remove_dir_all(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+    Ok(dir)
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CheckReport {
+    pub id: String,
+    pub ok: bool,
+    pub entry_status: Option<u16>,
+    pub backend_status: Option<u16>,
+    pub routes: Vec<String>,
+    pub error: Option<String>,
+}
+
+/// End-to-end check used by the skill and by `future panel check`: manifest,
+/// entry response, backend import and health, all against the real server.
+pub fn check(id: &str) -> CheckReport {
+    let root = manifest::root();
+    let mut report = CheckReport {
+        id: id.to_string(),
+        ok: false,
+        entry_status: None,
+        backend_status: None,
+        routes: Vec::new(),
+        error: None,
+    };
+    if let Err(error) = manifest::load(&root, id) {
+        report.error = Some(error);
+        return report;
+    }
+    let started = match server::ensure_started_tracked(false) {
+        Ok((info, started)) => (info, started),
+        Err(error) => {
+            report.error = Some(error);
+            return report;
+        }
+    };
+    let (_, started_here) = started;
+    let result = (|| -> Result<(), String> {
+        let (base, session) = server::session(id)?;
+        let entry = server::request("GET", &format!("{base}/p/{id}/"), &[], None)?;
+        report.entry_status = Some(entry.status);
+        if !(200..300).contains(&entry.status) {
+            return Err(format!("entry returned {}", entry.status));
+        }
+        let manifest = manifest::load(&root, id)?;
+        if manifest.backend.is_some() {
+            let response = server::request(
+                "GET",
+                &format!("{base}/p/{id}/api/__health"),
+                &[("authorization", &format!("Bearer {session}"))],
+                None,
+            )?;
+            report.backend_status = Some(response.status);
+            let value = response
+                .json()
+                .map_err(|error| format!("backend health was not JSON: {error}"))?;
+            if let Some(routes) = value.get("routes").and_then(Value::as_array) {
+                report.routes = routes
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect();
+            }
+            if report.backend_status != Some(200) {
+                return Err(value
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .unwrap_or("backend health failed")
+                    .to_string());
+            }
+        }
+        Ok(())
+    })();
+    if started_here {
+        server::stop();
+    }
+    match result {
+        Ok(()) => report.ok = true,
+        Err(error) => report.error = Some(error),
+    }
+    report
+}

@@ -1,0 +1,184 @@
+{
+  "_comment": "面板：左上角入口、面板列表、以及三个真实面板页。iframe 指向本机真实的面板服务（--dev-token dev），不是 mock 出来的页面；启动方式见 desktop/shot/mock/panels.ts 的注释。",
+  "desktop": {
+    "panels-entry": {
+      "note": "真实组件 · 桌面 · 深色。侧边栏标题栏里、折叠按钮右侧是面板入口——存在面板才出现。这一张只证明入口的位置与重量：一个 32px 的图标按钮，不抢新对话的主位。",
+      "url": "http://localhost:5299/shot/?lang=zh&thread=th_review&theme=dark&panels=1",
+      "width": 1440,
+      "height": 900,
+      "steps": [
+        {
+          "wait": 3500
+        },
+        {
+          "eval": "(() => { const entry=document.querySelector('button[aria-label=\"面板\"]'); if (!entry) throw new Error('the panels entry is missing from the rail titlebar'); const r=entry.getBoundingClientRect(); if (r.top > 60 || r.left > 220) throw new Error('the entry is not in the top-left corner: ' + JSON.stringify({top:r.top,left:r.left})); if (document.querySelectorAll('button[aria-label=\"面板\"]').length < 1) throw new Error('no entry'); return JSON.stringify({ top: Math.round(r.top), left: Math.round(r.left) }); })()"
+        },
+        {
+          "shot": "panels-entry.png"
+        }
+      ]
+    },
+    "panels-list": {
+      "note": "真实组件 · 桌面 · 深色。点入口进入面板列表：置顶区在前（系统资源已置顶），下面是其余面板；顶部有搜索与刷新。卡片写着标题、描述、后端标记。",
+      "url": "http://localhost:5299/shot/?lang=zh&thread=th_review&theme=dark&panels=1",
+      "width": 1440,
+      "height": 900,
+      "steps": [
+        {
+          "wait": 3500
+        },
+        {
+          "eval": "(() => { const entry=document.querySelector('button[aria-label=\"面板\"]'); if (!entry) throw new Error('the panels entry is missing'); entry.click(); return 'opened the panels page'; })()"
+        },
+        {
+          "wait": 900
+        },
+        {
+          "eval": "(() => { const t=document.body.innerText; for (const needle of ['面板','置顶','系统资源','Trade OS 市场','星云']) if (!t.includes(needle)) throw new Error('the list is missing ' + needle); const headings=[...document.querySelectorAll('h2')].map(h=>h.textContent); if (headings.length < 1) throw new Error('no section heading'); return JSON.stringify({ headings }); })()"
+        },
+        {
+          "shot": "panels-list.png"
+        }
+      ]
+    },
+    "panels-system-monitor": {
+      "note": "真实组件 · 桌面 · 深色。点开「系统资源」：主区域整块换成面板页，顶部一条细栏（关闭、标题、重载、在浏览器中打开）。iframe 里是真实的面板服务返回的真实采样：CPU 曲线、每核占用、内存、Apple M3 Ultra 80 核。",
+      "url": "http://localhost:5299/shot/?lang=zh&thread=th_review&theme=dark&panels=1",
+      "width": 1440,
+      "height": 900,
+      "steps": [
+        {
+          "wait": 3500
+        },
+        {
+          "eval": "(() => { document.querySelector('button[aria-label=\"面板\"]').click(); return 'opened'; })()"
+        },
+        {
+          "wait": 900
+        },
+        {
+          "eval": "(() => { const card=[...document.querySelectorAll('button')].find(b => (b.textContent||'').includes('系统资源')); if (!card) throw new Error('the system-monitor card is missing'); card.click(); return 'opened system-monitor'; })()"
+        },
+        {
+          "wait": 4200
+        },
+        {
+          "eval": "(() => { const frame=document.querySelector('iframe[data-testid=\"panel-frame\"]'); if (!frame) throw new Error('the panel iframe did not mount'); const src=frame.getAttribute('src')||''; if (!src.includes('/p/system-monitor/')) throw new Error('the iframe points at ' + src); return src; })()"
+        },
+        {
+          "shot": "panels-system-monitor.png"
+        }
+      ]
+    },
+    "panels-trade-os": {
+      "note": "真实组件 · 桌面 · 深色。Trade OS 面板：宏观条、四个市场的涨跌分布、领涨领跌。数字来自本机 trade_os 库的 psql 查询，面板服务每 45 秒最多查一次。",
+      "url": "http://localhost:5299/shot/?lang=zh&thread=th_review&theme=dark&panels=1",
+      "width": 1440,
+      "height": 900,
+      "steps": [
+        {
+          "wait": 3500
+        },
+        {
+          "eval": "(() => { document.querySelector('button[aria-label=\"面板\"]').click(); return 'opened'; })()"
+        },
+        {
+          "wait": 900
+        },
+        {
+          "eval": "(() => { const card=[...document.querySelectorAll('button')].find(b => (b.textContent||'').includes('Trade OS')); if (!card) throw new Error('the trade-os card is missing'); card.click(); return 'opened trade-os'; })()"
+        },
+        {
+          "wait": 6000
+        },
+        {
+          "eval": "(() => { const frame=document.querySelector('iframe[data-testid=\"panel-frame\"]'); if (!frame) throw new Error('the panel iframe did not mount'); const src=frame.getAttribute('src')||''; if (!src.includes('/p/trade-os/')) throw new Error('the iframe points at ' + src); return src; })()"
+        },
+        {
+          "shot": "panels-trade-os.png"
+        }
+      ]
+    },
+    "panels-nebula": {
+      "note": "真实组件 · 桌面 · 深色。星云面板：纯前端 canvas 流场，没有后端文件也能跑。这一张也证明「面板不一定是数据看板」。",
+      "url": "http://localhost:5299/shot/?lang=zh&thread=th_review&theme=dark&panels=1",
+      "width": 1440,
+      "height": 900,
+      "steps": [
+        {
+          "wait": 3500
+        },
+        {
+          "eval": "(() => { document.querySelector('button[aria-label=\"面板\"]').click(); return 'opened'; })()"
+        },
+        {
+          "wait": 900
+        },
+        {
+          "eval": "(() => { const card=[...document.querySelectorAll('button')].find(b => (b.textContent||'').includes('星云')); if (!card) throw new Error('the nebula card is missing'); card.click(); return 'opened nebula'; })()"
+        },
+        {
+          "wait": 4000
+        },
+        {
+          "eval": "(() => { const frame=document.querySelector('iframe[data-testid=\"panel-frame\"]'); if (!frame) throw new Error('the panel iframe did not mount'); return frame.getAttribute('src'); })()"
+        },
+        {
+          "shot": "panels-nebula.png"
+        }
+      ]
+    },
+    "panels-list-light": {
+      "note": "真实组件 · 桌面 · 浅色。同一张列表的浅色版本：卡片改用浅色语义 token，置顶标记与后端标记在浅色下仍可读。",
+      "url": "http://localhost:5299/shot/?lang=zh&thread=th_review&theme=light&panels=1",
+      "width": 1440,
+      "height": 900,
+      "steps": [
+        {
+          "wait": 3500
+        },
+        {
+          "eval": "(() => { const entry=document.querySelector('button[aria-label=\"面板\"]'); if (!entry) throw new Error('the panels entry is missing'); entry.click(); return 'opened the panels page'; })()"
+        },
+        {
+          "wait": 900
+        },
+        {
+          "eval": "(() => { const t=document.body.innerText; for (const needle of ['面板','置顶','系统资源','Trade OS 市场','星云']) if (!t.includes(needle)) throw new Error('the list is missing ' + needle); const headings=[...document.querySelectorAll('h2')].map(h=>h.textContent); if (headings.length < 1) throw new Error('no section heading'); return JSON.stringify({ headings }); })()"
+        },
+        {
+          "shot": "panels-list-light.png"
+        }
+      ]
+    },
+    "panels-system-monitor-light": {
+      "note": "真实组件 · 桌面 · 浅色。面板页的浅色版本：面板自己的 CSS 跟随 data-theme，曲线与每核柱状图在浅色下仍有对比度。",
+      "url": "http://localhost:5299/shot/?lang=zh&thread=th_review&theme=light&panels=1",
+      "width": 1440,
+      "height": 900,
+      "steps": [
+        {
+          "wait": 3500
+        },
+        {
+          "eval": "(() => { document.querySelector('button[aria-label=\"面板\"]').click(); return 'opened'; })()"
+        },
+        {
+          "wait": 900
+        },
+        {
+          "eval": "(() => { const card=[...document.querySelectorAll('button')].find(b => (b.textContent||'').includes('系统资源')); if (!card) throw new Error('the system-monitor card is missing'); card.click(); return 'opened system-monitor'; })()"
+        },
+        {
+          "wait": 4200
+        },
+        {
+          "eval": "(() => { const frame=document.querySelector('iframe[data-testid=\"panel-frame\"]'); if (!frame) throw new Error('the panel iframe did not mount'); const src=frame.getAttribute('src')||''; if (!src.includes('/p/system-monitor/')) throw new Error('the iframe points at ' + src); return src; })()"
+        },
+        {
+          "shot": "panels-system-monitor-light.png"
+        }
+      ]
+    }
+  }
+}

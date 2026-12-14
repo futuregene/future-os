@@ -50,6 +50,7 @@ import { useRemoteSkillCatalog } from "../../features/remote-peer/useRemoteSkill
 import { useRemoteSkillRecommend } from "../../features/remote-peer/useRemoteSkillRecommend";
 import { useRemoteTimeline } from "../../features/remote-peer/useRemoteTimeline";
 import { useRemoteWorkspaceRows } from "../../features/remote-peer/useRemoteWorkspaces";
+import { usePanels } from "../../features/panels/usePanels";
 import { WorkspaceDeviceDialog } from "../../features/remote-peer/WorkspaceDeviceDialog";
 import { startRemote, stopRemote } from "../../features/remote/remoteClient";
 import { remoteTerminalUnsupported, terminalScope } from "../../features/terminal/panelTarget";
@@ -133,6 +134,7 @@ export type { AgentConnectionState } from "./hooks/useAgentConnection";
 const SkillsView = lazy(async () => ({ default: (await import("../../features/skills/SkillsView")).SkillsView }));
 const TasksView = lazy(async () => ({ default: (await import("../../features/tasks/TasksView")).TasksView }));
 const RemoteHubView = lazy(async () => ({ default: (await import("../../features/remote/RemoteHubView")).RemoteHubView }));
+const PanelsView = lazy(async () => ({ default: (await import("../../features/panels/PanelsView")).PanelsView }));
 const SettingsDialog = lazy(async () => ({ default: (await import("../../features/settings/SettingsDialog")).SettingsDialog }));
 
 interface WorkspaceCreateRequest {
@@ -185,6 +187,9 @@ function ReadyAppShell({
   // its header reads "新对话" for the same reason.
   const { t: tAgent } = useTranslation("agent");
   const [section, setSection] = useState<ActivitySection>("chat");
+  // The rail's panel entry only exists when panels do, so the shell polls the
+  // list even while another section is showing.
+  const panels = usePanels();
   const [centerMode, setCenterMode] = useState<"thread" | "new-chat">("thread");
   /** The first-archive coachmark is on screen (one archive per installation). */
   const [archiveGuideVisible, setArchiveGuideVisible] = useState(false);
@@ -878,7 +883,10 @@ function ReadyAppShell({
       // Tasks are their own two-pane view (list + detail); the context panel
       // beside them would describe whichever conversation happened to be active
       // before, which is not what the tasks view is about.
-      || section === "tasks";
+      || section === "tasks"
+      // The panels page is a surface of its own; the context panel would
+      // describe whichever conversation was last active.
+      || section === "panels";
 
   /** The paired machine this conversation is on, for its own label and capabilities. */
   const activeRemotePeer = activeRemote
@@ -2039,6 +2047,7 @@ function ReadyAppShell({
   const activityRailProps = {
     active: section,
     activeThreadId,
+    panelCount: panels.snapshot?.panels.length ?? 0,
     remotePeers,
     remoteCatalogs,
     remoteSessionsRemaining,
@@ -2370,6 +2379,19 @@ function ReadyAppShell({
                               subscriptionActive={subscriptionActive}
                             />
                           )
+                        : section === "panels"
+                          ? (
+                              <Suspense fallback={null}>
+                                <PanelsView
+                                  error={panels.error}
+                                  leftPanelExpanded={showLeftPanel}
+                                  loading={panels.loading}
+                                  onReload={panels.reload}
+                                  onToggleLeftPanel={handleToggleLeftPanel}
+                                  snapshot={panels.snapshot}
+                                />
+                              </Suspense>
+                            )
                         : section === "skill"
                           ? (
                               <Suspense fallback={null}>

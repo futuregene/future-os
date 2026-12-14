@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>新面板</title>
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <header class="bar">
+    <div>
+      <h1>新面板</h1>
+      <p>编辑 <code>index.html</code>、<code>app.js</code> 和 <code>server.ts</code></p>
+    </div>
+    <span class="pill" id="status">连接中</span>
+  </header>
+  <main>
+    <section class="card">
+      <h2>后端</h2>
+      <p>这个数字来自 <code>server.ts</code>，存在面板自己的 <code>data/</code> 里。</p>
+      <p class="big" id="count">—</p>
+      <button id="increment" type="button">加一</button>
+    </section>
+  </main>
+  <script src="./app.js"></script>
+</body>
+</html>
