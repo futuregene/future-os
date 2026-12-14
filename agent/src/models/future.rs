@@ -2270,6 +2270,33 @@ mod tests {
         assert!(FUTURE_MODELS_LAST_ATTEMPT.load(Ordering::Relaxed) > 0);
     }
 
+    /// Wait until the background refresh the request path started releases its
+    /// single-flight slot.
+    ///
+    /// The request path answers before the fetch completes and keeps no thread
+    /// handle, so the slot is the only completion signal available to a test.
+    /// Poll it against a wall-clock deadline rather than a fixed iteration
+    /// count: the spawned thread has to be scheduled first (it hands the
+    /// request to a second thread and joins it) and its first fetch builds the
+    /// process-wide blocking HTTP client, so on a cold or contended runner — a
+    /// Windows CI box running the whole lib suite in parallel — seconds can
+    /// pass before the connection to the dead port is even attempted. A counter
+    /// cannot express "long enough", because how much wall time one iteration
+    /// takes differs per platform and with the host's timer resolution. The
+    /// fetch's own request timeout is 10s, so 30s covers that plus scheduling
+    /// and first-touch setup; the happy path returns as soon as the slot clears
+    /// and pays none of it.
+    fn wait_for_background_refresh_to_finish(context: &str) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while FUTURE_MODELS_REFRESH_IN_FLIGHT.load(Ordering::Relaxed) != 0 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{context} did not finish within 30s: the background thread still holds the single-flight slot"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
     /// A maintenance tick uses the real credential-resolved refresh path and
     /// its existing backoff. The injected timestamp makes the 30-second window
     /// deterministic; the dead localhost port keeps each spawned fetch local
@@ -2287,15 +2314,6 @@ mod tests {
             r#"{"future": {"type": "api_key", "key": "k", "base_url": "http://127.0.0.1:1/api"}}"#,
         )
         .unwrap();
-        let wait_for_refresh = || {
-            for _ in 0..1_000 {
-                if FUTURE_MODELS_REFRESH_IN_FLIGHT.load(Ordering::Relaxed) == 0 {
-                    return;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(1));
-            }
-            panic!("maintenance refresh did not finish");
-        };
 
         let first_tick = 1_800_000_000;
         assert!(request_future_models_refresh_at(first_tick));
@@ -2311,7 +2329,7 @@ mod tests {
             FUTURE_MODELS_LAST_ATTEMPT.load(Ordering::Relaxed),
             first_tick
         );
-        wait_for_refresh();
+        wait_for_background_refresh_to_finish("maintenance refresh");
 
         assert!(
             request_future_models_refresh_at(first_tick + 30),
@@ -2321,7 +2339,7 @@ mod tests {
             FUTURE_MODELS_LAST_ATTEMPT.load(Ordering::Relaxed),
             first_tick + 30
         );
-        wait_for_refresh();
+        wait_for_background_refresh_to_finish("maintenance refresh");
     }
 
     #[test]
@@ -2355,12 +2373,7 @@ mod tests {
         .unwrap();
 
         assert!(request_future_models_refresh_at(1_800_000_000));
-        for _ in 0..1_000 {
-            if FUTURE_MODELS_REFRESH_IN_FLIGHT.load(Ordering::Relaxed) == 0 {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
+        wait_for_background_refresh_to_finish("maintenance cycle refresh");
         assert_eq!(FUTURE_MODELS_REFRESH_IN_FLIGHT.load(Ordering::Relaxed), 0);
         let (fetched_at, models) = {
             let guard = FUTURE_MODELS_MEMORY_CACHE.read();
