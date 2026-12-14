@@ -126,6 +126,17 @@ fn connect_budget() -> Duration {
 /// closes and the bounded supervisor takes over. `async-nats` maps
 /// `max_reconnects(0)` to "no limit", so one is the least that still gives up;
 /// the test suite's `nats_connect_once` uses the same encoding.
+///
+/// What the number counts is worth knowing, because it reads as "two attempts"
+/// in a log: the connector's `attempts` counter is cumulative over a
+/// generation's lifetime and resets only on a *successful* connect
+/// (`Connector::try_connect_to_server` in `async-nats`). A refused credential
+/// therefore spends the one allowed attempt, and the pass after it reports
+/// `max reconnection attempts reached (attempts=2, max_reconnects=1)` — the
+/// 2026-12-14 desktop log, where the refusal and the budget line arrived
+/// together. That is also why an authorization verdict must never be answered
+/// by another presentation of the same grant: the library has no hook to renew
+/// one, so the runtime's own path does it (`runtime::should_renew_on_refusal`).
 const NATS_RECONNECT_BUDGET: usize = 1;
 
 /// Handshake legs are small and the host expires pending candidates after 30 s;
@@ -1213,13 +1224,23 @@ pub struct Connected {
 /// Map the library's connect-failure kind onto this crate's two kinds.
 ///
 /// `Authentication`/`AuthorizationViolation` are the credential being refused:
-/// `AppError::RemoteAuthorization`, which the runtime treats as permanent (a
-/// retry cannot repair it, and retrying would hide the re-pair the user has to
-/// do). Every other kind — `TimedOut`, `Io`, `Dns`, `MaxReconnects`, `Tls`,
+/// `AppError::RemoteAuthorization`, which the runtime answers with one renewal
+/// (`runtime::should_renew_on_refusal`) and otherwise treats as the pairing's
+/// verdict. Every other kind — `TimedOut`, `Io`, `Dns`, `MaxReconnects`, `Tls`,
 /// `ServerParse` — is `AppError::RemoteTransport`, the transient class the
-/// runtime may retry.
+/// runtime may retry with backoff.
 ///
-/// A free function so both arms are asserted directly
+/// The kind alone is not enough. `async-nats` maps *every* server `-ERR` during
+/// the handshake other than `Authorization Violation` onto `Io`
+/// (`Connector::try_connect_to`), and a relay whose grant has ended answers
+/// `User Authentication Expired` — so the exact failure this client has to renew
+/// arrived as the network class, kept its place on the retry ladder, and was
+/// presented again instead of being replaced. That is the second half of the
+/// 2026-12-14 shape (no mint, then silence). The phrases are matched exactly,
+/// deliberately: a loose "auth" match would turn a TLS or DNS message that
+/// merely mentions authentication into a permanent refusal.
+///
+/// A free function so every arm is asserted directly
 /// (`connect_failures_are_classified_by_their_kind`), instead of needing a
 /// fixture that can make a real broker refuse authorization.
 fn classify_connect_error(kind: async_nats::ConnectErrorKind, message: &str) -> crate::Error {
@@ -1228,8 +1249,20 @@ fn classify_connect_error(kind: async_nats::ConnectErrorKind, message: &str) -> 
         | async_nats::ConnectErrorKind::AuthorizationViolation => {
             crate::Error::RemoteAuthorization(message.to_string())
         }
+        _ if is_relay_verdict(message) => crate::Error::RemoteAuthorization(message.to_string()),
         _ => crate::Error::RemoteTransport(message.to_string()),
     }
+}
+
+/// Whether a connect failure carries the relay's own authentication verdict.
+///
+/// The two spellings a NATS relay uses when it will not honour a grant. Both are
+/// compared case-insensitively and as phrases, never as a bare word: the point is
+/// to separate "this credential is dead" from "the socket was not reachable",
+/// and a substring like `auth` cannot do that.
+fn is_relay_verdict(message: &str) -> bool {
+    let message = message.to_ascii_lowercase();
+    message.contains("user authentication expired") || message.contains("authorization violation")
 }
 
 /// Connect and authenticate. One attempt, no retry policy (the supervisor owns
@@ -2002,6 +2035,7 @@ mod tests {
     #[test]
     fn connect_failures_are_classified_by_their_kind() {
         use async_nats::ConnectErrorKind;
+
         // The credential is wrong: permanent, and the user must re-pair.
         for kind in [
             ConnectErrorKind::Authentication,
@@ -2033,6 +2067,41 @@ mod tests {
                 .to_string(),
             "Failed to connect to NATS: t"
         );
+    }
+
+    /// A relay that has ended a grant answers `-ERR 'User Authentication
+    /// Expired'`, and `async-nats` reports every server error except an
+    /// authorization violation as `Io`. Kind alone therefore put the exact
+    /// failure this client must *renew* onto the network ladder, where the same
+    /// dead grant was presented again and no mint was ever asked for — the
+    /// second half of the 2026-12-14 report.
+    #[test]
+    fn a_relays_authentication_verdict_is_authorization_even_when_the_kind_is_io() {
+        use async_nats::ConnectErrorKind;
+        for message in [
+            "Failed to connect to NATS: IO error: nats: User Authentication Expired",
+            "Failed to connect to NATS: IO error: nats: Authorization Violation",
+            "Failed to connect to NATS: IO error: nats: authorization violation",
+        ] {
+            let error = classify_connect_error(ConnectErrorKind::Io, message);
+            assert!(
+                matches!(error, crate::Error::RemoteAuthorization(_)),
+                "{message} is the relay refusing the credential, not the network"
+            );
+        }
+        // The verdict match is a phrase, not a word: a network message that
+        // merely mentions authentication stays retryable.
+        for message in [
+            "Failed to connect to NATS: IO error: connection reset by peer",
+            "Failed to connect to NATS: IO error: nats: authentication service unreachable",
+            "Failed to connect to NATS: timed out",
+        ] {
+            let error = classify_connect_error(ConnectErrorKind::Io, message);
+            assert!(
+                matches!(error, crate::Error::RemoteTransport(_)),
+                "{message} must stay retryable"
+            );
+        }
     }
 
     /// The production budgets are "the phone's" and "the library's default",

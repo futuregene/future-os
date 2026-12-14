@@ -160,6 +160,17 @@ fn classify_nats_connect_error(
         | async_nats::ConnectErrorKind::AuthorizationViolation => {
             crate::Error::RemoteAuthorization(message)
         }
+        // `async-nats` maps every server `-ERR` during the handshake except an
+        // authorization violation onto `Io`, and a relay whose grant has ended
+        // answers `User Authentication Expired`. Classifying that as the network
+        // would have the supervisor spend rebuild attempts presenting the same
+        // dead grant instead of treating it as the credential's verdict — the
+        // same misread `future-remote-client`'s classifier closes. The phrases
+        // are exact on purpose: a substring like `auth` would turn a DNS or TLS
+        // message into a refusal.
+        _ if is_relay_authentication_verdict(&message) => {
+            crate::Error::RemoteAuthorization(message)
+        }
         async_nats::ConnectErrorKind::Dns
         | async_nats::ConnectErrorKind::TimedOut
         | async_nats::ConnectErrorKind::Io
@@ -167,6 +178,12 @@ fn classify_nats_connect_error(
         | async_nats::ConnectErrorKind::MaxReconnects => crate::Error::RemoteTransport(message),
         async_nats::ConnectErrorKind::ServerParse => crate::Error::Message(message),
     }
+}
+
+/// Whether the message is the relay's own verdict on a credential.
+fn is_relay_authentication_verdict(message: &str) -> bool {
+    let message = message.to_ascii_lowercase();
+    message.contains("user authentication expired") || message.contains("authorization violation")
 }
 
 #[cfg(test)]
@@ -233,6 +250,45 @@ mod tests {
                 classify_nats_connect_error(kind, "offline".to_string()),
                 crate::Error::RemoteTransport(_)
             ));
+        }
+    }
+
+    /// A relay that ended a grant answers `-ERR 'User Authentication Expired'`,
+    /// which `async-nats` reports as `Io`. Reading that as the network is how a
+    /// rebuild presenting an expired grant kept its place on the retry ladder
+    /// instead of being replaced by a fresh mint.
+    #[test]
+    fn a_relays_authentication_verdict_is_authorization_even_when_the_kind_is_io() {
+        for message in [
+            "Failed to connect to NATS: IO error: nats: User Authentication Expired",
+            "Failed to connect to NATS: IO error: nats: Authorization Violation",
+        ] {
+            assert!(
+                matches!(
+                    classify_nats_connect_error(
+                        async_nats::ConnectErrorKind::Io,
+                        message.to_string()
+                    ),
+                    crate::Error::RemoteAuthorization(_)
+                ),
+                "{message} is the relay refusing the credential, not the network"
+            );
+        }
+        for message in [
+            "Failed to connect to NATS: IO error: connection reset by peer",
+            "Failed to connect to NATS: IO error: nats: authentication service unreachable",
+            "Failed to connect to NATS: timed out",
+        ] {
+            assert!(
+                matches!(
+                    classify_nats_connect_error(
+                        async_nats::ConnectErrorKind::Io,
+                        message.to_string()
+                    ),
+                    crate::Error::RemoteTransport(_)
+                ),
+                "{message} must stay retryable"
+            );
         }
     }
     #[test]
