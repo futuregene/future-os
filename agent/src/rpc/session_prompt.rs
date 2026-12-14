@@ -992,6 +992,7 @@ impl ServerSession {
         run_loop.cumulative_cost_split = self.cumulative_cost_split.clone();
         run_loop.last_prompt_tokens = self.last_prompt_tokens.clone();
         run_loop.prompt_anchor = self.prompt_anchor.clone();
+        run_loop.session_context_ceiling = self.session_context_ceiling.clone();
 
         // Whether the active model accepts image input (catalog modalities).
         // Uses the cached registry from ServerSession to avoid ~15% CPU overhead
@@ -2238,6 +2239,7 @@ impl ServerSession {
         r#loop.cumulative_cost_split = self.cumulative_cost_split.clone();
         r#loop.last_prompt_tokens = self.last_prompt_tokens.clone();
         r#loop.prompt_anchor = self.prompt_anchor.clone();
+        r#loop.session_context_ceiling = self.session_context_ceiling.clone();
     }
 
     /// Install the journal-aware context manager and restore the latest durable

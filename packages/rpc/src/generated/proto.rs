@@ -640,6 +640,10 @@ pub struct ListModelsResponse {
         ::prost::alloc::string::String,
         BuiltinProvider,
     >,
+    /// Last successful Future catalogue fetch, Unix seconds; absent before the
+    /// first successful fetch or on an older agent.
+    #[prost(uint64, optional, tag = "5")]
+    pub catalogue_fetched_at: ::core::option::Option<u64>,
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct ModelEntry {
@@ -1262,6 +1266,10 @@ pub struct SessionState {
     /// get_state carries no JSON fallback: a field missing here is silently lost.
     #[prost(string, optional, tag = "45")]
     pub event_journal_error: ::core::option::Option<::prost::alloc::string::String>,
+    /// Last successful Future catalogue fetch, Unix seconds. Optional so a typed
+    /// get_state can distinguish "no fetch has landed" from an older agent.
+    #[prost(uint64, optional, tag = "46")]
+    pub catalogue_fetched_at: ::core::option::Option<u64>,
 }
 #[derive(Clone, Copy, PartialEq, ::prost::Message)]
 pub struct SessionUsage {

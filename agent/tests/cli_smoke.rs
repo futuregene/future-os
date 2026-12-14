@@ -908,6 +908,50 @@ fn agent_skips_unreadable_project_context_file() {
     );
 }
 
+#[test]
+fn failed_catalog_refresh_warns_and_preserves_cached_catalog() {
+    let home = isolated_home();
+    let agent_dir = home.path().join(".future/agent");
+    std::fs::create_dir_all(&agent_dir).unwrap();
+    std::fs::write(
+        agent_dir.join("auth.json"),
+        r#"{"future":{"type":"api_key","key":"k","base_url":"http://127.0.0.1:1/api"}}"#,
+    )
+    .unwrap();
+    let cached = future_agent::models::Model {
+        id: "cached-old-model".into(),
+        provider: "future".into(),
+        ..Default::default()
+    };
+    let cache = serde_json::json!({
+        "fetched_at": 42,
+        "models": [serde_json::to_value(&cached).unwrap()],
+    });
+    let cache_path = agent_dir.join(".future-models-cache.json");
+    std::fs::write(&cache_path, serde_json::to_vec(&cache).unwrap()).unwrap();
+
+    let output = agent(home.path())
+        .args(["--grpc-addr", "127.0.0.1:0", "--profile-seconds", "0"])
+        .output()
+        .expect("spawn future-agent");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let log = std::fs::read_to_string(agent_dir.join("logs/agent.log")).unwrap();
+    assert!(log.contains("WARN"), "missing WARN in {log}");
+    assert!(
+        log.contains("Future model catalog refresh failed")
+            && log.contains("retaining the previous cache"),
+        "missing refresh failure detail in {log}"
+    );
+    let after: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&cache_path).unwrap()).unwrap();
+    assert_eq!(after["fetched_at"], 42);
+    assert_eq!(after["models"][0]["id"], "cached-old-model");
+}
+
 #[cfg(unix)]
 #[test]
 fn agent_preserves_unreadable_legacy_orphan_root() {

@@ -695,6 +695,7 @@ fn get_state_internal(
         context_window,
         context_tokens,
         context_percent,
+        catalogue_fetched_at: crate::models::future_catalogue_fetched_at(),
         usage: future_rpc::message::SessionUsage {
             input_tokens: tokens_in,
             output_tokens: tokens_out,

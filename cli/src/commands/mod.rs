@@ -22,6 +22,7 @@ pub mod mcp_http;
 pub mod mcp_servers;
 pub mod model_settings;
 pub mod models;
+pub mod panel;
 pub mod pin;
 pub mod remote;
 pub mod remote_peers;

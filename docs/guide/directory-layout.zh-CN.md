@@ -214,6 +214,27 @@ agent 解析 `auth.json` 时会先读 `~/.future/agent/auth.json`，只有该文
 回旧版本仍能找到一个配对，而不是另发邀请（那会吊销凭证簿里的那一条）。显式解除配对
 会同时删除两个文件。
 
+## `~/.future/panels/` — 本地面板
+
+由 `future-host` 的面板监督器（`host/src/panels/`）和它启动的唯一一个
+TypeScript 服务管理（见[面板](panels.zh-CN.md)）。一个面板一个目录，外加服务自己的
+临时空间：
+
+- `<id>/panel.json` — 清单：`id`（必须等于目录名）、`title`、`description`、
+  `icon`、`entry`、可选的 `backend`、`createdAt`、`version`。
+- `<id>/index.html` 及资源 — 面板页面。所有 URL 都是相对的，因为页面挂在
+  `/p/<id>/` 下。
+- `<id>/server.ts` — 可选后端，不复制到别处：原地导入，文件修改时间变了就重新加载。
+- `<id>/data/` — 面板自己的文件。`future panel rm <id> --yes` 会一起删掉。
+- `panels.json` — 桌面的界面状态：置顶的 id 与最近打开时间。只是界面状态；有哪些
+  面板始终以目录扫描为准。
+- `.runtime/<version>/` — 从二进制释放出来的服务与其 `package.json`，首次使用时写入。
+  不要手改；升级会写一个新的版本目录。
+- `.state/server.json` — 运行中服务的 pid、端口和控制 token，第二个客户端据此复用，
+  而不是再起一个服务。
+- `logs/panel-host.log` — 服务的 stdout 与 stderr，5 MB 轮转。
+- `package.json` — `{"type":"module"}`，让 Node 把每个面板的 `.ts` 当 ES 模块。
+
 ## `~/.future/run/` — 瞬态运行时状态
 
 这里没有数据，只有「运行中的进程」和「终端」互相找到对方的方式。

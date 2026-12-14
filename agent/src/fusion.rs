@@ -244,6 +244,71 @@ pub(crate) fn completed_answer(
     })
 }
 
+/// How often the queue loop re-reads the durable Host lease.
+const HOST_POLL: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// How long the Host must stay silent *while this Agent runs and watches*
+/// before a queued run is failed.
+///
+/// The lease alone cannot decide that: on a loaded machine the Host's
+/// heartbeat write and the read that judges it are delayed together (a Windows
+/// CI runner spends ~180 ms per SQLite fsync and stalls for seconds), so one
+/// expired read describes a late Host exactly as it describes a dead one.
+/// Silence is therefore confirmed across two lease windows of uninterrupted
+/// evidence, and any heartbeat inside the lease ends the suspicion outright.
+const HOST_SILENCE_CONFIRM: std::time::Duration =
+    std::time::Duration::from_millis(2 * future_fusion::HOST_LEASE_MS as u64);
+
+/// A reading of the durable Host lease, keeping evidence apart from proof.
+#[derive(Clone, Copy, Debug)]
+enum HostLiveness {
+    /// A compatible heartbeat inside the lease.
+    Alive,
+    /// The lease looks expired, but silence is not yet confirmed.
+    Late,
+    /// No compatible Host can serve this store, so waiting cannot help.
+    Gone,
+}
+
+/// Watches the Host's durable heartbeat so a live Host that is merely late is
+/// not mistaken for a dead one.
+#[derive(Default)]
+struct HostWatch {
+    silent_since: Option<tokio::time::Instant>,
+}
+
+impl HostWatch {
+    fn observe(&mut self, store: &Store) -> HostLiveness {
+        if store.host_available() {
+            self.silent_since = None;
+            return HostLiveness::Alive;
+        }
+        // No compatible heartbeat on record at all: no wait can produce one.
+        if store.host_heartbeat_at().is_none() {
+            return HostLiveness::Gone;
+        }
+        let since = *self
+            .silent_since
+            .get_or_insert_with(tokio::time::Instant::now);
+        if since.elapsed() >= HOST_SILENCE_CONFIRM {
+            return HostLiveness::Gone;
+        }
+        HostLiveness::Late
+    }
+}
+
+/// Wait out a suspicion before refusing work, so a busy Host is not reported
+/// unavailable. Returns `false` only when the store proves it cannot serve.
+async fn await_live_host(store: &Store, watch: &mut HostWatch) -> bool {
+    loop {
+        match watch.observe(store) {
+            HostLiveness::Alive => return true,
+            HostLiveness::Gone => return false,
+            HostLiveness::Late => tokio::time::sleep(HOST_POLL).await,
+        }
+    }
+}
+
 fn invoke(args: Value) -> Pin<Box<dyn Future<Output = Result<String>> + Send>> {
     Box::pin(async move {
         let context = CONTEXT
@@ -262,8 +327,11 @@ fn invoke(args: Value) -> Pin<Box<dyn Future<Output = Result<String>> + Send>> {
         else {
             anyhow::bail!("Recursive Fusion is prohibited")
         };
+        // The same watch follows this consultation through the queue, so a
+        // Host that is already late here is not refused for being late again.
+        let mut host = HostWatch::default();
         ensure!(
-            store.host_available(),
+            await_live_host(&store, &mut host).await,
             "Fusion host is unavailable or incompatible; start matching FutureOS Host and Agent versions"
         );
         parent.tool_call_id = crate::tools::current_tool_call_id();
@@ -365,9 +433,7 @@ fn invoke(args: Value) -> Pin<Box<dyn Future<Output = Result<String>> + Send>> {
                 current.status,
                 current.error.as_deref().unwrap_or("no final result")
             );
-            if deadline.is_some_and(|deadline| tokio::time::Instant::now() >= deadline)
-                || !store.host_available()
-            {
+            if deadline.is_some_and(|deadline| tokio::time::Instant::now() >= deadline) {
                 store.fail(
                     &run.id,
                     None,
@@ -375,7 +441,17 @@ fn invoke(args: Value) -> Pin<Box<dyn Future<Output = Result<String>> + Send>> {
                 )?;
                 continue;
             }
-            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            // Only confirmed silence fails the run; an expired read of the
+            // lease is a suspicion the next poll may retire.
+            if let HostLiveness::Gone = host.observe(&store) {
+                store.fail(
+                    &run.id,
+                    None,
+                    "Fusion host disappeared or consultation timed out",
+                )?;
+                continue;
+            }
+            tokio::time::sleep(HOST_POLL).await;
         }
     })
 }
@@ -1892,6 +1968,50 @@ mod queue_tests {
             store.get(&id).expect("the run still exists").status,
             "delivering",
             "the invocation must not mark its own result delivered"
+        );
+    }
+
+    /// A loaded machine delays the Host's heartbeat write and the read that
+    /// judges it by the same seconds: on Windows CI a single SQLite fsync takes
+    /// ~180 ms and a run stalls for several seconds, so a live Host reads as
+    /// expired. Evidence is not proof — the run must survive until the silence
+    /// itself is confirmed, and one heartbeat inside the lease must retire the
+    /// suspicion outright.
+    #[tokio::test]
+    async fn a_late_host_heartbeat_does_not_fail_the_queued_run() {
+        let fixture = Fixture::new(true, "call-10");
+        let task = run_call(&fixture, "call-10", Fixture::args());
+        // Longer than the lease, shorter than the confirmation: exactly the
+        // window in which one expired read used to fail the run outright.
+        tokio::time::sleep(Duration::from_millis(
+            future_fusion::HOST_LEASE_MS as u64 + 500,
+        ))
+        .await;
+        let status = fixture.wait_for("queued").await;
+        assert_eq!(
+            status, "queued",
+            "a Host that is late by more than its lease is still alive, \
+             but its run is {status:?}"
+        );
+        let claimed = fixture
+            .store
+            .claim(HOST)
+            .expect("claim the queued run")
+            .expect("a queued run for the test host to claim");
+        assert_eq!(claimed.id, fixture.id, "the host claims the late run");
+        fixture
+            .store
+            .finish(&claimed.id, HOST, conclusion(), "complete")
+            .expect("the host finishes the claimed run");
+        let delivered = tokio::time::timeout(Duration::from_secs(20), task)
+            .await
+            .expect("invoke returns as soon as the result lands (deadlock guard)")
+            .expect("the invocation task must not panic")
+            .expect("a late heartbeat must not fail the consultation");
+        let value: Value = serde_json::from_str(&delivered).expect("tool output is JSON");
+        assert_eq!(
+            value["conclusion"], "Keep the incumbent parser",
+            "the late Host's conclusion must still reach the model: {value}"
         );
     }
 

@@ -13,6 +13,7 @@ Groups:
   config    Configure a model provider, and read/write global settings
   desktop   Read and change the desktop app's settings
   workspace List, add, and archive the desktop app's workspaces
+  panel     Local panels: HTML/JS with an optional TypeScript backend
   remote    Manage the devices paired to this machine's remote desktop
   auth      Authentication & API key management
   account   Platform account info
@@ -57,6 +58,7 @@ Run 'future <group> --help' for per-group details.
   future config --help       Interactive model-provider setup
   future desktop --help      Desktop app settings
   future workspace --help    Desktop app workspaces (list/add/archive/restore)
+  future panel --help        Local panels (list/new/check/open/pin/serve)
   future remote --help       Paired remote devices (list/remove/use)
   future fusion --help       Inspect multi-model discussions
   future run --help          All run options (model, fork, thinking, tools, etc.)
@@ -1322,3 +1324,110 @@ Settings (needs a running agent; the Agent is the only writer):
 `models` and `refresh` take a running agent (connects over per-user local IPC by
 default); only `refresh` can fall back to the on-disk catalogue without one.
 Set FUTURE_AGENT_GRPC_ADDR to an explicit TCP address for remote/development use."#;
+
+pub const PANEL_HELP: &str = r#"future panel — local panels: HTML/JS with an optional TypeScript backend
+
+Usage:
+  future panel <command> [options]
+
+Commands:
+  list                 Every panel, its state, and whether the service runs
+  new <id>             Scaffold a panel directory under ~/.future/panels/
+  check [<id>...]      Validate manifest, static entry, backend import and API
+  open <id>            Print a ready-to-open URL for a panel (starts the service)
+  pin <id>             Pin a panel to the top of the desktop list
+  unpin <id>           Unpin a panel
+  rm <id> --yes        Delete a panel directory, including its data
+  serve                Run the panel service in the foreground (debugging)
+  doctor               Node/Bun discovery, runtime files, service state, log path
+  logs                 Tail the panel service log
+  skill                Install the future-panel agent skill (or --print it)
+
+A panel is a directory under ~/.future/panels/<id>/ holding panel.json,
+index.html, assets, and an optional server.ts that runs in one shared service.
+Every panel shares one loopback port and is addressed by path: /p/<id>/.
+
+Run 'future panel <command> --help' for details."#;
+
+pub const PANEL_LIST_HELP: &str = r#"future panel list — every panel and its state
+
+Usage:
+  future panel list [--json]
+
+Reads ~/.future/panels/ directly, so it works with no service running. State is
+ok, invalid (bad panel.json or missing entry) or error (backend failed to load).
+--json prints the full snapshot the desktop list is built from."#;
+
+pub const PANEL_NEW_HELP: &str = r#"future panel new — scaffold a panel directory
+
+Usage:
+  future panel new <id> --title "..." [--description "..."] [--icon <name>]
+
+Creates ~/.future/panels/<id>/ with panel.json, index.html, app.js, style.css and
+a server.ts stub. <id> is the directory name and the URL segment: lowercase
+letters, digits and dashes. The panel appears in the desktop list on the next
+scan; no restart is needed.
+
+Next steps: edit the files, then run `future panel check <id>`."#;
+
+pub const PANEL_CHECK_HELP: &str = r#"future panel check — validate a panel end to end
+
+Usage:
+  future panel check [<id>...] [--json]
+
+With no ids it checks every panel. For each one: manifest validation, the
+static entry over HTTP, the backend module import, and the route table the
+backend exposes. Exits non-zero when any check fails, so it works as the
+acceptance step in an agent workflow."#;
+
+pub const PANEL_OPEN_HELP: &str = r#"future panel open — URL for a panel
+
+Usage:
+  future panel open <id> [--theme dark|light]
+
+Starts the shared panel service if it is not running and prints a URL carrying a
+short-lived session token. Open it in any browser to work on the panel outside
+the desktop app. One service hosts every panel, and it keeps running after this
+command returns, so the printed URL still answers when you paste it later;
+`future panel list` says whether it is up. `future panel serve` runs the same
+runtime in the foreground instead."#;
+
+pub const PANEL_SERVE_HELP: &str = r#"future panel serve — run the panel service in the foreground
+
+Usage:
+  future panel serve [--port N]
+
+Runs the same runtime the desktop supervises, in this terminal. Default port 0
+picks a free one and prints it. Use it to debug routing or a backend without the
+desktop app. The log goes to stdout here, not to the panel log file."#;
+
+pub const PANEL_DOCTOR_HELP: &str = r#"future panel doctor — diagnose the panel runtime
+
+Usage:
+  future panel doctor [--json]
+
+Reports the panels root, where the runtime files were extracted, the interpreter
+that was chosen (node or bun) and its version, whether a service is running, and
+the log path. Exits non-zero when no interpreter is found: that is the one
+failure that stops every panel backend from working."#;
+
+pub const PANEL_LOGS_HELP: &str = r#"future panel logs — read the panel service log
+
+Usage:
+  future panel logs [--lines N] [--follow]
+
+Prints the last N lines (default 100) of ~/.future/panels/logs/panel-host.log.
+--follow keeps printing as the service writes. Each line carries the panel id
+that produced it."#;
+
+pub const PANEL_SKILL_HELP: &str = r#"future panel skill — install the future-panel agent skill
+
+Usage:
+  future panel skill [--print]
+
+Writes ~/.future/agent/skills/future-panel/SKILL.md, which is what makes the
+agent reach for `future panel new/check` when the user asks for "a panel for
+…". The skill ships inside this binary, so its instructions describe the
+runtime that is actually running. --print writes it to stdout instead.
+
+Safe to re-run: an upgrade rewrites the file."#;

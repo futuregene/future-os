@@ -51,6 +51,7 @@ import {
   workspaces,
 } from "./data";
 import { emit } from "./event";
+import { panelsOpenUrl, panelsSnapshot } from "./panels";
 import { replayPage, replayState, sessionEntries, streamRemoteRun } from "./remoteStream";
 import { quotedPrompt } from "./replyQuote";
 
@@ -1932,6 +1933,20 @@ const handlers: Record<string, (args: any) => unknown> = {
   run_task_now: args => taskList.find(task => task.id === args?.id) ?? null,
   list_task_runs: args => taskRuns[args?.id] ?? [],
   list_task_deps: args => taskDeps[args?.id] ?? [],
+
+  // ── Panels (only with ?panels=1; see ./panels.ts) ──────────────────────
+  panels_list: () => panelsSnapshot(),
+  panels_open: args => panelsOpenUrl(args),
+  panels_set_pinned: () => null,
+  panels_restart: () => ({ url: "http://127.0.0.1:4321", port: 4321 }),
+  panels_doctor: () => ({
+    root: `${HOME}/.future/panels`,
+    runtimePath: `${HOME}/.future/panels/.runtime/2/main.ts`,
+    interpreter: { kind: "node", program: "/opt/homebrew/bin/node", version: "v26.3.0" },
+    error: null,
+    server: { url: "http://127.0.0.1:4321", port: 4321 },
+    log: `${HOME}/.future/panels/logs/panel-host.log`,
+  }),
 
   // ── Settings pages ─────────────────────────────────────────────────────
   clear_app_data: () => null,

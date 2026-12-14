@@ -604,6 +604,7 @@ mod tests {
             context_window: 1_000_000,
             context_tokens: 42_000,
             context_percent: 4.2,
+            catalogue_fetched_at: Some(1_786_060_800),
             usage: future_rpc::message::SessionUsage {
                 input_tokens: 123_456,
                 output_tokens: 789,

@@ -416,6 +416,13 @@ impl Loop {
                 }
             }
 
+            // A provider rejection is session-local evidence. Apply its ceiling
+            // after refreshing the catalog, which may still over-report the
+            // model's real window. This never writes back to the registry.
+            if let Some(manager) = context_manager.as_mut() {
+                self.apply_session_context_ceiling(manager);
+            }
+
             // Ephemeral/direct Loop users may have no persistence callback.
             // New assistant/tool messages still need stable in-memory IDs for
             // checkpoint ranges across subsequent turns.
@@ -840,9 +847,10 @@ impl Loop {
                         // count), so it can't help on the first call.
                         let err_msg = format!("{last_error}");
                         if is_retryable_size_error(&err_msg) {
+                            self.remember_provider_context_rejection(&err_msg);
                             if let Some(checkpoint_id) = provider_limit_checkpoint_id.as_deref() {
                                 return Err(anyhow!(
-                                    "provider still rejected context after checkpoint {checkpoint_id}; refusing repeated compaction for the same model step"
+                                    "context was compacted but the provider still rejected it after checkpoint {checkpoint_id}; refusing repeated compaction for the same model step"
                                 ));
                             }
                             // Resolve the model's actual context window so we don't
@@ -2509,6 +2517,82 @@ fn append_skipped_tool_placeholders(
             save(&mut placeholder);
         }
         messages.push(placeholder);
+    }
+}
+
+/// Recover the provider's declared input ceiling from its error text. If the
+/// provider does not expose one, the rejected request size is the conservative
+/// session-local ceiling: the next trigger must sit below that known rejection.
+fn context_ceiling_from_error(error: &str, rejected_input: u64) -> Option<u64> {
+    const MARKER: &str = "maximum input length (";
+    let lower = error.to_ascii_lowercase();
+    if let Some(rest) = lower.split_once(MARKER).map(|(_, rest)| rest) {
+        let digits = rest
+            .chars()
+            .take_while(|character| character.is_ascii_digit())
+            .collect::<String>();
+        if let Ok(limit) = digits.parse::<u64>() {
+            if limit > 0 {
+                return Some(limit);
+            }
+        }
+    }
+    (rejected_input > 0).then_some(rejected_input)
+}
+
+impl Loop {
+    fn remember_provider_context_rejection(&self, error: &str) {
+        let rejected_input = self
+            .current_request_estimate
+            .load(std::sync::atomic::Ordering::Relaxed)
+            .max(0) as u64;
+        if let Some(ceiling) = context_ceiling_from_error(error, rejected_input) {
+            let ceiling = i64::try_from(ceiling).unwrap_or(i64::MAX);
+            let previous = self
+                .session_context_ceiling
+                .load(std::sync::atomic::Ordering::Relaxed);
+            if previous <= 0 || ceiling < previous {
+                self.session_context_ceiling
+                    .store(ceiling, std::sync::atomic::Ordering::Relaxed);
+            }
+            let declared_window = self
+                .context_manager
+                .as_ref()
+                .map(|manager| manager.context_window.max(1) as u64)
+                .unwrap_or(0);
+            if declared_window > 0 && declared_window != rejected_input {
+                tracing::warn!(
+                    session_id = self.session_id,
+                    declared_window,
+                    rejected_input,
+                    ceiling,
+                    "model catalog window differs from the provider-rejected input; using the session-local ceiling"
+                );
+            }
+            tracing::warn!(
+                session_id = self.session_id,
+                rejected_input,
+                ceiling,
+                "provider context ceiling recorded for this session"
+            );
+        }
+    }
+
+    fn apply_session_context_ceiling(&self, manager: &mut crate::compaction::ContextManager) {
+        let ceiling = self
+            .session_context_ceiling
+            .load(std::sync::atomic::Ordering::Relaxed);
+        if ceiling <= 0 {
+            return;
+        }
+        let ceiling = i32::try_from(ceiling).unwrap_or(i32::MAX).max(1);
+        if manager.context_window > ceiling {
+            manager.context_window = ceiling;
+            let (reserve_tokens, keep_recent_tokens) =
+                crate::compaction::context_token_budgets(manager.context_window);
+            manager.reserve_tokens = reserve_tokens;
+            manager.keep_recent_tokens = keep_recent_tokens;
+        }
     }
 }
 
@@ -5677,6 +5761,13 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(text, "recovered");
+        assert!(
+            loop_
+                .session_context_ceiling
+                .load(std::sync::atomic::Ordering::Relaxed)
+                > 0,
+            "the rejected request must teach this session a ceiling"
+        );
         assert_eq!(
             events.lock().as_slice(),
             ["compaction_started", "compaction_committed"]
@@ -5693,7 +5784,7 @@ mod tests {
             max_retries: 2,
             ..Default::default()
         };
-        let mut loop_ = Loop::new(provider, "mock").with_config(config);
+        let mut loop_ = Loop::new(provider.clone(), "mock").with_config(config);
         loop_.context_manager = Some(crate::compaction::ContextManager {
             enabled: false,
             reserve_tokens: 1,
@@ -5722,11 +5813,96 @@ mod tests {
                 None,
             )
             .await;
-        assert!(result
-            .unwrap_err()
-            .to_string()
-            .contains("refusing repeated compaction"));
+        let error = result.unwrap_err().to_string();
+        assert!(
+            error.contains("context was compacted but the provider still rejected it"),
+            "{error}"
+        );
+        assert!(error.contains("same model step"), "{error}");
+        assert!(!error.contains("maximum context length"), "{error}");
         assert_eq!(committed.load(std::sync::atomic::Ordering::Relaxed), 1);
+        assert_eq!(
+            provider.requests.lock().len(),
+            2,
+            "one original request and one post-compaction retry, never a third"
+        );
+    }
+
+    #[test]
+    fn ctx_limit_clamps_only_this_sessions_next_trigger() {
+        const REJECTED_INPUT: u64 = 230_095;
+        const ORIGINAL_ADMISSION_LIMIT: u64 = 227_328;
+        let loop_ = Loop::new(ScriptedProvider::new(vec![]), "mock");
+        let other_session = Loop::new(ScriptedProvider::new(vec![]), "mock");
+        loop_
+            .current_request_estimate
+            .store(REJECTED_INPUT as i64, std::sync::atomic::Ordering::Relaxed);
+        loop_.remember_provider_context_rejection("[CTX_LIMIT] maximum context");
+        assert_eq!(
+            loop_
+                .session_context_ceiling
+                .load(std::sync::atomic::Ordering::Relaxed),
+            REJECTED_INPUT as i64,
+            "without a declared ceiling, the rejected input is the conservative cap"
+        );
+        assert_eq!(
+            context_ceiling_from_error(
+                "[CTX_LIMIT] Input length (262332) exceeds the configured maximum input length (262144).",
+                262_332,
+            ),
+            Some(262_144),
+            "a provider-declared ceiling wins over the rejected request size"
+        );
+
+        let manager = || {
+            let (reserve_tokens, keep_recent_tokens) =
+                crate::compaction::context_token_budgets(262_144);
+            crate::compaction::ContextManager {
+                enabled: true,
+                reserve_tokens,
+                keep_recent_tokens,
+                context_window: 262_144,
+                model: "mock".into(),
+            }
+        };
+        let mut capped_manager = manager();
+        let mut uncapped_manager = manager();
+        loop_.apply_session_context_ceiling(&mut capped_manager);
+        other_session.apply_session_context_ceiling(&mut uncapped_manager);
+        assert_eq!(capped_manager.context_window, REJECTED_INPUT as i32);
+        assert_eq!(uncapped_manager.context_window, 262_144);
+        assert_eq!(
+            other_session
+                .session_context_ceiling
+                .load(std::sync::atomic::Ordering::Relaxed),
+            0,
+            "another session using the same model remains untouched"
+        );
+
+        let prompt_for = |manager: &crate::compaction::ContextManager| {
+            let mut prompt = crate::compaction::project_prompt_context(
+                &[],
+                None,
+                None,
+                manager.context_window as u64,
+            );
+            crate::compaction::set_request_budget(&mut prompt, "s", &[], 32_768);
+            prompt
+        };
+        let capped_prompt = prompt_for(&capped_manager);
+        let uncapped_prompt = prompt_for(&uncapped_manager);
+        assert_eq!(
+            uncapped_manager.input_limit(&uncapped_prompt),
+            ORIGINAL_ADMISSION_LIMIT
+        );
+        let capped_trigger = capped_manager.effective_trigger(&capped_prompt);
+        let uncapped_trigger = uncapped_manager.effective_trigger(&uncapped_prompt);
+        assert!(
+            capped_trigger < REJECTED_INPUT,
+            "the next trigger must be below the known rejection: {capped_trigger}"
+        );
+        assert!(capped_trigger < uncapped_trigger);
+        assert_eq!(uncapped_trigger, 209_715);
     }
 
     #[tokio::test(flavor = "current_thread")]

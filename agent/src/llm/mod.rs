@@ -905,7 +905,9 @@ fn normalize_http_error(status: u16, text: &str, model: &str, body_bytes: usize)
         && (code == "context_length_exceeded"
             || message.contains("maximum context")
             || message.contains("context_length")
-            || message.contains("too long"))
+            || message.contains("too long")
+            || message.contains("exceeds the configured maximum input length")
+            || message.contains("VLLM_MAX_INPUT_TOKENS"))
     {
         return anyhow!(
             "[CTX_LIMIT] Request exceeds the model context limit for `{model}` ({} KB). {}",
@@ -3404,6 +3406,14 @@ mod tests {
         assert!(normalize_http_error(500, "boom", "m", 0)
             .to_string()
             .contains("HTTP 500"));
+    }
+
+    #[test]
+    fn normalize_http_error_classifies_vllm_input_length_limit() {
+        let body = "Request failed: Input length (262332) exceeds the configured maximum input length (262144). Set VLLM_MAX_INPUT_TOKENS to raise it.";
+        let error = normalize_http_error(400, body, "deepseek-flash", body.len());
+        assert!(error.to_string().starts_with("[CTX_LIMIT]"), "{error}");
+        assert!(error.to_string().contains(body), "{error}");
     }
 
     #[tokio::test]

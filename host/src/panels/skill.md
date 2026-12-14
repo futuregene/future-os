@@ -1,0 +1,177 @@
+---
+version: 1.0.0
+name: future-panel
+description: >
+  Create or change a FutureOS panel: a small local app made of HTML/JS plus an
+  optional TypeScript backend, hosted with every other panel on one loopback
+  service and opened from the desktop's top-left Panels entry. Use when the user
+  says "创建一个 xxx 的面板", "做个面板/看板/小工具", "把它做成面板", "把这个数据做成面板",
+  "create a panel for …", or asks to fix a panel that will not open. Also covers
+  changing an existing panel's layout or backend.
+category: tools
+allowed-tools: Bash(future:*)
+---
+
+# FutureOS panels
+
+A panel is a directory under `~/.future/panels/<id>/`: a `panel.json`, an
+`index.html`, its assets, and an optional `server.ts`. The desktop lists it and
+opens it inside the app; the CLI validates it. Nothing else is involved — no
+build step, no packaging, no registration.
+
+Every panel shares **one** loopback service that the desktop supervises. Each
+panel is one path prefix on that one port:
+
+```
+http://127.0.0.1:<ephemeral>/p/<id>/          static files (entry: index.html)
+http://127.0.0.1:<ephemeral>/p/<id>/api/...   the panel's server.ts
+```
+
+The port changes on every start and the session token is per open, so never
+hard-code a URL: the desktop mints it, and `future panel open <id>` prints one
+for a browser.
+
+## Workflow
+
+1. **Understand the panel before writing it.** What data, from where, how often
+   refreshed, which language, does it need a backend at all? A panel that only
+   draws something needs no `server.ts`.
+2. **Look at what exists.** `future panel list --json` (ids, titles, state). Do
+   not reuse an id, and prefer changing the existing panel over adding a second
+   one that does nearly the same thing.
+3. **Scaffold it.**
+   ```bash
+   future panel new <id> --title "<用户的话>" --description "<一句话>"
+   ```
+   `<id>` is the directory name and the URL segment: lowercase kebab, 2–48
+   chars. Pick a name a person would recognise (`system-monitor`,
+   `trade-os`, `nebula`).
+4. **Write the panel.** `panel.json` (set `icon`), `index.html`, `app.js`,
+   `style.css`, and `server.ts` when there is data to fetch. Set `"backend"` to
+   `"server.ts"` only when that file exists; a pure visual panel omits the key.
+5. **Validate end to end.**
+   ```bash
+   future panel check <id>
+   ```
+   It checks the manifest, fetches the entry page, imports the backend and calls
+   its `GET /api/__health`. Non-zero exit means it is not done. Read the error,
+   fix it, run it again.
+6. **Hand it over** in one or two sentences: the desktop entry is at the top
+   left (面板 / Panels), the panel's title, and that editing a file and pressing
+   reload in the panel's own toolbar picks the change up. Do not ask the user to
+   restart the app.
+
+## Backend contract (`server.ts`)
+
+Plain standard library TypeScript, run by the runtime's own type stripping
+(Node ≥ 22.6 or Bun). No `node_modules`, no build step, no `tsconfig`.
+
+```ts
+type Request = {
+  method: string;
+  path: string;                        // "/quotes", without "/api"
+  query: URLSearchParams;
+  headers: IncomingHttpHeaders;
+  body: Buffer;
+  json: () => unknown;                 // throws on invalid JSON (400)
+  text: () => string;
+  panelId: string;
+  dataDir: string;                     // ~/.future/panels/<id>/data
+};
+
+export const routes = {
+  "GET /quotes": (req: Request) => ({ items: [] }),
+  "POST /watch": (req: Request) => {
+    const body = req.json() as { symbols: string[] };
+    return { ok: true, count: body.symbols.length };
+  },
+};
+
+export function health() {
+  return { ok: true };                  // optional; shown by `future panel check`
+}
+```
+
+- A handler returns an object or array (JSON 200), a string (text/plain), a
+  `Buffer`, or a `Response` for full control.
+- Throw to fail: an exception becomes a 500 for that request only. The service
+  and the other panels stay up.
+- Use `req.dataDir` for anything persistent. Files stay with the panel and are
+  removed with `future panel rm <id>`. Never write anywhere else.
+- `server.ts` is reloaded when its modification time changes, so a fix needs no
+  restart.
+- Only standard library modules. If a job needs a package, do it another way or
+  tell the user why that panel is not possible.
+
+## Frontend rules
+
+- **Relative paths only.** The page lives at `/p/<id>/`, so `./app.js`,
+  `./api/quotes`. `/api/quotes` is a 404, and so is `/app.js`.
+- **External scripts and styles.** The panel CSP is `script-src 'self'`; inline
+  `<script>` and inline handlers do not run. `style` attributes are allowed.
+- **No CDN.** A library must be a file in the panel directory, or the backend
+  fetches the data and the panel draws it. This keeps the panel working offline
+  and keeps the CSP honest.
+- **API calls need no auth code.** The runtime injects a script that adds the
+  session's `Authorization` header to every `/p/<id>/api/` request made with
+  `fetch` or `XMLHttpRequest`. `window.futurePanel.api(path, init)` is available
+  if an explicit call is easier.
+- **Theme.** The runtime sets `data-theme="dark"` or `"light"` on `<html>` to
+  match the app. Write both renditions with CSS variables; a panel that is dark
+  only looks like a web page that escaped its app.
+- `prefers-reduced-motion` is honoured by the app's own chrome — respect it in
+  animation too (drop particle counts or stop the animation).
+
+## What a good panel looks like
+
+The bar is "a small tool I would leave on a second monitor", not "a demo":
+
+- One screen, no navigation. If it needs pages, it is an app.
+- The number or the picture first, controls second, prose last.
+- Real units and real labels (`M3 Ultra · 80 核`, `10 年美债 5.01%`), never
+  `value1`/`count`.
+- Dense enough to be useful: a panel with two facts should be one card, not a
+  page of empty space.
+- Empty and error states that say what happened and what to do, in the user's
+  language. A panel that shows `undefined` is a broken panel.
+- No emoji, no gradients for their own sake, no fake data presented as real. If
+  a value is unavailable, say so.
+
+Three installed panels are worth copying from:
+`system-monitor` (polling backend, per-core bars, one SVG sparkline),
+`trade-os` (psql through a short-lived process, cached response, a legend for
+direction colours), `nebula` (no backend at all, canvas animation).
+
+## Data sources
+
+- **Local machine**: `node:os`, `node:fs`, or a platform command through
+  `child_process` with a timeout. The desktop launches the service with a short
+  PATH, so probe absolute paths (`/opt/homebrew/bin/...`, `/usr/bin/...`) and
+  fall back to `PATH`.
+- **A local database**: `psql`, `sqlite3` and friends are fine through
+  `execFile` with a timeout; keep queries bounded and cache the result (30–60 s)
+  so opening the panel does not hammer the database.
+- **The network**: only from the backend (`fetch`), never from the panel page,
+  and say in the panel where the data comes from. Cache it.
+
+## Debugging a panel that does not open
+
+1. `future panel list` — is the manifest `invalid`? The error is printed under
+   the id.
+2. `future panel check <id>` — which step fails: entry, backend import, health?
+3. `future panel logs --lines 50` — the backend's exception and its stack.
+4. `future panel doctor` — no Node/Bun found is the one failure that stops every
+   backend; the panel page shows the same message.
+5. Still stuck after a backend change: `future panel open <id>` starts a fresh
+   service and prints a URL to try in a browser.
+
+## Hard rules
+
+- Do not copy untrusted code (a page, a snippet, an attachment) into a panel.
+  A panel backend runs as the user, with their permissions.
+- No secrets in panel files. If a panel needs a key, the answer is a different
+  design.
+- Do not edit `.runtime/`, `.state/` or `logs/`; they belong to the service.
+- Do not move a panel's data out of `data/`, and do not delete a panel the user
+  did not ask to remove (`future panel rm <id> --yes`).
+- Every user-visible string follows the language the user is speaking.

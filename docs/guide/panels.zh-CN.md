@@ -1,0 +1,188 @@
+# 面板
+
+面板是一个本地小应用：一个 HTML/JS 页面，加上可选的 TypeScript 后端，存放在
+`~/.future/panels/` 下的一个目录里。桌面把它挂在侧边栏左上角的一个入口后面，
+点开时占用主区域；Agent 用 `future panel` 创建与验收。没有构建步骤，不需要打包，
+也不用注册。
+
+定下其余一切的那个决定是：**所有面板共用一个服务**，跑在一个回环端口上，一个面板
+就是它的一个路径前缀。每个面板单独起一个 Python/Node 进程，会成倍放大启动开销、
+端口与失败点，换不到任何东西——面板很小，而且它们本来就是以用户身份运行的代码。
+
+```
+http://127.0.0.1:<临时端口>/p/<id>/          静态入口与资源
+http://127.0.0.1:<临时端口>/p/<id>/api/...   面板的 server.ts
+http://127.0.0.1:<临时端口>/__panels/*       监督器控制面
+```
+
+## 磁盘上
+
+完整清单见[目录布局](directory-layout.zh-CN.md#futurepanels--本地面板)。真正要紧的
+两个文件：
+
+`~/.future/panels/<id>/panel.json`
+
+```json
+{
+  "id": "system-monitor",
+  "title": "系统资源",
+  "description": "实时 CPU、GPU 与内存占用",
+  "icon": "gauge",
+  "entry": "index.html",
+  "backend": "server.ts",
+  "createdAt": "2026-12-14T10:00:00Z",
+  "version": 1
+}
+```
+
+- `id` 必须等于目录名，同时是 URL 段：`^[a-z0-9][a-z0-9-]{1,47}$`（小写短横线，
+  2–48 字符）。
+- `entry` 与 `backend` 是面板目录内的相对路径；`..` 与绝对路径会被拒绝，文件必须
+  存在。
+- 纯页面面板省略 `backend`（`nebula` 就是这样一个）。
+- `icon` 取自固定名单（`host/src/panels/` 下的 `panelIcons.ts`），未知名字回退到
+  通用图标。一个拼错的图标不能把列表弄坏。
+
+`~/.future/panels/panels.json` 只存界面状态：置顶的 id 及其顺序、每个面板最近一次的
+打开时间。有哪些面板始终以目录扫描为准，所以写一个目录就等于加一个面板。
+
+## 服务
+
+`host/src/panels/runtime/main.ts` 是一个无依赖的 TypeScript 文件。它被编译进二进制，
+首次使用时释放到 `~/.future/panels/.runtime/<n>/`，因此打包版与开发版跑的是逐字节
+相同的代码，`future panel new` 生成的骨架也对着同一个运行时。
+
+**解释器。** Node ≥ 22.6（类型擦除；22.6–23.5 需要 `--experimental-strip-types`，
+监督器会补上）或 Bun。监督器既查 `PATH`，也查绝对位置（`/opt/homebrew/bin`、
+`/usr/local/bin`、`~/.bun/bin`、`~/.volta/bin`、`~/.asdf/shims`），因为由 GUI 启动的
+进程拿到的是很短的 `PATH`。`FUTURE_PANELS_RUNTIME` 可以指定。找不到解释器是唯一
+会让所有后端一起失效的问题：`future panel doctor` 会说明，桌面也显示同一句话。
+
+**启动握手。** 服务绑定 `127.0.0.1:0`，打印一行
+`{"event":"ready","port":…}`，监督器从子进程 stdout 读到它；之后的所有输出都被写进
+日志。端口是临时的是有意的：固定端口会撞上用户机器上别的东西，而访问范围已经由
+token 限定。
+
+**生命周期。** 桌面懒启动它（第一次打开面板时），并传 `--watch-parent`，所以 App 的
+stdin 管道一关，服务自己退出——崩溃后不会留下孤儿进程。CLI 反过来：`future panel
+open` 打印一个 URL 就返回，那个 URL 要等人在浏览器里打开，所以它传的是不带
+`--watch-parent` 的分离启动——服务活到显式关闭（桌面那边停止/重启，或者结束
+`.state/server.json` 里的 pid）。`.state/server.json` 记录 pid、端口与控制 token，第二个
+客户端（CLI、另一个窗口）据此复用健康服务，而不是再起一个；服务自己退出时会把这份
+记录删掉（只在记录里的 pid 仍是自己时），任何客户端读到一份指向已死服务的记录也会
+把它清掉，所以过期文件不会留在磁盘上。`future panel serve` 在前台跑同一个运行时，用于
+调试。
+
+**热更新。** 静态文件每次请求都从磁盘读，带 `no-cache`。后端每个面板导入一次，文件
+修改时间变了就重新导入；面板自己的工具栏也能换一个 session 并重载整个 frame。
+
+## 鉴权与隔离
+
+不用 cookie：App 自己的页面是 `tauri://`，回环 iframe 对它来说是第三方上下文，
+基于 cookie 的 session 正是浏览器会丢掉的东西。
+
+1. 打开面板时，向监督器要一个**面板 session token**：随机、绑定该面板 id、12 小时
+   有效、存在内存里（上限 256 个）。
+2. iframe 的 URL 把它放在 fragment 里：
+   `/p/<id>/#__token=<session>&__theme=dark`。fragment 不会发给服务端，因此不进请求
+   日志、不进 `Referer`。
+3. 注入的 `/p/<id>/__future_panel.js` 读取 fragment，把 token 移进
+   `sessionStorage`（重载后仍在），从地址栏抹掉 fragment，并包装
+   `fetch`/`XMLHttpRequest`，使发往 `/p/<id>/api/…` 的请求带上
+   `Authorization: Bearer <session>`。面板代码自己不用处理登录。
+4. 静态文件在回环上无需 token 即可读——但 `api/`、`data/`、`panel.json`、
+   `server.ts` 与点文件不可直接取，路径穿越与符号链接逃逸会被拒绝。
+5. API 要求 token 绑定的面板等于路径中的面板，因此 A 的 token 调不到 B。`Host` 必须
+   是 `127.0.0.1:<port>`，对端必须是回环，这是防 DNS rebinding 的那一层。
+
+页面带着一份让模型保持简单、离线可用的 CSP：`script-src 'self'`、
+`connect-src 'self'`、`frame-ancestors` 只允许本 App 的来源。没有 CDN、没有内联
+脚本、没有 eval。需要联网的数据由后端取，不由页面取。
+
+`iframe sandbox="allow-scripts allow-same-origin allow-forms allow-modals
+allow-downloads allow-popups"`（没有 `allow-top-navigation`）：面板无法导航整个 App，
+也够不到 Tauri 的 IPC。这里要把诚实的部分说清楚：**后端**就是以用户身份运行的普通
+代码。安装一个面板等于运行一段脚本，这也是技能拒绝把不可信代码原样塞进面板的原因。
+
+## 后端契约
+
+```ts
+export const routes = {
+  "GET /quotes": (req) => ({ items: [] }),
+  "POST /watch": (req) => ({ ok: true }),
+};
+
+export function health() {
+  return { ok: true }; // 可选
+}
+```
+
+`req` 带 `method`、`path`（不含 `/api`）、`query`、`headers`、`body`、`json()`、
+`text()`、`panelId`、`dataDir`。处理函数返回对象/数组（JSON）、字符串
+（text/plain）、`Buffer`，或 `Response`。抛异常只让那一次请求 500——服务与其他面板
+照常。请求是异步的，一个慢面板不会挡住别的面板的静态文件。
+
+限制：请求体 32 MiB、只用标准库、一个进程。同步阻塞事件循环数秒的面板（同步执行
+`psql`、巨大的排序）会拖慢所有面板——这类工作要有界并缓存。
+
+## CLI
+
+```text
+future panel list [--json]                全部面板、状态、服务是否在跑
+future panel new <id> --title "…"         生成骨架（panel.json + 页面 + server.ts 存根）
+future panel check [<id>…] [--json]       清单 → 入口 HTTP → 后端导入 → health
+future panel open <id> [--theme dark]     启动/复用服务，打印带 token 的 URL
+future panel pin|unpin <id>               置顶/取消置顶
+future panel rm <id> --yes                删除目录，含数据
+future panel serve [--port N]             前台运行运行时
+future panel doctor [--json]              解释器、运行时文件、服务、日志路径
+future panel logs [--lines N] [--follow]  服务日志
+future panel skill [--print]              安装 future-panel 技能
+```
+
+`check` 是验收步骤：技能跑的就是它，CI 也可以拿它跑一个示例面板。它在第一个失败的
+步骤上以非零退出，并说明是哪一步。
+
+## 桌面
+
+- 入口在侧边栏标题栏那一行、折叠按钮右侧，且只在至少有一个面板时存在
+  （`panelCount > 0`）。侧栏收起时，它是图标列里的第一个。
+- 列表：按 id/标题/描述搜索；置顶区在前，其后按最近打开、再按标题。卡片带图标、
+  标题、描述和「后端」标记；坏掉的面板会说明原因，而不是消失。
+- 打开后主区域整块换成面板，顶部一条细工具栏（关闭、标题、重载、在浏览器中打开）。
+  列表在背后保留查询与滚动位置。
+- 列表每 5 秒轮询一次（外加窗口获得焦点时），因为面板是 Agent 写目录写出来的——
+  没有事件可听，而扫描很便宜。
+
+## 安全一览
+
+| 面 | 信任级别 |
+|---|---|
+| 面板页面 | 不完全可信：独立来源、sandbox、CSP `'self'`、够不到 Tauri IPC |
+| 面板后端 | 可信本地代码：同一用户、同一文件系统、只用标准库 |
+| 静态文件 | 回环可读、无 token；密钥不能放在这里 |
+| API | 绑定面板的 session token，回环 + `Host` 校验 |
+| 控制面 | 进程 token 只在监督器里，状态文件权限 `0600` |
+
+这套模型**没有**做到的是在操作系统层面把面板彼此隔离：它们共享一个进程，所以调用
+`process.exit()` 的面板会把服务对所有面板带下去，直到监督器把它拉起来。重启是自动
+的；反复崩溃的面板会体现在列表和日志里。
+
+## 排障
+
+1. `future panel list` —— 清单无效？原因打印在 id 下面。
+2. `future panel check <id>` —— 是哪一步失败：入口、导入，还是 health。
+3. `future panel logs --follow` —— 后端的异常与调用栈。
+4. `future panel doctor` —— 找不到解释器是会让所有后端失效的那个问题。
+5. `future panel open <id>` —— 拿一个带 token 的 URL 在真浏览器里试，那里有 devtools。
+
+## 测试
+
+- `host/src/panels/runtime/main.ts` 由 `future panel check` 对着真实服务端到端跑；
+  冒烟路径是 `FUTURE_HOME=/tmp/x future panel new demo && future panel check demo`。
+- Rust：清单校验与扫描（`host/src/panels/manifest.rs`）、界面状态排序
+  （`state.rs`）、技能是否随包（`skill.rs`）。
+- 桌面：`desktop/src/features/panels/*.test.tsx` 覆盖排序/搜索、入口的显隐规则、
+  置顶、以及 frame 的 sandbox 属性。
+- 截图：`scripts/screenshots/scenarios.d/panels.json` 对着真实面板服务拍入口、列表
+  与三个示例面板。

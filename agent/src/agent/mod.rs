@@ -144,6 +144,10 @@ pub struct Loop {
     /// called so the `prompt_tokens` it reports can be paired with the estimate
     /// of that same request (`compaction::PromptAnchor`).
     pub(crate) current_request_estimate: Arc<std::sync::atomic::AtomicI64>,
+    /// Process-local, session-owned ceiling learned from a provider context
+    /// rejection. Run snapshots reconnect to the session's cell; independent
+    /// session copies deliberately do not share it.
+    pub session_context_ceiling: Arc<std::sync::atomic::AtomicI64>,
     /// Provider count for the last completed request together with the local
     /// estimate of the same request; the compaction trigger is anchored on it.
     /// Shared with the session because the `Loop` is rebuilt per run: without
@@ -209,6 +213,7 @@ impl Loop {
             )),
             last_prompt_tokens: Arc::new(std::sync::atomic::AtomicI64::new(0)),
             current_request_estimate: Arc::new(std::sync::atomic::AtomicI64::new(0)),
+            session_context_ceiling: Arc::new(std::sync::atomic::AtomicI64::new(0)),
             prompt_anchor: Arc::new(parking_lot::Mutex::new(None)),
             stream_incomplete: Arc::new(AtomicBool::new(false)),
             stream_truncation: Arc::new(parking_lot::Mutex::new(None)),
@@ -941,6 +946,14 @@ mod tests {
         assert!(!copy
             .interrupt_flag()
             .load(std::sync::atomic::Ordering::SeqCst));
+        assert!(!Arc::ptr_eq(
+            &copy.session_context_ceiling,
+            &loop_.session_context_ceiling
+        ));
+        assert!(!Arc::ptr_eq(
+            &copy.session_context_ceiling,
+            &peer.session_context_ceiling
+        ));
     }
 
     // ─── execute_one_tool_impl_static ──────────────────────────────────────
