@@ -14,9 +14,10 @@ use future_remote_protocol::diagnostics;
 #[test]
 fn reporting_without_a_sink_never_panics_and_does_not_install_one() {
     // Both entry points must survive having no sink: the plain one and the
-    // `format_args!` one behind `remote_log!`.
-    diagnostics::report_line("remote: no sink, bare line");
+    // `format_args!` ones behind `remote_log!` / `remote_warn!`.
+    diagnostics::report_line(diagnostics::Level::Info, "remote: no sink, bare line");
     future_remote_protocol::remote_log!("remote: no sink, formatted {}", 7);
+    future_remote_protocol::remote_warn!("remote: no sink, warning {}", 8);
 
     // Neither call may install a sink as a side effect: if some reporting path
     // quietly claimed the `OnceLock`, the host's real sink (which the host
@@ -24,7 +25,7 @@ fn reporting_without_a_sink_never_panics_and_does_not_install_one() {
     // diagnostic after this point would go to a stderr nobody can read. The
     // first genuine install therefore has to answer `true`.
     assert!(
-        diagnostics::install(|_| {}),
+        diagnostics::install(|_, _| {}),
         "reporting without a sink must not have installed one; \
          install() answering false means a sink existed before this point"
     );

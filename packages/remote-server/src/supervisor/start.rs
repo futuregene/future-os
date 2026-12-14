@@ -714,6 +714,20 @@ impl Supervisor {
             return Ok(());
         };
         candidate_tasks.installed();
+        if let Some(previous_generation) = previous.as_ref().map(|state| state.generation_id) {
+            // Say the link is back, once per replacement. Every recovery path in
+            // this file ends here — a refused credential rebuilt from a fresh
+            // mint, a dropped socket, a critical task — and until this line the
+            // log only carried the failures that preceded it. A log that stopped
+            // after `authorization violation` / `max reconnection attempts
+            // reached` therefore could not be told apart from one whose rebuild
+            // had worked, which is what made the 2026-12-14 report a support case
+            // instead of a log read.
+            future_remote_protocol::remote_log!(
+                "remote: relay link rebuilt for {pair_id} \
+                 (generation {previous_generation} -> {generation_id})"
+            );
+        }
         // The refresh loop checks its generation in `state`. Starting it before
         // publication lets an already-due credential race the web bind and exit
         // as if its generation had been replaced. A cancelled install drops the

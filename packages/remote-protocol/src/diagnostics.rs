@@ -22,7 +22,18 @@ use std::fmt::Arguments;
 use std::io::Write;
 use std::sync::OnceLock;
 
-type Reporter = Box<dyn Fn(&str) + Send + Sync>;
+/// How loud a reported line is.
+///
+/// Two levels, because that is all the sink needs: a report that says what went
+/// wrong and how to fix it has to be distinguishable from the ordinary narration
+/// of a link that is retrying, since only the former is worth waking someone for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Level {
+    Info,
+    Warn,
+}
+
+type Reporter = Box<dyn Fn(Level, &str) + Send + Sync>;
 
 static REPORTER: OnceLock<Reporter> = OnceLock::new();
 
@@ -33,14 +44,14 @@ static REPORTER: OnceLock<Reporter> = OnceLock::new();
 /// process cannot take the sink away from it, and a second entry point in the
 /// same process (a CLI command that also starts a bridge) costs nothing.
 /// Answers whether this call installed the sink.
-pub fn install(reporter: impl Fn(&str) + Send + Sync + 'static) -> bool {
+pub fn install(reporter: impl Fn(Level, &str) + Send + Sync + 'static) -> bool {
     REPORTER.set(Box::new(reporter)).is_ok()
 }
 
 /// Report one line — without its newline; the sink ends it.
-pub fn report_line(line: &str) {
+pub fn report_line(level: Level, line: &str) {
     match REPORTER.get() {
-        Some(reporter) => reporter(line),
+        Some(reporter) => reporter(level, line),
         // No sink: write to stderr and drop the failure. `writeln!` answers a
         // `Result`, which is the whole difference from `eprintln!`.
         None => {
@@ -49,12 +60,14 @@ pub fn report_line(line: &str) {
     }
 }
 
-/// The `format_args!` form of [`report_line`], for the [`remote_log!`] macro.
+/// The `format_args!` form of [`report_line`], for the [`remote_log!`] and
+/// [`remote_warn!`] macros.
 ///
 /// [`remote_log!`]: crate::remote_log
-pub fn report(args: Arguments<'_>) {
+/// [`remote_warn!`]: crate::remote_warn
+pub fn report(level: Level, args: Arguments<'_>) {
     match REPORTER.get() {
-        Some(reporter) => reporter(&args.to_string()),
+        Some(reporter) => reporter(level, &args.to_string()),
         None => {
             let _ = writeln!(std::io::stderr(), "{args}");
         }
@@ -69,10 +82,26 @@ pub fn report(args: Arguments<'_>) {
 #[macro_export]
 macro_rules! remote_log {
     () => {
-        $crate::diagnostics::report_line("")
+        $crate::diagnostics::report_line($crate::diagnostics::Level::Info, "")
     };
     ($($arg:tt)*) => {
-        $crate::diagnostics::report(format_args!($($arg)*))
+        $crate::diagnostics::report($crate::diagnostics::Level::Info, format_args!($($arg)*))
+    };
+}
+
+/// Print one diagnostic line that the reader has to act on.
+///
+/// Same delivery as [`remote_log!`], a higher level: the host's sink turns this
+/// into a `WARN` record, which is what a line saying "this is stuck, here is
+/// how to unstick it" has to be. Use it for the moment a retry stops being
+/// self-healing, not for the retries on the way there.
+#[macro_export]
+macro_rules! remote_warn {
+    () => {
+        $crate::diagnostics::report_line($crate::diagnostics::Level::Warn, "")
+    };
+    ($($arg:tt)*) => {
+        $crate::diagnostics::report($crate::diagnostics::Level::Warn, format_args!($($arg)*))
     };
 }
 
@@ -86,19 +115,25 @@ mod tests {
     fn a_report_reaches_the_installed_sink_and_keeps_him() {
         let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let sink = seen.clone();
-        let installed = install(move |line| sink.lock().unwrap().push(line.to_string()));
+        let installed =
+            install(move |level, line| sink.lock().unwrap().push((level, line.to_string())));
         // Another test in this binary may have installed first; a second
         // install must never replace the one already in place.
         assert!(
-            !install(|_| {}),
+            !install(|_, _| {}),
             "a second install must not replace the sink"
         );
         if installed {
             crate::remote_log!("remote: fixture {}", 7);
-            crate::diagnostics::report_line("remote: bare line");
+            crate::remote_warn!("remote: warning");
+            crate::diagnostics::report_line(Level::Info, "remote: bare line");
             assert_eq!(
                 seen.lock().unwrap().as_slice(),
-                ["remote: fixture 7", "remote: bare line"],
+                [
+                    (Level::Info, "remote: fixture 7".to_string()),
+                    (Level::Warn, "remote: warning".to_string()),
+                    (Level::Info, "remote: bare line".to_string()),
+                ],
                 "every report must reach the sink verbatim, newline added by the writer"
             );
         }
