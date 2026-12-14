@@ -205,12 +205,18 @@ fn spawn_future_models_refresh(api_key: &str, base_url: &str) -> bool {
 /// Returns `true` when a refresh was started, `false` when there is no Future
 /// credential or the backoff/single-flight gate declined this call.
 pub(crate) fn request_future_models_refresh() -> bool {
+    request_future_models_refresh_at(now_secs())
+}
+
+/// Internal clock boundary shared by the production request and maintenance
+/// tests, so backoff behavior can be checked without waiting 30 seconds.
+fn request_future_models_refresh_at(now: u64) -> bool {
     let auth_store = crate::AuthStore::load();
     let Some(future_key) = auth_store.get("future") else {
         return false;
     };
     let base_url = resolve_future_base_url();
-    start_future_models_refresh(&future_key, &base_url)
+    start_future_models_refresh_at(&future_key, &base_url, now)
 }
 
 /// The credential-resolved half of [`request_future_models_refresh`]: schedule
@@ -222,8 +228,8 @@ pub(crate) fn request_future_models_refresh() -> bool {
 /// would deadlock on the test's own guard. Production has one caller and takes
 /// no lock here: the single-flight slot and the backoff stamp are the
 /// concurrency control that matters.
-fn start_future_models_refresh(api_key: &str, base_url: &str) -> bool {
-    spawn_future_models_refresh_unlocked(api_key, base_url).is_some()
+fn start_future_models_refresh_at(api_key: &str, base_url: &str, now: u64) -> bool {
+    spawn_future_models_refresh_unlocked_at(api_key, base_url, now).is_some()
 }
 
 /// Gate already held by the caller (a test that owns the [`FUTURE_REFRESH_GATE`]
@@ -233,8 +239,15 @@ fn spawn_future_models_refresh_unlocked(
     api_key: &str,
     base_url: &str,
 ) -> Option<std::thread::JoinHandle<()>> {
+    spawn_future_models_refresh_unlocked_at(api_key, base_url, now_secs())
+}
+
+fn spawn_future_models_refresh_unlocked_at(
+    api_key: &str,
+    base_url: &str,
+    now: u64,
+) -> Option<std::thread::JoinHandle<()>> {
     let background = crate::service::work::process_background().ok()?;
-    let now = now_secs();
     if now.saturating_sub(FUTURE_MODELS_LAST_ATTEMPT.load(Ordering::Relaxed))
         < FUTURE_MODELS_REFRESH_BACKOFF
     {
@@ -2230,6 +2243,60 @@ mod tests {
         // platform call.
         assert!(!request_future_models_refresh());
         assert!(FUTURE_MODELS_LAST_ATTEMPT.load(Ordering::Relaxed) > 0);
+    }
+
+    /// A maintenance tick uses the real credential-resolved refresh path and
+    /// its existing backoff. The injected timestamp makes the 30-second window
+    /// deterministic; the dead localhost port keeps each spawned fetch local
+    /// and short-lived.
+    #[test]
+    fn maintenance_tick_uses_real_refresh_backoff() {
+        let _guard = future_test_lock();
+        let home = crate::test_support::TestHome::new();
+        let _gate = future_refresh_gate();
+        reset_future_caches_for_tests_unlocked();
+        let auth_path = home.auth_path();
+        std::fs::create_dir_all(auth_path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &auth_path,
+            r#"{"future": {"type": "api_key", "key": "k", "base_url": "http://127.0.0.1:1/api"}}"#,
+        )
+        .unwrap();
+        let wait_for_refresh = || {
+            for _ in 0..1_000 {
+                if FUTURE_MODELS_REFRESH_IN_FLIGHT.load(Ordering::Relaxed) == 0 {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            panic!("maintenance refresh did not finish");
+        };
+
+        let first_tick = 1_800_000_000;
+        assert!(request_future_models_refresh_at(first_tick));
+        assert_eq!(
+            FUTURE_MODELS_LAST_ATTEMPT.load(Ordering::Relaxed),
+            first_tick
+        );
+        assert!(
+            !request_future_models_refresh_at(first_tick + 29),
+            "a maintenance tick inside the same window must not fetch again"
+        );
+        assert_eq!(
+            FUTURE_MODELS_LAST_ATTEMPT.load(Ordering::Relaxed),
+            first_tick
+        );
+        wait_for_refresh();
+
+        assert!(
+            request_future_models_refresh_at(first_tick + 30),
+            "the first tick at or after the backoff boundary may refresh"
+        );
+        assert_eq!(
+            FUTURE_MODELS_LAST_ATTEMPT.load(Ordering::Relaxed),
+            first_tick + 30
+        );
+        wait_for_refresh();
     }
 
     #[test]
