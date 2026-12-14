@@ -346,14 +346,13 @@ impl TlsStream {
 }
 
 /// The platform trust store, so a mailbox behind a corporate TLS terminator
-/// works the same way it does for HTTP.
+/// works the same way it does for HTTP. The choice of store lives in
+/// `future_http::tls`; on a target without a usable platform verifier that is
+/// the bundled roots instead of a panic inside the handshake.
 fn tls_config() -> Result<rustls::ClientConfig> {
-    use rustls_platform_verifier::BuilderVerifierExt;
     // Idempotent: production installs this in `run()`, tests in their setup.
     let _ = rustls::crypto::ring::default_provider().install_default();
-    Ok(rustls::ClientConfig::builder()
-        .with_platform_verifier()?
-        .with_no_client_auth())
+    Ok(future_http::tls::client_tls_config())
 }
 
 impl Wire {
