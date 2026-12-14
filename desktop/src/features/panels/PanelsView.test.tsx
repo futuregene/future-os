@@ -1,0 +1,246 @@
+import type { Root } from "react-dom/client";
+// @vitest-environment jsdom
+import type { PanelsSnapshot } from "./panelsClient";
+import { act } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import i18n from "../../i18n";
+import { PanelsView } from "./PanelsView";
+
+/**
+ * The panel list and the frame it opens.
+ *
+ * Asserted through the view rather than the pieces because the interesting
+ * behaviour is the hand-off: search narrows the two groups, a pin click reports
+ * the panel it belongs to (and not its sibling), and opening replaces the list
+ * with a frame that carries the session URL and the sandbox that keeps the
+ * panel out of the app.
+ */
+
+const invokeCommand = vi.fn<(command: string, args?: unknown) => Promise<unknown>>();
+vi.mock("../../integrations/tauri/invoke", () => ({
+  invokeCommand: (command: string, args?: unknown) => invokeCommand(command, args),
+}));
+vi.mock("../../integrations/storage/files", () => ({ openExternalUrl: vi.fn(async () => {}) }));
+vi.mock("../../lib/theme", () => ({ useResolvedTheme: () => "dark" }));
+
+(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+
+const SESSION_URL = "http://127.0.0.1:4321/p/system-monitor/#__token=abc&__theme=dark";
+
+let root: Root;
+let container: HTMLDivElement;
+
+beforeEach(async () => {
+  await i18n.changeLanguage("en");
+  container = document.createElement("div");
+  document.body.append(container);
+  root = createRoot(container);
+  invokeCommand.mockReset();
+  invokeCommand.mockImplementation(async (command) => {
+    if (command === "panels_open")
+      return SESSION_URL;
+    return undefined;
+  });
+});
+
+afterEach(() => {
+  act(() => root.unmount());
+  container.remove();
+});
+
+const PANELS: PanelsSnapshot["panels"] = [
+  {
+    id: "system-monitor",
+    title: "System monitor",
+    description: "Live CPU, GPU and memory",
+    icon: "gauge",
+    hasBackend: true,
+    pinned: true,
+    status: "ok",
+    lastOpened: 200,
+  },
+  {
+    id: "trade-os",
+    title: "Trade OS",
+    description: "Quotes, macro and a watchlist",
+    icon: "chart-line",
+    hasBackend: true,
+    pinned: false,
+    status: "ok",
+    lastOpened: 100,
+  },
+  {
+    id: "nebula",
+    title: "Nebula",
+    description: "A particle flow field",
+    icon: "sparkles",
+    hasBackend: false,
+    pinned: false,
+    status: "invalid",
+    error: "panel.json: entry `index.html` not found",
+    lastOpened: null,
+  },
+];
+
+function snapshot(panels: PanelsSnapshot["panels"]): PanelsSnapshot {
+  return { panels, serverRunning: true, runtime: { kind: "node", program: "node", version: "26.3.0" } };
+}
+
+function view(data: PanelsSnapshot | null, over: Partial<Parameters<typeof PanelsView>[0]> = {}) {
+  act(() => root.render(
+    <PanelsView
+      error={null}
+      leftPanelExpanded
+      loading={false}
+      onReload={vi.fn()}
+      onToggleLeftPanel={vi.fn()}
+      snapshot={data}
+      {...over}
+    />,
+  ));
+}
+
+/** The card whose text contains `title`. */
+function card(title: string): HTMLElement {
+  const found = [...container.querySelectorAll<HTMLElement>("div.group")]
+    .find(node => node.textContent?.includes(title));
+  if (!found)
+    throw new Error(`no card for ${title}`);
+  return found;
+}
+
+/** The card's open button (the pin button is the only one with an aria-label). */
+function openButton(title: string): HTMLButtonElement {
+  return card(title).querySelector<HTMLButtonElement>("button[type='button']")!;
+}
+
+function pinButton(title: string): HTMLButtonElement {
+  return card(title).querySelector<HTMLButtonElement>("button[aria-label]")!;
+}
+
+function type(value: string) {
+  const input = container.querySelector<HTMLInputElement>("input[aria-label]")!;
+  const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+  act(() => {
+    setValue.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+
+async function click(element: HTMLElement) {
+  await act(async () => {
+    element.click();
+    await Promise.resolve();
+  });
+}
+
+describe("panel list", () => {
+  it("renders every panel with its description and backend mark", () => {
+    view(snapshot(PANELS));
+    const text = container.textContent ?? "";
+    expect(text).toContain("System monitor");
+    expect(text).toContain("Quotes, macro and a watchlist");
+    expect(text).toContain("3 panels");
+    // Only the two panels with a `server.ts` carry the badge.
+    expect(text.split("Backend").length - 1).toBe(2);
+  });
+
+  it("names the reason a broken panel is broken instead of dropping it", () => {
+    view(snapshot(PANELS));
+    expect(card("Nebula").textContent).toContain("Invalid manifest");
+  });
+
+  it("keeps pinned panels above the rest", () => {
+    view(snapshot(PANELS));
+    const text = container.textContent ?? "";
+    expect(text.indexOf("System monitor")).toBeLessThan(text.indexOf("Trade OS"));
+  });
+
+  it("narrows to the matching card and says so when nothing matches", () => {
+    view(snapshot(PANELS));
+    type("nebula");
+    expect(container.textContent).toContain("Nebula");
+    expect(container.textContent).not.toContain("Trade OS");
+
+    type("zzz");
+    expect(container.textContent).toContain("No panel matches \"zzz\"");
+    expect(container.querySelector("div.group")).toBeNull();
+  });
+
+  it("shows the empty state when no panel exists", () => {
+    view(snapshot([]));
+    expect(container.textContent).toContain("No panels yet");
+  });
+
+  it("reports the scan error next to a list that still renders", () => {
+    view(snapshot(PANELS), { error: "panels.json is not readable" });
+    expect(container.textContent).toContain("panels.json is not readable");
+    expect(container.textContent).toContain("Trade OS");
+  });
+});
+
+describe("pinning", () => {
+  it("pins the card that was clicked, then reloads the list", async () => {
+    const onReload = vi.fn();
+    view(snapshot(PANELS), { onReload });
+    await click(pinButton("Trade OS"));
+    expect(invokeCommand).toHaveBeenCalledWith("panels_set_pinned", { id: "trade-os", pinned: true });
+    expect(onReload).toHaveBeenCalled();
+  });
+
+  it("unpins a pinned card", async () => {
+    view(snapshot(PANELS));
+    await click(pinButton("System monitor"));
+    expect(invokeCommand).toHaveBeenCalledWith("panels_set_pinned", { id: "system-monitor", pinned: false });
+  });
+
+  it("keeps the failure visible when the pin write fails", async () => {
+    invokeCommand.mockImplementation(async (command) => {
+      if (command === "panels_set_pinned")
+        throw new Error("panels.json is read-only");
+      return undefined;
+    });
+    view(snapshot(PANELS));
+    await click(pinButton("Trade OS"));
+    expect(container.textContent).toContain("panels.json is read-only");
+  });
+});
+
+describe("opening a panel", () => {
+  it("replaces the list with a sandboxed frame holding the session URL", async () => {
+    view(snapshot(PANELS));
+    await click(openButton("System monitor"));
+    expect(invokeCommand).toHaveBeenCalledWith("panels_open", { id: "system-monitor", theme: "dark" });
+    const frame = container.querySelector<HTMLIFrameElement>("iframe[data-testid='panel-frame']")!;
+    expect(frame.getAttribute("src")).toBe(SESSION_URL);
+    const sandbox = frame.getAttribute("sandbox") ?? "";
+    expect(sandbox).toContain("allow-scripts");
+    expect(sandbox).toContain("allow-same-origin");
+    // A panel must not navigate the app away, or escape the frame.
+    expect(sandbox).not.toContain("allow-top-navigation");
+    expect(container.textContent).not.toContain("Trade OS");
+  });
+
+  it("mints a new URL for every open, so a reopened panel gets a fresh session", async () => {
+    view(snapshot(PANELS));
+    await click(openButton("System monitor"));
+    await click(container.querySelector<HTMLButtonElement>("button[aria-label]")!);
+    expect(container.querySelector("iframe")).toBeNull();
+    await click(openButton("System monitor"));
+    expect(invokeCommand.mock.calls.filter(([command]) => command === "panels_open")).toHaveLength(2);
+  });
+
+  it("offers a retry when the frame URL cannot be minted", async () => {
+    invokeCommand.mockImplementation(async (command) => {
+      if (command === "panels_open")
+        throw new Error("the panel service is not running");
+      return undefined;
+    });
+    view(snapshot(PANELS));
+    await click(openButton("System monitor"));
+    expect(container.textContent).toContain("the panel service is not running");
+    expect(container.textContent).toContain("Retry");
+    expect(container.querySelector("iframe")).toBeNull();
+  });
+});

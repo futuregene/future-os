@@ -261,6 +261,30 @@ kept a single credential in `~/.future/remote_pairing.json`; that file is read
 as a one-slot book and left in place, so a downgraded build still finds a
 pairing instead of minting a new invitation. An explicit unpair removes both.
 
+## `~/.future/panels/` — local panels
+
+Owned by `future-host`'s panel supervisor (`host/src/panels/`) and the single
+TypeScript service it starts (see [panels](panels.md)). One directory per panel,
+plus the service's own scratch space:
+
+- `<id>/panel.json` — the manifest: `id` (must equal the directory name),
+  `title`, `description`, `icon`, `entry`, optional `backend`, `createdAt`,
+  `version`.
+- `<id>/index.html`, assets — the panel's page. Every URL is relative because the
+  page is served at `/p/<id>/`.
+- `<id>/server.ts` — optional backend, copied nowhere: it is imported in place
+  and reloaded when its mtime changes.
+- `<id>/data/` — the panel's own files. Removed with `future panel rm <id> --yes`.
+- `panels.json` — desktop state: pinned ids and last-opened times. Only UI state;
+  which panels exist is always the directory scan.
+- `.runtime/<version>/` — the service and its `package.json`, extracted from the
+  binary on first use. Not user-editable; an upgrade writes a new version dir.
+- `.state/server.json` — pid, port and control token of the running service, so a
+  second client reuses it instead of starting a second one.
+- `logs/panel-host.log` — the service's stdout and stderr, rotated at 5 MB.
+- `package.json` — `{"type":"module"}`, so Node treats every panel's `.ts` file as
+  an ES module.
+
 ## `~/.future/run/` — transient runtime state
 
 Nothing here is data: it is how a running process and a terminal find each other.

@@ -1,0 +1,31 @@
+{
+  "title": "面板",
+  "count_one": "{{count}} 个面板",
+  "count_other": "{{count}} 个面板",
+  "search": "搜索面板",
+  "refresh": "刷新",
+  "showSidebar": "展开侧边栏",
+  "pinned": "置顶",
+  "pinnedMatches": "置顶的匹配",
+  "allPanels": "全部面板",
+  "noMatches": "没有匹配“{{query}}”的面板",
+  "backend": "后端",
+  "pin": "置顶",
+  "unpin": "取消置顶",
+  "state": {
+    "ok": "正常",
+    "invalid": "配置有问题",
+    "backendError": "后端出错"
+  },
+  "back": "返回列表",
+  "reload": "重新加载",
+  "openInBrowser": "在浏览器中打开",
+  "loading": "正在启动面板服务…",
+  "frameError": "面板没有打开",
+  "retry": "重试",
+  "empty": {
+    "title": "还没有面板",
+    "body": "面板是一个本地小应用，用 HTML/JS 写界面，用 TypeScript 写数据接口。让 Agent 帮你做一个，它会出现在这里。",
+    "example": "创建一个自选股面板"
+  }
+}
