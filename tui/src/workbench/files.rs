@@ -256,24 +256,53 @@ impl FileTree {
     }
 }
 
+/// The panel's name order: case-insensitive, then the exact bytes.
+///
+/// The tie-break matters: `A` and `a` compare equal once lowercased, and
+/// without it the order of two such rows would follow whatever order they
+/// arrived in — which is the readdir order this module must not depend on.
+fn by_name(a: &str, b: &str) -> std::cmp::Ordering {
+    a.to_lowercase()
+        .cmp(&b.to_lowercase())
+        .then_with(|| a.cmp(b))
+}
+
+/// Which names a capped listing keeps: the first `cap` in [`by_name`] order.
+///
+/// Selection is by name, never by read order. `read_dir` yields entries in the
+/// filesystem's own order — ext4 walks a hash, APFS and NTFS are near
+/// alphabetical — so slicing the raw stream would make *which* entries are
+/// visible a property of the disk, not of the directory's contents, and it
+/// could change between two scans of the same folder. Reading nothing but the
+/// names first is also what keeps the cap cheap: only the survivors are
+/// stat'ed.
+fn capped_names(names: impl IntoIterator<Item = String>, cap: usize) -> Vec<String> {
+    // One sort key per name, not one per comparison: a 10k-entry directory is
+    // compared around 130k times, and lowercasing inside the comparator would
+    // allocate twice on every one of them.
+    let mut keyed: Vec<(String, String)> = names
+        .into_iter()
+        .map(|name| (name.to_lowercase(), name))
+        .collect();
+    keyed.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    keyed.truncate(cap);
+    keyed.into_iter().map(|(_, name)| name).collect()
+}
+
 /// Read one directory: its entries sorted, directories first.
 fn read_dir(path: &Path, depth: usize) -> Result<(Vec<FileNode>, bool), String> {
     let entries =
         std::fs::read_dir(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    // Names only, from the directory entries themselves: which ones survive the
+    // cap must be decided before anything is stat'ed (see [`capped_names`]).
+    let all: Vec<String> = entries
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().to_string())
+        .collect();
+    let truncated = all.len() > MAX_ENTRIES_PER_DIR;
     let mut nodes: Vec<FileNode> = Vec::new();
-    let mut truncated = false;
-    for entry in entries.flatten() {
-        if nodes.len() >= MAX_ENTRIES_PER_DIR {
-            truncated = true;
-            break;
-        }
-        let path = entry.path();
-        let Some(name) = path
-            .file_name()
-            .map(|name| name.to_string_lossy().to_string())
-        else {
-            continue;
-        };
+    for name in capped_names(all, MAX_ENTRIES_PER_DIR) {
+        let path = path.join(&name);
         // `metadata` follows a symlink: a link to a directory navigates like the
         // directory it names, which is what a reader expects from a tree.
         let Ok(meta) = std::fs::metadata(&path) else {
@@ -299,11 +328,11 @@ fn read_dir(path: &Path, depth: usize) -> Result<(Vec<FileNode>, bool), String> 
         });
     }
     nodes.sort_by(|a, b| {
-        // Directories lead, then case-insensitive by name: the panel's order is
-        // the reader's order, and re-deriving it per frame would be a second
-        // ordering to keep in step.
+        // Directories lead, then name: the panel's order is the reader's order,
+        // and re-deriving it per frame would be a second ordering to keep in
+        // step.
         let by_kind = (b.kind == NodeKind::Dir).cmp(&(a.kind == NodeKind::Dir));
-        by_kind.then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        by_kind.then_with(|| by_name(&a.name, &b.name))
     });
     Ok((nodes, truncated))
 }
@@ -742,6 +771,44 @@ mod tests {
         assert!(!tree.is_open(&src));
         assert!(tree.rows().iter().all(|row| row.depth == 0));
         assert_eq!(tree.rows().len(), 5);
+    }
+
+    /// A capped listing keeps the same names whatever order the filesystem
+    /// hands them over in — the order ext4's readdir hashes them into is not the
+    /// panel's order, and it is not stable between two scans of one folder.
+    #[test]
+    fn a_cap_keeps_the_same_names_whatever_order_they_arrive_in() {
+        let names: Vec<String> = (0..super::MAX_ENTRIES_PER_DIR + 12)
+            .map(|index| format!("f{index:04}.txt"))
+            .collect();
+        let cap = super::MAX_ENTRIES_PER_DIR;
+        // The same directory as three different filesystems would list it:
+        // alphabetical, reversed, and a hash-looking shuffle.
+        let mut reversed = names.clone();
+        reversed.reverse();
+        let mut shuffled = names.clone();
+        shuffled.rotate_left(7);
+        shuffled.reverse();
+        shuffled.swap(0, 300);
+        let orders = [names.clone(), reversed, shuffled];
+
+        let kept = orders
+            .iter()
+            .map(|order| super::capped_names(order.clone(), cap))
+            .collect::<Vec<_>>();
+        for (index, other) in kept.iter().enumerate().skip(1) {
+            assert_eq!(
+                kept[0], *other,
+                "order {index} kept different names than order 0"
+            );
+        }
+        // Which is exactly the first `cap` names in the panel's own order —
+        // here the last twelve would have filled a read-order slice in some
+        // of those orders.
+        let mut expected = names.clone();
+        expected.sort_by(|a, b| super::by_name(a, b));
+        expected.truncate(cap);
+        assert_eq!(kept[0], expected);
     }
 
     /// A directory with more entries than the panel lists says so, and stops at
