@@ -236,10 +236,12 @@ it.
   Send to agent — the collected items become one message listing every element
   and comment. Element text is what the user called out, so the prompt names
   the element, not just a redraw.
-- Fullscreen takes the whole window: the rail and the app's chrome step aside
-  and the window goes native-fullscreen, so the OS title bar goes too. `Esc`
-  leaves, and so does closing the panel; a window the reader had already put in
-  native fullscreen themselves is left in it.
+- Fullscreen takes the whole window: the rail, the app's chrome and the
+  panel's own title bar step aside, and the window goes native-fullscreen, so
+  the OS title bar goes too. `Esc` leaves — from the app window or from inside
+  the focused panel (its runtime forwards the key) — and closing the panel also
+  leaves; a window the reader had already put in native fullscreen themselves
+  is left in it.
 - The list is polled every 5 s (plus window focus), because a panel appears
   because an agent wrote a directory — there is no event to listen to, and a
   scan is cheap.

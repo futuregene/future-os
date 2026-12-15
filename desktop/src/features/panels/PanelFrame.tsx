@@ -1,6 +1,6 @@
 import type { PanelSummary } from "./panelsClient";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { ExternalLink, Maximize2, Minimize2, Pencil, RefreshCw, X } from "lucide-react";
+import { ExternalLink, Maximize2, Pencil, RefreshCw, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "../../components/ui/Button";
@@ -45,11 +45,13 @@ interface PanelAnnotation {
  * panel from the list mints a new one.
  *
  * Fullscreen covers both senses at once, because either one alone feels
- * broken: the page takes the window (the rail and the app's chrome step aside)
- * and the window goes native-fullscreen, so the OS title bar goes too. The
- * document is never remounted — only the wrapper's class changes — so a panel
- * keeps its scroll position and its running work. `Esc` leaves, which is the
- * key a reader reaches for; leaving the panel leaves fullscreen with it.
+ * broken: the page takes the window (the rail, the app's chrome and this
+ * frame's own toolbar step aside) and the window goes native-fullscreen, so
+ * the OS title bar goes too. The document is never remounted — only the
+ * wrapper's class changes — so a panel keeps its scroll position and its
+ * running work. `Esc` leaves, which is the key a reader reaches for (also when
+ * the panel's own frame has focus: its injected runtime forwards the key up);
+ * leaving the panel leaves fullscreen with it.
  *
  * Modification is done in place: the injected panel runtime puts an element
  * picker inside the iframe on request, the composer stays down here (the app's
@@ -187,13 +189,28 @@ export function PanelFrame({ panel, onBack, initialModify = false, onSendModify 
     if (!fullscreen)
       return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape")
+      if (event.key !== "Escape" && event.key !== "Esc")
         return;
       event.preventDefault();
       leaveFullscreen();
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    window.addEventListener("keydown", onKeyDown, true);
+    // The panel is a separate origin: while its frame has focus, Escape never
+    // reaches this window. Its injected runtime forwards the key as a message,
+    // and only the panel's own frame may ask for this.
+    const onMessage = (event: MessageEvent) => {
+      const frame = iframeRef.current;
+      if (!frame || event.source !== frame.contentWindow)
+        return;
+      const data = event.data as { type?: string } | null;
+      if (data?.type === "future-panel:escape")
+        leaveFullscreen();
+    };
+    window.addEventListener("message", onMessage);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("message", onMessage);
+    };
   }, [fullscreen, leaveFullscreen]);
 
   const closeModify = useCallback(() => {
@@ -264,63 +281,65 @@ export function PanelFrame({ panel, onBack, initialModify = false, onSendModify 
       )}
       data-fullscreen={fullscreen ? "true" : undefined}
     >
-      <header className="flex h-14 shrink-0 items-center gap-2 border-b border-line-soft px-3">
-        <Button aria-label={t("back")} size="xs" variant="ghost" onClick={back}>
-          <X className="size-4" />
-        </Button>
-        <div className="min-w-0 flex-1">
-          <h1 className="truncate text-sm font-semibold text-ink">{panel.title}</h1>
-          {panel.description
-            ? <p className="truncate text-xs text-ink-muted">{panel.description}</p>
-            : null}
-        </div>
-        <Button
-          aria-label={t("modify")}
-          leftIcon={<Pencil className="size-3.5" />}
-          size="xs"
-          title={t("modifyNamed", { title: panel.title })}
-          variant={modifyOpen ? "primary" : "ghost"}
-          onClick={() => {
-            if (modifyOpen)
-              closeModify();
-            else
-              setModifyOpen(true);
-          }}
-        >
-          {t("modify")}
-        </Button>
-        <Button
-          aria-label={t("reload")}
-          size="xs"
-          variant="ghost"
-          onClick={() => setNonce(value => value + 1)}
-        >
-          <RefreshCw className="size-3.5" />
-        </Button>
-        <Button
-          aria-label={fullscreen ? t("exitFullscreen") : t("fullscreen")}
-          size="xs"
-          title={fullscreen ? t("exitFullscreen") : t("fullscreen")}
-          variant="ghost"
-          onClick={toggleFullscreen}
-        >
-          {fullscreen
-            ? <Minimize2 className="size-3.5" />
-            : <Maximize2 className="size-3.5" />}
-        </Button>
-        <Button
-          disabled={!url}
-          leftIcon={<ExternalLink className="size-3.5" />}
-          size="xs"
-          variant="ghost"
-          onClick={() => {
-            if (url)
-              void openExternalUrl(url).catch(() => {});
-          }}
-        >
-          {t("openInBrowser")}
-        </Button>
-      </header>
+      {fullscreen
+        ? null
+        : (
+            <header className="flex h-14 shrink-0 items-center gap-2 border-b border-line-soft px-3">
+              <Button aria-label={t("back")} size="xs" variant="ghost" onClick={back}>
+                <X className="size-4" />
+              </Button>
+              <div className="min-w-0 flex-1">
+                <h1 className="truncate text-sm font-semibold text-ink">{panel.title}</h1>
+                {panel.description
+                  ? <p className="truncate text-xs text-ink-muted">{panel.description}</p>
+                  : null}
+              </div>
+              <Button
+                aria-label={t("modify")}
+                leftIcon={<Pencil className="size-3.5" />}
+                size="xs"
+                title={t("modifyNamed", { title: panel.title })}
+                variant={modifyOpen ? "primary" : "ghost"}
+                onClick={() => {
+                  if (modifyOpen)
+                    closeModify();
+                  else
+                    setModifyOpen(true);
+                }}
+              >
+                {t("modify")}
+              </Button>
+              <Button
+                aria-label={t("reload")}
+                size="xs"
+                variant="ghost"
+                onClick={() => setNonce(value => value + 1)}
+              >
+                <RefreshCw className="size-3.5" />
+              </Button>
+              <Button
+                aria-label={t("fullscreen")}
+                size="xs"
+                title={t("fullscreen")}
+                variant="ghost"
+                onClick={toggleFullscreen}
+              >
+                <Maximize2 className="size-3.5" />
+              </Button>
+              <Button
+                disabled={!url}
+                leftIcon={<ExternalLink className="size-3.5" />}
+                size="xs"
+                variant="ghost"
+                onClick={() => {
+                  if (url)
+                    void openExternalUrl(url).catch(() => {});
+                }}
+              >
+                {t("openInBrowser")}
+              </Button>
+            </header>
+          )}
       <div className="relative min-h-0 flex-1">
         {error
           ? (
