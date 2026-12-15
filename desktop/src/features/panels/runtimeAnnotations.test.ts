@@ -46,11 +46,12 @@ function mountPanel() {
   return dom;
 }
 
-function sendAnnotate(dom: JSDOM, enabled: boolean) {
+function sendAnnotate(dom: JSDOM, enabled: boolean, palette?: Record<string, unknown>) {
   dom.window.dispatchEvent(new dom.window.MessageEvent("message", {
     data: {
       type: "future-panel:annotate",
       enabled,
+      ...(palette ? { palette } : {}),
       labels: { placeholder: "Describe the change", add: "Add", cancel: "Cancel" },
     },
     origin: "http://localhost:5299",
@@ -106,6 +107,42 @@ describe("panel runtime annotation picker", () => {
     }));
     expect((shadow.querySelector(".pick") as HTMLElement).style.display).toBe("none");
     expect((shadow.querySelector(".pop") as HTMLElement).style.display).toBe("none");
+  });
+
+  it("paints the comment box with the app's resolved theme tokens", () => {
+    const dom = mountPanel();
+    sendAnnotate(dom, true, {
+      surface: "#101010",
+      ink: "#fafafa",
+      line: "#333333",
+      accentFill: "#abcdef",
+      shadowDialog: "0 0 12px rgba(0, 0, 0, .4)",
+      font: "Inter, sans-serif",
+    });
+    const host = dom.window.document.querySelector("[data-future-panel-overlay=\"root\"]") as HTMLElement;
+    expect(host.style.getPropertyValue("--fp-surface")).toBe("#101010");
+    expect(host.style.getPropertyValue("--fp-ink")).toBe("#fafafa");
+    expect(host.style.getPropertyValue("--fp-line")).toBe("#333333");
+    expect(host.style.getPropertyValue("--fp-accent-fill")).toBe("#abcdef");
+    expect(host.style.getPropertyValue("--fp-shadow-dialog")).toBe("0 0 12px rgba(0, 0, 0, .4)");
+    expect(host.style.getPropertyValue("--fp-font")).toBe("Inter, sans-serif");
+
+    const css = overlay(dom)!.querySelector("style")!.textContent ?? "";
+    expect(css).toContain(":host(.theme-dark)");
+    expect(css).toContain("background: var(--fp-surface)");
+    expect(css).toContain("color: var(--fp-ink)");
+    expect(css).toContain("border: 1px solid var(--fp-line)");
+    expect(css).toContain("box-shadow: var(--fp-shadow-dialog)");
+    // Only the fallback blocks carry literal palette values; every rule that
+    // paints the overlay reads a token instead.
+    const rules = css.split("\n").filter(rule => !rule.startsWith(":host"));
+    expect(rules.join("\n")).not.toContain("#1f2937");
+    expect(rules.join("\n")).not.toContain("#2563eb");
+
+    // Unknown keys and non-string values are ignored and never overwrite.
+    sendAnnotate(dom, true, { surface: 123, bogus: "red" });
+    expect(host.style.getPropertyValue("--fp-surface")).toBe("#101010");
+    expect(host.style.getPropertyValue("--fp-bogus")).toBe("");
   });
 
   it("keeps the comment textarea inside the popover card", () => {

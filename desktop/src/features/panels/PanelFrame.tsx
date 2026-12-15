@@ -9,7 +9,7 @@ import { useTranslation } from "react-i18next";
 import { Button } from "../../components/ui/Button";
 import { deleteTempAttachment, openExternalUrl, readNativeClipboardImage, savePastedImage } from "../../integrations/storage/files";
 import { cn } from "../../lib/cn";
-import { useResolvedTheme } from "../../lib/theme";
+import { useResolvedTheme, useThemePalette } from "../../lib/theme";
 import { imageExtensionFromMime, MAX_IMAGES_PER_TURN, READ_SOURCE_MAX_BYTES } from "../agent/attachments";
 import { openPanel } from "./panelsClient";
 
@@ -57,9 +57,48 @@ interface PanelAnnotation {
  * here, where they collect in the list below. The box at the bottom holds
  * general requests and accepts pasted images.
  */
+/**
+ * Semantic tokens the element-comment overlay paints with. Its shadow root
+ * lives inside the panel iframe (another origin), so it cannot read the app's
+ * CSS variables; the app samples them from its own root and ships the values
+ * with the annotate message, keeping the overlay on the app's theme and
+ * palette (light/dark plus whichever `data-palette` is active).
+ */
+const OVERLAY_TOKEN_VARS: Record<string, string> = {
+  surface: "--color-surface",
+  surfaceSubtle: "--color-surface-subtle",
+  ink: "--color-ink",
+  inkMuted: "--color-ink-muted",
+  line: "--color-line",
+  accent: "--color-accent",
+  accentFill: "--color-accent-fill",
+  accentFillHover: "--color-accent-fill-hover",
+  accentFillDisabled: "--color-accent-fill-disabled",
+  focus: "--color-focus",
+  warning: "--color-warning",
+  shadowDialog: "--shadow-dialog",
+};
+
+function readOverlayPalette(): Record<string, string> {
+  const result: Record<string, string> = {};
+  if (typeof document === "undefined" || typeof getComputedStyle !== "function")
+    return result;
+  const style = getComputedStyle(document.documentElement);
+  for (const [key, cssVar] of Object.entries(OVERLAY_TOKEN_VARS)) {
+    const value = style.getPropertyValue(cssVar).trim();
+    if (value)
+      result[key] = value;
+  }
+  const font = style.fontFamily.trim();
+  if (font)
+    result.font = font;
+  return result;
+}
+
 export function PanelFrame({ panel, onBack, onSendModify }: PanelFrameProps) {
   const { t } = useTranslation("panels");
   const theme = useResolvedTheme();
+  const palette = useThemePalette();
   const [url, setUrl] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [nonce, setNonce] = useState(0);
@@ -163,6 +202,9 @@ export function PanelFrame({ panel, onBack, onSendModify }: PanelFrameProps) {
     postToFrame({
       type: "future-panel:annotate",
       enabled: true,
+      // Sampled here, at send time, so a palette or theme switch is picked up.
+      // `palette` sits in the deps below only to re-run this effect on a switch.
+      palette: readOverlayPalette(),
       labels: {
         placeholder: t("annotatePlaceholderSelected"),
         add: t("annotateAdd"),
@@ -172,7 +214,7 @@ export function PanelFrame({ panel, onBack, onSendModify }: PanelFrameProps) {
     return () => {
       postToFrame({ type: "future-panel:annotate", enabled: false });
     };
-  }, [modifyOpen, loaded, url, nonce, postToFrame, t]);
+  }, [modifyOpen, loaded, url, nonce, palette, postToFrame, t]);
 
   const leaveFullscreen = useCallback(() => {
     setFullscreen(false);

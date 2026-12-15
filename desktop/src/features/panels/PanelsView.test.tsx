@@ -37,7 +37,7 @@ vi.mock("../../integrations/storage/files", () => ({
   savePastedImage: (input: { bytes: number[]; extension: string }) => savePastedImage(input),
 }));
 vi.mock("@tauri-apps/api/core", () => ({ convertFileSrc: (path: string) => `asset://${path}` }));
-vi.mock("../../lib/theme", () => ({ useResolvedTheme: () => "dark" }));
+vi.mock("../../lib/theme", () => ({ useResolvedTheme: () => "dark", useThemePalette: () => "futureos" }));
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -524,6 +524,42 @@ describe("opening a panel", () => {
     // The composer closes and the frame stays.
     expect(container.querySelector("[data-testid='panel-modify-panel']")).toBeNull();
     expect(container.querySelector("iframe[data-testid='panel-frame']")).not.toBeNull();
+  });
+
+  it("sends the app's resolved theme tokens with the annotate message", async () => {
+    const rootStyle = document.documentElement.style;
+    rootStyle.setProperty("--color-surface", "#102030");
+    rootStyle.setProperty("--color-ink", "#f0f0f0");
+    rootStyle.setProperty("--color-line", "#334455");
+    rootStyle.setProperty("--color-accent-fill", "#abcdef");
+    try {
+      view(snapshot(PANELS));
+      await click(openButton("System monitor"));
+      const frame = container.querySelector<HTMLIFrameElement>("iframe[data-testid='panel-frame']")!;
+      const post = vi.spyOn(frame.contentWindow!, "postMessage").mockImplementation(() => {});
+      await act(async () => {
+        frame.dispatchEvent(new Event("load"));
+        await Promise.resolve();
+      });
+      await click(container.querySelector<HTMLButtonElement>("button[aria-label='Modify']")!);
+
+      const annotate = post.mock.calls
+        .map(call => call[0] as { type?: string; enabled?: boolean; palette?: Record<string, string> })
+        .find(message => message?.type === "future-panel:annotate" && message.enabled === true);
+      expect(annotate).toBeDefined();
+      expect(annotate?.palette).toEqual(expect.objectContaining({
+        surface: "#102030",
+        ink: "#f0f0f0",
+        line: "#334455",
+        accentFill: "#abcdef",
+      }));
+    }
+    finally {
+      rootStyle.removeProperty("--color-surface");
+      rootStyle.removeProperty("--color-ink");
+      rootStyle.removeProperty("--color-line");
+      rootStyle.removeProperty("--color-accent-fill");
+    }
   });
 
   it("pastes an image into the modify input and sends it as an attachment", async () => {
