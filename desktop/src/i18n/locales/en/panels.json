@@ -27,5 +27,7 @@
     "title": "No panels yet",
     "body": "A panel is a small local app: HTML/JS for the screen, TypeScript for its data. Ask the agent to build one and it shows up here.",
     "example": "Create a watchlist panel"
-  }
+  },
+  "fullscreen": "Fullscreen",
+  "exitFullscreen": "Exit fullscreen"
 }

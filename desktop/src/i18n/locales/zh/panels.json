@@ -27,5 +27,7 @@
     "title": "还没有面板",
     "body": "面板是一个本地小应用，用 HTML/JS 写界面，用 TypeScript 写数据接口。让 Agent 帮你做一个，它会出现在这里。",
     "example": "创建一个自选股面板"
-  }
+  },
+  "fullscreen": "全屏",
+  "exitFullscreen": "退出全屏"
 }

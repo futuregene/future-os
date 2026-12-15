@@ -2041,27 +2041,6 @@ export function ActivityRail({
         >
           <PanelLeft className="size-3.5" />
         </button>
-        {/* The panel entry sits in the titlebar row, right of the sidebar
-            toggle: it opens a page, like the toggle opens the rail, so it
-            belongs to the chrome rather than to the conversation nav below.
-            Absent while there are no panels — see `panelCount`. */}
-        {expanded && panelCount > 0
-          ? (
-              <button
-                aria-label={t("activityRail.panels")}
-                className={cn(
-                  "absolute top-2 inline-flex size-8 items-center justify-center rounded-md border border-transparent transition-colors hover:bg-surface-subtle hover:text-ink",
-                  reserveTrafficLights ? "left-[7.25rem]" : "left-11",
-                  active === "panels" ? "bg-surface-subtle text-ink" : "text-ink-soft",
-                )}
-                onClick={() => onChange("panels")}
-                title={t("activityRail.panels")}
-                type="button"
-              >
-                <PANELS_GLYPH className="size-3.5" />
-              </button>
-            )
-          : null}
       </div>
       <div className={cn("flex min-h-0 flex-1 flex-col p-2", expanded ? "w-full" : "items-center gap-2")}>
         {expanded
@@ -2104,6 +2083,22 @@ export function ActivityRail({
                   {/* Task sits with the other standing entries: it is something
                       you set up and keep, like the remote connection below. */}
                   <NavButton icon={ListChecks} label={t("activityRail.tasks")} active={active === "tasks"} onClick={() => onChange("tasks")} />
+                  {/* Panels sit with the standing entries, not in the titlebar:
+                      like tasks and remote, this is a place you keep going back
+                      to, and the titlebar holds window chrome. Between the two
+                      because a panel is usually *for* one of them — a task's
+                      output, a machine's resources. Absent while there are no
+                      panels — see `panelCount`. */}
+                  {panelCount > 0
+                    ? (
+                        <NavButton
+                          active={active === "panels"}
+                          icon={PANELS_GLYPH}
+                          label={t("activityRail.panels")}
+                          onClick={() => onChange("panels")}
+                        />
+                      )
+                    : null}
                   {/* One entry for both directions of remote.
 
                       They used to be two, and the labels were the problem:
@@ -2768,16 +2763,6 @@ export function ActivityRail({
             )
           : (
               <>
-                {panelCount > 0
-                  ? (
-                      <IconButton
-                        icon={<PANELS_GLYPH className="size-4" />}
-                        label={t("activityRail.panels")}
-                        active={active === "panels"}
-                        onClick={() => onChange("panels")}
-                      />
-                    )
-                  : null}
                 <IconButton
                   icon={<SquarePen className="size-4" />}
                   label={t("activityRail.newChatShort")}
@@ -2808,6 +2793,16 @@ export function ActivityRail({
                   active={active === "tasks"}
                   onClick={() => onChange("tasks")}
                 />
+                {panelCount > 0
+                  ? (
+                      <IconButton
+                        icon={<PANELS_GLYPH className="size-4" />}
+                        label={t("activityRail.panels")}
+                        active={active === "panels"}
+                        onClick={() => onChange("panels")}
+                      />
+                    )
+                  : null}
                 {/* Always shown, and the same for both directions of remote:
                     the client half needs no sign-in, so gating this on one hid
                     a feature that was usable. */}
