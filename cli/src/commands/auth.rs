@@ -1718,9 +1718,25 @@ mod tests {
             format!("{prefix}{}", "x".repeat(UNSPAWNABLE_URL_LEN))
         }
 
-        /// A temp HOME holding `auth.json` with `body`.
-        async fn seeded_home(body: &str) -> tempfile::TempDir {
+        /// A temp HOME holding `auth.json` with `body`, with `HOME` and
+        /// `USERPROFILE` pointed at it for as long as the guard lives.
+        ///
+        /// Without the redirect `auth_file()` resolves to the real user's
+        /// `~/.future/agent/auth.json`: nextest runs each test in its own
+        /// process, so the in-process env lock does not serialize these tests,
+        /// and their `write` truncations race with each other's `login()`
+        /// reading the file.
+        struct SeededHome {
+            _env: EnvGuard,
+            _dir: tempfile::TempDir,
+        }
+
+        async fn seeded_home(body: &str) -> SeededHome {
             let dir = tempfile::tempdir().expect("tempdir");
+            let env = EnvGuard::set(&[
+                ("HOME", dir.path().as_os_str().to_owned()),
+                ("USERPROFILE", dir.path().as_os_str().to_owned()),
+            ]);
             let path = auth_file();
             tokio::fs::create_dir_all(path.parent().expect("parent"))
                 .await
@@ -1728,7 +1744,10 @@ mod tests {
             tokio::fs::write(&path, body)
                 .await
                 .expect("write auth.json");
-            dir
+            SeededHome {
+                _env: env,
+                _dir: dir,
+            }
         }
 
         /// The happy path: the granted key is saved into the existing entry
@@ -1804,7 +1823,7 @@ mod tests {
         #[tokio::test]
         async fn an_empty_complete_uri_falls_back_to_the_plain_one() {
             let _guard = crate::test_env::lock_env().await;
-            let _dir = seeded_home(r#"{"future":{"key":"old"}}"#).await;
+            let _home = seeded_home(r#"{"future":{"key":"old"}}"#).await;
             let plain = unspawnable_url("https://x/plain?");
             let device = format!(
                 r#"{{"device_code":"dc-2","user_code":"WXYZ","verification_uri":"{plain}","verification_uri_complete":"","expires_in":60,"interval":0}}"#
@@ -1832,7 +1851,7 @@ mod tests {
         #[tokio::test]
         async fn expiry_guards_are_enforced_before_polling() {
             let _guard = crate::test_env::lock_env().await;
-            let _dir = seeded_home(r#"{"future":{"key":"old"}}"#).await;
+            let _home = seeded_home(r#"{"future":{"key":"old"}}"#).await;
             let huge = crate::test_server::spawn_http(vec![crate::test_server::HttpRoute::json(
                 "/client/v1/oauth/device/code",
                 200,
@@ -1866,7 +1885,7 @@ mod tests {
         #[tokio::test]
         async fn http_and_grant_failures_are_reported() {
             let _guard = crate::test_env::lock_env().await;
-            let _dir = seeded_home(r#"{"future":{"key":"old"}}"#).await;
+            let _home = seeded_home(r#"{"future":{"key":"old"}}"#).await;
 
             // device/code: message field, then the status fallback, then a
             // non-JSON body.
