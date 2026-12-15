@@ -186,7 +186,7 @@ export function SettingsDialog({
       <section
         aria-label={t("dialog.ariaLabel")}
         aria-modal="true"
-        className="relative z-10 flex h-[min(45rem,calc(100vh-4rem))] w-full max-w-3xl overflow-hidden rounded-xl border border-line-soft bg-surface shadow-dialog"
+        className="relative z-10 flex h-[min(52rem,calc(100vh-3rem))] w-full max-w-3xl overflow-hidden rounded-xl border border-line-soft bg-surface shadow-dialog"
         role="dialog"
       >
         <nav
