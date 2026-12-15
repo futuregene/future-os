@@ -173,13 +173,12 @@ it.
   *for*. It exists only while at least one panel does (`panelCount > 0`), and
   collapses into the icon column in the same slot.
 - The list: search over id/title/description, pinned section first, then by last
-  opened, then by title. Cards stretch to fill the row, so three panels read as
-  a full page rather than as three islands in an empty one; each carries the
-  icon, title, description and a "backend" mark, and a broken panel says why
-  instead of disappearing.
+  opened, then by title. Cards are a fixed width so three panels read as three
+  cards; each carries the icon, title, description and a "backend" mark, and a
+  broken panel says why instead of disappearing.
 - Opening fills the main column with the panel and a thin toolbar (close, title,
-  reload, fullscreen, open in browser). The list keeps its query and scroll
-  position behind it.
+  reload, fullscreen, open in browser). The panel page fills that column edge to
+  edge. The list keeps its query and scroll position behind it.
 - Fullscreen takes the whole window: the rail and the app's chrome step aside
   and the window goes native-fullscreen, so the OS title bar goes too. `Esc`
   leaves, and so does closing the panel; a window the reader had already put in
