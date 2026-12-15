@@ -211,7 +211,9 @@ future panel skill [--print]              安装 future-panel 技能
 同一工作区里新起一个对话，并把这条修改消息发过去。对话使用 Agent 的默认模型（即
 `~/.future/agent/settings.json` 的 `defaultModel`）：在 设置 → 模型 顶部的「默认模型」
 下拉里选择，也可用 `future config set defaultModel provider/model` 或 TUI 的模型选择器；
-没有选过时由 Agent 自己解析（平台声明的默认模型，再退回第一个可用模型）。面板对话
+选过之后以本地选择为准（即使平台目录声明了自己的默认模型，也以你选的为准），只有没有
+选过、或选中的模型已不可用/被隐藏时，才由 Agent 依次回落到平台声明的默认模型和第一个
+可用模型。面板对话
 跑完后，面板目录的修改就是一次可以 `git diff` / `git log` 查看的提交。
 
 ## 安全一览
