@@ -537,10 +537,10 @@ const RUNTIME_JS = String.raw`(function () {
       ".hover { border: 1px solid rgba(59,130,246,.95); background: rgba(59,130,246,.12); z-index: 1; }",
       ".pick { border: 2px solid #f59e0b; background: rgba(245,158,11,.08); z-index: 2; }",
       ".tag { position: fixed; pointer-events: none; display: none; padding: 2px 6px; border-radius: 4px; background: #111827; color: #ffffff; font-size: 11px; line-height: 1.4; white-space: nowrap; max-width: 340px; overflow: hidden; text-overflow: ellipsis; z-index: 3; }",
-      ".pop { --bg: #ffffff; --fg: #111827; --muted: #6b7280; --line: #d1d5db; --input: #ffffff; --accent: #2563eb; position: fixed; display: none; width: 288px; max-width: calc(100vw - 16px); padding: 8px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); color: var(--fg); box-shadow: 0 12px 32px rgba(15,23,42,.22); font-size: 12px; line-height: 1.4; pointer-events: auto; z-index: 4; }",
+      ".pop { --bg: #ffffff; --fg: #111827; --muted: #6b7280; --line: #d1d5db; --input: #ffffff; --accent: #2563eb; position: fixed; display: none; width: 340px; max-width: calc(100vw - 16px); padding: 8px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); color: var(--fg); box-shadow: 0 12px 32px rgba(15,23,42,.22); font-size: 12px; line-height: 1.4; pointer-events: auto; z-index: 4; }",
       ".theme-dark .pop { --bg: #1f2937; --fg: #f9fafb; --muted: #9ca3af; --line: #4b5563; --input: #111827; --accent: #3b82f6; }",
       ".sel { font: 10px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-bottom: 6px; }",
-      "textarea { display: block; width: 100%; min-height: 58px; resize: vertical; border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; font: inherit; color: var(--fg); background: var(--input); outline: none; }",
+      "textarea { display: block; box-sizing: border-box; width: 100%; min-height: 58px; resize: vertical; border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; font: inherit; color: var(--fg); background: var(--input); outline: none; }",
       "textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(59,130,246,.22); }",
       ".row { display: flex; justify-content: flex-end; gap: 6px; margin-top: 6px; }",
       "button { border: 1px solid var(--line); background: var(--bg); color: var(--fg); border-radius: 6px; padding: 3px 10px; font: inherit; cursor: pointer; }",
@@ -666,7 +666,15 @@ const RUNTIME_JS = String.raw`(function () {
     if (annotatePopSelector) annotatePopSelector.textContent = annotateSelector(annotatePickTarget);
   }
   function annotateRefresh() {
-    if (!annotateOn) return;
+    if (!annotateOn) {
+      // Nothing may stay on screen once annotation mode is off: a stale
+      // pick box would read as "this element is still selected".
+      if (annotateHoverBox) annotateHoverBox.style.display = "none";
+      if (annotatePickBox) annotatePickBox.style.display = "none";
+      if (annotateTag) annotateTag.style.display = "none";
+      if (annotatePopover) annotatePopover.style.display = "none";
+      return;
+    }
     if (annotatePopoverOpen && annotatePickTarget) {
       if (annotateHoverBox) annotateHoverBox.style.display = "none";
       annotatePlaceBox(annotatePickBox, annotatePickTarget);
