@@ -2066,6 +2066,29 @@ function ReadyAppShell({
       setVibeOpen(true);
   }, shortcutsLive);
   useCommand("panel.left", handleToggleLeftPanel, shortcutsLive);
+
+  // Stable entry points for the memoised panels view. The shell re-renders on
+  // every streamed chunk and unrelated state change; passing freshly created
+  // closures would defeat `memo(PanelsView)` and reconcile the kept-alive panel
+  // frames on each of those renders. The refs always point at the latest
+  // closures, so behaviour is identical.
+  const panelActionsRef = useRef({
+    create: handleCreatePanel,
+    modify: handleSendPanelModify,
+    toggle: handleToggleLeftPanel,
+  });
+  panelActionsRef.current = {
+    create: handleCreatePanel,
+    modify: handleSendPanelModify,
+    toggle: handleToggleLeftPanel,
+  };
+  const handleCreatePanelAction = useCallback(() => panelActionsRef.current.create(), []);
+  const handleSendPanelModifyAction = useCallback(
+    (panelId: string, content: string, attachments?: MessageAttachment[]) =>
+      panelActionsRef.current.modify(panelId, content, attachments),
+    [],
+  );
+  const handleToggleLeftPanelAction = useCallback(() => panelActionsRef.current.toggle(), []);
   useCommand("panel.right", handleToggleRightPanel, shortcutsLive && !hideRightPanel);
   useCommand("settings.open", () => {
     setSettingsTab("appearance");
@@ -2741,14 +2764,14 @@ function ReadyAppShell({
                             >
                               <Suspense fallback={null}>
                                 <PanelsView
-                                  active={section === "panels" && centerMode !== "new-chat"}
+                                  active={panelsActive}
                                   error={panels.error}
                                   leftPanelExpanded={showLeftPanel}
                                   loading={panels.loading}
-                                  onCreatePanel={handleCreatePanel}
-                                  onSendModify={handleSendPanelModify}
+                                  onCreatePanel={handleCreatePanelAction}
+                                  onSendModify={handleSendPanelModifyAction}
                                   onReload={panels.reload}
-                                  onToggleLeftPanel={handleToggleLeftPanel}
+                                  onToggleLeftPanel={handleToggleLeftPanelAction}
                                   snapshot={panels.snapshot}
                                 />
                               </Suspense>

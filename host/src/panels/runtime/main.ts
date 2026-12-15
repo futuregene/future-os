@@ -22,8 +22,8 @@
 import { createServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { createReadStream, readFileSync, unlinkSync } from "node:fs";
-import { mkdir, readFile, realpath, stat } from "node:fs/promises";
-import { randomBytes } from "node:crypto";
+import { mkdir, readdir, readFile, realpath, stat } from "node:fs/promises";
+import { createHash, randomBytes } from "node:crypto";
 import { extname, join, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -1079,6 +1079,7 @@ const RUNTIME_JS = String.raw`(function () {
 })();`;
 
 const RUNTIME_JS_BUFFER = Buffer.from(RUNTIME_JS);
+const RUNTIME_JS_ETAG = `W/"${createHash("sha1").update(RUNTIME_JS_BUFFER).digest("base64url").slice(0, 16)}"`;
 
 async function servePanel(req: IncomingMessage, res: ServerResponse, id: string, pathname: string): Promise<void> {
   const manifest = await readManifest(id);
@@ -1086,7 +1087,7 @@ async function servePanel(req: IncomingMessage, res: ServerResponse, id: string,
     text(res, 404, `panel ${id} not found`);
     return;
   }
-  const rest = pathname.replace(new RegExp(`^/p/${id}`), "");
+  const rest = pathname.slice(`/p/${id}`.length);
   if (rest === "") {
     res.statusCode = 302;
     res.setHeader("Location", `/p/${id}/`);
@@ -1094,11 +1095,18 @@ async function servePanel(req: IncomingMessage, res: ServerResponse, id: string,
     return;
   }
   if (rest === "/__future_panel.js") {
+    if (req.headers["if-none-match"] === RUNTIME_JS_ETAG) {
+      res.statusCode = 304;
+      res.end();
+      return;
+    }
     res.statusCode = 200;
     res.setHeader("Content-Type", "text/javascript; charset=utf-8");
     res.setHeader("Content-Length", RUNTIME_JS_BUFFER.length);
+    res.setHeader("Cache-Control", "no-cache");
+    res.setHeader("ETag", RUNTIME_JS_ETAG);
     securityHeaders(res, true);
-    res.end(RUNTIME_JS_BUFFER);
+    res.end(req.method === "HEAD" ? undefined : RUNTIME_JS_BUFFER);
     return;
   }
   if (rest.startsWith("/api/")) {
@@ -1312,7 +1320,6 @@ async function handleControl(req: IncomingMessage, res: ServerResponse, pathname
   }
   if (pathname === "/__panels/health" && req.method === "GET") {
     const panels: unknown[] = [];
-    const { readdir } = await import("node:fs/promises");
     const entries = await readdir(HOME, { withFileTypes: true }).catch(() => []);
     for (const entry of entries) {
       if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
