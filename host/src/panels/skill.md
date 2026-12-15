@@ -1,5 +1,5 @@
 ---
-version: 1.9.0
+version: 1.9.1
 name: future-panel
 description: >
   Create or change a FutureOS panel: a small local app made of HTML/JS plus an
@@ -27,6 +27,14 @@ Panels), which installs this skill, the starter panels and checks for a
 TypeScript runtime. If the feature is off (the entry is missing and
 `future panel list` shows no panels), tell the user to enable it there — do not
 write panel files the desktop will not show.
+
+**Discover the CLI instead of memorising it.** The `future panel` command is the
+single source of truth for what you can do: run `future panel --help` to see
+every command and `future panel <command> --help` for its options before using
+one you are unsure about. This file only spells out the commands that are part
+of the workflow below; it is not a full command reference. If `future panel` is
+unknown to the shell, the installed `future` CLI predates panels — say so rather
+than falling back to editing files by hand.
 
 **Check the runtime before writing a backend.**
 
