@@ -342,6 +342,40 @@ describe("drag and drop", () => {
     expect(invokeCommand).toHaveBeenCalledWith("panels_move", { id: "trade-os", pinned: false, index: 1 });
   });
 
+  it("lifts the dragged card into a floating ghost that follows the pointer", async () => {
+    view(snapshot(PANELS));
+    const source = card("Trade OS");
+    const target = card("Nebula");
+    cardBox(target, 0, 100);
+    const hit = vi.spyOn(document, "elementFromPoint").mockReturnValue(target);
+    await fire(source, pointerEvent("pointerdown", 0, 50));
+    await fire(window, pointerEvent("pointermove", 90, 50));
+    const ghost = container.querySelector<HTMLElement>("[data-testid='panel-drag-ghost']");
+    expect(ghost).not.toBeNull();
+    expect(ghost?.textContent).toContain("Trade OS");
+    expect(ghost?.className).toContain("shadow-2xl");
+    expect(source.getAttribute("data-dragging")).toBe("true");
+    expect(source.className).toContain("opacity-40");
+    await fire(window, pointerEvent("pointermove", 120, 70));
+    expect(ghost?.style.transform).toContain("120px");
+    expect(ghost?.style.transform).toContain("70px");
+    expect(ghost?.style.transform).toContain("rotate(");
+    await fire(window, pointerEvent("pointerup", 120, 70));
+    expect(container.querySelector("[data-testid='panel-drag-ghost']")).toBeNull();
+    expect(source.getAttribute("data-dragging")).toBeNull();
+    hit.mockRestore();
+  });
+
+  it("does not lift a card before the drag threshold is crossed", async () => {
+    view(snapshot(PANELS));
+    const source = card("Trade OS");
+    await fire(source, pointerEvent("pointerdown", 0, 50));
+    await fire(window, pointerEvent("pointermove", 2, 50));
+    expect(container.querySelector("[data-testid='panel-drag-ghost']")).toBeNull();
+    expect(source.getAttribute("data-dragging")).toBeNull();
+    await fire(window, pointerEvent("pointercancel", 2, 50));
+  });
+
   it("pins a card dragged onto the pinned section", async () => {
     view(snapshot(PANELS));
     const source = card("Trade OS");
