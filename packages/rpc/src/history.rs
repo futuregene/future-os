@@ -466,12 +466,13 @@ struct Trim {
 /// * some exchange boundary in the page fits both bounds, or (failing that) the
 ///   byte bound alone — cut there, and the page begins at that exchange's
 ///   question;
-/// * nothing fits and the page already begins at its question — the turn is
-///   bigger than a page on its own and leaves whole;
-/// * nothing fits and the window begins mid-run — no question came with it, so
-///   the newest rows that fit are served and the page says it starts mid-run.
-///   Only a walk that hit its own bound gets here; the caller walks first
-///   precisely so that this is the rare case and not the blank page.
+/// * nothing fits and the window holds an exchange boundary — the newest
+///   exchange is bigger than a page on its own and leaves whole from its
+///   question (whether the window began at that question or before it);
+/// * nothing fits and the window holds no exchange boundary — no question came
+///   with it, so the newest rows that fit are served and the page says it starts
+///   mid-run. Only a walk that hit its own bound gets here; the caller walks
+///   first precisely so that this is the rare case and not the blank page.
 fn trim_to_budget<Entry, W>(entries: &mut Vec<Entry>, budget: PageBudget, weigh: &W) -> Trim
 where
     Entry: HistoryEntry,
@@ -546,11 +547,18 @@ where
         }
     }
 
-    // Nothing fits, and the page begins at its own question: the turn is larger
-    // than the budget and indivisible (see above). It leaves whole.
-    if !entries[0].needs_user_prefix() {
+    // Nothing fits, but the window still holds an exchange boundary: the page
+    // lands in that newest exchange, and it is larger than the budget on its
+    // own. An exchange is indivisible (see above), so it leaves whole from its
+    // question instead of being sliced into a mid-run tail — which would drop
+    // the question and leave the reply above nothing. This also covers a window
+    // that already begins at its own question (`start == 0`).
+    if let Some(start) = entries.iter().rposition(|entry| !entry.needs_user_prefix()) {
+        if start > 0 {
+            entries.drain(..start);
+        }
         return Trim {
-            dropped: 0,
+            dropped: start,
             begins_exchange: true,
         };
     }
@@ -1965,6 +1973,62 @@ mod tests {
             served.has_more,
             "the rows above it are still reachable behind the cursor"
         );
+    }
+
+    /// A page whose window starts mid-run, contains the newest exchange's
+    /// question, but cannot afford that exchange's bytes is still served from
+    /// the question — never as a mid-run tail.
+    ///
+    /// This is the 2026-12-15 shape: the first paint carried 150 entries and
+    /// began inside the previous exchange; the newest exchange was one long
+    /// assistant reply of 620 KiB. Every older exchange boundary exceeded the
+    /// byte budget too, so no boundary "fit", and the fallback sliced the huge
+    /// exchange to its newest rows. The prompt and the head of the reply were
+    /// dropped, `truncated` was set, and the desktop kept its stale mid-run live
+    /// bubble — the final answer text never appeared.
+    #[tokio::test]
+    async fn a_page_containing_an_oversized_exchange_is_still_served_from_its_question() {
+        let mut rows = vec![question("q0")];
+        rows.extend(turn_rows(10, 2_000));
+        rows.push(question("q1"));
+        rows.extend(turn_rows(20, 40_000));
+        let newest_start = 11;
+        let newest: usize = rows[newest_start..]
+            .iter()
+            .map(HistoryEntry::page_bytes)
+            .sum();
+        assert!(
+            newest > FIRST_PAGE_BYTE_BUDGET,
+            "the fixture's newest exchange has to exceed the budget: {newest} bytes"
+        );
+        // The agent's cut starts inside q0's exchange and still carries q1.
+        let window = rows[1..].to_vec();
+        let command = RpcCommand {
+            before: Some(i64::MAX),
+            ..Default::default()
+        };
+        let (result, seen) =
+            scripted::<Value>(command, vec![page(None, window, true, 1_000)]).await;
+
+        let served = result.expect("a page");
+        assert_eq!(seen.len(), 1, "a question is in the window; no extra walk");
+        assert_eq!(
+            served.entries[0],
+            question("q1"),
+            "the page begins at the oversized exchange's question, not mid-run"
+        );
+        assert_eq!(
+            served.entries.len(),
+            rows.len() - newest_start,
+            "the whole indivisible exchange leaves with its question"
+        );
+        assert!(!served.truncated, "the exchange was not split");
+        assert_eq!(
+            served.next_offset,
+            1_000 + (newest_start - 1) as i64,
+            "the cursor moves up by exactly the rows that left the page"
+        );
+        assert!(served.has_more, "the rows above it stay reachable");
     }
 
     /// A turn longer than the row bound is served whole, from its question.
