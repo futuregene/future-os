@@ -249,11 +249,17 @@ it.
   state).
 - The list: search over id/title/description, pinned section first, then by last
   opened, then by title. Cards are a fixed width so three panels read as three
-  cards; each carries the icon, title, description and a "backend" mark, and a
-  broken panel says why instead of disappearing. Pressing and holding a card
-  (past a small movement threshold) drags it: drop within a section to reorder,
-  across the boundary to pin or unpin; dragging is disabled while a search
-  narrows the list. Cards have no Modify button.
+  cards; each carries the icon, title and description, and a broken panel says
+  why instead of disappearing. Pressing and holding a card (past a small
+  movement threshold) drags it: drop within a section to reorder, across the
+  boundary to pin or unpin; dragging is disabled while a search narrows the
+  list. Cards have no Modify button.
+- Rename / description: hovering a card shows a pencil beside the pin and delete
+  buttons; clicking it opens a name and description form in place (Escape or
+  Cancel leaves, an empty name is rejected). Saving rewrites `title` and
+  `description` in `panel.json` (other fields kept verbatim, the manifest
+  re-validated) and commits `Update panel name and description` in the panel
+  repository; the list updates on refresh.
 - The list starts with a **Create panel** card (dashed border, first in the
   card area), which opens a new chat with the request prefilled
   (`Create a panel that: ` / `请创建面板实现功能：`). Searching narrows the list to

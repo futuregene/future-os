@@ -120,6 +120,31 @@ pub fn move_panel(id: &str, pinned: bool, index: usize) -> Result<(), String> {
     state::move_panel(&manifest::root(), id, pinned, index).map_err(|error| error.to_string())
 }
 
+/// Edit a panel's display name and description in `panel.json`, keeping the
+/// other manifest fields untouched. The panel repository records the change
+/// (best effort) so a UI edit sits in the history like an Agent edit.
+pub fn update_meta(
+    id: &str,
+    title: &str,
+    description: Option<&str>,
+) -> Result<PanelManifest, String> {
+    if !valid_id(id) {
+        return Err(format!("invalid panel id {id:?}"));
+    }
+    let root = manifest::root();
+    let updated = manifest::update_meta(&root, id, title, description)?;
+    let dir = manifest::panel_dir(&root, id);
+    if let Err(error) = git::commit_path(&dir, "panel.json", "Update panel name and description") {
+        tracing::warn!(
+            event = "panel_meta_commit_failed",
+            panel = %id,
+            %error,
+            "FutureOS: could not commit the panel metadata change"
+        );
+    }
+    Ok(updated)
+}
+
 fn write(path: &Path, contents: &str) -> Result<(), String> {
     std::fs::write(path, contents).map_err(|error| format!("{}: {error}", path.display()))
 }

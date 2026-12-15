@@ -61,6 +61,15 @@
     "title": "面板正在制作中",
     "body": "Agent 正在制作这个面板，完成后会自动打开，不需要你做什么。"
   },
+  "edit": {
+    "action": "编辑「{{title}}」的名称和描述",
+    "name": "名称",
+    "description": "描述",
+    "save": "保存",
+    "saving": "保存中…",
+    "cancel": "取消",
+    "titleRequired": "名称不能为空"
+  },
   "delete": {
     "action": "删除面板 {{title}}",
     "title": "删除面板「{{title}}」？",
