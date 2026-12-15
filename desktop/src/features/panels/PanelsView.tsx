@@ -23,6 +23,14 @@ type DropTarget
     | { kind: "section"; pinned: boolean };
 
 /**
+ * Places the lifted card under the pointer, centred, a touch larger and leaning
+ * with the drag direction so it reads as picked up rather than as a clipped copy.
+ */
+function ghostTransform(x: number, y: number, tilt: number): string {
+  return `translate3d(${Math.round(x)}px, ${Math.round(y)}px, 0) translate(-50%, -50%) rotate(${tilt.toFixed(2)}deg) scale(1.04)`;
+}
+
+/**
  * Whether the panels view was left on the list or on one panel, kept across
  * section switches and reloads. An empty value means the list.
  */
@@ -112,11 +120,15 @@ function PanelsViewInner({
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [dragId, setDragId] = useState<string | null>(null);
+  // Pointer position at the moment the card was picked up; the floating card
+  // is positioned imperatively after that so moves do not re-render.
+  const [dragOrigin, setDragOrigin] = useState<{ x: number; y: number } | null>(null);
+  const dragGhostRef = useRef<HTMLDivElement | null>(null);
   /** Which card the keyboard acts on while the list is on screen. */
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [dropTarget, setDropTarget] = useState<DropTarget | null>(null);
   const dropTargetRef = useRef<DropTarget | null>(null);
-  const dragRef = useRef<{ id: string; startX: number; startY: number; active: boolean } | null>(null);
+  const dragRef = useRef<{ id: string; startX: number; startY: number; active: boolean; lastX: number; lastY: number; tilt: number } | null>(null);
   const dragTeardownRef = useRef<(() => void) | null>(null);
   /** A release that ended a drag must not also press the card it started on. */
   const suppressClickRef = useRef(false);
@@ -150,6 +162,7 @@ function PanelsViewInner({
   useEffect(() => () => {
     dragTeardownRef.current?.();
     document.body.style.userSelect = "";
+    document.body.style.cursor = "";
     if (enteredNativeRef.current) {
       enteredNativeRef.current = false;
       void getCurrentWindow().setFullscreen(false).catch(() => {});
@@ -392,7 +405,15 @@ function PanelsViewInner({
     if (target.closest("[data-panel-pin],[data-panel-delete]"))
       return;
     dragTeardownRef.current?.();
-    const drag = { id: panel.id, startX: event.clientX, startY: event.clientY, active: false };
+    const drag = {
+      id: panel.id,
+      startX: event.clientX,
+      startY: event.clientY,
+      active: false,
+      lastX: event.clientX,
+      lastY: event.clientY,
+      tilt: 0,
+    };
     dragRef.current = drag;
 
     const onMove = (moveEvent: PointerEvent) => {
@@ -403,13 +424,26 @@ function PanelsViewInner({
         if (Math.hypot(moveEvent.clientX - current.startX, moveEvent.clientY - current.startY) < 6)
           return;
         current.active = true;
+        current.lastX = moveEvent.clientX;
+        current.lastY = moveEvent.clientY;
         suppressClickRef.current = true;
         document.body.style.userSelect = "none";
+        document.body.style.cursor = "grabbing";
         document.getSelection()?.removeAllRanges?.();
         setDragId(current.id);
+        setDragOrigin({ x: moveEvent.clientX, y: moveEvent.clientY });
         applyDropTarget(null);
       }
       moveEvent.preventDefault();
+      // Lean the lifted card into the direction it is being pulled, capped so
+      // fast sweeps do not spin it.
+      const dx = moveEvent.clientX - current.lastX;
+      current.lastX = moveEvent.clientX;
+      current.lastY = moveEvent.clientY;
+      current.tilt = Math.max(-6, Math.min(6, current.tilt * 0.55 + dx * 1.2));
+      if (dragGhostRef.current) {
+        dragGhostRef.current.style.transform = ghostTransform(moveEvent.clientX, moveEvent.clientY, current.tilt);
+      }
       const found = dropTargetAt(moveEvent.clientX, moveEvent.clientY);
       if (found.overSelf)
         return;
@@ -421,9 +455,11 @@ function PanelsViewInner({
       dragTeardownRef.current?.();
       dragRef.current = null;
       document.body.style.userSelect = "";
+      document.body.style.cursor = "";
       if (!current || !current.active)
         return;
       setDragId(null);
+      setDragOrigin(null);
       const target = dropTargetRef.current;
       applyDropTarget(null);
       // The click that follows pointerup belongs to the drag, not to the card.
@@ -467,6 +503,8 @@ function PanelsViewInner({
   const createCard = panels.length > 0 && !searching
     ? <CreatePanelCard onCreatePanel={onCreatePanel} />
     : undefined;
+  const ghostPanel = dragging ? dragPanel : undefined;
+  const GhostIcon = ghostPanel ? (PANEL_ICONS[panelIconKey(ghostPanel.icon)] ?? Puzzle) : null;
   const shared = {
     busy: pinBusy,
     canDrag,
@@ -494,6 +532,38 @@ function PanelsViewInner({
         data-testid="panel-list"
         hidden={Boolean(open)}
       >
+        {ghostPanel && GhostIcon && dragOrigin
+          ? (
+              <div
+                aria-hidden
+                className={cn(
+                  "pointer-events-none fixed left-0 top-0 z-50 flex w-76 cursor-grabbing flex-col gap-2 rounded-lg",
+                  "border border-accent/70 bg-surface p-3 text-left shadow-2xl ring-2 ring-accent/40 will-change-transform",
+                )}
+                data-testid="panel-drag-ghost"
+                ref={dragGhostRef}
+                style={{ transform: ghostTransform(dragOrigin.x, dragOrigin.y, 0) }}
+              >
+                <span className="flex min-w-0 flex-1 items-start gap-2.5">
+                  <span className="mt-0.5 inline-flex size-8 shrink-0 items-center justify-center rounded-md border border-line-soft bg-surface-subtle text-accent">
+                    <GhostIcon className="size-4" />
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="flex items-center gap-1.5">
+                      <span className="truncate text-sm font-medium text-ink">{ghostPanel.title}</span>
+                      {ghostPanel.pinned
+                        ? <Pin className="size-3 shrink-0 text-accent" />
+                        : null}
+                    </span>
+                    <span className="mt-0.5 line-clamp-2 block min-h-10 text-xs leading-5 text-ink-muted">
+                      {ghostPanel.description || ghostPanel.id}
+                    </span>
+                  </span>
+                  <GripVertical className="mt-1 size-3.5 shrink-0 text-accent" />
+                </span>
+              </div>
+            )
+          : null}
         <header className="flex h-14 shrink-0 items-center gap-3 border-b border-line-soft px-4">
           {!leftPanelExpanded
             ? (
@@ -723,13 +793,15 @@ function PanelSection({
                 // A fixed width rather than a stretched grid track: three panels
                 // should read as three cards, not as a row that is 75% empty
                 // because the grid reserved a fourth column.
-                "group relative flex w-76 shrink-0 flex-col gap-2 rounded-lg border border-line-soft bg-surface p-3 text-left transition-colors",
+                "group relative flex w-76 shrink-0 flex-col gap-2 rounded-lg border border-line-soft bg-surface p-3 text-left",
+                "transition-[color,background-color,border-color,opacity,transform,box-shadow] duration-150",
                 "hover:border-line hover:bg-surface-subtle",
-                canDrag && "cursor-grab active:cursor-grabbing",
-                cardDragging && "opacity-50",
+                canDrag && (dragId ? "cursor-grabbing" : "cursor-grab active:cursor-grabbing"),
+                cardDragging && "scale-0.97 border-dashed border-accent/50 bg-surface-subtle opacity-40 shadow-none",
                 cardDrop && "ring-2 ring-accent/60",
-                selected && !cardDrop && "border-accent ring-2 ring-accent/40",
+                selected && !cardDrop && !cardDragging && "border-accent ring-2 ring-accent/40",
               )}
+              data-dragging={cardDragging ? "true" : undefined}
               data-drop-position={cardDrop?.position}
               data-panel-card-id={panel.id}
               data-selected={selected ? "true" : undefined}
