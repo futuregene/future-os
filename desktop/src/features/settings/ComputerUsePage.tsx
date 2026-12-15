@@ -25,9 +25,10 @@ interface ComputerUseStatus {
 
 /**
  * The Computer Use switch: off by default, and when on reports the helper,
- * the two macOS permissions and the live frontmost app. The Agent owns the
- * setting (`computerUse.enabled`); this page only drives the sessionless RPCs
- * so every client and the CLI read the same switch.
+ * OS permission state (Screen Recording / Accessibility on macOS) and the
+ * live frontmost app. The Agent owns the setting (`computerUse.enabled`);
+ * this page only drives the sessionless RPCs so every client and the CLI read
+ * the same switch.
  */
 export function ComputerUsePage() {
   const { t } = useTranslation("settings");

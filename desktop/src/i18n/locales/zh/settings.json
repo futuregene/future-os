@@ -579,10 +579,10 @@
     "error": "电脑操作设置没有生效：{{message}}",
     "platformUnsupported": {
       "title": "当前平台尚未提供后端",
-      "description": "辅助服务协议已定义，该平台的后端还在计划中。"
+      "description": "当前平台没有可用的 Computer Use 辅助服务后端。"
     },
     "permissionsTitle": "系统权限",
-    "permissionsDescription": "权限授予独立辅助服务身份 FutureOS Computer Use，而不是终端或 future 命令。",
+    "permissionsDescription": "macOS 上权限授予独立辅助服务身份 FutureOS Computer Use，而不是终端或 future 命令；Windows 和 Linux X11 不需要单独的进程授权，Wayland 原生会话由桌面门户确认。",
     "screenRecording": "屏幕录制",
     "accessibility": "辅助功能",
     "granted": "已授权",
@@ -591,12 +591,12 @@
     "permissionRequest": "请求权限",
     "requesting": "正在请求…",
     "requestPermissions": "系统权限弹窗",
-    "requestPermissionsDescription": "触发 macOS 的屏幕录制和辅助功能授权提示。",
+    "requestPermissionsDescription": "触发系统权限提示（macOS 为屏幕录制和辅助功能；Windows 和 Linux X11 无需额外授权）。",
     "statusTitle": "辅助服务状态",
     "helper": "操作辅助服务",
     "installed": "已安装",
     "notInstalled": "未安装",
-    "helperMissing": "尚未安装辅助服务。macOS 上运行 make install 或 future computer-use install。",
+    "helperMissing": "尚未安装辅助服务。请运行 make install 或 future computer-use install。",
     "running": "运行状态",
     "runningValue": "运行中",
     "notRunning": "未运行",

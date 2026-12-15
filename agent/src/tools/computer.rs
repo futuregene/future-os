@@ -49,7 +49,7 @@ pub fn computer_schema() -> Value {
             "y1": { "type": "integer", "description": "drag start y in latest screenshot pixels." },
             "x2": { "type": "integer", "description": "drag end x in latest screenshot pixels." },
             "y2": { "type": "integer", "description": "drag end y in latest screenshot pixels." },
-            "text": { "type": "string", "description": "Text to type for action=type (Unicode is supported)." },
+            "text": { "type": "string", "description": "Text to type for action=type (Unicode on macOS/Windows/Linux; Android input text is ASCII-only)." },
             "key": { "type": "string", "description": "Key combination for action=key, e.g. cmd+s, shift+tab, return, escape, cmd+a." },
             "dy": { "type": "integer", "description": "Vertical scroll amount for action=scroll (positive scrolls up, negative scrolls down)." },
             "dx": { "type": "integer", "description": "Horizontal scroll amount for action=scroll." },

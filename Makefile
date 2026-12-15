@@ -1,6 +1,6 @@
 .PHONY: help version \
 	build build-cli build-cli-local build-desktop build-desktop-local build-local build-desktop-headless desktop-frontend build-mobile-android build-mobile-ios desktop-sidecars \
-	build-computer-use-helper install-computer-use-helper \
+	build-computer-use-helper build-computer-use-helper-android install-computer-use-helper \
 	test test-agent test-channels test-cli test-app-settings test-config test-http test-tui test-cli-diff \
 	test-desktop test-desktop-rust test-mobile \
 	lint lint-rust lint-desktop stylelint-desktop lint-mobile check-desktop check-mobile fmt \
@@ -63,21 +63,22 @@ setup:
 	$(call npm-install-if-needed,desktop)
 	$(call npm-install-if-needed,mobile)
 
-ifeq ($(OS),darwin)
 INSTALL_COMPUTER_USE_DEPS := install-computer-use-helper
-else
-INSTALL_COMPUTER_USE_DEPS :=
-endif
 
 build-computer-use-helper:
 ifeq ($(OS),darwin)
 	./scripts/build/build-computer-use-helper.sh
 else
-	@echo "build-computer-use-helper: skipped (macOS helper app; Windows/Linux backends use the same helper protocol)"
+	$(CARGO_PINNED) build --release -p future-computer-use-helper
 endif
 
+build-computer-use-helper-android:
+	./scripts/build/build-computer-use-helper-android.sh
+
 install-computer-use-helper: build-computer-use-helper
-ifeq ($(OS),darwin)
+ifeq ($(OS),windows)
+	@node scripts/install/install-computer-use-helper.mjs
+else
 	./scripts/install/install-computer-use-helper.sh
 endif
 
@@ -179,6 +180,14 @@ endif
 ifeq ($(OS),darwin)
 	@rm -rf "$$HOME/Library/Application Support/FutureOS/Helpers/FutureOS Computer Use.app"
 	@echo "Removed Computer Use helper from ~/Library/Application Support/FutureOS/Helpers"
+endif
+ifeq ($(OS),linux)
+	@rm -f "$$HOME/.local/libexec/futureos/future-computer-use-helper"
+	@echo "Removed Computer Use helper from ~/.local/libexec/futureos"
+endif
+ifeq ($(OS),windows)
+	@node -e "const fs=require('fs'),p=require('path');const base=process.env.LOCALAPPDATA||p.join(require('os').homedir(),'AppData','Local');try{fs.rmSync(p.join(base,'FutureOS','Helpers','future-computer-use-helper.exe'))}catch(e){if(e.code!=='ENOENT')console.error(e.message)}"
+	@echo "Removed Computer Use helper from LocalAppData\\FutureOS\\Helpers"
 endif
 
 # Symlink the built-in skill bundles (skills/builtin/*, incl. future-goal)

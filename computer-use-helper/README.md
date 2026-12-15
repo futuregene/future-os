@@ -6,62 +6,67 @@ observation plus mouse/keyboard actions using integer pixels in the latest
 screenshot. When the switch is off, no helper is launched, no OS permission is
 queried, and the tool list and system prompt are unchanged.
 
-The helper is a **separate process with its own OS identity**, never compiled
-into the `future` CLI binary or the Tauri sidecar. That is what makes macOS TCC
-grants stable and correctly attributed.
+The helper is a **separate process with its own OS identity** on macOS, and a
+separate native binary on Windows, Linux and Android. It is never compiled into
+the `future` CLI binary or the Tauri sidecar. Every platform speaks the same
+JSON-lines protocol over a private local transport:
+
+| Platform | Helper artifact | Transport |
+|---|---|---|
+| macOS | `FutureOS Computer Use.app` (Swift/AppKit) | Unix socket `$FUTURE_HOME/run/computer-use.sock` |
+| Windows | `future-computer-use-helper.exe` (Rust) | Named pipe `\\.\pipe\futureos-computer-use-<user SID>` (a `-<hash>` suffix is appended when `FUTURE_HOME` isolates an instance) |
+| Linux | `future-computer-use-helper` (Rust) | Unix socket `$FUTURE_HOME/run/computer-use.sock` |
+| Android | `future-computer-use-helper` (Rust, on-device) | Unix socket (inside device / adb shell) |
 
 ## Layout
 
 ```text
 computer-use-helper/
   macos/
-    main.swift          AppKit helper: ScreenCaptureKit-compatible screencapture,
-                        Accessibility check, CGEvent input, JSON-lines socket
+    main.swift          AppKit helper: screencapture, Accessibility check,
+                        CGEvent input, JSON-lines socket
     Info.plist          bundle id com.futureos.computer-use
+  native/               Rust helper: shared protocol/app + platform backends
+    src/backend/windows.rs   GDI BitBlt capture, SendInput mouse/keyboard, DPI aware
+    src/backend/linux.rs     X11 GetImage + XTEST (also XWayland)
+    src/backend/android.rs   on-device screencap + input commands
+    src/transport/           Unix socket and Windows named pipe
   README.md
-scripts/build/build-computer-use-helper.sh
-scripts/install/install-computer-use-helper.sh
+scripts/build/build-computer-use-helper.sh          macOS app bundle
+scripts/build/build-computer-use-helper-android.sh  Android cross-compile (NDK)
+scripts/install/install-computer-use-helper.sh      macOS / Linux install
+scripts/install/install-computer-use-helper.mjs     Windows install
 ```
 
-Canonical per-user install location, shared by the Desktop app and CLI:
+Canonical per-user install locations, shared by the Desktop app and CLI
+(`future computer-use install` installs to the same path):
 
-```text
-~/Library/Application Support/FutureOS/Helpers/FutureOS Computer Use.app
-```
+| Platform | Installed helper |
+|---|---|
+| macOS | `~/Library/Application Support/FutureOS/Helpers/FutureOS Computer Use.app` |
+| Windows | `%LOCALAPPDATA%\FutureOS\Helpers\future-computer-use-helper.exe` |
+| Linux / Android Termux | `~/.local/libexec/futureos/future-computer-use-helper` |
 
-On macOS, `make install`, `make install-cli`, `make install-desktop`,
+On macOS `make install`, `make install-cli`, `make install-desktop`,
 `make install-local` and `make install-desktop-headless` build and install the
-helper; `make uninstall` removes it. `future computer-use install [--from APP]`
-does the same copy from an already built app.
+helper; on Windows and Linux the same targets install the native helper into
+the paths above; `make uninstall` removes it.
 
 ## Protocol (v1)
 
-One JSON object per line over a user-private Unix socket:
-
-```text
-$FUTURE_COMPUTER_USE_SOCKET
-  or $FUTURE_HOME/run/computer-use.sock
-  or ~/.future/run/computer-use.sock
-```
-
-The helper is launched through `open -g` so macOS attributes TCC permissions
-to `FutureOS Computer Use`, not to Terminal, the Agent sidecar or `future`.
-The socket directory is created with the user's umask; the helper is
-single-instance per socket and ignores a second launch.
-
-Requests (`{"command": ...}`):
+One JSON object per line; requests are `{"command": ...}`.
 
 | command | effect |
 |---|---|
-| `status` | protocol, version, Screen Recording + Accessibility flags, frontmost app |
-| `request_permissions` | triggers the two macOS permission prompts |
-| `open_settings` (`pane`: `screen_recording` \| `accessibility`) | opens the matching System Settings pane |
-| `frontmost` | `{app, bundleId, pid}` for the frontmost application |
-| `screenshot` (`maxWidth` default 1280) | JPEG, image width/height, transform back to screen points |
+| `status` | protocol, version, platform, permission flags, screen size, frontmost app |
+| `request_permissions` | trigger OS permission prompts where they exist (macOS) |
+| `open_settings` (`pane`: `screen_recording` \| `accessibility`) | open the macOS System Settings pane; other platforms return `opened: "none"` |
+| `frontmost` | `{app, bundleId, pid}` for the frontmost application / foreground package |
+| `screenshot` (`maxWidth` default 1280) | JPEG, image width/height, transform back to screen coordinates |
 | `zoom` (`x`, `y`, `w`, `h`, `maxWidth`) | enlarged crop; coordinates then refer to the zoomed image |
-| `click` / `double_click` / `right_click` (`x`, `y`) | mouse click in latest screenshot pixels |
+| `click` / `double_click` / `right_click` (`x`, `y`) | pointer click in latest screenshot pixels |
 | `drag` (`x1`, `y1`, `x2`, `y2`) | left-button drag |
-| `type` (`text`) | Unicode keyboard text |
+| `type` (`text`) | Unicode keyboard text (platform limits below) |
 | `key` (`key`, e.g. `cmd+s`) | key combination |
 | `scroll` (`dy`, `dx`, optional `x`, `y`) | wheel scroll |
 | `wait` (`ms`, max 10000) | sleep |
@@ -70,79 +75,138 @@ Requests (`{"command": ...}`):
 Responses are `{ "ok": true, ... }` or `{ "ok": false, "code": "...", "error": "..." }`.
 Screenshot responses always carry `imageWidth`/`imageHeight`; the Agent writes
 those dimensions into the caption of the image attached to the next model
-request so the model never mixes up pixel and point coordinate systems.
+request so the model never mixes up screenshot pixels and screen coordinates.
 
 The Agent captures a fresh screenshot after every mutating action (after a
 short settle wait) and attaches it as an ephemeral multimodal user message to
 the next request. It is never written to the session journal.
 
-Safety enforced by the helper/Agent:
+Safety enforced by the helper/Agent across platforms:
 
-- mutating input to FutureOS's own windows (`com.futureos.*`) is refused;
-- typing is refused while macOS secure event input is active (password fields);
+- mutating input to FutureOS's own windows/apps (`com.futureos.*`,
+  `cn.futureos.*`, `futureos.exe`, the helper itself) is refused;
 - the user explicitly approves each application the first time in a session,
   even when the general permission level is `all`;
-- sensitive prompts (system auth, payment, 2FA) are left to the user.
+- sensitive prompts (system auth, payment, 2FA) are left to the user;
+- on macOS, typing is additionally refused while secure event input is active
+  (password fields).
 
-## macOS packaging
+## macOS backend
 
-Ad-hoc signing is used by default for development (`FUTURE_CODESIGN_IDENTITY=-`).
-TCC tracks the code signing designated requirement, so rebuilding with ad-hoc
-signing can reset the grant; use a stable signing identity for day-to-day local
-development and `Developer ID Application: ...` in release builds. Release
-automation should sign and notarize the `.app` before staging it beside the CLI
-or inside `FutureOS.app/Contents/Helpers/`.
+The helper is launched through `open -g` so macOS attributes Screen Recording
+and Accessibility permissions to **FutureOS Computer Use**, not to Terminal,
+the Agent sidecar or `future`. Ad-hoc signing is used by default for local
+development (`FUTURE_CODESIGN_IDENTITY=-`). TCC tracks the code signing
+designated requirement, so rebuilding with ad-hoc signing can reset the grant;
+use a stable local signing identity for day-to-day development and
+`Developer ID Application: ...` plus notarization in release builds.
 
-## Windows backend (planned; same protocol over a named pipe)
+## Windows backend
 
-Windows has no TCC bundle identity equivalent, so the helper is a signed
-`future-computer-use-helper.exe` staged beside `future.exe` (and inside the
-Desktop install directory). Transport: current-user-only named pipe
-`\\.\pipe\futureos-computer-use-<SID>` (or loopback TCP with a per-user token),
-same JSON-lines framing.
+Implemented in `native/src/backend/windows.rs`:
 
-- **Screen capture**: Windows Graphics Capture (`Windows.Graphics.Capture`) for
-  the primary monitor, falling back to GDI `BitBlt`; encode JPEG with Windows
-  Imaging Component and publish `imageWidth`/`imageHeight` plus virtual-desktop
-  origin/scale.
-- **Input**: `SendInput` for mouse/keyboard, `SetCursorPos` + `mouse_event`
-  fallback; Unicode text via `KEYEVENTF_UNICODE`; key combos mapped to virtual
-  keys. No separate permission prompt today, but the Agent's per-app consent
-  gate still applies.
-- **App identity**: `GetForegroundWindow` → process id → executable path and
-  product name; block `futureos.exe` and the helper itself. DPI awareness must
-  be per-monitor v2 so screenshot pixels map to physical pixels correctly.
-- **Permissions/status**: helper reports `screenRecording: true`,
-  `accessibility: true` (not applicable) and a diagnostic if capture fails.
-- **Packaging**: `make install-cli` / `make install` copy the signed `.exe`
-  beside `future.exe`; `future computer-use status` explains the backend and
-  `install` verifies the Authenticode signature.
+- **Capture**: GDI `BitBlt` into a top-down 32-bit DIB section, converted to
+  RGBA and JPEG-encoded by the Rust `image` crate. The helper process sets
+  Per-Monitor DPI Awareness v2 so screenshot pixels and `SetCursorPos` /
+  `SendInput` coordinates are physical pixels. (Primary monitor is captured in
+  this version.)
+- **Input**: `SetCursorPos` + `SendInput` for clicks, drags and wheel/hwheel;
+  keyboard combos map to virtual keys, Unicode text uses `KEYEVENTF_UNICODE`
+  (including surrogate pairs), and missing layout modifiers are added via
+  `VkKeyScanW` for single-character combos.
+- **Foreground app**: `GetForegroundWindow` → `GetWindowThreadProcessId` →
+  `QueryFullProcessImageNameW`; returns executable file name as both `app`
+  and `bundleId` so the FutureOS/helper self-control block works.
+- **Permissions**: none required beyond an interactive desktop session; the
+  helper reports `screenRecording: true`, `accessibility: true`.
+- **Transport**: per-user named pipe; malformed requests or a dropped client
+  do not kill the helper.
+- **Build / install**: `make build-computer-use-helper` runs
+  `cargo build --release -p future-computer-use-helper`; `make install` copies
+  the `.exe` to `%LOCALAPPDATA%\FutureOS\Helpers`. Release packaging should
+  Authenticode-sign the built executable before distribution.
 
-## Linux backend (planned; same protocol over Unix socket)
+## Linux backend
 
-Ship a signed/checksummed helper binary beside `future` and install it to
-`~/.local/libexec/futureos/computer-use-helper` (or the package's libexec dir).
-Socket: `$XDG_RUNTIME_DIR/futureos/computer-use.sock` or the existing
-`$FUTURE_HOME/run/computer-use.sock`; same JSON-lines protocol.
+Implemented in `native/src/backend/linux.rs` for **X11 and XWayland**:
 
-Two display-server paths:
+- **Capture**: X11 `GetImage` on the default root window; visual masks (or the
+  standard 24/32-bit TrueColor fallback) are converted to RGBA, then JPEG.
+- **Input**: XTEST (`fake_input`) for pointer motion, buttons/wheel, drag and
+  keyboard. Key combos resolve keysyms through the current X11 keymap;
+  arbitrary Unicode text temporarily remaps a spare keycode (no `xdotool` or
+  clipboard dependency) and restores the mapping afterwards.
+- **Foreground app**: `_NET_ACTIVE_WINDOW` → `_NET_WM_PID` → `/proc/<pid>` comm
+  and executable.
+- **Wayland-native sessions**: without `DISPLAY`/XWayland the backend reports
+  an actionable `display_unavailable` error naming `WAYLAND_DISPLAY`; a
+  `xdg-desktop-portal` RemoteDesktop/ScreenCast backend is not included yet.
+- **Permissions**: none required on X11; the desktop must be reachable by the
+  helper process (same user/session as the display).
+- **Build / install**: `make build-computer-use-helper` (native release
+  binary); `make install` copies it to
+  `~/.local/libexec/futureos/future-computer-use-helper`.
 
-- **X11**: capture with XShm/XGetImage on the default root window, input with
-  the XTest extension (`XTestFakeMotionEvent`, `XTestFakeButtonEvent`,
-  `XTestFakeKeyEvent`), Unicode typing via `xdotool`-style keysym remapping or
-  XIM; DPI scale from XRandR. No system permission prompt; report
-  `screenRecording`/`accessibility` as true when the display is reachable.
-- **Wayland**: use `xdg-desktop-portal` `org.freedesktop.portal.RemoteDesktop` +
-  `ScreenCast` (PipeWire frames) and `libei`/`InputEmulation` for input. The
-  portal shows its own user consent dialog once and returns a restore token,
-  which the helper persists under `$XDG_STATE_HOME/futureos/portal-token`; the
-  Agent surfaces the portal denial as a clear permission error. XWayland-only
-  windows fall back to the X11 path. A session without a portal (or without
-  PipeWire) reports `platformSupported: false` with an actionable error rather
-  than silently doing nothing.
+## Android backend
 
-Platform detection lives in `agent/src/computer_use/mod.rs`: macOS is implemented;
-Windows and Linux currently return `platformSupported: false` with the backend
-plan in the status error until their helpers land. The CLI, settings switch,
-RPCs, tool schema, approval gate and prompt are platform-neutral and already
-shared by all three backends.
+Implemented in `native/src/backend/android.rs`. The helper runs **on the
+Android device** (Termux, or via `adb shell`) and drives the UI through the
+platform's own shell commands — no Android app or AccessibilityService is
+required:
+
+- **Capture**: `screencap -p` (PNG decoded, scaled/JPEG-encoded in the helper).
+- **Input**: `input tap` / `input swipe` (drag and scroll), right-click mapped
+  to a long press, `input text` for ASCII text (spaces encoded as `%s`, newline
+  as Enter), `input keyevent` and `input keycombination` (Android 12+).
+  Key names include `home`, `back`, `recents`, `enter`, `space`, `delete`,
+  arrows, volume keys and letters/digits.
+- **Foreground app**: `dumpsys window` (`mCurrentFocus`) with a fallback to
+  `dumpsys activity activities`.
+- **Permissions**: `screencap` and `input` work as the `shell` user (adb
+  shell). A Termux/app-UID process falls back to `su -c` when root is
+  available; otherwise capture fails with an explicit `permission_denied`
+  message. Limitations: `input text` is ASCII-oriented (no IME/Unicode text
+  entry), and `keycombination` needs Android 12+.
+
+Build the device binary with the Android NDK (default `aarch64-linux-android`,
+API 24):
+
+```bash
+make build-computer-use-helper-android
+# Output: target/computer-use/android/aarch64-linux-android/future-computer-use-helper
+```
+
+Install/test on a device or emulator:
+
+```bash
+adb push target/computer-use/android/aarch64-linux-android/future-computer-use-helper \
+  /data/local/tmp/future-computer-use-helper
+adb shell chmod 755 /data/local/tmp/future-computer-use-helper
+adb shell "nohup env FUTURE_COMPUTER_USE_SOCKET=/data/local/tmp/computer-use.sock \
+  HOME=/data/local/tmp /data/local/tmp/future-computer-use-helper --serve \
+  >/data/local/tmp/helper.log 2>&1 </dev/null &"
+adb shell "env FUTURE_COMPUTER_USE_SOCKET=/data/local/tmp/computer-use.sock \
+  /data/local/tmp/future-computer-use-helper --request '{\"command\":\"status\"}'"
+```
+
+For a FutureOS Agent on the device, install the helper into the Termux path
+(`~/.local/libexec/futureos/future-computer-use-helper`) or point
+`FUTURE_COMPUTER_USE_HELPER` at the binary, and make sure the agent and helper
+use the same `FUTURE_COMPUTER_USE_SOCKET` if the helper was started manually.
+For a remote host controlling a phone over adb, use the helper's `--request`
+JSON interface or forward the device socket with `adb forward`/mesh tooling.
+
+## Cross-checking
+
+The helper crate is a workspace member; from the repo root:
+
+```bash
+cargo test -p future-computer-use-helper
+cargo check -p future-computer-use-helper --target x86_64-unknown-linux-musl
+cargo xwin check -p future-computer-use-helper --target x86_64-pc-windows-msvc
+make build-computer-use-helper-android
+```
+
+Platform detection lives in `agent/src/computer_use/mod.rs`; the CLI, settings
+switch, RPCs, tool schema, approval gate and prompt are shared across all
+platforms.

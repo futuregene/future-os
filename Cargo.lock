@@ -1905,6 +1905,7 @@ dependencies = [
  "fd-lock",
  "flate2",
  "fs2",
+ "future-computer-use-helper",
  "future-fd",
  "future-fusion",
  "future-http",
@@ -2057,6 +2058,18 @@ dependencies = [
  "tonic",
  "tracing",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "future-computer-use-helper"
+version = "0.0.0"
+dependencies = [
+ "base64 0.23.1",
+ "image",
+ "serde",
+ "serde_json",
+ "windows-sys 0.61.2",
+ "x11rb",
 ]
 
 [[package]]
