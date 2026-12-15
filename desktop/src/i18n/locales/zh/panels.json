@@ -32,7 +32,6 @@
   "pinnedMatches": "置顶的匹配",
   "allPanels": "全部面板",
   "noMatches": "没有匹配“{{query}}”的面板",
-  "backend": "后端",
   "pin": "置顶",
   "unpin": "取消置顶",
   "dragHint": "拖动调整顺序；拖到置顶区可置顶，拖回普通区可取消置顶",

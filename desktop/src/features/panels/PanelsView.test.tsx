@@ -224,14 +224,14 @@ async function drag(source: HTMLElement, over: HTMLElement, x: number, y = 50) {
 }
 
 describe("panel list", () => {
-  it("renders every panel with its description and backend mark", () => {
+  it("renders every panel with its description and no backend badge", () => {
     view(snapshot(PANELS));
     const text = container.textContent ?? "";
     expect(text).toContain("System monitor");
     expect(text).toContain("Quotes, macro and a watchlist");
     expect(text).toContain("3 panels");
-    // Only the two panels with a `server.ts` carry the badge.
-    expect(text.split("Backend").length - 1).toBe(2);
+    // Whether a panel has a server.ts is not shown on the card.
+    expect(text).not.toContain("Backend");
   });
 
   it("names the reason a broken panel is broken instead of dropping it", () => {

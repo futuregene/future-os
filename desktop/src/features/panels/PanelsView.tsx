@@ -848,18 +848,15 @@ function PanelSection({
                   <span className="mt-0.5 line-clamp-2 block min-h-10 text-xs leading-5 text-ink-muted">
                     {panel.description || panel.id}
                   </span>
-                  <span className="mt-1 flex items-center gap-2 text-[11px] text-ink-muted">
-                    {panel.hasBackend && !draft
-                      ? <span className="rounded border border-line-soft px-1 py-px">{t("backend")}</span>
-                      : null}
-                    {broken && !draft
-                      ? (
+                  {broken && !draft
+                    ? (
+                        <span className="mt-1 flex items-center gap-2 text-[11px] text-ink-muted">
                           <span className="truncate text-danger" title={panel.error ?? undefined}>
                             {t(`state.${panel.status}`)}
                           </span>
-                        )
-                      : null}
-                  </span>
+                        </span>
+                      )
+                    : null}
                 </span>
               </button>
               <button

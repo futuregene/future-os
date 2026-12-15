@@ -129,7 +129,7 @@
       ]
     },
     "panels-list-light": {
-      "note": "真实组件 · 桌面 · 浅色。同一张列表的浅色版本：卡片改用浅色语义 token，置顶标记与后端标记在浅色下仍可读。",
+      "note": "真实组件 · 桌面 · 浅色。同一张列表的浅色版本：卡片改用浅色语义 token，置顶标记在浅色下仍可读，卡片上没有多余的标签。",
       "url": "http://localhost:5299/shot/?lang=zh&thread=th_review&theme=light&panels=1",
       "width": 1440,
       "height": 900,
