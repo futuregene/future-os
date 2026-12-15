@@ -34,23 +34,25 @@ pub fn is_installed_at(path: &std::path::Path) -> bool {
 /// Write the skill where the agent reads it. Idempotent: the file is only
 /// touched when its contents differ, so enabling panels twice (or on every app
 /// start) does not churn the modification time; an upgrade that changes
-/// `SKILL_MD` replaces the old copy.
-pub fn install_skill() -> Result<PathBuf, Error> {
+/// `SKILL_MD` replaces the old copy. Returns the path and whether the file was
+/// actually written, so the caller only refreshes the agent's skill cache when
+/// something changed.
+pub fn install_skill() -> Result<(PathBuf, bool), Error> {
     install_skill_at(&skill_path())
 }
 
-pub fn install_skill_at(path: &std::path::Path) -> Result<PathBuf, Error> {
+pub fn install_skill_at(path: &std::path::Path) -> Result<(PathBuf, bool), Error> {
     let unchanged = std::fs::read_to_string(path)
         .map(|existing| existing == SKILL_MD)
         .unwrap_or(false);
     if unchanged {
-        return Ok(path.to_path_buf());
+        return Ok((path.to_path_buf(), false));
     }
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
     std::fs::write(path, SKILL_MD)?;
-    Ok(path.to_path_buf())
+    Ok((path.to_path_buf(), true))
 }
 
 /// Remove the skill. Returns whether a file was removed. Panels are off: an
@@ -94,6 +96,11 @@ mod tests {
         assert!(SKILL_MD.contains("future panel check"));
         assert!(SKILL_MD.contains("## Open speed"));
         assert!(SKILL_MD.contains("primary\nmetric"));
+        assert!(SKILL_MD.contains("\"draft\": false"));
+        assert!(SKILL_MD.contains("future panel rm <id> --yes"));
+        assert!(SKILL_MD.contains("futurepanel:visibilitychange"));
+        assert!(SKILL_MD.contains("One event loop"));
+        assert!(SKILL_MD.contains("openDb: (name?: string)"));
     }
 
     #[test]
@@ -102,13 +109,13 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         let path = root.join("future-panel").join("SKILL.md");
         assert!(!is_installed_at(&path));
-        install_skill_at(&path).unwrap();
+        assert!(install_skill_at(&path).unwrap().1);
         assert!(is_installed_at(&path));
         // A second install leaves the file untouched (same content, same mtime
         // within the filesystem's resolution).
         let first = std::fs::metadata(&path).unwrap().modified().unwrap();
         std::thread::sleep(std::time::Duration::from_millis(20));
-        install_skill_at(&path).unwrap();
+        assert!(!install_skill_at(&path).unwrap().1);
         assert_eq!(first, std::fs::metadata(&path).unwrap().modified().unwrap());
         assert!(uninstall_skill_at(&path).unwrap());
         assert!(!is_installed_at(&path));

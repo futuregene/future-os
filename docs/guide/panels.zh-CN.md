@@ -125,12 +125,20 @@ export function health() {
 ```
 
 `req` 带 `method`、`path`（不含 `/api`）、`query`、`headers`、`body`、`json()`、
-`text()`、`panelId`、`dataDir`。处理函数返回对象/数组（JSON）、字符串
-（text/plain）、`Buffer`，或 `Response`。抛异常只让那一次请求 500——服务与其他面板
-照常。请求是异步的，一个慢面板不会挡住别的面板的静态文件。
+`text()`、`panelId`、`dataDir` 和 `openDb(name?)`。`openDb` 打开 `data/<name>.db`
+（默认 `panel.db`），启用 WAL 与 `busy_timeout = 5000`，用解释器自带的
+`node:sqlite` 或 `bun:sqlite`，返回 `{ all, get, run, close }`。处理函数返回对象/数组
+（JSON）、字符串（text/plain）、`Buffer`，或 `Response`。抛异常只让那一次请求
+500——服务与其他面板照常。请求跑在同一个 Node 事件循环上，所以请求里的同步工作
+（大的解析、同步 SQLite 扫描）也会拖住其他所有面板的请求；把它压在约 50 ms 内，
+更重的移到预热、子进程或 worker 里。
 
-限制：请求体 32 MiB、只用标准库、一个进程。同步阻塞事件循环数秒的面板（同步执行
-`psql`、巨大的排序）会拖慢所有面板——这类工作要有界并缓存。
+限制：请求体 32 MiB、只用标准库、一个进程。
+
+**卸载。** 控制面 `POST /__panels/unload {panel}` 会丢掉一个面板的已导入模块、路由
+缓存、清单缓存与会话，而不停掉整个服务——删除面板就用它，所以其他已打开面板的页面
+继续可用。面板 API 返回 401 时，注入的运行时会向应用发 `future-panel:unauthorized`，
+应用重新换取 session 再把新 token 通过 `future-panel:token` 交给同一个页面。
 
 **慢读在路由上缓存。** 路由项可以是对象而不是函数：`{ handler, cacheMs, staleMs,
 cacheKey }`。`cacheMs` 内直接返回渲染好的字节、不运行 handler；接下来的 `staleMs`
@@ -175,7 +183,7 @@ future panel new <id> --title "…"         生成骨架（panel.json + 页面 +
 future panel check [<id>…] [--json]       清单 → 入口 HTTP → 后端导入 → health，并显示毫秒耗时
 future panel open <id> [--theme dark]     启动/复用服务，打印带 token 的 URL
 future panel pin|unpin <id>               置顶/取消置顶
-future panel rm <id> --yes                删除目录，含数据
+future panel rm <id> --yes                彻底删除：面板目录与 data/、工作区与会话、相关定时任务
 future panel serve [--port N]             前台运行运行时
 future panel doctor [--json]              解释器、运行时文件、服务、日志路径
 future panel logs [--lines N] [--follow]  服务日志
@@ -191,6 +199,8 @@ future panel skill [--print]              安装 future-panel 技能
   回来的地方，而它通常正是为这两者之一做的。显示与否只看设置里的开关
   （`panelsEnabled`），不看面板数量；侧栏收起时它在图标列的同一个位置。关闭开关后
   若正停在面板页，会切回对话。
+- 新建的面板先带着 `panel.json` 的 `"draft": true`：卡片上标「制作中」，点开显示「面板正在制作中」而不是脚手架的计数器页面，也不发接口请求；Agent 完成后把 `"draft": false` 写回，列表下一次刷新（5 秒轮询）就自动打开真正的面板，`future panel check` 对草稿会直接失败，提醒 Agent 别漏掉这一步。
+- 删除：卡片右上角有删除按钮（悬停可见），确认框列出会删掉的东西——面板目录和 `data/`、它的工作区及其中的对话、指向它的定时任务——确认后全部清理（把该面板从共享服务里卸载而不停掉服务，其他已打开面板的会话照常；删任务、删会话树、删工作区、删目录并清掉置顶/顺序记录）。
 - 列表：按 id/标题/描述搜索；置顶区在前，其后按最近打开、再按标题。卡片是固定宽度，
   三个面板就是三张卡片；卡片带图标、标题、描述和「后端」标记，坏掉的面板会说明原因，
   而不是消失。按住卡片拖动（移动超过一点距离才进入拖拽）可以调整顺序、跨区置顶或
@@ -206,6 +216,17 @@ future panel skill [--print]              安装 future-panel 技能
   里时，注入的运行时会把这些键转发给应用；焦点在输入框或按钮上时键留给控件本身。
 - 打开后主区域整块换成面板，顶部一条细工具栏（修改、关闭、标题、重载、全屏、在
   浏览器中打开）。面板页面铺满这一整列。列表在背后保留查询与滚动位置。
+- **状态保留。** 打开过的面板页面不会被卸载：返回列表、切到别的面板、或暂时切到别的
+  栏目再回来时，原来的 iframe 只是被隐藏，再显示时滚动位置、输入内容、图表状态和正在
+  跑的脚本都还在，不会重新加载或重新换 session。最多保留最近 3 个打开过的面板，更早的
+  在下次打开时重新加载。失活的面板不会响应快捷键，修改框也会自动收起，并且会被告知
+  自己不在屏幕上：运行时把 `window.futurePanel.active` 置为 `false` 并派发
+  `futurepanel:visibilitychange`，页面据此暂停轮询、重新显示时再刷新一次。
+- **切主题、续会话都不重载。** 切换浅/深色会向活着的页面发 `future-panel:theme`
+  （运行时改 `data-theme` 并派发 `futurepanel:themechange`），不再重新换 session；
+  URL 只在打开和点重载按钮时生成。常驻面板超过 12 小时会话过期后，运行时在 401 时
+  报告 `future-panel:unauthorized`，应用重新换取 session 并通过 `future-panel:token`
+  把新 token 交给同一个文档，页面原地恢复。
 - **页内修改与元素注释。** 顶栏点「修改」后，注入的面板运行时会进入元素选择模式：
   悬停画出元素边框，点击元素会在元素旁边直接弹出一个小输入框（Shadow DOM，不受面板
   自己的 CSS 影响；配色与字体由应用在发注释消息时一并推送解析后的主题 token，跟随
@@ -217,8 +238,10 @@ future panel skill [--print]              安装 future-panel 技能
   系统全屏，macOS 的标题栏也一起消失。`Esc` 退出（应用窗口或焦点在面板 iframe 里都
   可以，面板运行时会把该按键转发上来），关闭面板也退出；读者自己按绿键进入的系统
   全屏不会被我们退出。
-- 列表每 5 秒轮询一次（外加窗口获得焦点时），因为面板是 Agent 写目录写出来的——
-  没有事件可听，而扫描很便宜。关闭开关后不扫描也不轮询。
+- 列表每 5 秒轮询一次（外加窗口获得焦点、回到窗口时），因为面板是 Agent 写目录写
+  出来的——没有事件可听，而扫描很便宜。轮询只在「面板」栏目可见且窗口未隐藏时运行，
+  快照内容没变时不替换状态（不触发重渲染）。首次进入「面板」栏目时会在后台预热面板
+  宿主（`panels_warm`），第一次点开卡片不用等解释器启动。
 
 ## 面板工作区与默认模型
 

@@ -463,6 +463,150 @@
           "shot": "panels-shortcuts.png"
         }
       ]
+    },
+    "panels-draft": {
+      "note": "真实组件 · 桌面 · 深色。制作中的面板：列表卡片带「制作中」徽标；打开后显示「面板正在制作中」占位，不发接口请求、不显示修改/重载/全屏按钮。",
+      "url": "http://localhost:5299/shot/?lang=zh&thread=th_review&theme=dark&panels=1&panelDraft=1",
+      "width": 1440,
+      "height": 900,
+      "steps": [
+        {
+          "wait": 3500
+        },
+        {
+          "eval": "(() => { try{localStorage.removeItem('future.panels.openId')}catch(e){}; const entry=[...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '面板' || (b.textContent||'').trim() === '面板')); if (!entry) throw new Error('the panels entry is missing'); entry.click(); return 'ok'; })()"
+        },
+        {
+          "wait": 900
+        },
+        {
+          "eval": "(() => { const card=[...document.querySelectorAll('[data-panel-card-id]')].find(n=>n.textContent.includes('Trade OS')); if(!card) throw new Error('the Trade OS card is missing'); if(!card.textContent.includes('制作中')) throw new Error('the draft card has no Building badge: '+card.textContent); return 'draft card ok'; })()"
+        },
+        {
+          "shot": "panels-draft-list.png"
+        },
+        {
+          "eval": "(() => { const card=[...document.querySelectorAll('[data-panel-card-id]')].find(n=>n.textContent.includes('Trade OS')); const btn=card.querySelector('button[type=\"button\"]'); btn.click(); return 'opened'; })()"
+        },
+        {
+          "wait": 700
+        },
+        {
+          "eval": "(() => { const b=document.querySelector(\"[data-testid='panel-building']\"); if(!b) throw new Error('the building placeholder is missing'); if(!b.textContent.includes('面板正在制作中')) throw new Error('wrong building text: '+b.textContent); if(document.querySelector('iframe')) throw new Error('a draft panel rendered an iframe'); const labels=[...document.querySelectorAll('button')].map(x=>x.getAttribute('aria-label')||''); if(labels.includes('修改')||labels.includes('全屏')) throw new Error('draft panel shows frame actions'); return 'building ok'; })()"
+        },
+        {
+          "shot": "panels-draft.png"
+        }
+      ]
+    },
+    "panels-delete": {
+      "note": "真实组件 · 桌面 · 深色。删除面板的确认框：列出会一起清理的内容（目录与 data/、工作区与对话、定时任务）。",
+      "url": "http://localhost:5299/shot/?lang=zh&thread=th_review&theme=dark&panels=1",
+      "width": 1440,
+      "height": 900,
+      "steps": [
+        {
+          "wait": 3500
+        },
+        {
+          "eval": "(() => { try{localStorage.removeItem('future.panels.openId')}catch(e){}; const entry=[...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '面板' || (b.textContent||'').trim() === '面板')); if (!entry) throw new Error('the panels entry is missing'); entry.click(); return 'ok'; })()"
+        },
+        {
+          "wait": 900
+        },
+        {
+          "eval": "(() => { const del=document.querySelector('[data-panel-delete=\"trade-os\"]'); if(!del) throw new Error('the delete button is missing'); del.click(); return 'clicked'; })()"
+        },
+        {
+          "wait": 500
+        },
+        {
+          "eval": "(() => { const dialog=document.querySelector('[role=\"dialog\"]'); if(!dialog) throw new Error('the delete dialog did not open'); const text=dialog.textContent; for (const needle of ['删除面板','Trade OS 市场','data/','工作区','定时任务']) if(!text.includes(needle)) throw new Error('dialog is missing '+needle+': '+text); return 'dialog ok'; })()"
+        },
+        {
+          "shot": "panels-delete.png"
+        }
+      ]
+    },
+    "panels-state": {
+      "note": "真实组件 · 桌面 · 深色。离开再回来时面板页面的状态保留：返回列表、切到别的栏目再回来、以及用方向键在面板间切换，原来那个 iframe 一直挂载着（不重新加载、不重新换 session），只是显示或隐藏。截图是回到系统资源面板时的样子。",
+      "url": "http://localhost:5299/shot/?lang=zh&thread=th_review&theme=dark&panels=1",
+      "width": 1440,
+      "height": 900,
+      "steps": [
+        {
+          "wait": 3500
+        },
+        {
+          "eval": "(() => { try{localStorage.removeItem('future.panels.openId')}catch(e){}; const entry=[...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '面板' || (b.textContent||'').trim() === '面板')); if (!entry) throw new Error('the panels entry is missing'); entry.click(); return 'opened'; })()"
+        },
+        {
+          "wait": 900
+        },
+        {
+          "eval": "(() => { const card=[...document.querySelectorAll('button')].find(b => (b.textContent||'').includes('系统资源')); if (!card) throw new Error('the system-monitor card is missing'); card.click(); return 'opened system-monitor'; })()"
+        },
+        {
+          "wait": 4200
+        },
+        {
+          "eval": "(() => { const frame=document.querySelector('iframe[data-testid=\"panel-frame\"]'); if(!frame) throw new Error('the panel iframe did not mount'); window.__panelFrame=frame; window.__panelSrc=frame.getAttribute('src'); window.__panelLoads=0; frame.addEventListener('load', () => { window.__panelLoads++; }); frame.dataset.alive='1'; return window.__panelSrc; })()"
+        },
+        {
+          "eval": "(() => { const back=document.querySelector('button[aria-label=\"返回列表\"]'); if(!back) throw new Error('the back button is missing'); back.click(); return 'back to list'; })()"
+        },
+        {
+          "wait": 500
+        },
+        {
+          "eval": "(() => { const list=document.querySelector('[data-testid=\"panel-list\"]'); if(!list || list.hidden) throw new Error('the list did not come back'); if(!window.__panelFrame.isConnected) throw new Error('the panel frame was unmounted when leaving it'); if(!window.__panelFrame.closest('[hidden]')) throw new Error('the kept frame is not hidden'); if(window.__panelLoads !== 0) throw new Error('leaving reloaded the panel frame'); return 'kept alive behind the list'; })()"
+        },
+        {
+          "eval": "(() => { const card=document.querySelector('[data-panel-card-id=\"system-monitor\"]'); if(!card) throw new Error('the system-monitor card is missing'); const open=card.querySelector('button[type=\"button\"]'); if(!open) throw new Error('the open button is missing'); open.click(); return 'reopened'; })()"
+        },
+        {
+          "wait": 600
+        },
+        {
+          "eval": "(() => { const frame=document.querySelector('[data-panel-frame-active=\"true\"] iframe[data-testid=\"panel-frame\"]'); if(frame !== window.__panelFrame) throw new Error('reopening mounted a new frame instead of restoring the kept one'); if(frame.dataset.alive !== '1') throw new Error('the restored frame lost its state'); if(frame.getAttribute('src') !== window.__panelSrc) throw new Error('the restored frame changed its URL'); if(window.__panelLoads !== 0) throw new Error('reopening reloaded the panel (' + window.__panelLoads + ' load events)'); return 'same document restored'; })()"
+        },
+        {
+          "eval": "(() => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })); return 'next panel'; })()"
+        },
+        {
+          "wait": 2500
+        },
+        {
+          "eval": "(() => { const active=[data=>data].length; const frame=document.querySelector('[data-panel-frame-active=\"true\"] iframe[data-testid=\"panel-frame\"]'); if(!frame || frame === window.__panelFrame) throw new Error('ArrowRight did not switch to another panel'); window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true })); return 'back to system-monitor'; })()"
+        },
+        {
+          "wait": 700
+        },
+        {
+          "eval": "(() => { const frame=document.querySelector('[data-panel-frame-active=\"true\"] iframe[data-testid=\"panel-frame\"]'); if(frame !== window.__panelFrame) throw new Error('switching back did not restore the kept frame'); if(window.__panelLoads !== 0) throw new Error('switching back reloaded the panel'); const other=document.querySelector('[data-testid=\"panel-list\"]'); if(!other || !other.hidden) throw new Error('the list should be hidden while a panel is open'); return 'switched away and back without reloading'; })()"
+        },
+        {
+          "eval": "(() => { const entry=[...document.querySelectorAll('[data-testid=\"rail-nav\"] button')].find(b => ((b.getAttribute('aria-label')||b.textContent||'').trim() === '定时任务')); if(!entry) throw new Error('the tasks rail entry is missing'); entry.click(); return 'left the section'; })()"
+        },
+        {
+          "wait": 700
+        },
+        {
+          "eval": "(() => { if(window.__panelFrame.getBoundingClientRect().width > 0) throw new Error('a panel frame is visible outside the panels section'); const entry=[...document.querySelectorAll('[data-testid=\"rail-nav\"] button')].find(b => ((b.getAttribute('aria-label')||b.textContent||'').trim() === '面板')); if(!entry) throw new Error('the panels rail entry is missing'); entry.click(); return 'came back to the section'; })()"
+        },
+        {
+          "wait": 700
+        },
+        {
+          "eval": "(() => { const frame=document.querySelector('[data-panel-frame-active=\"true\"] iframe[data-testid=\"panel-frame\"]'); if(frame !== window.__panelFrame) throw new Error('returning to the section did not restore the kept frame'); if(window.__panelLoads !== 0) throw new Error('returning to the section reloaded the panel'); const r=frame.getBoundingClientRect(); if(r.width < 600 || r.height < 400) throw new Error('the restored frame is not visible: ' + Math.round(r.width) + 'x' + Math.round(r.height)); return 'section switch kept the panel alive'; })()"
+        },
+        {
+          "wait": 800
+        },
+        {
+          "shot": "panels-state.png"
+        }
+      ]
     }
   }
 }

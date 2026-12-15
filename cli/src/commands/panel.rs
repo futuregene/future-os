@@ -31,7 +31,7 @@ pub async fn panel(command: Option<&str>, rest: &[String], out: &Output) -> Resu
         "open" => open(rest, out),
         "pin" => pin(rest, out, true),
         "unpin" => pin(rest, out, false),
-        "rm" => remove(rest, out),
+        "rm" => remove(rest, out).await,
         "serve" => serve(rest, out),
         "doctor" => doctor(rest, out),
         "logs" => logs(rest, out),
@@ -72,10 +72,14 @@ fn list(rest: &[String], out: &Output) -> Result<()> {
     }
     out.log(&format!("{:<24} {:<10} {}", "ID", "STATE", "TITLE"));
     for panel in &snapshot.panels {
-        let state = match panel.status {
-            panels::PanelStatus::Ok => "ok",
-            panels::PanelStatus::Invalid => "invalid",
-            panels::PanelStatus::BackendError => "error",
+        let state = if panel.draft {
+            "draft"
+        } else {
+            match panel.status {
+                panels::PanelStatus::Ok => "ok",
+                panels::PanelStatus::Invalid => "invalid",
+                panels::PanelStatus::BackendError => "error",
+            }
         };
         out.log(&format!(
             "{:<24} {:<10} {}{}",
@@ -170,6 +174,11 @@ fn check(rest: &[String], out: &Output) -> Result<()> {
             if !report.routes.is_empty() {
                 out.log(&format!("  routes     {}", report.routes.join(", ")));
             }
+            if report.draft {
+                out.log(
+                    "  draft      true — set \"draft\": false in panel.json when the panel is ready",
+                );
+            }
             if let Some(error) = &report.error {
                 out.log(&format!("  error      {error}"));
             }
@@ -217,7 +226,7 @@ fn pin(rest: &[String], out: &Output, pinned: bool) -> Result<()> {
     Ok(())
 }
 
-fn remove(rest: &[String], out: &Output) -> Result<()> {
+async fn remove(rest: &[String], out: &Output) -> Result<()> {
     let id = positional(rest)
         .first()
         .copied()
@@ -229,8 +238,20 @@ fn remove(rest: &[String], out: &Output) -> Result<()> {
             dir.display()
         ));
     }
-    let removed = panels::remove(id)?;
-    out.log(&format!("Removed {}", removed.display()));
+    let report = panels::remove(id).await?;
+    out.log(&format!("Removed {}", report.directory));
+    if report.workspace_deleted {
+        out.log(&format!(
+            "  workspace        removed ({} conversation(s))",
+            report.conversations_deleted
+        ));
+    }
+    if report.tasks_deleted > 0 {
+        out.log(&format!(
+            "  scheduled tasks  {} removed",
+            report.tasks_deleted
+        ));
+    }
     Ok(())
 }
 
@@ -299,7 +320,7 @@ fn install_skill(rest: &[String], out: &Output) -> Result<()> {
         out.log(panels::skill::skill_source());
         return Ok(());
     }
-    let path = panels::skill::install_skill().map_err(|error| error.to_string())?;
+    let (path, _) = panels::skill::install_skill().map_err(|error| error.to_string())?;
     out.log(&format!(
         "Installed the future-panel skill at {}\n\nThe agent now uses it when asked to create or change a panel.",
         path.display()

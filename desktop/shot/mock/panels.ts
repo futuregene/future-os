@@ -15,6 +15,9 @@ const params = () => new URLSearchParams(window.location.search);
 
 export const panelsEnabled = () => params().has("panels");
 
+/** `?panelDraft=1` marks one panel as still being built, for the draft capture. */
+const panelDraft = () => params().has("panelDraft");
+
 const PANEL_BASE = () => params().get("panelBase") ?? "http://127.0.0.1:4321";
 const PANEL_TOKEN = () => params().get("panelToken") ?? "dev";
 
@@ -79,7 +82,9 @@ const PANELS: MockPanel[] = [
 
 export function panelsSnapshot() {
   return {
-    panels: panelsEnabled() ? PANELS.map(panel => ({ ...panel })) : [],
+    panels: panelsEnabled()
+      ? PANELS.map(panel => ({ ...panel, draft: panelDraft() && panel.id === "trade-os" }))
+      : [],
     serverRunning: panelsEnabled(),
     runtime: panelsEnabled() ? { kind: "node", program: "/opt/homebrew/bin/node", version: "v26.3.0" } : null,
     error: null,

@@ -142,15 +142,24 @@ export function health() {
 ```
 
 `req` carries `method`, `path` (without `/api`), `query`, `headers`, `body`,
-`json()`, `text()`, `panelId`, `dataDir`. A handler returns an object/array
+`json()`, `text()`, `panelId`, `dataDir` and `openDb(name?)`. `openDb` opens
+`data/<name>.db` (default `panel.db`) with WAL and `busy_timeout = 5000`, on
+`node:sqlite` or `bun:sqlite` whichever the runtime has, returning
+`{ all, get, run, close }`. A handler returns an object/array
 (JSON), a string (text/plain), a `Buffer`, or a `Response`. A thrown error is a
 500 for that request only — the service and every other panel stay up. Requests
-are served by a `ThreadingHTTPServer`-equivalent (Node's per-request async), so
-one slow panel does not block the others' static files.
+are served by one Node event loop, so synchronous work inside a request (a big
+parse, a synchronous SQLite scan) stalls every other panel's requests too; keep
+it under ~50 ms and move heavier work to warm-up, a subprocess, or a worker.
 
-Limits: 32 MiB request body, standard library only, one process. A panel that
-blocks the event loop for seconds (a synchronous `psql` exec, a huge sort)
-delays everything else — keep such work bounded and cached.
+Limits: 32 MiB request body, standard library only, one process.
+
+**Unloading.** `POST /__panels/unload {panel}` (control plane) drops one
+panel's imported module, route caches, manifest caches and sessions without
+stopping the service — deleting a panel uses it so the pages of other open
+panels keep working. A `401` from a panel API makes the injected runtime post
+`future-panel:unauthorized` to the app, which mints a fresh session and sends
+`future-panel:token` back to the page.
 
 **Caching slow reads.** A route entry may be an object instead of a function:
 `{ handler, cacheMs, staleMs, cacheKey }`. For `cacheMs` the runtime serves the
@@ -208,7 +217,7 @@ future panel new <id> --title "…"          scaffold (panel.json + page + serve
 future panel check [<id>…] [--json]        manifest → entry HTTP → backend import → health, with ms latencies
 future panel open <id> [--theme dark]      start/reuse the service, print a tokenised URL
 future panel pin|unpin <id>                top of the desktop list
-future panel rm <id> --yes                 delete the directory, data included
+future panel rm <id> --yes                 remove the directory + data/, workspace, conversations, panel tasks
 future panel serve [--port N]              the runtime in the foreground
 future panel doctor [--json]               interpreter, runtime files, service, log path
 future panel logs [--lines N] [--follow]   the service log
@@ -226,6 +235,18 @@ it.
   *for*. It follows the settings switch (`panelsEnabled`), not the number of
   panels, and collapses into the icon column in the same slot. Turning the
   switch off while the panels page is open returns to chat.
+- A new panel starts with `"draft": true` in `panel.json`: its card shows a
+  Building badge and opening it shows "This panel is still being built" instead
+  of the scaffold counter, without minting a session. When the agent clears the
+  flag the 5-second list poll flips the snapshot and the real panel opens by
+  itself; `future panel check` fails on a draft so the agent cannot forget.
+- Delete: each card has a delete button (visible on hover) that asks first and
+  lists what goes — the panel directory with `data/`, its workspace and the
+  conversations inside it, and any scheduled task that pointed at the panel —
+  then removes all of it (unloads that panel from the shared service without
+  stopping it — every other open panel keeps its session — deletes tasks,
+  thread trees, the workspace row, the directory, and forgets its pin/order
+  state).
 - The list: search over id/title/description, pinned section first, then by last
   opened, then by title. Cards are a fixed width so three panels read as three
   cards; each carries the icon, title, description and a "backend" mark, and a
@@ -252,6 +273,22 @@ it.
 - Opening fills the main column with the panel and a thin toolbar (Modify,
   close, title, reload, fullscreen, open in browser). The panel page fills that
   column edge to edge. The list keeps its query and scroll position behind it.
+- **State is kept.** A panel page that has been opened is never unmounted: going
+  back to the list, switching to another panel, or leaving the section and
+  returning only hides its iframe, so scroll position, typed input, chart state
+  and running scripts are still there when it is shown again — no reload and no
+  new session. The three most recently opened panels stay alive; older ones
+  reload the next time they are opened. A hidden panel does not answer
+  shortcuts, closes its modify box, and is told it is off screen: the runtime
+  sets `window.futurePanel.active = false` and fires
+  `futurepanel:visibilitychange`, so polling pauses until it is shown again.
+- **No reload for theme or session renewal.** Switching light/dark posts
+  `future-panel:theme` to the live page (its runtime flips `data-theme` and
+  fires `futurepanel:themechange`) instead of reminting the URL; the URL is
+  minted only on open and on the reload button. If a kept-alive panel outlives
+  its 12-hour session, its runtime reports `future-panel:unauthorized` on a 401
+  and the frame mints a fresh session and hands the new token to the same
+  document (`future-panel:token`), so the page recovers in place.
 - **Modify in the page.** The toolbar's Modify puts the injected panel runtime
   into an element picker: hovering outlines the element, and clicking an element
   opens a small comment box right beside it (inside a shadow root, so the
@@ -270,9 +307,13 @@ it.
   the focused panel (its runtime forwards the key) — and closing the panel also
   leaves; a window the reader had already put in native fullscreen themselves
   is left in it.
-- The list is polled every 5 s (plus window focus), because a panel appears
-  because an agent wrote a directory — there is no event to listen to, and a
-  scan is cheap.
+- The list is polled every 5 s (plus window focus and returning to the window),
+  because a panel appears because an agent wrote a directory — there is no event
+  to listen to, and a scan is cheap. The poll only runs while the Panels view
+  is on screen and the window is visible, and a scan whose result is unchanged
+  does not replace the snapshot (no re-render). Entering the Panels view starts
+  the panel host in the background once (`panels_warm`), so the first click
+  does not wait for the interpreter to boot.
 
 ## Panel workspaces and the default model
 

@@ -38,7 +38,8 @@ vi.mock("../../integrations/storage/files", () => ({
   savePastedImage: (input: { bytes: number[]; extension: string }) => savePastedImage(input),
 }));
 vi.mock("@tauri-apps/api/core", () => ({ convertFileSrc: (path: string) => `asset://${path}` }));
-vi.mock("../../lib/theme", () => ({ useResolvedTheme: () => "dark", useThemePalette: () => "futureos" }));
+const themeState = vi.hoisted(() => ({ resolved: "dark" as "dark" | "light", palette: "futureos" }));
+vi.mock("../../lib/theme", () => ({ useResolvedTheme: () => themeState.resolved, useThemePalette: () => themeState.palette }));
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -53,6 +54,8 @@ beforeEach(async () => {
   document.body.append(container);
   root = createRoot(container);
   invokeCommand.mockReset();
+  themeState.resolved = "dark";
+  themeState.palette = "futureos";
   savePastedImage.mockReset().mockImplementation(async () => ({ name: "pasted.png", path: "/tmp/pasted.png" }));
   deleteTempAttachment.mockClear();
   readNativeClipboardImage.mockReset().mockResolvedValue(null);
@@ -409,29 +412,75 @@ describe("opening a panel", () => {
     expect(sandbox).toContain("allow-same-origin");
     // A panel must not navigate the app away, or escape the frame.
     expect(sandbox).not.toContain("allow-top-navigation");
-    expect(container.textContent).not.toContain("Trade OS");
+    // The list stays mounted behind the frame (so it keeps its query and scroll),
+    // hidden from the reader.
+    const list = container.querySelector<HTMLElement>("[data-testid='panel-list']")!;
+    expect(list.hidden).toBe(true);
   });
 
-  it("mints a new URL for every open, so a reopened panel gets a fresh session", async () => {
+  it("restores the same document when coming back to a panel from the list", async () => {
     view(snapshot(PANELS));
     await click(openButton("System monitor"));
-    await click(container.querySelector<HTMLButtonElement>("button[aria-label]")!);
-    expect(container.querySelector("iframe")).toBeNull();
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const frame = panelFrame();
+    const src = frame.getAttribute("src");
+
+    await click(backButton());
+    expect(activePanelFrame()).toBeNull();
+    expect(container.querySelector<HTMLElement>("[data-testid='panel-list']")!.hidden).toBe(false);
+    // The page stays mounted (hidden): nothing reloaded it on the way back.
+    expect(container.contains(frame)).toBe(true);
+    expect(frame.getAttribute("src")).toBe(src);
+
     await click(openButton("System monitor"));
+    expect(panelFrame()).toBe(frame);
+    expect(frame.getAttribute("src")).toBe(src);
+    expect(invokeCommand.mock.calls.filter(([command]) => command === "panels_open")).toHaveLength(1);
+  });
+
+  it("keeps every visited panel alive while switching between them", async () => {
+    view(snapshot(PANELS));
+    await click(openButton("System monitor"));
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const first = panelFrame();
+    await press("ArrowRight");
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const second = panelFrame();
+    expect(second).not.toBe(first);
+    expect(panelFrame().closest("section")!.getAttribute("aria-label")).toBe("Trade OS");
+    // Both documents are still mounted; the first one is just hidden.
+    expect(container.contains(first)).toBe(true);
+
+    await press("ArrowLeft");
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(panelFrame()).toBe(first);
+    expect(panelFrame().closest("section")!.getAttribute("aria-label")).toBe("System monitor");
     expect(invokeCommand.mock.calls.filter(([command]) => command === "panels_open")).toHaveLength(2);
   });
 
   it("goes fullscreen over the window, keeping the same document", async () => {
     view(snapshot(PANELS));
     await click(openButton("System monitor"));
-    const frame = container.querySelector<HTMLIFrameElement>("iframe[data-testid='panel-frame']")!;
+    const frame = panelFrame();
     const section = frame.closest("section")!;
     expect(section.getAttribute("data-fullscreen")).toBeNull();
 
     await click(container.querySelector<HTMLButtonElement>("button[aria-label='Fullscreen']")!);
     expect(section.getAttribute("data-fullscreen")).toBe("true");
     // The panel is not reloaded on the way in: same node, same src.
-    expect(container.querySelector("iframe")).toBe(frame);
+    expect(panelFrame()).toBe(frame);
     expect(windowApi.setFullscreen).toHaveBeenCalledWith(true);
     // The frame's own title bar steps aside too; only Escape brings it back.
     expect(section.querySelector("header")).toBeNull();
@@ -654,8 +703,19 @@ function selectedCardId(): string | null {
   return container.querySelector<HTMLElement>("[data-panel-card-id][data-selected='true']")?.getAttribute("data-panel-card-id") ?? null;
 }
 
+function activePanelFrame(): HTMLIFrameElement | null {
+  return container.querySelector<HTMLIFrameElement>("[data-panel-frame-active='true'] iframe[data-testid='panel-frame']");
+}
+
 function panelFrame(): HTMLIFrameElement {
-  return container.querySelector<HTMLIFrameElement>("iframe[data-testid='panel-frame']")!;
+  const frame = activePanelFrame();
+  if (!frame)
+    throw new Error("no active panel frame");
+  return frame;
+}
+
+function backButton(): HTMLButtonElement {
+  return container.querySelector<HTMLButtonElement>("[data-panel-frame-active='true'] button[aria-label='Back to the list']")!;
 }
 
 async function forwardKey(frame: HTMLIFrameElement, key: string, over: Partial<{ source: Window; origin: string }> = {}) {
@@ -715,13 +775,23 @@ describe("keyboard shortcuts", () => {
     expect(invokeCommand).toHaveBeenLastCalledWith("panels_open", { id: "system-monitor", theme: "dark" });
 
     await press("ArrowRight");
+    await act(async () => {
+      await Promise.resolve();
+    });
     expect(invokeCommand).toHaveBeenLastCalledWith("panels_open", { id: "trade-os", theme: "dark" });
     await press("ArrowRight");
+    await act(async () => {
+      await Promise.resolve();
+    });
     expect(invokeCommand).toHaveBeenLastCalledWith("panels_open", { id: "nebula", theme: "dark" });
+    // Coming back to a visited panel restores its kept-alive page: no new
+    // session is minted, the old document is simply shown again.
     await press("ArrowRight");
-    expect(invokeCommand).toHaveBeenLastCalledWith("panels_open", { id: "system-monitor", theme: "dark" });
+    expect(panelFrame().closest("section")!.getAttribute("aria-label")).toBe("System monitor");
+    expect(invokeCommand.mock.calls.filter(([command]) => command === "panels_open")).toHaveLength(3);
     await press("ArrowLeft");
-    expect(invokeCommand).toHaveBeenLastCalledWith("panels_open", { id: "nebula", theme: "dark" });
+    expect(panelFrame().closest("section")!.getAttribute("aria-label")).toBe("Nebula");
+    expect(invokeCommand.mock.calls.filter(([command]) => command === "panels_open")).toHaveLength(3);
   });
 
   it("toggles fullscreen with f, and Escape steps back one layer at a time", async () => {
@@ -747,7 +817,7 @@ describe("keyboard shortcuts", () => {
 
     // Then Escape returns to the list, with the panel it left selected.
     await press("Escape");
-    expect(container.querySelector("iframe")).toBeNull();
+    expect(activePanelFrame()).toBeNull();
     expect(selectedCardId()).toBe("system-monitor");
   });
 
@@ -819,9 +889,9 @@ describe("remembering the view", () => {
   it("stays on the list when the last view was the list", async () => {
     view(snapshot(PANELS));
     await click(openButton("System monitor"));
-    await click(container.querySelector<HTMLButtonElement>("button[aria-label='Back to the list']")!);
+    await click(backButton());
     expect(window.localStorage.getItem("future.panels.openId")).toBeNull();
-    expect(container.querySelector("iframe")).toBeNull();
+    expect(activePanelFrame()).toBeNull();
     expect(card("Trade OS")).toBeTruthy();
   });
 
@@ -831,5 +901,137 @@ describe("remembering the view", () => {
     expect(container.querySelector("iframe")).toBeNull();
     expect(card("Trade OS")).toBeTruthy();
     expect(window.localStorage.getItem("future.panels.openId")).toBeNull();
+  });
+  it("shows a panel that is still being built as building, then opens it when it is ready", async () => {
+    const base = PANELS[0]!;
+    const draft = { ...base, draft: true };
+    view(snapshot([draft, PANELS[1]!]));
+    expect(card("System monitor").textContent).toContain("Building");
+    await click(openButton("System monitor"));
+    expect(container.querySelector("[data-testid='panel-building']")).not.toBeNull();
+    expect(container.querySelector("iframe")).toBeNull();
+    expect(invokeCommand).not.toHaveBeenCalledWith("panels_open", expect.anything());
+
+    // The list snapshot refreshes once the agent clears the draft flag: the
+    // frame opens on its own, without the reader clicking again.
+    view(snapshot([{ ...draft, draft: false }, PANELS[1]!]));
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(container.querySelector("[data-testid='panel-building']")).toBeNull();
+    expect(container.querySelector("iframe[data-testid='panel-frame']")).not.toBeNull();
+    expect(invokeCommand).toHaveBeenCalledWith("panels_open", { id: "system-monitor", theme: "dark" });
+  });
+
+  it("asks before deleting a panel and removes it when confirmed", async () => {
+    const onReload = vi.fn();
+    view(snapshot(PANELS), { onReload });
+    const remove = container.querySelector<HTMLButtonElement>("[data-panel-delete='trade-os']")!;
+    await click(remove);
+    expect(container.querySelector("[role='dialog']")?.textContent).toContain("Delete the panel \"Trade OS\"");
+    expect(invokeCommand).not.toHaveBeenCalledWith("panels_remove", expect.anything());
+    await click(buttonByText(container, "Delete"));
+    expect(invokeCommand).toHaveBeenCalledWith("panels_remove", { id: "trade-os" });
+    expect(onReload).toHaveBeenCalled();
+  });
+
+  it("keeps the delete dialog open and shows the failure when removal fails", async () => {
+    invokeCommand.mockImplementation(async (command) => {
+      if (command === "panels_remove")
+        throw new Error("panel service refused");
+      return undefined;
+    });
+    view(snapshot(PANELS));
+    await click(container.querySelector<HTMLButtonElement>("[data-panel-delete='trade-os']")!);
+    await click(buttonByText(container, "Delete"));
+    expect(container.querySelector("[role='dialog']")?.textContent).toContain("panel service refused");
+  });
+});
+
+describe("live panel updates", () => {
+  async function openedFrame() {
+    view(snapshot(PANELS));
+    await click(openButton("System monitor"));
+    const frame = panelFrame();
+    const post = vi.spyOn(frame.contentWindow!, "postMessage").mockImplementation(() => {});
+    await act(async () => {
+      frame.dispatchEvent(new Event("load"));
+      await Promise.resolve();
+    });
+    return { frame, post };
+  }
+
+  it("tells the live page about a theme switch instead of reloading the frame", async () => {
+    const { frame, post } = await openedFrame();
+    post.mockClear();
+
+    themeState.resolved = "light";
+    view(snapshot(PANELS));
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(invokeCommand.mock.calls.filter(([command]) => command === "panels_open")).toHaveLength(1);
+    expect(panelFrame()).toBe(frame);
+    expect(post.mock.calls.map(call => call[0])).toContainEqual({ type: "future-panel:theme", theme: "light" });
+  });
+
+  it("tells a kept-alive frame when it leaves the screen and when it returns", async () => {
+    const { frame, post } = await openedFrame();
+    post.mockClear();
+
+    await click(backButton());
+    const hidden = post.mock.calls.map(call => call[0] as { type?: string; active?: boolean });
+    expect(hidden).toContainEqual({ type: "future-panel:visibility", active: false });
+    expect(activePanelFrame()).toBeNull();
+
+    post.mockClear();
+    await click(openButton("System monitor"));
+    expect(panelFrame()).toBe(frame);
+    expect(post.mock.calls.map(call => call[0])).toContainEqual({ type: "future-panel:visibility", active: true });
+    expect(invokeCommand.mock.calls.filter(([command]) => command === "panels_open")).toHaveLength(1);
+  });
+
+  it("renews the session in place when a kept-alive panel reports a 401", async () => {
+    invokeCommand.mockImplementation(async (command) => {
+      if (command === "panels_open") {
+        const count = invokeCommand.mock.calls.filter(([name]) => name === "panels_open").length;
+        return count === 1
+          ? SESSION_URL
+          : "http://127.0.0.1:4321/p/system-monitor/#__token=renewed&__theme=dark";
+      }
+      return undefined;
+    });
+    const { frame, post } = await openedFrame();
+    post.mockClear();
+
+    await act(async () => {
+      window.dispatchEvent(new MessageEvent("message", {
+        data: { type: "future-panel:unauthorized" },
+        origin: new URL(SESSION_URL).origin,
+        source: frame.contentWindow,
+      }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(invokeCommand.mock.calls.filter(([command]) => command === "panels_open")).toHaveLength(2);
+    expect(post.mock.calls.map(call => call[0])).toContainEqual({ type: "future-panel:token", token: "renewed" });
+    expect(panelFrame()).toBe(frame);
+  });
+
+  it("ignores an unauthorized message from another window", async () => {
+    const { frame } = await openedFrame();
+    await act(async () => {
+      window.dispatchEvent(new MessageEvent("message", {
+        data: { type: "future-panel:unauthorized" },
+        origin: new URL(SESSION_URL).origin,
+        source: window,
+      }));
+      await Promise.resolve();
+    });
+    expect(frame).toBeTruthy();
+    expect(invokeCommand.mock.calls.filter(([command]) => command === "panels_open")).toHaveLength(1);
   });
 });

@@ -252,9 +252,19 @@ interface UsageRow {
   lastAt: string;
 }
 
+interface UsageBundle {
+  at: number;
+  dbPath: string;
+  /** The UTC start of the 30-day window the rows were filtered to. */
+  from: string;
+  /** SQLite `PRAGMA data_version` of the connection that scanned, plus its identity. */
+  dataVersion: number;
+  dbGeneration: number;
+  rows: UsageRow[];
+}
 const overviewCache = new Map<string, { at: number; value: Overview }>();
-const bundleCache = new Map<string, { at: number; dbPath: string; rows: UsageRow[] }>();
-let bundleFlight: { key: string; promise: Promise<{ at: number; dbPath: string; rows: UsageRow[] }> } | null = null;
+const bundleCache = new Map<string, UsageBundle>();
+let bundleFlight: { key: string; promise: Promise<UsageBundle> } | null = null;
 // `import.meta.url` is the panel's server.ts, so the warm-up below can find the
 // database before the first request hands over `req.dataDir`.
 const selfDataDir = join(dirname(fileURLToPath(import.meta.url)), "data");
@@ -270,15 +280,31 @@ async function ensureBundle(
   from: string,
   now: number,
   refresh: boolean,
-): Promise<{ at: number; dbPath: string; rows: UsageRow[] }> {
+): Promise<UsageBundle> {
   const key = `${dbPath}:${tz}`;
   const cached = bundleCache.get(key);
-  if (!refresh && cached && now - cached.at < CACHE_MS) return cached;
+  if (!refresh && cached && cached.from === from && now - cached.at < CACHE_MS) return cached;
   if (!refresh && bundleFlight && bundleFlight.key === key) return bundleFlight.promise;
   const promise = (async () => {
     const db = await getDb(dbPath);
+    const dataVersion = await readDataVersion(db);
+    // The bundle is a pure function of the database content, the window start
+    // and the timezone. If no other connection has committed to agent.db since
+    // the last scan, the old rows are still exact — skip the 30-day scan when
+    // the 45 s response TTL expires instead of blocking the event loop again.
+    const reusable = !refresh && cached
+      && cached.dbPath === dbPath
+      && cached.from === from
+      && cached.dbGeneration === dbGeneration
+      && dataVersion >= 0
+      && cached.dataVersion === dataVersion;
+    if (reusable) {
+      const next: UsageBundle = { ...cached, at: now };
+      bundleCache.set(key, next);
+      return next;
+    }
     const rows = await loadUsageRows(db, tz, from);
-    const next = { at: now, dbPath, rows };
+    const next: UsageBundle = { at: now, dbPath, from, dataVersion, dbGeneration, rows };
     bundleCache.set(key, next);
     return next;
   })().finally(() => {
@@ -290,6 +316,18 @@ async function ensureBundle(
 
 let dbHandle: SqliteDb | null = null;
 let dbHandlePath: string | null = null;
+/** Incremented whenever the cached read-only connection is replaced. */
+let dbGeneration = 0;
+
+async function readDataVersion(db: SqliteDb): Promise<number> {
+  try {
+    const rows = await db.all("PRAGMA data_version");
+    const version = num(rows[0]?.data_version);
+    return Number.isFinite(version) ? version : -1;
+  } catch {
+    return -1;
+  }
+}
 
 async function getDb(path: string): Promise<SqliteDb> {
   if (dbHandle && dbHandlePath === path) return dbHandle;
@@ -300,6 +338,7 @@ async function getDb(path: string): Promise<SqliteDb> {
   }
   dbHandle = await openDb(path);
   dbHandlePath = path;
+  dbGeneration += 1;
   return dbHandle;
 }
 
@@ -310,34 +349,52 @@ async function getDb(path: string): Promise<SqliteDb> {
  */
 async function loadUsageRows(db: SqliteDb, tz: number, from: string): Promise<UsageRow[]> {
   const modifier = `${tz >= 0 ? "+" : ""}${tz} minutes`;
+  // Group the usage rows alone (no sessions join inside the aggregate; the
+  // join was the costliest part of the scan), then attach each session's model
+  // and title from one cheap read. `date(ts, modifier)` is also measurably
+  // faster than `strftime('%Y-%m-%d', ts, modifier)` on the same rows.
   const rows = await db.all(
     `${USAGE}
-     SELECT strftime('%Y-%m-%d', u.ts, ?) AS day,
+     SELECT date(u.ts, ?) AS day,
             CASE typeof(u.sid) WHEN 'blob' THEN hex(u.sid) ELSE u.sid END AS id,
             u.rid AS rid,
-            COALESCE(NULLIF(MAX(s.model), ''), '未知') AS model,
-            COALESCE(MAX(s.title), '') AS title,
             COUNT(*) AS requests,
             SUM(u.prompt) AS prompt, SUM(u.cache_read) AS cache_read,
             SUM(u.completion) AS completion, SUM(u.credits) AS credits,
             MAX(u.ts) AS last_at
-     FROM u LEFT JOIN sessions s ON s.id = u.sid
+     FROM u
      GROUP BY u.sid, u.rid, day`,
     [from, from, modifier],
   );
-  return rows.map((row) => ({
-    day: String(row.day ?? ""),
-    id: String(row.id ?? ""),
-    rid: String(row.rid ?? ""),
-    model: String(row.model ?? "未知"),
-    title: String(row.title ?? ""),
-    requests: num(row.requests),
-    prompt: num(row.prompt),
-    cacheRead: num(row.cache_read),
-    completion: num(row.completion),
-    credits: num(row.credits),
-    lastAt: String(row.last_at ?? ""),
-  }));
+  const meta = new Map<string, { model: string; title: string }>();
+  for (const session of await db.all(
+    `SELECT CASE typeof(id) WHEN 'blob' THEN hex(id) ELSE id END AS id,
+            COALESCE(NULLIF(model, ''), '未知') AS model,
+            COALESCE(title, '') AS title
+     FROM sessions`,
+  )) {
+    meta.set(String(session.id ?? ""), {
+      model: String(session.model ?? "未知"),
+      title: String(session.title ?? ""),
+    });
+  }
+  return rows.map((row) => {
+    const id = String(row.id ?? "");
+    const session = meta.get(id);
+    return {
+      day: String(row.day ?? ""),
+      id,
+      rid: String(row.rid ?? ""),
+      model: session?.model ?? "未知",
+      title: session?.title ?? "",
+      requests: num(row.requests),
+      prompt: num(row.prompt),
+      cacheRead: num(row.cache_read),
+      completion: num(row.completion),
+      credits: num(row.credits),
+      lastAt: String(row.last_at ?? ""),
+    };
+  });
 }
 
 function summarizeRange(

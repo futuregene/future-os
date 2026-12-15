@@ -109,6 +109,15 @@ pub fn move_panel(root: &Path, id: &str, pinned: bool, index: usize) -> Result<(
     write(root, &state)
 }
 
+/// Drop a removed panel from pins, card order and last-opened times.
+pub fn forget(root: &Path, id: &str) -> Result<(), Error> {
+    let mut state = read(root);
+    state.pinned.retain(|entry| entry != id);
+    state.order.retain(|entry| entry != id);
+    state.last_opened.remove(id);
+    write(root, &state)
+}
+
 pub fn touch(root: &Path, id: &str) -> Result<(), Error> {
     let mut state = read(root);
     state.last_opened.insert(id.to_string(), now_millis());
@@ -165,6 +174,7 @@ mod tests {
             status: PanelStatus::Ok,
             error: None,
             created_at: Some(created_at.to_string()),
+            draft: false,
         }
     }
 

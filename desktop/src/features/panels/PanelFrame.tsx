@@ -2,8 +2,7 @@ import type { MessageAttachment } from "@future-os/thread-projection";
 import type { ClipboardEvent } from "react";
 import type { PanelSummary } from "./panelsClient";
 import { convertFileSrc } from "@tauri-apps/api/core";
-import { getCurrentWindow } from "@tauri-apps/api/window";
-import { ExternalLink, Maximize2, Pencil, RefreshCw, X } from "lucide-react";
+import { ExternalLink, Loader2, Maximize2, Pencil, RefreshCw, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "../../components/ui/Button";
@@ -16,6 +15,11 @@ import { openPanel } from "./panelsClient";
 
 interface PanelFrameProps {
   panel: PanelSummary;
+  /** Whether this frame is the one on screen (kept-alive frames stay mounted hidden). */
+  active: boolean;
+  /** Full screen is one state for the whole panel page, so the view owns it. */
+  fullscreen: boolean;
+  onFullscreenChange: (fullscreen: boolean) => void;
   onBack: () => void;
   /** Send the collected change requests to the agent as one message. */
   onSendModify: (panelId: string, prompt: string, attachments?: MessageAttachment[]) => void | Promise<void>;
@@ -96,7 +100,18 @@ function readOverlayPalette(): Record<string, string> {
   return result;
 }
 
-export function PanelFrame({ panel, onBack, onSendModify }: PanelFrameProps) {
+/** The session token inside a freshly minted `panels_open` URL's fragment. */
+function sessionTokenFromUrl(url: string): string {
+  try {
+    const hash = new URL(url).hash.replace(/^#/, "");
+    return new URLSearchParams(hash).get("__token") ?? "";
+  }
+  catch {
+    return "";
+  }
+}
+
+export function PanelFrame({ panel, active, fullscreen, onFullscreenChange, onBack, onSendModify }: PanelFrameProps) {
   const { t } = useTranslation("panels");
   const theme = useResolvedTheme();
   const palette = useThemePalette();
@@ -104,7 +119,6 @@ export function PanelFrame({ panel, onBack, onSendModify }: PanelFrameProps) {
   const [error, setError] = useState<string | null>(null);
   const [nonce, setNonce] = useState(0);
   const [loaded, setLoaded] = useState(false);
-  const [fullscreen, setFullscreen] = useState(false);
   const [modifyOpen, setModifyOpen] = useState(false);
   const [annotations, setAnnotations] = useState<PanelAnnotation[]>([]);
   const [draft, setDraft] = useState("");
@@ -114,19 +128,34 @@ export function PanelFrame({ panel, onBack, onSendModify }: PanelFrameProps) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const attachmentsRef = useRef<MessageAttachment[]>([]);
   attachmentsRef.current = attachments;
-  /**
-   * Whether *we* put the window into native fullscreen. A reader who was
-   * already fullscreen (the macOS green button) must be left there when they
-   * close the panel, so leaving only undoes what this button did.
-   */
-  const enteredNativeRef = useRef(false);
+  // The URL is minted once per open/reload; a theme switch must not remint it
+  // (that would reload the frame and lose its page state) — the new theme is
+  // posted to the live document instead. The ref keeps the open call reading
+  // the current theme without making it a dependency.
+  const themeRef = useRef(theme);
+  themeRef.current = theme;
+  const renewingRef = useRef(false);
+  const lastRenewRef = useRef(0);
+  // A panel whose manifest still says `draft: true` is being built right now:
+  // the scaffold `future panel new` writes is not what the reader should see.
+  // Once the agent clears the flag, the list snapshot flips `panel.draft` and
+  // this effect opens the real panel without the reader doing anything.
+  const building = panel.draft === true;
 
   useEffect(() => {
     let alive = true;
+    if (building) {
+      setUrl(null);
+      setError(null);
+      setLoaded(false);
+      return () => {
+        alive = false;
+      };
+    }
     setUrl(null);
     setError(null);
     setLoaded(false);
-    openPanel(panel.id, theme)
+    openPanel(panel.id, themeRef.current)
       .then((next) => {
         if (alive)
           setUrl(next);
@@ -138,7 +167,7 @@ export function PanelFrame({ panel, onBack, onSendModify }: PanelFrameProps) {
     return () => {
       alive = false;
     };
-  }, [panel.id, theme, nonce]);
+  }, [panel.id, panel.draft, building, nonce]);
 
   const postToFrame = useCallback((message: unknown) => {
     const frame = iframeRef.current;
@@ -255,37 +284,64 @@ export function PanelFrame({ panel, onBack, onSendModify }: PanelFrameProps) {
     };
   }, [modifyOpen, loaded, url, nonce, palette, postToFrame, t]);
 
-  const leaveFullscreen = useCallback(() => {
-    setFullscreen(false);
-    if (!enteredNativeRef.current)
+  // The live document follows the app's theme without a reload: its runtime
+  // flips `data-theme` and dispatches `futurepanel:themechange`, so switching
+  // light/dark no longer remints the URL and drops the page's state.
+  useEffect(() => {
+    if (!loaded || !url)
       return;
-    enteredNativeRef.current = false;
-    // Best effort: a refusal leaves the app's own full page in place, which is
-    // still the reader's intended view.
-    void getCurrentWindow().setFullscreen(false).catch(() => {});
-  }, []);
+    postToFrame({ type: "future-panel:theme", theme });
+  }, [theme, loaded, url, postToFrame]);
+
+  // A kept-alive frame stays mounted while hidden, so the panel cannot read
+  // from `document.hidden` that it is off screen. Tell it explicitly; the
+  // runtime exposes `futurePanel.active` and fires `futurepanel:visibilitychange`
+  // so a well-behaved panel pauses its polling until it is shown again.
+  useEffect(() => {
+    if (!loaded || !url)
+      return;
+    postToFrame({ type: "future-panel:visibility", active });
+  }, [active, loaded, url, postToFrame]);
+
+  // A kept-alive panel can outlive its 12 h session. Its runtime posts
+  // `future-panel:unauthorized` on a 401; mint a fresh session and hand the
+  // new token to the same document, so the page recovers without a reload.
+  useEffect(() => {
+    if (building)
+      return;
+    const onMessage = (event: MessageEvent) => {
+      if (!isPanelMessage(event))
+        return;
+      const data = event.data as { type?: unknown } | null;
+      if (data?.type !== "future-panel:unauthorized")
+        return;
+      const now = Date.now();
+      if (renewingRef.current || now - lastRenewRef.current < 5000)
+        return;
+      renewingRef.current = true;
+      lastRenewRef.current = now;
+      openPanel(panel.id, themeRef.current)
+        .then((next) => {
+          const token = sessionTokenFromUrl(next);
+          if (token)
+            postToFrame({ type: "future-panel:token", token });
+        })
+        .catch(() => {})
+        .finally(() => {
+          renewingRef.current = false;
+        });
+    };
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, [isPanelMessage, postToFrame, panel.id, building]);
+
+  const leaveFullscreen = useCallback(() => {
+    onFullscreenChange(false);
+  }, [onFullscreenChange]);
 
   const toggleFullscreen = useCallback(() => {
-    if (fullscreen) {
-      leaveFullscreen();
-      return;
-    }
-    setFullscreen(true);
-    // The window half is best effort — the panel's own full-window page is
-    // what the button promises, and that part cannot fail. A window already in
-    // native fullscreen stays as it is (`toggle` is not used for that reason:
-    // it would *undo* the reader's own fullscreen).
-    const win = getCurrentWindow();
-    void win
-      .isFullscreen()
-      .then((full) => {
-        if (full)
-          return;
-        enteredNativeRef.current = true;
-        return win.setFullscreen(true);
-      })
-      .catch(() => {});
-  }, [fullscreen, leaveFullscreen]);
+    onFullscreenChange(!fullscreen);
+  }, [fullscreen, onFullscreenChange]);
 
   useEffect(() => {
     if (!fullscreen)
@@ -348,7 +404,9 @@ export function PanelFrame({ panel, onBack, onSendModify }: PanelFrameProps) {
   // The panel page's own keys, in the `panelView` scope: `f` toggles full
   // screen and `Esc` steps back one layer at a time — full screen, then the
   // modify box, then the list.
-  useCommand("panels.fullscreen", toggleFullscreen);
+  // Only the frame on screen answers the shared shortcut keys: frames kept
+  // alive behind it are hidden, not gone.
+  useCommand("panels.fullscreen", toggleFullscreen, active);
   useCommand("panels.back", () => {
     if (fullscreen) {
       leaveFullscreen();
@@ -359,7 +417,14 @@ export function PanelFrame({ panel, onBack, onSendModify }: PanelFrameProps) {
       return;
     }
     onBack();
-  });
+  }, active);
+
+  // Leaving the panel closes its modify composer (the panel's page state stays
+  // exactly as it was in the kept-alive iframe).
+  useEffect(() => {
+    if (!active)
+      closeModify();
+  }, [active, closeModify]);
 
   function commitDraft() {
     const comment = draft.trim();
@@ -517,54 +582,74 @@ export function PanelFrame({ panel, onBack, onSendModify }: PanelFrameProps) {
                   ? <p className="truncate text-xs text-ink-muted">{panel.description}</p>
                   : null}
               </div>
-              <Button
-                aria-label={t("modify")}
-                leftIcon={<Pencil className="size-3.5" />}
-                size="xs"
-                title={t("modifyNamed", { title: panel.title })}
-                variant={modifyOpen ? "primary" : "ghost"}
-                onClick={() => {
-                  if (modifyOpen)
-                    closeModify();
-                  else
-                    openModify();
-                }}
-              >
-                {t("modify")}
-              </Button>
-              <Button
-                aria-label={t("reload")}
-                size="xs"
-                variant="ghost"
-                onClick={() => setNonce(value => value + 1)}
-              >
-                <RefreshCw className="size-3.5" />
-              </Button>
-              <Button
-                aria-label={t("fullscreen")}
-                size="xs"
-                title={t("fullscreen")}
-                variant="ghost"
-                onClick={toggleFullscreen}
-              >
-                <Maximize2 className="size-3.5" />
-              </Button>
-              <Button
-                disabled={!url}
-                leftIcon={<ExternalLink className="size-3.5" />}
-                size="xs"
-                variant="ghost"
-                onClick={() => {
-                  if (url)
-                    void openExternalUrl(url).catch(() => {});
-                }}
-              >
-                {t("openInBrowser")}
-              </Button>
+              {building
+                ? null
+                : (
+                    <>
+                      <Button
+                        aria-label={t("modify")}
+                        leftIcon={<Pencil className="size-3.5" />}
+                        size="xs"
+                        title={t("modifyNamed", { title: panel.title })}
+                        variant={modifyOpen ? "primary" : "ghost"}
+                        onClick={() => {
+                          if (modifyOpen)
+                            closeModify();
+                          else
+                            openModify();
+                        }}
+                      >
+                        {t("modify")}
+                      </Button>
+                      <Button
+                        aria-label={t("reload")}
+                        size="xs"
+                        variant="ghost"
+                        onClick={() => setNonce(value => value + 1)}
+                      >
+                        <RefreshCw className="size-3.5" />
+                      </Button>
+                      <Button
+                        aria-label={t("fullscreen")}
+                        size="xs"
+                        title={t("fullscreen")}
+                        variant="ghost"
+                        onClick={toggleFullscreen}
+                      >
+                        <Maximize2 className="size-3.5" />
+                      </Button>
+                      <Button
+                        disabled={!url}
+                        leftIcon={<ExternalLink className="size-3.5" />}
+                        size="xs"
+                        variant="ghost"
+                        onClick={() => {
+                          if (url)
+                            void openExternalUrl(url).catch(() => {});
+                        }}
+                      >
+                        {t("openInBrowser")}
+                      </Button>
+                    </>
+                  )}
             </header>
           )}
       <div className="relative min-h-0 flex-1">
-        {error
+        {building
+          ? (
+              <div
+                className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center"
+                data-testid="panel-building"
+              >
+                <span className="inline-flex size-12 items-center justify-center rounded-full border border-line-soft bg-surface-subtle text-accent">
+                  <Loader2 className="size-5 animate-spin" />
+                </span>
+                <p className="text-sm font-medium text-ink">{t("building.title")}</p>
+                <p className="max-w-sm text-xs leading-5 text-ink-muted">{t("building.body")}</p>
+              </div>
+            )
+          : null}
+        {!building && error
           ? (
               <div className="flex h-full items-center justify-center p-8">
                 <div className="max-w-md space-y-2 text-center">
@@ -577,14 +662,14 @@ export function PanelFrame({ panel, onBack, onSendModify }: PanelFrameProps) {
               </div>
             )
           : null}
-        {!error && !loaded
+        {!building && !error && !loaded
           ? (
               <div className="absolute inset-0 flex items-center justify-center">
                 <p className="text-xs text-ink-muted">{t("loading")}</p>
               </div>
             )
           : null}
-        {url && !error
+        {!building && url && !error
           ? (
               <iframe
                 allow="clipboard-read; clipboard-write"
@@ -599,7 +684,7 @@ export function PanelFrame({ panel, onBack, onSendModify }: PanelFrameProps) {
               />
             )
           : null}
-        {modifyOpen && !error
+        {modifyOpen && !building && !error
           ? (
               <div className="pointer-events-none absolute inset-x-0 bottom-0 z-20 flex justify-center p-3">
                 <div

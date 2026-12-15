@@ -1939,7 +1939,15 @@ const handlers: Record<string, (args: any) => unknown> = {
   panels_open: args => panelsOpenUrl(args),
   panels_set_pinned: () => null,
   panels_move: () => null,
+  panels_remove: args => ({
+    id: String(args?.id ?? ""),
+    directory: `~/.future/panels/${String(args?.id ?? "")}`,
+    workspaceDeleted: true,
+    conversationsDeleted: 1,
+    tasksDeleted: 0,
+  }),
   panels_restart: () => ({ url: "http://127.0.0.1:4321", port: 4321 }),
+  panels_warm: () => null,
   panels_doctor: () => ({
     root: `${HOME}/.future/panels`,
     runtimePath: `${HOME}/.future/panels/.runtime/2/main.ts`,

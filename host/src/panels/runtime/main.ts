@@ -10,6 +10,7 @@
 //!   ANY  /p/<id>/api/<rest>       the panel's backend module
 //!   GET  /__panels/health         supervisor-only status
 //!   POST /__panels/session        supervisor-only panel session token
+//!   POST /__panels/unload         supervisor-only drop of one panel's code, caches and sessions
 //!
 //! Backends are TypeScript modules loaded with the runtime's own type stripping
 //! (Node >= 22.6, or Bun). `export const routes = { "GET /path": handler }` and
@@ -21,8 +22,8 @@
 import { createServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { createReadStream, readFileSync, unlinkSync } from "node:fs";
-import { mkdir, readFile, realpath, stat } from "node:fs/promises";
-import { randomBytes } from "node:crypto";
+import { mkdir, readdir, readFile, realpath, stat } from "node:fs/promises";
+import { createHash, randomBytes } from "node:crypto";
 import { extname, join, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -47,6 +48,13 @@ interface Session {
   expires: number;
 }
 
+interface PanelDatabase {
+  all: (sql: string, ...params: unknown[]) => unknown[];
+  get: (sql: string, ...params: unknown[]) => unknown;
+  run: (sql: string, ...params: unknown[]) => unknown;
+  close: () => void;
+}
+
 interface PanelRequest {
   method: string;
   path: string;
@@ -55,6 +63,8 @@ interface PanelRequest {
   body: Buffer;
   panelId: string;
   dataDir: string;
+  /** Open `data/<name>.db` (name defaults to `panel`): WAL, busy_timeout 5 s. */
+  openDb: (name?: string) => Promise<PanelDatabase>;
   json: () => unknown;
   text: () => string;
 }
@@ -254,6 +264,94 @@ function cleanSessions(): void {
   }
 }
 
+// SQLite for panel backends. `req.openDb(name)` opens `<dataDir>/<name>.db`
+// with WAL and a busy timeout, using whichever driver the interpreter carries:
+// `node:sqlite` (Node >= 22.6; flag-gated on 22.6-23.3, which the supervisor
+// turns on) or `bun:sqlite`. Keeping it here means every panel gets the same
+// safe defaults instead of copying a driver shim.
+let sqliteDriverPromise: Promise<{
+  open: (file: string) => PanelDatabase;
+} | null> | null = null;
+
+function loadSqliteDriver(): Promise<{ open: (file: string) => PanelDatabase } | null> {
+  if (!sqliteDriverPromise) {
+    sqliteDriverPromise = (async () => {
+      try {
+        const mod = (await import("node:sqlite")) as unknown as {
+          DatabaseSync: new (file: string) => {
+            prepare: (sql: string) => {
+              all: (...params: unknown[]) => unknown[];
+              get: (...params: unknown[]) => unknown;
+              run: (...params: unknown[]) => unknown;
+            };
+            close: () => void;
+          };
+        };
+        return {
+          open(file: string) {
+            const db = new mod.DatabaseSync(file);
+            return {
+              all: (sql, ...params) => db.prepare(sql).all(...params),
+              get: (sql, ...params) => db.prepare(sql).get(...params),
+              run: (sql, ...params) => db.prepare(sql).run(...params),
+              close: () => db.close(),
+            };
+          },
+        };
+      } catch {
+        // Fall through to Bun.
+      }
+      try {
+        const mod = (await import("bun:sqlite")) as unknown as {
+          Database: new (file: string, options?: { create?: boolean }) => {
+            query: (sql: string) => {
+              all: (...params: unknown[]) => unknown[];
+              get: (...params: unknown[]) => unknown;
+              run: (...params: unknown[]) => unknown;
+            };
+            close: () => void;
+          };
+        };
+        return {
+          open(file: string) {
+            const db = new mod.Database(file, { create: true });
+            return {
+              all: (sql, ...params) => db.query(sql).all(...params),
+              get: (sql, ...params) => db.query(sql).get(...params),
+              run: (sql, ...params) => db.query(sql).run(...params),
+              close: () => db.close(),
+            };
+          },
+        };
+      } catch {
+        return null;
+      }
+    })();
+  }
+  return sqliteDriverPromise;
+}
+
+async function openPanelDb(dataDir: string, name: string): Promise<PanelDatabase> {
+  const driver = await loadSqliteDriver();
+  if (!driver) {
+    throw Object.assign(
+      new Error("no SQLite driver in this runtime (needs Node 22.6+ or Bun)"),
+      { status: 500 },
+    );
+  }
+  const clean = /^[a-z0-9][a-z0-9._-]{0,47}$/i.test(name) ? name : "panel";
+  const file = join(dataDir, clean.endsWith(".db") ? clean : `${clean}.db`);
+  await mkdir(dataDir, { recursive: true });
+  const db = driver.open(file);
+  try {
+    db.run("PRAGMA journal_mode = WAL");
+    db.run("PRAGMA busy_timeout = 5000");
+  } catch {
+    // A driver without PRAGMA support still answers queries.
+  }
+  return db;
+}
+
 const moduleFlights = new Map<string, Promise<Record<string, unknown>>>();
 
 async function loadPanel(id: string, manifest: PanelManifest): Promise<Record<string, unknown>> {
@@ -298,6 +396,37 @@ function preloadPanel(id: string, manifest: PanelManifest): void {
   void loadPanel(id, manifest).catch((error: Error) => {
     process.stderr.write(`[panel:${id}] preload failed: ${error.stack ?? error.message}\n`);
   });
+}
+
+/**
+ * Drop everything this service remembers about one panel: its imported module,
+ * in-flight imports and renders, manifest/root caches, rendered HTML and route
+ * caches, and every session minted for it. Used when a panel is deleted, so
+ * the shared service keeps serving every other panel (stopping the process
+ * would invalidate all their sessions) while a removed or rewritten panel
+ * starts clean.
+ */
+function unloadPanel(id: string): void {
+  modules.delete(id);
+  manifests.delete(id);
+  panelRoots.delete(id);
+  ensuredDataDirs.delete(id);
+  routeCaches.delete(id);
+  for (const key of Array.from(routeFlights.keys())) {
+    if (key.startsWith(`${id}\0`)) routeFlights.delete(key);
+  }
+  for (const key of Array.from(moduleFlights.keys())) {
+    if (key.startsWith(`${id}:`)) moduleFlights.delete(key);
+  }
+  const dir = join(HOME, id);
+  const prefix = dir + sep;
+  for (const key of Array.from(htmlCache.keys())) {
+    if (key === dir || key.startsWith(prefix)) htmlCache.delete(key);
+  }
+  for (const [token, session] of sessions) {
+    if (session.panel === id) sessions.delete(token);
+  }
+  panelEpochs.set(id, (panelEpochs.get(id) ?? 0) + 1);
 }
 
 function isRouteDefinition(entry: unknown): entry is RouteDefinition {
@@ -484,6 +613,13 @@ const RUNTIME_JS = String.raw`(function () {
     return next;
   }
   var original = window.fetch.bind(window);
+  var lastUnauthorizedAt = 0;
+  function notifyUnauthorized() {
+    var now = Date.now();
+    if (now - lastUnauthorizedAt < 5000) return;
+    lastUnauthorizedAt = now;
+    try { window.parent.postMessage({ type: "future-panel:unauthorized", id: id }, "*"); } catch (error) {}
+  }
   // Panel code calls fetch("./api/x"), so the check has to resolve the URL the
   // way the browser will: a raw prefix test never matches a relative path.
   function isPanelApi(url) {
@@ -497,8 +633,16 @@ const RUNTIME_JS = String.raw`(function () {
   }
   window.fetch = function (input, init) {
     var url = typeof input === "string" ? input : (input && input.url) || "";
-    if (isPanelApi(url)) init = withAuth(init);
-    return original(input, init);
+    var api = isPanelApi(url);
+    if (api) init = withAuth(init);
+    var pending = original(input, init);
+    if (!api) return pending;
+    // An expired session answers 401; tell the app so it can mint a fresh
+    // token instead of leaving a kept-alive panel broken until a manual reload.
+    return pending.then(function (response) {
+      if (response && response.status === 401) notifyUnauthorized();
+      return response;
+    });
   };
   var open = window.XMLHttpRequest && window.XMLHttpRequest.prototype.open;
   if (open) {
@@ -509,6 +653,10 @@ const RUNTIME_JS = String.raw`(function () {
     var send = window.XMLHttpRequest.prototype.send;
     window.XMLHttpRequest.prototype.send = function () {
       if (this.__futurePanelApi && token) this.setRequestHeader("authorization", "Bearer " + token);
+      var xhr = this;
+      if (xhr.__futurePanelApi) xhr.addEventListener("load", function () {
+        if (xhr.status === 401) notifyUnauthorized();
+      });
       return send.apply(this, arguments);
     };
   }
@@ -516,6 +664,10 @@ const RUNTIME_JS = String.raw`(function () {
     id: id,
     token: token,
     theme: theme || "",
+    // Whether the app has this panel on screen. Frames kept alive behind the
+    // list or another panel stay mounted, so document.hidden is still false;
+    // this flag is how a panel knows to stop polling until it is shown again.
+    active: true,
     api: function (path, init) { return original(base + path, withAuth(init)); }
   };
 
@@ -903,12 +1055,31 @@ const RUNTIME_JS = String.raw`(function () {
       setAnnotate(Boolean(data.enabled));
     } else if (data.type === "future-panel:clear-selection") {
       annotateClosePopover();
+    } else if (data.type === "future-panel:theme") {
+      var nextTheme = data.theme === "light" || data.theme === "dark" ? data.theme : "";
+      if (nextTheme) {
+        document.documentElement.setAttribute("data-theme", nextTheme);
+        if (annotateShadowHost) annotateShadowHost.className = nextTheme === "dark" ? "theme-dark" : "";
+      }
+      if (window.futurePanel) window.futurePanel.theme = nextTheme;
+      try { window.dispatchEvent(new CustomEvent("futurepanel:themechange", { detail: { theme: nextTheme } })); } catch (error) {}
+    } else if (data.type === "future-panel:visibility") {
+      var active = data.active !== false;
+      if (window.futurePanel) window.futurePanel.active = active;
+      try { window.dispatchEvent(new CustomEvent("futurepanel:visibilitychange", { detail: { active: active } })); } catch (error) {}
+    } else if (data.type === "future-panel:token") {
+      if (typeof data.token === "string" && data.token) {
+        token = data.token;
+        try { sessionStorage.setItem(key, token); } catch (error) {}
+        if (window.futurePanel) window.futurePanel.token = token;
+      }
     }
   });
   if (!token) document.documentElement.setAttribute("data-panel-auth", "missing");
 })();`;
 
 const RUNTIME_JS_BUFFER = Buffer.from(RUNTIME_JS);
+const RUNTIME_JS_ETAG = `W/"${createHash("sha1").update(RUNTIME_JS_BUFFER).digest("base64url").slice(0, 16)}"`;
 
 async function servePanel(req: IncomingMessage, res: ServerResponse, id: string, pathname: string): Promise<void> {
   const manifest = await readManifest(id);
@@ -916,7 +1087,7 @@ async function servePanel(req: IncomingMessage, res: ServerResponse, id: string,
     text(res, 404, `panel ${id} not found`);
     return;
   }
-  const rest = pathname.replace(new RegExp(`^/p/${id}`), "");
+  const rest = pathname.slice(`/p/${id}`.length);
   if (rest === "") {
     res.statusCode = 302;
     res.setHeader("Location", `/p/${id}/`);
@@ -924,11 +1095,18 @@ async function servePanel(req: IncomingMessage, res: ServerResponse, id: string,
     return;
   }
   if (rest === "/__future_panel.js") {
+    if (req.headers["if-none-match"] === RUNTIME_JS_ETAG) {
+      res.statusCode = 304;
+      res.end();
+      return;
+    }
     res.statusCode = 200;
     res.setHeader("Content-Type", "text/javascript; charset=utf-8");
     res.setHeader("Content-Length", RUNTIME_JS_BUFFER.length);
+    res.setHeader("Cache-Control", "no-cache");
+    res.setHeader("ETag", RUNTIME_JS_ETAG);
     securityHeaders(res, true);
-    res.end(RUNTIME_JS_BUFFER);
+    res.end(req.method === "HEAD" ? undefined : RUNTIME_JS_BUFFER);
     return;
   }
   if (rest.startsWith("/api/")) {
@@ -981,6 +1159,7 @@ async function handleApiInner(
     return;
   }
   const query = new URL(req.url ?? "/", "http://127.0.0.1").searchParams;
+  const dataDir = join(HOME, id, "data");
   const panelRequest: PanelRequest = {
     method: (req.method ?? "GET").toUpperCase(),
     path: apiPath || "/",
@@ -988,13 +1167,14 @@ async function handleApiInner(
     headers: req.headers,
     body,
     panelId: id,
-    dataDir: join(HOME, id, "data"),
+    dataDir,
+    openDb: (name?: string) => openPanelDb(dataDir, name ?? "panel"),
     json: () => JSON.parse(body.toString("utf8")),
     text: () => body.toString("utf8"),
   };
   try {
     if (!ensuredDataDirs.has(id)) {
-      await mkdir(panelRequest.dataDir, { recursive: true });
+      await mkdir(dataDir, { recursive: true });
       ensuredDataDirs.add(id);
     }
     const module = await loadPanel(id, manifest);
@@ -1140,7 +1320,6 @@ async function handleControl(req: IncomingMessage, res: ServerResponse, pathname
   }
   if (pathname === "/__panels/health" && req.method === "GET") {
     const panels: unknown[] = [];
-    const { readdir } = await import("node:fs/promises");
     const entries = await readdir(HOME, { withFileTypes: true }).catch(() => []);
     for (const entry of entries) {
       if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
@@ -1182,6 +1361,21 @@ async function handleControl(req: IncomingMessage, res: ServerResponse, pathname
       json(res, 200, { token, expiresAt: expires });
       const manifest = await readManifest(id);
       if (manifest) preloadPanel(id, manifest);
+    } catch (error) {
+      json(res, 400, { error: (error as Error).message });
+    }
+    return true;
+  }
+  if (pathname === "/__panels/unload" && req.method === "POST") {
+    try {
+      const body = JSON.parse((await readBody(req)).toString("utf8")) as { panel?: string };
+      const id = body.panel ?? "";
+      if (!/^[a-z0-9][a-z0-9-]{1,47}$/.test(id)) {
+        json(res, 400, { error: "invalid panel id" });
+        return true;
+      }
+      unloadPanel(id);
+      json(res, 200, { ok: true, panel: id });
     } catch (error) {
       json(res, 400, { error: (error as Error).message });
     }

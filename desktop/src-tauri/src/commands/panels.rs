@@ -47,6 +47,15 @@ pub async fn panels_doctor() -> Result<future_host::panels::server::Doctor, AppE
     blocking(future_host::panels::server::doctor).await
 }
 
+/// Delete a panel thoroughly: its directory and data, its workspace row and every
+/// conversation in it, its scheduled tasks, and its UI state.
+#[tauri::command]
+pub async fn panels_remove(id: String) -> Result<future_host::panels::RemoveReport, AppError> {
+    future_host::panels::remove(&id)
+        .await
+        .map_err(AppError::from)
+}
+
 /// The workspace behind one panel: the panel directory as a Git repository and a
 /// user workspace row keyed by its path. Creates either when missing.
 #[tauri::command]
@@ -89,8 +98,21 @@ pub async fn panels_apply_enabled(
     let status = blocking(move || future_host::panels::setup::apply_enabled(enabled))
         .await?
         .map_err(AppError::from)?;
-    let _ = future_host::application::skills::refresh_skills().await;
+    // Only when the skill file actually changed: re-applying the switch on the
+    // app's normal start used to reload the agent's skill cache every launch.
+    if status.skill_changed {
+        let _ = future_host::application::skills::refresh_skills().await;
+    }
     Ok(status)
+}
+
+/// Start the panel host before the first panel is opened, so the first click
+/// does not pay for the interpreter booting and shaking hands. Best effort:
+/// with no runtime installed the same error surfaces when a panel is opened.
+#[tauri::command]
+pub async fn panels_warm() -> Result<(), AppError> {
+    let _ = blocking(|| future_host::panels::server::warm().map(|_| ())).await?;
+    Ok(())
 }
 
 /// Run one supervisor operation off the async runtime. The inner `Result` is

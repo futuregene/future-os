@@ -22,6 +22,8 @@ export interface PanelSummary {
   error?: string | null;
   /** Epoch ms of the last open — the tie-breaker inside the unpinned group. */
   lastOpened?: number | null;
+  /** Still being built by an agent; the page shows a "being made" state. */
+  draft?: boolean;
 }
 
 export interface PanelsSnapshot {
@@ -58,8 +60,29 @@ export function movePanel(id: string, pinned: boolean, index: number): Promise<v
   return invokeCommand<void>("panels_move", { id, pinned, index });
 }
 
+export interface PanelRemoveReport {
+  id: string;
+  directory: string;
+  workspaceDeleted: boolean;
+  conversationsDeleted: number;
+  tasksDeleted: number;
+}
+
+/** Delete a panel thoroughly: directory + data, workspace, conversations, tasks. */
+export function removePanel(id: string): Promise<PanelRemoveReport> {
+  return invokeCommand<PanelRemoveReport>("panels_remove", { id });
+}
+
 export function restartPanels(): Promise<{ url: string; port: number }> {
   return invokeCommand<{ url: string; port: number }>("panels_restart");
+}
+
+/**
+ * Start the panel host ahead of the first open. Best effort: a machine without
+ * a runtime just gets the error when a panel is actually opened.
+ */
+export function warmPanels(): Promise<void> {
+  return invokeCommand<void>("panels_warm").then(() => undefined, () => undefined);
 }
 
 export function panelDoctor(): Promise<PanelsDoctor> {

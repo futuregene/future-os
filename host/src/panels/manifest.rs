@@ -42,6 +42,12 @@ pub struct PanelManifest {
     pub created_at: Option<String>,
     #[serde(default)]
     pub version: Option<u32>,
+    /// Still being built by an agent. `future panel new` scaffolds with this
+    /// set; the panel page shows a "being made" state instead of the scaffold
+    /// until the agent clears it, and `future panel check` refuses to pass a
+    /// draft so the flow cannot lose that last step.
+    #[serde(default)]
+    pub draft: bool,
 }
 
 fn default_entry() -> String {
@@ -68,6 +74,7 @@ pub struct PanelSummary {
     pub status: PanelStatus,
     pub error: Option<String>,
     pub created_at: Option<String>,
+    pub draft: bool,
 }
 
 pub fn root() -> PathBuf {
@@ -167,6 +174,7 @@ pub fn scan(root: &Path) -> Result<Vec<PanelSummary>, Error> {
                 status: PanelStatus::Ok,
                 error: None,
                 created_at: manifest.created_at,
+                draft: manifest.draft,
             }),
             Err(error) => panels.push(PanelSummary {
                 id: id.clone(),
@@ -178,6 +186,7 @@ pub fn scan(root: &Path) -> Result<Vec<PanelSummary>, Error> {
                 status: PanelStatus::Invalid,
                 error: Some(error),
                 created_at: None,
+                draft: false,
             }),
         }
     }

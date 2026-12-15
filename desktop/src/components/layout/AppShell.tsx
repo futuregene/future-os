@@ -27,7 +27,7 @@ import { useShortcutDispatcher } from "../../features/keyboard/useDispatcher";
 import { ChoiceCardsProvider } from "../../features/markdown/ChoiceCardsContext";
 import { CommandPalette } from "../../features/palette/CommandPalette";
 import { ShortcutCheatSheet } from "../../features/palette/ShortcutCheatSheet";
-import { ensurePanelWorkspace, panelThreadContext } from "../../features/panels/panelsClient";
+import { ensurePanelWorkspace, panelThreadContext, warmPanels } from "../../features/panels/panelsClient";
 import { usePanels } from "../../features/panels/usePanels";
 import { usePanelsSetup } from "../../features/panels/usePanelsSetup";
 import { DeviceChoiceDialog } from "../../features/remote-peer/DeviceChoiceDialog";
@@ -192,6 +192,12 @@ function ReadyAppShell({
   const { t: tAgent } = useTranslation("agent");
   const [section, setSection] = useState<ActivitySection>("chat");
   const [centerMode, setCenterMode] = useState<"thread" | "new-chat">("thread");
+  /**
+   * Whether the panels view has ever been on screen. Once it has, it stays
+   * mounted (hidden) behind every other section, so the panels opened in it —
+   * and their page state — survive a trip to chat and back.
+   */
+  const [panelsMounted, setPanelsMounted] = useState(false);
   /** The first-archive coachmark is on screen (one archive per installation). */
   const [archiveGuideVisible, setArchiveGuideVisible] = useState(false);
   /** The archive entry is pulsing: the row just left, and this says where it went. */
@@ -369,8 +375,26 @@ function ReadyAppShell({
   const { appSettings, appSettingsReady, changeSettings } = useAppSettings(futureSessionStatus);
   const { t: tPanels } = useTranslation("panels");
   // The rail's panel entry follows the settings switch, and while panels are
-  // off the shell does not poll the directory at all.
-  const panels = usePanels(appSettings.panelsEnabled);
+  // off the shell does not poll the directory at all. The poll also pauses
+  // while the panels view is not on screen: nothing visible can change.
+  const panelsActive = section === "panels" && centerMode !== "new-chat";
+  const panels = usePanels(appSettings.panelsEnabled, panelsActive);
+
+  useEffect(() => {
+    if (section === "panels")
+      setPanelsMounted(true);
+  }, [section]);
+
+  // Booting the panel host (Node + handshake) costs ~130 ms on the click path.
+  // Start it when the panels view is first entered and panels are enabled, so
+  // the first card opens without paying for it; failures surface on open.
+  const panelsWarmedRef = useRef(false);
+  useEffect(() => {
+    if (!appSettings.panelsEnabled || section !== "panels" || panelsWarmedRef.current)
+      return;
+    panelsWarmedRef.current = true;
+    void warmPanels();
+  }, [appSettings.panelsEnabled, section]);
   // Turning the switch on installs the skill and starter panels; with no
   // TypeScript runtime the setup conversation is the next step, not an error
   // dialog the user has to decode first.
@@ -2042,6 +2066,29 @@ function ReadyAppShell({
       setVibeOpen(true);
   }, shortcutsLive);
   useCommand("panel.left", handleToggleLeftPanel, shortcutsLive);
+
+  // Stable entry points for the memoised panels view. The shell re-renders on
+  // every streamed chunk and unrelated state change; passing freshly created
+  // closures would defeat `memo(PanelsView)` and reconcile the kept-alive panel
+  // frames on each of those renders. The refs always point at the latest
+  // closures, so behaviour is identical.
+  const panelActionsRef = useRef({
+    create: handleCreatePanel,
+    modify: handleSendPanelModify,
+    toggle: handleToggleLeftPanel,
+  });
+  panelActionsRef.current = {
+    create: handleCreatePanel,
+    modify: handleSendPanelModify,
+    toggle: handleToggleLeftPanel,
+  };
+  const handleCreatePanelAction = useCallback(() => panelActionsRef.current.create(), []);
+  const handleSendPanelModifyAction = useCallback(
+    (panelId: string, content: string, attachments?: MessageAttachment[]) =>
+      panelActionsRef.current.modify(panelId, content, attachments),
+    [],
+  );
+  const handleToggleLeftPanelAction = useCallback(() => panelActionsRef.current.toggle(), []);
   useCommand("panel.right", handleToggleRightPanel, shortcutsLive && !hideRightPanel);
   useCommand("settings.open", () => {
     setSettingsTab("appearance");
@@ -2473,20 +2520,7 @@ function ReadyAppShell({
                             />
                           )
                         : section === "panels"
-                          ? (
-                              <Suspense fallback={null}>
-                                <PanelsView
-                                  error={panels.error}
-                                  leftPanelExpanded={showLeftPanel}
-                                  loading={panels.loading}
-                                  onCreatePanel={handleCreatePanel}
-                                  onSendModify={handleSendPanelModify}
-                                  onReload={panels.reload}
-                                  onToggleLeftPanel={handleToggleLeftPanel}
-                                  snapshot={panels.snapshot}
-                                />
-                              </Suspense>
-                            )
+                          ? null
                           : section === "skill"
                             ? (
                                 <Suspense fallback={null}>
@@ -2720,6 +2754,30 @@ function ReadyAppShell({
                                           onRestoreArchived={handleRestoreThread}
                                         />
                                       )}
+                      {panelsMounted || section === "panels"
+                        ? (
+                            <div
+                              className={section === "panels" && centerMode !== "new-chat"
+                                ? "h-full min-h-0"
+                                : "hidden"}
+                              data-testid="panels-section"
+                            >
+                              <Suspense fallback={null}>
+                                <PanelsView
+                                  active={panelsActive}
+                                  error={panels.error}
+                                  leftPanelExpanded={showLeftPanel}
+                                  loading={panels.loading}
+                                  onCreatePanel={handleCreatePanelAction}
+                                  onSendModify={handleSendPanelModifyAction}
+                                  onReload={panels.reload}
+                                  onToggleLeftPanel={handleToggleLeftPanelAction}
+                                  snapshot={panels.snapshot}
+                                />
+                              </Suspense>
+                            </div>
+                          )
+                        : null}
                     </main>
                     {/* Views without thread context hide the right panel entirely, including
           the collapsed expand affordance. */}

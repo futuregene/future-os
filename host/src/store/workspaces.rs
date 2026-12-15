@@ -1,6 +1,6 @@
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::db::*;
 use super::records::*;
@@ -16,6 +16,15 @@ const WORKSPACE_COLUMNS: &str = workspaces::COLUMNS;
 /// `future-app-workspaces`.
 pub(super) fn workspace_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<WorkspaceRecord> {
     workspaces::from_row(row)
+}
+
+/// The user workspace row at `path`, matched after normalising both sides
+/// (symlinks, `~`, trailing slash). Used when a panel is removed: its directory
+/// is also a workspace, whatever list it currently sits in.
+pub fn find_workspace_by_path(path: &Path) -> Result<Option<WorkspaceRecord>, crate::Error> {
+    let conn = connect()?;
+    let real = future_app_workspaces::normalize_path(path);
+    Ok(future_app_workspaces::find_user_by_path(&conn, &real)?)
 }
 
 pub fn list_workspaces() -> Result<Vec<WorkspaceRecord>, crate::Error> {
