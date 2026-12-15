@@ -410,11 +410,21 @@ async function tick() {
   if (Date.now() - lastAt > 8000 && lastAt !== 0) setStatus("stale");
 }
 
+// The app keeps opened panels mounted while another panel or the list is on
+// screen, so `document.hidden` alone is not enough: `futurePanel.active` (and
+// `futurepanel:visibilitychange`) says whether this page is actually visible.
+function panelActive() {
+  return !document.hidden && !(window.futurePanel && window.futurePanel.active === false);
+}
+
 tick();
 setInterval(() => {
-  if (document.hidden) return;
+  if (!panelActive()) return;
   tick();
 }, POLL_MS);
 document.addEventListener("visibilitychange", () => {
-  if (!document.hidden) tick();
+  if (panelActive()) tick();
+});
+window.addEventListener("futurepanel:visibilitychange", () => {
+  if (panelActive()) tick();
 });

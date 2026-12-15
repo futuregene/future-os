@@ -100,6 +100,17 @@ function readOverlayPalette(): Record<string, string> {
   return result;
 }
 
+/** The session token inside a freshly minted `panels_open` URL's fragment. */
+function sessionTokenFromUrl(url: string): string {
+  try {
+    const hash = new URL(url).hash.replace(/^#/, "");
+    return new URLSearchParams(hash).get("__token") ?? "";
+  }
+  catch {
+    return "";
+  }
+}
+
 export function PanelFrame({ panel, active, fullscreen, onFullscreenChange, onBack, onSendModify }: PanelFrameProps) {
   const { t } = useTranslation("panels");
   const theme = useResolvedTheme();
@@ -117,6 +128,14 @@ export function PanelFrame({ panel, active, fullscreen, onFullscreenChange, onBa
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const attachmentsRef = useRef<MessageAttachment[]>([]);
   attachmentsRef.current = attachments;
+  // The URL is minted once per open/reload; a theme switch must not remint it
+  // (that would reload the frame and lose its page state) — the new theme is
+  // posted to the live document instead. The ref keeps the open call reading
+  // the current theme without making it a dependency.
+  const themeRef = useRef(theme);
+  themeRef.current = theme;
+  const renewingRef = useRef(false);
+  const lastRenewRef = useRef(0);
   // A panel whose manifest still says `draft: true` is being built right now:
   // the scaffold `future panel new` writes is not what the reader should see.
   // Once the agent clears the flag, the list snapshot flips `panel.draft` and
@@ -136,7 +155,7 @@ export function PanelFrame({ panel, active, fullscreen, onFullscreenChange, onBa
     setUrl(null);
     setError(null);
     setLoaded(false);
-    openPanel(panel.id, theme)
+    openPanel(panel.id, themeRef.current)
       .then((next) => {
         if (alive)
           setUrl(next);
@@ -148,7 +167,7 @@ export function PanelFrame({ panel, active, fullscreen, onFullscreenChange, onBa
     return () => {
       alive = false;
     };
-  }, [panel.id, panel.draft, building, theme, nonce]);
+  }, [panel.id, panel.draft, building, nonce]);
 
   const postToFrame = useCallback((message: unknown) => {
     const frame = iframeRef.current;
@@ -264,6 +283,57 @@ export function PanelFrame({ panel, active, fullscreen, onFullscreenChange, onBa
       postToFrame({ type: "future-panel:annotate", enabled: false });
     };
   }, [modifyOpen, loaded, url, nonce, palette, postToFrame, t]);
+
+  // The live document follows the app's theme without a reload: its runtime
+  // flips `data-theme` and dispatches `futurepanel:themechange`, so switching
+  // light/dark no longer remints the URL and drops the page's state.
+  useEffect(() => {
+    if (!loaded || !url)
+      return;
+    postToFrame({ type: "future-panel:theme", theme });
+  }, [theme, loaded, url, postToFrame]);
+
+  // A kept-alive frame stays mounted while hidden, so the panel cannot read
+  // from `document.hidden` that it is off screen. Tell it explicitly; the
+  // runtime exposes `futurePanel.active` and fires `futurepanel:visibilitychange`
+  // so a well-behaved panel pauses its polling until it is shown again.
+  useEffect(() => {
+    if (!loaded || !url)
+      return;
+    postToFrame({ type: "future-panel:visibility", active });
+  }, [active, loaded, url, postToFrame]);
+
+  // A kept-alive panel can outlive its 12 h session. Its runtime posts
+  // `future-panel:unauthorized` on a 401; mint a fresh session and hand the
+  // new token to the same document, so the page recovers without a reload.
+  useEffect(() => {
+    if (building)
+      return;
+    const onMessage = (event: MessageEvent) => {
+      if (!isPanelMessage(event))
+        return;
+      const data = event.data as { type?: unknown } | null;
+      if (data?.type !== "future-panel:unauthorized")
+        return;
+      const now = Date.now();
+      if (renewingRef.current || now - lastRenewRef.current < 5000)
+        return;
+      renewingRef.current = true;
+      lastRenewRef.current = now;
+      openPanel(panel.id, themeRef.current)
+        .then((next) => {
+          const token = sessionTokenFromUrl(next);
+          if (token)
+            postToFrame({ type: "future-panel:token", token });
+        })
+        .catch(() => {})
+        .finally(() => {
+          renewingRef.current = false;
+        });
+    };
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, [isPanelMessage, postToFrame, panel.id, building]);
 
   const leaveFullscreen = useCallback(() => {
     onFullscreenChange(false);

@@ -320,7 +320,7 @@ fn install_skill(rest: &[String], out: &Output) -> Result<()> {
         out.log(panels::skill::skill_source());
         return Ok(());
     }
-    let path = panels::skill::install_skill().map_err(|error| error.to_string())?;
+    let (path, _) = panels::skill::install_skill().map_err(|error| error.to_string())?;
     out.log(&format!(
         "Installed the future-panel skill at {}\n\nThe agent now uses it when asked to create or change a panel.",
         path.display()

@@ -27,7 +27,7 @@ import { useShortcutDispatcher } from "../../features/keyboard/useDispatcher";
 import { ChoiceCardsProvider } from "../../features/markdown/ChoiceCardsContext";
 import { CommandPalette } from "../../features/palette/CommandPalette";
 import { ShortcutCheatSheet } from "../../features/palette/ShortcutCheatSheet";
-import { ensurePanelWorkspace, panelThreadContext } from "../../features/panels/panelsClient";
+import { ensurePanelWorkspace, panelThreadContext, warmPanels } from "../../features/panels/panelsClient";
 import { usePanels } from "../../features/panels/usePanels";
 import { usePanelsSetup } from "../../features/panels/usePanelsSetup";
 import { DeviceChoiceDialog } from "../../features/remote-peer/DeviceChoiceDialog";
@@ -375,13 +375,26 @@ function ReadyAppShell({
   const { appSettings, appSettingsReady, changeSettings } = useAppSettings(futureSessionStatus);
   const { t: tPanels } = useTranslation("panels");
   // The rail's panel entry follows the settings switch, and while panels are
-  // off the shell does not poll the directory at all.
-  const panels = usePanels(appSettings.panelsEnabled);
+  // off the shell does not poll the directory at all. The poll also pauses
+  // while the panels view is not on screen: nothing visible can change.
+  const panelsActive = section === "panels" && centerMode !== "new-chat";
+  const panels = usePanels(appSettings.panelsEnabled, panelsActive);
 
   useEffect(() => {
     if (section === "panels")
       setPanelsMounted(true);
   }, [section]);
+
+  // Booting the panel host (Node + handshake) costs ~130 ms on the click path.
+  // Start it when the panels view is first entered and panels are enabled, so
+  // the first card opens without paying for it; failures surface on open.
+  const panelsWarmedRef = useRef(false);
+  useEffect(() => {
+    if (!appSettings.panelsEnabled || section !== "panels" || panelsWarmedRef.current)
+      return;
+    panelsWarmedRef.current = true;
+    void warmPanels();
+  }, [appSettings.panelsEnabled, section]);
   // Turning the switch on installs the skill and starter panels; with no
   // TypeScript runtime the setup conversation is the next step, not an error
   // dialog the user has to decode first.

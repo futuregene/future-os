@@ -38,7 +38,8 @@ vi.mock("../../integrations/storage/files", () => ({
   savePastedImage: (input: { bytes: number[]; extension: string }) => savePastedImage(input),
 }));
 vi.mock("@tauri-apps/api/core", () => ({ convertFileSrc: (path: string) => `asset://${path}` }));
-vi.mock("../../lib/theme", () => ({ useResolvedTheme: () => "dark", useThemePalette: () => "futureos" }));
+const themeState = vi.hoisted(() => ({ resolved: "dark" as "dark" | "light", palette: "futureos" }));
+vi.mock("../../lib/theme", () => ({ useResolvedTheme: () => themeState.resolved, useThemePalette: () => themeState.palette }));
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -53,6 +54,8 @@ beforeEach(async () => {
   document.body.append(container);
   root = createRoot(container);
   invokeCommand.mockReset();
+  themeState.resolved = "dark";
+  themeState.palette = "futureos";
   savePastedImage.mockReset().mockImplementation(async () => ({ name: "pasted.png", path: "/tmp/pasted.png" }));
   deleteTempAttachment.mockClear();
   readNativeClipboardImage.mockReset().mockResolvedValue(null);
@@ -943,5 +946,92 @@ describe("remembering the view", () => {
     await click(container.querySelector<HTMLButtonElement>("[data-panel-delete='trade-os']")!);
     await click(buttonByText(container, "Delete"));
     expect(container.querySelector("[role='dialog']")?.textContent).toContain("panel service refused");
+  });
+});
+
+describe("live panel updates", () => {
+  async function openedFrame() {
+    view(snapshot(PANELS));
+    await click(openButton("System monitor"));
+    const frame = panelFrame();
+    const post = vi.spyOn(frame.contentWindow!, "postMessage").mockImplementation(() => {});
+    await act(async () => {
+      frame.dispatchEvent(new Event("load"));
+      await Promise.resolve();
+    });
+    return { frame, post };
+  }
+
+  it("tells the live page about a theme switch instead of reloading the frame", async () => {
+    const { frame, post } = await openedFrame();
+    post.mockClear();
+
+    themeState.resolved = "light";
+    view(snapshot(PANELS));
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(invokeCommand.mock.calls.filter(([command]) => command === "panels_open")).toHaveLength(1);
+    expect(panelFrame()).toBe(frame);
+    expect(post.mock.calls.map(call => call[0])).toContainEqual({ type: "future-panel:theme", theme: "light" });
+  });
+
+  it("tells a kept-alive frame when it leaves the screen and when it returns", async () => {
+    const { frame, post } = await openedFrame();
+    post.mockClear();
+
+    await click(backButton());
+    const hidden = post.mock.calls.map(call => call[0] as { type?: string; active?: boolean });
+    expect(hidden).toContainEqual({ type: "future-panel:visibility", active: false });
+    expect(activePanelFrame()).toBeNull();
+
+    post.mockClear();
+    await click(openButton("System monitor"));
+    expect(panelFrame()).toBe(frame);
+    expect(post.mock.calls.map(call => call[0])).toContainEqual({ type: "future-panel:visibility", active: true });
+    expect(invokeCommand.mock.calls.filter(([command]) => command === "panels_open")).toHaveLength(1);
+  });
+
+  it("renews the session in place when a kept-alive panel reports a 401", async () => {
+    invokeCommand.mockImplementation(async (command) => {
+      if (command === "panels_open") {
+        const count = invokeCommand.mock.calls.filter(([name]) => name === "panels_open").length;
+        return count === 1
+          ? SESSION_URL
+          : "http://127.0.0.1:4321/p/system-monitor/#__token=renewed&__theme=dark";
+      }
+      return undefined;
+    });
+    const { frame, post } = await openedFrame();
+    post.mockClear();
+
+    await act(async () => {
+      window.dispatchEvent(new MessageEvent("message", {
+        data: { type: "future-panel:unauthorized" },
+        origin: new URL(SESSION_URL).origin,
+        source: frame.contentWindow,
+      }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(invokeCommand.mock.calls.filter(([command]) => command === "panels_open")).toHaveLength(2);
+    expect(post.mock.calls.map(call => call[0])).toContainEqual({ type: "future-panel:token", token: "renewed" });
+    expect(panelFrame()).toBe(frame);
+  });
+
+  it("ignores an unauthorized message from another window", async () => {
+    const { frame } = await openedFrame();
+    await act(async () => {
+      window.dispatchEvent(new MessageEvent("message", {
+        data: { type: "future-panel:unauthorized" },
+        origin: new URL(SESSION_URL).origin,
+        source: window,
+      }));
+      await Promise.resolve();
+    });
+    expect(frame).toBeTruthy();
+    expect(invokeCommand.mock.calls.filter(([command]) => command === "panels_open")).toHaveLength(1);
   });
 });

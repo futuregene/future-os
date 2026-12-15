@@ -61,6 +61,12 @@ struct Supervisor {
 
 static SUPERVISOR: OnceLock<Mutex<Supervisor>> = OnceLock::new();
 static INTERPRETER: OnceLock<Mutex<Option<Interpreter>>> = OnceLock::new();
+/// Last failed probe: (when, `FUTURE_PANELS_RUNTIME` value, error). A machine
+/// with an older Node on PATH would otherwise spawn `node --version` again on
+/// every panel-list poll.
+static INTERPRETER_MISS: OnceLock<Mutex<Option<(std::time::Instant, String, String)>>> =
+    OnceLock::new();
+const INTERPRETER_MISS_TTL: Duration = Duration::from_secs(15);
 
 fn supervisor() -> &'static Mutex<Supervisor> {
     SUPERVISOR.get_or_init(|| {
@@ -254,17 +260,62 @@ fn which(name: &str) -> Option<PathBuf> {
     None
 }
 
+fn runtime_env_key() -> String {
+    std::env::var("FUTURE_PANELS_RUNTIME").unwrap_or_default()
+}
+
 fn discover() -> Result<Interpreter, String> {
     let cache = INTERPRETER.get_or_init(|| Mutex::new(None));
     if let Some(found) = cache.lock().unwrap().clone() {
         return Ok(found);
     }
+    let key = runtime_env_key();
+    let misses = INTERPRETER_MISS.get_or_init(|| Mutex::new(None));
+    if let Some((at, cached_key, error)) = misses.lock().unwrap().clone() {
+        if cached_key == key && at.elapsed() < INTERPRETER_MISS_TTL {
+            return Err(error);
+        }
+    }
+    match probe_runtime() {
+        Ok(found) => {
+            *cache.lock().unwrap() = Some(found.clone());
+            *misses.lock().unwrap() = None;
+            Ok(found)
+        }
+        Err(error) => {
+            *misses.lock().unwrap() = Some((std::time::Instant::now(), key, error.clone()));
+            Err(error)
+        }
+    }
+}
+
+/// Probe every candidate now, ignoring the success and failure caches. Used by
+/// `future panel doctor` so it always reports the machine as it is right now,
+/// including right after the user installed a runtime.
+fn discover_uncached() -> Result<Interpreter, String> {
+    let key = runtime_env_key();
+    let result = probe_runtime();
+    let cache = INTERPRETER.get_or_init(|| Mutex::new(None));
+    let misses = INTERPRETER_MISS.get_or_init(|| Mutex::new(None));
+    match &result {
+        Ok(found) => {
+            *cache.lock().unwrap() = Some(found.clone());
+            *misses.lock().unwrap() = None;
+        }
+        Err(error) => {
+            *cache.lock().unwrap() = None;
+            *misses.lock().unwrap() = Some((std::time::Instant::now(), key, error.clone()));
+        }
+    }
+    result
+}
+
+fn probe_runtime() -> Result<Interpreter, String> {
     let mut errors = Vec::new();
     if let Ok(explicit) = std::env::var("FUTURE_PANELS_RUNTIME") {
         let path = PathBuf::from(&explicit);
         if let Some(version) = probe(&path) {
             if let Some(found) = interpreter_from(path, version) {
-                *cache.lock().unwrap() = Some(found.clone());
                 return Ok(found);
             }
         }
@@ -277,7 +328,6 @@ fn discover() -> Result<Interpreter, String> {
             continue;
         };
         if let Some(found) = interpreter_from(path.clone(), version.clone()) {
-            *cache.lock().unwrap() = Some(found.clone());
             return Ok(found);
         }
         errors.push(format!(
@@ -373,11 +423,21 @@ pub(crate) fn request(
     headers: &[(&str, &str)],
     body: Option<&[u8]>,
 ) -> Result<LoopbackResponse, String> {
+    request_with_timeout(method, url, headers, body, Duration::from_secs(10))
+}
+
+fn request_with_timeout(
+    method: &str,
+    url: &str,
+    headers: &[(&str, &str)],
+    body: Option<&[u8]>,
+    timeout: Duration,
+) -> Result<LoopbackResponse, String> {
     use std::net::TcpStream;
     let (port, path) = split_url(url)?;
     let mut stream = TcpStream::connect(("127.0.0.1", port))
         .map_err(|error| format!("panel host unreachable: {error}"))?;
-    let timeout = Some(Duration::from_secs(10));
+    let timeout = Some(timeout);
     let _ = stream.set_read_timeout(timeout);
     let _ = stream.set_write_timeout(timeout);
     let mut head =
@@ -462,11 +522,16 @@ fn decode_chunked(mut body: &[u8]) -> Result<Vec<u8>, String> {
 }
 
 fn health_with(url: &str, token: &str) -> Result<Value, String> {
-    let response = request(
+    health_with_timeout(url, token, Duration::from_secs(3))
+}
+
+fn health_with_timeout(url: &str, token: &str, timeout: Duration) -> Result<Value, String> {
+    let response = request_with_timeout(
         "GET",
         &format!("{url}/__panels/health"),
         &[("x-panel-host-token", token)],
         None,
+        timeout,
     )?;
     if !(200..300).contains(&response.status) {
         return Err(format!("panel host health returned {}", response.status));
@@ -656,9 +721,29 @@ impl Supervisor {
             let _ = child.kill();
             let _ = child.wait();
         }
+        let owned_token = std::mem::take(&mut self.token);
         self.info = None;
-        self.token.clear();
-        let _ = std::fs::remove_file(state_path(root));
+        // Remove the state file only when it names the service this process
+        // stopped. A CLI process that never started (or adopted) the host has
+        // no token of its own, and deleting the file then would erase another
+        // process's live record — the desktop's, usually.
+        if owned_token.is_empty() {
+            return;
+        }
+        let path = state_path(root);
+        let names_ours = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+            .and_then(|value| {
+                value
+                    .get("token")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            })
+            .is_some_and(|token| token == owned_token);
+        if names_ours {
+            let _ = std::fs::remove_file(path);
+        }
     }
 }
 
@@ -766,30 +851,99 @@ pub fn health() -> Result<Value, String> {
     health_with(&info.url, &guard.token)
 }
 
-/// Health of a server that is already running — never starts one. `None` means
-/// "no live server"; `Some(Err(..))` means it is there but not answering.
-pub fn running_health() -> Option<Result<Value, String>> {
+/// The URL and control token of a service that is already running — never
+/// starts one and never holds the supervisor lock across network I/O.
+fn live_endpoint() -> Option<(ServerInfo, String)> {
     let mut guard = supervisor().lock().unwrap();
     if guard.child.is_some() {
         if !guard.alive() {
             return None;
         }
         let info = guard.info.clone()?;
-        return Some(health_with(&info.url, &guard.token));
+        return Some((info, guard.token.clone()));
     }
     let root = manifest::root();
     let recorded = read_state(&root)?;
-    match health_with(&recorded.info.url, &recorded.token) {
+    Some((recorded.info, recorded.token))
+}
+
+/// Drop one panel from a running service (module, caches, sessions) without
+/// stopping it — the other panels' kept-alive pages keep their sessions.
+pub fn unload(panel: &str) -> Result<(), String> {
+    let Some((info, token)) = live_endpoint() else {
+        return Ok(());
+    };
+    let body = serde_json::to_vec(&json!({ "panel": panel })).expect("unload body serializes");
+    let response = request_with_timeout(
+        "POST",
+        &format!("{}/__panels/unload", info.url),
+        &[
+            ("x-panel-host-token", token.as_str()),
+            ("content-type", "application/json"),
+        ],
+        Some(&body),
+        Duration::from_secs(5),
+    )?;
+    if !(200..300).contains(&response.status) {
+        return Err(format!("panel host unload returned {}", response.status));
+    }
+    Ok(())
+}
+
+/// Start the host ahead of the first open (the desktop calls this when the
+/// panels page is opened) so clicking a card does not wait for the interpreter
+/// to boot and shake hands.
+pub fn warm() -> Result<ServerInfo, String> {
+    ensure_started(true)
+}
+
+/// Health of a server that is already running — never starts one. `None` means
+/// "no live server"; `Some(Err(..))` means it is there but not answering.
+///
+/// The HTTP call runs with the supervisor lock released: a stuck host must not
+/// block `panels_open` (which needs that lock) or any other supervisor call.
+pub fn running_health() -> Option<Result<Value, String>> {
+    enum Source {
+        Own,
+        Recorded { raw: String },
+    }
+    let (info, token, source) = {
+        let mut guard = supervisor().lock().unwrap();
+        if guard.child.is_some() {
+            if !guard.alive() {
+                return None;
+            }
+            let info = guard.info.clone()?;
+            let token = guard.token.clone();
+            (info, token, Source::Own)
+        } else {
+            let root = manifest::root();
+            let recorded = read_state(&root)?;
+            (
+                recorded.info,
+                recorded.token,
+                Source::Recorded { raw: recorded.raw },
+            )
+        }
+    };
+    match health_with_timeout(&info.url, &token, Duration::from_secs(3)) {
         Ok(value) => {
-            guard.info = Some(recorded.info);
-            guard.token = recorded.token;
+            if !matches!(source, Source::Own) {
+                let mut guard = supervisor().lock().unwrap();
+                if guard.child.is_none() {
+                    guard.info = Some(info);
+                    guard.token = token;
+                }
+            }
             Some(Ok(value))
         }
         Err(error) => {
-            // The file names a service that is gone. Prune it here too, so
-            // `future panel list` and `future panel doctor` heal the same way
-            // a start does, instead of leaving the next reader a dead port.
-            forget_state(&root, &recorded.raw);
+            if let Source::Recorded { raw } = source {
+                // The file names a service that is gone. Prune it here too, so
+                // `future panel list` and `future panel doctor` heal the same way
+                // a start does, instead of leaving the next reader a dead port.
+                forget_state(&manifest::root(), &raw);
+            }
             Some(Err(error))
         }
     }
@@ -845,7 +999,15 @@ fn open_with(detached: bool, id: &str, theme: Option<&str>) -> Result<String, St
     } else {
         session(id)?
     };
-    let _ = state::touch(&root, id);
+    // Recording "last opened" does not need to finish before the URL is handed
+    // back: an atomic file write on the click path only adds latency.
+    let touch_root = root.clone();
+    let touch_id = id.to_string();
+    let _ = std::thread::Builder::new()
+        .name("panels-touch".to_string())
+        .spawn(move || {
+            let _ = state::touch(&touch_root, &touch_id);
+        });
     let theme = match theme {
         Some("dark") => "&__theme=dark",
         Some("light") => "&__theme=light",
@@ -867,7 +1029,7 @@ pub struct Doctor {
 
 pub fn doctor() -> Doctor {
     let root = manifest::root();
-    let (interpreter, error) = match discover() {
+    let (interpreter, error) = match discover_uncached() {
         Ok(found) => (Some(found.info()), None),
         Err(error) => (None, Some(error)),
     };

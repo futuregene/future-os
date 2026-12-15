@@ -77,6 +77,14 @@ export function restartPanels(): Promise<{ url: string; port: number }> {
   return invokeCommand<{ url: string; port: number }>("panels_restart");
 }
 
+/**
+ * Start the panel host ahead of the first open. Best effort: a machine without
+ * a runtime just gets the error when a panel is actually opened.
+ */
+export function warmPanels(): Promise<void> {
+  return invokeCommand<void>("panels_warm").then(() => undefined, () => undefined);
+}
+
 export function panelDoctor(): Promise<PanelsDoctor> {
   return invokeCommand<PanelsDoctor>("panels_doctor");
 }

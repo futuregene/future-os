@@ -1947,6 +1947,7 @@ const handlers: Record<string, (args: any) => unknown> = {
     tasksDeleted: 0,
   }),
   panels_restart: () => ({ url: "http://127.0.0.1:4321", port: 4321 }),
+  panels_warm: () => null,
   panels_doctor: () => ({
     root: `${HOME}/.future/panels`,
     runtimePath: `${HOME}/.future/panels/.runtime/2/main.ts`,

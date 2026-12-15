@@ -22,13 +22,13 @@ function runtimeScript(): string {
   return source.slice(start + marker.length, end);
 }
 
-function mountPanel() {
+function mountPanel(fetchImpl?: typeof fetch) {
   const dom = new JSDOM(
     "<!doctype html><html><head></head><body><section id=\"card\"><button id=\"go\">Go</button></section></body></html>",
     { url: "http://127.0.0.1:4321/p/demo/", runScripts: "outside-only" },
   );
   // jsdom ships no fetch; the runtime binds it at startup.
-  dom.window.fetch = (() => Promise.reject(new Error("fetch is not used in this test"))) as typeof dom.window.fetch;
+  dom.window.fetch = fetchImpl ?? ((() => Promise.reject(new Error("fetch is not used in this test"))) as typeof dom.window.fetch);
   // jsdom has no layout: give elements a box so the overlay is not skipped as
   // zero-sized.
   dom.window.HTMLElement.prototype.getBoundingClientRect = () => ({
@@ -200,5 +200,50 @@ describe("panel runtime annotation picker", () => {
     // …except Escape, which always belongs to the app (leave fullscreen/back).
     input.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true }));
     expect(posted).toEqual([expect.objectContaining({ type: "future-panel:key", key: "Escape" })]);
+  });
+
+  it("follows theme, visibility and token messages from the app and reports a 401", async () => {
+    const unauthorized: unknown[] = [];
+    const dom = mountPanel((() => Promise.resolve({ status: 401 })) as unknown as typeof fetch);
+    dom.window.postMessage = ((message: unknown) => {
+      unauthorized.push(message);
+    }) as typeof dom.window.postMessage;
+    const events: unknown[] = [];
+    dom.window.addEventListener("futurepanel:themechange", event => events.push((event as CustomEvent).detail));
+    dom.window.addEventListener("futurepanel:visibilitychange", event => events.push((event as CustomEvent).detail));
+    const send = (data: unknown) => dom.window.dispatchEvent(new dom.window.MessageEvent("message", {
+      data,
+      origin: "http://localhost:5299",
+      source: dom.window as unknown as Window,
+    }));
+
+    // A theme switch updates the live document instead of reloading it.
+    send({ type: "future-panel:theme", theme: "light" });
+    expect(dom.window.document.documentElement.getAttribute("data-theme")).toBe("light");
+    expect((dom.window as unknown as { futurePanel: { theme: string } }).futurePanel.theme).toBe("light");
+
+    // Kept-alive frames are told when they leave the screen and come back.
+    send({ type: "future-panel:visibility", active: false });
+    expect((dom.window as unknown as { futurePanel: { active: boolean } }).futurePanel.active).toBe(false);
+
+    // A renewed session token replaces the one used for Authorization.
+    send({ type: "future-panel:token", token: "renewed-token" });
+    expect((dom.window as unknown as { futurePanel: { token: string } }).futurePanel.token).toBe("renewed-token");
+    expect(events).toEqual([{ theme: "light" }, { active: false }]);
+
+    // A panel API 401 asks the app for a fresh session (throttled).
+    await dom.window.fetch("./api/overview");
+    await dom.window.fetch("./api/overview");
+    expect(unauthorized).toEqual([expect.objectContaining({ type: "future-panel:unauthorized" })]);
+
+    // Only the parent window may send these messages.
+    send({ type: "future-panel:theme", theme: "dark" });
+    dom.window.dispatchEvent(new dom.window.MessageEvent("message", {
+      data: { type: "future-panel:visibility", active: true },
+      origin: "http://localhost:5299",
+      source: {} as Window,
+    }));
+    expect(dom.window.document.documentElement.getAttribute("data-theme")).toBe("dark");
+    expect((dom.window as unknown as { futurePanel: { active: boolean } }).futurePanel.active).toBe(false);
   });
 });
