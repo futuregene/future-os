@@ -1085,6 +1085,50 @@ mod tests {
     use super::*;
 
     #[test]
+    fn node_versions_get_the_flags_they_need() {
+        let node = || PathBuf::from("/usr/bin/node");
+        assert!(interpreter_from(node(), "22.5.1".into()).is_none());
+        let early = interpreter_from(node(), "v22.6.0".into()).unwrap();
+        assert_eq!(early.kind, "node");
+        assert_eq!(
+            early.extra_args,
+            vec!["--experimental-strip-types", "--experimental-sqlite"]
+        );
+        let v23 = interpreter_from(node(), "v23.4.0".into()).unwrap();
+        assert_eq!(v23.extra_args, vec!["--experimental-strip-types"]);
+        let v23_6 = interpreter_from(node(), "v23.6.0".into()).unwrap();
+        assert!(v23_6.extra_args.is_empty());
+        let v26 = interpreter_from(node(), "v26.3.0".into()).unwrap();
+        assert!(v26.extra_args.is_empty());
+    }
+
+    #[test]
+    fn bun_runs_typescript_without_flags() {
+        let bun = interpreter_from(PathBuf::from("/Users/x/.bun/bin/bun"), "1.2.0".into()).unwrap();
+        assert_eq!(bun.kind, "bun");
+        assert!(bun.extra_args.is_empty());
+    }
+
+    #[test]
+    fn an_unreadable_version_is_not_an_interpreter() {
+        assert!(interpreter_from(PathBuf::from("/usr/bin/node"), "not-a-version".into()).is_none());
+    }
+
+    #[test]
+    fn split_url_reads_the_loopback_port_and_path() {
+        assert_eq!(
+            split_url("http://127.0.0.1:4321/p/demo/api/x?y=1").unwrap(),
+            (4321, "/p/demo/api/x?y=1".to_string())
+        );
+        assert_eq!(
+            split_url("http://127.0.0.1:9").unwrap(),
+            (9, "/".to_string())
+        );
+        assert!(split_url("https://example.com/x").is_err());
+        assert!(split_url("http://127.0.0.1/no-port").is_err());
+    }
+
+    #[test]
     fn versions_compare_like_versions() {
         assert_eq!(parse_version("v26.3.0"), Some((26, 3, 0)));
         assert_eq!(parse_version("22.6.0"), Some((22, 6, 0)));

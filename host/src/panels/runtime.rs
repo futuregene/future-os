@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use crate::Error;
 
-const RUNTIME_VERSION: &str = "13";
+const RUNTIME_VERSION: &str = "14";
 
 const MAIN_TS: &str = include_str!("runtime/main.ts");
 const RUNTIME_PACKAGE: &str = r#"{"type":"module","private":true}
@@ -54,4 +54,54 @@ pub fn ensure_runtime(root: &Path) -> Result<PathBuf, Error> {
 
 pub fn runtime_main(root: &Path) -> PathBuf {
     root.join(".runtime").join(RUNTIME_VERSION).join("main.ts")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_root(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("futureos-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        root
+    }
+
+    #[test]
+    fn ensure_runtime_extracts_the_versioned_entry_once() {
+        let root = temp_root("runtime-extract");
+        let main = ensure_runtime(&root).unwrap();
+        assert_eq!(main, runtime_main(&root));
+        assert_eq!(
+            main,
+            root.join(".runtime").join(RUNTIME_VERSION).join("main.ts")
+        );
+        assert!(main.is_file());
+        assert!(root
+            .join(".runtime")
+            .join(RUNTIME_VERSION)
+            .join("package.json")
+            .is_file());
+        assert!(root.join("package.json").is_file());
+
+        // Same content: the entry is not rewritten on the next call.
+        let first = std::fs::metadata(&main).unwrap().modified().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        assert_eq!(ensure_runtime(&root).unwrap(), main);
+        assert_eq!(first, std::fs::metadata(&main).unwrap().modified().unwrap());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn an_existing_root_package_is_left_alone() {
+        let root = temp_root("runtime-package");
+        std::fs::create_dir_all(&root).unwrap();
+        let package = root.join("package.json");
+        std::fs::write(&package, "{\"custom\":true}\n").unwrap();
+        ensure_runtime(&root).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&package).unwrap(),
+            "{\"custom\":true}\n"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

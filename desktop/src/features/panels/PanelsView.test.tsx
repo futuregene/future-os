@@ -549,6 +549,26 @@ describe("opening a panel", () => {
     expect(invokeCommand.mock.calls.filter(([command]) => command === "panels_open")).toHaveLength(2);
   });
 
+  it("drops a removed panel's kept-alive frame so its slot is free again", async () => {
+    view(snapshot(PANELS));
+    await click(openButton("System monitor"));
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const kept = panelFrame();
+    await press("ArrowRight");
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(container.contains(kept)).toBe(true);
+
+    view(snapshot(PANELS.filter(entry => entry.id !== "system-monitor")));
+    expect(container.contains(kept)).toBe(false);
+    expect(container.textContent).not.toContain("System monitor");
+  });
+
   it("goes fullscreen over the window, keeping the same document", async () => {
     view(snapshot(PANELS));
     await click(openButton("System monitor"));

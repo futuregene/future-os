@@ -266,4 +266,72 @@ mod tests {
         assert_eq!(after.order, vec!["cc"]);
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    #[test]
+    fn a_corrupt_state_file_falls_back_to_defaults() {
+        let root =
+            std::env::temp_dir().join(format!("futureos-state-corrupt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("panels.json"), "{ not json").unwrap();
+        let state = read(&root);
+        assert!(state.pinned.is_empty());
+        assert!(state.order.is_empty());
+        assert!(state.last_opened.is_empty());
+        // And a later write replaces it with a valid file.
+        set_pinned(&root, "demo", true).unwrap();
+        assert_eq!(read(&root).pinned, vec!["demo"]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn forget_clears_pins_order_and_recency_for_one_panel() {
+        let root =
+            std::env::temp_dir().join(format!("futureos-state-forget-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        write(
+            &root,
+            &PanelState {
+                pinned: vec!["aa".into(), "bb".into()],
+                order: vec!["cc".into(), "aa".into()],
+                last_opened: HashMap::from([("aa".to_string(), 5), ("cc".to_string(), 3)]),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        forget(&root, "aa").unwrap();
+        let state = read(&root);
+        assert_eq!(state.pinned, vec!["bb"]);
+        assert_eq!(state.order, vec!["cc"]);
+        assert_eq!(state.last_opened.get("aa"), None);
+        assert_eq!(state.last_opened.get("cc"), Some(&3));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_legacy_state_without_order_still_sorts_pinned_and_recent() {
+        let root =
+            std::env::temp_dir().join(format!("futureos-state-legacy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(
+            root.join("panels.json"),
+            r#"{"version":1,"pinned":["bb"],"lastOpened":{"aa":9}}"#,
+        )
+        .unwrap();
+        let state = read(&root);
+        let sorted = applied(
+            vec![
+                panel("aa", "2025-01-01T00:00:00Z"),
+                panel("bb", "2026-01-01T00:00:00Z"),
+                panel("cc", "2025-06-01T00:00:00Z"),
+            ],
+            &state,
+        );
+        assert_eq!(
+            sorted.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+            vec!["bb", "aa", "cc"]
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

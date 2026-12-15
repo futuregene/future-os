@@ -1,6 +1,27 @@
 import type { PanelSummary } from "./panelsClient";
-import { expect, it } from "vitest";
-import { matchPanels, orderPanels } from "./panelsClient";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  applyPanelsEnabled,
+  ensurePanelWorkspace,
+  listPanels,
+  matchPanels,
+  movePanel,
+  openPanel,
+  orderPanels,
+  panelDoctor,
+  panelsSetupStatus,
+  panelThreadContext,
+  removePanel,
+  restartPanels,
+  setPanelPinned,
+  updatePanelMeta,
+  warmPanels,
+} from "./panelsClient";
+
+const invokeCommand = vi.hoisted(() => vi.fn<(command: string, args?: unknown) => Promise<unknown>>());
+vi.mock("../../integrations/tauri/invoke", () => ({
+  invokeCommand: (command: string, args?: unknown) => invokeCommand(command, args),
+}));
 
 /**
  * The list's ordering and search are pure, so they are asserted without a
@@ -75,4 +96,78 @@ it("shows every panel for an empty or blank query", () => {
   const panels = [panel("a"), panel("b")];
   expect(matchPanels(panels, "")).toBe(panels);
   expect(matchPanels(panels, "   ")).toBe(panels);
+});
+
+describe("supervisor commands", () => {
+  beforeEach(() => invokeCommand.mockReset());
+
+  it("passes card actions to their supervisor command with exact arguments", async () => {
+    invokeCommand.mockResolvedValue(undefined);
+    await setPanelPinned("system-monitor", true);
+    expect(invokeCommand).toHaveBeenLastCalledWith("panels_set_pinned", { id: "system-monitor", pinned: true });
+
+    await movePanel("trade-os", false, 2);
+    expect(invokeCommand).toHaveBeenLastCalledWith("panels_move", { id: "trade-os", pinned: false, index: 2 });
+
+    await updatePanelMeta("trade-os", "Trade OS", null);
+    expect(invokeCommand).toHaveBeenLastCalledWith("panels_update_meta", {
+      id: "trade-os",
+      title: "Trade OS",
+      description: null,
+    });
+
+    const report = { id: "trade-os", directory: "/p/trade-os", workspaceDeleted: true, conversationsDeleted: 2, tasksDeleted: 1 };
+    invokeCommand.mockResolvedValueOnce(report);
+    await expect(removePanel("trade-os")).resolves.toBe(report);
+    expect(invokeCommand).toHaveBeenLastCalledWith("panels_remove", { id: "trade-os" });
+  });
+
+  it("opens a panel with the theme on screen and returns the session URL", async () => {
+    invokeCommand.mockResolvedValueOnce("http://127.0.0.1:9/p/demo/#__token=x");
+    await expect(openPanel("demo", "light")).resolves.toBe("http://127.0.0.1:9/p/demo/#__token=x");
+    expect(invokeCommand).toHaveBeenCalledWith("panels_open", { id: "demo", theme: "light" });
+  });
+
+  it("forwards list, restart, doctor and setup calls", async () => {
+    const snapshot = { panels: [], serverRunning: false };
+    invokeCommand.mockResolvedValueOnce(snapshot);
+    await expect(listPanels()).resolves.toBe(snapshot);
+    expect(invokeCommand).toHaveBeenLastCalledWith("panels_list", undefined);
+
+    invokeCommand.mockResolvedValueOnce({ url: "http://127.0.0.1:9", port: 9 });
+    await expect(restartPanels()).resolves.toEqual({ url: "http://127.0.0.1:9", port: 9 });
+    expect(invokeCommand).toHaveBeenLastCalledWith("panels_restart", undefined);
+
+    invokeCommand.mockResolvedValueOnce({ root: "/r", runtimePath: "/t", interpreter: null, server: null, log: "" });
+    await panelDoctor();
+    expect(invokeCommand).toHaveBeenLastCalledWith("panels_doctor", undefined);
+
+    invokeCommand.mockResolvedValueOnce({ enabled: true, skillInstalled: true, panels: 2, defaultsInstalled: [] });
+    await panelsSetupStatus(true);
+    expect(invokeCommand).toHaveBeenLastCalledWith("panels_setup_status", { enabled: true });
+
+    invokeCommand.mockResolvedValueOnce({ enabled: false, skillInstalled: false, panels: 0, defaultsInstalled: [] });
+    await applyPanelsEnabled(false);
+    expect(invokeCommand).toHaveBeenLastCalledWith("panels_apply_enabled", { enabled: false });
+  });
+
+  it("forwards workspace and thread-context lookups", async () => {
+    invokeCommand.mockResolvedValueOnce({ id: "w1" });
+    await ensurePanelWorkspace("demo");
+    expect(invokeCommand).toHaveBeenLastCalledWith("panels_ensure_workspace", { id: "demo" });
+
+    const context = { threadId: "t1", entries: 42, tooLong: false };
+    invokeCommand.mockResolvedValueOnce(context);
+    await expect(panelThreadContext("t1")).resolves.toBe(context);
+    expect(invokeCommand).toHaveBeenLastCalledWith("panels_thread_context", { threadId: "t1" });
+  });
+
+  it("warms the host as best effort and swallows a missing runtime", async () => {
+    invokeCommand.mockResolvedValueOnce(undefined);
+    await expect(warmPanels()).resolves.toBeUndefined();
+    expect(invokeCommand).toHaveBeenLastCalledWith("panels_warm", undefined);
+
+    invokeCommand.mockRejectedValueOnce(new Error("no runtime"));
+    await expect(warmPanels()).resolves.toBeUndefined();
+  });
 });

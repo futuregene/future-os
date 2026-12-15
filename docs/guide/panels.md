@@ -152,6 +152,10 @@ are served by one Node event loop, so synchronous work inside a request (a big
 parse, a synchronous SQLite scan) stalls every other panel's requests too; keep
 it under ~50 ms and move heavier work to warm-up, a subprocess, or a worker.
 
+A backend may export `dispose()` to release module-level resources (timers,
+watchers). The runtime calls it when `server.ts` is rewritten and re-imported
+or when the panel is unloaded (deleted).
+
 Limits: 32 MiB request body, standard library only, one process.
 
 **Unloading.** `POST /__panels/unload {panel}` (control plane) drops one
@@ -181,6 +185,12 @@ answers in ~20 ms by reading GPU details from `ioreg` and letting the slow
 `system_profiler` refresh in the background; `token-usage` runs one 30-day
 SQLite scan at import (single-flight, shared with the first `/overview`) and
 derives every range from it, cached in the route and in `localStorage`.
+
+**Page state does not survive a restart.** The panel page's origin is
+`http://127.0.0.1:<port>` and the port is ephemeral, so `localStorage` is a
+fresh store on every service start (and shared by every panel while the service
+runs). Keep durable user data in the panel's `data/` directory through the
+backend; `localStorage` is only a short-lived cache keyed with the panel id.
 
 ## The settings switch
 
