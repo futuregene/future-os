@@ -531,6 +531,16 @@
     "discard": "Discard changes",
     "cancel": "Keep editing"
   },
+  "railNav": {
+    "title": "Sidebar navigation",
+    "description": "Choose which feature entries appear in the top-left navigation and in what order. New Chat always stays visible in the first position.",
+    "fixed": "Fixed",
+    "fixedDescription": "Always visible and kept in the first position",
+    "panelsRequires": "Shown only while Local panels are enabled in Settings",
+    "visible": "Show {{name}}",
+    "moveUp": "Move {{name}} up",
+    "moveDown": "Move {{name}} down"
+  },
   "alerts": {
     "section": "Alerts"
   },

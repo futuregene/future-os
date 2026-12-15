@@ -30,6 +30,7 @@ export const SETTINGS_ENTRIES: readonly SettingsEntry[] = [
   // This machine's own notification, not something a reply does on every
   // client: the bell plays here and a paired phone never sees the row.
   { labelKey: "bellOnComplete.title", tab: "appearance" },
+  { labelKey: "railNav.title", tab: "appearance" },
   { labelKey: "dialog.tabs.shortcuts", tab: "shortcuts" },
   // 会话
   { labelKey: "approvalTier.title", tab: "permission" },
