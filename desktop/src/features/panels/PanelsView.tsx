@@ -2,8 +2,8 @@ import type { MessageAttachment } from "@future-os/thread-projection";
 import type { ReactNode, PointerEvent as ReactPointerEvent } from "react";
 import type { PanelsSnapshot, PanelSummary } from "./panelsClient";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { ChevronLeft, GripVertical, Pin, PinOff, Plus, Puzzle, RefreshCw, Search, Trash2, TriangleAlert } from "lucide-react";
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ChevronLeft, GripVertical, Pencil, Pin, PinOff, Plus, Puzzle, RefreshCw, Search, Trash2, TriangleAlert } from "lucide-react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "../../components/ui/Button";
 import { Dialog } from "../../components/ui/Dialog";
@@ -13,7 +13,7 @@ import { useCommand } from "../keyboard/commands";
 import { useShortcutScope } from "../keyboard/scopes";
 import { PanelFrame } from "./PanelFrame";
 import { PANEL_ICONS, panelIconKey } from "./panelIcons";
-import { matchPanels, movePanel, orderPanels, removePanel, setPanelPinned } from "./panelsClient";
+import { matchPanels, movePanel, orderPanels, removePanel, setPanelPinned, updatePanelMeta } from "./panelsClient";
 
 /** Absent snapshot: the same empty list every render. */
 const NO_PANELS: PanelSummary[] = [];
@@ -21,6 +21,15 @@ const NO_PANELS: PanelSummary[] = [];
 type DropTarget
   = | { kind: "card"; id: string; position: "before" | "after"; pinned: boolean }
     | { kind: "section"; pinned: boolean };
+
+/** Inline name/description edit of one card in the list. */
+interface PanelEditState {
+  id: string;
+  title: string;
+  description: string;
+  busy: boolean;
+  error: string | null;
+}
 
 /**
  * Places the lifted card under the pointer, centred, a touch larger and leaning
@@ -119,6 +128,8 @@ function PanelsViewInner({
   const [deleteTarget, setDeleteTarget] = useState<PanelSummary | null>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  /** The card whose name/description form is open in the list. */
+  const [edit, setEdit] = useState<PanelEditState | null>(null);
   const [dragId, setDragId] = useState<string | null>(null);
   // Pointer position at the moment the card was picked up; the floating card
   // is positioned imperatively after that so moves do not re-render.
@@ -172,6 +183,12 @@ function PanelsViewInner({
   // A module constant, so an absent snapshot does not hand the memos a fresh
   // array on every render.
   const panels = useMemo(() => snapshot?.panels ?? NO_PANELS, [snapshot]);
+  // An inline edit is dropped when its panel disappears from the snapshot
+  // (deleted elsewhere) so the form can never target a missing card.
+  useEffect(() => {
+    if (edit && !panels.some(panel => panel.id === edit.id))
+      setEdit(null);
+  }, [edit, panels]);
   const ordered = useMemo(() => orderPanels(panels), [panels]);
   const visible = useMemo(() => matchPanels(ordered, query), [ordered, query]);
   const open = openId ? panels.find(panel => panel.id === openId) : undefined;
@@ -289,6 +306,47 @@ function PanelsViewInner({
     }
   }
 
+  function beginEdit(panel: PanelSummary) {
+    setEdit({
+      id: panel.id,
+      title: panel.title,
+      description: panel.description ?? "",
+      busy: false,
+      error: null,
+    });
+  }
+
+  function cancelEdit() {
+    setEdit(current => (current?.busy ? current : null));
+  }
+
+  function changeEdit(field: "title" | "description", value: string) {
+    setEdit(current => (current ? { ...current, [field]: value, error: null } : current));
+  }
+
+  async function saveEdit() {
+    if (!edit || edit.busy)
+      return;
+    const title = edit.title.trim();
+    if (!title) {
+      setEdit({ ...edit, error: t("edit.titleRequired") });
+      return;
+    }
+    const description = edit.description.trim();
+    const id = edit.id;
+    setEdit({ ...edit, busy: true, error: null });
+    try {
+      await updatePanelMeta(id, title, description || null);
+      setEdit(current => (current && current.id === id ? null : current));
+      onReload();
+    }
+    catch (caught) {
+      setEdit(current => (current && current.id === id
+        ? { ...current, busy: false, error: caught instanceof Error ? caught.message : String(caught) }
+        : current));
+    }
+  }
+
   async function confirmDelete() {
     if (!deleteTarget)
       return;
@@ -402,7 +460,7 @@ function PanelsViewInner({
     if (!canDrag || event.button !== 0 || dragRef.current)
       return;
     const target = event.target as HTMLElement;
-    if (target.closest("[data-panel-pin],[data-panel-delete]"))
+    if (target.closest("[data-panel-pin],[data-panel-delete],[data-panel-edit],[data-panel-edit-form]"))
       return;
     dragTeardownRef.current?.();
     const drag = {
@@ -509,6 +567,7 @@ function PanelsViewInner({
     busy: pinBusy,
     canDrag,
     dragId,
+    dragPanel,
     dropTarget,
     selectedId,
     onSelect: setSelectedId,
@@ -522,6 +581,12 @@ function PanelsViewInner({
       setDeleteError(null);
       setDeleteTarget(panel);
     },
+    editing: edit,
+    onEditStart: beginEdit,
+    onEditCancel: cancelEdit,
+    onEditTitle: (value: string) => changeEdit("title", value),
+    onEditDescription: (value: string) => changeEdit("description", value),
+    onEditSave: () => void saveEdit(),
     onDragStart: startDrag,
   };
 
@@ -731,6 +796,7 @@ interface SharedSectionProps {
   busy: string | null;
   canDrag: boolean;
   dragId: string | null;
+  dragPanel: PanelSummary | undefined;
   dropTarget: DropTarget | null;
   selectedId: string | null;
   onOpen: (id: string) => void;
@@ -738,12 +804,57 @@ interface SharedSectionProps {
   onTogglePin: (panel: PanelSummary) => void;
   onDelete: (panel: PanelSummary) => void;
   onDragStart: (event: ReactPointerEvent<HTMLElement>, panel: PanelSummary) => void;
+  editing: PanelEditState | null;
+  onEditStart: (panel: PanelSummary) => void;
+  onEditCancel: () => void;
+  onEditTitle: (value: string) => void;
+  onEditDescription: (value: string) => void;
+  onEditSave: () => void;
+}
+
+/**
+ * Card order shown while a drag is in flight: the dragged card previews at its
+ * landing slot (so the card under the pointer slides aside to open a gap), and
+ * its original group closes the gap when it crosses groups. An empty group
+ * keeps its explicit drop zone instead of previewing a card-sized gap.
+ */
+function previewOrder(
+  panels: PanelSummary[],
+  dragPanel: PanelSummary | undefined,
+  dragId: string | null,
+  dropTarget: DropTarget | null,
+  pinned: boolean,
+): PanelSummary[] {
+  if (!dragId || !dragPanel)
+    return panels;
+  const base = panels.filter(panel => panel.id !== dragId);
+  const inGroup = base.length !== panels.length;
+  let index: number | null = null;
+  if (dropTarget?.kind === "card" && dropTarget.pinned === pinned) {
+    const at = base.findIndex(panel => panel.id === dropTarget.id);
+    if (at >= 0)
+      index = dropTarget.position === "after" ? at + 1 : at;
+  }
+  else if (dropTarget?.kind === "section" && dropTarget.pinned === pinned) {
+    index = base.length;
+  }
+  if (index === null) {
+    // The dragged card is leaving this group: close its old slot.
+    if (inGroup && dropTarget !== null && dropTarget.pinned !== pinned)
+      return base;
+    return panels;
+  }
+  if (base.length === 0 && !inGroup)
+    return panels;
+  const dragged = panels.find(panel => panel.id === dragId) ?? dragPanel;
+  return [...base.slice(0, index), dragged, ...base.slice(index)];
 }
 
 function PanelSection({
   busy,
   canDrag,
   dragId,
+  dragPanel,
   dropHint,
   dropTarget,
   heading,
@@ -752,10 +863,16 @@ function PanelSection({
   pinned,
   selectedId,
   testId,
+  editing,
   onOpen,
   onSelect,
   onTogglePin,
   onDelete,
+  onEditStart,
+  onEditCancel,
+  onEditTitle,
+  onEditDescription,
+  onEditSave,
   onDragStart,
 }: SharedSectionProps & {
   dropHint: string;
@@ -766,11 +883,54 @@ function PanelSection({
   testId: string;
 }) {
   const { t } = useTranslation("panels");
+  const sectionRef = useRef<HTMLDivElement | null>(null);
+  const flipRectsRef = useRef<Map<string, DOMRect>>(new Map());
+  const flipAnimationsRef = useRef<WeakMap<HTMLElement, Animation>>(new WeakMap());
+  const preview = previewOrder(panels, dragPanel, dragId, dropTarget, pinned);
   const sectionActive = dragId !== null
     && dropTarget?.kind === "section"
     && dropTarget.pinned === pinned;
+
+  // FLIP: after a reorder, every card that stayed on screen slides from where
+  // it was to where it now sits, so the target card visibly makes room instead
+  // of jumping. Hidden sections have zero rects and are skipped.
+  useLayoutEffect(() => {
+    const root = sectionRef.current;
+    if (!root)
+      return;
+    const nodes = Array.from(root.querySelectorAll<HTMLElement>("[data-flip-id]"));
+    const next = new Map<string, DOMRect>();
+    for (const node of nodes) {
+      const key = node.getAttribute("data-flip-id");
+      if (key)
+        next.set(key, node.getBoundingClientRect());
+    }
+    const previous = flipRectsRef.current;
+    flipRectsRef.current = next;
+    if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches)
+      return;
+    for (const node of nodes) {
+      const key = node.getAttribute("data-flip-id");
+      const before = key ? previous.get(key) : undefined;
+      const after = key ? next.get(key) : undefined;
+      if (!before || !after || before.width < 1 || after.width < 1 || typeof node.animate !== "function")
+        continue;
+      const dx = before.left - after.left;
+      const dy = before.top - after.top;
+      if (Math.abs(dx) < 1 && Math.abs(dy) < 1)
+        continue;
+      flipAnimationsRef.current.get(node)?.cancel();
+      const animation = node.animate(
+        [{ transform: `translate(${dx}px, ${dy}px)` }, { transform: "translate(0px, 0px)" }],
+        { duration: 220, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
+      );
+      flipAnimationsRef.current.set(node, animation);
+    }
+  });
+
   return (
     <div
+      ref={sectionRef}
       className={cn("mb-6 rounded-lg transition-shadow", sectionActive && "ring-2 ring-accent/30")}
       data-pinned-section={pinned ? "true" : "false"}
       data-testid={testId}
@@ -780,13 +940,14 @@ function PanelSection({
         : null}
       <div className="flex flex-wrap items-stretch gap-3">
         {leading}
-        {panels.map((panel) => {
+        {preview.map((panel) => {
           const Icon = PANEL_ICONS[panelIconKey(panel.icon)] ?? Puzzle;
           const broken = panel.status !== "ok";
           const draft = panel.draft === true;
           const cardDrop = dropTarget?.kind === "card" && dropTarget.id === panel.id ? dropTarget : null;
           const cardDragging = dragId === panel.id;
           const selected = selectedId === panel.id;
+          const editingThis = editing?.id === panel.id;
           return (
             <div
               className={cn(
@@ -795,105 +956,179 @@ function PanelSection({
                 // because the grid reserved a fourth column.
                 "group relative flex w-76 shrink-0 flex-col gap-2 rounded-lg border border-line-soft bg-surface p-3 text-left",
                 "transition-[color,background-color,border-color,opacity,transform,box-shadow] duration-150",
-                "hover:border-line hover:bg-surface-subtle",
-                canDrag && (dragId ? "cursor-grabbing" : "cursor-grab active:cursor-grabbing"),
+                !editingThis && "hover:border-line hover:bg-surface-subtle",
+                canDrag && !editingThis && (dragId ? "cursor-grabbing" : "cursor-grab active:cursor-grabbing"),
                 cardDragging && "scale-0.97 border-dashed border-accent/50 bg-surface-subtle opacity-40 shadow-none",
                 cardDrop && "ring-2 ring-accent/60",
                 selected && !cardDrop && !cardDragging && "border-accent ring-2 ring-accent/40",
+                editingThis && "border-accent ring-2 ring-accent/40",
               )}
               data-dragging={cardDragging ? "true" : undefined}
               data-drop-position={cardDrop?.position}
+              data-editing={editingThis ? "true" : undefined}
+              data-flip-id={panel.id}
               data-panel-card-id={panel.id}
               data-selected={selected ? "true" : undefined}
               data-testid="panel-card"
               key={panel.id}
-              onPointerDown={event => onDragStart(event, panel)}
+              onPointerDown={(event) => {
+                if (!editingThis)
+                  onDragStart(event, panel);
+              }}
             >
-              <span
-                aria-hidden
-                className={cn(
-                  "pointer-events-none absolute right-14 top-2 inline-flex size-6 items-center justify-center text-ink-muted opacity-50 transition-opacity group-hover:opacity-100",
-                  !canDrag && "invisible",
-                )}
-                title={t("dragHint")}
-              >
-                <GripVertical className="size-3.5" />
-              </span>
-              <button
-                className="flex min-w-0 flex-1 items-start gap-2.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-focus"
-                onClick={() => {
-                  onSelect(panel.id);
-                  onOpen(panel.id);
-                }}
-                type="button"
-              >
-                <span
-                  className={cn(
-                    "mt-0.5 inline-flex size-8 shrink-0 items-center justify-center rounded-md border border-line-soft bg-surface-subtle text-ink-soft",
-                    broken && "border-danger-line text-danger",
-                  )}
-                >
-                  <Icon className="size-4" />
-                </span>
-                <span className="min-w-0 flex-1">
-                  <span className="flex items-center gap-1.5">
-                    <span className="truncate text-sm font-medium text-ink">{panel.title}</span>
-                    {panel.pinned
-                      ? <Pin className="size-3 shrink-0 text-accent" />
-                      : null}
-                    {draft
-                      ? <span className="shrink-0 rounded border border-accent/40 bg-accent-soft px-1 py-px text-[10px] font-medium text-accent">{t("building.badge")}</span>
-                      : null}
-                  </span>
-                  <span className="mt-0.5 line-clamp-2 block min-h-10 text-xs leading-5 text-ink-muted">
-                    {panel.description || panel.id}
-                  </span>
-                  {broken && !draft
-                    ? (
-                        <span className="mt-1 flex items-center gap-2 text-[11px] text-ink-muted">
-                          <span className="truncate text-danger" title={panel.error ?? undefined}>
-                            {t(`state.${panel.status}`)}
-                          </span>
+              {editingThis && editing
+                ? (
+                    <form
+                      className="flex min-w-0 flex-1 flex-col gap-2"
+                      data-panel-edit-form={panel.id}
+                      onKeyDown={(event) => {
+                        if (event.key === "Escape") {
+                          event.preventDefault();
+                          event.stopPropagation();
+                          onEditCancel();
+                        }
+                      }}
+                      onSubmit={(event) => {
+                        event.preventDefault();
+                        onEditSave();
+                      }}
+                    >
+                      <TextInput
+                        aria-label={t("edit.name")}
+                        autoFocus
+                        className="h-8 px-2 text-xs"
+                        disabled={editing.busy}
+                        maxLength={80}
+                        onChange={event => onEditTitle(event.target.value)}
+                        placeholder={t("edit.name")}
+                        value={editing.title}
+                      />
+                      <textarea
+                        aria-label={t("edit.description")}
+                        className="min-h-16 w-full resize-none rounded-md border border-line-soft bg-surface px-2 py-1.5 text-xs leading-5 text-ink outline-none transition-colors placeholder:text-ink-muted focus:border-focus focus:ring-2 focus:ring-focus disabled:bg-surface-subtle disabled:text-ink-muted"
+                        disabled={editing.busy}
+                        maxLength={240}
+                        onChange={event => onEditDescription(event.target.value)}
+                        placeholder={t("edit.description")}
+                        rows={3}
+                        value={editing.description}
+                      />
+                      {editing.error
+                        ? <p className="text-[11px] text-danger" role="alert">{editing.error}</p>
+                        : null}
+                      <div className="mt-auto flex items-center justify-end gap-2 pt-0.5">
+                        <Button disabled={editing.busy} onClick={onEditCancel} size="xs" type="button" variant="secondary">
+                          {t("edit.cancel")}
+                        </Button>
+                        <Button disabled={editing.busy} size="xs" type="submit" variant="primary">
+                          {editing.busy ? t("edit.saving") : t("edit.save")}
+                        </Button>
+                      </div>
+                    </form>
+                  )
+                : (
+                    <>
+                      <span
+                        aria-hidden
+                        className={cn(
+                          "pointer-events-none absolute right-20 top-2 inline-flex size-6 items-center justify-center text-ink-muted opacity-50 transition-opacity group-hover:opacity-100",
+                          !canDrag && "invisible",
+                        )}
+                        title={t("dragHint")}
+                      >
+                        <GripVertical className="size-3.5" />
+                      </span>
+                      <button
+                        className="flex min-w-0 flex-1 items-start gap-2.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                        onClick={() => {
+                          onSelect(panel.id);
+                          onOpen(panel.id);
+                        }}
+                        type="button"
+                      >
+                        <span
+                          className={cn(
+                            "mt-0.5 inline-flex size-8 shrink-0 items-center justify-center rounded-md border border-line-soft bg-surface-subtle text-ink-soft",
+                            broken && "border-danger-line text-danger",
+                          )}
+                        >
+                          <Icon className="size-4" />
                         </span>
-                      )
-                    : null}
-                </span>
-              </button>
-              <button
-                aria-label={panel.pinned ? t("unpin") : t("pin")}
-                className={cn(
-                  "absolute right-2 top-2 inline-flex size-6 items-center justify-center rounded-md text-ink-muted opacity-0 transition-opacity",
-                  "hover:bg-surface hover:text-ink focus-visible:opacity-100 group-hover:opacity-100",
-                  panel.pinned && "opacity-100",
-                )}
-                data-panel-pin={panel.id}
-                disabled={busy === panel.id}
-                onClick={() => onTogglePin(panel)}
-                title={panel.pinned ? t("unpin") : t("pin")}
-                type="button"
-              >
-                {panel.pinned
-                  ? <PinOff className="size-3.5" />
-                  : <Pin className="size-3.5" />}
-              </button>
-              <button
-                aria-label={t("delete.action", { title: panel.title })}
-                className={cn(
-                  "absolute right-8 top-2 inline-flex size-6 items-center justify-center rounded-md text-ink-muted opacity-0 transition-opacity",
-                  "hover:bg-surface hover:text-danger focus-visible:opacity-100 group-hover:opacity-100",
-                )}
-                data-panel-delete={panel.id}
-                disabled={busy === panel.id}
-                onClick={() => onDelete(panel)}
-                title={t("delete.action", { title: panel.title })}
-                type="button"
-              >
-                <Trash2 className="size-3.5" />
-              </button>
+                        <span className="min-w-0 flex-1">
+                          <span className="flex items-center gap-1.5">
+                            <span className="truncate text-sm font-medium text-ink">{panel.title}</span>
+                            {panel.pinned
+                              ? <Pin className="size-3 shrink-0 text-accent" />
+                              : null}
+                            {draft
+                              ? <span className="shrink-0 rounded border border-accent/40 bg-accent-soft px-1 py-px text-[10px] font-medium text-accent">{t("building.badge")}</span>
+                              : null}
+                          </span>
+                          <span className="mt-0.5 line-clamp-2 block min-h-10 text-xs leading-5 text-ink-muted">
+                            {panel.description || panel.id}
+                          </span>
+                          {broken && !draft
+                            ? (
+                                <span className="mt-1 flex items-center gap-2 text-[11px] text-ink-muted">
+                                  <span className="truncate text-danger" title={panel.error ?? undefined}>
+                                    {t(`state.${panel.status}`)}
+                                  </span>
+                                </span>
+                              )
+                            : null}
+                        </span>
+                      </button>
+                      <button
+                        aria-label={panel.pinned ? t("unpin") : t("pin")}
+                        className={cn(
+                          "absolute right-2 top-2 inline-flex size-6 items-center justify-center rounded-md text-ink-muted opacity-0 transition-opacity",
+                          "hover:bg-surface hover:text-ink focus-visible:opacity-100 group-hover:opacity-100",
+                          panel.pinned && "opacity-100",
+                        )}
+                        data-panel-pin={panel.id}
+                        disabled={busy === panel.id}
+                        onClick={() => onTogglePin(panel)}
+                        title={panel.pinned ? t("unpin") : t("pin")}
+                        type="button"
+                      >
+                        {panel.pinned
+                          ? <PinOff className="size-3.5" />
+                          : <Pin className="size-3.5" />}
+                      </button>
+                      <button
+                        aria-label={t("delete.action", { title: panel.title })}
+                        className={cn(
+                          "absolute right-8 top-2 inline-flex size-6 items-center justify-center rounded-md text-ink-muted opacity-0 transition-opacity",
+                          "hover:bg-surface hover:text-danger focus-visible:opacity-100 group-hover:opacity-100",
+                        )}
+                        data-panel-delete={panel.id}
+                        disabled={busy === panel.id}
+                        onClick={() => onDelete(panel)}
+                        title={t("delete.action", { title: panel.title })}
+                        type="button"
+                      >
+                        <Trash2 className="size-3.5" />
+                      </button>
+                      <button
+                        aria-label={t("edit.action", { title: panel.title })}
+                        className={cn(
+                          "absolute right-14 top-2 inline-flex size-6 items-center justify-center rounded-md text-ink-muted opacity-0 transition-opacity",
+                          "hover:bg-surface hover:text-ink focus-visible:opacity-100 group-hover:opacity-100",
+                        )}
+                        data-panel-edit={panel.id}
+                        disabled={busy === panel.id || panel.draft === true}
+                        onClick={() => onEditStart(panel)}
+                        title={t("edit.action", { title: panel.title })}
+                        type="button"
+                      >
+                        <Pencil className="size-3.5" />
+                      </button>
+                    </>
+                  )}
             </div>
           );
         })}
-        {panels.length === 0 && dragId !== null
+        {preview.length === 0 && dragId !== null
           ? (
               <div
                 className={cn(

@@ -60,6 +60,11 @@ export function movePanel(id: string, pinned: boolean, index: number): Promise<v
   return invokeCommand<void>("panels_move", { id, pinned, index });
 }
 
+/** Edit a panel's display name and description in its `panel.json`. */
+export function updatePanelMeta(id: string, title: string, description: string | null): Promise<void> {
+  return invokeCommand<void>("panels_update_meta", { id, title, description });
+}
+
 export interface PanelRemoveReport {
   id: string;
   directory: string;

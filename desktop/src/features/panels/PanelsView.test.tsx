@@ -342,6 +342,51 @@ describe("drag and drop", () => {
     expect(invokeCommand).toHaveBeenCalledWith("panels_move", { id: "trade-os", pinned: false, index: 1 });
   });
 
+  it("opens a gap before the target card while dragging and closes it after release", async () => {
+    view(snapshot(PANELS));
+    const source = card("Nebula");
+    const target = card("Trade OS");
+    cardBox(target, 0, 100);
+    const hit = vi.spyOn(document, "elementFromPoint").mockReturnValue(target);
+    const cardIds = () => [...container.querySelectorAll<HTMLElement>("[data-testid='panel-card']")]
+      .map(element => element.getAttribute("data-panel-card-id"));
+    expect(cardIds()).toEqual(["system-monitor", "trade-os", "nebula"]);
+
+    await fire(source, pointerEvent("pointerdown", 0, 50));
+    await fire(window, pointerEvent("pointermove", 10, 50));
+    // Dragged before Trade OS: the dragged card previews in the gap and Trade OS
+    // moves back to make room.
+    expect(cardIds()).toEqual(["system-monitor", "nebula", "trade-os"]);
+    expect(container.querySelector("[data-panel-card-id=\"nebula\"]")?.getAttribute("data-dragging")).toBe("true");
+
+    await fire(window, pointerEvent("pointermove", 90, 50));
+    // Dropped after it again: preview returns to the original order.
+    expect(cardIds()).toEqual(["system-monitor", "trade-os", "nebula"]);
+
+    await fire(window, pointerEvent("pointerup", 90, 50));
+    hit.mockRestore();
+    expect(invokeCommand).toHaveBeenCalledWith("panels_move", { id: "nebula", pinned: false, index: 1 });
+  });
+
+  it("closes the old slot in the original group while previewing a cross-group drop", async () => {
+    view(snapshot(PANELS));
+    const source = card("Nebula");
+    const target = card("System monitor");
+    cardBox(target, 0, 100);
+    const hit = vi.spyOn(document, "elementFromPoint").mockReturnValue(target);
+    const idsIn = (testId: string) => [...container.querySelectorAll<HTMLElement>(`[data-testid='${testId}'] [data-testid='panel-card']`)]
+      .map(element => element.getAttribute("data-panel-card-id"));
+
+    await fire(source, pointerEvent("pointerdown", 0, 50));
+    await fire(window, pointerEvent("pointermove", 90, 50));
+    expect(idsIn("panel-section-pinned")).toEqual(["system-monitor", "nebula"]);
+    expect(idsIn("panel-section-rest")).toEqual(["trade-os"]);
+
+    await fire(window, pointerEvent("pointerup", 90, 50));
+    hit.mockRestore();
+    expect(invokeCommand).toHaveBeenCalledWith("panels_move", { id: "nebula", pinned: true, index: 1 });
+  });
+
   it("lifts the dragged card into a floating ghost that follows the pointer", async () => {
     view(snapshot(PANELS));
     const source = card("Trade OS");
@@ -956,6 +1001,89 @@ describe("remembering the view", () => {
     expect(container.querySelector("[data-testid='panel-building']")).toBeNull();
     expect(container.querySelector("iframe[data-testid='panel-frame']")).not.toBeNull();
     expect(invokeCommand).toHaveBeenCalledWith("panels_open", { id: "system-monitor", theme: "dark" });
+  });
+
+  it("edits a panel's name and description inline from the card", async () => {
+    const onReload = vi.fn();
+    view(snapshot(PANELS), { onReload });
+    await click(container.querySelector<HTMLButtonElement>("[data-panel-edit='trade-os']")!);
+    const form = container.querySelector<HTMLFormElement>("[data-panel-edit-form]")!;
+    expect(form.getAttribute("data-panel-edit-form")).toBe("trade-os");
+    expect(container.querySelector("[data-panel-card-id='trade-os']")?.getAttribute("data-editing")).toBe("true");
+    const name = form.querySelector<HTMLInputElement>("input")!;
+    const description = form.querySelector<HTMLTextAreaElement>("textarea")!;
+    expect(name.value).toBe("Trade OS");
+    expect(description.value).toBe("Quotes, macro and a watchlist");
+    act(() => {
+      const setInput = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+      setInput.call(name, "  Market board  ");
+      name.dispatchEvent(new Event("input", { bubbles: true }));
+      const setArea = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
+      setArea.call(description, "  New description ");
+      description.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await click(buttonByText(form, "Save"));
+    expect(invokeCommand).toHaveBeenCalledWith("panels_update_meta", {
+      id: "trade-os",
+      title: "Market board",
+      description: "New description",
+    });
+    expect(onReload).toHaveBeenCalled();
+    expect(container.querySelector("[data-panel-edit-form]")).toBeNull();
+  });
+
+  it("clears the description when it is emptied and rejects an empty name", async () => {
+    view(snapshot(PANELS));
+    await click(container.querySelector<HTMLButtonElement>("[data-panel-edit='trade-os']")!);
+    const form = () => container.querySelector<HTMLFormElement>("[data-panel-edit-form]")!;
+    const setInput = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    const setArea = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
+    act(() => {
+      const name = form().querySelector<HTMLInputElement>("input")!;
+      setInput.call(name, "   ");
+      name.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await click(buttonByText(form(), "Save"));
+    expect(form().textContent).toContain("Name cannot be empty");
+    expect(invokeCommand).not.toHaveBeenCalledWith("panels_update_meta", expect.anything());
+
+    act(() => {
+      const name = form().querySelector<HTMLInputElement>("input")!;
+      const description = form().querySelector<HTMLTextAreaElement>("textarea")!;
+      setInput.call(name, "Trade OS");
+      name.dispatchEvent(new Event("input", { bubbles: true }));
+      setArea.call(description, "");
+      description.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await click(buttonByText(form(), "Save"));
+    expect(invokeCommand).toHaveBeenCalledWith("panels_update_meta", {
+      id: "trade-os",
+      title: "Trade OS",
+      description: null,
+    });
+  });
+
+  it("keeps the edit form open with the failure when saving fails", async () => {
+    invokeCommand.mockImplementation(async (command) => {
+      if (command === "panels_update_meta")
+        throw new Error("panel.json is read-only");
+      return undefined;
+    });
+    view(snapshot(PANELS));
+    await click(container.querySelector<HTMLButtonElement>("[data-panel-edit='trade-os']")!);
+    await click(buttonByText(container.querySelector<HTMLFormElement>("[data-panel-edit-form]")!, "Save"));
+    expect(container.querySelector("[data-panel-edit-form]")?.textContent).toContain("panel.json is read-only");
+  });
+
+  it("cancels an inline edit with Escape and never opens the panel from the form", async () => {
+    view(snapshot(PANELS));
+    await click(container.querySelector<HTMLButtonElement>("[data-panel-edit='trade-os']")!);
+    const form = container.querySelector<HTMLFormElement>("[data-panel-edit-form]")!;
+    act(() => {
+      form.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    expect(container.querySelector("[data-panel-edit-form]")).toBeNull();
+    expect(invokeCommand).not.toHaveBeenCalledWith("panels_open", expect.anything());
   });
 
   it("asks before deleting a panel and removes it when confirmed", async () => {

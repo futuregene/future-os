@@ -61,6 +61,15 @@
     "title": "This panel is still being built",
     "body": "The agent is building this panel. It opens by itself when it is ready — nothing for you to do."
   },
+  "edit": {
+    "action": "Edit name and description of \"{{title}}\"",
+    "name": "Name",
+    "description": "Description",
+    "save": "Save",
+    "saving": "Saving…",
+    "cancel": "Cancel",
+    "titleRequired": "Name cannot be empty"
+  },
   "delete": {
     "action": "Delete panel {{title}}",
     "title": "Delete the panel \"{{title}}\"?",

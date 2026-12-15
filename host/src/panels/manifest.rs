@@ -194,6 +194,56 @@ pub fn scan(root: &Path) -> Result<Vec<PanelSummary>, Error> {
     Ok(panels)
 }
 
+/// Rewrite a panel's display name and description in `panel.json`, preserving
+/// every other field verbatim. The whole manifest is validated before the file
+/// is replaced, so an edit can never turn a working panel into an invalid one.
+pub fn update_meta(
+    root: &Path,
+    id: &str,
+    title: &str,
+    description: Option<&str>,
+) -> Result<PanelManifest, String> {
+    let path = panel_dir(root, id).join("panel.json");
+    let raw = std::fs::read_to_string(&path)
+        .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+    let mut value: serde_json::Value = serde_json::from_str(&raw)
+        .map_err(|error| format!("invalid {}: {error}", path.display()))?;
+    let object = value
+        .as_object_mut()
+        .ok_or_else(|| format!("invalid {}: expected a JSON object", path.display()))?;
+    let title = title.trim();
+    let description = description.map(str::trim).filter(|text| !text.is_empty());
+    match description {
+        Some(text) => {
+            object.insert(
+                "description".to_string(),
+                serde_json::Value::String(text.to_string()),
+            );
+        }
+        None => {
+            object.remove("description");
+        }
+    }
+    object.insert(
+        "title".to_string(),
+        serde_json::Value::String(title.to_string()),
+    );
+    let manifest: PanelManifest = serde_json::from_value(value.clone())
+        .map_err(|error| format!("invalid {}: {error}", path.display()))?;
+    validate(root, id, &manifest)?;
+    let mut rendered = serde_json::to_string_pretty(&value)
+        .map_err(|error| format!("cannot serialise {}: {error}", path.display()))?;
+    rendered.push('\n');
+    let temp = path.with_extension("json.tmp");
+    std::fs::write(&temp, rendered)
+        .map_err(|error| format!("cannot write {}: {error}", temp.display()))?;
+    std::fs::rename(&temp, &path).map_err(|error| {
+        let _ = std::fs::remove_file(&temp);
+        format!("cannot replace {}: {error}", path.display())
+    })?;
+    Ok(manifest)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -216,6 +266,53 @@ mod tests {
         std::fs::write(dir.join("index.html"), "ok").unwrap();
         std::fs::write(dir.join("panel.json"), r#"{"id":"other","title":"Demo"}"#).unwrap();
         assert!(load(&root, "demo").unwrap_err().contains("does not match"));
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn metadata_edit_keeps_other_fields_and_validates() {
+        let root = std::env::temp_dir().join(format!("futureos-panel-edit-{}", std::process::id()));
+        let dir = root.join("demo");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("index.html"), "ok").unwrap();
+        std::fs::write(
+            dir.join("panel.json"),
+            r#"{"id":"demo","title":"Old","description":"Old text","icon":"gauge","custom":{"keep":true}}"#,
+        )
+        .unwrap();
+
+        let updated =
+            update_meta(&root, "demo", "  New name  ", Some("  Fresh description ")).unwrap();
+        assert_eq!(updated.title, "New name");
+        assert_eq!(updated.description.as_deref(), Some("Fresh description"));
+        let raw: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("panel.json")).unwrap())
+                .unwrap();
+        assert_eq!(raw["icon"], "gauge");
+        assert_eq!(raw["custom"]["keep"], true);
+
+        update_meta(&root, "demo", "Only title", None).unwrap();
+        let raw: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("panel.json")).unwrap())
+                .unwrap();
+        assert!(raw.get("description").is_none());
+
+        assert!(update_meta(&root, "demo", "   ", None)
+            .unwrap_err()
+            .contains("title"));
+        let long_title = "x".repeat(81);
+        assert!(update_meta(&root, "demo", &long_title, None)
+            .unwrap_err()
+            .contains("title"));
+        let long_description = "x".repeat(241);
+        assert!(update_meta(&root, "demo", "Name", Some(&long_description))
+            .unwrap_err()
+            .contains("description"));
+        // Rejected edits leave the file untouched.
+        let after: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("panel.json")).unwrap())
+                .unwrap();
+        assert_eq!(after["title"], "Only title");
         std::fs::remove_dir_all(&root).ok();
     }
 
