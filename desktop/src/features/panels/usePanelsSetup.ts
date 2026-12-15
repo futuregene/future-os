@@ -38,6 +38,10 @@ export function usePanelsSetup({
   const [error, setError] = useState<string | null>(null);
   const appliedRef = useRef<boolean | null>(null);
   const runningRef = useRef(false);
+  // The latest desired state when a toggle arrives while an apply is in
+  // flight: the in-flight call finishes first, then this target is applied so
+  // a quick on → off never leaves the disk in the state the user just left.
+  const pendingRef = useRef<{ next: boolean; first: boolean } | null>(null);
   const aliveRef = useRef(true);
   const callbacksRef = useRef({ onApplied, onNeedsRuntime });
   callbacksRef.current = { onApplied, onNeedsRuntime };
@@ -50,8 +54,13 @@ export function usePanelsSetup({
   }, []);
 
   const apply = useCallback(async (next: boolean, first: boolean) => {
-    if (runningRef.current)
+    if (runningRef.current) {
+      const pending = pendingRef.current;
+      pendingRef.current = pending && pending.next === next
+        ? { next, first: pending.first && first }
+        : { next, first };
       return;
+    }
     runningRef.current = true;
     setBusy(true);
     setError(null);
@@ -61,7 +70,8 @@ export function usePanelsSetup({
       // agent, and while they are on the skill and starter panels must exist.
       // Both directions are idempotent and write nothing when already right.
       const result = await applyPanelsEnabled(next);
-      if (!aliveRef.current)
+      const superseded = pendingRef.current !== null && pendingRef.current.next !== next;
+      if (!aliveRef.current || superseded)
         return;
       setStatus(result);
       callbacksRef.current.onApplied?.();
@@ -72,13 +82,17 @@ export function usePanelsSetup({
         await callbacksRef.current.onNeedsRuntime?.();
     }
     catch (caught) {
-      if (aliveRef.current)
+      if (aliveRef.current && (pendingRef.current === null || pendingRef.current.next === next))
         setError(caught instanceof Error ? caught.message : String(caught));
     }
     finally {
       runningRef.current = false;
       if (aliveRef.current)
         setBusy(false);
+      const pending = pendingRef.current;
+      pendingRef.current = null;
+      if (pending && aliveRef.current && pending.next !== next)
+        void apply(pending.next, pending.first);
     }
   }, []);
 

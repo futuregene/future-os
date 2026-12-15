@@ -330,4 +330,63 @@ mod tests {
         assert_eq!(panels[0].id, "demo");
         std::fs::remove_dir_all(&root).ok();
     }
+
+    #[test]
+    fn validate_rejects_missing_files_and_paths_outside_the_panel() {
+        let root =
+            std::env::temp_dir().join(format!("futureos-panel-validate-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join("demo");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("panel.json"), r#"{"id":"demo","title":"Demo"}"#).unwrap();
+        // The default entry does not exist yet.
+        assert!(load(&root, "demo").unwrap_err().contains("does not exist"));
+        std::fs::write(dir.join("index.html"), "ok").unwrap();
+        assert!(load(&root, "demo").is_ok());
+
+        for (field, value, expected) in [
+            ("entry", r#""../outside.html""#, "relative path"),
+            ("entry", r#""/etc/hosts""#, "relative path"),
+            ("backend", r#""missing.ts""#, "does not exist"),
+        ] {
+            std::fs::write(
+                dir.join("panel.json"),
+                format!(r#"{{"id":"demo","title":"Demo","{field}":{value}}}"#),
+            )
+            .unwrap();
+            let error = load(&root, "demo").unwrap_err();
+            assert!(error.contains(expected), "{field}={value}: {error}");
+        }
+
+        for (title, expected) in [("", "title"), (&"x".repeat(81), "title")] {
+            std::fs::write(
+                dir.join("panel.json"),
+                serde_json::json!({"id": "demo", "title": title, "entry": "index.html"})
+                    .to_string(),
+            )
+            .unwrap();
+            assert!(load(&root, "demo").unwrap_err().contains(expected));
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_draft_manifest_is_scanned_as_draft() {
+        let root =
+            std::env::temp_dir().join(format!("futureos-panel-draft-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join("demo");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("index.html"), "ok").unwrap();
+        std::fs::write(
+            dir.join("panel.json"),
+            r#"{"id":"demo","title":"Demo","draft":true}"#,
+        )
+        .unwrap();
+        let panels = scan(&root).unwrap();
+        assert_eq!(panels.len(), 1);
+        assert!(panels[0].draft);
+        assert_eq!(panels[0].status, PanelStatus::Ok);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
