@@ -1,8 +1,9 @@
 import type { MessageAttachment } from "@future-os/thread-projection";
 import type { ReactNode, PointerEvent as ReactPointerEvent } from "react";
 import type { PanelsSnapshot, PanelSummary } from "./panelsClient";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { ChevronLeft, GripVertical, Pin, PinOff, Plus, Puzzle, RefreshCw, Search, Trash2, TriangleAlert } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "../../components/ui/Button";
 import { Dialog } from "../../components/ui/Dialog";
@@ -49,6 +50,8 @@ function writeStoredOpenId(id: string | null) {
 }
 
 interface PanelsViewProps {
+  /** False while another section covers the panels view (it stays mounted hidden). */
+  active?: boolean;
   snapshot: PanelsSnapshot | null;
   loading: boolean;
   error: string | null;
@@ -67,12 +70,20 @@ interface PanelsViewProps {
  * position. `openId` therefore survives a reload of the frame, which is what
  * "reload this panel" means to the person using it.
  *
+ * Opened panels stay mounted (hidden) in the same view — the three most recent
+ * ones — so stepping back to the list, switching to another panel, or leaving
+ * for another section and returning restores each panel's page exactly as it
+ * was: scroll, inputs, canvas, running work. The iframe is never moved or
+ * remounted, because moving it would reload the page. Only the reload button,
+ * a theme change, or opening a fourth panel drops an old document.
+ *
  * Cards are reordered (and pinned/unpinned) by dragging: the group a card is
  * dropped into decides its pin state, and the insertion point inside that
  * group is persisted as one order. Dragging is disabled while a search narrows
  * the list, because "before which of the hidden cards" has no answer.
  */
 export function PanelsView({
+  active = true,
   snapshot,
   loading,
   error,
@@ -85,6 +96,14 @@ export function PanelsView({
   const { t } = useTranslation("panels");
   const [query, setQuery] = useState("");
   const [openId, setOpenId] = useState<string | null>(() => readStoredOpenId());
+  /** Panel ids whose frame is kept alive, in mount order (cap 3, oldest evicted). */
+  const [visited, setVisited] = useState<string[]>(() => {
+    const stored = readStoredOpenId();
+    return stored ? [stored] : [];
+  });
+  const [fullscreen, setFullscreen] = useState(false);
+  /** Whether we put the window into native fullscreen (so leaving only undoes ours). */
+  const enteredNativeRef = useRef(false);
   const [pinBusy, setPinBusy] = useState<string | null>(null);
   const [pinError, setPinError] = useState<string | null>(null);
   /** The panel whose delete confirmation is open. */
@@ -101,9 +120,39 @@ export function PanelsView({
   /** A release that ended a drag must not also press the card it started on. */
   const suppressClickRef = useRef(false);
 
+  const changeFullscreen = useCallback((next: boolean) => {
+    setFullscreen((current) => {
+      if (current === next)
+        return current;
+      if (next) {
+        // Best effort: the panel's own full-window page is what the button
+        // promises. A window already in native fullscreen stays as it is.
+        const win = getCurrentWindow();
+        void win
+          .isFullscreen()
+          .then((full) => {
+            if (full)
+              return;
+            enteredNativeRef.current = true;
+            return win.setFullscreen(true);
+          })
+          .catch(() => {});
+      }
+      else if (enteredNativeRef.current) {
+        enteredNativeRef.current = false;
+        void getCurrentWindow().setFullscreen(false).catch(() => {});
+      }
+      return next;
+    });
+  }, []);
+
   useEffect(() => () => {
     dragTeardownRef.current?.();
     document.body.style.userSelect = "";
+    if (enteredNativeRef.current) {
+      enteredNativeRef.current = false;
+      void getCurrentWindow().setFullscreen(false).catch(() => {});
+    }
   }, []);
 
   // A module constant, so an absent snapshot does not hand the memos a fresh
@@ -121,12 +170,21 @@ export function PanelsView({
     if (!snapshot.panels.some(panel => panel.id === openId)) {
       setOpenId(null);
       writeStoredOpenId(null);
+      changeFullscreen(false);
     }
-  }, [snapshot, openId]);
+  }, [snapshot, openId, changeFullscreen]);
+
+  // Frames of removed panels go away with their cards.
+  useEffect(() => {
+    if (!snapshot)
+      return;
+    const ids = new Set(snapshot.panels.map(panel => panel.id));
+    setVisited(prev => (prev.every(id => ids.has(id)) ? prev : prev.filter(id => ids.has(id))));
+  }, [snapshot]);
 
   // The bare keys (arrows, Enter, Esc, f) are the panel page's while this
   // section is on screen; every other section keeps its global meaning.
-  useShortcutScope("panelView", true);
+  useShortcutScope("panelView", active);
 
   // Keep the selection on a card that exists, falling back to the first one.
   useEffect(() => {
@@ -180,34 +238,20 @@ export function PanelsView({
       switchOpenPanel(1);
     else
       selectBy(1);
-  });
+  }, active);
   useCommand("panels.previous", () => {
     if (open)
       switchOpenPanel(-1);
     else
       selectBy(-1);
-  });
+  }, active);
   useCommand("panels.open", () => {
     if (open)
       return;
     const target = visible.find(panel => panel.id === selectedId) ?? visible[0];
     if (target)
       openPanel(target.id);
-  }, !open);
-
-  if (open) {
-    return (
-      <PanelFrame
-        onBack={() => {
-          setOpenId(null);
-          writeStoredOpenId(null);
-          onReload();
-        }}
-        onSendModify={onSendModify}
-        panel={open}
-      />
-    );
-  }
+  }, !open && active);
 
   const pinned = visible.filter(panel => panel.pinned);
   const rest = visible.filter(panel => !panel.pinned);
@@ -409,6 +453,9 @@ export function PanelsView({
     setSelectedId(id);
     setOpenId(id);
     writeStoredOpenId(id);
+    // Append to the kept-alive frames; a fourth distinct panel evicts the
+    // oldest document, its state going with it.
+    setVisited(prev => (prev.includes(id) ? prev : [...prev, id].slice(-3)));
   }
 
   // While dragging, keep both groups visible as drop zones: an empty pinned
@@ -441,93 +488,99 @@ export function PanelsView({
 
   return (
     <section className="flex h-full min-h-0 flex-col bg-surface">
-      <header className="flex h-14 shrink-0 items-center gap-3 border-b border-line-soft px-4">
-        {!leftPanelExpanded
-          ? (
-              <Button aria-label={t("showSidebar")} size="xs" variant="ghost" onClick={onToggleLeftPanel}>
-                <ChevronLeft className="size-4" />
-              </Button>
-            )
-          : null}
-        <h1 className="text-sm font-semibold text-ink">{t("title")}</h1>
-        <span className="text-xs text-ink-muted">
-          {t("count", { count: panels.length })}
-        </span>
-        <div className="relative ml-auto w-64">
-          <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-ink-muted" />
-          <TextInput
-            aria-label={t("search")}
-            className="h-8 pl-8"
-            onChange={event => setQuery(event.target.value)}
-            placeholder={t("search")}
-            value={query}
-          />
+      <div
+        className={cn("flex min-h-0 flex-1 flex-col", open && "hidden")}
+        data-testid="panel-list"
+        hidden={Boolean(open)}
+      >
+        <header className="flex h-14 shrink-0 items-center gap-3 border-b border-line-soft px-4">
+          {!leftPanelExpanded
+            ? (
+                <Button aria-label={t("showSidebar")} size="xs" variant="ghost" onClick={onToggleLeftPanel}>
+                  <ChevronLeft className="size-4" />
+                </Button>
+              )
+            : null}
+          <h1 className="text-sm font-semibold text-ink">{t("title")}</h1>
+          <span className="text-xs text-ink-muted">
+            {t("count", { count: panels.length })}
+          </span>
+          <div className="relative ml-auto w-64">
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-ink-muted" />
+            <TextInput
+              aria-label={t("search")}
+              className="h-8 pl-8"
+              onChange={event => setQuery(event.target.value)}
+              placeholder={t("search")}
+              value={query}
+            />
+          </div>
+          <Button
+            aria-label={t("refresh")}
+            size="xs"
+            variant="ghost"
+            onClick={() => onReload()}
+          >
+            <RefreshCw className={cn("size-3.5", loading && "animate-spin")} />
+          </Button>
+        </header>
+
+        <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5">
+          {error
+            ? (
+                <div className="mb-4 flex items-start gap-2 rounded-md border border-danger-line bg-danger-soft px-3 py-2 text-xs text-danger">
+                  <TriangleAlert className="mt-0.5 size-3.5 shrink-0" />
+                  <span>{error}</span>
+                </div>
+              )
+            : null}
+          {pinError
+            ? (
+                <div className="mb-4 rounded-md border border-danger-line bg-danger-soft px-3 py-2 text-xs text-danger">
+                  {pinError}
+                </div>
+              )
+            : null}
+
+          {panels.length === 0 && !loading
+            ? <EmptyState onCreatePanel={onCreatePanel} />
+            : null}
+
+          {panels.length > 0 && visible.length === 0
+            ? (
+                <p className="py-10 text-center text-sm text-ink-muted">
+                  {t("noMatches", { query: query.trim() })}
+                </p>
+              )
+            : null}
+
+          {showPinned
+            ? (
+                <PanelSection
+                  {...shared}
+                  dropHint={t("dropPin")}
+                  heading={searching ? t("pinnedMatches") : t("pinned")}
+                  leading={createCard}
+                  panels={pinned}
+                  pinned
+                  testId="panel-section-pinned"
+                />
+              )
+            : null}
+          {showRest
+            ? (
+                <PanelSection
+                  {...shared}
+                  dropHint={t("dropUnpin")}
+                  heading={pinned.length > 0 && rest.length > 0 && !searching ? t("allPanels") : undefined}
+                  leading={showPinned ? undefined : createCard}
+                  panels={rest}
+                  pinned={false}
+                  testId="panel-section-rest"
+                />
+              )
+            : null}
         </div>
-        <Button
-          aria-label={t("refresh")}
-          size="xs"
-          variant="ghost"
-          onClick={() => onReload()}
-        >
-          <RefreshCw className={cn("size-3.5", loading && "animate-spin")} />
-        </Button>
-      </header>
-
-      <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5">
-        {error
-          ? (
-              <div className="mb-4 flex items-start gap-2 rounded-md border border-danger-line bg-danger-soft px-3 py-2 text-xs text-danger">
-                <TriangleAlert className="mt-0.5 size-3.5 shrink-0" />
-                <span>{error}</span>
-              </div>
-            )
-          : null}
-        {pinError
-          ? (
-              <div className="mb-4 rounded-md border border-danger-line bg-danger-soft px-3 py-2 text-xs text-danger">
-                {pinError}
-              </div>
-            )
-          : null}
-
-        {panels.length === 0 && !loading
-          ? <EmptyState onCreatePanel={onCreatePanel} />
-          : null}
-
-        {panels.length > 0 && visible.length === 0
-          ? (
-              <p className="py-10 text-center text-sm text-ink-muted">
-                {t("noMatches", { query: query.trim() })}
-              </p>
-            )
-          : null}
-
-        {showPinned
-          ? (
-              <PanelSection
-                {...shared}
-                dropHint={t("dropPin")}
-                heading={searching ? t("pinnedMatches") : t("pinned")}
-                leading={createCard}
-                panels={pinned}
-                pinned
-                testId="panel-section-pinned"
-              />
-            )
-          : null}
-        {showRest
-          ? (
-              <PanelSection
-                {...shared}
-                dropHint={t("dropUnpin")}
-                heading={pinned.length > 0 && rest.length > 0 && !searching ? t("allPanels") : undefined}
-                leading={showPinned ? undefined : createCard}
-                panels={rest}
-                pinned={false}
-                testId="panel-section-rest"
-              />
-            )
-          : null}
       </div>
       <Dialog
         description={deleteTarget ? t("delete.body", { title: deleteTarget.title }) : undefined}
@@ -563,6 +616,34 @@ export function PanelsView({
           ? <p className="mt-3 text-xs text-danger">{deleteError}</p>
           : null}
       </Dialog>
+      {visited.map((id) => {
+        const panel = panels.find(item => item.id === id);
+        if (!panel)
+          return null;
+        const isActive = open?.id === id;
+        return (
+          <div
+            className={isActive ? "flex h-full min-h-0 flex-col" : "hidden"}
+            data-panel-frame-active={isActive ? "true" : undefined}
+            hidden={!isActive}
+            key={id}
+          >
+            <PanelFrame
+              active={isActive}
+              fullscreen={isActive && fullscreen}
+              onBack={() => {
+                setOpenId(null);
+                writeStoredOpenId(null);
+                changeFullscreen(false);
+                onReload();
+              }}
+              onFullscreenChange={changeFullscreen}
+              onSendModify={onSendModify}
+              panel={panel}
+            />
+          </div>
+        );
+      })}
     </section>
   );
 }

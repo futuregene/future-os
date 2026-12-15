@@ -2,7 +2,6 @@ import type { MessageAttachment } from "@future-os/thread-projection";
 import type { ClipboardEvent } from "react";
 import type { PanelSummary } from "./panelsClient";
 import { convertFileSrc } from "@tauri-apps/api/core";
-import { getCurrentWindow } from "@tauri-apps/api/window";
 import { ExternalLink, Loader2, Maximize2, Pencil, RefreshCw, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -16,6 +15,11 @@ import { openPanel } from "./panelsClient";
 
 interface PanelFrameProps {
   panel: PanelSummary;
+  /** Whether this frame is the one on screen (kept-alive frames stay mounted hidden). */
+  active: boolean;
+  /** Full screen is one state for the whole panel page, so the view owns it. */
+  fullscreen: boolean;
+  onFullscreenChange: (fullscreen: boolean) => void;
   onBack: () => void;
   /** Send the collected change requests to the agent as one message. */
   onSendModify: (panelId: string, prompt: string, attachments?: MessageAttachment[]) => void | Promise<void>;
@@ -96,7 +100,7 @@ function readOverlayPalette(): Record<string, string> {
   return result;
 }
 
-export function PanelFrame({ panel, onBack, onSendModify }: PanelFrameProps) {
+export function PanelFrame({ panel, active, fullscreen, onFullscreenChange, onBack, onSendModify }: PanelFrameProps) {
   const { t } = useTranslation("panels");
   const theme = useResolvedTheme();
   const palette = useThemePalette();
@@ -104,7 +108,6 @@ export function PanelFrame({ panel, onBack, onSendModify }: PanelFrameProps) {
   const [error, setError] = useState<string | null>(null);
   const [nonce, setNonce] = useState(0);
   const [loaded, setLoaded] = useState(false);
-  const [fullscreen, setFullscreen] = useState(false);
   const [modifyOpen, setModifyOpen] = useState(false);
   const [annotations, setAnnotations] = useState<PanelAnnotation[]>([]);
   const [draft, setDraft] = useState("");
@@ -114,13 +117,6 @@ export function PanelFrame({ panel, onBack, onSendModify }: PanelFrameProps) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const attachmentsRef = useRef<MessageAttachment[]>([]);
   attachmentsRef.current = attachments;
-  /**
-   * Whether *we* put the window into native fullscreen. A reader who was
-   * already fullscreen (the macOS green button) must be left there when they
-   * close the panel, so leaving only undoes what this button did.
-   */
-  const enteredNativeRef = useRef(false);
-
   // A panel whose manifest still says `draft: true` is being built right now:
   // the scaffold `future panel new` writes is not what the reader should see.
   // Once the agent clears the flag, the list snapshot flips `panel.draft` and
@@ -270,36 +266,12 @@ export function PanelFrame({ panel, onBack, onSendModify }: PanelFrameProps) {
   }, [modifyOpen, loaded, url, nonce, palette, postToFrame, t]);
 
   const leaveFullscreen = useCallback(() => {
-    setFullscreen(false);
-    if (!enteredNativeRef.current)
-      return;
-    enteredNativeRef.current = false;
-    // Best effort: a refusal leaves the app's own full page in place, which is
-    // still the reader's intended view.
-    void getCurrentWindow().setFullscreen(false).catch(() => {});
-  }, []);
+    onFullscreenChange(false);
+  }, [onFullscreenChange]);
 
   const toggleFullscreen = useCallback(() => {
-    if (fullscreen) {
-      leaveFullscreen();
-      return;
-    }
-    setFullscreen(true);
-    // The window half is best effort — the panel's own full-window page is
-    // what the button promises, and that part cannot fail. A window already in
-    // native fullscreen stays as it is (`toggle` is not used for that reason:
-    // it would *undo* the reader's own fullscreen).
-    const win = getCurrentWindow();
-    void win
-      .isFullscreen()
-      .then((full) => {
-        if (full)
-          return;
-        enteredNativeRef.current = true;
-        return win.setFullscreen(true);
-      })
-      .catch(() => {});
-  }, [fullscreen, leaveFullscreen]);
+    onFullscreenChange(!fullscreen);
+  }, [fullscreen, onFullscreenChange]);
 
   useEffect(() => {
     if (!fullscreen)
@@ -362,7 +334,9 @@ export function PanelFrame({ panel, onBack, onSendModify }: PanelFrameProps) {
   // The panel page's own keys, in the `panelView` scope: `f` toggles full
   // screen and `Esc` steps back one layer at a time — full screen, then the
   // modify box, then the list.
-  useCommand("panels.fullscreen", toggleFullscreen);
+  // Only the frame on screen answers the shared shortcut keys: frames kept
+  // alive behind it are hidden, not gone.
+  useCommand("panels.fullscreen", toggleFullscreen, active);
   useCommand("panels.back", () => {
     if (fullscreen) {
       leaveFullscreen();
@@ -373,7 +347,14 @@ export function PanelFrame({ panel, onBack, onSendModify }: PanelFrameProps) {
       return;
     }
     onBack();
-  });
+  }, active);
+
+  // Leaving the panel closes its modify composer (the panel's page state stays
+  // exactly as it was in the kept-alive iframe).
+  useEffect(() => {
+    if (!active)
+      closeModify();
+  }, [active, closeModify]);
 
   function commitDraft() {
     const comment = draft.trim();

@@ -262,6 +262,13 @@ it.
 - Opening fills the main column with the panel and a thin toolbar (Modify,
   close, title, reload, fullscreen, open in browser). The panel page fills that
   column edge to edge. The list keeps its query and scroll position behind it.
+- **State is kept.** A panel page that has been opened is never unmounted: going
+  back to the list, switching to another panel, or leaving the section and
+  returning only hides its iframe, so scroll position, typed input, chart state
+  and running scripts are still there when it is shown again — no reload and no
+  new session. The three most recently opened panels stay alive; older ones
+  reload the next time they are opened. A hidden panel does not answer
+  shortcuts and closes its modify box.
 - **Modify in the page.** The toolbar's Modify puts the injected panel runtime
   into an element picker: hovering outlines the element, and clicking an element
   opens a small comment box right beside it (inside a shadow root, so the

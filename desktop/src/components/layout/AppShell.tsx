@@ -192,6 +192,12 @@ function ReadyAppShell({
   const { t: tAgent } = useTranslation("agent");
   const [section, setSection] = useState<ActivitySection>("chat");
   const [centerMode, setCenterMode] = useState<"thread" | "new-chat">("thread");
+  /**
+   * Whether the panels view has ever been on screen. Once it has, it stays
+   * mounted (hidden) behind every other section, so the panels opened in it —
+   * and their page state — survive a trip to chat and back.
+   */
+  const [panelsMounted, setPanelsMounted] = useState(false);
   /** The first-archive coachmark is on screen (one archive per installation). */
   const [archiveGuideVisible, setArchiveGuideVisible] = useState(false);
   /** The archive entry is pulsing: the row just left, and this says where it went. */
@@ -371,6 +377,11 @@ function ReadyAppShell({
   // The rail's panel entry follows the settings switch, and while panels are
   // off the shell does not poll the directory at all.
   const panels = usePanels(appSettings.panelsEnabled);
+
+  useEffect(() => {
+    if (section === "panels")
+      setPanelsMounted(true);
+  }, [section]);
   // Turning the switch on installs the skill and starter panels; with no
   // TypeScript runtime the setup conversation is the next step, not an error
   // dialog the user has to decode first.
@@ -2473,20 +2484,7 @@ function ReadyAppShell({
                             />
                           )
                         : section === "panels"
-                          ? (
-                              <Suspense fallback={null}>
-                                <PanelsView
-                                  error={panels.error}
-                                  leftPanelExpanded={showLeftPanel}
-                                  loading={panels.loading}
-                                  onCreatePanel={handleCreatePanel}
-                                  onSendModify={handleSendPanelModify}
-                                  onReload={panels.reload}
-                                  onToggleLeftPanel={handleToggleLeftPanel}
-                                  snapshot={panels.snapshot}
-                                />
-                              </Suspense>
-                            )
+                          ? null
                           : section === "skill"
                             ? (
                                 <Suspense fallback={null}>
@@ -2720,6 +2718,30 @@ function ReadyAppShell({
                                           onRestoreArchived={handleRestoreThread}
                                         />
                                       )}
+                      {panelsMounted || section === "panels"
+                        ? (
+                            <div
+                              className={section === "panels" && centerMode !== "new-chat"
+                                ? "h-full min-h-0"
+                                : "hidden"}
+                              data-testid="panels-section"
+                            >
+                              <Suspense fallback={null}>
+                                <PanelsView
+                                  active={section === "panels" && centerMode !== "new-chat"}
+                                  error={panels.error}
+                                  leftPanelExpanded={showLeftPanel}
+                                  loading={panels.loading}
+                                  onCreatePanel={handleCreatePanel}
+                                  onSendModify={handleSendPanelModify}
+                                  onReload={panels.reload}
+                                  onToggleLeftPanel={handleToggleLeftPanel}
+                                  snapshot={panels.snapshot}
+                                />
+                              </Suspense>
+                            </div>
+                          )
+                        : null}
                     </main>
                     {/* Views without thread context hide the right panel entirely, including
           the collapsed expand affordance. */}

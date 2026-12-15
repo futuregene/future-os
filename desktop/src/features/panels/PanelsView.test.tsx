@@ -409,29 +409,75 @@ describe("opening a panel", () => {
     expect(sandbox).toContain("allow-same-origin");
     // A panel must not navigate the app away, or escape the frame.
     expect(sandbox).not.toContain("allow-top-navigation");
-    expect(container.textContent).not.toContain("Trade OS");
+    // The list stays mounted behind the frame (so it keeps its query and scroll),
+    // hidden from the reader.
+    const list = container.querySelector<HTMLElement>("[data-testid='panel-list']")!;
+    expect(list.hidden).toBe(true);
   });
 
-  it("mints a new URL for every open, so a reopened panel gets a fresh session", async () => {
+  it("restores the same document when coming back to a panel from the list", async () => {
     view(snapshot(PANELS));
     await click(openButton("System monitor"));
-    await click(container.querySelector<HTMLButtonElement>("button[aria-label]")!);
-    expect(container.querySelector("iframe")).toBeNull();
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const frame = panelFrame();
+    const src = frame.getAttribute("src");
+
+    await click(backButton());
+    expect(activePanelFrame()).toBeNull();
+    expect(container.querySelector<HTMLElement>("[data-testid='panel-list']")!.hidden).toBe(false);
+    // The page stays mounted (hidden): nothing reloaded it on the way back.
+    expect(container.contains(frame)).toBe(true);
+    expect(frame.getAttribute("src")).toBe(src);
+
     await click(openButton("System monitor"));
+    expect(panelFrame()).toBe(frame);
+    expect(frame.getAttribute("src")).toBe(src);
+    expect(invokeCommand.mock.calls.filter(([command]) => command === "panels_open")).toHaveLength(1);
+  });
+
+  it("keeps every visited panel alive while switching between them", async () => {
+    view(snapshot(PANELS));
+    await click(openButton("System monitor"));
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const first = panelFrame();
+    await press("ArrowRight");
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const second = panelFrame();
+    expect(second).not.toBe(first);
+    expect(panelFrame().closest("section")!.getAttribute("aria-label")).toBe("Trade OS");
+    // Both documents are still mounted; the first one is just hidden.
+    expect(container.contains(first)).toBe(true);
+
+    await press("ArrowLeft");
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(panelFrame()).toBe(first);
+    expect(panelFrame().closest("section")!.getAttribute("aria-label")).toBe("System monitor");
     expect(invokeCommand.mock.calls.filter(([command]) => command === "panels_open")).toHaveLength(2);
   });
 
   it("goes fullscreen over the window, keeping the same document", async () => {
     view(snapshot(PANELS));
     await click(openButton("System monitor"));
-    const frame = container.querySelector<HTMLIFrameElement>("iframe[data-testid='panel-frame']")!;
+    const frame = panelFrame();
     const section = frame.closest("section")!;
     expect(section.getAttribute("data-fullscreen")).toBeNull();
 
     await click(container.querySelector<HTMLButtonElement>("button[aria-label='Fullscreen']")!);
     expect(section.getAttribute("data-fullscreen")).toBe("true");
     // The panel is not reloaded on the way in: same node, same src.
-    expect(container.querySelector("iframe")).toBe(frame);
+    expect(panelFrame()).toBe(frame);
     expect(windowApi.setFullscreen).toHaveBeenCalledWith(true);
     // The frame's own title bar steps aside too; only Escape brings it back.
     expect(section.querySelector("header")).toBeNull();
@@ -654,8 +700,19 @@ function selectedCardId(): string | null {
   return container.querySelector<HTMLElement>("[data-panel-card-id][data-selected='true']")?.getAttribute("data-panel-card-id") ?? null;
 }
 
+function activePanelFrame(): HTMLIFrameElement | null {
+  return container.querySelector<HTMLIFrameElement>("[data-panel-frame-active='true'] iframe[data-testid='panel-frame']");
+}
+
 function panelFrame(): HTMLIFrameElement {
-  return container.querySelector<HTMLIFrameElement>("iframe[data-testid='panel-frame']")!;
+  const frame = activePanelFrame();
+  if (!frame)
+    throw new Error("no active panel frame");
+  return frame;
+}
+
+function backButton(): HTMLButtonElement {
+  return container.querySelector<HTMLButtonElement>("[data-panel-frame-active='true'] button[aria-label='Back to the list']")!;
 }
 
 async function forwardKey(frame: HTMLIFrameElement, key: string, over: Partial<{ source: Window; origin: string }> = {}) {
@@ -715,13 +772,23 @@ describe("keyboard shortcuts", () => {
     expect(invokeCommand).toHaveBeenLastCalledWith("panels_open", { id: "system-monitor", theme: "dark" });
 
     await press("ArrowRight");
+    await act(async () => {
+      await Promise.resolve();
+    });
     expect(invokeCommand).toHaveBeenLastCalledWith("panels_open", { id: "trade-os", theme: "dark" });
     await press("ArrowRight");
+    await act(async () => {
+      await Promise.resolve();
+    });
     expect(invokeCommand).toHaveBeenLastCalledWith("panels_open", { id: "nebula", theme: "dark" });
+    // Coming back to a visited panel restores its kept-alive page: no new
+    // session is minted, the old document is simply shown again.
     await press("ArrowRight");
-    expect(invokeCommand).toHaveBeenLastCalledWith("panels_open", { id: "system-monitor", theme: "dark" });
+    expect(panelFrame().closest("section")!.getAttribute("aria-label")).toBe("System monitor");
+    expect(invokeCommand.mock.calls.filter(([command]) => command === "panels_open")).toHaveLength(3);
     await press("ArrowLeft");
-    expect(invokeCommand).toHaveBeenLastCalledWith("panels_open", { id: "nebula", theme: "dark" });
+    expect(panelFrame().closest("section")!.getAttribute("aria-label")).toBe("Nebula");
+    expect(invokeCommand.mock.calls.filter(([command]) => command === "panels_open")).toHaveLength(3);
   });
 
   it("toggles fullscreen with f, and Escape steps back one layer at a time", async () => {
@@ -747,7 +814,7 @@ describe("keyboard shortcuts", () => {
 
     // Then Escape returns to the list, with the panel it left selected.
     await press("Escape");
-    expect(container.querySelector("iframe")).toBeNull();
+    expect(activePanelFrame()).toBeNull();
     expect(selectedCardId()).toBe("system-monitor");
   });
 
@@ -819,9 +886,9 @@ describe("remembering the view", () => {
   it("stays on the list when the last view was the list", async () => {
     view(snapshot(PANELS));
     await click(openButton("System monitor"));
-    await click(container.querySelector<HTMLButtonElement>("button[aria-label='Back to the list']")!);
+    await click(backButton());
     expect(window.localStorage.getItem("future.panels.openId")).toBeNull();
-    expect(container.querySelector("iframe")).toBeNull();
+    expect(activePanelFrame()).toBeNull();
     expect(card("Trade OS")).toBeTruthy();
   });
 
