@@ -6,6 +6,7 @@ import { TextInput } from "../../components/ui/TextInput";
 import { defaultModelOption, isModelVisible, localizedModelDescription, modelKey } from "../../integrations/agent/agentClient";
 import { requestModelCatalogRefresh } from "../../integrations/agent/modelCatalogRefresh";
 import { useProviderNames } from "../../integrations/agent/useProviderNames";
+import { invokeCommand } from "../../integrations/tauri/invoke";
 import { SettingsList, SettingsRow, SettingsSection, Switch } from "./SettingsPrimitives";
 
 /** The two lists that decide which models the picker offers. */
@@ -27,22 +28,22 @@ export function ModelsPage({
   hiddenModels,
   entitledModels,
   modelOptions,
-  defaultModel,
   onChangeVisibility,
-  onChangeDefaultModel,
+  onModelsChanged,
 }: {
   enabledModels: string[];
   hiddenModels: string[];
   /** Models the active plan pays for (bare ids) — on here, like recommended ones. */
   entitledModels?: string[];
   modelOptions: AgentModelOption[];
-  /** Model reference (`provider/id`) panel conversations start on; empty = platform default. */
-  defaultModel?: string;
   onChangeVisibility: (next: ModelVisibilityPatch) => void;
-  onChangeDefaultModel?: (value: string) => void | Promise<void>;
+  /** Re-read the agent's model list after a change the agent owns (the default model). */
+  onModelsChanged?: () => void;
 }) {
   const { t, i18n } = useTranslation("settings");
   const [query, setQuery] = useState("");
+  const [savingDefault, setSavingDefault] = useState(false);
+  const [defaultError, setDefaultError] = useState<string | null>(null);
   const providerNames = useProviderNames();
 
   // Opening the models page is the same "show me the catalogue" moment as
@@ -64,6 +65,17 @@ export function ModelsPage({
   // Built-in catalog providers (deepseek, openai, …) have no name → fall back to id.
   const providerLabel = (providerId: string) => providerNames[providerId] ?? providerId;
 
+  // The model new conversations start on: the agent's own effective default
+  // (`isDefault`), which is what the composer, the onboarding picker and panel
+  // conversations all resolve to. Choosing one writes the agent's settings
+  // through `set_default_model` — there is no second copy in app settings.
+  const effectiveDefault = useMemo(() => defaultModelOption(modelOptions), [modelOptions]);
+  const effectiveDefaultKey = effectiveDefault ? modelKey(effectiveDefault) : "";
+  const [selectedDefault, setSelectedDefault] = useState(effectiveDefaultKey);
+  useEffect(() => {
+    setSelectedDefault(effectiveDefaultKey);
+  }, [effectiveDefaultKey]);
+
   const defaultOptions = useMemo(() => {
     const seen = new Set<string>();
     return modelOptions.filter((model) => {
@@ -71,11 +83,29 @@ export function ModelsPage({
       if (seen.has(key))
         return false;
       seen.add(key);
-      return isModelVisible(model, visibility) || key === defaultModel;
+      return isModelVisible(model, visibility) || key === effectiveDefaultKey;
     });
-  }, [defaultModel, modelOptions, visibility]);
+  }, [effectiveDefaultKey, modelOptions, visibility]);
 
-  const platformDefault = useMemo(() => defaultModelOption(modelOptions), [modelOptions]);
+  async function changeDefaultModel(reference: string) {
+    if (!reference || savingDefault)
+      return;
+    const previous = selectedDefault;
+    setSelectedDefault(reference);
+    setSavingDefault(true);
+    setDefaultError(null);
+    try {
+      await invokeCommand("set_default_model", { modelId: reference });
+      onModelsChanged?.();
+    }
+    catch (error) {
+      setSelectedDefault(previous);
+      setDefaultError(error instanceof Error ? error.message : String(error));
+    }
+    finally {
+      setSavingDefault(false);
+    }
+  }
 
   const groups = useMemo(() => {
     const label = (providerId: string) => providerNames[providerId] ?? providerId;
@@ -136,32 +166,36 @@ export function ModelsPage({
 
   return (
     <div className="space-y-8">
-      {onChangeDefaultModel
+      {defaultOptions.length > 0
         ? (
             <SettingsList>
               <SettingsRow
                 title={t("models.defaultModel.title")}
                 description={t("models.defaultModel.hint")}
               >
-                <Select
-                  aria-label={t("models.defaultModel.title")}
-                  data-testid="default-model-select"
-                  onChange={event => void onChangeDefaultModel(event.target.value)}
-                  size="sm"
-                  value={defaultModel ?? ""}
-                  wrapperClassName="min-w-56"
-                >
-                  <option value="">
-                    {platformDefault
-                      ? t("models.defaultModel.follow", { model: platformDefault.label })
-                      : t("models.defaultModel.platformFallback")}
-                  </option>
-                  {defaultOptions.map(model => (
-                    <option key={modelKey(model)} value={modelKey(model)}>
-                      {model.label}
-                    </option>
-                  ))}
-                </Select>
+                <div className="flex flex-col items-end gap-1">
+                  <Select
+                    aria-label={t("models.defaultModel.title")}
+                    data-testid="default-model-select"
+                    disabled={savingDefault}
+                    onChange={event => void changeDefaultModel(event.target.value)}
+                    size="sm"
+                    value={selectedDefault}
+                    wrapperClassName="min-w-56"
+                  >
+                    {selectedDefault ? null : (
+                      <option value="">{t("models.defaultModel.placeholder")}</option>
+                    )}
+                    {defaultOptions.map(model => (
+                      <option key={modelKey(model)} value={modelKey(model)}>
+                        {model.label}
+                      </option>
+                    ))}
+                  </Select>
+                  {defaultError
+                    ? <p className="text-xs text-danger">{defaultError}</p>
+                    : null}
+                </div>
               </SettingsRow>
             </SettingsList>
           )

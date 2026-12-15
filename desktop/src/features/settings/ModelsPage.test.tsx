@@ -20,6 +20,10 @@ vi.mock("../../integrations/agent/modelCatalogRefresh", () => ({
   requestModelCatalogRefresh: refreshMocks.requestModelCatalogRefresh,
 }));
 
+const invokeMocks = vi.hoisted(() => ({ invokeCommand: vi.fn() }));
+
+vi.mock("../../integrations/tauri/invoke", () => ({ invokeCommand: invokeMocks.invokeCommand }));
+
 const PROVIDERS_VIEW = {
   builtin: [
     { id: "future", name: "FutureOS", baseUrl: "", hasApiKey: true, modelCount: 1, requiresBaseUrl: false },
@@ -63,6 +67,8 @@ beforeEach(() => {
   mocks.listAgentProviders.mockReset();
   mocks.listAgentProviders.mockResolvedValue(PROVIDERS_VIEW);
   refreshMocks.requestModelCatalogRefresh.mockReset();
+  invokeMocks.invokeCommand.mockReset();
+  invokeMocks.invokeCommand.mockResolvedValue(undefined);
 });
 
 afterEach(() => {
@@ -78,6 +84,7 @@ interface PageProps {
   entitledModels?: string[];
   modelOptions?: AgentModelOption[];
   onChangeVisibility?: (next: { hiddenModels: string[]; enabledModels: string[] }) => void;
+  onModelsChanged?: () => void;
 }
 
 /** Mount and wait for the provider-name lookup, so sections show display names. */
@@ -94,6 +101,7 @@ async function renderPage(props: PageProps = {}) {
         entitledModels={props.entitledModels}
         modelOptions={props.modelOptions ?? MODELS}
         onChangeVisibility={props.onChangeVisibility ?? (() => {})}
+        onModelsChanged={props.onModelsChanged}
       />,
     );
   });
@@ -115,6 +123,49 @@ function type(container: HTMLElement, value: string) {
     input.dispatchEvent(new Event("input", { bubbles: true }));
   });
 }
+
+describe("modelsPage default model", () => {
+  it("shows the agent's effective default model as the one dropdown", async () => {
+    const container = await renderPage({ modelOptions: TWO_MODEL_PROVIDER });
+    const select = container.querySelector<HTMLSelectElement>("[data-testid='default-model-select']");
+
+    expect(select?.value).toBe("vendor/a");
+    expect(container.querySelector("select option[value='']")).toBeNull();
+    expect(container.textContent).not.toContain("platform default");
+  });
+
+  it("writes the choice through the agent's set_default_model and refreshes the list", async () => {
+    const onModelsChanged = vi.fn();
+    const container = await renderPage({ modelOptions: TWO_MODEL_PROVIDER, onModelsChanged });
+    const select = container.querySelector<HTMLSelectElement>("[data-testid='default-model-select']")!;
+
+    await act(async () => {
+      select.value = "vendor/b";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+      await Promise.resolve();
+    });
+
+    expect(invokeMocks.invokeCommand).toHaveBeenCalledWith("set_default_model", { modelId: "vendor/b" });
+    expect(onModelsChanged).toHaveBeenCalledTimes(1);
+  });
+
+  it("puts the selection back and shows the error when saving fails", async () => {
+    invokeMocks.invokeCommand.mockRejectedValueOnce(new Error("agent offline"));
+    const onModelsChanged = vi.fn();
+    const container = await renderPage({ modelOptions: TWO_MODEL_PROVIDER, onModelsChanged });
+    const select = container.querySelector<HTMLSelectElement>("[data-testid='default-model-select']")!;
+
+    await act(async () => {
+      select.value = "vendor/b";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+      await Promise.resolve();
+    });
+
+    expect(select.value).toBe("vendor/a");
+    expect(container.textContent).toContain("agent offline");
+    expect(onModelsChanged).not.toHaveBeenCalled();
+  });
+});
 
 describe("modelsPage layout", () => {
   it("switches on a model the account's plan pays for", async () => {

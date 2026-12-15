@@ -1281,9 +1281,9 @@ function ReadyAppShell({
       stagePromptForThread(prepared.reusable.id, content);
       return;
     }
-    const modelId = appSettings.defaultModel
-      || (defaultModel ? modelKey(defaultModel) : "")
-      || (selectedModelId || defaultAgentModelId);
+    const modelId = (defaultModel ? modelKey(defaultModel) : "")
+      || selectedModelId
+      || defaultAgentModelId;
     const thinkingLevel = modelId === selectedModelId
       ? selectedThinkingLevel
       : modelThinkingLevel(modelId, visibleModelOptions);

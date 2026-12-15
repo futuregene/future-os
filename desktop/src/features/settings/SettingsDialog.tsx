@@ -399,9 +399,8 @@ export function SettingsDialog({
                     hiddenModels={appSettings.hiddenModels}
                     entitledModels={entitledModels}
                     modelOptions={modelOptions}
-                    defaultModel={appSettings.defaultModel}
                     onChangeVisibility={({ hiddenModels, enabledModels }) => onChangeSettings({ hiddenModels, enabledModels })}
-                    onChangeDefaultModel={value => onChangeSettings({ defaultModel: value })}
+                    onModelsChanged={onProvidersChanged}
                   />
                 )
               : null}

@@ -34,9 +34,6 @@ pub struct AppSettings {
     /// `hidden_models`. User-configured (non-Future) models ignore this list:
     /// they are visible unless the user turned them off.
     pub enabled_models: Vec<String>,
-    /// The model a panel's modification conversation starts on (`provider/id`).
-    /// Empty (the default) follows the platform/agent default model.
-    pub default_model: String,
     /// The one-time composer hint telling a new account that a default model
     /// is already selected and where model settings live. Shown once per
     /// account; never to an anonymous user.
@@ -117,7 +114,6 @@ pub struct UpdateAppSettingsInput {
     pub approval_tier: Option<String>,
     pub hidden_models: Option<Vec<String>>,
     pub enabled_models: Option<Vec<String>>,
-    pub default_model: Option<String>,
     pub model_picker_guide_seen: Option<bool>,
     pub model_picker_notice_seen: Option<bool>,
     pub auto_upgrade_skills: Option<bool>,
@@ -142,7 +138,6 @@ pub struct UpdateAppSettingsInput {
 pub const KEY_APPROVAL_TIER: &str = "approval_tier";
 pub const KEY_HIDDEN_MODELS: &str = "hidden_models";
 pub const KEY_ENABLED_MODELS: &str = "enabled_models";
-pub const KEY_DEFAULT_MODEL: &str = "default_model";
 pub const KEY_MODEL_PICKER_GUIDE_SEEN: &str = "model_picker_guide_seen";
 pub const KEY_MODEL_PICKER_NOTICE_SEEN: &str = "model_picker_notice_seen";
 pub const KEY_AUTO_UPGRADE_SKILLS: &str = "auto_upgrade_skills";
@@ -233,8 +228,6 @@ pub enum ValueKind {
     Models,
     /// An unsigned integer, validated further by the owning setting.
     Number,
-    /// Free text such as a model reference (`provider/id`) or empty to unset.
-    Text,
 }
 
 impl ValueKind {
@@ -246,7 +239,6 @@ impl ValueKind {
             ValueKind::Language => "en|zh",
             ValueKind::Models => "JSON array or comma-separated model ids",
             ValueKind::Number => "1|30|365",
-            ValueKind::Text => "provider/model-id or empty",
         }
     }
 
@@ -272,13 +264,6 @@ impl ValueKind {
                 .parse::<u32>()
                 .map(|value| serde_json::json!(value))
                 .map_err(|_| format!("expected a non-negative integer, got {raw:?}")),
-            ValueKind::Text => {
-                let trimmed = raw.trim();
-                if trimmed.chars().any(char::is_whitespace) {
-                    return Err(format!("expected a single token, got {raw:?}"));
-                }
-                Ok(serde_json::json!(trimmed))
-            }
         }
     }
 }
@@ -420,12 +405,6 @@ pub const SETTINGS: &[Setting] = &[
         stored: KEY_PANELS_ENABLED,
         kind: ValueKind::Bool,
         help: "Enable local panels, the future-panel skill and the starter panels",
-    },
-    Setting {
-        key: "defaultModel",
-        stored: KEY_DEFAULT_MODEL,
-        kind: ValueKind::Text,
-        help: "Model provider/id that new panel conversations start on; empty follows the platform default",
     },
 ];
 
@@ -594,7 +573,6 @@ pub fn defaults() -> AppSettings {
         approval_tier: "off".to_string(),
         hidden_models: Vec::new(),
         enabled_models: Vec::new(),
-        default_model: String::new(),
         model_picker_guide_seen: false,
         model_picker_notice_seen: false,
         auto_upgrade_skills: true,
@@ -648,7 +626,6 @@ pub fn read(conn: &Connection) -> Result<AppSettings, Error> {
     let enabled_models = read_value(conn, KEY_ENABLED_MODELS)?
         .and_then(|value| serde_json::from_str::<Vec<String>>(&value).ok())
         .unwrap_or_default();
-    let default_model = read_value(conn, KEY_DEFAULT_MODEL)?.unwrap_or_default();
     let model_picker_guide_seen = read_value(conn, KEY_MODEL_PICKER_GUIDE_SEEN)?
         .map(|value| value == "true")
         .unwrap_or(false); // Off by default — a new account sees the hint once.
@@ -711,7 +688,6 @@ pub fn read(conn: &Connection) -> Result<AppSettings, Error> {
         approval_tier,
         hidden_models,
         enabled_models,
-        default_model,
         model_picker_guide_seen,
         model_picker_notice_seen,
         auto_upgrade_skills,
@@ -851,9 +827,6 @@ pub fn apply(
     if let Some(panels_enabled) = input.panels_enabled {
         write_value(conn, KEY_PANELS_ENABLED, bool_str(panels_enabled), now)?;
     }
-    if let Some(default_model) = &input.default_model {
-        write_value(conn, KEY_DEFAULT_MODEL, default_model.trim(), now)?;
-    }
     read(conn)
 }
 
@@ -954,7 +927,6 @@ mod tests {
             approval_tier: Some("sandbox".into()),
             hidden_models: Some(vec!["a/hidden".into()]),
             enabled_models: Some(vec!["b/enabled".into()]),
-            default_model: Some("future/deepseek-flash".into()),
             model_picker_guide_seen: Some(true),
             model_picker_notice_seen: Some(true),
             auto_upgrade_skills: Some(true),
@@ -980,7 +952,6 @@ mod tests {
             KEY_APPROVAL_TIER,
             KEY_HIDDEN_MODELS,
             KEY_ENABLED_MODELS,
-            KEY_DEFAULT_MODEL,
             KEY_MODEL_PICKER_GUIDE_SEEN,
             KEY_MODEL_PICKER_NOTICE_SEEN,
             KEY_AUTO_UPGRADE_SKILLS,
@@ -1088,7 +1059,6 @@ mod tests {
             approval_tier: Some("sandbox".to_string()),
             hidden_models: Some(vec!["openai/gpt-x".to_string()]),
             enabled_models: None,
-            default_model: None,
             model_picker_guide_seen: None,
             model_picker_notice_seen: None,
             auto_upgrade_skills: Some(false),
@@ -1224,7 +1194,6 @@ mod tests {
                 ValueKind::Tier => Some("manual"),
                 ValueKind::Language => Some("zh"),
                 ValueKind::Models => Some(r#"["future/x"]"#),
-                ValueKind::Text => Some("future/deepseek-flash"),
                 ValueKind::Number => Some("30"),
             }
         }
@@ -1258,7 +1227,6 @@ mod tests {
                 "modelPickerGuideSeen": input.model_picker_guide_seen,
                 "modelPickerNoticeSeen": input.model_picker_notice_seen,
                 "panelsEnabled": input.panels_enabled,
-                "defaultModel": input.default_model,
             });
             let set: Vec<&str> = serialized
                 .as_object()

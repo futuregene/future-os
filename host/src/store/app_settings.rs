@@ -110,7 +110,6 @@ mod tests {
             approval_tier: Some("sandbox".to_string()),
             hidden_models: Some(vec!["openai/gpt-x".to_string()]),
             enabled_models: Some(vec!["anthropic/claude-x".to_string()]),
-            default_model: Some("future/deepseek-flash".to_string()),
             model_picker_guide_seen: Some(true),
             model_picker_notice_seen: Some(true),
             auto_upgrade_skills: Some(false),

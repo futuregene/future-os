@@ -207,13 +207,12 @@ future panel skill [--print]              安装 future-panel 技能
 安装或新建面板时自动 `git init` 并做首次提交，`.gitignore` 排除 `data/`。
 
 从修改输入框发给 Agent 的消息落在该面板的工作区里：第一次修改会在那个工作区新建
-对话，之后复用该工作区里最近一个活跃对话；如果那个对话的上下文太长（超出模型的窗口
-预算），会自动在工作区里新起一个对话，并把这条修改消息发过去。对话使用的模型优先取
-设置 → 模型 里的「默认模型」（`appSettings.defaultModel`），未设置时跟随平台默认 /
-当前选择的模型。面板对话跑完后，面板目录的修改就是一次可以 `git diff` / `git log`
-查看的提交。
-
-可以在 设置 → 模型 顶部的「默认模型」下拉里选择（`future desktop settings set defaultModel provider/model`）；选「跟随平台默认」即清空该设置。
+对话，之后复用该工作区里最近一个活跃对话；如果那个对话的展示条目超过 400 条，就在
+同一工作区里新起一个对话，并把这条修改消息发过去。对话使用 Agent 的默认模型（即
+`~/.future/agent/settings.json` 的 `defaultModel`）：在 设置 → 模型 顶部的「默认模型」
+下拉里选择，也可用 `future config set defaultModel provider/model` 或 TUI 的模型选择器；
+没有选过时由 Agent 自己解析（平台声明的默认模型，再退回第一个可用模型）。面板对话
+跑完后，面板目录的修改就是一次可以 `git diff` / `git log` 查看的提交。
 
 ## 安全一览
 
