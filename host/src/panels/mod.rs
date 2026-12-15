@@ -222,6 +222,84 @@ pub struct CheckReport {
     pub draft: bool,
 }
 
+/// One API call a panel's backend answered, as `future panel api` prints it.
+#[derive(Clone, Debug)]
+pub struct ApiCall {
+    pub status: u16,
+    pub body: Vec<u8>,
+}
+
+impl ApiCall {
+    pub fn text(&self) -> String {
+        String::from_utf8_lossy(&self.body).into_owned()
+    }
+}
+
+/// Normalize the path `future panel api <id> [<path>]` takes. It is relative
+/// to the panel's `/api` prefix; an empty path means the health route, which
+/// lists the routes the backend exposes.
+fn api_path(path: &str) -> Result<String, String> {
+    let trimmed = path.trim();
+    let with_slash = if trimmed.is_empty() {
+        "/__health".to_string()
+    } else if trimmed.starts_with('/') {
+        trimmed.to_string()
+    } else {
+        format!("/{trimmed}")
+    };
+    let path_only = with_slash.split('?').next().unwrap_or("");
+    if path_only.starts_with("//") || path_only.split('/').any(|segment| segment == "..") {
+        return Err(format!("invalid panel API path {path:?}"));
+    }
+    Ok(with_slash)
+}
+
+fn api_method(method: &str) -> Result<String, String> {
+    let upper = method.trim().to_ascii_uppercase();
+    match upper.as_str() {
+        "" | "GET" | "POST" | "PUT" | "PATCH" | "DELETE" => Ok(if upper.is_empty() {
+            "GET".to_string()
+        } else {
+            upper
+        }),
+        other => Err(format!(
+            "unsupported method {other:?} (use GET, POST, PUT, PATCH or DELETE)"
+        )),
+    }
+}
+
+/// Read what a panel's backend serves: `path` is relative to `/p/<id>/api`
+/// (an empty path asks the backend for its route list), so another
+/// conversation can look at a panel's data with `future panel api <id> ...`
+/// without knowing the loopback port or handling a session token.
+pub fn api(id: &str, method: &str, path: &str, body: Option<&str>) -> Result<ApiCall, String> {
+    if !manifest::valid_id(id) {
+        return Err(format!("invalid panel id {id:?}"));
+    }
+    let root = manifest::root();
+    let manifest = manifest::load(&root, id).map_err(|error| format!("{id}: {error}"))?;
+    if manifest.backend.is_none() {
+        return Err(format!(
+            "panel {id} has no backend (no \"backend\" in panel.json), so it exposes no API; its files live under {}",
+            manifest::panel_dir(&root, id).join("data").display()
+        ));
+    }
+    let method = api_method(method)?;
+    let api_path = api_path(path)?;
+    let (base, session) = server::session(id)?;
+    let url = format!("{base}/p/{id}/api{api_path}");
+    let auth = format!("Bearer {session}");
+    let mut headers = vec![("authorization", auth.as_str())];
+    if body.is_some() {
+        headers.push(("content-type", "application/json"));
+    }
+    let response = server::request(&method, &url, &headers, body.map(str::as_bytes))?;
+    Ok(ApiCall {
+        status: response.status,
+        body: response.body,
+    })
+}
+
 /// End-to-end check used by the skill and by `future panel check`: manifest,
 /// entry response, backend import and health, all against the real server.
 pub fn check(id: &str) -> CheckReport {
@@ -309,4 +387,42 @@ pub fn check(id: &str) -> CheckReport {
         }
     }
     report
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn api_paths_are_relative_to_the_api_prefix() {
+        assert_eq!(api_path("").unwrap(), "/__health");
+        assert_eq!(api_path("overview?range=7d").unwrap(), "/overview?range=7d");
+        assert_eq!(api_path("/overview").unwrap(), "/overview");
+        assert_eq!(api_path("  /snapshot  ").unwrap(), "/snapshot");
+        assert!(api_path("../manifest").is_err());
+        assert!(api_path("/a/../b").is_err());
+        assert!(api_path("//evil.example/x").is_err());
+    }
+
+    #[test]
+    fn api_methods_are_checked() {
+        assert_eq!(api_method("").unwrap(), "GET");
+        assert_eq!(api_method("get").unwrap(), "GET");
+        assert_eq!(api_method("Post").unwrap(), "POST");
+        assert_eq!(api_method("DELETE").unwrap(), "DELETE");
+        assert!(api_method("TRACE").is_err());
+        assert!(api_method("GET /x").is_err());
+    }
+
+    #[test]
+    fn api_refuses_ids_and_panels_that_cannot_answer() {
+        assert!(api("../x", "GET", "", None)
+            .unwrap_err()
+            .contains("invalid panel id"));
+        let root = manifest::root();
+        let id = "futureos-api-test-missing";
+        let _ = std::fs::remove_dir_all(manifest::panel_dir(&root, id));
+        let error = api(id, "GET", "", None).unwrap_err();
+        assert!(error.contains(id), "{error}");
+    }
 }
