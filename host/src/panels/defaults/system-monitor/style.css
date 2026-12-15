@@ -157,7 +157,7 @@ h1 { margin: 0; font-size: 17px; font-weight: 650; letter-spacing: -0.015em; }
   grid-template-areas:
     "cpu memory"
     "cpu gpu"
-    "disks net";
+    "net disks";
   align-items: stretch;
   min-height: 0;
 }
@@ -171,7 +171,7 @@ h1 { margin: 0; font-size: 17px; font-weight: 650; letter-spacing: -0.015em; }
 @media (max-width: 900px) {
   .grid {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-areas: "cpu" "memory" "gpu" "disks" "net";
+    grid-template-areas: "cpu" "memory" "gpu" "net" "disks";
   }
 }
 
@@ -229,6 +229,8 @@ html[data-theme="light"] .card { box-shadow: 0 12px 28px -24px rgba(15, 30, 60, 
 .gauge-read small { font-size: 10px; letter-spacing: 0.08em; color: var(--ink-muted); }
 .value { font: 650 46px/1 var(--mono); letter-spacing: -0.04em; font-variant-numeric: tabular-nums; }
 .gauge-sm .value { font-size: 32px; }
+#cpu-value { font-size: 34px; }
+#memory-value { font-size: 23px; }
 .unit { font: 500 17px/1 var(--mono); color: var(--ink-muted); margin-left: 2px; }
 .gauge-sm .unit { font-size: 13px; }
 

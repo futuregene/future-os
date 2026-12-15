@@ -191,7 +191,15 @@ pub struct CheckReport {
     pub id: String,
     pub ok: bool,
     pub entry_status: Option<u16>,
+    /// First-response latency of the entry request, wall clock on the client
+    /// side of the loopback call — the same thing a browser pays when opening
+    /// the panel. The runtime preloads the backend when the session is minted,
+    /// so this is also the request that overlaps with the startup work.
+    pub entry_ms: Option<u64>,
     pub backend_status: Option<u16>,
+    /// Latency of the first backend request (`/api/__health`), covering the
+    /// module import when the preload has not finished yet.
+    pub backend_ms: Option<u64>,
     pub routes: Vec<String>,
     pub error: Option<String>,
 }
@@ -204,7 +212,9 @@ pub fn check(id: &str) -> CheckReport {
         id: id.to_string(),
         ok: false,
         entry_status: None,
+        entry_ms: None,
         backend_status: None,
+        backend_ms: None,
         routes: Vec::new(),
         error: None,
     };
@@ -222,19 +232,23 @@ pub fn check(id: &str) -> CheckReport {
     let (_, started_here) = started;
     let result = (|| -> Result<(), String> {
         let (base, session) = server::session(id)?;
+        let entry_started = std::time::Instant::now();
         let entry = server::request("GET", &format!("{base}/p/{id}/"), &[], None)?;
+        report.entry_ms = Some(entry_started.elapsed().as_millis() as u64);
         report.entry_status = Some(entry.status);
         if !(200..300).contains(&entry.status) {
             return Err(format!("entry returned {}", entry.status));
         }
         let manifest = manifest::load(&root, id)?;
         if manifest.backend.is_some() {
+            let backend_started = std::time::Instant::now();
             let response = server::request(
                 "GET",
                 &format!("{base}/p/{id}/api/__health"),
                 &[("authorization", &format!("Bearer {session}"))],
                 None,
             )?;
+            report.backend_ms = Some(backend_started.elapsed().as_millis() as u64);
             report.backend_status = Some(response.status);
             let value = response
                 .json()
