@@ -221,8 +221,18 @@ it.
   (past a small movement threshold) drags it: drop within a section to reorder,
   across the boundary to pin or unpin; dragging is disabled while a search
   narrows the list. Cards have no Modify button.
-- The header has **Create panel**, which opens a new chat with the request
-  prefilled (`Create a panel that: ` / `请创建面板实现功能：`).
+- The list starts with a **Create panel** card (dashed border, first in the
+  card area), which opens a new chat with the request prefilled
+  (`Create a panel that: ` / `请创建面板实现功能：`). Searching narrows the list to
+  matching cards, so the create card steps out; the empty state has the same
+  entry.
+- **Keyboard.** While the Panels section is on screen it takes the bare keys
+  (rebindable in Settings → Keyboard shortcuts → "Panels page"): `←`/`→` move
+  the selected card in the list or switch to the previous/next panel while one
+  is open; `↩` opens the selected card; `f` toggles full screen; `Esc` steps back
+  one layer — out of full screen, out of the modify box, back to the list. While
+  a panel's frame has focus, its injected runtime forwards the keys to the app;
+  keys aimed at a field or a button stay with the control.
 - The panels view remembers whether it was left on the list or on one panel
   (localStorage): switching to another section and clicking Panels returns to
   the last-opened panel; Back to list makes the list the remembered state; a

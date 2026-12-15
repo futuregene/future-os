@@ -7,6 +7,7 @@
   "showSidebar": "展开侧边栏",
   "pinned": "置顶",
   "create": "创建面板",
+  "createHint": "说一说想要的功能，在新对话里让 Agent 帮你做出来",
   "modify": "修改",
   "modifyNamed": "修改面板 {{title}}",
   "createPrompt": "请创建面板实现功能：",

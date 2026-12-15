@@ -1,5 +1,5 @@
 import type { MessageAttachment } from "@future-os/thread-projection";
-import type { PointerEvent as ReactPointerEvent } from "react";
+import type { ReactNode, PointerEvent as ReactPointerEvent } from "react";
 import type { PanelsSnapshot, PanelSummary } from "./panelsClient";
 import { ChevronLeft, GripVertical, Pin, PinOff, Plus, Puzzle, RefreshCw, Search, TriangleAlert } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -7,6 +7,8 @@ import { useTranslation } from "react-i18next";
 import { Button } from "../../components/ui/Button";
 import { TextInput } from "../../components/ui/TextInput";
 import { cn } from "../../lib/cn";
+import { useCommand } from "../keyboard/commands";
+import { useShortcutScope } from "../keyboard/scopes";
 import { PanelFrame } from "./PanelFrame";
 import { PANEL_ICONS, panelIconKey } from "./panelIcons";
 import { matchPanels, movePanel, orderPanels, setPanelPinned } from "./panelsClient";
@@ -85,6 +87,8 @@ export function PanelsView({
   const [pinBusy, setPinBusy] = useState<string | null>(null);
   const [pinError, setPinError] = useState<string | null>(null);
   const [dragId, setDragId] = useState<string | null>(null);
+  /** Which card the keyboard acts on while the list is on screen. */
+  const [selectedId, setSelectedId] = useState<string | null>(null);
   const [dropTarget, setDropTarget] = useState<DropTarget | null>(null);
   const dropTargetRef = useRef<DropTarget | null>(null);
   const dragRef = useRef<{ id: string; startX: number; startY: number; active: boolean } | null>(null);
@@ -114,6 +118,77 @@ export function PanelsView({
       writeStoredOpenId(null);
     }
   }, [snapshot, openId]);
+
+  // The bare keys (arrows, Enter, Esc, f) are the panel page's while this
+  // section is on screen; every other section keeps its global meaning.
+  useShortcutScope("panelView", true);
+
+  // Keep the selection on a card that exists, falling back to the first one.
+  useEffect(() => {
+    if (open)
+      return;
+    if (visible.length === 0) {
+      if (selectedId !== null)
+        setSelectedId(null);
+      return;
+    }
+    const first = visible[0];
+    if (first && (!selectedId || !visible.some(panel => panel.id === selectedId)))
+      setSelectedId(first.id);
+  }, [open, selectedId, visible]);
+
+  useEffect(() => {
+    if (open || !selectedId)
+      return;
+    const card = containerCard(selectedId);
+    card?.scrollIntoView?.({ block: "nearest" });
+  }, [open, selectedId]);
+
+  function containerCard(id: string): HTMLElement | null {
+    return document.querySelector<HTMLElement>(`[data-panel-card-id="${id}"]`);
+  }
+
+  function selectBy(delta: number) {
+    if (visible.length === 0)
+      return;
+    const current = selectedId ? visible.findIndex(panel => panel.id === selectedId) : -1;
+    const next = current < 0
+      ? (delta > 0 ? 0 : visible.length - 1)
+      : (current + delta + visible.length) % visible.length;
+    const chosen = visible[next];
+    if (chosen)
+      setSelectedId(chosen.id);
+  }
+
+  function switchOpenPanel(delta: number) {
+    if (!open || ordered.length === 0)
+      return;
+    const current = ordered.findIndex(panel => panel.id === open.id);
+    const next = (current + delta + ordered.length) % ordered.length;
+    const chosen = ordered[next];
+    if (chosen)
+      openPanel(chosen.id);
+  }
+
+  useCommand("panels.next", () => {
+    if (open)
+      switchOpenPanel(1);
+    else
+      selectBy(1);
+  });
+  useCommand("panels.previous", () => {
+    if (open)
+      switchOpenPanel(-1);
+    else
+      selectBy(-1);
+  });
+  useCommand("panels.open", () => {
+    if (open)
+      return;
+    const target = visible.find(panel => panel.id === selectedId) ?? visible[0];
+    if (target)
+      openPanel(target.id);
+  }, !open);
 
   if (open) {
     return (
@@ -304,6 +379,7 @@ export function PanelsView({
   }
 
   function openPanel(id: string) {
+    setSelectedId(id);
     setOpenId(id);
     writeStoredOpenId(id);
   }
@@ -313,11 +389,16 @@ export function PanelsView({
   // has to accept "drop here to unpin".
   const showPinned = pinned.length > 0 || (dragging && dragPanel !== undefined && !dragPanel.pinned);
   const showRest = rest.length > 0 || (dragging && dragPanel !== undefined && dragPanel.pinned);
+  const createCard = panels.length > 0 && !searching
+    ? <CreatePanelCard onCreatePanel={onCreatePanel} />
+    : undefined;
   const shared = {
     busy: pinBusy,
     canDrag,
     dragId,
     dropTarget,
+    selectedId,
+    onSelect: setSelectedId,
     onOpen: (id: string) => {
       if (suppressClickRef.current)
         return;
@@ -359,15 +440,6 @@ export function PanelsView({
         >
           <RefreshCw className={cn("size-3.5", loading && "animate-spin")} />
         </Button>
-        <Button
-          data-testid="panel-create"
-          leftIcon={<Plus className="size-3.5" />}
-          size="xs"
-          variant="primary"
-          onClick={onCreatePanel}
-        >
-          {t("create")}
-        </Button>
       </header>
 
       <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5">
@@ -405,6 +477,7 @@ export function PanelsView({
                 {...shared}
                 dropHint={t("dropPin")}
                 heading={searching ? t("pinnedMatches") : t("pinned")}
+                leading={createCard}
                 panels={pinned}
                 pinned
                 testId="panel-section-pinned"
@@ -417,6 +490,7 @@ export function PanelsView({
                 {...shared}
                 dropHint={t("dropUnpin")}
                 heading={pinned.length > 0 && rest.length > 0 && !searching ? t("allPanels") : undefined}
+                leading={showPinned ? undefined : createCard}
                 panels={rest}
                 pinned={false}
                 testId="panel-section-rest"
@@ -433,7 +507,9 @@ interface SharedSectionProps {
   canDrag: boolean;
   dragId: string | null;
   dropTarget: DropTarget | null;
+  selectedId: string | null;
   onOpen: (id: string) => void;
+  onSelect: (id: string) => void;
   onTogglePin: (panel: PanelSummary) => void;
   onDragStart: (event: ReactPointerEvent<HTMLElement>, panel: PanelSummary) => void;
 }
@@ -445,15 +521,19 @@ function PanelSection({
   dropHint,
   dropTarget,
   heading,
+  leading,
   panels,
   pinned,
+  selectedId,
   testId,
   onOpen,
+  onSelect,
   onTogglePin,
   onDragStart,
 }: SharedSectionProps & {
   dropHint: string;
   heading?: string;
+  leading?: ReactNode;
   panels: PanelSummary[];
   pinned: boolean;
   testId: string;
@@ -472,11 +552,13 @@ function PanelSection({
         ? <h2 className="mb-2 text-xs font-medium uppercase tracking-wide text-ink-muted">{heading}</h2>
         : null}
       <div className="flex flex-wrap items-stretch gap-3">
+        {leading}
         {panels.map((panel) => {
           const Icon = PANEL_ICONS[panelIconKey(panel.icon)] ?? Puzzle;
           const broken = panel.status !== "ok";
           const cardDrop = dropTarget?.kind === "card" && dropTarget.id === panel.id ? dropTarget : null;
           const cardDragging = dragId === panel.id;
+          const selected = selectedId === panel.id;
           return (
             <div
               className={cn(
@@ -488,9 +570,11 @@ function PanelSection({
                 canDrag && "cursor-grab active:cursor-grabbing",
                 cardDragging && "opacity-50",
                 cardDrop && "ring-2 ring-accent/60",
+                selected && !cardDrop && "border-accent ring-2 ring-accent/40",
               )}
               data-drop-position={cardDrop?.position}
               data-panel-card-id={panel.id}
+              data-selected={selected ? "true" : undefined}
               data-testid="panel-card"
               key={panel.id}
               onPointerDown={event => onDragStart(event, panel)}
@@ -507,7 +591,10 @@ function PanelSection({
               </span>
               <button
                 className="flex min-w-0 flex-1 items-start gap-2.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-focus"
-                onClick={() => onOpen(panel.id)}
+                onClick={() => {
+                  onSelect(panel.id);
+                  onOpen(panel.id);
+                }}
                 type="button"
               >
                 <span
@@ -577,6 +664,29 @@ function PanelSection({
           : null}
       </div>
     </div>
+  );
+}
+
+function CreatePanelCard({ onCreatePanel }: { onCreatePanel: () => void }) {
+  const { t } = useTranslation("panels");
+  return (
+    <button
+      className={cn(
+        "group flex w-76 shrink-0 items-start gap-2.5 rounded-lg border border-dashed border-line bg-surface p-3 text-left transition-colors",
+        "hover:border-accent hover:bg-accent-soft/40 focus-visible:ring-2 focus-visible:ring-focus",
+      )}
+      data-testid="panel-create"
+      onClick={onCreatePanel}
+      type="button"
+    >
+      <span className="inline-flex size-8 shrink-0 items-center justify-center rounded-md border border-line-soft bg-surface-subtle text-ink-muted transition-colors group-hover:border-accent group-hover:text-accent">
+        <Plus className="size-4" />
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className="block text-sm font-medium text-ink">{t("create")}</span>
+        <span className="mt-0.5 block text-xs leading-5 text-ink-muted">{t("createHint")}</span>
+      </span>
+    </button>
   );
 }
 

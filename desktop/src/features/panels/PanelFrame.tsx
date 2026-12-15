@@ -11,6 +11,7 @@ import { deleteTempAttachment, openExternalUrl, readNativeClipboardImage, savePa
 import { cn } from "../../lib/cn";
 import { useResolvedTheme, useThemePalette } from "../../lib/theme";
 import { imageExtensionFromMime, MAX_IMAGES_PER_TURN, READ_SOURCE_MAX_BYTES } from "../agent/attachments";
+import { useCommand } from "../keyboard/commands";
 import { openPanel } from "./panelsClient";
 
 interface PanelFrameProps {
@@ -169,6 +170,44 @@ export function PanelFrame({ panel, onBack, onSendModify }: PanelFrameProps) {
     return true;
   }, [url]);
 
+  // Keys pressed while the panel's frame has focus never reach this window
+  // (separate origin). Its injected runtime forwards them, and the ones the
+  // page does not use itself are re-dispatched here as real keydowns so the
+  // shortcut dispatcher — full screen, previous/next panel, back — answers them
+  // exactly as if the press had happened in the app. Only the panel's own frame
+  // may ask for this.
+  useEffect(() => {
+    const onMessage = (event: MessageEvent) => {
+      if (!isPanelMessage(event))
+        return;
+      const data = event.data as {
+        type?: unknown;
+        key?: unknown;
+        code?: unknown;
+        altKey?: unknown;
+        ctrlKey?: unknown;
+        metaKey?: unknown;
+        shiftKey?: unknown;
+        repeat?: unknown;
+      } | null;
+      if (data?.type !== "future-panel:key" || typeof data.key !== "string")
+        return;
+      window.dispatchEvent(new KeyboardEvent("keydown", {
+        key: data.key,
+        code: typeof data.code === "string" ? data.code : "",
+        altKey: data.altKey === true,
+        ctrlKey: data.ctrlKey === true,
+        metaKey: data.metaKey === true,
+        shiftKey: data.shiftKey === true,
+        repeat: data.repeat === true,
+        bubbles: true,
+        cancelable: true,
+      }));
+    };
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, [isPanelMessage]);
+
   // Element comments arrive from the panel's injected runtime. Only the
   // panel's own frame and origin are accepted, so another window cannot forge
   // one.
@@ -275,6 +314,19 @@ export function PanelFrame({ panel, onBack, onSendModify }: PanelFrameProps) {
     };
   }, [fullscreen, leaveFullscreen, isPanelMessage]);
 
+  // Switching panels (previous/next) keeps this frame mounted so fullscreen
+  // survives the switch; the modify box belongs to the panel that was open.
+  useEffect(() => {
+    setModifyOpen(false);
+    setAnnotations([]);
+    setDraft("");
+    setAttachError(null);
+    setAttachments((current) => {
+      removeTempAttachments(current);
+      return [];
+    });
+  }, [panel.id]);
+
   function removeTempAttachments(list: MessageAttachment[]) {
     for (const attachment of list) {
       if (attachment.temporary)
@@ -292,6 +344,22 @@ export function PanelFrame({ panel, onBack, onSendModify }: PanelFrameProps) {
       return [];
     });
   }, []);
+
+  // The panel page's own keys, in the `panelView` scope: `f` toggles full
+  // screen and `Esc` steps back one layer at a time — full screen, then the
+  // modify box, then the list.
+  useCommand("panels.fullscreen", toggleFullscreen);
+  useCommand("panels.back", () => {
+    if (fullscreen) {
+      leaveFullscreen();
+      return;
+    }
+    if (modifyOpen) {
+      closeModify();
+      return;
+    }
+    onBack();
+  });
 
   function commitDraft() {
     const comment = draft.trim();

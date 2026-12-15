@@ -490,13 +490,49 @@ const RUNTIME_JS = String.raw`(function () {
     api: function (path, init) { return original(base + path, withAuth(init)); }
   };
 
-  // While fullscreen is on, the panel's frame owns the whole window and its
-  // key events never reach the app's window (separate origin). Forward Escape
-  // so the app can leave fullscreen from inside the panel too.
+  // The panel's frame is another origin, so keys pressed while it has focus
+  // never reach the app's window: Esc while fullscreen, the panel shortcut
+  // keys (f, left/right, Esc, Enter ...) and any app shortcut all have to be
+  // forwarded. The app re-dispatches them as real keydowns and its shortcut
+  // dispatcher decides what they mean.
+  //
+  // A key aimed at something the reader is typing into or operating (a field,
+  // a button, a link, a control, the focused element) stays with the page, so
+  // the panel's own widgets keep their keyboard. Escape is always forwarded.
+  function panelKeyStaysInPage(event) {
+    if (event.key === "Escape" || event.key === "Esc") return false;
+    var path = event.composedPath ? event.composedPath() : [event.target];
+    for (var i = 0; i < path.length; i++) {
+      var node = path[i];
+      if (!node || node.nodeType !== 1) continue;
+      if (node === document.body || node === document.documentElement) break;
+      var tag = node.tagName ? node.tagName.toLowerCase() : "";
+      if (tag === "input" || tag === "textarea" || tag === "select" || tag === "button" || tag === "a"
+        || tag === "video" || tag === "audio") return true;
+      if (node.isContentEditable) return true;
+      var editable = node.getAttribute && node.getAttribute("contenteditable");
+      if (editable === "" || editable === "true") return true;
+      var role = node.getAttribute && node.getAttribute("role");
+      if (role && /^(button|link|textbox|searchbox|slider|switch|combobox|menu|menuitem|tab|checkbox|radio)$/.test(role)) return true;
+      if (node.hasAttribute && node.hasAttribute("tabindex")) return true;
+    }
+    return false;
+  }
   window.addEventListener("keydown", function (event) {
-    if (event.key !== "Escape" && event.key !== "Esc") return;
     if (annotatePopoverOpen) return;
-    try { window.parent.postMessage({ type: "future-panel:escape" }, "*"); } catch (error) {}
+    if (panelKeyStaysInPage(event)) return;
+    try {
+      window.parent.postMessage({
+        type: "future-panel:key",
+        key: event.key,
+        code: event.code,
+        altKey: event.altKey,
+        ctrlKey: event.ctrlKey,
+        metaKey: event.metaKey,
+        shiftKey: event.shiftKey,
+        repeat: event.repeat
+      }, "*");
+    } catch (error) {}
   }, true);
 
   // Element annotation mode. The app cannot read this document (another

@@ -5,6 +5,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import i18n from "../../i18n";
+import { ShortcutHost } from "../keyboard/ShortcutHost";
 import { PanelsView } from "./PanelsView";
 
 /**
@@ -111,17 +112,20 @@ function snapshot(panels: PanelsSnapshot["panels"]): PanelsSnapshot {
 
 function view(data: PanelsSnapshot | null, over: Partial<Parameters<typeof PanelsView>[0]> = {}) {
   act(() => root.render(
-    <PanelsView
-      error={null}
-      leftPanelExpanded
-      loading={false}
-      onCreatePanel={vi.fn()}
-      onReload={vi.fn()}
-      onSendModify={vi.fn()}
-      onToggleLeftPanel={vi.fn()}
-      snapshot={data}
-      {...over}
-    />,
+    <>
+      <PanelsView
+        error={null}
+        leftPanelExpanded
+        loading={false}
+        onCreatePanel={vi.fn()}
+        onReload={vi.fn()}
+        onSendModify={vi.fn()}
+        onToggleLeftPanel={vi.fn()}
+        snapshot={data}
+        {...over}
+      />
+      <ShortcutHost />
+    </>,
   ));
 }
 
@@ -260,11 +264,24 @@ describe("panel list", () => {
     expect(container.textContent).toContain("Trade OS");
   });
 
-  it("creates a panel from the header and from the empty state", async () => {
+  it("creates a panel from a card in the list and from the empty state", async () => {
     const onCreatePanel = vi.fn();
     view(snapshot(PANELS), { onCreatePanel });
-    await click(container.querySelector<HTMLButtonElement>("[data-testid='panel-create']")!);
+    const create = container.querySelector<HTMLButtonElement>("[data-testid='panel-create']")!;
+    // It is a card in the grid, not a header button: the header only holds the
+    // title, count, search and refresh.
+    expect(create.closest("header")).toBeNull();
+    expect(create.closest("[data-pinned-section]")).not.toBeNull();
+    expect(container.querySelectorAll("[data-panel-card-id]").length).toBe(3);
+    expect(create.textContent).toContain("Create panel");
+    expect(create.textContent).toContain("Describe what you want");
+    await click(create);
     expect(onCreatePanel).toHaveBeenCalledTimes(1);
+
+    // Searching narrows the cards to the match, so the create card steps out.
+    type("trade");
+    expect(container.querySelector("[data-testid='panel-create']")).toBeNull();
+    type("");
 
     const emptyCreate = vi.fn();
     view(snapshot([]), { onCreatePanel: emptyCreate });
@@ -623,6 +640,158 @@ describe("opening a panel", () => {
     expect(container.textContent).toContain("the panel service is not running");
     expect(container.textContent).toContain("Retry");
     expect(container.querySelector("iframe")).toBeNull();
+  });
+});
+
+async function press(key: string) {
+  await act(async () => {
+    window.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+    await Promise.resolve();
+  });
+}
+
+function selectedCardId(): string | null {
+  return container.querySelector<HTMLElement>("[data-panel-card-id][data-selected='true']")?.getAttribute("data-panel-card-id") ?? null;
+}
+
+function panelFrame(): HTMLIFrameElement {
+  return container.querySelector<HTMLIFrameElement>("iframe[data-testid='panel-frame']")!;
+}
+
+async function forwardKey(frame: HTMLIFrameElement, key: string, over: Partial<{ source: Window; origin: string }> = {}) {
+  await act(async () => {
+    window.dispatchEvent(new MessageEvent("message", {
+      // `code` is left out the way a browser forwards a key it has no code for — the
+      // dispatcher falls back to the key itself, as it does for a synthetic press.
+      data: { type: "future-panel:key", key, altKey: false, ctrlKey: false, metaKey: false, shiftKey: false, repeat: false },
+      origin: over.origin ?? new URL(SESSION_URL).origin,
+      source: over.source ?? frame.contentWindow,
+    }));
+    await Promise.resolve();
+  });
+}
+
+describe("keyboard shortcuts", () => {
+  it("walks the cards with the arrow keys and opens the selected one with Enter", async () => {
+    view(snapshot(PANELS));
+    // The first card is selected as soon as the list shows.
+    expect(selectedCardId()).toBe("system-monitor");
+
+    await press("ArrowRight");
+    expect(selectedCardId()).toBe("trade-os");
+    expect(card("Trade OS").getAttribute("data-selected")).toBe("true");
+    expect(card("System monitor").getAttribute("data-selected")).toBeNull();
+
+    await press("ArrowRight");
+    expect(selectedCardId()).toBe("nebula");
+    // Wraps around at the end, and back at the start.
+    await press("ArrowRight");
+    expect(selectedCardId()).toBe("system-monitor");
+    await press("ArrowLeft");
+    expect(selectedCardId()).toBe("nebula");
+
+    await press("ArrowLeft");
+    await press("Enter");
+    expect(invokeCommand).toHaveBeenCalledWith("panels_open", { id: "trade-os", theme: "dark" });
+    expect(container.querySelector("iframe[data-testid='panel-frame']")).not.toBeNull();
+  });
+
+  it("leaves arrow keys to the search field while the reader is typing", async () => {
+    view(snapshot(PANELS));
+    const input = container.querySelector<HTMLInputElement>("input[aria-label]")!;
+    await act(async () => {
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true }));
+      await Promise.resolve();
+    });
+    expect(selectedCardId()).toBe("system-monitor");
+  });
+
+  it("switches to the next and previous panel while one is open", async () => {
+    view(snapshot(PANELS));
+    await click(openButton("System monitor"));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(invokeCommand).toHaveBeenLastCalledWith("panels_open", { id: "system-monitor", theme: "dark" });
+
+    await press("ArrowRight");
+    expect(invokeCommand).toHaveBeenLastCalledWith("panels_open", { id: "trade-os", theme: "dark" });
+    await press("ArrowRight");
+    expect(invokeCommand).toHaveBeenLastCalledWith("panels_open", { id: "nebula", theme: "dark" });
+    await press("ArrowRight");
+    expect(invokeCommand).toHaveBeenLastCalledWith("panels_open", { id: "system-monitor", theme: "dark" });
+    await press("ArrowLeft");
+    expect(invokeCommand).toHaveBeenLastCalledWith("panels_open", { id: "nebula", theme: "dark" });
+  });
+
+  it("toggles fullscreen with f, and Escape steps back one layer at a time", async () => {
+    view(snapshot(PANELS));
+    await click(openButton("System monitor"));
+    const section = panelFrame().closest("section")!;
+
+    await press("f");
+    expect(section.getAttribute("data-fullscreen")).toBe("true");
+    expect(windowApi.setFullscreen).toHaveBeenCalledWith(true);
+
+    // First Escape leaves fullscreen — it does not also leave the panel.
+    await press("Escape");
+    expect(section.getAttribute("data-fullscreen")).toBeNull();
+    expect(panelFrame()).toBeTruthy();
+
+    // With the modify box open, Escape closes it before leaving the panel.
+    await click(container.querySelector<HTMLButtonElement>("button[aria-label='Modify']")!);
+    expect(container.querySelector("[data-testid='panel-modify-panel']")).not.toBeNull();
+    await press("Escape");
+    expect(container.querySelector("[data-testid='panel-modify-panel']")).toBeNull();
+    expect(panelFrame()).toBeTruthy();
+
+    // Then Escape returns to the list, with the panel it left selected.
+    await press("Escape");
+    expect(container.querySelector("iframe")).toBeNull();
+    expect(selectedCardId()).toBe("system-monitor");
+  });
+
+  it("answers keys forwarded from the panel frame, and ignores other windows", async () => {
+    view(snapshot(PANELS));
+    await click(openButton("System monitor"));
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const frame = panelFrame();
+    await forwardKey(frame, "f");
+    expect(frame.closest("section")!.getAttribute("data-fullscreen")).toBe("true");
+
+    await forwardKey(frame, "Escape");
+    expect(frame.closest("section")!.getAttribute("data-fullscreen")).toBeNull();
+
+    await forwardKey(frame, "ArrowRight");
+    expect(invokeCommand).toHaveBeenLastCalledWith("panels_open", { id: "trade-os", theme: "dark" });
+
+    // A message from anywhere else is not a key press from this panel.
+    const opened = invokeCommand.mock.calls.filter(([command]) => command === "panels_open").length;
+    await forwardKey(frame, "ArrowRight", { source: window });
+    await forwardKey(frame, "ArrowRight", { origin: "http://evil.example" });
+    expect(invokeCommand.mock.calls.filter(([command]) => command === "panels_open")).toHaveLength(opened);
+  });
+
+  it("clears the modify box when the keyboard switches to another panel", async () => {
+    view(snapshot(PANELS));
+    await click(openButton("System monitor"));
+    await click(container.querySelector<HTMLButtonElement>("button[aria-label='Modify']")!);
+    expect(container.querySelector("[data-testid='panel-modify-panel']")).not.toBeNull();
+    await press("ArrowRight");
+    expect(invokeCommand).toHaveBeenLastCalledWith("panels_open", { id: "trade-os", theme: "dark" });
+    expect(container.querySelector("[data-testid='panel-modify-panel']")).toBeNull();
+  });
+
+  it("keeps fullscreen when the keyboard switches panels", async () => {
+    view(snapshot(PANELS));
+    await click(openButton("System monitor"));
+    await press("f");
+    await press("ArrowRight");
+    expect(invokeCommand).toHaveBeenLastCalledWith("panels_open", { id: "trade-os", theme: "dark" });
+    expect(panelFrame().closest("section")!.getAttribute("data-fullscreen")).toBe("true");
   });
 });
 
