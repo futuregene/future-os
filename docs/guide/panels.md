@@ -152,6 +152,15 @@ Limits: 32 MiB request body, standard library only, one process. A panel that
 blocks the event loop for seconds (a synchronous `psql` exec, a huge sort)
 delays everything else — keep such work bounded and cached.
 
+**Caching slow reads.** A route entry may be an object instead of a function:
+`{ handler, cacheMs, staleMs, cacheKey }`. For `cacheMs` the runtime serves the
+rendered bytes without running `handler`; for the next `staleMs` it answers
+immediately with the stale bytes and refreshes in the background (one refresh
+shared by concurrent callers). `cacheKey` defaults to method + path + query; a
+backend reload drops that panel's cache; responses carry `X-Panel-Cache:
+hit|stale|miss|refresh`, and `x-panel-refresh: 1` forces a refresh. Starters
+such as `token-usage` use it for their SQLite reads.
+
 ## The settings switch
 
 Panels are off by default (`app_settings.panels_enabled = false`). Turning the
@@ -208,10 +217,25 @@ it.
 - The list: search over id/title/description, pinned section first, then by last
   opened, then by title. Cards are a fixed width so three panels read as three
   cards; each carries the icon, title, description and a "backend" mark, and a
-  broken panel says why instead of disappearing.
-- Opening fills the main column with the panel and a thin toolbar (close, title,
-  reload, fullscreen, open in browser). The panel page fills that column edge to
-  edge. The list keeps its query and scroll position behind it.
+  broken panel says why instead of disappearing. Cards can be dragged to
+  reorder within a section or across the pinned boundary (drop on Pinned to pin,
+  back on the rest to unpin); dragging is disabled while a search narrows the
+  list.
+- The header has **Create panel**, which opens a new chat with the request
+  prefilled (`Create a panel that: ` / `请创建面板实现功能：`). Each card has
+  **Modify**, which opens the panel straight into the in-page modification
+  composer.
+- Opening fills the main column with the panel and a thin toolbar (Modify,
+  close, title, reload, fullscreen, open in browser). The panel page fills that
+  column edge to edge. The list keeps its query and scroll position behind it.
+- **Modify in the page.** The composer sits over the bottom of the panel, not
+  in a separate chat. While it is open the injected panel runtime switches to an
+  element picker: hovering outlines the element, clicking picks it and sends
+  its CSS selector and text to the app; the comment typed below is collected as
+  an annotation. The user can pick several elements, add a general request, then
+  Send to agent — the collected items become one message listing every element
+  and comment. Element text is what the user called out, so the prompt names
+  the element, not just a redraw.
 - Fullscreen takes the whole window: the rail and the app's chrome step aside
   and the window goes native-fullscreen, so the OS title bar goes too. `Esc`
   leaves, and so does closing the panel; a window the reader had already put in
