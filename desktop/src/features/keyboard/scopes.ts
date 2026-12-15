@@ -31,7 +31,7 @@
 import { useEffect } from "react";
 
 /** The scopes a command can be bound in, outermost first. */
-export const SCOPES = ["global", "vibe", "vibeGrid", "vibeZoom", "vibeInput"] as const;
+export const SCOPES = ["global", "vibe", "vibeGrid", "vibeZoom", "vibeInput", "panelView"] as const;
 export type ShortcutScope = (typeof SCOPES)[number];
 
 /**

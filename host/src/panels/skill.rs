@@ -92,6 +92,8 @@ mod tests {
         // reason to reach for this file when someone asks for a panel.
         assert!(SKILL_MD.contains("创建一个 xxx 的面板"));
         assert!(SKILL_MD.contains("future panel check"));
+        assert!(SKILL_MD.contains("## Open speed"));
+        assert!(SKILL_MD.contains("primary\nmetric"));
     }
 
     #[test]

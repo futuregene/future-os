@@ -521,9 +521,11 @@ pub fn get_default_model_with(registry: &Registry) -> Option<String> {
         None
     };
 
-    // The locally saved default (`settings.json` `defaultModel`, written by the
-    // onboarding flow or `set_default_model`). Read fresh from disk so a change
-    // is picked up on the next resolution without restarting the agent.
+    // The locally saved default (`settings.json` `defaultModel`, written by
+    // `set_default_model`) is the user's explicit choice and outranks the
+    // platform's declaration; with nothing saved, resolution falls back to the
+    // platform's default. Read fresh from disk so a change is picked up on the
+    // next resolution without restarting the agent.
     let saved_default = crate::config::load_settings(&std::path::PathBuf::from(settings_path()))
         .map(|settings| settings.default_model)
         .unwrap_or_default();
@@ -533,15 +535,18 @@ pub fn get_default_model_with(registry: &Registry) -> Option<String> {
 
 /// The default-model precedence, in order:
 ///
-/// 1. the platform's declaration (`default: true`, else its first recommended
-///    entry) — an account-level decision that must not be outvoted by a value
-///    an earlier build wrote to disk;
-/// 2. the locally saved default, which keeps a BYOK-only setup (no platform
-///    catalogue at all) starting where the user left it;
+/// 1. the locally saved default (`settings.json` `defaultModel`, written by
+///    `set_default_model`) — an explicit choice the user made in the desktop,
+///    TUI or onboarding picker; it must win over what the catalogue declares,
+///    otherwise choosing a default would silently do nothing on an account
+///    whose platform names one;
+/// 2. the platform's declaration (`default: true`, else its first recommended
+///    entry) — the fallback when no local choice exists;
 /// 3. the first credentialed text model.
 ///
 /// Every candidate must be credential-reachable and not `hide`n: a stale or
-/// now-unconfigured choice must not poison new sessions.
+/// now-unconfigured choice must not poison new sessions, and falls through to
+/// the next level.
 fn resolve_default_model(
     all: &[Model],
     auth: &crate::AuthStore,
@@ -550,15 +555,6 @@ fn resolve_default_model(
 ) -> Option<String> {
     let credentialed = |m: &Model| !m.api_key.is_empty() || auth.get(&m.provider).is_some();
 
-    if let Some(default_id) = platform_default.filter(|id| !id.is_empty()) {
-        if let Some(m) = all
-            .iter()
-            .find(|m| m.provider == "future" && m.id == default_id && !m.hide && credentialed(m))
-        {
-            return Some(format!("future/{}", m.id));
-        }
-    }
-
     let chosen = saved_default.trim();
     if !chosen.is_empty() {
         let matches = |m: &Model| {
@@ -566,6 +562,15 @@ fn resolve_default_model(
         };
         if let Some(m) = all.iter().find(|m| matches(m) && !m.hide) {
             return Some(format!("{}/{}", m.provider, m.id));
+        }
+    }
+
+    if let Some(default_id) = platform_default.filter(|id| !id.is_empty()) {
+        if let Some(m) = all
+            .iter()
+            .find(|m| m.provider == "future" && m.id == default_id && !m.hide && credentialed(m))
+        {
+            return Some(format!("future/{}", m.id));
         }
     }
 
@@ -2862,10 +2867,10 @@ mod tests {
     }
 
     #[test]
-    fn platform_default_outranks_a_locally_saved_default() {
-        // The dev-friendly failure this guards: an earlier build saved
-        // `defaultModel: future/deepseek-flash`, the platform then named
-        // `kimi-k3.1-pro`, and the picker kept announcing the stale local value.
+    fn locally_saved_default_outranks_the_platform_declaration() {
+        // The user picked `deepseek-flash` in Settings → Models while the
+        // platform catalogue declares `kimi-k3.1-pro`: the explicit local
+        // choice is what new sessions start on.
         let auth = crate::AuthStore::from_json(r#"{"future":{"type":"api_key","key":"f"}}"#)
             .expect("fixture auth parses");
         let flash = make_model("deepseek-flash", "future");
@@ -2880,14 +2885,36 @@ mod tests {
                 "future/deepseek-flash",
             )
             .as_deref(),
-            Some("future/kimi-k3.1-pro")
+            Some("future/deepseek-flash")
         );
 
+        // With nothing saved the platform declaration is the default.
+        assert_eq!(
+            super::resolve_default_model(&all, &auth, Some("kimi-k3.1-pro"), "").as_deref(),
+            Some("future/kimi-k3.1-pro")
+        );
         // No platform declaration (a BYOK-only catalogue): the saved choice is
         // still honoured, which is what keeps a local default meaningful.
         assert_eq!(
             super::resolve_default_model(&all, &auth, None, "future/deepseek-flash").as_deref(),
             Some("future/deepseek-flash")
+        );
+
+        // A hidden saved choice falls through to the platform declaration.
+        let mut hidden_saved = vec![
+            make_model("deepseek-flash", "future"),
+            make_model("kimi-k3.1-pro", "future"),
+        ];
+        hidden_saved[0].hide = true;
+        assert_eq!(
+            super::resolve_default_model(
+                &hidden_saved,
+                &auth,
+                Some("kimi-k3.1-pro"),
+                "future/deepseek-flash",
+            )
+            .as_deref(),
+            Some("future/kimi-k3.1-pro")
         );
 
         // A platform default that is hidden or uncredentialed falls through

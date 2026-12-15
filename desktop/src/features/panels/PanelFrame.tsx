@@ -1,26 +1,24 @@
+import type { MessageAttachment } from "@future-os/thread-projection";
+import type { ClipboardEvent } from "react";
 import type { PanelSummary } from "./panelsClient";
+import { convertFileSrc } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { ExternalLink, Maximize2, Minimize2, Pencil, RefreshCw, X } from "lucide-react";
+import { ExternalLink, Maximize2, Pencil, RefreshCw, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "../../components/ui/Button";
-import { openExternalUrl } from "../../integrations/storage/files";
+import { deleteTempAttachment, openExternalUrl, readNativeClipboardImage, savePastedImage } from "../../integrations/storage/files";
 import { cn } from "../../lib/cn";
-import { useResolvedTheme } from "../../lib/theme";
+import { useResolvedTheme, useThemePalette } from "../../lib/theme";
+import { imageExtensionFromMime, MAX_IMAGES_PER_TURN, READ_SOURCE_MAX_BYTES } from "../agent/attachments";
+import { useCommand } from "../keyboard/commands";
 import { openPanel } from "./panelsClient";
 
 interface PanelFrameProps {
   panel: PanelSummary;
   onBack: () => void;
-  /** Open straight into the in-page modification composer (from a card's 「修改」). */
-  initialModify?: boolean;
   /** Send the collected change requests to the agent as one message. */
-  onSendModify: (prompt: string) => void;
-}
-
-interface SelectedElement {
-  selector: string;
-  text: string;
+  onSendModify: (panelId: string, prompt: string, attachments?: MessageAttachment[]) => void | Promise<void>;
 }
 
 interface PanelAnnotation {
@@ -45,32 +43,77 @@ interface PanelAnnotation {
  * panel from the list mints a new one.
  *
  * Fullscreen covers both senses at once, because either one alone feels
- * broken: the page takes the window (the rail and the app's chrome step aside)
- * and the window goes native-fullscreen, so the OS title bar goes too. The
- * document is never remounted — only the wrapper's class changes — so a panel
- * keeps its scroll position and its running work. `Esc` leaves, which is the
- * key a reader reaches for; leaving the panel leaves fullscreen with it.
+ * broken: the page takes the window (the rail, the app's chrome and this
+ * frame's own toolbar step aside) and the window goes native-fullscreen, so
+ * the OS title bar goes too. The document is never remounted — only the
+ * wrapper's class changes — so a panel keeps its scroll position and its
+ * running work. `Esc` leaves, which is the key a reader reaches for (also when
+ * the panel's own frame has focus: its injected runtime forwards the key up);
+ * leaving the panel leaves fullscreen with it.
  *
  * Modification is done in place: the injected panel runtime puts an element
- * picker inside the iframe on request, the composer stays down here (the app's
- * own DOM, not inside the sandbox), and every picked element crosses origins as
- * a `postMessage` descriptor. The reader ends up with one message listing every
- * annotated element and every general request.
+ * picker inside the iframe on request. Clicking an element opens a comment box
+ * right beside it inside the frame (a shadow root, so the panel's own CSS
+ * cannot touch it); adding a comment posts the selector, text and comment up
+ * here, where they collect in the list below. The box at the bottom holds
+ * general requests and accepts pasted images.
  */
-export function PanelFrame({ panel, onBack, initialModify = false, onSendModify }: PanelFrameProps) {
+/**
+ * Semantic tokens the element-comment overlay paints with. Its shadow root
+ * lives inside the panel iframe (another origin), so it cannot read the app's
+ * CSS variables; the app samples them from its own root and ships the values
+ * with the annotate message, keeping the overlay on the app's theme and
+ * palette (light/dark plus whichever `data-palette` is active).
+ */
+const OVERLAY_TOKEN_VARS: Record<string, string> = {
+  surface: "--color-surface",
+  surfaceSubtle: "--color-surface-subtle",
+  ink: "--color-ink",
+  inkMuted: "--color-ink-muted",
+  line: "--color-line",
+  accent: "--color-accent",
+  accentFill: "--color-accent-fill",
+  accentFillHover: "--color-accent-fill-hover",
+  accentFillDisabled: "--color-accent-fill-disabled",
+  focus: "--color-focus",
+  warning: "--color-warning",
+  shadowDialog: "--shadow-dialog",
+};
+
+function readOverlayPalette(): Record<string, string> {
+  const result: Record<string, string> = {};
+  if (typeof document === "undefined" || typeof getComputedStyle !== "function")
+    return result;
+  const style = getComputedStyle(document.documentElement);
+  for (const [key, cssVar] of Object.entries(OVERLAY_TOKEN_VARS)) {
+    const value = style.getPropertyValue(cssVar).trim();
+    if (value)
+      result[key] = value;
+  }
+  const font = style.fontFamily.trim();
+  if (font)
+    result.font = font;
+  return result;
+}
+
+export function PanelFrame({ panel, onBack, onSendModify }: PanelFrameProps) {
   const { t } = useTranslation("panels");
   const theme = useResolvedTheme();
+  const palette = useThemePalette();
   const [url, setUrl] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [nonce, setNonce] = useState(0);
   const [loaded, setLoaded] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
-  const [modifyOpen, setModifyOpen] = useState(initialModify);
-  const [selected, setSelected] = useState<SelectedElement | null>(null);
+  const [modifyOpen, setModifyOpen] = useState(false);
   const [annotations, setAnnotations] = useState<PanelAnnotation[]>([]);
   const [draft, setDraft] = useState("");
+  const [attachments, setAttachments] = useState<MessageAttachment[]>([]);
+  const [attachError, setAttachError] = useState<string | null>(null);
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const attachmentsRef = useRef<MessageAttachment[]>([]);
+  attachmentsRef.current = attachments;
   /**
    * Whether *we* put the window into native fullscreen. A reader who was
    * already fullscreen (the macOS green button) must be left there when they
@@ -111,45 +154,106 @@ export function PanelFrame({ panel, onBack, initialModify = false, onSendModify 
     frame.contentWindow.postMessage(message, targetOrigin);
   }, [url]);
 
-  // Element picks arrive from the panel's injected runtime. Only the panel's
-  // own frame and origin are accepted, so another window cannot forge one.
+  const isPanelMessage = useCallback((event: MessageEvent) => {
+    const frame = iframeRef.current;
+    if (!frame || event.source !== frame.contentWindow)
+      return false;
+    if (url) {
+      try {
+        if (new URL(url).origin !== event.origin)
+          return false;
+      }
+      catch {
+        return false;
+      }
+    }
+    return true;
+  }, [url]);
+
+  // Keys pressed while the panel's frame has focus never reach this window
+  // (separate origin). Its injected runtime forwards them, and the ones the
+  // page does not use itself are re-dispatched here as real keydowns so the
+  // shortcut dispatcher — full screen, previous/next panel, back — answers them
+  // exactly as if the press had happened in the app. Only the panel's own frame
+  // may ask for this.
+  useEffect(() => {
+    const onMessage = (event: MessageEvent) => {
+      if (!isPanelMessage(event))
+        return;
+      const data = event.data as {
+        type?: unknown;
+        key?: unknown;
+        code?: unknown;
+        altKey?: unknown;
+        ctrlKey?: unknown;
+        metaKey?: unknown;
+        shiftKey?: unknown;
+        repeat?: unknown;
+      } | null;
+      if (data?.type !== "future-panel:key" || typeof data.key !== "string")
+        return;
+      window.dispatchEvent(new KeyboardEvent("keydown", {
+        key: data.key,
+        code: typeof data.code === "string" ? data.code : "",
+        altKey: data.altKey === true,
+        ctrlKey: data.ctrlKey === true,
+        metaKey: data.metaKey === true,
+        shiftKey: data.shiftKey === true,
+        repeat: data.repeat === true,
+        bubbles: true,
+        cancelable: true,
+      }));
+    };
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, [isPanelMessage]);
+
+  // Element comments arrive from the panel's injected runtime. Only the
+  // panel's own frame and origin are accepted, so another window cannot forge
+  // one.
   useEffect(() => {
     if (!modifyOpen)
       return;
     const onMessage = (event: MessageEvent) => {
-      const frame = iframeRef.current;
-      if (!frame || event.source !== frame.contentWindow)
+      if (!isPanelMessage(event))
         return;
-      if (url) {
-        try {
-          if (new URL(url).origin !== event.origin)
-            return;
-        }
-        catch {
-          return;
-        }
-      }
-      const data = event.data as { type?: unknown; selector?: unknown; text?: unknown } | null;
-      if (data?.type !== "future-panel:element" || typeof data.selector !== "string")
+      const data = event.data as { type?: unknown; selector?: unknown; text?: unknown; comment?: unknown } | null;
+      if (data?.type !== "future-panel:comment" || typeof data.selector !== "string" || typeof data.comment !== "string")
         return;
-      setSelected({ selector: data.selector, text: typeof data.text === "string" ? data.text : "" });
-      setDraft("");
-      window.requestAnimationFrame(() => textareaRef.current?.focus());
+      const comment = data.comment.trim();
+      if (!comment)
+        return;
+      setAnnotations(list => [
+        ...list,
+        { selector: data.selector as string, text: typeof data.text === "string" ? data.text : "", comment },
+      ]);
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [modifyOpen, url]);
+  }, [modifyOpen, isPanelMessage]);
 
   // Tell the iframe when it is in annotation mode, and tell it again after a
-  // reload: the runtime script is re-created with the document.
+  // reload: the runtime script is re-created with the document. The labels are
+  // sent with it because the element comment box lives inside the frame.
   useEffect(() => {
     if (!modifyOpen || !loaded)
       return;
-    postToFrame({ type: "future-panel:annotate", enabled: true });
+    postToFrame({
+      type: "future-panel:annotate",
+      enabled: true,
+      // Sampled here, at send time, so a palette or theme switch is picked up.
+      // `palette` sits in the deps below only to re-run this effect on a switch.
+      palette: readOverlayPalette(),
+      labels: {
+        placeholder: t("annotatePlaceholderSelected"),
+        add: t("annotateAdd"),
+        cancel: t("annotateCancel"),
+      },
+    });
     return () => {
       postToFrame({ type: "future-panel:annotate", enabled: false });
     };
-  }, [modifyOpen, loaded, url, nonce, postToFrame]);
+  }, [modifyOpen, loaded, url, nonce, palette, postToFrame, t]);
 
   const leaveFullscreen = useCallback(() => {
     setFullscreen(false);
@@ -187,52 +291,181 @@ export function PanelFrame({ panel, onBack, initialModify = false, onSendModify 
     if (!fullscreen)
       return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape")
+      if (event.key !== "Escape" && event.key !== "Esc")
         return;
       event.preventDefault();
       leaveFullscreen();
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [fullscreen, leaveFullscreen]);
+    window.addEventListener("keydown", onKeyDown, true);
+    // The panel is a separate origin: while its frame has focus, Escape never
+    // reaches this window. Its injected runtime forwards the key as a message,
+    // and only the panel's own frame may ask for this.
+    const onMessage = (event: MessageEvent) => {
+      if (!isPanelMessage(event))
+        return;
+      const data = event.data as { type?: string } | null;
+      if (data?.type === "future-panel:escape")
+        leaveFullscreen();
+    };
+    window.addEventListener("message", onMessage);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("message", onMessage);
+    };
+  }, [fullscreen, leaveFullscreen, isPanelMessage]);
+
+  // Switching panels (previous/next) keeps this frame mounted so fullscreen
+  // survives the switch; the modify box belongs to the panel that was open.
+  useEffect(() => {
+    setModifyOpen(false);
+    setAnnotations([]);
+    setDraft("");
+    setAttachError(null);
+    setAttachments((current) => {
+      removeTempAttachments(current);
+      return [];
+    });
+  }, [panel.id]);
+
+  function removeTempAttachments(list: MessageAttachment[]) {
+    for (const attachment of list) {
+      if (attachment.temporary)
+        void deleteTempAttachment(attachment.path).catch(() => {});
+    }
+  }
 
   const closeModify = useCallback(() => {
     setModifyOpen(false);
-    setSelected(null);
     setAnnotations([]);
     setDraft("");
+    setAttachError(null);
+    setAttachments((current) => {
+      removeTempAttachments(current);
+      return [];
+    });
   }, []);
 
-  const clearSelection = () => {
-    setSelected(null);
-    postToFrame({ type: "future-panel:clear-selection" });
-  };
+  // The panel page's own keys, in the `panelView` scope: `f` toggles full
+  // screen and `Esc` steps back one layer at a time — full screen, then the
+  // modify box, then the list.
+  useCommand("panels.fullscreen", toggleFullscreen);
+  useCommand("panels.back", () => {
+    if (fullscreen) {
+      leaveFullscreen();
+      return;
+    }
+    if (modifyOpen) {
+      closeModify();
+      return;
+    }
+    onBack();
+  });
 
   function commitDraft() {
     const comment = draft.trim();
     if (!comment)
       return;
-    setAnnotations(list => [
-      ...list,
-      selected
-        ? { selector: selected.selector, text: selected.text, comment }
-        : { selector: "", text: "", comment },
-    ]);
+    setAnnotations(list => [...list, { selector: "", text: "", comment }]);
     setDraft("");
-    clearSelection();
+  }
+
+  function openModify() {
+    setModifyOpen(true);
+    window.requestAnimationFrame(() => textareaRef.current?.focus());
+  }
+
+  async function addSavedImages(saved: Array<{ name: string; path: string }>) {
+    const accepted: Array<{ name: string; path: string }> = [];
+    let limitError: string | null = null;
+    let imageCount = attachmentsRef.current.filter(item => item.kind === "image").length;
+    for (const item of saved) {
+      if (imageCount >= MAX_IMAGES_PER_TURN) {
+        limitError = t("annotateAttachLimit", { max: MAX_IMAGES_PER_TURN });
+        await deleteTempAttachment(item.path).catch(() => {});
+        continue;
+      }
+      imageCount += 1;
+      accepted.push(item);
+    }
+    if (accepted.length > 0) {
+      const next: MessageAttachment[] = accepted.map(item => ({
+        kind: "image",
+        name: item.name,
+        path: item.path,
+        temporary: true,
+      }));
+      attachmentsRef.current = [...attachmentsRef.current, ...next];
+      setAttachments(attachmentsRef.current);
+    }
+    setAttachError(limitError);
+  }
+
+  async function addImageFiles(files: File[]) {
+    const saved: Array<{ name: string; path: string }> = [];
+    let failure: string | null = null;
+    for (const file of files) {
+      if (file.size > READ_SOURCE_MAX_BYTES) {
+        failure = t("annotateAttachTooLarge");
+        continue;
+      }
+      try {
+        const buffer = await file.arrayBuffer();
+        const result = await savePastedImage({
+          bytes: Array.from(new Uint8Array(buffer)),
+          extension: imageExtensionFromMime(file.type) ?? "png",
+        });
+        saved.push(result);
+      }
+      catch {
+        failure = t("annotateAttachFailed");
+      }
+    }
+    if (saved.length > 0)
+      await addSavedImages(saved);
+    if (failure)
+      setAttachError(failure);
+  }
+
+  async function handlePaste(event: ClipboardEvent<HTMLTextAreaElement>) {
+    // Prefer text when the clipboard holds both (e.g. copied rich text with a
+    // rendered image): pasting text should stay text.
+    const text = event.clipboardData?.getData("text/plain") ?? "";
+    const images = Array.from(event.clipboardData?.items ?? [])
+      .filter(item => item.kind === "file")
+      .map(item => item.getAsFile())
+      .filter((file): file is File => file !== null && file.type.startsWith("image/"));
+    if (text.length === 0 && images.length > 0) {
+      event.preventDefault();
+      await addImageFiles(images);
+      return;
+    }
+    if (text.length === 0) {
+      // Empty DataTransfer on an image copy (WebKitGTK): ask the native
+      // pasteboard instead.
+      const saved = await readNativeClipboardImage().catch(() => null);
+      if (saved) {
+        event.preventDefault();
+        await addSavedImages([saved]);
+      }
+    }
+  }
+
+  function removeAttachment(path: string) {
+    const removed = attachmentsRef.current.find(item => item.path === path);
+    const next = attachmentsRef.current.filter(item => item.path !== path);
+    attachmentsRef.current = next;
+    setAttachments(next);
+    if (removed?.temporary)
+      void deleteTempAttachment(path).catch(() => {});
   }
 
   function sendModify() {
     const comment = draft.trim();
     const items: PanelAnnotation[] = comment
-      ? [
-          ...annotations,
-          selected
-            ? { selector: selected.selector, text: selected.text, comment }
-            : { selector: "", text: "", comment },
-        ]
+      ? [...annotations, { selector: "", text: "", comment }]
       : annotations;
-    if (items.length === 0)
+    const files = attachmentsRef.current;
+    if (items.length === 0 && files.length === 0)
       return;
     const lines = [t("modifyPromptTitle", { title: panel.title, id: panel.id })];
     items.forEach((item, index) => {
@@ -246,8 +479,15 @@ export function PanelFrame({ panel, onBack, initialModify = false, onSendModify 
       }
       lines.push(item.comment);
     });
-    closeModify();
-    onSendModify(lines.join("\n"));
+    if (items.length === 0)
+      lines.push("", t("modifyImageOnly"));
+    setModifyOpen(false);
+    setAnnotations([]);
+    setDraft("");
+    setAttachError(null);
+    attachmentsRef.current = [];
+    setAttachments([]);
+    void onSendModify(panel.id, lines.join("\n"), files.length > 0 ? files : undefined);
   }
 
   const back = () => {
@@ -264,63 +504,65 @@ export function PanelFrame({ panel, onBack, initialModify = false, onSendModify 
       )}
       data-fullscreen={fullscreen ? "true" : undefined}
     >
-      <header className="flex h-14 shrink-0 items-center gap-2 border-b border-line-soft px-3">
-        <Button aria-label={t("back")} size="xs" variant="ghost" onClick={back}>
-          <X className="size-4" />
-        </Button>
-        <div className="min-w-0 flex-1">
-          <h1 className="truncate text-sm font-semibold text-ink">{panel.title}</h1>
-          {panel.description
-            ? <p className="truncate text-xs text-ink-muted">{panel.description}</p>
-            : null}
-        </div>
-        <Button
-          aria-label={t("modify")}
-          leftIcon={<Pencil className="size-3.5" />}
-          size="xs"
-          title={t("modifyNamed", { title: panel.title })}
-          variant={modifyOpen ? "primary" : "ghost"}
-          onClick={() => {
-            if (modifyOpen)
-              closeModify();
-            else
-              setModifyOpen(true);
-          }}
-        >
-          {t("modify")}
-        </Button>
-        <Button
-          aria-label={t("reload")}
-          size="xs"
-          variant="ghost"
-          onClick={() => setNonce(value => value + 1)}
-        >
-          <RefreshCw className="size-3.5" />
-        </Button>
-        <Button
-          aria-label={fullscreen ? t("exitFullscreen") : t("fullscreen")}
-          size="xs"
-          title={fullscreen ? t("exitFullscreen") : t("fullscreen")}
-          variant="ghost"
-          onClick={toggleFullscreen}
-        >
-          {fullscreen
-            ? <Minimize2 className="size-3.5" />
-            : <Maximize2 className="size-3.5" />}
-        </Button>
-        <Button
-          disabled={!url}
-          leftIcon={<ExternalLink className="size-3.5" />}
-          size="xs"
-          variant="ghost"
-          onClick={() => {
-            if (url)
-              void openExternalUrl(url).catch(() => {});
-          }}
-        >
-          {t("openInBrowser")}
-        </Button>
-      </header>
+      {fullscreen
+        ? null
+        : (
+            <header className="flex h-14 shrink-0 items-center gap-2 border-b border-line-soft px-3">
+              <Button aria-label={t("back")} size="xs" variant="ghost" onClick={back}>
+                <X className="size-4" />
+              </Button>
+              <div className="min-w-0 flex-1">
+                <h1 className="truncate text-sm font-semibold text-ink">{panel.title}</h1>
+                {panel.description
+                  ? <p className="truncate text-xs text-ink-muted">{panel.description}</p>
+                  : null}
+              </div>
+              <Button
+                aria-label={t("modify")}
+                leftIcon={<Pencil className="size-3.5" />}
+                size="xs"
+                title={t("modifyNamed", { title: panel.title })}
+                variant={modifyOpen ? "primary" : "ghost"}
+                onClick={() => {
+                  if (modifyOpen)
+                    closeModify();
+                  else
+                    openModify();
+                }}
+              >
+                {t("modify")}
+              </Button>
+              <Button
+                aria-label={t("reload")}
+                size="xs"
+                variant="ghost"
+                onClick={() => setNonce(value => value + 1)}
+              >
+                <RefreshCw className="size-3.5" />
+              </Button>
+              <Button
+                aria-label={t("fullscreen")}
+                size="xs"
+                title={t("fullscreen")}
+                variant="ghost"
+                onClick={toggleFullscreen}
+              >
+                <Maximize2 className="size-3.5" />
+              </Button>
+              <Button
+                disabled={!url}
+                leftIcon={<ExternalLink className="size-3.5" />}
+                size="xs"
+                variant="ghost"
+                onClick={() => {
+                  if (url)
+                    void openExternalUrl(url).catch(() => {});
+                }}
+              >
+                {t("openInBrowser")}
+              </Button>
+            </header>
+          )}
       <div className="relative min-h-0 flex-1">
         {error
           ? (
@@ -370,22 +612,6 @@ export function PanelFrame({ panel, onBack, initialModify = false, onSendModify 
                       <X className="size-3.5" />
                     </Button>
                   </div>
-                  {selected
-                    ? (
-                        <div className="mt-2 flex items-center gap-2 rounded-md border border-info-line bg-accent-soft px-2 py-1 text-[11px] text-accent" data-testid="panel-annotation-selection">
-                          <span className="min-w-0 flex-1 truncate" title={selected.selector}>
-                            {t("annotateSelected", { selector: selected.selector })}
-                          </span>
-                          <button
-                            className="shrink-0 font-medium underline-offset-2 hover:underline"
-                            onClick={clearSelection}
-                            type="button"
-                          >
-                            {t("annotateClearSelection")}
-                          </button>
-                        </div>
-                      )
-                    : null}
                   {annotations.length > 0
                     ? (
                         <ul className="mt-2 max-h-28 space-y-1 overflow-y-auto" data-testid="panel-annotation-list">
@@ -414,12 +640,43 @@ export function PanelFrame({ panel, onBack, initialModify = false, onSendModify 
                         </ul>
                       )
                     : null}
+                  {attachments.length > 0
+                    ? (
+                        <ul className="mt-2 flex flex-wrap gap-2" data-testid="panel-attachment-list">
+                          {attachments.map(item => (
+                            <li
+                              className="relative overflow-hidden rounded-md border border-line-soft bg-surface-subtle"
+                              data-testid="panel-attachment"
+                              key={item.path}
+                            >
+                              <img
+                                alt={item.name}
+                                className="size-14 object-cover"
+                                src={convertFileSrc(item.path)}
+                              />
+                              <button
+                                aria-label={t("annotateRemoveAttachment")}
+                                className="absolute right-0.5 top-0.5 inline-flex size-4 items-center justify-center rounded-full bg-black/60 text-white hover:bg-black/80"
+                                onClick={() => removeAttachment(item.path)}
+                                type="button"
+                              >
+                                <X className="size-2.5" />
+                              </button>
+                            </li>
+                          ))}
+                        </ul>
+                      )
+                    : null}
+                  {attachError
+                    ? <p className="mt-1 text-[11px] text-warning">{attachError}</p>
+                    : null}
                   <div className="mt-2 flex items-end gap-2">
                     <textarea
                       className="min-h-9 flex-1 resize-none rounded-md border border-line bg-surface px-2.5 py-1.5 text-xs text-ink outline-none focus-visible:ring-2 focus-visible:ring-focus"
                       data-testid="panel-annotation-input"
                       onChange={event => setDraft(event.target.value)}
-                      placeholder={selected ? t("annotatePlaceholderSelected") : t("annotatePlaceholderGeneral")}
+                      onPaste={event => void handlePaste(event)}
+                      placeholder={t("annotatePlaceholderGeneral")}
                       ref={textareaRef}
                       rows={2}
                       value={draft}
@@ -428,7 +685,7 @@ export function PanelFrame({ panel, onBack, initialModify = false, onSendModify 
                       {t("annotateAdd")}
                     </Button>
                     <Button
-                      disabled={annotations.length === 0 && !draft.trim()}
+                      disabled={annotations.length === 0 && !draft.trim() && attachments.length === 0}
                       size="sm"
                       variant="primary"
                       onClick={sendModify}

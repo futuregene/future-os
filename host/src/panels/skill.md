@@ -1,5 +1,5 @@
 ---
-version: 1.2.0
+version: 1.5.0
 name: future-panel
 description: >
   Create or change a FutureOS panel: a small local app made of HTML/JS plus an
@@ -8,9 +8,11 @@ description: >
   Panels are off until enabled in Settings. Use when the user says "创建一个 xxx 的面板",
   "做个面板/看板/小工具", "把它做成面板", "把这个数据做成面板", "create a panel for …",
   or asks to fix a panel that will not open. Also covers changing an existing panel's
-  layout or backend.
+  "layout or backend.
+  Each panel directory is also a Git repository and a workspace: when you change
+  a panel, commit the change there.
 category: tools
-allowed-tools: Bash(future:*)
+allowed-tools: Bash(future:*), Bash(git:*)
 ---
 
 # FutureOS panels
@@ -50,6 +52,9 @@ for a browser.
 
 ## Workflow
 
+0. **If this conversation is already inside a panel's workspace** (`~/.future/panels/<id>`),
+   you are modifying that panel: change the files in place, validate, and commit.
+   Do not scaffold a new panel or touch another panel's directory.
 1. **Understand the panel before writing it.** What data, from where, how often
    refreshed, which language, does it need a backend at all? A panel that only
    draws something needs no `server.ts`.
@@ -72,8 +77,16 @@ for a browser.
    ```
    It checks the manifest, fetches the entry page, imports the backend and calls
    its `GET /api/__health`. Non-zero exit means it is not done. Read the error,
-   fix it, run it again.
-6. **Hand it over** in one or two sentences: the desktop entry is in the left
+   fix it, run it again. The entry and backend lines also print their latency in
+   ms — hold them to the budget in **Open speed** below before you call the
+   panel done.
+6. **Commit it.** Every panel directory is a Git repository (and a FutureOS
+   workspace). From the panel directory run `git status` and commit the files
+   you created or changed with a short message such as
+   `panel(<id>): add <what it shows>`. Leave `data/` and `.gitignore` staged as
+   they are — `data/` is already ignored. Do not rewrite earlier commits, do not
+   push anywhere, and never commit from outside the panel directory.
+7. **Hand it over** in one or two sentences: the desktop entry is in the left
    rail, under 定时任务 and above 远程 (面板 / Panels), the panel's title, and
    that editing a file and pressing reload in the panel's own toolbar picks the
    change up. Do not ask the user to restart the app.
@@ -138,6 +151,56 @@ export function health() {
 - Only standard library modules. If a job needs a package, do it another way or
   tell the user why that panel is not possible.
 
+## Open speed
+
+A panel that takes a second to show is a broken panel. **Opening speed — from
+the click that opens it to the first useful data on screen — is a primary
+metric**, and the backend is almost always where the time goes. Every panel
+gets checked on it before hand-over and is expected to keep it fast as it grows.
+
+Budget on a local machine: entry and static assets ≤ 20 ms each, a cached API
+answer ≤ 20 ms, the first answer of a cold backend as small as the data source
+allows (aim for ≤ 150–200 ms). Anything slower needs a reason and a cache.
+
+Measure, don't guess:
+
+- `future panel check <id>` prints entry and backend latency in ms:
+  `entry HTTP 200 (2 ms)` / `backend HTTP 200 (18 ms)`.
+- `future panel logs` prints every API request with its latency and cache
+  state: `[panel:<id>] GET /overview 346ms (miss)` then `0ms (hit)`.
+
+Make it fast, in this order:
+
+1. **Never put the slow thing in the request path.** Move it to module load —
+   the runtime preloads `server.ts` as soon as the panel is opened, before the
+   page's first `/api/` call, so import-time work overlaps the page loading.
+   For data that is remote, expensive or slow-changing (a database somewhere
+   else, an SSH command, a big query), store it in `data/<name>.db` with a
+   scheduled job and have requests read SQLite only — see **Data sources**.
+2. **Warm at import and single-flight.** Start the one expensive read during
+   module load and keep its promise; the first request awaits that promise
+   instead of starting a second one. If the warm-up is synchronous SQLite work,
+   delay it slightly (e.g. `setTimeout(..., 25)`) so the entry page and assets
+   finish writing before the scan takes the event loop.
+3. **Cache slow routes** with `{ handler, cacheMs, staleMs }` on the route
+   entry (see the backend contract). Serve stale immediately and refresh in the
+   background. Keep the cache in the route entry, not in a map filled by the
+   handler — the runtime handles single-flight and invalidation.
+4. **Compute wide, derive narrow.** One query for the widest range you need,
+   then derive today / 7 days / 30 days in memory, instead of one query per
+   view. Keep a read-only SQLite connection open rather than reopening it per
+   request.
+5. **Cache in the browser too.** Paint the last response from `localStorage`
+   immediately and replace it when fresh data arrives.
+6. **Parallelize, background, or drop slow commands.** Run independent probes
+   with `Promise.all`; when one probe is slow (macOS `system_profiler` takes
+   ~300 ms), read the fast source synchronously (`ioreg` is ~20 ms) and let the
+   slow detail arrive in the background; cache subprocess results for a few
+   seconds.
+
+Never block the first paint on data: render the shell and a loading state
+immediately.
+
 ## Frontend rules
 
 - **Relative paths only.** The page lives at `/p/<id>/`, so `./app.js`,
@@ -159,9 +222,10 @@ export function health() {
 
 ## Requests from the Modify composer
 
-The user can click 修改 on a panel card (or the panel toolbar), pick elements
-inside the page, leave a comment on each, and send them together. Such a
-message looks like:
+The user can click 修改 on the panel toolbar, click elements inside the page
+(an inline comment box opens beside each element), leave a comment on each, and
+send them together — optionally with pasted images attached to the message.
+Such a message looks like:
 
 ```
 请修改面板「系统资源」（system-monitor）：

@@ -297,6 +297,11 @@
   "models": {
     "searchPlaceholder": "搜索模型…",
     "pickerHint": "开启后该模型出现在选择器中。",
+    "defaultModel": {
+      "title": "默认模型",
+      "hint": "新对话和面板对话默认使用这个模型。",
+      "placeholder": "选择默认模型"
+    },
     "noModels": "未从 Agent 读取到模型。请确认 Agent 已启动并完成登录。",
     "noMatch": "没有匹配的模型。",
     "modality": {
@@ -522,6 +527,16 @@
     "saving": "正在保存…",
     "discard": "放弃修改",
     "cancel": "继续编辑"
+  },
+  "railNav": {
+    "title": "左侧导航入口",
+    "description": "选择左上角导航栏显示哪些功能入口，并调整它们的顺序。新对话始终显示并保持在第一位。",
+    "fixed": "固定",
+    "fixedDescription": "始终显示并保持在第一位",
+    "panelsRequires": "需先在「本地面板」设置中开启面板功能",
+    "visible": "显示{{name}}",
+    "moveUp": "上移{{name}}",
+    "moveDown": "下移{{name}}"
   },
   "alerts": {
     "section": "提示"

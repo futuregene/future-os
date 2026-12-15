@@ -400,6 +400,7 @@ export function SettingsDialog({
                     entitledModels={entitledModels}
                     modelOptions={modelOptions}
                     onChangeVisibility={({ hiddenModels, enabledModels }) => onChangeSettings({ hiddenModels, enabledModels })}
+                    onModelsChanged={onProvidersChanged}
                   />
                 )
               : null}

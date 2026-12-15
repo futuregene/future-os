@@ -867,6 +867,16 @@ for (const step of steps) {
     // something that is not an interactive element).
     await showPointer(step.pointer[0], step.pointer[1], step.pointerTap === true);
   }
+  if (step.tapAt !== undefined) {
+    // "tapAt": [x, y] — real input at a page coordinate, for content the
+    // scenario cannot query by selector (e.g. an element inside a cross-origin
+    // iframe).
+    const [x, y] = step.tapAt;
+    await mouse("mouseMoved", x, y);
+    await mouse("mousePressed", x, y);
+    await mouse("mouseReleased", x, y);
+    await sleep(220);
+  }
   if (step.pointerHide === true)
     await hidePointer();
   if (step.inject !== undefined) {

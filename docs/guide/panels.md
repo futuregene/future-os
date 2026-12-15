@@ -161,6 +161,18 @@ backend reload drops that panel's cache; responses carry `X-Panel-Cache:
 hit|stale|miss|refresh`, and `x-panel-refresh: 1` forces a refresh. Starters
 such as `token-usage` use it for their SQLite reads.
 
+**Opening speed is a product metric.** The runtime preloads a panel's
+`server.ts` as soon as the panel is opened (session minted or entry page
+requested) — one import shared with the first request — so import-time warm-up
+overlaps the browser loading the page. Every API request is logged with its
+latency and cache state (`[panel:<id>] GET /overview 346ms (miss)` then `0ms
+(hit)`), visible in `future panel logs`; `future panel check` prints the entry
+and first-backend latency in ms. The starters show the pattern: `system-monitor`
+answers in ~20 ms by reading GPU details from `ioreg` and letting the slow
+`system_profiler` refresh in the background; `token-usage` runs one 30-day
+SQLite scan at import (single-flight, shared with the first `/overview`) and
+derives every range from it, cached in the route and in `localStorage`.
+
 ## The settings switch
 
 Panels are off by default (`app_settings.panels_enabled = false`). Turning the
@@ -193,7 +205,7 @@ so the agent never offers a panel the user cannot open.
 ```text
 future panel list [--json]                 every panel, state, whether the service runs
 future panel new <id> --title "…"          scaffold (panel.json + page + server.ts stub)
-future panel check [<id>…] [--json]        manifest → entry HTTP → backend import → health
+future panel check [<id>…] [--json]        manifest → entry HTTP → backend import → health, with ms latencies
 future panel open <id> [--theme dark]      start/reuse the service, print a tokenised URL
 future panel pin|unpin <id>                top of the desktop list
 future panel rm <id> --yes                 delete the directory, data included
@@ -217,32 +229,71 @@ it.
 - The list: search over id/title/description, pinned section first, then by last
   opened, then by title. Cards are a fixed width so three panels read as three
   cards; each carries the icon, title, description and a "backend" mark, and a
-  broken panel says why instead of disappearing. Cards can be dragged to
-  reorder within a section or across the pinned boundary (drop on Pinned to pin,
-  back on the rest to unpin); dragging is disabled while a search narrows the
-  list.
-- The header has **Create panel**, which opens a new chat with the request
-  prefilled (`Create a panel that: ` / `请创建面板实现功能：`). Each card has
-  **Modify**, which opens the panel straight into the in-page modification
-  composer.
+  broken panel says why instead of disappearing. Pressing and holding a card
+  (past a small movement threshold) drags it: drop within a section to reorder,
+  across the boundary to pin or unpin; dragging is disabled while a search
+  narrows the list. Cards have no Modify button.
+- The list starts with a **Create panel** card (dashed border, first in the
+  card area), which opens a new chat with the request prefilled
+  (`Create a panel that: ` / `请创建面板实现功能：`). Searching narrows the list to
+  matching cards, so the create card steps out; the empty state has the same
+  entry.
+- **Keyboard.** While the Panels section is on screen it takes the bare keys
+  (rebindable in Settings → Keyboard shortcuts → "Panels page"): `←`/`→` move
+  the selected card in the list or switch to the previous/next panel while one
+  is open; `↩` opens the selected card; `f` toggles full screen; `Esc` steps back
+  one layer — out of full screen, out of the modify box, back to the list. While
+  a panel's frame has focus, its injected runtime forwards the keys to the app;
+  keys aimed at a field or a button stay with the control.
+- The panels view remembers whether it was left on the list or on one panel
+  (localStorage): switching to another section and clicking Panels returns to
+  the last-opened panel; Back to list makes the list the remembered state; a
+  panel removed from disk falls back to the list.
 - Opening fills the main column with the panel and a thin toolbar (Modify,
   close, title, reload, fullscreen, open in browser). The panel page fills that
   column edge to edge. The list keeps its query and scroll position behind it.
-- **Modify in the page.** The composer sits over the bottom of the panel, not
-  in a separate chat. While it is open the injected panel runtime switches to an
-  element picker: hovering outlines the element, clicking picks it and sends
-  its CSS selector and text to the app; the comment typed below is collected as
-  an annotation. The user can pick several elements, add a general request, then
-  Send to agent — the collected items become one message listing every element
-  and comment. Element text is what the user called out, so the prompt names
-  the element, not just a redraw.
-- Fullscreen takes the whole window: the rail and the app's chrome step aside
-  and the window goes native-fullscreen, so the OS title bar goes too. `Esc`
-  leaves, and so does closing the panel; a window the reader had already put in
-  native fullscreen themselves is left in it.
+- **Modify in the page.** The toolbar's Modify puts the injected panel runtime
+  into an element picker: hovering outlines the element, and clicking an element
+  opens a small comment box right beside it (inside a shadow root, so the
+  panel's own CSS cannot touch it; its colors and font are the app's resolved
+  theme tokens, pushed into the frame with the annotate message, so it follows
+  the current light/dark theme and palette rather than a fixed look). Add
+  appends the comment to the list below
+  and leaves the picker active for the next element. The bottom box also takes
+  general requests (Add) and pasted images (kept as attachments on the message,
+  up to four); Send to agent turns every element comment, general request and
+  image into one message. Element text is what the user called out, so the
+  prompt names the element, not just a redraw.
+- Fullscreen takes the whole window: the rail, the app's chrome and the
+  panel's own title bar step aside, and the window goes native-fullscreen, so
+  the OS title bar goes too. `Esc` leaves — from the app window or from inside
+  the focused panel (its runtime forwards the key) — and closing the panel also
+  leaves; a window the reader had already put in native fullscreen themselves
+  is left in it.
 - The list is polled every 5 s (plus window focus), because a panel appears
   because an agent wrote a directory — there is no event to listen to, and a
   scan is cheap.
+
+## Panel workspaces and the default model
+
+Every panel directory is also a Git repository and a FutureOS workspace
+(`~/.future/panels/<id>`): when a panel is installed or created the directory is
+`git init`-ed with an initial commit, and `.gitignore` keeps `data/` out of
+history.
+
+A message sent from the in-page modification composer runs in that panel's
+workspace: the first modification starts a conversation in it, later ones reuse
+the latest active conversation there. If that conversation has grown past 400
+display entries, a fresh conversation is started in the same workspace and the
+message goes to it. The conversation starts on the agent's default model
+(`defaultModel` in `~/.future/agent/settings.json`): pick it from the **Default
+model** dropdown at the top of Settings → Models (also `future config set
+defaultModel provider/model` and the TUI's model picker). A saved choice wins even
+when the platform catalogue declares its own default; only when nothing has
+been picked, or the saved choice is now unavailable or hidden, does the agent
+fall back to the platform-declared default and then the first available model.
+Changes an agent makes to a panel are therefore
+reviewable commits in that repository (`git diff` / `git log`).
 
 ## Security summary
 

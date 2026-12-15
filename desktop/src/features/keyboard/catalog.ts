@@ -35,7 +35,7 @@ import type { ShortcutScope } from "./scopes";
 import { formatBinding, parseBinding } from "../../lib/keybinding";
 
 /** Groups the settings page lists commands under. */
-export type CommandCategory = "chat" | "navigation" | "panels" | "terminal" | "vibe" | "palette" | "settings";
+export type CommandCategory = "chat" | "navigation" | "panels" | "terminal" | "vibe" | "panelview" | "palette" | "settings";
 
 export type { ShortcutScope };
 
@@ -118,7 +118,15 @@ export type CommandId
     | "vibe.zoom.scroll.up"
     | "vibe.zoom.scroll.down"
     | "vibe.menu"
-    | "vibe.home";
+    | "vibe.home"
+    // The Panels section: moving through the list or between open panels, and
+    // the panel page's own fullscreen toggle. Scoped, because its bare keys
+    // belong to the panel page only.
+    | "panels.next"
+    | "panels.previous"
+    | "panels.open"
+    | "panels.back"
+    | "panels.fullscreen";
 
 export interface CommandSpec {
   id: CommandId;
@@ -388,6 +396,18 @@ export const COMMANDS: readonly CommandSpec[] = [
   // the panel it is the panel's key and outside it is the app's. One feature, two
   // owners — which is what a scope is for, and why the two may share a key.
   { id: "vibe.help", category: "vibe", defaultBinding: "mod+slash", inTerminal: false, scope: "vibe" },
+  // ---- The Panels section --------------------------------------------------
+  //
+  // The cards and the open panel answer the bare keys: `←`/`→` walk the list
+  // (or switch panels while one is open), `↩` opens the selected card, `Esc`
+  // steps back (out of fullscreen, out of the modify box, to the list), and `f`
+  // toggles fullscreen. They live in `panelView`, a scope held only while the
+  // Panels section is on screen, so a bare key never leaves that section.
+  { id: "panels.next", category: "panelview", defaultBinding: "arrowright", inTerminal: false, repeat: true, scope: "panelView" },
+  { id: "panels.previous", category: "panelview", defaultBinding: "arrowleft", inTerminal: false, repeat: true, scope: "panelView" },
+  { id: "panels.open", category: "panelview", defaultBinding: "enter", inTerminal: false, scope: "panelView" },
+  { id: "panels.back", category: "panelview", defaultBinding: "escape", inTerminal: false, scope: "panelView" },
+  { id: "panels.fullscreen", category: "panelview", defaultBinding: "f", inTerminal: false, scope: "panelView" },
 ];
 
 /**
@@ -411,7 +431,7 @@ export interface CommandSection {
   startsCollapsed?: boolean;
 }
 
-export type CommandSectionId = "conversation" | "navigation" | "layout" | "search" | "vibe";
+export type CommandSectionId = "conversation" | "navigation" | "layout" | "search" | "vibe" | "panelview";
 
 /**
  * The page's blocks, most-used first.
@@ -429,6 +449,7 @@ export const SECTIONS: readonly CommandSection[] = [
   { id: "layout", categories: ["panels", "terminal"] },
   { id: "search", categories: ["palette", "settings"] },
   { id: "vibe", categories: ["vibe"], startsCollapsed: true },
+  { id: "panelview", categories: ["panelview"], startsCollapsed: true },
 ];
 
 /** Every category, in the order the sections list it. */

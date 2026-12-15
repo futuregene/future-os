@@ -297,6 +297,11 @@
   "models": {
     "searchPlaceholder": "Search models…",
     "pickerHint": "Turn a model on and it appears in the picker.",
+    "defaultModel": {
+      "title": "Default model",
+      "hint": "New conversations and panel conversations start on this model.",
+      "placeholder": "Choose a default model"
+    },
     "noModels": "No models loaded from the Agent. Make sure it's running and signed in.",
     "noMatch": "No matching models.",
     "modality": {
@@ -525,6 +530,16 @@
     "saving": "Saving…",
     "discard": "Discard changes",
     "cancel": "Keep editing"
+  },
+  "railNav": {
+    "title": "Sidebar navigation",
+    "description": "Choose which feature entries appear in the top-left navigation and in what order. New Chat always stays visible in the first position.",
+    "fixed": "Fixed",
+    "fixedDescription": "Always visible and kept in the first position",
+    "panelsRequires": "Shown only while Local panels are enabled in Settings",
+    "visible": "Show {{name}}",
+    "moveUp": "Move {{name}} up",
+    "moveDown": "Move {{name}} down"
   },
   "alerts": {
     "section": "Alerts"

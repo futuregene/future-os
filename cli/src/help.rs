@@ -1378,8 +1378,10 @@ Usage:
 
 With no ids it checks every panel. For each one: manifest validation, the
 static entry over HTTP, the backend module import, and the route table the
-backend exposes. Exits non-zero when any check fails, so it works as the
-acceptance step in an agent workflow."#;
+backend exposes. Entry and backend lines carry the first-response latency in
+milliseconds — treat it as a budget to hold down, not just a number to print.
+Exits non-zero when any check fails, so it works as the acceptance step in an
+agent workflow."#;
 
 pub const PANEL_OPEN_HELP: &str = r#"future panel open — URL for a panel
 

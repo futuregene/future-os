@@ -254,21 +254,50 @@ function cleanSessions(): void {
   }
 }
 
+const moduleFlights = new Map<string, Promise<Record<string, unknown>>>();
+
 async function loadPanel(id: string, manifest: PanelManifest): Promise<Record<string, unknown>> {
   const backend = manifest.backend ?? "server.ts";
   const file = resolve(join(HOME, id), backend);
   const info = await stat(file);
   const cached = modules.get(id);
   if (cached && cached.mtimeMs === info.mtimeMs) return cached.module;
-  // The mtime query busts the module cache on edit, which is how a panel picks
-  // up a changed backend without restarting the whole service. A reload also
-  // drops that panel's response cache, so a new route never answers with the
-  // old module's rendered bytes.
-  panelEpochs.set(id, (panelEpochs.get(id) ?? 0) + 1);
-  routeCaches.delete(id);
-  const module = (await import(`${pathToFileURL(file).href}?v=${info.mtimeMs}`)) as Record<string, unknown>;
-  modules.set(id, { mtimeMs: info.mtimeMs, module });
-  return module;
+  // One import per (panel, mtime), shared by the preload and by the first
+  // request that arrives while it is still loading. Without this, opening a
+  // panel would import the backend twice and run its warm-up twice.
+  const flightKey = `${id}:${info.mtimeMs}`;
+  const existing = moduleFlights.get(flightKey);
+  if (existing) return existing;
+  const flight = (async () => {
+    // The mtime query busts the module cache on edit, which is how a panel picks
+    // up a changed backend without restarting the whole service. A reload also
+    // drops that panel's response cache, so a new route never answers with the
+    // old module's rendered bytes.
+    panelEpochs.set(id, (panelEpochs.get(id) ?? 0) + 1);
+    routeCaches.delete(id);
+    const module = (await import(`${pathToFileURL(file).href}?v=${info.mtimeMs}`)) as Record<string, unknown>;
+    modules.set(id, { mtimeMs: info.mtimeMs, module });
+    return module;
+  })().finally(() => {
+    moduleFlights.delete(flightKey);
+  });
+  moduleFlights.set(flightKey, flight);
+  return flight;
+}
+
+/**
+ * Start loading a panel's backend as soon as it is opened (session minted or
+ * page requested), before the page's first `/api/` call. A backend that does
+ * its expensive work at import time (a warm-up query, a background probe) then
+ * overlaps with the browser loading the HTML and scripts instead of holding up
+ * the first request. Failures are logged once and do not fail the open: the
+ * request that needs the module will report the same error.
+ */
+function preloadPanel(id: string, manifest: PanelManifest): void {
+  if (!manifest.backend) return;
+  void loadPanel(id, manifest).catch((error: Error) => {
+    process.stderr.write(`[panel:${id}] preload failed: ${error.stack ?? error.message}\n`);
+  });
 }
 
 function isRouteDefinition(entry: unknown): entry is RouteDefinition {
@@ -490,36 +519,180 @@ const RUNTIME_JS = String.raw`(function () {
     api: function (path, init) { return original(base + path, withAuth(init)); }
   };
 
+  // The panel's frame is another origin, so keys pressed while it has focus
+  // never reach the app's window: Esc while fullscreen, the panel shortcut
+  // keys (f, left/right, Esc, Enter ...) and any app shortcut all have to be
+  // forwarded. The app re-dispatches them as real keydowns and its shortcut
+  // dispatcher decides what they mean.
+  //
+  // A key aimed at something the reader is typing into or operating (a field,
+  // a button, a link, a control, the focused element) stays with the page, so
+  // the panel's own widgets keep their keyboard. Escape is always forwarded.
+  function panelKeyStaysInPage(event) {
+    if (event.key === "Escape" || event.key === "Esc") return false;
+    var path = event.composedPath ? event.composedPath() : [event.target];
+    for (var i = 0; i < path.length; i++) {
+      var node = path[i];
+      if (!node || node.nodeType !== 1) continue;
+      if (node === document.body || node === document.documentElement) break;
+      var tag = node.tagName ? node.tagName.toLowerCase() : "";
+      if (tag === "input" || tag === "textarea" || tag === "select" || tag === "button" || tag === "a"
+        || tag === "video" || tag === "audio") return true;
+      if (node.isContentEditable) return true;
+      var editable = node.getAttribute && node.getAttribute("contenteditable");
+      if (editable === "" || editable === "true") return true;
+      var role = node.getAttribute && node.getAttribute("role");
+      if (role && /^(button|link|textbox|searchbox|slider|switch|combobox|menu|menuitem|tab|checkbox|radio)$/.test(role)) return true;
+      if (node.hasAttribute && node.hasAttribute("tabindex")) return true;
+    }
+    return false;
+  }
+  window.addEventListener("keydown", function (event) {
+    if (annotatePopoverOpen) return;
+    if (panelKeyStaysInPage(event)) return;
+    try {
+      window.parent.postMessage({
+        type: "future-panel:key",
+        key: event.key,
+        code: event.code,
+        altKey: event.altKey,
+        ctrlKey: event.ctrlKey,
+        metaKey: event.metaKey,
+        shiftKey: event.shiftKey,
+        repeat: event.repeat
+      }, "*");
+    } catch (error) {}
+  }, true);
+
   // Element annotation mode. The app cannot read this document (another
   // origin), so when its panel toolbar asks for "modify", this script runs the
-  // picker inside the page, draws the highlight, and posts the picked element's
-  // selector + text to the parent window. The parent keeps the composer UI.
+  // picker inside the page. Clicking an element opens a small comment box
+  // right beside it, in a shadow root so the panel's own CSS cannot touch it;
+  // adding a comment posts the selector, element text and comment to the
+  // parent, which keeps the collected list below its own composer.
   var annotateOn = false;
-  var annotateHoverNode = null;
-  var annotatePickNode = null;
-  var annotateLabelNode = null;
+  var annotatePopoverOpen = false;
   var annotateHostOrigin = "*";
+  var annotateLabels = {};
   var annotateHoverTarget = null;
   var annotatePickTarget = null;
+  var annotateShadowHost = null;
+  var annotateShadow = null;
+  var annotateHoverBox = null;
+  var annotatePickBox = null;
+  var annotateTag = null;
+  var annotatePopover = null;
+  var annotatePopInput = null;
+  var annotatePopSubmit = null;
+  var annotatePopCancel = null;
+  var annotatePopSelector = null;
+  // The app sends its resolved semantic color tokens so the comment box
+  // matches the app's current theme and palette instead of a fixed palette.
+  var annotatePaletteVars = {
+    surface: "--fp-surface",
+    surfaceSubtle: "--fp-surface-subtle",
+    ink: "--fp-ink",
+    inkMuted: "--fp-ink-muted",
+    line: "--fp-line",
+    accent: "--fp-accent",
+    accentFill: "--fp-accent-fill",
+    accentFillHover: "--fp-accent-fill-hover",
+    accentFillDisabled: "--fp-accent-fill-disabled",
+    focus: "--fp-focus",
+    warning: "--fp-warning",
+    shadowDialog: "--fp-shadow-dialog",
+    font: "--fp-font"
+  };
+  function annotateApplyPalette(palette) {
+    if (!annotateShadowHost || !palette || typeof palette !== "object") return;
+    for (var key in annotatePaletteVars) {
+      if (!Object.prototype.hasOwnProperty.call(annotatePaletteVars, key)) continue;
+      var value = palette[key];
+      if (typeof value === "string" && value.trim())
+        annotateShadowHost.style.setProperty(annotatePaletteVars[key], value.trim());
+    }
+  }
   function ensureAnnotateNodes() {
-    if (!annotateHoverNode) {
-      annotateHoverNode = document.createElement("div");
-      annotateHoverNode.setAttribute("data-future-panel-overlay", "hover");
-      annotateHoverNode.style.cssText = "position:fixed;pointer-events:none;z-index:2147483646;display:none;box-sizing:border-box;border:1px solid rgba(59,130,246,.95);background:rgba(59,130,246,.12);border-radius:4px;transition:left .05s linear,top .05s linear,width .05s linear,height .05s linear;";
-      document.documentElement.appendChild(annotateHoverNode);
-    }
-    if (!annotatePickNode) {
-      annotatePickNode = document.createElement("div");
-      annotatePickNode.setAttribute("data-future-panel-overlay", "selected");
-      annotatePickNode.style.cssText = "position:fixed;pointer-events:none;z-index:2147483647;display:none;box-sizing:border-box;border:2px solid #f59e0b;background:rgba(245,158,11,.08);border-radius:4px;";
-      document.documentElement.appendChild(annotatePickNode);
-    }
-    if (!annotateLabelNode) {
-      annotateLabelNode = document.createElement("div");
-      annotateLabelNode.setAttribute("data-future-panel-overlay", "label");
-      annotateLabelNode.style.cssText = "position:fixed;pointer-events:none;z-index:2147483647;display:none;padding:2px 6px;border-radius:4px;background:#111827;color:#ffffff;font:11px/1.4 -apple-system,BlinkMacSystemFont,sans-serif;white-space:nowrap;max-width:340px;overflow:hidden;text-overflow:ellipsis;";
-      document.documentElement.appendChild(annotateLabelNode);
-    }
+    if (annotateShadowHost) return;
+    annotateShadowHost = document.createElement("div");
+    annotateShadowHost.setAttribute("data-future-panel-overlay", "root");
+    annotateShadowHost.style.cssText = "position:fixed;inset:0;z-index:2147483647;pointer-events:none;";
+    if (window.futurePanel && window.futurePanel.theme === "dark")
+      annotateShadowHost.className = "theme-dark";
+    annotateShadow = annotateShadowHost.attachShadow({ mode: "open" });
+    var style = document.createElement("style");
+    style.textContent = [
+      // Light/dark fallback (the app's default futureos palette). When the
+      // app sends its resolved tokens, they arrive as inline --fp-* values on
+      // the host and win over both blocks.
+      ":host { all: initial; --fp-surface: #ffffff; --fp-surface-subtle: #f1f4f8; --fp-ink: #172033; --fp-ink-muted: #818c9f; --fp-line: #d9dee7; --fp-accent: #2563eb; --fp-accent-fill: #2563eb; --fp-accent-fill-hover: #1d4ed8; --fp-accent-fill-disabled: #bfdbfe; --fp-focus: #93c5fd; --fp-warning: #b45309; --fp-shadow-dialog: 0 24px 60px rgba(15, 23, 42, 0.18); --fp-font: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; }",
+      ":host(.theme-dark) { --fp-surface: #161b22; --fp-surface-subtle: #1d232c; --fp-ink: #e6ebf2; --fp-ink-muted: #78828f; --fp-line: #2b333d; --fp-accent: #60a5fa; --fp-accent-fill: #2563eb; --fp-accent-fill-hover: #1d4ed8; --fp-accent-fill-disabled: #1e3a5f; --fp-focus: #3b82f6; --fp-warning: #fbbf24; --fp-shadow-dialog: 0 24px 60px rgba(0, 0, 0, 0.55); }",
+      ".box, .tag, .pop { box-sizing: border-box; font-family: var(--fp-font); }",
+      ".box { position: fixed; pointer-events: none; display: none; border-radius: 4px; }",
+      ".hover { border: 1px solid var(--fp-accent); background: color-mix(in srgb, var(--fp-accent) 12%, transparent); z-index: 1; }",
+      ".pick { border: 2px solid var(--fp-warning); background: color-mix(in srgb, var(--fp-warning) 10%, transparent); z-index: 2; }",
+      ".tag { position: fixed; pointer-events: none; display: none; padding: 2px 6px; border-radius: 4px; background: var(--fp-ink); color: var(--fp-surface); font-size: 11px; line-height: 1.4; white-space: nowrap; max-width: 340px; overflow: hidden; text-overflow: ellipsis; z-index: 3; }",
+      ".pop { position: fixed; display: none; width: 340px; max-width: calc(100vw - 16px); padding: 8px; border-radius: 10px; border: 1px solid var(--fp-line); background: var(--fp-surface); color: var(--fp-ink); box-shadow: var(--fp-shadow-dialog); font-size: 12px; line-height: 1.4; pointer-events: auto; z-index: 4; }",
+      ".sel { font: 10px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--fp-ink-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-bottom: 6px; }",
+      "textarea { display: block; box-sizing: border-box; width: 100%; min-height: 58px; resize: vertical; border: 1px solid var(--fp-line); border-radius: 6px; padding: 6px 8px; font: inherit; color: var(--fp-ink); background: var(--fp-surface); outline: none; }",
+      "textarea::placeholder { color: var(--fp-ink-muted); }",
+      "textarea:focus { border-color: var(--fp-accent); box-shadow: 0 0 0 2px var(--fp-focus); }",
+      ".row { display: flex; justify-content: flex-end; gap: 6px; margin-top: 6px; }",
+      "button { border: 1px solid var(--fp-line); background: var(--fp-surface); color: var(--fp-ink); border-radius: 6px; padding: 3px 10px; font: inherit; cursor: pointer; }",
+      "button:hover { background: var(--fp-surface-subtle); }",
+      "button.primary { background: var(--fp-accent-fill); border-color: var(--fp-accent-fill); color: #ffffff; }",
+      "button.primary:hover { background: var(--fp-accent-fill-hover); border-color: var(--fp-accent-fill-hover); }",
+      "button.primary:disabled { background: var(--fp-accent-fill-disabled); border-color: var(--fp-accent-fill-disabled); color: var(--fp-accent-fill-hover); opacity: .5; cursor: default; }"
+    ].join("\n");
+    annotateShadow.appendChild(style);
+    annotateHoverBox = document.createElement("div");
+    annotateHoverBox.className = "box hover";
+    annotateShadow.appendChild(annotateHoverBox);
+    annotatePickBox = document.createElement("div");
+    annotatePickBox.className = "box pick";
+    annotateShadow.appendChild(annotatePickBox);
+    annotateTag = document.createElement("div");
+    annotateTag.className = "tag";
+    annotateShadow.appendChild(annotateTag);
+    annotatePopover = document.createElement("div");
+    annotatePopover.className = "pop";
+    var sel = document.createElement("div");
+    sel.className = "sel";
+    annotatePopSelector = sel;
+    annotatePopover.appendChild(sel);
+    annotatePopInput = document.createElement("textarea");
+    annotatePopInput.rows = 3;
+    annotatePopover.appendChild(annotatePopInput);
+    var row = document.createElement("div");
+    row.className = "row";
+    annotatePopCancel = document.createElement("button");
+    annotatePopCancel.type = "button";
+    annotatePopSubmit = document.createElement("button");
+    annotatePopSubmit.type = "button";
+    annotatePopSubmit.className = "primary";
+    row.appendChild(annotatePopCancel);
+    row.appendChild(annotatePopSubmit);
+    annotatePopover.appendChild(row);
+    annotateShadow.appendChild(annotatePopover);
+    annotatePopInput.addEventListener("input", function () {
+      annotatePopSubmit.disabled = !annotatePopInput.value.trim();
+    });
+    annotatePopInput.addEventListener("keydown", function (event) {
+      if (event.key === "Escape" || event.key === "Esc") {
+        event.preventDefault();
+        event.stopPropagation();
+        if (event.stopImmediatePropagation) event.stopImmediatePropagation();
+        annotateClosePopover();
+        return;
+      }
+      if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+        event.preventDefault();
+        annotateSubmit();
+      }
+    });
+    annotatePopSubmit.addEventListener("click", annotateSubmit);
+    annotatePopCancel.addEventListener("click", annotateClosePopover);
+    document.documentElement.appendChild(annotateShadowHost);
   }
   function annotateCssEscape(value) {
     return String(value).replace(/[^a-zA-Z0-9_-]/g, "\\$&");
@@ -562,7 +735,7 @@ const RUNTIME_JS = String.raw`(function () {
     if (!text) text = el.getAttribute("aria-label") || el.getAttribute("title") || "";
     return text.slice(0, 80);
   }
-  function annotatePlace(node, target) {
+  function annotatePlaceBox(node, target) {
     if (!node) return;
     if (!annotateOn || !target) { node.style.display = "none"; return; }
     var rect = target.getBoundingClientRect();
@@ -573,46 +746,121 @@ const RUNTIME_JS = String.raw`(function () {
     node.style.width = rect.width + "px";
     node.style.height = rect.height + "px";
   }
+  function annotatePlacePopover() {
+    if (!annotatePopover || !annotatePickTarget) return;
+    var rect = annotatePickTarget.getBoundingClientRect();
+    annotatePopover.style.visibility = "hidden";
+    annotatePopover.style.display = "block";
+    var width = annotatePopover.offsetWidth;
+    var height = annotatePopover.offsetHeight;
+    var left = Math.min(Math.max(8, rect.left), Math.max(8, window.innerWidth - width - 8));
+    var top = rect.bottom + 8;
+    if (top + height > window.innerHeight - 8) top = rect.top - height - 8;
+    if (top < 8) top = 8;
+    annotatePopover.style.left = left + "px";
+    annotatePopover.style.top = top + "px";
+    annotatePopover.style.visibility = "visible";
+    if (annotatePopSelector) annotatePopSelector.textContent = annotateSelector(annotatePickTarget);
+  }
   function annotateRefresh() {
-    if (!annotateOn) return;
-    annotatePlace(annotateHoverNode, annotateHoverTarget);
-    annotatePlace(annotatePickNode, annotatePickTarget);
-    if (annotateLabelNode && annotatePickTarget) {
+    if (!annotateOn) {
+      // Nothing may stay on screen once annotation mode is off: a stale
+      // pick box would read as "this element is still selected".
+      if (annotateHoverBox) annotateHoverBox.style.display = "none";
+      if (annotatePickBox) annotatePickBox.style.display = "none";
+      if (annotateTag) annotateTag.style.display = "none";
+      if (annotatePopover) annotatePopover.style.display = "none";
+      return;
+    }
+    if (annotatePopoverOpen && annotatePickTarget) {
+      if (annotateHoverBox) annotateHoverBox.style.display = "none";
+      annotatePlaceBox(annotatePickBox, annotatePickTarget);
+      annotatePlacePopover();
+    } else {
+      annotatePlaceBox(annotateHoverBox, annotateHoverTarget);
+      annotatePlaceBox(annotatePickBox, annotatePickTarget);
+      if (annotatePopover) annotatePopover.style.display = "none";
+    }
+    if (annotateTag && annotatePickTarget) {
       var rect = annotatePickTarget.getBoundingClientRect();
-      annotateLabelNode.textContent = annotateSelector(annotatePickTarget);
-      annotateLabelNode.style.display = "block";
-      annotateLabelNode.style.left = Math.max(4, rect.left) + "px";
-      annotateLabelNode.style.top = Math.max(4, rect.top - 22) + "px";
-    } else if (annotateLabelNode) {
-      annotateLabelNode.style.display = "none";
+      annotateTag.textContent = annotateSelector(annotatePickTarget);
+      annotateTag.style.display = "block";
+      annotateTag.style.left = Math.max(4, rect.left) + "px";
+      annotateTag.style.top = Math.max(4, rect.top - 22) + "px";
+    } else if (annotateTag) {
+      annotateTag.style.display = "none";
     }
   }
+  function annotateInOverlay(event) {
+    var path = event.composedPath ? event.composedPath() : [];
+    return annotateShadowHost ? path.indexOf(annotateShadowHost) >= 0 || event.target === annotateShadowHost : false;
+  }
   function annotateMove(event) {
-    if (!annotateOn) return;
+    if (!annotateOn || annotatePopoverOpen) return;
+    if (annotateInOverlay(event)) return;
     var el = event.target;
-    if (!el || el.nodeType !== 1 || el.getAttribute("data-future-panel-overlay")) return;
+    if (!el || el.nodeType !== 1) return;
     if (el === annotateHoverTarget) return;
     annotateHoverTarget = el;
     annotateRefresh();
   }
   function annotateLeave() {
     annotateHoverTarget = null;
-    if (annotateHoverNode) annotateHoverNode.style.display = "none";
+    if (annotateHoverBox) annotateHoverBox.style.display = "none";
+  }
+  function annotateOpenPopover(el) {
+    ensureAnnotateNodes();
+    annotatePickTarget = el;
+    annotatePopoverOpen = true;
+    annotateHoverTarget = null;
+    if (annotateHoverBox) annotateHoverBox.style.display = "none";
+    annotatePopInput.value = "";
+    annotatePopSubmit.disabled = true;
+    annotatePopInput.placeholder = annotateLabels.placeholder || "Describe the change for this element";
+    annotatePopSubmit.textContent = annotateLabels.add || "Add";
+    annotatePopCancel.textContent = annotateLabels.cancel || "Cancel";
+    annotateRefresh();
+    try { annotatePopInput.focus(); } catch (error) {}
+  }
+  function annotateClosePopover() {
+    annotatePopoverOpen = false;
+    if (annotatePopover) annotatePopover.style.display = "none";
+    annotatePickTarget = null;
+    if (annotateTag) annotateTag.style.display = "none";
+    if (annotatePickBox) annotatePickBox.style.display = "none";
+    if (annotateHoverBox) annotateHoverBox.style.display = "none";
+  }
+  function annotateSubmit() {
+    if (!annotatePopoverOpen || !annotatePickTarget) return;
+    var comment = (annotatePopInput.value || "").trim();
+    if (!comment) return;
+    var selector = annotateSelector(annotatePickTarget);
+    var text = annotateText(annotatePickTarget);
+    window.parent.postMessage({
+      type: "future-panel:comment",
+      selector: selector,
+      text: text,
+      comment: comment
+    }, annotateHostOrigin);
+    annotateClosePopover();
   }
   function annotateClick(event) {
     if (!annotateOn) return;
+    if (annotateInOverlay(event)) return;
     event.preventDefault();
     event.stopPropagation();
     if (event.stopImmediatePropagation) event.stopImmediatePropagation();
     var el = event.target;
-    if (!el || el.nodeType !== 1 || el.getAttribute("data-future-panel-overlay")) return;
-    annotatePickTarget = el;
-    annotateRefresh();
-    window.parent.postMessage({
-      type: "future-panel:element",
-      selector: annotateSelector(el),
-      text: annotateText(el)
-    }, annotateHostOrigin);
+    if (!el || el.nodeType !== 1) return;
+    annotateOpenPopover(el);
+  }
+  function annotateKeydown(event) {
+    if (event.key !== "Escape" && event.key !== "Esc") return;
+    if (!annotatePopoverOpen) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.stopImmediatePropagation) event.stopImmediatePropagation();
+    annotateClosePopover();
   }
   function annotateScroll() {
     if (annotateOn) annotateRefresh();
@@ -628,6 +876,7 @@ const RUNTIME_JS = String.raw`(function () {
       document.addEventListener("mousemove", annotateMove, true);
       document.addEventListener("click", annotateClick, true);
       document.addEventListener("mouseleave", annotateLeave, true);
+      document.addEventListener("keydown", annotateKeydown, true);
       window.addEventListener("scroll", annotateScroll, true);
       window.addEventListener("resize", annotateScroll, true);
       document.documentElement.style.cursor = "crosshair";
@@ -635,13 +884,12 @@ const RUNTIME_JS = String.raw`(function () {
       document.removeEventListener("mousemove", annotateMove, true);
       document.removeEventListener("click", annotateClick, true);
       document.removeEventListener("mouseleave", annotateLeave, true);
+      document.removeEventListener("keydown", annotateKeydown, true);
       window.removeEventListener("scroll", annotateScroll, true);
       window.removeEventListener("resize", annotateScroll, true);
       document.documentElement.style.cursor = "";
       annotateHoverTarget = null;
-      annotatePickTarget = null;
-      annotateRefresh();
-      if (annotateLabelNode) annotateLabelNode.style.display = "none";
+      annotateClosePopover();
     }
   }
   window.addEventListener("message", function (event) {
@@ -649,13 +897,14 @@ const RUNTIME_JS = String.raw`(function () {
     var data = event.data || {};
     if (data.type === "future-panel:annotate") {
       annotateHostOrigin = event.origin && event.origin !== "null" ? event.origin : "*";
+      ensureAnnotateNodes();
+      annotateApplyPalette(data.palette);
+      if (data.labels && typeof data.labels === "object") annotateLabels = data.labels;
       setAnnotate(Boolean(data.enabled));
     } else if (data.type === "future-panel:clear-selection") {
-      annotatePickTarget = null;
-      annotateRefresh();
+      annotateClosePopover();
     }
   });
-
   if (!token) document.documentElement.setAttribute("data-panel-auth", "missing");
 })();`;
 
@@ -694,6 +943,25 @@ async function servePanel(req: IncomingMessage, res: ServerResponse, id: string,
 }
 
 async function handleApi(
+  req: IncomingMessage,
+  res: ServerResponse,
+  id: string,
+  manifest: PanelManifest,
+  apiPath: string,
+): Promise<void> {
+  const started = Date.now();
+  try {
+    await handleApiInner(req, res, id, manifest, apiPath);
+  } finally {
+    const cache = res.getHeader("X-Panel-Cache");
+    const method = (req.method ?? "GET").toUpperCase();
+    process.stderr.write(
+      `[panel:${id}] ${method} ${apiPath || "/"} ${Date.now() - started}ms${cache ? ` (${String(cache)})` : ""}\n`,
+    );
+  }
+}
+
+async function handleApiInner(
   req: IncomingMessage,
   res: ServerResponse,
   id: string,
@@ -825,6 +1093,7 @@ async function serveStatic(
     return;
   }
   const type = MIME[extname(real).toLowerCase()] ?? "application/octet-stream";
+  if (type.startsWith("text/html")) preloadPanel(id, manifest);
   const etag = `W/"${info.mtimeMs}-${info.size}"`;
   if (req.headers["if-none-match"] === etag) {
     res.statusCode = 304;
@@ -911,6 +1180,8 @@ async function handleControl(req: IncomingMessage, res: ServerResponse, pathname
       const expires = Date.now() + SESSION_TTL_MS;
       sessions.set(token, { panel: id, expires });
       json(res, 200, { token, expiresAt: expires });
+      const manifest = await readManifest(id);
+      if (manifest) preloadPanel(id, manifest);
     } catch (error) {
       json(res, 400, { error: (error as Error).message });
     }

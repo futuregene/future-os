@@ -1314,6 +1314,8 @@ mod gui {
                 panels_doctor,
                 panels_setup_status,
                 panels_apply_enabled,
+                panels_ensure_workspace,
+                panels_thread_context,
                 list_installed_skills,
                 list_available_skills,
                 get_skill_guide,

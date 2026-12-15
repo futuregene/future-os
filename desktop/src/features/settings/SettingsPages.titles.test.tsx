@@ -69,12 +69,20 @@ it("keeps the completion bell with this machine's own preferences", async () => 
   try {
     await page.render();
     // It plays on this machine and no paired phone offers it, so it is a local
-    // preference — the same page as language, theme and text size.
+    // preference — the same page as language, theme and text size. The sidebar
+    // navigation switches share this page and sit above the alerts section.
     const rows = [...page.container.querySelectorAll("[role=switch]")];
-    expect(rows.map(row => row.getAttribute("aria-label"))).toEqual(["Completion bell"]);
+    expect(rows.map(row => row.getAttribute("aria-label"))).toEqual([
+      "Show Models",
+      "Show Skills",
+      "Show Scheduled tasks",
+      "Show Panels",
+      "Show Remote",
+      "Completion bell",
+    ]);
     expect(page.container.textContent).toContain("Alerts");
     expect(DEFAULT_APP_SETTINGS.bellOnComplete).toBe(true);
-    await act(async () => page.container.querySelector<HTMLButtonElement>("[role=switch]")!.click());
+    await act(async () => page.container.querySelector<HTMLButtonElement>("[role=switch][aria-label='Completion bell']")!.click());
     expect(onToggle).toHaveBeenCalledExactlyOnceWith(false);
   }
   finally {

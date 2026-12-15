@@ -12,7 +12,7 @@
 
 use serde::Serialize;
 
-use super::{defaults, manifest, server, skill};
+use super::{defaults, manifest, server, skill, workspace};
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -49,6 +49,10 @@ pub fn apply_enabled(enabled: bool) -> Result<PanelsSetupStatus, String> {
     if enabled {
         skill::install_skill().map_err(|error| error.to_string())?;
         defaults::install_missing().map_err(|error| error.to_string())?;
+        // Every panel is also a Git-backed workspace for its own conversation.
+        // Best effort: a panel without a repo still opens, and the next launch
+        // (or modification) retries.
+        workspace::ensure_all();
         // A panel created while the service was running is picked up by the
         // next snapshot; nothing to restart here.
     } else {

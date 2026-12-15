@@ -4,13 +4,16 @@
 //! this module is discovery, scaffolding and the supervisor. The HTTP runtime and
 //! its contract are documented in `runtime/main.ts` and `docs/guide/panels.md`.
 
+pub mod conversation;
 pub mod defaults;
+pub mod git;
 pub mod manifest;
 pub mod runtime;
 pub mod server;
 pub mod setup;
 pub mod skill;
 pub mod state;
+pub mod workspace;
 
 use std::path::Path;
 
@@ -42,6 +45,23 @@ pub fn list() -> PanelsSnapshot {
         }
     };
     panels = state::applied(panels, &state);
+    // Existing panels created before panels were Git-managed (or by a version
+    // that did not initialise them) get their repository on the first scan.
+    // Best effort: an init failure is logged and never hides a panel.
+    for panel in &panels {
+        if panel.status == PanelStatus::Invalid {
+            continue;
+        }
+        let dir = manifest::panel_dir(&root, &panel.id);
+        if let Err(git_error) = git::ensure_repo(&dir) {
+            tracing::warn!(
+                event = "panel_git_init_failed",
+                panel = %panel.id,
+                %git_error,
+                "FutureOS: could not initialise the panel Git repository"
+            );
+        }
+    }
     let mut server_running = false;
     if let Some(health) = server::running_health() {
         match health {
@@ -141,6 +161,14 @@ pub fn create(
     write(&dir.join("app.js"), runtime::TEMPLATE_APP_JS)?;
     write(&dir.join("style.css"), runtime::TEMPLATE_STYLE_CSS)?;
     write(&dir.join("server.ts"), runtime::TEMPLATE_SERVER_TS)?;
+    if let Err(error) = git::ensure_repo(&dir) {
+        tracing::warn!(
+            event = "panel_git_init_failed",
+            panel = id,
+            %error,
+            "FutureOS: could not initialise the new panel's Git repository"
+        );
+    }
     Ok(dir)
 }
 
@@ -163,7 +191,15 @@ pub struct CheckReport {
     pub id: String,
     pub ok: bool,
     pub entry_status: Option<u16>,
+    /// First-response latency of the entry request, wall clock on the client
+    /// side of the loopback call — the same thing a browser pays when opening
+    /// the panel. The runtime preloads the backend when the session is minted,
+    /// so this is also the request that overlaps with the startup work.
+    pub entry_ms: Option<u64>,
     pub backend_status: Option<u16>,
+    /// Latency of the first backend request (`/api/__health`), covering the
+    /// module import when the preload has not finished yet.
+    pub backend_ms: Option<u64>,
     pub routes: Vec<String>,
     pub error: Option<String>,
 }
@@ -176,7 +212,9 @@ pub fn check(id: &str) -> CheckReport {
         id: id.to_string(),
         ok: false,
         entry_status: None,
+        entry_ms: None,
         backend_status: None,
+        backend_ms: None,
         routes: Vec::new(),
         error: None,
     };
@@ -194,19 +232,23 @@ pub fn check(id: &str) -> CheckReport {
     let (_, started_here) = started;
     let result = (|| -> Result<(), String> {
         let (base, session) = server::session(id)?;
+        let entry_started = std::time::Instant::now();
         let entry = server::request("GET", &format!("{base}/p/{id}/"), &[], None)?;
+        report.entry_ms = Some(entry_started.elapsed().as_millis() as u64);
         report.entry_status = Some(entry.status);
         if !(200..300).contains(&entry.status) {
             return Err(format!("entry returned {}", entry.status));
         }
         let manifest = manifest::load(&root, id)?;
         if manifest.backend.is_some() {
+            let backend_started = std::time::Instant::now();
             let response = server::request(
                 "GET",
                 &format!("{base}/p/{id}/api/__health"),
                 &[("authorization", &format!("Bearer {session}"))],
                 None,
             )?;
+            report.backend_ms = Some(backend_started.elapsed().as_millis() as u64);
             report.backend_status = Some(response.status);
             let value = response
                 .json()

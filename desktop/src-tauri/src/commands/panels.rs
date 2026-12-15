@@ -47,6 +47,28 @@ pub async fn panels_doctor() -> Result<future_host::panels::server::Doctor, AppE
     blocking(future_host::panels::server::doctor).await
 }
 
+/// The workspace behind one panel: the panel directory as a Git repository and a
+/// user workspace row keyed by its path. Creates either when missing.
+#[tauri::command]
+pub async fn panels_ensure_workspace(
+    id: String,
+) -> Result<future_host::store::WorkspaceRecord, AppError> {
+    blocking(move || future_host::panels::workspace::ensure_workspace(&id))
+        .await?
+        .map_err(AppError::from)
+}
+
+/// How full a panel conversation's context is — the caller reuses the thread
+/// unless `tooLong` asks for a fresh conversation in the same workspace.
+#[tauri::command]
+pub async fn panels_thread_context(
+    thread_id: String,
+) -> Result<future_host::panels::conversation::PanelThreadContext, AppError> {
+    future_host::panels::conversation::thread_context(&thread_id)
+        .await
+        .map_err(AppError::from)
+}
+
 /// What enabling panels has put on disk right now: runtime available, skill
 /// installed, starter panels present. Read-only — never starts the service.
 #[tauri::command]

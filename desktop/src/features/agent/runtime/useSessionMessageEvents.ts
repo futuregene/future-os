@@ -88,6 +88,17 @@ export function useSessionMessageEvents({ threadId, agentSessionId, isRunActive,
         // compaction, which has no active run bubble to host its status.
         if (isRunActive || attachedRef.current)
           return;
+        // The phase is recorded on the event itself, so a run-scoped compaction
+        // replayed while the view attaches mid-run (before the async run-status
+        // read flips `isRunActive`) still belongs to the live bubble. Appending
+        // it here put a standalone divider below the reply and stole
+        // `ensureLiveReply`'s trailing-assistant slot.
+        const phase
+          = typeof detail.payload.phase === "string"
+            ? detail.payload.phase
+            : undefined;
+        if (phase === "pre_turn" || phase === "mid_turn")
+          return;
         const operationId
           = typeof detail.payload.operation_id === "string"
             ? detail.payload.operation_id

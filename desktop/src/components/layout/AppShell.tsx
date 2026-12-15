@@ -1,3 +1,4 @@
+import type { MessageAttachment } from "@future-os/thread-projection";
 import type { ChoiceAnswer, ChoiceCardQuestion } from "../../features/agent/composer/choiceAnswer";
 import type { ApprovalChipTier } from "../../features/agent/composer/ComposerControls";
 import type { PaletteCommand, PaletteTarget } from "../../features/palette/paletteItems";
@@ -26,6 +27,7 @@ import { useShortcutDispatcher } from "../../features/keyboard/useDispatcher";
 import { ChoiceCardsProvider } from "../../features/markdown/ChoiceCardsContext";
 import { CommandPalette } from "../../features/palette/CommandPalette";
 import { ShortcutCheatSheet } from "../../features/palette/ShortcutCheatSheet";
+import { ensurePanelWorkspace, panelThreadContext } from "../../features/panels/panelsClient";
 import { usePanels } from "../../features/panels/usePanels";
 import { usePanelsSetup } from "../../features/panels/usePanelsSetup";
 import { DeviceChoiceDialog } from "../../features/remote-peer/DeviceChoiceDialog";
@@ -60,7 +62,7 @@ import { TerminalToggleButton } from "../../features/terminal/TerminalToggleButt
 import { useTerminalPanel } from "../../features/terminal/useTerminalPanel";
 import { exitNativeFullscreen } from "../../features/vibe/fullscreen";
 import { VibeStage } from "../../features/vibe/VibeStage";
-import { applyThreadApprovalTier, callableModelOptions, defaultAgentModelId, defaultModelOption, modelKey, modelOption, readLastUsedModel, resolveInitialModelId } from "../../integrations/agent/agentClient";
+import { applyThreadApprovalTier, callableModelOptions, defaultAgentModelId, defaultModelOption, modelKey, modelOption, modelThinkingLevel, readLastUsedModel, resolveInitialModelId } from "../../integrations/agent/agentClient";
 import { installAgentEventListener, revalidateAgentState } from "../../integrations/agent/agentStateCache";
 import { getFutureEnvironment } from "../../integrations/agent/providers";
 import { refreshSkills } from "../../integrations/skills/skillsClient";
@@ -70,6 +72,7 @@ import {
   archiveWorkspace,
   createWorkspace,
   listActiveThreads,
+  listThreads,
   markThreadOpened,
   pinThread,
   pinWorkspace,
@@ -837,6 +840,7 @@ function ReadyAppShell({
   const {
     pendingPrompt,
     startNewConversation,
+    stagePromptForThread,
     consumePendingPrompt,
   } = useNewConversation({
     refreshStore,
@@ -1243,15 +1247,64 @@ function ReadyAppShell({
     handleOpenNewChat();
   }
 
-  // Panels page in-page modification composer: send the collected element
-  // annotations as carried by the panel frame's own message.
-  function handleSendPanelModify(content: string) {
-    return startNewConversation({
-      content,
-      mode: "chat",
-      modelId: selectedModelId || defaultAgentModelId,
-      thinkingLevel: selectedThinkingLevel,
-    });
+  // Panels page in-page modification composer: a panel's directory is its
+  // workspace (a Git repo) and its conversation lives in it. Reuse that
+  // conversation unless its context has grown too long — then open a fresh one
+  // in the same workspace. New conversations start on the default model chosen
+  // in Settings (or the platform/agent default when none is chosen).
+  async function handleSendPanelModify(panelId: string, content: string, attachments?: MessageAttachment[]) {
+    let prepared: { workspace: StoredWorkspace; reusable: StoredThread | null } | null = null;
+    try {
+      const workspace = await ensurePanelWorkspace(panelId);
+      const candidates = (await listThreads())
+        .filter(thread =>
+          thread.workspaceId === workspace.id
+          && thread.status === "active"
+          && !thread.archivedAt,
+        )
+        .sort((left, right) =>
+          (right.lastMessageAt ?? right.updatedAt ?? right.createdAt)
+          - (left.lastMessageAt ?? left.updatedAt ?? left.createdAt),
+        );
+      const latest = candidates[0];
+      const context = latest ? await panelThreadContext(latest.id) : null;
+      prepared = { workspace, reusable: latest && context && !context.tooLong ? latest : null };
+    }
+    catch (error) {
+      emitFutureEvent("toast", {
+        message: tPanels("modifyFailed", { error: errorMessage(error) }),
+        tone: "error",
+      });
+      return;
+    }
+    if (prepared.reusable) {
+      handleSelectThread(prepared.reusable);
+      stagePromptForThread(prepared.reusable.id, content, attachments);
+      return;
+    }
+    const modelId = (defaultModel ? modelKey(defaultModel) : "")
+      || selectedModelId
+      || defaultAgentModelId;
+    const thinkingLevel = modelId === selectedModelId
+      ? selectedThinkingLevel
+      : modelThinkingLevel(modelId, visibleModelOptions);
+    try {
+      await startNewConversation({
+        content,
+        ...(attachments && attachments.length > 0 ? { attachments } : {}),
+        mode: "workspace",
+        workspace: {
+          id: prepared.workspace.id,
+          label: prepared.workspace.name,
+          path: prepared.workspace.path,
+        },
+        modelId,
+        thinkingLevel,
+      });
+    }
+    catch {
+      // startNewConversation already reported the failure.
+    }
   }
 
   /**
