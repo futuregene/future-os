@@ -240,7 +240,8 @@
       "permission": "权限",
       "reply": "回复",
       "storage": "存储",
-      "skills": "技能"
+      "skills": "技能",
+      "panels": "面板"
     },
     "search": "搜索设置",
     "searchPlaceholder": "搜索设置",
@@ -524,5 +525,34 @@
   },
   "alerts": {
     "section": "提示"
+  },
+  "panels": {
+    "title": "本地面板",
+    "description": "本地小应用：用 HTML/JS 画界面、用 TypeScript 读数据，从左侧栏打开。默认关闭；开启后会安装 future-panel 技能与两个默认面板（系统资源、Token 消耗）。",
+    "statusTitle": "面板状态",
+    "loading": "正在读取状态…",
+    "error": "面板设置没有生效：{{message}}",
+    "runtime": {
+      "present": "{{kind}} {{version}}",
+      "missing": "未找到 Node.js 22.6+ 或 Bun",
+      "missingDescription": "没有运行时，带后端的面板无法加载。",
+      "install": "新建对话安装",
+      "program": "位置：{{program}}"
+    },
+    "skill": {
+      "title": "future-panel 技能",
+      "installed": "已安装：Agent 可以创建和修改面板",
+      "missing": "未安装"
+    },
+    "starters": {
+      "title": "默认面板",
+      "installed": "已安装 {{installed}} / {{total}} 个默认面板 · 共 {{count}} 个面板"
+    },
+    "recheck": {
+      "title": "重新检测",
+      "description": "重新探测运行时并读取技能与面板的状态",
+      "action": "重新检测",
+      "busy": "正在处理…"
+    }
   }
 }

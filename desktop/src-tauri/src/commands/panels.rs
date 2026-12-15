@@ -40,6 +40,30 @@ pub async fn panels_doctor() -> Result<future_host::panels::server::Doctor, AppE
     blocking(future_host::panels::server::doctor).await
 }
 
+/// What enabling panels has put on disk right now: runtime available, skill
+/// installed, starter panels present. Read-only — never starts the service.
+#[tauri::command]
+pub async fn panels_setup_status(
+    enabled: bool,
+) -> Result<future_host::panels::setup::PanelsSetupStatus, AppError> {
+    blocking(move || future_host::panels::setup::status(enabled)).await
+}
+
+/// Apply the panels switch: enabling installs the skill and the starter panels,
+/// disabling stops the service and removes the skill. The agent's skill cache is
+/// refreshed afterwards so the Skills page and the model see the change without
+/// an app restart.
+#[tauri::command]
+pub async fn panels_apply_enabled(
+    enabled: bool,
+) -> Result<future_host::panels::setup::PanelsSetupStatus, AppError> {
+    let status = blocking(move || future_host::panels::setup::apply_enabled(enabled))
+        .await?
+        .map_err(AppError::from)?;
+    let _ = future_host::application::skills::refresh_skills().await;
+    Ok(status)
+}
+
 /// Run one supervisor operation off the async runtime. The inner `Result` is
 /// the operation's own; the outer one only reports a panicked worker.
 async fn blocking<T, F>(operation: F) -> Result<T, AppError>

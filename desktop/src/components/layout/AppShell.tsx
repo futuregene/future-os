@@ -27,6 +27,7 @@ import { ChoiceCardsProvider } from "../../features/markdown/ChoiceCardsContext"
 import { CommandPalette } from "../../features/palette/CommandPalette";
 import { ShortcutCheatSheet } from "../../features/palette/ShortcutCheatSheet";
 import { usePanels } from "../../features/panels/usePanels";
+import { usePanelsSetup } from "../../features/panels/usePanelsSetup";
 import { DeviceChoiceDialog } from "../../features/remote-peer/DeviceChoiceDialog";
 import { PeerIconGlyph } from "../../features/remote-peer/PeerIconGlyph";
 import { peerBadgeText } from "../../features/remote-peer/peerIcons";
@@ -187,9 +188,6 @@ function ReadyAppShell({
   // its header reads "新对话" for the same reason.
   const { t: tAgent } = useTranslation("agent");
   const [section, setSection] = useState<ActivitySection>("chat");
-  // The rail's panel entry only exists when panels do, so the shell polls the
-  // list even while another section is showing.
-  const panels = usePanels();
   const [centerMode, setCenterMode] = useState<"thread" | "new-chat">("thread");
   /** The first-archive coachmark is on screen (one archive per installation). */
   const [archiveGuideVisible, setArchiveGuideVisible] = useState(false);
@@ -366,6 +364,29 @@ function ReadyAppShell({
     status: futureSessionStatus,
   } = useFutureAccount(initialAuth);
   const { appSettings, appSettingsReady, changeSettings } = useAppSettings(futureSessionStatus);
+  const { t: tPanels } = useTranslation("panels");
+  // The rail's panel entry follows the settings switch, and while panels are
+  // off the shell does not poll the directory at all.
+  const panels = usePanels(appSettings.panelsEnabled);
+  // Turning the switch on installs the skill and starter panels; with no
+  // TypeScript runtime the setup conversation is the next step, not an error
+  // dialog the user has to decode first.
+  const startPanelsRuntimeSetup = () => {
+    setSettingsOpen(false);
+    return handleStartCoachConversation(tPanels("runtime.setupPrompt"));
+  };
+  const panelsSetup = usePanelsSetup({
+    enabled: appSettings.panelsEnabled,
+    ready: appSettingsReady,
+    onApplied: () => panels.reload(),
+    onNeedsRuntime: startPanelsRuntimeSetup,
+  });
+  // Panels off: the surface is gone, so a shell parked on it has to leave
+  // rather than render a list nobody can open.
+  useEffect(() => {
+    if (!appSettings.panelsEnabled && section === "panels")
+      setSection("chat");
+  }, [appSettings.panelsEnabled, section]);
   // Startup defaults must never briefly expose commercial entries before the
   // persisted community preference has arrived.
   const communityEdition = !appSettingsReady || appSettings.communityEdition;
@@ -2047,7 +2068,7 @@ function ReadyAppShell({
   const activityRailProps = {
     active: section,
     activeThreadId,
-    panelCount: panels.snapshot?.panels.length ?? 0,
+    panelsEnabled: appSettings.panelsEnabled,
     remotePeers,
     remoteCatalogs,
     remoteSessionsRemaining,
@@ -2838,6 +2859,13 @@ function ReadyAppShell({
         <Suspense fallback={null}>
           <SettingsDialog
             appSettings={appSettings}
+            panelsSetup={{
+              status: panelsSetup.status,
+              busy: panelsSetup.busy,
+              error: panelsSetup.error,
+              onRecheck: panelsSetup.recheck,
+              onStartRuntimeSetup: startPanelsRuntimeSetup,
+            }}
             cachedUpdateStatus={cachedStatus}
             cachedUpdateCheckedAt={cachedCheckedAt}
             futureBalance={futureBalance}

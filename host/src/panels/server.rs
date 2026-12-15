@@ -132,6 +132,31 @@ fn probe(program: &Path) -> Option<String> {
     Some(if stdout.is_empty() { stderr } else { stdout })
 }
 
+fn exe(name: &str) -> String {
+    if cfg!(windows) {
+        format!("{name}.exe")
+    } else {
+        name.to_string()
+    }
+}
+
+/// The newest version directory under `parent`, resolved with `suffix` — how a
+/// version manager stores every Node release side by side
+/// (`~/.nvm/versions/node/v24.1.0/bin/node`). Names sort by version, so the
+/// last directory is the newest one the manager installed.
+fn newest_in(parent: &Path, suffix: &[&str]) -> Option<PathBuf> {
+    let mut dirs: Vec<PathBuf> = std::fs::read_dir(parent)
+        .ok()?
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter(|path| path.is_dir())
+        .collect();
+    dirs.sort();
+    dirs.into_iter()
+        .rev()
+        .map(|dir| suffix.iter().fold(dir, |path, part| path.join(part)))
+        .find(|path| path.is_file())
+}
+
 fn candidate_paths() -> Vec<PathBuf> {
     let mut candidates: Vec<PathBuf> = Vec::new();
     let mut push = |path: PathBuf| {
@@ -139,45 +164,80 @@ fn candidate_paths() -> Vec<PathBuf> {
             candidates.push(path);
         }
     };
+    for name in [exe("node"), exe("bun")] {
+        if let Some(path) = which(&name) {
+            push(path);
+        }
+    }
+    if let Some(home) = crate::home_dir().map(PathBuf::from) {
+        for path in [
+            home.join(".bun/bin").join(exe("bun")),
+            home.join(".volta/bin").join(exe("node")),
+            home.join(".asdf/shims").join(exe("node")),
+            home.join(".local/bin").join(exe("node")),
+            // Version managers: the desktop is long-lived and its PATH never
+            // sees a Node installed while it runs, so look inside them too.
+            home.join(".local/share/fnm/aliases/default/bin")
+                .join(exe("node")),
+            home.join("Library/Application Support/fnm/aliases/default/bin")
+                .join(exe("node")),
+        ] {
+            if path.is_file() {
+                push(path);
+            }
+        }
+        for (parent, suffix) in [
+            (".nvm/versions/node", ["bin", "node"]),
+            (".asdf/installs/nodejs", ["bin", "node"]),
+            (".local/share/mise/installs/node", ["bin", "node"]),
+        ] {
+            let suffix: Vec<String> = suffix.iter().map(|part| exe(part)).collect();
+            let suffix: Vec<&str> = suffix.iter().map(String::as_str).collect();
+            if let Some(path) = newest_in(&home.join(parent), &suffix) {
+                push(path);
+            }
+        }
+    }
     #[cfg(windows)]
     {
-        for name in ["node.exe", "bun.exe"] {
-            if let Some(path) = which(name) {
+        let mut roots: Vec<PathBuf> = Vec::new();
+        for var in ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"] {
+            if let Some(value) = std::env::var_os(var) {
+                roots.push(PathBuf::from(value));
+            }
+        }
+        for root in roots {
+            let path = root.join("nodejs").join("node.exe");
+            if path.is_file() {
+                push(path);
+            }
+        }
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            let path = PathBuf::from(local).join("Programs/nodejs/node.exe");
+            if path.is_file() {
+                push(path);
+            }
+        }
+        if let Some(appdata) = std::env::var_os("APPDATA") {
+            if let Some(path) = newest_in(&PathBuf::from(appdata).join("nvm"), &["node.exe"]) {
                 push(path);
             }
         }
     }
     #[cfg(not(windows))]
     {
-        for name in ["node", "bun"] {
-            if let Some(path) = which(name) {
-                push(path);
-            }
-        }
-    }
-    let home = crate::home_dir().map(PathBuf::from);
-    if let Some(home) = home {
         for path in [
-            home.join(".bun/bin/bun"),
-            home.join(".volta/bin/node"),
-            home.join(".asdf/shims/node"),
-            home.join(".local/bin/node"),
+            "/opt/homebrew/bin/node",
+            "/opt/homebrew/bin/bun",
+            "/usr/local/bin/node",
+            "/usr/local/bin/bun",
+            "/usr/bin/node",
+            "/home/linuxbrew/.linuxbrew/bin/node",
         ] {
+            let path = PathBuf::from(path);
             if path.is_file() {
                 push(path);
             }
-        }
-    }
-    for path in [
-        "/opt/homebrew/bin/node",
-        "/opt/homebrew/bin/bun",
-        "/usr/local/bin/node",
-        "/usr/local/bin/bun",
-        "/usr/bin/node",
-    ] {
-        let path = PathBuf::from(path);
-        if path.is_file() {
-            push(path);
         }
     }
     candidates
@@ -252,9 +312,15 @@ fn interpreter_from(program: PathBuf, version: String) -> Option<Interpreter> {
     if parsed < (22, 6, 0) {
         return None;
     }
-    // Node 22.6–23.5 needs the flag; 23.6+ strips types by default.
+    // Node 22.6–23.5 needs the strip-types flag; 23.6+ strips by default.
+    // `node:sqlite` was flag-gated until 23.4, so the panels that read a
+    // SQLite file need `--experimental-sqlite` on those early versions.
     let extra_args = if parsed < (23, 6, 0) {
-        vec!["--experimental-strip-types".to_string()]
+        let mut args = vec!["--experimental-strip-types".to_string()];
+        if parsed < (23, 4, 0) {
+            args.push("--experimental-sqlite".to_string());
+        }
+        args
     } else {
         Vec::new()
     };

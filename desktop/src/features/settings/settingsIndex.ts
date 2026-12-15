@@ -46,6 +46,7 @@ export const SETTINGS_ENTRIES: readonly SettingsEntry[] = [
   { labelKey: "dialog.tabs.models", tab: "models" },
   { labelKey: "autoUpgradeSkills.title", tab: "skills" },
   { labelKey: "skillRecommend.title", tab: "skills" },
+  { labelKey: "panels.title", tab: "panels" },
   // 账号
   { labelKey: "account.futureGene", tab: "account" },
   { labelKey: "account.subscription", tab: "account" },

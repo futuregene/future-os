@@ -2,7 +2,7 @@
   "_comment": "面板：左上角入口、面板列表、以及三个真实面板页。iframe 指向本机真实的面板服务（--dev-token dev），不是 mock 出来的页面；启动方式见 desktop/shot/mock/panels.ts 的注释。",
   "desktop": {
     "panels-entry": {
-      "note": "真实组件 · 桌面 · 深色。面板入口是侧边栏里的一行：排在「定时任务」之后、「远程」之前——面板是你会反复回来的地方，而它通常正是为这两者之一做的。只在有面板时出现。",
+      "note": "真实组件 · 桌面 · 深色。面板入口是侧边栏里的一行：排在「定时任务」之后、「远程」之前。入口只看设置里的开关（panelsEnabled），开启后即使一个面板都没有也在；关闭（默认）时不存在。",
       "url": "http://localhost:5299/shot/?lang=zh&thread=th_review&theme=dark&panels=1",
       "width": 1440,
       "height": 900,
@@ -42,7 +42,7 @@
       ]
     },
     "panels-system-monitor": {
-      "note": "真实组件 · 桌面 · 深色。点开「系统资源」：主区域整块换成面板页，顶部一条细栏（关闭、标题、重载、在浏览器中打开）。iframe 里是真实的面板服务返回的真实采样：CPU 曲线、每核占用、内存、Apple M3 Ultra 80 核。",
+      "note": "真实组件 · 桌面 · 深色。点开「系统资源」：主区域整块换成面板页，顶部一条细栏（关闭、标题、重载、全屏、在浏览器中打开）。iframe 里是真实的面板服务返回的真实采样：CPU 曲线与每核占用、统一内存与交换空间、GPU、磁盘、网络。",
       "url": "http://localhost:5299/shot/?lang=zh&thread=th_review&theme=dark&panels=1",
       "width": 1440,
       "height": 900,
@@ -177,6 +177,108 @@
         },
         {
           "shot": "panels-system-monitor-light.png"
+        }
+      ]
+    },
+    "panels-settings-off": {
+      "note": "真实组件 · 桌面 · 深色。设置 → 面板：默认关闭。只描述这个开关做什么（开启会装 future-panel 技能与两个默认面板），不显示状态区；同时侧边栏没有面板入口。",
+      "url": "http://localhost:5299/shot/?lang=zh&thread=th_review&theme=dark",
+      "width": 1440,
+      "height": 900,
+      "steps": [
+        {
+          "wait": 3500
+        },
+        {
+          "eval": "(() => { const btn=[...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'') + ' ' + (b.textContent||'')).includes('lixin')); if(!btn) throw new Error('the account button is missing'); btn.click(); return 'account menu opened'; })()"
+        },
+        {
+          "wait": 400
+        },
+        {
+          "eval": "(() => { const item=[...document.querySelectorAll('button,[role=menuitem]')].find(b => (b.textContent||'').trim() === '设置'); if(!item) throw new Error('the settings menu item is missing'); item.click(); return 'settings opened'; })()"
+        },
+        {
+          "wait": 900
+        },
+        {
+          "eval": "(() => { const dlg=document.querySelector('[role=\"dialog\"]'); const tab=dlg && [...dlg.querySelectorAll('button')].find(b => (b.textContent||'').trim() === '面板'); if(!tab) throw new Error('the panels settings tab is missing'); tab.click(); return 'panels tab opened'; })()"
+        },
+        {
+          "wait": 900
+        },
+        {
+          "eval": "(() => { const dlg=document.querySelector('[role=\"dialog\"]'); const sw=dlg && dlg.querySelector('button[role=\"switch\"][aria-label=\"本地面板\"]'); if(!sw) throw new Error('the panels switch is missing'); if(sw.getAttribute('aria-checked') !== 'false') throw new Error('panels must be off by default'); const text=document.body.innerText; if(!text.includes('本地面板')) throw new Error('the panels page title is missing'); if(text.includes('面板状态')) throw new Error('status rows must stay hidden while panels are off'); const rail=[...document.querySelectorAll('[data-testid=\"rail-nav\"] button')].map(b=>(b.getAttribute('aria-label')||b.textContent||'').trim()); if(rail.includes('面板')) throw new Error('the rail entry must not exist while panels are off'); return JSON.stringify({checked: sw.getAttribute('aria-checked'), rail}); })()"
+        },
+        {
+          "shot": "panels-settings-off.png"
+        }
+      ]
+    },
+    "panels-settings-on": {
+      "note": "真实组件 · 桌面 · 深色。设置 → 面板：开启后的状态区。显示探测到的 TypeScript 运行时（Node.js 版本与路径）、future-panel 技能已安装、默认面板 2 / 2 已装（系统资源、Token 消耗）。",
+      "url": "http://localhost:5299/shot/?lang=zh&thread=th_review&theme=dark&panels=1",
+      "width": 1440,
+      "height": 900,
+      "steps": [
+        {
+          "wait": 3500
+        },
+        {
+          "eval": "(() => { const btn=[...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'') + ' ' + (b.textContent||'')).includes('lixin')); if(!btn) throw new Error('the account button is missing'); btn.click(); return 'account menu opened'; })()"
+        },
+        {
+          "wait": 400
+        },
+        {
+          "eval": "(() => { const item=[...document.querySelectorAll('button,[role=menuitem]')].find(b => (b.textContent||'').trim() === '设置'); if(!item) throw new Error('the settings menu item is missing'); item.click(); return 'settings opened'; })()"
+        },
+        {
+          "wait": 900
+        },
+        {
+          "eval": "(() => { const dlg=document.querySelector('[role=\"dialog\"]'); const tab=dlg && [...dlg.querySelectorAll('button')].find(b => (b.textContent||'').trim() === '面板'); if(!tab) throw new Error('the panels settings tab is missing'); tab.click(); return 'panels tab opened'; })()"
+        },
+        {
+          "wait": 900
+        },
+        {
+          "wait": 300
+        },
+        {
+          "eval": "(() => { const dlg=document.querySelector('[role=\"dialog\"]'); const sw=dlg && dlg.querySelector('button[role=\"switch\"][aria-label=\"本地面板\"]'); if(!sw) throw new Error('the panels switch is missing'); if(sw.getAttribute('aria-checked') !== 'true') throw new Error('panels must be on with ?panels=1'); const text=document.body.innerText; for (const needle of ['面板状态','Node.js v26.3.0','/opt/homebrew/bin/node','future-panel 技能','已安装：Agent 可以创建和修改面板','2 / 2 个默认面板']) { if(!text.includes(needle)) throw new Error('the status is missing '+needle); } return 'status rows ok'; })()"
+        },
+        {
+          "shot": "panels-settings-on.png"
+        }
+      ]
+    },
+    "panels-token-usage": {
+      "note": "真实组件 · 桌面 · 深色。Token 消耗面板（第二个默认面板）：本机会话的输入、输出、缓存命中与花费统计，读的是 agent 自己的 SQLite 库。顶部是总览、每日柱状图、按模型与按会话的排行。",
+      "url": "http://localhost:5299/shot/?lang=zh&thread=th_review&theme=dark&panels=1",
+      "width": 1440,
+      "height": 900,
+      "steps": [
+        {
+          "wait": 3500
+        },
+        {
+          "eval": "(() => { [...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '面板' || (b.textContent||'').trim() === '面板')).click(); return 'opened'; })()"
+        },
+        {
+          "wait": 900
+        },
+        {
+          "eval": "(() => { const card=[...document.querySelectorAll('[data-testid=\"panel-card\"]')].find(c => (c.textContent||'').includes('Token 消耗')); const btn=card && card.querySelector('button'); if (!btn) throw new Error('the token-usage card is missing'); btn.click(); return 'opened token-usage'; })()"
+        },
+        {
+          "wait": 5000
+        },
+        {
+          "eval": "(() => { const frame=document.querySelector('iframe[data-testid=\"panel-frame\"]'); const main=document.querySelector('main'); if(!frame) throw new Error('the panel iframe did not mount'); if(!main) throw new Error('no main'); const fr=frame.getBoundingClientRect(); const mr=main.getBoundingClientRect(); if(fr.width < mr.width - 2 || fr.height < mr.height - 60) throw new Error('panel frame does not fill main: frame '+Math.round(fr.width)+'x'+Math.round(fr.height)+' main '+Math.round(mr.width)+'x'+Math.round(mr.height)); const src=frame.getAttribute('src')||''; if (!src.includes('/p/token-usage/')) throw new Error('the iframe points at ' + src); return src; })()"
+        },
+        {
+          "shot": "panels-token-usage.png"
         }
       ]
     }

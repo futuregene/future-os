@@ -60,6 +60,28 @@ export function panelDoctor(): Promise<PanelsDoctor> {
   return invokeCommand<PanelsDoctor>("panels_doctor");
 }
 
+/** What enabling panels has put on disk, without starting the service. */
+export interface PanelsSetupStatus {
+  enabled: boolean;
+  runtime?: { kind: string; program: string; version: string } | null;
+  runtimeError?: string | null;
+  skillInstalled: boolean;
+  panels: number;
+  defaultsInstalled: string[];
+}
+
+export function panelsSetupStatus(enabled: boolean): Promise<PanelsSetupStatus> {
+  return invokeCommand<PanelsSetupStatus>("panels_setup_status", { enabled });
+}
+
+/**
+ * Apply the panels switch on disk: enabling installs the skill and the starter
+ * panels, disabling stops the service and removes the skill.
+ */
+export function applyPanelsEnabled(enabled: boolean): Promise<PanelsSetupStatus> {
+  return invokeCommand<PanelsSetupStatus>("panels_apply_enabled", { enabled });
+}
+
 /**
  * Pinned first (newest pin first), then by most recently opened, then by title.
  * The backend returns the filesystem's order; this is the order a reader

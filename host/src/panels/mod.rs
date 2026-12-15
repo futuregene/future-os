@@ -1,12 +1,14 @@
 //! Panels: small local apps made of HTML/JS and an optional TypeScript backend.
 //!
-//! One Python-free service hosts every panel on one loopback port; the part in
+//! One TypeScript service hosts every panel on one loopback port; the part in
 //! this module is discovery, scaffolding and the supervisor. The HTTP runtime and
 //! its contract are documented in `runtime/main.ts` and `docs/guide/panels.md`.
 
+pub mod defaults;
 pub mod manifest;
 pub mod runtime;
 pub mod server;
+pub mod setup;
 pub mod skill;
 pub mod state;
 

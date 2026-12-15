@@ -45,13 +45,24 @@ const PANELS: MockPanel[] = [
   {
     id: "system-monitor",
     title: "系统资源",
-    description: "实时 CPU、GPU 与内存占用",
+    description: "CPU、GPU、内存、硬盘与网络的实时占用",
     icon: "gauge",
     hasBackend: true,
     pinned: true,
     status: "ok",
     error: null,
     lastOpened: Date.now() - 1000 * 60 * 5,
+  },
+  {
+    id: "token-usage",
+    title: "Token 消耗",
+    description: "本机会话的输入、输出、缓存命中与花费统计",
+    icon: "coins",
+    hasBackend: true,
+    pinned: false,
+    status: "ok",
+    error: null,
+    lastOpened: Date.now() - 1000 * 60 * 2,
   },
   {
     id: "trade-os",
@@ -72,6 +83,19 @@ export function panelsSnapshot() {
     serverRunning: panelsEnabled(),
     runtime: panelsEnabled() ? { kind: "node", program: "/opt/homebrew/bin/node", version: "v26.3.0" } : null,
     error: null,
+  };
+}
+
+/** The settings switch's server side, as `?panels=1` has it. */
+export function panelsSetupStatus(enabled: boolean) {
+  const runtime = enabled ? { kind: "node", program: "/opt/homebrew/bin/node", version: "v26.3.0" } : null;
+  return {
+    enabled,
+    runtime,
+    runtimeError: null,
+    skillInstalled: enabled,
+    panels: enabled ? PANELS.length : 0,
+    defaultsInstalled: enabled ? ["system-monitor", "token-usage"] : [],
   };
 }
 

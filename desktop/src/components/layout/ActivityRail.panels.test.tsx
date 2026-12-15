@@ -9,11 +9,11 @@ import { flushAsync } from "../../test/renderHook";
 import { ActivityRail } from "./ActivityRail";
 
 /**
- * The panels entry in the rail's titlebar.
+ * The panels entry in the rail's nav column.
  *
- * Its rule is the whole point: no panels, no entry. An entry that opens an empty
- * page is worse than no entry — panels are made by asking the agent, and the
- * first one is what makes the surface appear.
+ * Its rule is the settings switch, not the number of panels on disk: once the
+ * user enables panels the entry is there — the list page has its own empty
+ * state — and while panels are off (the default) the entry does not exist.
  */
 
 vi.mock("../../integrations/skills/skillsClient", () => ({ listInstalledSkills: async () => [] }));
@@ -90,15 +90,15 @@ function navOrder(): string[] {
 }
 
 describe("panels entry", () => {
-  it("is absent while no panel exists", async () => {
+  it("is absent while panels are switched off", async () => {
     act(() => root.render(<ActivityRail {...props()} />));
     await flushAsync();
     expect(entries()).toHaveLength(0);
   });
 
-  it("appears as soon as one panel does, and selects the panels section", async () => {
+  it("appears as soon as panels are enabled, even with no panels on disk", async () => {
     const onChange = vi.fn();
-    act(() => root.render(<ActivityRail {...props()} onChange={onChange} panelCount={1} />));
+    act(() => root.render(<ActivityRail {...props()} onChange={onChange} panelsEnabled />));
     await flushAsync();
     const [entry] = entries();
     expect(entry).toBeDefined();
@@ -107,19 +107,19 @@ describe("panels entry", () => {
   });
 
   it("collapses to the rail column rather than disappearing", async () => {
-    act(() => root.render(<ActivityRail {...props()} expanded={false} panelCount={3} />));
+    act(() => root.render(<ActivityRail {...props()} expanded={false} panelsEnabled />));
     await flushAsync();
     expect(entries()).toHaveLength(1);
   });
 
-  it("is not drawn when the section is not the active one but panels exist", async () => {
-    act(() => root.render(<ActivityRail {...props()} active="settings" panelCount={2} />));
+  it("stays drawn when another section is active", async () => {
+    act(() => root.render(<ActivityRail {...props()} active="settings" panelsEnabled />));
     await flushAsync();
     expect(entries()).toHaveLength(1);
   });
 
   it("sits between the tasks and the remote entries, not in the titlebar", async () => {
-    act(() => root.render(<ActivityRail {...props()} panelCount={2} />));
+    act(() => root.render(<ActivityRail {...props()} panelsEnabled />));
     await flushAsync();
     const order = navOrder();
     const at = (label: string) => order.indexOf(label);

@@ -22,15 +22,58 @@ pub fn skill_path() -> PathBuf {
     skills_root().join(SKILL_ID).join("SKILL.md")
 }
 
-/// Write the skill where the agent reads it. Idempotent: re-running after an
-/// upgrade rewrites the file, which is why the version lives in its frontmatter.
+/// Is the skill file on disk right now?
+pub fn is_installed() -> bool {
+    is_installed_at(&skill_path())
+}
+
+pub fn is_installed_at(path: &std::path::Path) -> bool {
+    path.is_file()
+}
+
+/// Write the skill where the agent reads it. Idempotent: the file is only
+/// touched when its contents differ, so enabling panels twice (or on every app
+/// start) does not churn the modification time; an upgrade that changes
+/// `SKILL_MD` replaces the old copy.
 pub fn install_skill() -> Result<PathBuf, Error> {
-    let path = skill_path();
+    install_skill_at(&skill_path())
+}
+
+pub fn install_skill_at(path: &std::path::Path) -> Result<PathBuf, Error> {
+    let unchanged = std::fs::read_to_string(path)
+        .map(|existing| existing == SKILL_MD)
+        .unwrap_or(false);
+    if unchanged {
+        return Ok(path.to_path_buf());
+    }
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    std::fs::write(&path, SKILL_MD)?;
-    Ok(path)
+    std::fs::write(path, SKILL_MD)?;
+    Ok(path.to_path_buf())
+}
+
+/// Remove the skill. Returns whether a file was removed. Panels are off: an
+/// agent that still saw the skill would keep offering to build panels the user
+/// cannot open. The directory goes too when nothing else lives in it.
+pub fn uninstall_skill() -> Result<bool, Error> {
+    uninstall_skill_at(&skill_path())
+}
+
+pub fn uninstall_skill_at(path: &std::path::Path) -> Result<bool, Error> {
+    let removed = match std::fs::remove_file(path) {
+        Ok(()) => true,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(error) => return Err(error.into()),
+    };
+    if removed {
+        if let Some(parent) = path.parent() {
+            // Only succeeds while empty, which is exactly the rule: a user's
+            // other files in the skill directory keep it alive.
+            let _ = std::fs::remove_dir(parent);
+        }
+    }
+    Ok(removed)
 }
 
 pub fn skill_source() -> &'static str {
@@ -49,5 +92,27 @@ mod tests {
         // reason to reach for this file when someone asks for a panel.
         assert!(SKILL_MD.contains("创建一个 xxx 的面板"));
         assert!(SKILL_MD.contains("future panel check"));
+    }
+
+    #[test]
+    fn install_is_idempotent_and_uninstall_removes_it() {
+        let root = std::env::temp_dir().join(format!("futureos-skill-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let path = root.join("future-panel").join("SKILL.md");
+        assert!(!is_installed_at(&path));
+        install_skill_at(&path).unwrap();
+        assert!(is_installed_at(&path));
+        // A second install leaves the file untouched (same content, same mtime
+        // within the filesystem's resolution).
+        let first = std::fs::metadata(&path).unwrap().modified().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        install_skill_at(&path).unwrap();
+        assert_eq!(first, std::fs::metadata(&path).unwrap().modified().unwrap());
+        assert!(uninstall_skill_at(&path).unwrap());
+        assert!(!is_installed_at(&path));
+        assert!(!path.parent().unwrap().exists());
+        // Removing again is a no-op, not an error.
+        assert!(!uninstall_skill_at(&path).unwrap());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
