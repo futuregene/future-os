@@ -281,6 +281,50 @@
           "shot": "panels-token-usage.png"
         }
       ]
+    },
+    "panels-fullscreen": {
+      "note": "真实组件 · 桌面 · 深色。点面板工具栏的全屏按钮后，整个窗口留给面板：侧边栏、App 外框和面板自己的标题栏都消失，窗口进入系统全屏；Esc 退出。",
+      "url": "http://localhost:5299/shot/?lang=zh&thread=th_review&theme=dark&panels=1",
+      "width": 1440,
+      "height": 900,
+      "steps": [
+        {
+          "wait": 3500
+        },
+        {
+          "eval": "(() => { const entry=[...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '面板' || (b.textContent||'').trim() === '面板')); if (!entry) throw new Error('the panels entry is missing'); entry.click(); return 'opened'; })()"
+        },
+        {
+          "wait": 900
+        },
+        {
+          "eval": "(() => { const card=[...document.querySelectorAll('button')].find(b => (b.textContent||'').includes('系统资源')); if (!card) throw new Error('the system-monitor card is missing'); card.click(); return 'opened system-monitor'; })()"
+        },
+        {
+          "wait": 4200
+        },
+        {
+          "eval": "(() => { const btn=document.querySelector('button[aria-label=\"全屏\"]'); if(!btn) throw new Error('the fullscreen button is missing'); btn.click(); return 'clicked fullscreen'; })()"
+        },
+        {
+          "wait": 900
+        },
+        {
+          "eval": "(() => { const frame=document.querySelector('iframe[data-testid=\"panel-frame\"]'); if(!frame) throw new Error('the panel iframe is missing'); const section=frame.closest('section'); if(!section) throw new Error('no panel section'); if(section.getAttribute('data-fullscreen')!=='true') throw new Error('the panel is not fullscreen'); if(section.querySelector('header')) throw new Error('the title bar is still visible in fullscreen'); const hit=document.elementFromPoint(40, 300); if(!hit || !section.contains(hit)) throw new Error('something is drawn over the fullscreen panel at the rail area: '+(hit ? hit.tagName : 'nothing')); const r=section.getBoundingClientRect(); if(Math.abs(r.width-window.innerWidth)>1 || Math.abs(r.height-window.innerHeight)>1) throw new Error('fullscreen panel does not cover the window: '+Math.round(r.width)+'x'+Math.round(r.height)+' vs '+window.innerWidth+'x'+window.innerHeight); const fr=frame.getBoundingClientRect(); if(Math.abs(fr.width-window.innerWidth)>1 || Math.abs(fr.height-window.innerHeight)>1) throw new Error('panel frame does not cover the window: '+Math.round(fr.width)+'x'+Math.round(fr.height)); return JSON.stringify({section:[Math.round(r.width),Math.round(r.height)], frame:[Math.round(fr.width),Math.round(fr.height)]}); })()"
+        },
+        {
+          "shot": "panels-fullscreen.png"
+        },
+        {
+          "eval": "(() => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); return 'escape sent'; })()"
+        },
+        {
+          "wait": 700
+        },
+        {
+          "eval": "(() => { const frame=document.querySelector('iframe[data-testid=\"panel-frame\"]'); if(!frame) throw new Error('the panel disappeared after Escape'); const section=frame.closest('section'); if(!section) throw new Error('no panel section after Escape'); if(section.getAttribute('data-fullscreen')!==null) throw new Error('Escape did not leave fullscreen'); if(!section.querySelector('header')) throw new Error('the title bar did not come back after Escape'); return 'left fullscreen on Escape, header restored'; })()"
+        }
+      ]
     }
   }
 }

@@ -490,6 +490,14 @@ const RUNTIME_JS = String.raw`(function () {
     api: function (path, init) { return original(base + path, withAuth(init)); }
   };
 
+  // While fullscreen is on, the panel's frame owns the whole window and its
+  // key events never reach the app's window (separate origin). Forward Escape
+  // so the app can leave fullscreen from inside the panel too.
+  window.addEventListener("keydown", function (event) {
+    if (event.key !== "Escape" && event.key !== "Esc") return;
+    try { window.parent.postMessage({ type: "future-panel:escape" }, "*"); } catch (error) {}
+  }, true);
+
   // Element annotation mode. The app cannot read this document (another
   // origin), so when its panel toolbar asks for "modify", this script runs the
   // picker inside the page, draws the highlight, and posts the picked element's

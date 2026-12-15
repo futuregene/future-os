@@ -394,11 +394,12 @@ describe("opening a panel", () => {
     // The panel is not reloaded on the way in: same node, same src.
     expect(container.querySelector("iframe")).toBe(frame);
     expect(windowApi.setFullscreen).toHaveBeenCalledWith(true);
-    // And the button now offers the way back.
-    expect(container.querySelector("button[aria-label='Exit fullscreen']")).not.toBeNull();
+    // The frame's own title bar steps aside too; only Escape brings it back.
+    expect(section.querySelector("header")).toBeNull();
+    expect(section.querySelector("button")).toBeNull();
   });
 
-  it("leaves fullscreen on Escape", async () => {
+  it("restores the title bar when Escape leaves fullscreen", async () => {
     view(snapshot(PANELS));
     await click(openButton("System monitor"));
     await click(container.querySelector<HTMLButtonElement>("button[aria-label='Fullscreen']")!);
@@ -408,6 +409,7 @@ describe("opening a panel", () => {
     });
     const section = container.querySelector("iframe[data-testid='panel-frame']")!.closest("section")!;
     expect(section.getAttribute("data-fullscreen")).toBeNull();
+    expect(section.querySelector("header")).not.toBeNull();
     expect(windowApi.setFullscreen).toHaveBeenLastCalledWith(false);
   });
 
@@ -417,19 +419,45 @@ describe("opening a panel", () => {
     await click(openButton("System monitor"));
     await click(container.querySelector<HTMLButtonElement>("button[aria-label='Fullscreen']")!);
     expect(windowApi.setFullscreen).not.toHaveBeenCalledWith(true);
-    await click(container.querySelector<HTMLButtonElement>("button[aria-label='Exit fullscreen']")!);
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+      await Promise.resolve();
+    });
     // We did not enter it, so we do not leave it.
     expect(windowApi.setFullscreen).not.toHaveBeenCalled();
   });
 
-  it("leaves fullscreen when the panel is closed from it", async () => {
+  it("leaves fullscreen when the panel frame forwards Escape", async () => {
     view(snapshot(PANELS));
     await click(openButton("System monitor"));
+    const frame = container.querySelector<HTMLIFrameElement>("iframe[data-testid='panel-frame']")!;
     await click(container.querySelector<HTMLButtonElement>("button[aria-label='Fullscreen']")!);
-    await click(container.querySelector<HTMLButtonElement>("button[aria-label='Back to the list']")!);
-    expect(container.querySelector("iframe")).toBeNull();
+    await act(async () => {
+      window.dispatchEvent(new MessageEvent("message", {
+        data: { type: "future-panel:escape" },
+        source: frame.contentWindow,
+      }));
+      await Promise.resolve();
+    });
+    const section = frame.closest("section")!;
+    expect(section.getAttribute("data-fullscreen")).toBeNull();
+    expect(section.querySelector("header")).not.toBeNull();
     expect(windowApi.setFullscreen).toHaveBeenLastCalledWith(false);
-    expect(container.textContent).toContain("Trade OS");
+  });
+
+  it("ignores Escape forwarded by another window", async () => {
+    view(snapshot(PANELS));
+    await click(openButton("System monitor"));
+    const frame = container.querySelector<HTMLIFrameElement>("iframe[data-testid='panel-frame']")!;
+    await click(container.querySelector<HTMLButtonElement>("button[aria-label='Fullscreen']")!);
+    await act(async () => {
+      window.dispatchEvent(new MessageEvent("message", {
+        data: { type: "future-panel:escape" },
+        source: window,
+      }));
+      await Promise.resolve();
+    });
+    expect(frame.closest("section")!.getAttribute("data-fullscreen")).toBe("true");
   });
 
   it("collects element annotations in the page and sends them as one message", async () => {
