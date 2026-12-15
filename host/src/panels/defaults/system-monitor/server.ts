@@ -6,8 +6,8 @@
 // probe is guarded: a machine that does not report a category gets an empty
 // list (and the page says "未报告") rather than a failed snapshot.
 
-import { execFile, execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { execFile, execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { readFileSync, statfsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { arch, cpus, freemem, hostname, loadavg, networkInterfaces, platform, release, totalmem, uptime } from "node:os";
 
@@ -32,13 +32,250 @@ function run(command: string, args: string[], timeout = 3000): Promise<string> {
   });
 }
 
+// ── Windows background sampler ─────────────────────────────────────────────
+//
+// On Windows the Node CPU counters and the per-core performance counters both
+// report zero idle time on the E-cores of hybrid CPUs, which makes them look
+// permanently 100% busy. The network counters are not available through Node
+// at all, and the page file has to be read from WMI. One persistent PowerShell
+// process samples the trustworthy sources once a second and streams JSON lines;
+// the request path only reads the latest sample.
+
+interface WindowsSample {
+  at: number;
+  cpu: number | null;
+  physicalCores: number | null;
+  logicalCores: number | null;
+  net: Array<{ name: string; rx: number; tx: number }>;
+  pageTotalMb: number;
+  pageUsedMb: number;
+  pageCount: number;
+}
+
+let winSample: WindowsSample | null = null;
+let winChild: ChildProcess | null = null;
+let winRestartTimer: ReturnType<typeof setTimeout> | null = null;
+let winDisposed = false;
+
+const WIN_SAMPLER_SCRIPT = `
+$ErrorActionPreference = 'SilentlyContinue'
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$cores = [Environment]::ProcessorCount
+function Read-ProcCpu {
+  $sum = 0.0
+  foreach ($p in (Get-Process)) {
+    if ($null -ne $p.CPU) { $sum += [double]$p.CPU }
+  }
+  return $sum
+}
+function Read-Nets {
+  $list = @()
+  foreach ($ni in [System.Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) {
+    $t = [string]$ni.NetworkInterfaceType
+    if ($t -eq 'Loopback' -or $t -eq 'Tunnel') { continue }
+    $s = $ni.GetIPv4Statistics()
+    $list += [pscustomobject]@{ name = $ni.Name; rx = [double]$s.BytesReceived; tx = [double]$s.BytesSent }
+  }
+  return @($list)
+}
+function Read-Page {
+  $total = 0.0; $used = 0.0; $count = 0
+  foreach ($p in (Get-CimInstance Win32_PageFileUsage)) {
+    if ($null -eq $p) { continue }
+    $total += [double]$p.AllocatedBaseSize
+    $used += [double]$p.CurrentUsage
+    $count += 1
+  }
+  return [pscustomobject]@{ total = $total; used = $used; count = $count }
+}
+function Emit($cpu, $physical, $logical, $nets, $page) {
+  $obj = [pscustomobject]@{
+    at = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+    cpu = $cpu
+    physicalCores = $physical
+    logicalCores = $logical
+    net = @($nets)
+    pageTotalMb = [math]::Round([double]$page.total, 1)
+    pageUsedMb = [math]::Round([double]$page.used, 1)
+    pageCount = [int]$page.count
+  }
+  Write-Output ($obj | ConvertTo-Json -Compress -Depth 5)
+  [Console]::Out.Flush()
+}
+
+$page = Read-Page
+$nets = Read-Nets
+Emit $null $null $null $nets $page
+$prevTicks = [DateTime]::UtcNow.Ticks
+$prevProc = Read-ProcCpu
+$pageAt = $prevTicks
+$physical = $null; $logical = $null; $topoDone = $false; $iteration = 0
+
+while ($true) {
+  Start-Sleep -Milliseconds 1000
+  $nowTicks = [DateTime]::UtcNow.Ticks
+  $elapsed = ($nowTicks - $prevTicks) / 10000000.0
+  $curProc = Read-ProcCpu
+  $cpuPct = $null
+  if ($elapsed -gt 0.05) {
+    $delta = $curProc - $prevProc
+    if ($delta -lt 0) { $delta = 0 }
+    $busyCores = $delta / $elapsed
+    if ($busyCores -gt $cores) { $busyCores = $cores }
+    $cpuPct = [math]::Round(($busyCores / $cores) * 100.0, 1)
+  }
+  $prevProc = $curProc
+  $prevTicks = $nowTicks
+  $iteration += 1
+  if (-not $topoDone -and $iteration -ge 2) {
+    $info = Get-CimInstance Win32_Processor | Select-Object -First 1
+    if ($null -ne $info) {
+      $physical = [int]$info.NumberOfCores
+      $logical = [int]$info.NumberOfLogicalProcessors
+    }
+    $topoDone = $true
+  }
+  if (($nowTicks - $pageAt) -gt 40000000) { $page = Read-Page; $pageAt = $nowTicks }
+  Emit $cpuPct $physical $logical (Read-Nets) $page
+}
+`;
+function parseWindowsLine(line: string): void {
+  try {
+    const raw = JSON.parse(line) as Record<string, unknown>;
+    const numberOrNull = (value: unknown): number | null =>
+      typeof value === "number" && Number.isFinite(value) ? value : null;
+    const rawNets = Array.isArray(raw.net) ? raw.net : raw.net ? [raw.net] : [];
+    const net = rawNets
+      .map((entry) => {
+        const item = (entry && typeof entry === "object" ? entry : {}) as Record<string, unknown>;
+        return {
+          name: String(item.name ?? ""),
+          rx: Number(item.rx) || 0,
+          tx: Number(item.tx) || 0,
+        };
+      })
+      .filter(entry => entry.name);
+    const cpu = numberOrNull(raw.cpu);
+    winSample = {
+      at: Date.now(),
+      cpu: cpu ?? winSample?.cpu ?? null,
+      physicalCores: numberOrNull(raw.physicalCores) ?? winSample?.physicalCores ?? null,
+      logicalCores: numberOrNull(raw.logicalCores) ?? winSample?.logicalCores ?? null,
+      net,
+      pageTotalMb: Number(raw.pageTotalMb) || 0,
+      pageUsedMb: Number(raw.pageUsedMb) || 0,
+      pageCount: Number(raw.pageCount) || 0,
+    };
+  } catch {
+    // A malformed line is skipped; the next sample arrives in a second.
+  }
+}
+
+function startWindowsSampler(): void {
+  if (process.platform !== "win32" || winChild || winDisposed) return;
+  const child = spawn("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", WIN_SAMPLER_SCRIPT], {
+    windowsHide: true,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  winChild = child;
+  let buffer = "";
+  child.stdout?.setEncoding("utf8");
+  child.stdout?.on("data", (chunk: string) => {
+    buffer += chunk;
+    let index = buffer.indexOf("\n");
+    while (index >= 0) {
+      const line = buffer.slice(0, index).trim();
+      buffer = buffer.slice(index + 1);
+      if (line) parseWindowsLine(line);
+      index = buffer.indexOf("\n");
+    }
+  });
+  child.on("error", () => {});
+  child.on("exit", () => {
+    if (winChild === child) winChild = null;
+    if (!winDisposed) {
+      winRestartTimer = setTimeout(() => {
+        winRestartTimer = null;
+        startWindowsSampler();
+      }, 2000);
+    }
+  });
+}
+
 // ── CPU ────────────────────────────────────────────────────────────────────
 
 let previousCpu = cpus();
 
+// Windows has no load average, so derive one from CPU time deltas: the
+// average busy fraction over a window times the logical core count, which is
+// what the Unix load average approximates (runnable work per core).
+const LOAD_WINDOWS_SECONDS = [60, 300, 900] as const;
+const loadIntervals: Array<{ at: number; busy: number; total: number }> = [];
+
+function recordLoadInterval(busy: number, total: number): void {
+  if (process.platform !== "win32" || total <= 0) return;
+  const at = Date.now();
+  loadIntervals.push({ at, busy, total });
+  const cutoff = at - 15 * 60_000;
+  while (loadIntervals.length > 0 && loadIntervals[0].at < cutoff) loadIntervals.shift();
+}
+
+function readLoad(cores: number): number[] {
+  if (process.platform !== "win32") {
+    return loadavg().map(value => Math.round(value * 100) / 100);
+  }
+  const now = Date.now();
+  return LOAD_WINDOWS_SECONDS.map((seconds) => {
+    const cutoff = now - seconds * 1000;
+    let busy = 0;
+    let total = 0;
+    for (const interval of loadIntervals) {
+      if (interval.at < cutoff) continue;
+      busy += interval.busy;
+      total += interval.total;
+    }
+    if (total <= 0) return 0;
+    const value = (busy / total) * cores;
+    return Math.round(value * 100) / 100;
+  });
+}
+
+// Hybrid CPUs (Intel P-cores + E-cores) have 2 threads per P-core and one per
+// E-core. Given cores and logical threads, the number of P threads is
+// 2 * (logical - physical); everything after that is an E-core.
+function pThreadCount(sample: WindowsSample | null): number | null {
+  if (!sample?.physicalCores || !sample?.logicalCores) return null;
+  const cores = sample.logicalCores;
+  const physical = sample.physicalCores;
+  if (cores > physical && cores - physical < physical) return 2 * (cores - physical);
+  return cores;
+}
+
 function readCpu() {
   const now = cpus();
-  const perCore: number[] = [];
+  const windowsSample = process.platform === "win32" && winSample && Date.now() - winSample.at < 15_000 ? winSample : null;
+  if (process.platform === "win32") {
+    const ready = windowsSample != null && windowsSample.cpu != null
+      && windowsSample.physicalCores != null && windowsSample.logicalCores != null;
+    if (!ready) {
+      // The sampler takes about a second to warm up; show unavailable cores
+      // instead of flashing the phantom 100% E-core bars.
+      previousCpu = now;
+      const usage = windowsSample?.cpu ?? 0;
+      if (windowsSample?.cpu != null) recordLoadInterval(usage, 100);
+      return {
+        usage,
+        perCore: now.map(() => null),
+        cores: now.length,
+        physical: physicalCoreCount(),
+        model: now[0]?.model?.trim() ?? "unknown",
+        speedMhz: now[0]?.speed ?? 0,
+      };
+    }
+  }
+  const pThreads = pThreadCount(windowsSample);
+  const hybrid = pThreads != null && windowsSample != null && pThreads < windowsSample.logicalCores;
+  const perCore: Array<number | null> = [];
   let busyTicks = 0;
   let totalTicks = 0;
   now.forEach((core, index) => {
@@ -53,13 +290,32 @@ function readCpu() {
     };
     const total = delta.user + delta.nice + delta.sys + delta.idle + delta.irq;
     const busy = total - delta.idle;
-    perCore.push(percent(busy, total));
+    // On Windows hybrid CPUs the E-core counters never report idle time; the
+    // bar is shown as unavailable instead of a permanent 100%. (E-cores are
+    // the threads after the hyper-threaded P-cores.)
+    const unreported = process.platform === "win32" && hybrid && index >= (pThreads as number);
+    if (unreported) {
+      perCore.push(null);
+    } else {
+      perCore.push(percent(busy, total));
+    }
     busyTicks += busy;
     totalTicks += total;
   });
   previousCpu = now;
+
+  let usage: number;
+  if (windowsSample && windowsSample.cpu != null) {
+    // Process CPU time still accounts for work on E-cores, unlike the broken
+    // per-core idle counters.
+    usage = windowsSample.cpu;
+    recordLoadInterval(usage, 100);
+  } else {
+    usage = percent(busyTicks, totalTicks);
+    recordLoadInterval(busyTicks, totalTicks);
+  }
   return {
-    usage: percent(busyTicks, totalTicks),
+    usage,
     perCore,
     cores: now.length,
     physical: physicalCoreCount(),
@@ -85,6 +341,13 @@ function physicalCoreCount(): number | null {
         else cores.add(`${physicalId}:${field[2]}`);
       }
       physical = cores.size > 0 ? cores.size : null;
+    } else if (process.platform === "win32") {
+      const sample = winSample;
+      if (sample?.physicalCores) {
+        physical = sample.physicalCores;
+        return physical;
+      }
+      return null;
     } else {
       physical = null;
     }
@@ -210,13 +473,27 @@ async function readMemory(): Promise<MemoryInfo> {
   if (!info) {
     const total = totalmem();
     const free = freemem();
+    let swap: SwapInfo | null = null;
+    if (process.platform === "win32") {
+      const sample = winSample;
+      const swapTotal = sample ? sample.pageTotalMb * 1024 * 1024 : 0;
+      if (sample && sample.pageCount > 0 && swapTotal > 0) {
+        const swapUsed = Math.max(0, Math.min(swapTotal, sample.pageUsedMb * 1024 * 1024));
+        swap = {
+          total: swapTotal,
+          used: swapUsed,
+          free: Math.max(0, swapTotal - swapUsed),
+          usage: percent(swapUsed, swapTotal),
+        };
+      }
+    }
     info = {
       total,
       used: Math.max(0, total - free),
       free,
       cache: 0,
       usage: percent(total - free, total),
-      swap: null,
+      swap,
     };
   }
   return info;
@@ -370,16 +647,86 @@ interface DiskInfo {
 // Disk usage moves slowly compared with the 2 s sample cadence; caching it
 // removes one `df` spawn from most samples.
 let diskCache: { at: number; value: DiskInfo[] } | null = null;
+let diskFlight: Promise<DiskInfo[]> | null = null;
+
+function refreshDisks(): Promise<DiskInfo[]> {
+  if (diskFlight) return diskFlight;
+  diskFlight = probeDisks().then((value) => {
+    diskCache = { at: Date.now(), value };
+    return value;
+  }).finally(() => {
+    diskFlight = null;
+  });
+  return diskFlight;
+}
 
 async function readDisks(): Promise<DiskInfo[]> {
   if (diskCache && Date.now() - diskCache.at < 10_000) return diskCache.value;
-  const value = await probeDisks();
-  diskCache = { at: Date.now(), value };
-  return value;
+  if (diskCache) {
+    // Serve the previous list while the probe refreshes in the background.
+    void refreshDisks();
+    return diskCache.value;
+  }
+  return refreshDisks();
+}
+
+// Volume labels and drive types change rarely; the sizes come from statfs
+// every ten seconds, so only the drive list needs a PowerShell call.
+let windowsDrives: { at: number; value: Array<{ mount: string; volume: string; fs: string }> } | null = null;
+
+async function readWindowsDrives(): Promise<Array<{ mount: string; volume: string; fs: string }>> {
+  if (windowsDrives && Date.now() - windowsDrives.at < 60_000) return windowsDrives.value;
+  try {
+    const raw = await run("powershell", [
+      "-NoProfile",
+      "-Command",
+      "Get-CimInstance Win32_LogicalDisk -Filter \"DriveType=3\" | Select-Object DeviceID,VolumeName,FileSystem | ConvertTo-Json -Compress",
+    ], 5000);
+    let parsed = JSON.parse(raw.trim() || "[]");
+    if (!Array.isArray(parsed)) parsed = [parsed];
+    const value = parsed
+      .map((entry: Record<string, unknown>) => ({
+        mount: String(entry.DeviceID ?? "").trim(),
+        volume: String(entry.VolumeName ?? "").trim(),
+        fs: String(entry.FileSystem ?? "").trim(),
+      }))
+      .filter(entry => entry.mount);
+    if (value.length > 0) windowsDrives = { at: Date.now(), value };
+    return value;
+  } catch {
+    return windowsDrives?.value ?? [];
+  }
+}
+
+async function probeWindowsDisks(): Promise<DiskInfo[]> {
+  const drives = await readWindowsDrives();
+  const disks: DiskInfo[] = [];
+  for (const drive of drives) {
+    try {
+      const stat = statfsSync(`${drive.mount}/`);
+      const bsize = Number(stat.bsize);
+      const total = Number(stat.blocks) * bsize;
+      const available = Number(stat.bavail) * bsize;
+      const used = Math.max(0, total - available);
+      if (total <= 0) continue;
+      const fallback = drive.mount.toUpperCase() === "C:" ? "系统盘" : "本地磁盘";
+      disks.push({
+        mount: drive.mount,
+        label: drive.volume || fallback,
+        total,
+        used,
+        available,
+        usage: percent(used, total),
+      });
+    } catch {
+      // A drive that is not ready or not mounted is skipped.
+    }
+  }
+  return disks.sort((a, b) => b.total - a.total).slice(0, 5);
 }
 
 async function probeDisks(): Promise<DiskInfo[]> {
-  if (process.platform === "win32") return [];
+  if (process.platform === "win32") return probeWindowsDisks();
   try {
     const raw = await run("df", ["-kP"]);
     const rows: Array<{ fs: string; total: number; used: number; available: number; usage: number; mount: string }> = [];
@@ -480,6 +827,14 @@ async function readInterfaceCounters(): Promise<Map<string, InterfaceCounters>> 
       // ignore
     }
   }
+  if (process.platform === "win32") {
+    const sample = winSample;
+    if (sample) {
+      for (const entry of sample.net) {
+        counters.set(entry.name, { rx: entry.rx, tx: entry.tx });
+      }
+    }
+  }
   return counters;
 }
 
@@ -504,12 +859,11 @@ async function readNetwork() {
   const interfaces: NetworkInterfaceInfo[] = [];
 
   for (const [name, entries] of Object.entries(addresses)) {
-    if (entries?.some(entry => entry.internal)) continue;
+    if (!entries?.length || entries.some(entry => entry.internal)) continue;
     const count = counters.get(name);
-    if (!count && !entries?.length) continue;
     const before = previous?.counters.get(name);
-    const rxRate = before && elapsed > 0 ? Math.max(0, (count?.rx ?? 0) - before.rx) / elapsed : 0;
-    const txRate = before && elapsed > 0 ? Math.max(0, (count?.tx ?? 0) - before.tx) / elapsed : 0;
+    const rxRate = count && before && elapsed > 0 ? Math.max(0, count.rx - before.rx) / elapsed : 0;
+    const txRate = count && before && elapsed > 0 ? Math.max(0, count.tx - before.tx) / elapsed : 0;
     const primary = entries?.find(entry => entry.family === "IPv4") ?? entries?.[0];
     interfaces.push({
       name,
@@ -521,7 +875,7 @@ async function readNetwork() {
       tx: count?.tx ?? 0,
     });
   }
-  lastNetwork = { at: now, counters };
+  if (counters.size > 0) lastNetwork = { at: now, counters };
   interfaces.sort((a, b) => (b.rxRate + b.txRate) - (a.rxRate + a.txRate));
 
   const rxRate = interfaces.reduce((sum, entry) => sum + entry.rxRate, 0);
@@ -579,7 +933,7 @@ async function snapshot() {
     gpu: gpuList,
     disks,
     network,
-    load: loadavg().map(value => Math.round(value * 100) / 100),
+    load: readLoad(cpu.cores),
     history: HISTORY,
   };
 }
@@ -602,4 +956,17 @@ export function health() {
   return { ok: true, platform: process.platform, cores: cpus().length };
 }
 
+export function dispose() {
+  winDisposed = true;
+  if (winRestartTimer) {
+    clearTimeout(winRestartTimer);
+    winRestartTimer = null;
+  }
+  if (winChild) {
+    try { winChild.kill(); } catch { /* already gone */ }
+    winChild = null;
+  }
+}
+
+if (process.platform === "win32") startWindowsSampler();
 void snapshot().catch(() => {});

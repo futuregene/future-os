@@ -1,22 +1,22 @@
 {
-  "title": "面板",
-  "count_one": "{{count}} 个面板",
-  "count_other": "{{count}} 个面板",
-  "search": "搜索面板",
+  "title": "应用",
+  "count_one": "{{count}} 个应用",
+  "count_other": "{{count}} 个应用",
+  "search": "搜索应用",
   "refresh": "刷新",
   "showSidebar": "展开侧边栏",
   "pinned": "置顶",
-  "create": "创建面板",
+  "create": "创建应用",
   "createHint": "说一说想要的功能，在新对话里让 Agent 帮你做出来",
   "modify": "修改",
-  "modifyNamed": "修改面板 {{title}}",
-  "createPrompt": "请创建面板实现功能：",
-  "modifyPromptTitle": "请修改面板「{{title}}」（{{id}}）：",
+  "modifyNamed": "修改应用 {{title}}",
+  "createPrompt": "请创建应用实现功能：",
+  "modifyPromptTitle": "请修改应用「{{title}}」（{{id}}）：",
   "modifyElementLine": "关于元素 `{{selector}}`{{hint}}：",
   "modifyElementText": "（文字：{{text}}）",
   "modifyGeneralLine": "整体：",
   "modifyImageOnly": "请按照附带的图片进行修改。",
-  "annotateHint": "点击面板里的元素，在它旁边直接写修改意见；也可以在这里写整体要求或粘贴图片",
+  "annotateHint": "点击应用里的元素，在它旁边直接写修改意见；也可以在这里写整体要求或粘贴图片。按住这块区域可以拖动它",
   "annotatePlaceholderSelected": "描述对这个元素的修改…",
   "annotatePlaceholderGeneral": "描述整体修改要求，或直接粘贴图片…",
   "annotateAdd": "添加",
@@ -28,13 +28,13 @@
   "annotateAttachTooLarge": "图片太大",
   "annotateAttachFailed": "图片读取失败",
   "annotateGeneralLabel": "整体要求",
-  "annotateClose": "关闭修改面板",
+  "annotateClose": "关闭修改框",
   "pinnedMatches": "置顶的匹配",
-  "allPanels": "全部面板",
-  "noMatches": "没有匹配“{{query}}”的面板",
+  "allPanels": "全部应用",
+  "noMatches": "没有匹配“{{query}}”的应用",
   "pin": "置顶",
   "unpin": "取消置顶",
-  "dragHint": "拖动调整顺序；拖到置顶区可置顶，拖回普通区可取消置顶",
+  "dragHint": "拖动调整顺序；拖到置顶区可置顶，拖回全部应用可取消置顶",
   "dropPin": "松手置顶",
   "dropUnpin": "松手取消置顶",
   "state": {
@@ -45,21 +45,21 @@
   "back": "返回列表",
   "reload": "重新加载",
   "openInBrowser": "在浏览器中打开",
-  "loading": "正在启动面板服务…",
-  "frameError": "面板没有打开",
+  "loading": "正在启动应用服务…",
+  "frameError": "应用没有打开",
   "retry": "重试",
   "empty": {
-    "title": "还没有面板",
-    "body": "面板是给 FutureOS 加的小工具：把你会反复查看的信息放在一页里，点一下就能打开。让 Agent 帮你做一个，它会出现在这里。",
-    "example": "创建一个自选股面板"
+    "title": "还没有应用",
+    "body": "应用是给 FutureOS 加的小工具：把你会反复查看的信息放在一页里，点一下就能打开。让 Agent 帮你做一个，它会出现在这里。",
+    "example": "创建一个自选股应用"
   },
   "fullscreen": "全屏",
   "exitFullscreen": "退出全屏",
   "modifyFailed": "无法开始修改：{{error}}",
   "building": {
     "badge": "制作中",
-    "title": "面板正在制作中",
-    "body": "Agent 正在制作这个面板，完成后会自动打开，不需要你做什么。"
+    "title": "应用正在制作中",
+    "body": "Agent 正在制作这个应用，完成后会自动打开，不需要你做什么。"
   },
   "edit": {
     "action": "编辑「{{title}}」的名称和描述",
@@ -71,10 +71,10 @@
     "titleRequired": "名称不能为空"
   },
   "delete": {
-    "action": "删除面板 {{title}}",
-    "title": "删除面板「{{title}}」？",
-    "body": "这会把面板从这台电脑上彻底删除，无法撤销。",
-    "files": "面板的页面、后端和数据文件（包括 data/）",
+    "action": "删除应用 {{title}}",
+    "title": "删除应用「{{title}}」？",
+    "body": "这会把应用从这台电脑上彻底删除，无法撤销。",
+    "files": "应用的页面、后端和数据文件（包括 data/）",
     "workspace": "它为修改而创建的工作区和其中的对话",
     "tasks": "它创建的定时任务",
     "confirm": "删除",
@@ -82,7 +82,7 @@
     "deleting": "正在删除…"
   },
   "runtime": {
-    "setupPrompt": "帮我安装面板运行所需的 TypeScript 运行时（Node.js 22.6 或更高版本，或者 Bun），并完成面板功能的准备工作。\n\n步骤：\n1. 先运行 `future panel doctor`，确认当前状态。\n2. 如果没有可用的 Node.js 22.6+ / Bun，帮我安装一个（macOS 可以用 Homebrew，其他系统用官方安装包或对应的包管理器）；安装前先告诉我你准备执行什么命令。\n3. 再运行 `future panel doctor`，确认已经识别到运行时。\n4. 运行 `future panel list`，确认默认面板（系统资源、Token 消耗）已经装上且状态正常。\n5. 完成后简短告诉我结果。\n\n不要新建或修改任何面板，只做运行时的安装和检查。"
+    "setupPrompt": "帮我安装应用运行所需的 TypeScript 运行时（Node.js 22.6 或更高版本，或者 Bun），并完成应用功能的准备工作。\n\n步骤：\n1. 先运行 `future app doctor`，确认当前状态。\n2. 如果没有可用的 Node.js 22.6+ / Bun，帮我安装一个（macOS 可以用 Homebrew，其他系统用官方安装包或对应的包管理器）；安装前先告诉我你准备执行什么命令。\n3. 再运行 `future app doctor`，确认已经识别到运行时。\n4. 运行 `future app list`，确认默认应用（系统资源、Token 消耗、扫雷、常用小工具）已经装上且状态正常。\n5. 完成后简短告诉我结果。\n\n不要新建或修改任何应用，只做运行时的安装和检查。"
   },
   "guide": {
     "open": "查看使用引导",
@@ -93,34 +93,34 @@
     "done": "完成",
     "list": {
       "create": {
-        "title": "添加面板",
-        "body": "点这张卡片，在新对话里告诉 Agent 你想要的面板；做好的面板会出现在列表里。也可以直接对 Agent 说「创建一个 xxx 的面板」。"
+        "title": "添加应用",
+        "body": "点这张卡片，在新对话里告诉 Agent 你想要的应用；做好的应用会出现在列表里。也可以直接对 Agent 说「创建一个 xxx 的应用」。"
       },
       "pin": {
-        "title": "置顶面板",
+        "title": "置顶应用",
         "body": "点卡片右上角的图钉把它固定在顶部；再点一次取消置顶。"
       },
       "edit": {
         "title": "修改名称和描述",
-        "body": "点铅笔可以直接修改面板的名称和描述，列表里会立即更新。"
+        "body": "点铅笔可以直接修改应用的名称和描述，列表里会立即更新。"
       },
       "delete": {
-        "title": "删除面板",
-        "body": "点垃圾桶可以彻底删除面板，连同它的数据、工作区对话和定时任务；删除前还会再确认一次。"
+        "title": "删除应用",
+        "body": "点垃圾桶可以彻底删除应用，连同它的数据、工作区对话和定时任务；删除前还会再确认一次。"
       },
       "move": {
         "title": "调整顺序",
-        "body": "按住卡片拖动就能调整顺序；拖到「置顶」分组会置顶，拖回普通分组会取消置顶。"
+        "body": "按住卡片拖动就能调整顺序；卡片左半边松手插到它前面，右半边松手插到它后面。"
       }
     },
     "panel": {
       "modify": {
-        "title": "修改面板",
-        "body": "点右上角的「修改」，就可以直接告诉 Agent 想怎么改这个面板，不用离开面板。"
+        "title": "修改应用",
+        "body": "点右上角的「修改」，就可以直接告诉 Agent 想怎么改这个应用，不用离开应用；修改框可以按住拖动。"
       },
       "element": {
         "title": "点选元素",
-        "body": "修改模式下，点面板里的任意元素（标题、图表、按钮……），它旁边会出现一个小输入框：写下修改意见，点「添加」。"
+        "body": "修改模式下，点应用里的任意元素（标题、图表、按钮……），它旁边会出现一个小输入框：写下修改意见，点「添加」。"
       },
       "paste": {
         "title": "粘贴截图",
@@ -128,7 +128,7 @@
       },
       "send": {
         "title": "发送修改",
-        "body": "收集好意见后点「发送给 Agent」，它会在面板的对话里按你的意见修改面板。"
+        "body": "收集好意见后点「发送给 Agent」，它会在应用的对话里按你的意见修改应用。"
       }
     }
   }

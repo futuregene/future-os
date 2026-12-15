@@ -541,7 +541,7 @@ describe("settings page switches", () => {
       "Show Models",
       "Show Skills",
       "Show Scheduled tasks",
-      "Show Panels",
+      "Show Apps",
       "Show Remote",
       "Completion bell",
       "Choice cards",

@@ -44,7 +44,7 @@ vi.mock("../../lib/theme", () => ({ useResolvedTheme: () => themeState.resolved,
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
-const SESSION_URL = "http://127.0.0.1:4321/p/system-monitor/#__token=abc&__theme=dark";
+const SESSION_URL = "http://127.0.0.1:4321/a/system-monitor/#__token=abc&__theme=dark";
 
 let root: Root;
 let container: HTMLDivElement;
@@ -241,7 +241,7 @@ describe("panel list", () => {
     const text = container.textContent ?? "";
     expect(text).toContain("System monitor");
     expect(text).toContain("Quotes, macro and a watchlist");
-    expect(text).toContain("3 panels");
+    expect(text).toContain("3 apps");
     // Whether a panel has a server.ts is not shown on the card.
     expect(text).not.toContain("Backend");
   });
@@ -264,13 +264,13 @@ describe("panel list", () => {
     expect(container.textContent).not.toContain("Trade OS");
 
     type("zzz");
-    expect(container.textContent).toContain("No panel matches \"zzz\"");
+    expect(container.textContent).toContain("No app matches \"zzz\"");
     expect(container.querySelector("div.group")).toBeNull();
   });
 
   it("shows the empty state when no panel exists", () => {
     view(snapshot([]));
-    expect(container.textContent).toContain("No panels yet");
+    expect(container.textContent).toContain("No apps yet");
   });
 
   it("reports the scan error next to a list that still renders", () => {
@@ -291,7 +291,7 @@ describe("panel list", () => {
     // pinned, so it must not be offered from the pinned group.
     expect(create.closest("[data-pinned-section]")?.getAttribute("data-pinned-section")).toBe("false");
     expect(container.querySelectorAll("[data-panel-card-id]").length).toBe(3);
-    expect(create.textContent).toContain("Create panel");
+    expect(create.textContent).toContain("Create app");
     expect(create.textContent).toContain("Describe what you want");
     await click(create);
     expect(onCreatePanel).toHaveBeenCalledTimes(1);
@@ -304,7 +304,7 @@ describe("panel list", () => {
     const emptyCreate = vi.fn();
     view(snapshot([]), { onCreatePanel: emptyCreate });
     const button = [...container.querySelectorAll<HTMLButtonElement>("button")]
-      .find(node => node.textContent?.includes("Create panel"))!;
+      .find(node => node.textContent?.includes("Create app"))!;
     await click(button);
     expect(emptyCreate).toHaveBeenCalledTimes(1);
   });
@@ -788,7 +788,7 @@ describe("opening a panel", () => {
     expect(onSendModify).toHaveBeenCalledTimes(1);
     expect(onSendModify.mock.calls[0]?.[0]).toBe("system-monitor");
     const prompt = String(onSendModify.mock.calls[0]?.[1] ?? "");
-    expect(prompt).toContain("Modify the panel \"System monitor\" (system-monitor):");
+    expect(prompt).toContain("Modify the app \"System monitor\" (system-monitor):");
     expect(prompt).toContain("Element `main > section.card-cpu` (text: CPU 12%):");
     expect(prompt).toContain("Make this card taller");
     expect(prompt).toContain("Element `.card-gpu` (text: GPU 0%):");
@@ -1220,7 +1220,7 @@ describe("remembering the view", () => {
     view(snapshot(PANELS), { onReload });
     const remove = container.querySelector<HTMLButtonElement>("[data-panel-delete='trade-os']")!;
     await click(remove);
-    expect(container.querySelector("[role='dialog']")?.textContent).toContain("Delete the panel \"Trade OS\"");
+    expect(container.querySelector("[role='dialog']")?.textContent).toContain("Delete the app \"Trade OS\"");
     expect(invokeCommand).not.toHaveBeenCalledWith("panels_remove", expect.anything());
     await click(buttonByText(container, "Delete"));
     expect(invokeCommand).toHaveBeenCalledWith("panels_remove", { id: "trade-os" });
@@ -1290,7 +1290,7 @@ describe("live panel updates", () => {
         const count = invokeCommand.mock.calls.filter(([name]) => name === "panels_open").length;
         return count === 1
           ? SESSION_URL
-          : "http://127.0.0.1:4321/p/system-monitor/#__token=renewed&__theme=dark";
+          : "http://127.0.0.1:4321/a/system-monitor/#__token=renewed&__theme=dark";
       }
       return undefined;
     });
@@ -1350,19 +1350,19 @@ describe("first-run guides", () => {
     const first = await waitForGuide();
     expect(first).not.toBeNull();
     expect(first!.textContent).toContain("1 / 5");
-    expect(first!.textContent).toContain("Add a panel");
+    expect(first!.textContent).toContain("Add an app");
     // The hover-only action buttons stay visible while the tour points at them.
     expect(card("Trade OS").querySelector("[data-panel-pin]")!.className).toContain("opacity-100");
 
     await next();
     expect(guide()!.getAttribute("data-guide-step")).toBe("1");
-    expect(guide()!.textContent).toContain("Pin a panel");
+    expect(guide()!.textContent).toContain("Pin an app");
     await next();
     expect(guide()!.textContent).toContain("Rename or describe");
     await next();
-    expect(guide()!.textContent).toContain("Delete a panel");
+    expect(guide()!.textContent).toContain("Delete an app");
     await next();
-    expect(guide()!.textContent).toContain("Reorder panels");
+    expect(guide()!.textContent).toContain("Reorder apps");
     expect(guide()!.textContent).toContain("5 / 5");
 
     await next();
@@ -1382,7 +1382,7 @@ describe("first-run guides", () => {
     const first = await waitForGuide();
     expect(first).not.toBeNull();
     expect(first!.textContent).toContain("1 / 1");
-    expect(first!.textContent).toContain("Add a panel");
+    expect(first!.textContent).toContain("Add an app");
     await next();
     expect(guide()).toBeNull();
   });
@@ -1394,7 +1394,7 @@ describe("first-run guides", () => {
     const first = await waitForGuide();
     expect(first).not.toBeNull();
     expect(first!.textContent).toContain("1 / 4");
-    expect(first!.textContent).toContain("Change this panel");
+    expect(first!.textContent).toContain("Change this app");
     expect(container.querySelector("[data-testid='panel-modify-panel']")).toBeNull();
 
     await next();

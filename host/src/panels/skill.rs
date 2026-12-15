@@ -1,7 +1,7 @@
-//! Installing the `future-panel` skill.
+//! Installing the `future-app` skill.
 //!
-//! The skill ships inside this binary rather than the platform catalogue: a
-//! panel is a local feature, and the instructions have to describe the exact
+//! The skill ships inside this binary rather than the platform catalogue: an
+//! app is a local feature, and the instructions have to describe the exact
 //! runtime this build carries (paths, routes, what `check` validates). Embedding
 //! them keeps the two from drifting, and it works with no network.
 
@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 use crate::Error;
 
-pub const SKILL_ID: &str = "future-panel";
+pub const SKILL_ID: &str = "future-app";
 
 const SKILL_MD: &str = include_str!("skill.md");
 
@@ -89,35 +89,35 @@ mod tests {
     #[test]
     fn the_skill_names_itself_and_its_triggers() {
         assert!(SKILL_MD.starts_with("---\n"));
-        assert!(SKILL_MD.contains("name: future-panel"));
+        assert!(SKILL_MD.contains("name: future-app"));
         // The trigger the user asked for, verbatim: without it the agent has no
         // reason to reach for this file when someone asks for a panel.
-        assert!(SKILL_MD.contains("创建一个 xxx 的面板"));
-        assert!(SKILL_MD.contains("future panel check"));
+        assert!(SKILL_MD.contains("创建一个 xxx 的应用"));
+        assert!(SKILL_MD.contains("future app check"));
         assert!(SKILL_MD.contains("## Open speed"));
         assert!(SKILL_MD.contains("primary\nmetric"));
         assert!(SKILL_MD.contains("\"draft\": false"));
-        assert!(SKILL_MD.contains("future panel rm <id> --yes"));
+        assert!(SKILL_MD.contains("future app rm <id> --yes"));
         assert!(SKILL_MD.contains("futurepanel:visibilitychange"));
         assert!(SKILL_MD.contains("One event loop"));
         assert!(SKILL_MD.contains("openDb: (name?: string)"));
         assert!(SKILL_MD.contains("## Saving state between runs"));
-        assert!(SKILL_MD.contains("## Changing an existing panel"));
+        assert!(SKILL_MD.contains("## Changing an existing app"));
         assert!(SKILL_MD.contains("export `dispose()`"));
         assert!(SKILL_MD.contains("git log --oneline -10"));
         assert!(SKILL_MD.contains("never amend, squash or rebase"));
         assert!(SKILL_MD.contains("data-theme=\"dark\"` and `\"light\""));
         // The scheduled-job feature this used to point at does not exist.
         assert!(!SKILL_MD.contains("scheduled job"));
-        assert!(SKILL_MD.contains("future panel api <id> /overview"));
-        assert!(SKILL_MD.contains("## Reading a panel's data from another conversation"));
+        assert!(SKILL_MD.contains("future app api <id> /overview"));
+        assert!(SKILL_MD.contains("## Reading an app's data from another conversation"));
     }
 
     #[test]
     fn install_is_idempotent_and_uninstall_removes_it() {
         let root = std::env::temp_dir().join(format!("futureos-skill-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        let path = root.join("future-panel").join("SKILL.md");
+        let path = root.join("future-app").join("SKILL.md");
         assert!(!is_installed_at(&path));
         assert!(install_skill_at(&path).unwrap().1);
         assert!(is_installed_at(&path));

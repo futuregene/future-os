@@ -97,7 +97,7 @@ fn state_path(root: &Path) -> PathBuf {
 }
 
 fn log_path(root: &Path) -> PathBuf {
-    root.join("logs").join("panel-host.log")
+    root.join("logs").join("app-host.log")
 }
 
 fn rotate_log(path: &Path) {
@@ -1013,7 +1013,7 @@ fn open_with(detached: bool, id: &str, theme: Option<&str>) -> Result<String, St
         Some("light") => "&__theme=light",
         _ => "",
     };
-    Ok(format!("{url}/p/{id}/#__token={token}{theme}"))
+    Ok(format!("{url}/a/{id}/#__token={token}{theme}"))
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -1117,8 +1117,8 @@ mod tests {
     #[test]
     fn split_url_reads_the_loopback_port_and_path() {
         assert_eq!(
-            split_url("http://127.0.0.1:4321/p/demo/api/x?y=1").unwrap(),
-            (4321, "/p/demo/api/x?y=1".to_string())
+            split_url("http://127.0.0.1:4321/a/demo/api/x?y=1").unwrap(),
+            (4321, "/a/demo/api/x?y=1".to_string())
         );
         assert_eq!(
             split_url("http://127.0.0.1:9").unwrap(),

@@ -120,7 +120,7 @@ pub fn move_panel(id: &str, pinned: bool, index: usize) -> Result<(), String> {
     state::move_panel(&manifest::root(), id, pinned, index).map_err(|error| error.to_string())
 }
 
-/// Edit a panel's display name and description in `panel.json`, keeping the
+/// Edit a panel's display name and description in `app.json`, keeping the
 /// other manifest fields untouched. The panel repository records the change
 /// (best effort) so a UI edit sits in the history like an Agent edit.
 pub fn update_meta(
@@ -134,7 +134,7 @@ pub fn update_meta(
     let root = manifest::root();
     let updated = manifest::update_meta(&root, id, title, description)?;
     let dir = manifest::panel_dir(&root, id);
-    if let Err(error) = git::commit_path(&dir, "panel.json", "Update panel name and description") {
+    if let Err(error) = git::commit_path(&dir, "app.json", "Update panel name and description") {
         tracing::warn!(
             event = "panel_meta_commit_failed",
             panel = %id,
@@ -149,7 +149,7 @@ fn write(path: &Path, contents: &str) -> Result<(), String> {
     std::fs::write(path, contents).map_err(|error| format!("{}: {error}", path.display()))
 }
 
-/// Scaffold a panel. The directory name is the id, and `panel.json` must agree,
+/// Scaffold a panel. The directory name is the id, and `app.json` must agree,
 /// so both are written together.
 pub fn create(
     id: &str,
@@ -182,7 +182,7 @@ pub fn create(
         "draft": true,
     });
     write(
-        &dir.join("panel.json"),
+        &dir.join("app.json"),
         &serde_json::to_string_pretty(&manifest).expect("manifest serializes"),
     )?;
     write(&dir.join("index.html"), runtime::TEMPLATE_INDEX)?;
@@ -268,7 +268,7 @@ fn api_method(method: &str) -> Result<String, String> {
     }
 }
 
-/// Read what a panel's backend serves: `path` is relative to `/p/<id>/api`
+/// Read what a panel's backend serves: `path` is relative to `/a/<id>/api`
 /// (an empty path asks the backend for its route list), so another
 /// conversation can look at a panel's data with `future panel api <id> ...`
 /// without knowing the loopback port or handling a session token.
@@ -280,14 +280,14 @@ pub fn api(id: &str, method: &str, path: &str, body: Option<&str>) -> Result<Api
     let manifest = manifest::load(&root, id).map_err(|error| format!("{id}: {error}"))?;
     if manifest.backend.is_none() {
         return Err(format!(
-            "panel {id} has no backend (no \"backend\" in panel.json), so it exposes no API; its files live under {}",
+            "panel {id} has no backend (no \"backend\" in app.json), so it exposes no API; its files live under {}",
             manifest::panel_dir(&root, id).join("data").display()
         ));
     }
     let method = api_method(method)?;
     let api_path = api_path(path)?;
     let (base, session) = server::session(id)?;
-    let url = format!("{base}/p/{id}/api{api_path}");
+    let url = format!("{base}/a/{id}/api{api_path}");
     let auth = format!("Bearer {session}");
     let mut headers = vec![("authorization", auth.as_str())];
     if body.is_some() {
@@ -334,7 +334,7 @@ pub fn check(id: &str) -> CheckReport {
     let result = (|| -> Result<(), String> {
         let (base, session) = server::session(id)?;
         let entry_started = std::time::Instant::now();
-        let entry = server::request("GET", &format!("{base}/p/{id}/"), &[], None)?;
+        let entry = server::request("GET", &format!("{base}/a/{id}/"), &[], None)?;
         report.entry_ms = Some(entry_started.elapsed().as_millis() as u64);
         report.entry_status = Some(entry.status);
         if !(200..300).contains(&entry.status) {
@@ -344,7 +344,7 @@ pub fn check(id: &str) -> CheckReport {
             let backend_started = std::time::Instant::now();
             let response = server::request(
                 "GET",
-                &format!("{base}/p/{id}/api/__health"),
+                &format!("{base}/a/{id}/api/__health"),
                 &[("authorization", &format!("Bearer {session}"))],
                 None,
             )?;
@@ -381,7 +381,7 @@ pub fn check(id: &str) -> CheckReport {
         report.ok = false;
         if report.error.is_none() {
             report.error = Some(
-                "panel is still marked draft — set \"draft\": false in panel.json when it is ready"
+                "panel is still marked draft — set \"draft\": false in app.json when it is ready"
                     .to_string(),
             );
         }

@@ -116,15 +116,15 @@ describe("supervisor commands", () => {
       description: null,
     });
 
-    const report = { id: "trade-os", directory: "/p/trade-os", workspaceDeleted: true, conversationsDeleted: 2, tasksDeleted: 1 };
+    const report = { id: "trade-os", directory: "/a/trade-os", workspaceDeleted: true, conversationsDeleted: 2, tasksDeleted: 1 };
     invokeCommand.mockResolvedValueOnce(report);
     await expect(removePanel("trade-os")).resolves.toBe(report);
     expect(invokeCommand).toHaveBeenLastCalledWith("panels_remove", { id: "trade-os" });
   });
 
   it("opens a panel with the theme on screen and returns the session URL", async () => {
-    invokeCommand.mockResolvedValueOnce("http://127.0.0.1:9/p/demo/#__token=x");
-    await expect(openPanel("demo", "light")).resolves.toBe("http://127.0.0.1:9/p/demo/#__token=x");
+    invokeCommand.mockResolvedValueOnce("http://127.0.0.1:9/a/demo/#__token=x");
+    await expect(openPanel("demo", "light")).resolves.toBe("http://127.0.0.1:9/a/demo/#__token=x");
     expect(invokeCommand).toHaveBeenCalledWith("panels_open", { id: "demo", theme: "light" });
   });
 

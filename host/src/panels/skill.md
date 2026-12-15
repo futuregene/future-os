@@ -1,116 +1,115 @@
 ---
 version: 1.9.1
-name: future-panel
+name: future-app
 description: >
-  Create or change a FutureOS panel: a small local app made of HTML/JS plus an
-  optional TypeScript backend, hosted with every other panel on one loopback
-  service and opened from the desktop's left rail (面板 / Panels, under 定时任务).
-  Panels are off until enabled in Settings. Use when the user says "创建一个 xxx 的面板",
-  "做个面板/看板/小工具", "把它做成面板", "把这个数据做成面板", "create a panel for …",
-  or asks to fix a panel that will not open. Also covers changing an existing panel's
-  "layout or backend.
-  Each panel directory is also a Git repository and a workspace: when you change
-  a panel, commit the change there.
+  Create or change a FutureOS app: a small local app made of HTML/JS plus an
+  optional TypeScript backend, hosted with every other app on one loopback
+  service and opened from the desktop's left rail (应用 / Apps, under 定时任务).
+  Apps are off until enabled in Settings. Use when the user says "创建一个 xxx 的应用",
+  "做个应用/看板/小工具", "把它做成应用", "把这个数据做成应用", "create an app for …",
+  or asks to fix an app that will not open. Also covers changing an existing app's
+  layout or backend. Each app directory is also a Git repository and a workspace:
+  when you change an app, commit the change there.
 category: tools
 allowed-tools: Bash(future:*), Bash(git:*)
 ---
 
-# FutureOS panels
+# FutureOS apps
 
-A panel is a directory under `~/.future/panels/<id>/`: a `panel.json`, an
+An app is a directory under `~/.future/apps/<id>/`: an `app.json`, an
 `index.html`, its assets, and an optional `server.ts`. The desktop lists it and
 opens it inside the app; the CLI validates it. Nothing else is involved — no
 build step, no packaging, no registration.
 
-**Panels are off by default.** They are turned on in 设置 → 面板 (Settings →
-Panels), which installs this skill, the starter panels and checks for a
+**Apps are off by default.** They are turned on in 设置 → 应用 (Settings →
+Apps), which installs this skill, the starter apps and checks for a
 TypeScript runtime. If the feature is off (the entry is missing and
-`future panel list` shows no panels), tell the user to enable it there — do not
-write panel files the desktop will not show.
+`future app list` shows no apps), tell the user to enable it there — do not
+write app files the desktop will not show.
 
-**Discover the CLI instead of memorising it.** The `future panel` command is the
-single source of truth for what you can do: run `future panel --help` to see
-every command and `future panel <command> --help` for its options before using
+**Discover the CLI instead of memorising it.** The `future app` command is the
+single source of truth for what you can do: run `future app --help` to see
+every command and `future app <command> --help` for its options before using
 one you are unsure about. This file only spells out the commands that are part
-of the workflow below; it is not a full command reference. If `future panel` is
-unknown to the shell, the installed `future` CLI predates panels — say so rather
+of the workflow below; it is not a full command reference. If `future app` is
+unknown to the shell, the installed `future` CLI predates apps — say so rather
 than falling back to editing files by hand.
 
 **Check the runtime before writing a backend.**
 
 ```bash
-future panel doctor
+future app doctor
 ```
 
-If it reports no Node.js 22.6+ or Bun, every backend panel will fail. Ask the
+If it reports no Node.js 22.6+ or Bun, every backend app will fail. Ask the
 user before installing anything system-wide, then install Node.js 22.6+ (or Bun)
-and re-run `future panel doctor`. Never install a runtime silently.
+and re-run `future app doctor`. Never install a runtime silently.
 
-Every panel shares **one** loopback service that the desktop supervises. Each
-panel is one path prefix on that one port:
+Every app shares **one** loopback service that the desktop supervises. Each
+app is one path prefix on that one port:
 
 ```
-http://127.0.0.1:<ephemeral>/p/<id>/          static files (entry: index.html)
-http://127.0.0.1:<ephemeral>/p/<id>/api/...   the panel's server.ts
+http://127.0.0.1:<ephemeral>/a/<id>/          static files (entry: index.html)
+http://127.0.0.1:<ephemeral>/a/<id>/api/...   the app's server.ts
 ```
 
 The port changes on every start and the session token is per open, so never
-hard-code a URL: the desktop mints it, and `future panel open <id>` prints one
+hard-code a URL: the desktop mints it, and `future app open <id>` prints one
 for a browser.
 
 ## Workflow
 
-0. **If this conversation is already inside a panel's workspace** (`~/.future/panels/<id>`),
-   you are modifying that panel: change the files in place, validate, and commit.
-   Do not scaffold a new panel or touch another panel's directory. Start with
-   `git log --oneline -10` in the panel directory: it shows how the panel was
+0. **If this conversation is already inside an app's workspace** (`~/.future/apps/<id>`),
+   you are modifying that app: change the files in place, validate, and commit.
+   Do not scaffold a new app or touch another app's directory. Start with
+   `git log --oneline -10` in the app directory: it shows how the app was
    built and what was already asked for. Build on that history instead of
    rewriting what earlier requests settled.
-1. **Understand the panel before writing it.** What data, from where, how often
-   refreshed, which language, does it need a backend at all? A panel that only
+1. **Understand the app before writing it.** What data, from where, how often
+   refreshed, which language, does it need a backend at all? An app that only
    draws something needs no `server.ts`.
-2. **Look at what exists.** `future panel list --json` (ids, titles, state). Do
-   not reuse an id, and prefer changing the existing panel over adding a second
+2. **Look at what exists.** `future app list --json` (ids, titles, state). Do
+   not reuse an id, and prefer changing the existing app over adding a second
    one that does nearly the same thing.
 3. **Scaffold it.**
    ```bash
-   future panel new <id> --title "<用户的话>" --description "<一句话>"
+   future app new <id> --title "<用户的话>" --description "<一句话>"
    ```
    `<id>` is the directory name and the URL segment: lowercase kebab, 2–48
    chars. Pick a name a person would recognise (`system-monitor`,
    `trade-os`, `nebula`).
-4. **Write the panel.** `panel.json` (set `icon`), `index.html`, `app.js`,
+4. **Write the app.** `app.json` (set `icon`), `index.html`, `app.js`,
    `style.css`, and `server.ts` when there is data to fetch. Set `"backend"` to
-   `"server.ts"` only when that file exists; a pure visual panel omits the key.
-   `future panel new` marks the panel `"draft": true`: until you clear it the
-   desktop shows “面板正在制作中” instead of the page, and `future panel check`
-   refuses it. Once the panel really is ready, set `"draft": false` in
-   `panel.json` (or remove the key) — that is the last step before validating.
+   `"server.ts"` only when that file exists; a pure visual app omits the key.
+   `future app new` marks the app `"draft": true`: until you clear it the
+   desktop shows “应用正在制作中” instead of the page, and `future app check`
+   refuses it. Once the app really is ready, set `"draft": false` in
+   `app.json` (or remove the key) — that is the last step before validating.
 5. **Validate end to end.**
    ```bash
-   future panel check <id>
+   future app check <id>
    ```
    It checks the manifest, fetches the entry page, imports the backend and calls
    its `GET /api/__health`. Non-zero exit means it is not done — including a
-   panel still marked `"draft": true`; read the error, fix it, run it again. The entry and backend lines also print their latency in
+   app still marked `"draft": true`; read the error, fix it, run it again. The entry and backend lines also print their latency in
    ms — hold them to the budget in **Open speed** below before you call the
-   panel done.
-6. **Commit it.** Every panel directory is a Git repository (and a FutureOS
-   workspace). From the panel directory run `git status` and commit the files
+   app done.
+6. **Commit it.** Every app directory is a Git repository (and a FutureOS
+   workspace). From the app directory run `git status` and commit the files
    you created or changed with a short message such as
-   `panel(<id>): add <what it shows>`. Leave `data/` and `.gitignore` staged as
+   `app(<id>): add <what it shows>`. Leave `data/` and `.gitignore` staged as
    they are — `data/` is already ignored. Do not rewrite earlier commits, do not
-   push anywhere, and never commit from outside the panel directory. Keep the
-   initial `Create panel` commit and every earlier `panel(<id>):` commit as
+   push anywhere, and never commit from outside the app directory. Keep the
+   initial `Create app` commit and every earlier `app(<id>):` commit as
    they are — never amend, squash or rebase them; one request, one small commit.
 7. **Hand it over** in one or two sentences: the desktop entry is in the left
-   rail, under 定时任务 and above 远程 (面板 / Panels), the panel's title, and
-   that editing a file and pressing reload in the panel's own toolbar picks the
+   rail, under 定时任务 and above 远程 (应用 / Apps), the app's title, and
+   that editing a file and pressing reload in the app's own toolbar picks the
    change up. Do not ask the user to restart the app.
 
-To delete a panel when the user asks, run `future panel rm <id> --yes`: it
-removes the directory and its `data/`, the panel's workspace and conversations,
-and any scheduled task that pointed at the panel.
+To delete an app when the user asks, run `future app rm <id> --yes`: it
+removes the directory and its `data/`, the app's workspace and conversations,
+and any scheduled task that pointed at the app.
 
 ## Backend contract (`server.ts`)
 
@@ -127,7 +126,7 @@ type Request = {
   json: () => unknown;                 // throws on invalid JSON (400)
   text: () => string;
   panelId: string;
-  dataDir: string;                     // ~/.future/panels/<id>/data
+  dataDir: string;                     // ~/.future/apps/<id>/data
   openDb: (name?: string) => Promise<PanelDatabase>; // data/<name>.db, WAL + busy_timeout
 };
 
@@ -143,7 +142,7 @@ export const routes = {
 };
 
 export function health() {
-  return { ok: true };                  // optional; shown by `future panel check`
+  return { ok: true };                  // optional; shown by `future app check`
 }
 ```
 
@@ -154,7 +153,7 @@ export function health() {
   rendered bytes without calling `handler`; for the following `staleMs` it
   serves the stale response immediately and refreshes in the background
   (single-flight — concurrent requests share one refresh); `cacheKey` defaults
-  to method + path + query. A handler reload drops that panel's cache. The
+  to method + path + query. A handler reload drops that app's cache. The
   response says `X-Panel-Cache: hit|stale|miss|refresh`, and
   `x-panel-refresh: 1` on the request forces a refresh.
 
@@ -168,23 +167,23 @@ export function health() {
   };
   ```
 - Throw to fail: an exception becomes a 500 for that request only. The service
-  and the other panels stay up.
-- Use `req.dataDir` for anything persistent. Files stay with the panel and are
-  removed with `future panel rm <id>`. Never write anywhere else.
+  and the other apps stay up.
+- Use `req.dataDir` for anything persistent. Files stay with the app and are
+  removed with `future app rm <id>`. Never write anywhere else.
 - `server.ts` is reloaded when its modification time changes, so a fix needs no
   restart.
 - A backend may export `dispose()` to release module-level resources (timers,
   watchers). The runtime calls it when `server.ts` is replaced by a newer
-  version or when the panel is deleted/unloaded; an interval that keeps running
-  after the panel is gone is a leak.
+  version or when the app is deleted/unloaded; an interval that keeps running
+  after the app is gone is a leak.
 - Only standard library modules. If a job needs a package, do it another way or
-  tell the user why that panel is not possible.
+  tell the user why that app is not possible.
 
 ## Open speed
 
-A panel that takes a second to show is a broken panel. **Opening speed — from
+An app that takes a second to show is a broken app. **Opening speed — from
 the click that opens it to the first useful data on screen — is a primary
-metric**, and the backend is almost always where the time goes. Every panel
+metric**, and the backend is almost always where the time goes. Every app
 gets checked on it before hand-over and is expected to keep it fast as it grows.
 
 Budget on a local machine: entry and static assets ≤ 20 ms each, a cached API
@@ -193,21 +192,21 @@ allows (aim for ≤ 150–200 ms). Anything slower needs a reason and a cache.
 
 Measure, don't guess:
 
-- `future panel check <id>` prints entry and backend latency in ms:
+- `future app check <id>` prints entry and backend latency in ms:
   `entry HTTP 200 (2 ms)` / `backend HTTP 200 (18 ms)`.
-- `future panel logs` prints every API request with its latency and cache
-  state: `[panel:<id>] GET /overview 346ms (miss)` then `0ms (hit)`.
+- `future app logs` prints every API request with its latency and cache
+  state: `[app:<id>] GET /overview 346ms (miss)` then `0ms (hit)`.
 
 Make it fast, in this order:
 
 1. **Never put the slow thing in the request path.** Move it to module load —
-   the runtime preloads `server.ts` as soon as the panel is opened, before the
+   the runtime preloads `server.ts` as soon as the app is opened, before the
    page's first `/api/` call, so import-time work overlaps the page loading.
    For data that is remote, expensive or slow-changing (a database somewhere
    else, an SSH command, a big query), keep the last successful snapshot on
    disk under `data/` (JSON or SQLite), serve the cached copy immediately and
    refresh it in the background with single-flight — the starter
-   `future-server` panel does this for SSH + psql, the starter `token-usage`
+   `future-server` app does this for SSH + psql, the starter `token-usage`
    for a large SQLite scan. Requests only read the cache or the local file.
 2. **Warm at import and single-flight.** Start the one expensive read during
    module load and keep its promise; the first request awaits that promise
@@ -229,9 +228,9 @@ Make it fast, in this order:
    ~300 ms), read the fast source synchronously (`ioreg` is ~20 ms) and let the
    slow detail arrive in the background; cache subprocess results for a few
    seconds.
-7. **One event loop serves every panel.** Synchronous work inside a request (a
+7. **One event loop serves every app.** Synchronous work inside a request (a
    big JSON parse, a synchronous SQLite scan, reading a huge file) stalls every
-   other panel's requests too. Keep synchronous work per request under ~50 ms;
+   other app's requests too. Keep synchronous work per request under ~50 ms;
    move anything heavier to a delayed import-time warm-up, a subprocess, or
    `worker_threads`.
 
@@ -240,71 +239,71 @@ immediately.
 
 ## Frontend rules
 
-- **Relative paths only.** The page lives at `/p/<id>/`, so `./app.js`,
+- **Relative paths only.** The page lives at `/a/<id>/`, so `./app.js`,
   `./api/quotes`. `/api/quotes` is a 404, and so is `/app.js`.
-- **External scripts and styles.** The panel CSP is `script-src 'self'`; inline
+- **External scripts and styles.** The app CSP is `script-src 'self'`; inline
   `<script>` and inline handlers do not run. `style` attributes are allowed.
-- **No CDN.** A library must be a file in the panel directory, or the backend
-  fetches the data and the panel draws it. This keeps the panel working offline
+- **No CDN.** A library must be a file in the app directory, or the backend
+  fetches the data and the app draws it. This keeps the app working offline
   and keeps the CSP honest.
 - **API calls need no auth code.** The runtime injects a script that adds the
-  session's `Authorization` header to every `/p/<id>/api/` request made with
+  session's `Authorization` header to every `/a/<id>/api/` request made with
   `fetch` or `XMLHttpRequest`. `window.futurePanel.api(path, init)` is available
   if an explicit call is easier.
 - **Theme.** The runtime sets `data-theme="dark"` or `"light"` on `<html>` to
   match the app, and updates it live when the user switches (dispatching
   `futurepanel:themechange`); a theme switch does not reload the page. Write
-  both renditions with CSS variables; a panel that is dark only looks like a
+  both renditions with CSS variables; an app that is dark only looks like a
   web page that escaped its app.
-- **Visibility.** Opened panels stay mounted while hidden (the list or another
-  panel is on screen), so `document.hidden` stays false. `window.futurePanel.active`
-  is false while the panel is off screen, and the runtime dispatches
+- **Visibility.** Opened apps stay mounted while hidden (the list or another
+  app is on screen), so `document.hidden` stays false. `window.futurePanel.active`
+  is false while the app is off screen, and the runtime dispatches
   `futurepanel:visibilitychange` (with `detail.active`) when that changes. Pause
   timers, polling, animation loops and audio (Web Audio / `<audio>`) while
   inactive, and resume (with one refresh) when it becomes active again; a
-  hidden panel that keeps polling or playing sound wastes work and battery.
+  hidden app that keeps polling or playing sound wastes work and battery.
   `requestAnimationFrame` already stops while hidden, `setInterval`,
   `setTimeout` loops and audio do not.
 - `prefers-reduced-motion` is honoured by the app's own chrome — respect it in
   animation too (drop particle counts or stop the animation).
 
-## Reading a panel's data from another conversation
+## Reading an app's data from another conversation
 
-When the user asks you to look at a panel's data (for example to diagnose a
-problem the panel is surfacing in another system — not to change the panel),
-read it through the panel's own API instead of guessing from files:
+When the user asks you to look at an app's data (for example to diagnose a
+problem the app is surfacing in another system — not to change the app),
+read it through the app's own API instead of guessing from files:
 
 ```bash
-future panel api <id>              # health + the list of routes the backend exposes
-future panel api <id> /overview    # GET /p/<id>/api/overview (JSON pretty-printed)
-future panel api <id> '/x?range=7d'
-future panel api <id> /refresh --method POST --data '{"force":true}'
+future app api <id>              # health + the list of routes the backend exposes
+future app api <id> /overview    # GET /a/<id>/api/overview (JSON pretty-printed)
+future app api <id> '/x?range=7d'
+future app api <id> /refresh --method POST --data '{"force":true}'
 ```
 
-`future panel api` starts or reuses the shared service, mints its own session
-and prints the body; it never needs the desktop or a token. Check the panel's
+`future app api` starts or reuses the shared service, mints its own session
+and prints the body; it never needs the desktop or a token. Check the app's
 `server.ts` when you want to know what a route returns or which query
-parameters it takes. A panel without a backend has no API: read its files under
-`~/.future/panels/<id>/data/` directly (SQLite via the `sqlite3` CLI if
-needed). Keep this read-only: do not edit panel files when the task is only to
-inspect its data, and report the numbers with their timestamps (many panels
+parameters it takes. An app without a backend has no API: read its files under
+`~/.future/apps/<id>/data/` directly (SQLite via the `sqlite3` CLI if
+needed). Keep this read-only: do not edit app files when the task is only to
+inspect its data, and report the numbers with their timestamps (many apps
 cache or snapshot, so say how fresh the data is).
 
 ## Saving state between runs
 
-The panel page lives at `http://127.0.0.1:<ephemeral>/p/<id>/` and the port
+The app page lives at `http://127.0.0.1:<ephemeral>/a/<id>/` and the port
 changes every time the service starts, so `localStorage` is keyed by a
 different origin on every launch: it survives navigation, not a restart — and
-while the app is running every panel shares that origin. Never keep user data
-there. A high score, a saved board, a chosen setting belongs in the panel's
+while the app is running every app shares that origin. Never keep user data
+there. A high score, a saved board, a chosen setting belongs in the app's
 own `data/` directory through the backend (temporary file + rename, like the
 `minesweeper` starter's `data/scores.json`); `localStorage` is only for a
-short-lived cache of the current run, with keys prefixed by the panel id.
+short-lived cache of the current run, with keys prefixed by the app id.
 
-## Changing an existing panel (visual work included)
+## Changing an existing app (visual work included)
 
 Visual requests are the most common ones and the easiest to overdo. History of
-real panels shows the usual waste: a whole-theme rewrite that had to be
+real apps shows the usual waste: a whole-theme rewrite that had to be
 reverted commit by commit, the same card moved three times, one gauge value
 resized twice.
 
@@ -318,19 +317,19 @@ resized twice.
 - Check both `data-theme="dark"` and `"light"` after any visual change, and keep
   numbers, units and labels readable — a prettier card that hides the data is
   a regression.
-- After every change (visual or not) run `future panel check <id>` and keep the
+- After every change (visual or not) run `future app check <id>` and keep the
   latency it prints within the **Open speed** budget; a CSS-only edit should
   not slow the backend down, and a visual rewrite often silently does.
 
 ## Requests from the Modify composer
 
-The user can click 修改 on the panel toolbar, click elements inside the page
+The user can click 修改 on the app toolbar, click elements inside the page
 (an inline comment box opens beside each element), leave a comment on each, and
 send them together — optionally with pasted images attached to the message.
 Such a message looks like:
 
 ```
-请修改面板「系统资源」（system-monitor）：
+请修改应用「系统资源」（system-monitor）：
 
 1. 关于元素 `main > section.card-cpu`（文字：CPU 18%）：
 这张卡片太高了，会压到下面的磁盘
@@ -341,13 +340,13 @@ Such a message looks like:
 ```
 
 Treat every numbered item as one requested change: find the element that the
-CSS selector names in the panel's `index.html` / `app.js` / `style.css`, make
+CSS selector names in the app's `index.html` / `app.js` / `style.css`, make
 the smallest change that satisfies that comment, apply the general request
-separately, then run `future panel check <id>`. Selectors come from the live DOM
+separately, then run `future app check <id>`. Selectors come from the live DOM
 (including classes added by `app.js`), so search both the markup and the script
-that renders it. Never rewrite the whole panel when a comment names one element.
+that renders it. Never rewrite the whole app when a comment names one element.
 
-## What a good panel looks like
+## What a good app looks like
 
 The bar is "a small tool I would leave on a second monitor", not "a demo":
 
@@ -355,17 +354,19 @@ The bar is "a small tool I would leave on a second monitor", not "a demo":
 - The number or the picture first, controls second, prose last.
 - Real units and real labels (`M3 Ultra · 80 核`, `10 年美债 5.01%`), never
   `value1`/`count`.
-- Dense enough to be useful: a panel with two facts should be one card, not a
+- Dense enough to be useful: an app with two facts should be one card, not a
   page of empty space.
 - Empty and error states that say what happened and what to do, in the user's
-  language. A panel that shows `undefined` is a broken panel.
+  language. An app that shows `undefined` is a broken app.
 - No emoji, no gradients for their own sake, no fake data presented as real. If
   a value is unavailable, say so.
 
-Two starter panels are installed when the user enables panels, and are worth
+Four starter apps are installed when the user enables apps, and are worth
 copying from: `system-monitor` (polling backend, per-core bars, CPU/memory/GPU
-disk/network cards) and `token-usage` (reads a local SQLite file through
-`node:sqlite`, cached for 45 s, daily stacked bars and leaderboards).
+disk/network cards), `token-usage` (reads a local SQLite file through
+`node:sqlite`, cached for 45 s, daily stacked bars and leaderboards),
+`minesweeper` (a game whose backend persists scores under `data/`) and
+`daily-toolkit` (calculator, notes and a pomodoro timer in one app).
 
 ## Data sources
 
@@ -375,38 +376,38 @@ disk/network cards) and `token-usage` (reads a local SQLite file through
   fall back to `PATH`.
 - **A local database**: `node:sqlite` (`DatabaseSync`, read-only) on Node, or
   `bun:sqlite`, or `psql` / `sqlite3` through `execFile` with a timeout. Keep
-  queries bounded and cache the result (30–60 s) so opening the panel does not
+  queries bounded and cache the result (30–60 s) so opening the app does not
   hammer the database.
-- **The network**: only from the backend (`fetch`), never from the panel page,
-  and say in the panel where the data comes from. Cache it.
+- **The network**: only from the backend (`fetch`), never from the app page,
+  and say in the app where the data comes from. Cache it.
 - **Remote systems** (SSH, a production database, `psql` / an API with a slow
   query): run it only during a warm-up or a background refresh, never in a
   request. Write the snapshot to `data/` so a restart still opens with data,
   return the stale snapshot with its timestamp while refreshing, and show the
-  time of the data on the page. The starter `future-server` panel is the
+  time of the data on the page. The starter `future-server` app is the
   reference.
 
-## Debugging a panel that does not open
+## Debugging an app that does not open
 
-1. `future panel list` — is the manifest `invalid`? The error is printed under
+1. `future app list` — is the manifest `invalid`? The error is printed under
    the id.
-2. `future panel check <id>` — which step fails: entry, backend import, health?
-3. `future panel logs --lines 50` — the backend's exception and its stack.
-4. `future panel doctor` — no Node/Bun found is the one failure that stops every
-   backend; the panel page shows the same message. Tell the user to install
-   Node.js 22.6+ or Bun (asking first) or to enable panels in Settings.
-5. Still stuck after a backend change: `future panel open <id>` starts a fresh
+2. `future app check <id>` — which step fails: entry, backend import, health?
+3. `future app logs --lines 50` — the backend's exception and its stack.
+4. `future app doctor` — no Node/Bun found is the one failure that stops every
+   backend; the app page shows the same message. Tell the user to install
+   Node.js 22.6+ or Bun (asking first) or to enable apps in Settings.
+5. Still stuck after a backend change: `future app open <id>` starts a fresh
    service and prints a URL to try in a browser.
 
 ## Hard rules
 
-- Do not copy untrusted code (a page, a snippet, an attachment) into a panel.
-  A panel backend runs as the user, with their permissions.
-- No secrets in panel files. If a panel needs a key, the answer is a different
+- Do not copy untrusted code (a page, a snippet, an attachment) into an app.
+  An app backend runs as the user, with their permissions.
+- No secrets in app files. If an app needs a key, the answer is a different
   design.
 - Do not edit `.runtime/`, `.state/` or `logs/`; they belong to the service.
-- Do not move a panel's data out of `data/`, and do not delete a panel the user
-  did not ask to remove (`future panel rm <id> --yes`).
+- Do not move an app's data out of `data/`, and do not delete an app the user
+  did not ask to remove (`future app rm <id> --yes`).
 - Every user-visible string follows the language the user is speaking.
-- Do not enable or disable panels on the user's behalf (no editing settings
+- Do not enable or disable apps on the user's behalf (no editing settings
   files to flip the switch); the setting belongs to them.

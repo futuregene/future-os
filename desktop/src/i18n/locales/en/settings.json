@@ -241,7 +241,7 @@
       "reply": "Replies",
       "storage": "Storage",
       "skills": "Skills",
-      "panels": "Panels",
+      "panels": "Apps",
       "computerUse": "Computer Use"
     },
     "search": "Search settings",
@@ -300,7 +300,7 @@
     "pickerHint": "Turn a model on and it appears in the picker.",
     "defaultModel": {
       "title": "Default model",
-      "hint": "New conversations and panel conversations start on this model.",
+      "hint": "New conversations and app conversations start on this model.",
       "placeholder": "Choose a default model"
     },
     "noModels": "No models loaded from the Agent. Make sure it's running and signed in.",
@@ -537,7 +537,7 @@
     "description": "Choose which feature entries appear in the top-left navigation and in what order. New Chat always stays visible in the first position.",
     "fixed": "Fixed",
     "fixedDescription": "Always visible and kept in the first position",
-    "panelsRequires": "Shown only while Local panels are enabled in Settings",
+    "panelsRequires": "Shown only while Local apps are enabled in Settings",
     "visible": "Show {{name}}",
     "moveUp": "Move {{name}} up",
     "moveDown": "Move {{name}} down"
@@ -546,30 +546,30 @@
     "section": "Alerts"
   },
   "panels": {
-    "title": "Local panels",
-    "description": "Panels are little dashboards for FutureOS: put the things you keep checking — how busy the computer is, how much you have used — on one page and open it from the left rail. You can also ask the agent to build new ones. Turning this on includes two ready-made panels: System resources and Token usage.",
-    "statusTitle": "Panels status",
+    "title": "Local apps",
+    "description": "Apps are little tools for FutureOS: put the things you keep checking — how busy the computer is, how much you have used — on one page and open it from the left rail. You can also ask the agent to build new ones. Turning this on includes four ready-made apps: System resources, Token usage, Minesweeper and Daily toolkit.",
+    "statusTitle": "Apps status",
     "loading": "Reading status…",
-    "error": "The panels setting did not take effect: {{message}}",
+    "error": "The apps setting did not take effect: {{message}}",
     "runtime": {
       "present": "{{kind}} {{version}}",
-      "missing": "The helper that runs panels is not installed yet",
+      "missing": "The helper that runs apps is not installed yet",
       "missingDescription": "Node.js 22.6+ or Bun is missing; use the button on the right and the agent will install it and check the setup.",
       "install": "Install in a new chat",
       "program": "Location: {{program}}"
     },
     "skill": {
-      "title": "future-panel skill",
-      "installed": "Installed: the agent can create and edit panels",
+      "title": "future-app skill",
+      "installed": "Installed: the agent can create and edit apps",
       "missing": "Not installed"
     },
     "starters": {
-      "title": "Starter panels",
-      "installed": "{{installed}} / {{total}} starter panels · {{count}} panels in total"
+      "title": "Starter apps",
+      "installed": "{{installed}} / {{total}} starter apps · {{count}} apps in total"
     },
     "recheck": {
       "title": "Recheck",
-      "description": "Check again that the helper, the skill and the panels are all ready",
+      "description": "Check again that the helper, the skill and the apps are all ready",
       "action": "Recheck",
       "busy": "Working…"
     }

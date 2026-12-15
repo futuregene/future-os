@@ -52,7 +52,7 @@ describe("sidebar navigation settings", () => {
       "Show Models",
       "Show Skills",
       "Show Scheduled tasks",
-      "Show Panels",
+      "Show Apps",
       "Show Remote",
     ]);
     expect(buttonByLabel("Move New Chat up")).toBeNull();
@@ -75,8 +75,8 @@ describe("sidebar navigation settings", () => {
     expect(JSON.parse(localStorage.getItem(RAIL_NAV_STORAGE_KEY)!).map((entry: { id: string }) => entry.id))
       .toEqual(["models", "skills", "tasks", "remote", "panels"]);
     // The moved entry's own buttons follow it, and the new last entry cannot move down.
-    expect(buttonByLabel("Move Panels down")!.disabled).toBe(true);
-    act(() => buttonByLabel("Move Panels up")!.click());
+    expect(buttonByLabel("Move Apps down")!.disabled).toBe(true);
+    act(() => buttonByLabel("Move Apps up")!.click());
     expect(JSON.parse(localStorage.getItem(RAIL_NAV_STORAGE_KEY)!).map((entry: { id: string }) => entry.id))
       .toEqual(["models", "skills", "tasks", "panels", "remote"]);
   });
@@ -93,7 +93,7 @@ describe("sidebar navigation settings", () => {
     expect(switches().map(entry => entry.getAttribute("aria-label"))).toEqual([
       "Show Remote",
       "Show Scheduled tasks",
-      "Show Panels",
+      "Show Apps",
       "Show Models",
       "Show Skills",
     ]);

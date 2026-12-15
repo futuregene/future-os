@@ -1,4 +1,4 @@
-//! `future panel` — create, inspect and serve the desktop's local panels.
+//! `future app` — create, inspect and serve the desktop's local apps.
 //!
 //! The desktop owns the running service; this command is a client of the same
 //! files and the same supervisor, so an agent can scaffold a panel, validate it
@@ -12,14 +12,14 @@ use serde_json::json;
 type Result<T> = std::result::Result<T, String>;
 
 const USAGE: &str =
-    "future panel <list|new|check|open|api|pin|unpin|rm|serve|doctor|logs|skill> [args]";
+    "future app <list|new|check|open|api|pin|unpin|rm|serve|doctor|logs|skill> [args]";
 
 /// Parse the group and dispatch. Unknown flags are refused here rather than
 /// ignored: a typo must not create or delete a panel.
-pub async fn panel(command: Option<&str>, rest: &[String], out: &Output) -> Result<()> {
+pub async fn app(command: Option<&str>, rest: &[String], out: &Output) -> Result<()> {
     let command = match command {
         None | Some("--help" | "-h") => {
-            out.log(help::PANEL_HELP);
+            out.log(help::APP_HELP);
             return Ok(());
         }
         Some(command) => command,
@@ -37,7 +37,7 @@ pub async fn panel(command: Option<&str>, rest: &[String], out: &Output) -> Resu
         "doctor" => doctor(rest, out),
         "logs" => logs(rest, out),
         "skill" => install_skill(rest, out),
-        other => Err(format!("unknown panel command {other:?}\n\n{USAGE}")),
+        other => Err(format!("unknown app command {other:?}\n\n{USAGE}")),
     }
 }
 
@@ -59,7 +59,7 @@ fn value<'a>(rest: &'a [String], flag: &str) -> Option<&'a str> {
 
 fn list(rest: &[String], out: &Output) -> Result<()> {
     if has(rest, "--help") {
-        out.log(help::PANEL_LIST_HELP);
+        out.log(help::APP_LIST_HELP);
         return Ok(());
     }
     let snapshot = panels::list();
@@ -68,7 +68,7 @@ fn list(rest: &[String], out: &Output) -> Result<()> {
         return Ok(());
     }
     if snapshot.panels.is_empty() {
-        out.log("No panels yet. Create one with:\n  future panel new <id> --title \"...\"");
+        out.log("No apps yet. Create one with:\n  future app new <id> --title \"...\"");
         return Ok(());
     }
     out.log(&format!("{:<24} {:<10} {}", "ID", "STATE", "TITLE"));
@@ -94,28 +94,28 @@ fn list(rest: &[String], out: &Output) -> Result<()> {
         }
     }
     if snapshot.server_running {
-        out.log("\nPanel service: running");
+        out.log("\nApp service: running");
     } else {
-        out.log("\nPanel service: not running");
+        out.log("\nApp service: not running");
     }
     Ok(())
 }
 
 fn create(rest: &[String], out: &Output) -> Result<()> {
     if has(rest, "--help") {
-        out.log(help::PANEL_NEW_HELP);
+        out.log(help::APP_NEW_HELP);
         return Ok(());
     }
     let id = positional(rest)
         .first()
         .copied()
-        .ok_or_else(|| format!("missing panel id\n\n{}", help::PANEL_NEW_HELP))?;
+        .ok_or_else(|| format!("missing app id\n\n{}", help::APP_NEW_HELP))?;
     let title = value(rest, "--title")
-        .ok_or_else(|| format!("missing --title\n\n{}", help::PANEL_NEW_HELP))?;
+        .ok_or_else(|| format!("missing --title\n\n{}", help::APP_NEW_HELP))?;
     let description = value(rest, "--description");
     let dir = panels::create(id, title, description)?;
     out.log(&format!(
-        "Created panel {id} at {}\n\nNext: edit index.html / app.js / server.ts, then run\n  future panel check {id}\n\nIt appears under Panels in the desktop once the service rescans.",
+        "Created app {id} at {}\n\nNext: edit index.html / app.js / server.ts, then run\n  future app check {id}\n\nIt appears under Apps in the desktop once the service rescans.",
         dir.display()
     ));
     Ok(())
@@ -123,7 +123,7 @@ fn create(rest: &[String], out: &Output) -> Result<()> {
 
 fn check(rest: &[String], out: &Output) -> Result<()> {
     if has(rest, "--help") {
-        out.log(help::PANEL_CHECK_HELP);
+        out.log(help::APP_CHECK_HELP);
         return Ok(());
     }
     // `check [<id>...]` is what the help and the panel skill promise: every id
@@ -142,7 +142,7 @@ fn check(rest: &[String], out: &Output) -> Result<()> {
         }
     };
     if ids.is_empty() {
-        out.log("No panels to check.");
+        out.log("No apps to check.");
         return Ok(());
     }
     let mut failed = 0;
@@ -177,7 +177,7 @@ fn check(rest: &[String], out: &Output) -> Result<()> {
             }
             if report.draft {
                 out.log(
-                    "  draft      true — set \"draft\": false in panel.json when the panel is ready",
+                    "  draft      true — set \"draft\": false in app.json when the app is ready",
                 );
             }
             if let Some(error) = &report.error {
@@ -200,13 +200,13 @@ fn check(rest: &[String], out: &Output) -> Result<()> {
 
 fn open(rest: &[String], out: &Output) -> Result<()> {
     if has(rest, "--help") {
-        out.log(help::PANEL_OPEN_HELP);
+        out.log(help::APP_OPEN_HELP);
         return Ok(());
     }
     let id = positional(rest)
         .first()
         .copied()
-        .ok_or_else(|| format!("missing panel id\n\n{}", help::PANEL_OPEN_HELP))?;
+        .ok_or_else(|| format!("missing app id\n\n{}", help::APP_OPEN_HELP))?;
     // The service must outlive this command: the printed URL is opened later,
     // in a browser.
     let url = panels::server::open_detached(id, None)?;
@@ -216,11 +216,11 @@ fn open(rest: &[String], out: &Output) -> Result<()> {
 
 fn api(rest: &[String], out: &Output) -> Result<()> {
     if has(rest, "--help") {
-        out.log(help::PANEL_API_HELP);
+        out.log(help::APP_API_HELP);
         return Ok(());
     }
     // `--method` and `--data` take a value, which must not be mistaken for the
-    // panel id or the path.
+    // app id or the path.
     let mut words: Vec<&str> = Vec::new();
     let mut index = 0;
     while index < rest.len() {
@@ -239,7 +239,7 @@ fn api(rest: &[String], out: &Output) -> Result<()> {
     let id = words
         .first()
         .copied()
-        .ok_or_else(|| format!("missing panel id\n\n{}", help::PANEL_API_HELP))?;
+        .ok_or_else(|| format!("missing app id\n\n{}", help::APP_API_HELP))?;
     let path = words.get(1).copied().unwrap_or("");
     let method = value(rest, "--method").unwrap_or("GET");
     let data = value(rest, "--data");
@@ -277,7 +277,7 @@ fn pin(rest: &[String], out: &Output, pinned: bool) -> Result<()> {
     let id = positional(rest)
         .first()
         .copied()
-        .ok_or_else(|| "missing panel id".to_string())?;
+        .ok_or_else(|| "missing app id".to_string())?;
     panels::set_pinned(id, pinned)?;
     out.log(&format!(
         "{} {id}",
@@ -290,7 +290,7 @@ async fn remove(rest: &[String], out: &Output) -> Result<()> {
     let id = positional(rest)
         .first()
         .copied()
-        .ok_or_else(|| "missing panel id".to_string())?;
+        .ok_or_else(|| "missing app id".to_string())?;
     let dir = panels::manifest::panel_dir(&panels::manifest::root(), id);
     if !has(rest, "--yes") {
         return Err(format!(
@@ -317,7 +317,7 @@ async fn remove(rest: &[String], out: &Output) -> Result<()> {
 
 fn serve(rest: &[String], out: &Output) -> Result<()> {
     if has(rest, "--help") {
-        out.log(help::PANEL_SERVE_HELP);
+        out.log(help::APP_SERVE_HELP);
         return Ok(());
     }
     let port = value(rest, "--port")
@@ -326,20 +326,20 @@ fn serve(rest: &[String], out: &Output) -> Result<()> {
         .map_err(|_| "--port must be a number".to_string())?
         .unwrap_or(0);
     panels::server::serve_foreground(port)?;
-    out.log("Panel service stopped.");
+    out.log("App service stopped.");
     Ok(())
 }
 
 fn doctor(rest: &[String], out: &Output) -> Result<()> {
     if has(rest, "--help") {
-        out.log(help::PANEL_DOCTOR_HELP);
+        out.log(help::APP_DOCTOR_HELP);
         return Ok(());
     }
     let report = panels::server::doctor();
     if has(rest, "--json") {
         out.log(&serde_json::to_string_pretty(&report).map_err(|error| error.to_string())?);
     } else {
-        out.log(&format!("Panels root   {}", report.root));
+        out.log(&format!("Apps root   {}", report.root));
         out.log(&format!("Runtime       {}", report.runtime_path));
         match &report.interpreter {
             Some(runtime) => out.log(&format!(
@@ -366,14 +366,14 @@ fn doctor(rest: &[String], out: &Output) -> Result<()> {
     Ok(())
 }
 
-/// Install the `future-panel` skill into `~/.future/agent/skills/`, or print it.
+/// Install the `future-app` skill into `~/.future/agent/skills/`, or print it.
 ///
 /// The skill is what makes "创建一个 xxx 的面板" reach for this command instead of
 /// hand-writing a page; it ships in the binary so its instructions always
 /// describe the runtime that is actually running.
 fn install_skill(rest: &[String], out: &Output) -> Result<()> {
     if has(rest, "--help") {
-        out.log(help::PANEL_SKILL_HELP);
+        out.log(help::APP_SKILL_HELP);
         return Ok(());
     }
     if has(rest, "--print") {
@@ -382,7 +382,7 @@ fn install_skill(rest: &[String], out: &Output) -> Result<()> {
     }
     let (path, _) = panels::skill::install_skill().map_err(|error| error.to_string())?;
     out.log(&format!(
-        "Installed the future-panel skill at {}\n\nThe agent now uses it when asked to create or change a panel.",
+        "Installed the future-app skill at {}\n\nThe agent now uses it when asked to create or change an app.",
         path.display()
     ));
     Ok(())
@@ -390,7 +390,7 @@ fn install_skill(rest: &[String], out: &Output) -> Result<()> {
 
 fn logs(rest: &[String], out: &Output) -> Result<()> {
     if has(rest, "--help") {
-        out.log(help::PANEL_LOGS_HELP);
+        out.log(help::APP_LOGS_HELP);
         return Ok(());
     }
     let path = panels::server::log_file();

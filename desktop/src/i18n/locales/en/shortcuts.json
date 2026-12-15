@@ -2,20 +2,20 @@
   "categories": {
     "chat": "Conversation",
     "navigation": "Navigation",
-    "panels": "Panels",
+    "panels": "Apps",
     "terminal": "Terminal",
     "settings": "Settings",
     "vibe": "Vibe panel",
-    "panelview": "Panels page",
+    "panelview": "Apps page",
     "palette": "Search and help"
   },
   "sections": {
     "conversation": "Conversation",
     "navigation": "Navigation",
-    "layout": "Panels and terminal",
+    "layout": "Apps and terminal",
     "search": "Search and settings",
     "vibe": "Vibe panel",
-    "panelview": "Panels page"
+    "panelview": "Apps page"
   },
   "commands": {
     "chat": {
@@ -149,11 +149,11 @@
       "settings": "Keyboard shortcut settings"
     },
     "panels": {
-      "next": "Next panel",
-      "previous": "Previous panel",
-      "open": "Open the selected panel",
-      "back": "Back to the panel list",
-      "fullscreen": "Toggle panel fullscreen"
+      "next": "Next app",
+      "previous": "Previous app",
+      "open": "Open the selected app",
+      "back": "Back to the app list",
+      "fullscreen": "Toggle app fullscreen"
     }
   },
   "page": {

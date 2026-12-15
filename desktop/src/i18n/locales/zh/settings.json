@@ -241,7 +241,7 @@
       "reply": "回复",
       "storage": "存储",
       "skills": "技能",
-      "panels": "面板",
+      "panels": "应用",
       "computerUse": "电脑操作"
     },
     "search": "搜索设置",
@@ -300,7 +300,7 @@
     "pickerHint": "开启后该模型出现在选择器中。",
     "defaultModel": {
       "title": "默认模型",
-      "hint": "新对话和面板对话默认使用这个模型。",
+      "hint": "新对话和应用对话默认使用这个模型。",
       "placeholder": "选择默认模型"
     },
     "noModels": "未从 Agent 读取到模型。请确认 Agent 已启动并完成登录。",
@@ -534,7 +534,7 @@
     "description": "选择左上角导航栏显示哪些功能入口，并调整它们的顺序。新对话始终显示并保持在第一位。",
     "fixed": "固定",
     "fixedDescription": "始终显示并保持在第一位",
-    "panelsRequires": "需先在「本地面板」设置中开启面板功能",
+    "panelsRequires": "需先在「本地应用」设置中开启应用功能",
     "visible": "显示{{name}}",
     "moveUp": "上移{{name}}",
     "moveDown": "下移{{name}}"
@@ -543,30 +543,30 @@
     "section": "提示"
   },
   "panels": {
-    "title": "本地面板",
-    "description": "面板就像给 FutureOS 加的小仪表盘：把平时要反复查看的信息放到一页里，从左侧栏一点就能看到，也可以让 Agent 帮你做新的。开启后会附送两个现成面板：系统资源、Token 消耗。",
-    "statusTitle": "面板状态",
+    "title": "本地应用",
+    "description": "应用就像给 FutureOS 加的小工具：把平时要反复查看的信息放到一页里，从左侧栏一点就能看到，也可以让 Agent 帮你做新的。开启后会附送四个现成应用：系统资源、Token 消耗、扫雷、常用小工具。",
+    "statusTitle": "应用状态",
     "loading": "正在读取状态…",
-    "error": "面板设置没有生效：{{message}}",
+    "error": "应用设置没有生效：{{message}}",
     "runtime": {
       "present": "{{kind}} {{version}}",
-      "missing": "还没装好运行面板所需的小工具",
+      "missing": "还没装好运行应用所需的小工具",
       "missingDescription": "缺少 Node.js 22.6+ 或 Bun；点右边的按钮，让 Agent 帮你装上并检查一遍。",
       "install": "新建对话安装",
       "program": "位置：{{program}}"
     },
     "skill": {
-      "title": "future-panel 技能",
-      "installed": "已安装：Agent 可以创建和修改面板",
+      "title": "future-app 技能",
+      "installed": "已安装：Agent 可以创建和修改应用",
       "missing": "未安装"
     },
     "starters": {
-      "title": "默认面板",
-      "installed": "已安装 {{installed}} / {{total}} 个默认面板 · 共 {{count}} 个面板"
+      "title": "默认应用",
+      "installed": "已安装 {{installed}} / {{total}} 个默认应用 · 共 {{count}} 个应用"
     },
     "recheck": {
       "title": "重新检测",
-      "description": "重新检查小工具、技能和面板是不是都就绪",
+      "description": "重新检查小工具、技能和应用是不是都就绪",
       "action": "重新检测",
       "busy": "正在处理…"
     }

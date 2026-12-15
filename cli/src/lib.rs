@@ -183,9 +183,10 @@ pub async fn dispatch(args: &[String], out: &Output) -> i32 {
         return catch(out, commands::task::task(command, rest, out)).await;
     }
 
-    // `future panel` — local panels (HTML/JS + a TypeScript backend).
-    if group == Some("panel") {
-        return catch(out, commands::panel::panel(command, rest, out)).await;
+    // `future app` — local apps (HTML/JS + a TypeScript backend); `panel`
+    // stays a hidden alias for scripts written before the rename.
+    if group == Some("app") || group == Some("panel") {
+        return catch(out, commands::app::app(command, rest, out)).await;
     }
 
     // `future workspace` — the desktop app's workspaces, from the terminal.

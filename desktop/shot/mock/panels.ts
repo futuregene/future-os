@@ -1,7 +1,7 @@
 /**
  * Panels, for the screenshot harness.
  *
- * The three entries mirror the panels installed under `~/.future/panels/`, and
+ * The three entries mirror the apps installed under `~/.future/apps/`, and
  * `panels_open` returns a URL on a real panel service — start it first with
  *
  *   node host/src/panels/runtime/main.ts --port 4321 --home "$HOME/.future/panels" \
@@ -107,5 +107,5 @@ export function panelsSetupStatus(enabled: boolean) {
 export function panelsOpenUrl(args: { id?: string; theme?: string } | null | undefined): string {
   const id = String(args?.id ?? "");
   const theme = args?.theme === "light" ? "light" : "dark";
-  return `${PANEL_BASE()}/p/${id}/#__token=${PANEL_TOKEN()}&__theme=${theme}`;
+  return `${PANEL_BASE()}/a/${id}/#__token=${PANEL_TOKEN()}&__theme=${theme}`;
 }

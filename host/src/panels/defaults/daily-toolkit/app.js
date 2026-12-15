@@ -1,0 +1,989 @@
+// 常用小工具 panel: calculator, notes and pomodoro timer. No inline script (panel CSP).
+
+const pad2 = (n) => String(n).padStart(2, "0");
+const CACHE_KEY = "daily-toolkit:cache";
+
+const ICONS = {
+  edit: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4l10.5-10.5a2.1 2.1 0 0 0-3-3L5 17v3zM14 7l3 3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  trash: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4.8h6V7M6.5 7l.8 12.2h9.4L17.5 7M10 11v5M14 11v5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+};
+
+const toastEl = document.getElementById("toast");
+const clockEl = document.getElementById("clock");
+
+let toastTimer = null;
+function toast(message) {
+  if (!toastEl) return;
+  toastEl.textContent = message;
+  toastEl.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { toastEl.hidden = true; }, 2600);
+}
+
+async function api(path, init) {
+  const res = await fetch("./api" + path, init);
+  const type = res.headers.get("content-type") || "";
+  let data;
+  if (type.includes("application/json")) {
+    data = await res.json();
+  } else {
+    data = await res.text();
+  }
+  if (!res.ok) {
+    const msg = (data && typeof data === "object" && (data.error || data.message)) ||
+      (typeof data === "string" && data.trim()) ||
+      `请求失败（${res.status}）`;
+    throw new Error(String(msg));
+  }
+  return data;
+}
+
+// ── Shared cache (notes + stats) ─────────────────────────────────────────
+
+let notes = [];
+let stats = null;
+let notesLoaded = false;
+let notesError = "";
+let cacheHydrated = false;
+
+function readCache() {
+  try {
+    const raw = localStorage.getItem(CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function writeCache() {
+  try {
+    localStorage.setItem(CACHE_KEY, JSON.stringify({ notes, stats, savedAt: Date.now() }));
+  } catch { /* quota or private mode: not fatal */ }
+}
+
+function hydrateFromCache() {
+  const cached = readCache();
+  if (!cached) return;
+  if (Array.isArray(cached.notes)) {
+    notes = cached.notes.filter((n) => n && typeof n.text === "string" && Number.isFinite(Number(n.id)));
+    notesLoaded = true;
+    cacheHydrated = true;
+  }
+  if (cached.stats && typeof cached.stats === "object") stats = cached.stats;
+}
+
+// ── Clock ────────────────────────────────────────────────────────────────
+
+const WEEKDAYS = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
+let clockTimer = null;
+
+function renderClock() {
+  if (!clockEl) return;
+  const d = new Date();
+  clockEl.textContent = `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${WEEKDAYS[d.getDay()]} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+}
+
+function startClock() {
+  renderClock();
+  if (clockTimer) return;
+  clockTimer = setInterval(renderClock, 10000);
+}
+
+function stopClock() {
+  if (clockTimer) { clearInterval(clockTimer); clockTimer = null; }
+}
+
+// ── Calculator ───────────────────────────────────────────────────────────
+
+const calcExprEl = document.getElementById("calc-expr");
+const calcResultEl = document.getElementById("calc-result");
+const calcKeysEl = document.getElementById("calc-keys");
+const calcHistoryEl = document.getElementById("calc-history-list");
+const calcHistoryClearEl = document.getElementById("calc-history-clear");
+
+const calcState = {
+  expr: "",
+  lastExpr: "",
+  preview: 0,
+  evaluated: false,
+  error: "",
+  history: [],
+};
+
+function formatNumber(n) {
+  if (Object.is(n, -0)) n = 0;
+  if (!Number.isFinite(n)) return "超出范围";
+  const rounded = Number(n.toPrecision(12));
+  let s = String(rounded);
+  if (s.length > 14) {
+    s = rounded.toExponential(6).replace(/\.?0+e/, "e");
+  }
+  return s;
+}
+
+function numberToExpr(n) {
+  if (Object.is(n, -0)) n = 0;
+  return String(Number(n.toPrecision(12)));
+}
+
+function displayExpr(raw) {
+  return raw.replace(/\*/g, "×").replace(/\//g, "÷").replace(/-/g, "−");
+}
+
+function tokenizeCalc(input) {
+  const tokens = [];
+  let i = 0;
+  while (i < input.length) {
+    const ch = input[i];
+    if (ch === " ") { i++; continue; }
+    if (/[0-9.]/.test(ch)) {
+      let j = i;
+      let dots = 0;
+      while (j < input.length && /[0-9.]/.test(input[j])) {
+        if (input[j] === ".") dots++;
+        j++;
+      }
+      if (dots > 1) throw new Error("格式有误");
+      if (j < input.length && (input[j] === "e" || input[j] === "E")) {
+        let k = j + 1;
+        if (k < input.length && (input[k] === "+" || input[k] === "-")) k++;
+        let digits = 0;
+        while (k < input.length && /[0-9]/.test(input[k])) { k++; digits++; }
+        if (digits > 0) j = k;
+      }
+      const num = Number(input.slice(i, j));
+      if (!Number.isFinite(num)) throw new Error("数字无效");
+      tokens.push({ type: "num", value: num });
+      i = j;
+    } else if ("+-*/%".includes(ch)) {
+      tokens.push({ type: ch });
+      i++;
+    } else {
+      throw new Error("格式有误");
+    }
+  }
+  return tokens;
+}
+
+function evaluateExpr(input) {
+  const tokens = tokenizeCalc(input);
+  if (!tokens.length) throw new Error("格式有误");
+  let pos = 0;
+  const peek = () => tokens[pos];
+
+  function parseExpr() {
+    let v = parseTerm();
+    while (peek() && (peek().type === "+" || peek().type === "-")) {
+      const op = tokens[pos++].type;
+      const rhs = parseTerm();
+      v = op === "+" ? v + rhs : v - rhs;
+    }
+    return v;
+  }
+
+  function parseTerm() {
+    let v = parseUnary();
+    while (peek() && (peek().type === "*" || peek().type === "/")) {
+      const op = tokens[pos++].type;
+      const rhs = parseUnary();
+      if (op === "*") {
+        v *= rhs;
+      } else {
+        if (rhs === 0) throw new Error("不能除以 0");
+        v /= rhs;
+      }
+    }
+    return v;
+  }
+
+  function parseUnary() {
+    if (peek() && peek().type === "-") { pos++; return -parseUnary(); }
+    if (peek() && peek().type === "+") { pos++; return parseUnary(); }
+    return parsePostfix();
+  }
+
+  function parsePostfix() {
+    const t = peek();
+    if (!t || t.type !== "num") throw new Error("格式有误");
+    pos++;
+    let v = t.value;
+    while (peek() && peek().type === "%") { pos++; v /= 100; }
+    return v;
+  }
+
+  const result = parseExpr();
+  if (pos < tokens.length) throw new Error("格式有误");
+  if (!Number.isFinite(result)) throw new Error("结果超出范围");
+  return result;
+}
+
+function calcPreview() {
+  if (calcState.evaluated) return calcState.preview;
+  let raw = calcState.expr;
+  if (!raw) return 0;
+  raw = raw.replace(/[+\-*/]+$/, "");
+  if (!raw || raw === "-") return 0;
+  while (raw.endsWith(".")) raw = raw.slice(0, -1);
+  if (!raw) return 0;
+  try {
+    return evaluateExpr(raw);
+  } catch {
+    return null;
+  }
+}
+
+function renderCalc() {
+  const err = calcState.error;
+  if (err) {
+    calcExprEl.textContent = displayExpr(calcState.expr) || "0";
+    calcResultEl.textContent = err;
+    calcResultEl.classList.add("error");
+    return;
+  }
+  calcResultEl.classList.remove("error");
+  if (calcState.evaluated) {
+    calcExprEl.textContent = `${displayExpr(calcState.lastExpr)} =`;
+    calcResultEl.textContent = formatNumber(calcState.preview);
+  } else {
+    calcExprEl.textContent = calcState.expr ? displayExpr(calcState.expr) : "0";
+    const preview = calcPreview();
+    calcResultEl.textContent = preview === null ? "…" : formatNumber(preview);
+  }
+}
+
+function calcReset() {
+  calcState.expr = "";
+  calcState.lastExpr = "";
+  calcState.preview = 0;
+  calcState.evaluated = false;
+  calcState.error = "";
+}
+
+function calcClearAll() {
+  calcReset();
+  renderCalc();
+}
+
+function calcBackspace() {
+  if (calcState.error) { calcClearAll(); return; }
+  if (calcState.evaluated) { calcReset(); renderCalc(); return; }
+  calcState.expr = calcState.expr.slice(0, -1);
+  renderCalc();
+}
+
+function calcDigit(d) {
+  if (calcState.error) calcReset();
+  if (calcState.evaluated) { calcState.expr = ""; calcState.evaluated = false; calcState.lastExpr = ""; }
+  const expr = calcState.expr;
+  // avoid leading zeros like 007 (but keep 0.5)
+  const segment = expr.split(/[+\-*/%]/).pop();
+  if (segment === "0") {
+    if (d !== "0") calcState.expr = expr.slice(0, -1) + d;
+  } else {
+    calcState.expr = expr + d;
+  }
+  renderCalc();
+}
+
+function calcDot() {
+  if (calcState.error) calcReset();
+  if (calcState.evaluated) { calcState.expr = ""; calcState.evaluated = false; calcState.lastExpr = ""; }
+  const expr = calcState.expr;
+  const segment = expr.split(/[+\-*/%]/).pop();
+  if (segment.includes(".")) return;
+  if (segment === "") {
+    calcState.expr = expr + "0.";
+  } else {
+    calcState.expr = expr + ".";
+  }
+  renderCalc();
+}
+
+function calcOperator(op) {
+  if (calcState.error) calcReset();
+  if (calcState.evaluated) {
+    calcState.evaluated = false;
+    calcState.lastExpr = "";
+  }
+  let expr = calcState.expr;
+  if (!expr) {
+    if (op === "-") { calcState.expr = "-"; renderCalc(); }
+    return;
+  }
+  if (expr.endsWith(".")) expr = expr.slice(0, -1);
+  const last = expr[expr.length - 1];
+  if ("+-*/".includes(last)) {
+    if (expr === "-") {
+      if (op !== "-") expr = op;
+    } else {
+      expr = expr.slice(0, -1) + op;
+    }
+  } else if (last === "%") {
+    expr += op;
+  } else {
+    expr += op;
+  }
+  calcState.expr = expr;
+  renderCalc();
+}
+
+function calcPercent() {
+  if (calcState.error) calcReset();
+  if (calcState.evaluated) {
+    calcState.evaluated = false;
+    calcState.lastExpr = "";
+  }
+  const expr = calcState.expr;
+  if (!expr) return;
+  const last = expr[expr.length - 1];
+  if (/[0-9.]/.test(last)) {
+    calcState.expr = expr + "%";
+    renderCalc();
+  }
+}
+
+function calcNegate() {
+  if (calcState.error) calcReset();
+  if (calcState.evaluated) {
+    const value = -(calcState.preview || 0);
+    calcState.expr = numberToExpr(value);
+    calcState.preview = value;
+    calcState.evaluated = false;
+    calcState.lastExpr = "";
+    renderCalc();
+    return;
+  }
+  const expr = calcState.expr;
+  const match = expr.match(/(\d+\.?\d*)$/);
+  if (!match) return;
+  const start = expr.length - match[1].length;
+  const before = expr.slice(0, start);
+  if (before.endsWith("-") && (before.length === 1 || /[+\-*/%]/.test(before[before.length - 2]))) {
+    calcState.expr = before.slice(0, -1) + match[1];
+  } else {
+    calcState.expr = before + "-" + match[1];
+  }
+  renderCalc();
+}
+
+function calcEquals() {
+  if (calcState.error) calcClearAll();
+  if (calcState.evaluated) return;
+  let raw = calcState.expr;
+  while (raw.endsWith(".")) raw = raw.slice(0, -1);
+  raw = raw.replace(/[+\-*/]+$/, "");
+  if (!raw || raw === "-") return;
+  try {
+    const value = evaluateExpr(raw);
+    const resultText = formatNumber(value);
+    calcState.lastExpr = raw;
+    calcState.preview = value;
+    calcState.expr = numberToExpr(value);
+    calcState.evaluated = true;
+    calcState.error = "";
+    calcState.history.unshift({ expr: raw, result: resultText, value });
+    if (calcState.history.length > 20) calcState.history.length = 20;
+    renderCalc();
+    renderCalcHistory();
+  } catch (err) {
+    calcState.error = (err && err.message) || "无法计算";
+    renderCalc();
+  }
+}
+
+function pressCalcKey(key) {
+  if (key === "clear") return calcClearAll();
+  if (key === "back") return calcBackspace();
+  if (key === "=") return calcEquals();
+  if (key === "neg") return calcNegate();
+  if (key === "%") return calcPercent();
+  if (key === ".") return calcDot();
+  if (/^[0-9]$/.test(key)) return calcDigit(key);
+  if ("+-*/".includes(key) && key.length === 1) return calcOperator(key);
+}
+
+function renderCalcHistory() {
+  if (!calcHistoryEl) return;
+  calcHistoryEl.textContent = "";
+  if (!calcState.history.length) {
+    const li = document.createElement("li");
+    li.className = "history-empty";
+    li.textContent = "暂无记录";
+    calcHistoryEl.append(li);
+    return;
+  }
+  for (const item of calcState.history) {
+    const li = document.createElement("li");
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "history-item";
+    btn.title = "点击使用该结果";
+    btn.textContent = "";
+    const exprSpan = document.createElement("span");
+    exprSpan.textContent = `${displayExpr(item.expr)} = `;
+    btn.append(exprSpan, document.createTextNode(item.result));
+    btn.addEventListener("click", () => {
+      calcState.error = "";
+      calcState.evaluated = true;
+      calcState.lastExpr = item.expr;
+      calcState.expr = numberToExpr(item.value);
+      calcState.preview = item.value;
+      renderCalc();
+    });
+    li.append(btn);
+    calcHistoryEl.append(li);
+  }
+}
+
+calcKeysEl.addEventListener("click", (e) => {
+  const btn = e.target.closest("button[data-key]");
+  if (!btn) return;
+  pressCalcKey(btn.dataset.key);
+  btn.blur();
+});
+
+if (calcHistoryClearEl) {
+  calcHistoryClearEl.addEventListener("click", () => {
+    calcState.history = [];
+    renderCalcHistory();
+  });
+}
+
+document.addEventListener("keydown", (e) => {
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  if (window.futurePanel && window.futurePanel.active === false) return;
+  const target = e.target;
+  if (target && typeof target.closest === "function" && target.closest("input, textarea, select, button, a, [contenteditable]")) return;
+  const key = e.key;
+  if (key === "Escape") { e.preventDefault(); pressCalcKey("clear"); return; }
+  if (key === "Backspace") { e.preventDefault(); pressCalcKey("back"); return; }
+  if (key === "Enter" || key === "=") { e.preventDefault(); pressCalcKey("="); return; }
+  if (/^[0-9]$/.test(key)) { e.preventDefault(); pressCalcKey(key); return; }
+  if (key === "." || key === "+" || key === "-" || key === "*" || key === "/" || key === "%") {
+    e.preventDefault();
+    pressCalcKey(key);
+  }
+});
+
+// ── Notes ────────────────────────────────────────────────────────────────
+
+const noteFormEl = document.getElementById("note-form");
+const noteInputEl = document.getElementById("note-input");
+const noteAddBtn = document.getElementById("note-add");
+const noteListEl = document.getElementById("note-list");
+const noteCountEl = document.getElementById("note-count");
+const notesEmptyEl = document.getElementById("notes-empty");
+const notesErrorEl = document.getElementById("notes-error");
+const todayFocusEl = document.getElementById("today-focus");
+const totalFocusEl = document.getElementById("total-focus");
+
+let editingId = null;
+let editingText = "";
+let addingNote = false;
+const busyNotes = new Set();
+
+function parseDate(iso) {
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+function formatNoteTime(iso) {
+  const d = parseDate(iso);
+  if (!d) return "";
+  const now = new Date();
+  const hm = `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+  if (d.toDateString() === now.toDateString()) return `今天 ${hm}`;
+  const y = new Date(now);
+  y.setDate(now.getDate() - 1);
+  if (d.toDateString() === y.toDateString()) return `昨天 ${hm}`;
+  const md = `${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+  return d.getFullYear() === now.getFullYear() ? `${md} ${hm}` : `${d.getFullYear()}-${md}`;
+}
+
+function formatFullTime(iso) {
+  const d = parseDate(iso);
+  if (!d) return "";
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+}
+
+function renderNotesError() {
+  if (!notesErrorEl) return;
+  if (!notesError) {
+    notesErrorEl.hidden = true;
+    notesErrorEl.textContent = "";
+  } else {
+    notesErrorEl.hidden = false;
+    notesErrorEl.textContent = `${notesError}（点击重试）`;
+  }
+}
+
+function renderNotes() {
+  noteListEl.textContent = "";
+  if (!notes.length) {
+    notesEmptyEl.hidden = false;
+    notesEmptyEl.textContent = notesLoaded ? "还没有便签，先记一条吧。" : "正在读取便签…";
+  } else {
+    notesEmptyEl.hidden = true;
+  }
+
+  for (const note of notes) {
+    const li = document.createElement("li");
+    li.className = "note-item";
+
+    if (editingId === note.id) {
+      const wrap = document.createElement("div");
+      wrap.className = "note-edit";
+
+      const input = document.createElement("input");
+      input.type = "text";
+      input.maxLength = 500;
+      input.value = editingText;
+      input.setAttribute("aria-label", "编辑便签");
+      input.addEventListener("input", () => { editingText = input.value; });
+      input.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") { e.preventDefault(); saveEdit(note.id); }
+        else if (e.key === "Escape") { e.preventDefault(); editingId = null; editingText = ""; renderNotes(); }
+      });
+
+      const actions = document.createElement("div");
+      actions.className = "note-edit-actions";
+      const saveBtn = document.createElement("button");
+      saveBtn.type = "button";
+      saveBtn.className = "btn primary";
+      saveBtn.textContent = "保存";
+      saveBtn.disabled = busyNotes.has(note.id);
+      saveBtn.addEventListener("click", () => saveEdit(note.id));
+      const cancelBtn = document.createElement("button");
+      cancelBtn.type = "button";
+      cancelBtn.className = "btn ghost";
+      cancelBtn.textContent = "取消";
+      cancelBtn.addEventListener("click", () => { editingId = null; editingText = ""; renderNotes(); });
+      actions.append(saveBtn, cancelBtn);
+
+      wrap.append(input, actions);
+      li.append(wrap);
+      queueMicrotask(() => {
+        if (!input.isConnected) return;
+        input.focus();
+        input.setSelectionRange(input.value.length, input.value.length);
+      });
+    } else {
+      const p = document.createElement("p");
+      p.className = "note-text";
+      p.textContent = note.text;
+
+      const foot = document.createElement("div");
+      foot.className = "note-foot";
+
+      const time = document.createElement("span");
+      time.className = "note-time";
+      time.textContent = formatNoteTime(note.updatedAt || note.createdAt);
+      time.title = formatFullTime(note.updatedAt || note.createdAt);
+
+      const actions = document.createElement("div");
+      actions.className = "note-actions";
+
+      const editBtn = document.createElement("button");
+      editBtn.type = "button";
+      editBtn.className = "icon-btn";
+      editBtn.title = "编辑";
+      editBtn.setAttribute("aria-label", "编辑便签");
+      editBtn.innerHTML = ICONS.edit;
+      editBtn.disabled = busyNotes.has(note.id);
+      editBtn.addEventListener("click", () => {
+        editingId = note.id;
+        editingText = note.text;
+        renderNotes();
+      });
+
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "icon-btn danger";
+      delBtn.title = "删除";
+      delBtn.setAttribute("aria-label", "删除便签");
+      delBtn.innerHTML = ICONS.trash;
+      delBtn.disabled = busyNotes.has(note.id);
+      delBtn.addEventListener("click", () => deleteNote(note.id));
+
+      actions.append(editBtn, delBtn);
+      foot.append(time, actions);
+      li.append(p, foot);
+    }
+    noteListEl.append(li);
+  }
+  noteCountEl.textContent = notesLoaded ? `${notes.length} 条` : "—";
+}
+
+async function refreshNotes() {
+  try {
+    const data = await api("/notes");
+    notes = Array.isArray(data.notes) ? data.notes : [];
+    if (data.stats && typeof data.stats === "object") stats = data.stats;
+    notesLoaded = true;
+    notesError = "";
+    if (editingId !== null && !notes.some((n) => n.id === editingId)) {
+      editingId = null;
+      editingText = "";
+    }
+    writeCache();
+    renderNotesError();
+    renderNotes();
+    renderStats();
+  } catch (err) {
+    notesError = `读取便签失败：${(err && err.message) || "未知错误"}`;
+    if (!notes.length) notesEmptyEl.hidden = true;
+    renderNotesError();
+    renderNotes();
+  }
+}
+
+function renderStats() {
+  if (!stats) {
+    todayFocusEl.textContent = "—";
+    totalFocusEl.textContent = "—";
+    return;
+  }
+  todayFocusEl.textContent = `${Number(stats.todayCount) || 0} 次 · ${Number(stats.todayMinutes) || 0} 分钟`;
+  totalFocusEl.textContent = `${Number(stats.totalCount) || 0} 次 · ${Number(stats.totalMinutes) || 0} 分钟`;
+}
+
+async function deleteNote(id) {
+  if (busyNotes.has(id)) return;
+  busyNotes.add(id);
+  renderNotes();
+  try {
+    await api(`/notes?id=${id}`, { method: "DELETE" });
+    notes = notes.filter((n) => n.id !== id);
+    if (editingId === id) { editingId = null; editingText = ""; }
+    writeCache();
+  } catch (err) {
+    toast((err && err.message) || "删除便签失败");
+  } finally {
+    busyNotes.delete(id);
+    renderNotes();
+  }
+}
+
+async function saveEdit(id) {
+  const text = editingText.trim();
+  if (!text) { toast("便签内容不能为空"); return; }
+  if (busyNotes.has(id)) return;
+  busyNotes.add(id);
+  renderNotes();
+  try {
+    const data = await api("/notes", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id, text }),
+    });
+    if (data && data.note) {
+      notes = [data.note, ...notes.filter((n) => n.id !== id)];
+    }
+    editingId = null;
+    editingText = "";
+    notesError = "";
+    writeCache();
+    renderNotesError();
+  } catch (err) {
+    toast((err && err.message) || "保存便签失败");
+  } finally {
+    busyNotes.delete(id);
+    renderNotes();
+  }
+}
+
+noteFormEl.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const text = noteInputEl.value.trim();
+  if (!text) { noteInputEl.focus(); return; }
+  if (addingNote) return;
+  addingNote = true;
+  noteAddBtn.disabled = true;
+  try {
+    const data = await api("/notes", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text }),
+    });
+    notes = Array.isArray(data.notes) ? data.notes : (data.note ? [data.note, ...notes] : notes);
+    notesLoaded = true;
+    notesError = "";
+    noteInputEl.value = "";
+    writeCache();
+    renderNotesError();
+    renderNotes();
+    noteInputEl.focus();
+  } catch (err) {
+    toast((err && err.message) || "保存便签失败");
+  } finally {
+    addingNote = false;
+    noteAddBtn.disabled = false;
+  }
+});
+
+notesErrorEl.addEventListener("click", () => {
+  if (notesError) refreshNotes();
+});
+
+// ── Pomodoro timer ───────────────────────────────────────────────────────
+
+const TIMER_MODES = {
+  focus: { label: "专注", minutes: 25, rest: false },
+  short: { label: "短休", minutes: 5, rest: true },
+  long: { label: "长休", minutes: 15, rest: true },
+};
+
+const timerModesEl = document.getElementById("timer-modes");
+const timerTimeEl = document.getElementById("timer-time");
+const timerStateEl = document.getElementById("timer-state");
+const timerProgressEl = document.getElementById("timer-progress");
+const timerFillEl = document.getElementById("timer-fill");
+const timerToggleEl = document.getElementById("timer-toggle");
+const timerResetEl = document.getElementById("timer-reset");
+
+const timer = {
+  mode: "focus",
+  total: TIMER_MODES.focus.minutes * 60,
+  remaining: TIMER_MODES.focus.minutes * 60,
+  running: false,
+  paused: false,
+  finished: false,
+  deadline: 0,
+  tickId: null,
+};
+
+let audioCtx = null;
+
+function unlockAudio() {
+  try {
+    if (audioCtx) {
+      if (audioCtx.state === "suspended") audioCtx.resume().catch(() => {});
+      return;
+    }
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (AC) {
+      audioCtx = new AC();
+      if (audioCtx.state === "suspended") audioCtx.resume().catch(() => {});
+    }
+  } catch {
+    audioCtx = null;
+  }
+}
+
+function beep() {
+  if (!audioCtx) return;
+  try {
+    const now = audioCtx.currentTime;
+    for (let i = 0; i < 2; i++) {
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      const start = now + i * 0.38;
+      osc.type = "sine";
+      osc.frequency.value = 880;
+      gain.gain.setValueAtTime(0.0001, start);
+      gain.gain.exponentialRampToValueAtTime(0.16, start + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.26);
+      osc.connect(gain);
+      gain.connect(audioCtx.destination);
+      osc.start(start);
+      osc.stop(start + 0.3);
+    }
+  } catch { /* audio is optional */ }
+}
+
+function formatClock(seconds) {
+  const s = Math.max(0, Math.round(seconds));
+  return `${pad2(Math.floor(s / 60))}:${pad2(s % 60)}`;
+}
+
+function renderTimer() {
+  const mode = TIMER_MODES[timer.mode];
+  timerTimeEl.textContent = formatClock(timer.remaining);
+  timerTimeEl.classList.toggle("done", timer.finished);
+
+  const pct = timer.total > 0 ? ((timer.total - timer.remaining) / timer.total) * 100 : 0;
+  timerFillEl.style.width = `${Math.max(0, Math.min(100, pct))}%`;
+  timerFillEl.classList.toggle("rest", mode.rest);
+  timerProgressEl.setAttribute("aria-valuenow", String(Math.round(pct)));
+
+  if (timer.running) {
+    timerToggleEl.textContent = "暂停";
+    timerStateEl.textContent = mode.rest ? "休息中" : "专注中";
+  } else if (timer.finished) {
+    timerToggleEl.textContent = "再来一次";
+    timerStateEl.textContent = mode.rest ? "休息结束" : "专注完成";
+  } else if (timer.paused) {
+    timerToggleEl.textContent = "继续";
+    timerStateEl.textContent = "已暂停";
+  } else {
+    timerToggleEl.textContent = "开始";
+    timerStateEl.textContent = "准备开始";
+  }
+
+  for (const btn of timerModesEl.querySelectorAll(".mode")) {
+    const active = btn.dataset.mode === timer.mode;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-pressed", active ? "true" : "false");
+  }
+  renderStats();
+}
+
+function stopTicker() {
+  if (timer.tickId) {
+    clearInterval(timer.tickId);
+    timer.tickId = null;
+  }
+}
+
+function timerTick() {
+  if (!timer.running) return;
+  if (window.futurePanel && window.futurePanel.active === false) {
+    pauseTimer();
+    return;
+  }
+  const left = Math.max(0, Math.ceil((timer.deadline - Date.now()) / 1000));
+  if (left !== timer.remaining) {
+    timer.remaining = left;
+    renderTimer();
+  }
+  if (left <= 0) finishTimer();
+}
+
+function startTimer() {
+  if (timer.running) return;
+  if (timer.remaining <= 0) {
+    timer.remaining = timer.total;
+    timer.finished = false;
+  }
+  unlockAudio();
+  timer.running = true;
+  timer.paused = false;
+  timer.deadline = Date.now() + timer.remaining * 1000;
+  stopTicker();
+  timer.tickId = setInterval(timerTick, 250);
+  renderTimer();
+}
+
+function pauseTimer() {
+  if (!timer.running) return;
+  timer.remaining = Math.max(0, Math.ceil((timer.deadline - Date.now()) / 1000));
+  timer.running = false;
+  timer.paused = true;
+  stopTicker();
+  renderTimer();
+}
+
+function finishTimer() {
+  timer.running = false;
+  stopTicker();
+  timer.remaining = 0;
+  timer.finished = true;
+  timer.paused = false;
+  renderTimer();
+  beep();
+  if (timer.mode === "focus") {
+    toast("专注完成，休息一下");
+    recordSession(TIMER_MODES.focus.minutes);
+  } else {
+    toast("休息结束，继续加油");
+  }
+}
+
+function resetTimer() {
+  timer.running = false;
+  timer.finished = false;
+  timer.paused = false;
+  timer.remaining = timer.total;
+  stopTicker();
+  renderTimer();
+}
+
+async function recordSession(minutes) {
+  try {
+    const data = await api("/sessions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ minutes }),
+    });
+    if (data && data.stats && typeof data.stats === "object") {
+      stats = data.stats;
+      writeCache();
+      renderStats();
+    }
+  } catch (err) {
+    toast(`专注记录未保存：${(err && err.message) || "未知错误"}`);
+  }
+}
+
+async function refreshStats() {
+  try {
+    const data = await api("/stats");
+    if (data && data.stats && typeof data.stats === "object") {
+      stats = data.stats;
+      writeCache();
+      renderStats();
+    }
+  } catch { /* keep the last known stats */ }
+}
+
+timerToggleEl.addEventListener("click", () => {
+  if (timer.running) pauseTimer();
+  else startTimer();
+});
+
+timerResetEl.addEventListener("click", resetTimer);
+
+timerModesEl.addEventListener("click", (e) => {
+  const btn = e.target.closest("button[data-mode]");
+  if (!btn) return;
+  const modeKey = btn.dataset.mode;
+  if (!TIMER_MODES[modeKey] || modeKey === timer.mode) return;
+  timer.running = false;
+  stopTicker();
+  timer.mode = modeKey;
+  const mode = TIMER_MODES[modeKey];
+  timer.total = mode.minutes * 60;
+  timer.remaining = timer.total;
+  timer.finished = false;
+  timer.paused = false;
+  renderTimer();
+});
+
+// ── Visibility / lifecycle ───────────────────────────────────────────────
+
+function setActive(active) {
+  if (active) {
+    startClock();
+    refreshStats();
+  } else {
+    stopClock();
+    if (timer.running) pauseTimer();
+  }
+}
+
+window.addEventListener("futurepanel:visibilitychange", (e) => {
+  const active = e && e.detail ? Boolean(e.detail.active) : !(window.futurePanel && window.futurePanel.active === false);
+  setActive(active);
+});
+
+// ── Init ─────────────────────────────────────────────────────────────────
+
+function init() {
+  hydrateFromCache();
+  renderCalc();
+  renderCalcHistory();
+  renderNotesError();
+  renderNotes();
+  renderStats();
+  renderTimer();
+  startClock();
+  refreshNotes();
+  if (window.futurePanel && window.futurePanel.active === false) {
+    setActive(false);
+  }
+}
+
+init();

@@ -1,5 +1,5 @@
 // A panel backend. `future panel check <id>` imports this file and calls
-// `GET /p/<id>/api/__health`, so a broken module fails before the user sees it.
+// `GET /a/<id>/api/__health`, so a broken module fails before the user sees it.
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 

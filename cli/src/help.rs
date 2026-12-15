@@ -13,7 +13,7 @@ Groups:
   config    Configure a model provider, and read/write global settings
   desktop   Read and change the desktop app's settings
   workspace List, add, and archive the desktop app's workspaces
-  panel     Local panels: HTML/JS with an optional TypeScript backend
+  app       Local apps: HTML/JS with an optional TypeScript backend
   remote    Manage the devices paired to this machine's remote desktop
   auth      Authentication & API key management
   account   Platform account info
@@ -59,7 +59,7 @@ Run 'future <group> --help' for per-group details.
   future computer-use --help Screen and mouse/keyboard control helper
   future desktop --help      Desktop app settings
   future workspace --help    Desktop app workspaces (list/add/archive/restore)
-  future panel --help        Local panels (list/new/check/open/api/pin/serve)
+  future app --help          Local apps (list/new/check/open/api/pin/serve)
   future remote --help       Paired remote devices (list/remove/use)
   future fusion --help       Inspect multi-model discussions
   future run --help          All run options (model, fork, thinking, tools, etc.)
@@ -267,7 +267,7 @@ Settable keys (camelCase, as the desktop API spells them):
   communityEdition        true|false         Use the community-edition UI
   skillRecommend          true|false         Recommend one uninstalled skill
   choiceCards             true|false         Let replies close with a card of options
-  panelsEnabled           true|false         Turn on local panels (off by default)
+  panelsEnabled           true|false         Turn on local apps (off by default)
 
 A list value is a JSON array or a comma-separated list; an empty value clears it."#;
 
@@ -1329,85 +1329,85 @@ Settings (needs a running agent; the Agent is the only writer):
 default); only `refresh` can fall back to the on-disk catalogue without one.
 Set FUTURE_AGENT_GRPC_ADDR to an explicit TCP address for remote/development use."#;
 
-pub const PANEL_HELP: &str = r#"future panel — local panels: HTML/JS with an optional TypeScript backend
+pub const APP_HELP: &str = r#"future app — local apps: HTML/JS with an optional TypeScript backend
 
 Usage:
-  future panel <command> [options]
+  future app <command> [options]
 
 Commands:
-  list                 Every panel, its state, and whether the service runs
-  new <id>             Scaffold a panel directory under ~/.future/panels/
+  list                 Every app, its state, and whether the service runs
+  new <id>             Scaffold an app directory under ~/.future/apps/
   check [<id>...]      Validate manifest, static entry, backend import and API
-  open <id>            Print a ready-to-open URL for a panel (starts the service)
-  api <id> [<path>]    Read the data a panel's backend serves (its /api routes)
-  pin <id>             Pin a panel to the top of the desktop list
-  unpin <id>           Unpin a panel
-  rm <id> --yes        Delete a panel: directory + data, workspace, conversations, tasks
-  serve                Run the panel service in the foreground (debugging)
+  open <id>            Print a ready-to-open URL for an app (starts the service)
+  api <id> [<path>]    Read the data an app's backend serves (its /api routes)
+  pin <id>             Pin an app to the top of the desktop list
+  unpin <id>           Unpin an app
+  rm <id> --yes        Delete an app: directory + data, workspace, conversations, tasks
+  serve                Run the app service in the foreground (debugging)
   doctor               Node/Bun discovery, runtime files, service state, log path
-  logs                 Tail the panel service log
-  skill                Install the future-panel agent skill (or --print it)
+  logs                 Tail the app service log
+  skill                Install the future-app agent skill (or --print it)
 
-A panel is a directory under ~/.future/panels/<id>/ holding panel.json,
+An app is a directory under ~/.future/apps/<id>/ holding app.json,
 index.html, assets, and an optional server.ts that runs in one shared service.
-Every panel shares one loopback port and is addressed by path: /p/<id>/.
+Every app shares one loopback port and is addressed by path: /a/<id>/.
 
-Run 'future panel <command> --help' for details."#;
+Run 'future app <command> --help' for details."#;
 
-pub const PANEL_LIST_HELP: &str = r#"future panel list — every panel and its state
+pub const APP_LIST_HELP: &str = r#"future app list — every app and its state
 
 Usage:
-  future panel list [--json]
+  future app list [--json]
 
-Reads ~/.future/panels/ directly, so it works with no service running. State is
-ok, invalid (bad panel.json or missing entry) or error (backend failed to load).
+Reads ~/.future/apps/ directly, so it works with no service running. State is
+ok, invalid (bad app.json or missing entry) or error (backend failed to load).
 --json prints the full snapshot the desktop list is built from."#;
 
-pub const PANEL_NEW_HELP: &str = r#"future panel new — scaffold a panel directory
+pub const APP_NEW_HELP: &str = r#"future app new — scaffold an app directory
 
 Usage:
-  future panel new <id> --title "..." [--description "..."] [--icon <name>]
+  future app new <id> --title "..." [--description "..."] [--icon <name>]
 
-Creates ~/.future/panels/<id>/ with panel.json, index.html, app.js, style.css and
+Creates ~/.future/apps/<id>/ with app.json, index.html, app.js, style.css and
 a server.ts stub. <id> is the directory name and the URL segment: lowercase
-letters, digits and dashes. The panel appears in the desktop list on the next
+letters, digits and dashes. The app appears in the desktop list on the next
 scan; no restart is needed.
 
-Next steps: edit the files, then run `future panel check <id>`."#;
+Next steps: edit the files, then run `future app check <id>`."#;
 
-pub const PANEL_CHECK_HELP: &str = r#"future panel check — validate a panel end to end
+pub const APP_CHECK_HELP: &str = r#"future app check — validate an app end to end
 
 Usage:
-  future panel check [<id>...] [--json]
+  future app check [<id>...] [--json]
 
-With no ids it checks every panel. For each one: manifest validation, the
+With no ids it checks every app. For each one: manifest validation, the
 static entry over HTTP, the backend module import, and the route table the
 backend exposes. Entry and backend lines carry the first-response latency in
 milliseconds — treat it as a budget to hold down, not just a number to print.
-A panel created by `future panel new` starts with `"draft": true` in
-panel.json and fails the check until that is set to false, which is the step
-that marks the panel finished and replaces the desktop's "being made" state.
+An app created by `future app new` starts with "draft": true` in
+app.json and fails the check until that is set to false, which is the step
+that marks the app finished and replaces the desktop's "being made" state.
 Exits non-zero when any check fails, so it works as the acceptance step in an
 agent workflow."#;
 
-pub const PANEL_OPEN_HELP: &str = r#"future panel open — URL for a panel
+pub const APP_OPEN_HELP: &str = r#"future app open — URL for an app
 
 Usage:
-  future panel open <id> [--theme dark|light]
+  future app open <id> [--theme dark|light]
 
-Starts the shared panel service if it is not running and prints a URL carrying a
-short-lived session token. Open it in any browser to work on the panel outside
-the desktop app. One service hosts every panel, and it keeps running after this
+Starts the shared app service if it is not running and prints a URL carrying a
+short-lived session token. Open it in any browser to work on the app outside
+the desktop app. One service hosts every app, and it keeps running after this
 command returns, so the printed URL still answers when you paste it later;
-`future panel list` says whether it is up. `future panel serve` runs the same
+`future app list` says whether it is up. `future app serve` runs the same
 runtime in the foreground instead."#;
 
-pub const PANEL_API_HELP: &str = r#"future panel api — read the data a panel's backend serves
+pub const APP_API_HELP: &str = r#"future app api — read the data an app's backend serves
 
 Usage:
-  future panel api <id> [<path>] [--method GET|POST|PUT|PATCH|DELETE] [--data <json>] [--raw]
+  future app api <id> [<path>] [--method GET|POST|PUT|PATCH|DELETE] [--data <json>] [--raw]
 
-Calls the panel's own API (the same /p/<id>/api/... routes its page uses):
+Calls the app's own API (the same /a/<id>/api/... routes its page uses):
 starts or reuses the shared service, mints a short-lived session and prints the
 response body, with JSON pretty-printed. With no <path> it calls the health
 route, which lists every route the backend exposes.
@@ -1418,49 +1418,49 @@ body exactly as the backend returned it. A non-2xx response exits non-zero
 with the status and body, so an agent can tell "the route failed" from "the
 route is fine and the number is bad".
 
-Use it from another conversation to inspect what a panel sees — for example
-future panel api future-server /overview — without opening the desktop or
-handling a token. A panel with no backend (no server.ts) has no API; its files
-are plain files under ~/.future/panels/<id>/data/ that you can read directly.
+Use it from another conversation to inspect what an app sees — for example
+future app api system-monitor /snapshot — without opening the desktop or
+handling a token. An app with no backend (no server.ts) has no API; its files
+are plain files under ~/.future/apps/<id>/data/ that you can read directly.
 
-Inspect the data read-only: do not edit the panel's files unless the user asked
-you to change the panel."#;
+Inspect the data read-only: do not edit the app's files unless the user asked
+you to change the app."#;
 
-pub const PANEL_SERVE_HELP: &str = r#"future panel serve — run the panel service in the foreground
+pub const APP_SERVE_HELP: &str = r#"future app serve — run the app service in the foreground
 
 Usage:
-  future panel serve [--port N]
+  future app serve [--port N]
 
 Runs the same runtime the desktop supervises, in this terminal. Default port 0
 picks a free one and prints it. Use it to debug routing or a backend without the
-desktop app. The log goes to stdout here, not to the panel log file."#;
+desktop app. The log goes to stdout here, not to the app log file."#;
 
-pub const PANEL_DOCTOR_HELP: &str = r#"future panel doctor — diagnose the panel runtime
+pub const APP_DOCTOR_HELP: &str = r#"future app doctor — diagnose the app runtime
 
 Usage:
-  future panel doctor [--json]
+  future app doctor [--json]
 
-Reports the panels root, where the runtime files were extracted, the interpreter
+Reports the apps root, where the runtime files were extracted, the interpreter
 that was chosen (node or bun) and its version, whether a service is running, and
 the log path. Exits non-zero when no interpreter is found: that is the one
-failure that stops every panel backend from working."#;
+failure that stops every app backend from working."#;
 
-pub const PANEL_LOGS_HELP: &str = r#"future panel logs — read the panel service log
+pub const APP_LOGS_HELP: &str = r#"future app logs — read the app service log
 
 Usage:
-  future panel logs [--lines N] [--follow]
+  future app logs [--lines N] [--follow]
 
-Prints the last N lines (default 100) of ~/.future/panels/logs/panel-host.log.
---follow keeps printing as the service writes. Each line carries the panel id
+Prints the last N lines (default 100) of ~/.future/apps/logs/app-host.log.
+--follow keeps printing as the service writes. Each line carries the app id
 that produced it."#;
 
-pub const PANEL_SKILL_HELP: &str = r#"future panel skill — install the future-panel agent skill
+pub const APP_SKILL_HELP: &str = r#"future app skill — install the future-app agent skill
 
 Usage:
-  future panel skill [--print]
+  future app skill [--print]
 
-Writes ~/.future/agent/skills/future-panel/SKILL.md, which is what makes the
-agent reach for `future panel new/check` when the user asks for "a panel for
+Writes ~/.future/agent/skills/future-app/SKILL.md, which is what makes the
+agent reach for `future app new/check` when the user asks for "an app for
 …". The skill ships inside this binary, so its instructions describe the
 runtime that is actually running. --print writes it to stdout instead.
 

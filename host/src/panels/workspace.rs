@@ -13,7 +13,7 @@ use super::{git, manifest};
 
 /// Stored on the workspace row so it is recognisable among the user's own
 /// directories.
-pub const WORKSPACE_DESCRIPTION: &str = "FutureOS 面板";
+pub const WORKSPACE_DESCRIPTION: &str = "FutureOS 应用";
 
 /// The workspace row behind `id`, creating the Git repository and the row when
 /// they do not exist yet. Reopening an existing panel returns the same row.

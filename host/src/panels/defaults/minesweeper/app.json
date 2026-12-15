@@ -1,0 +1,10 @@
+{
+  "id": "minesweeper",
+  "title": "扫雷",
+  "description": "经典扫雷小游戏，支持三种难度与最佳成绩记录",
+  "icon": "bomb",
+  "entry": "index.html",
+  "backend": "server.ts",
+  "version": 2,
+  "draft": false
+}

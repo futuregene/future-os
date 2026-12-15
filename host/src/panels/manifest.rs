@@ -1,6 +1,6 @@
 //! Panel manifests and directory scanning.
 //!
-//! A panel's identity is its directory name; `panel.json` only describes it.
+//! A panel's identity is its directory name; `app.json` only describes it.
 //! Discovery is a scan, never a registry, so an agent that writes a new directory
 //! is picked up without a second bookkeeping step.
 
@@ -77,8 +77,44 @@ pub struct PanelSummary {
     pub draft: bool,
 }
 
+/// The apps root under a FutureOS home, migrating the legacy `panels/`
+/// layout on first access: the directory itself, the per-app `panel.json` →
+/// `app.json`, the `panels.json` state file and the service log. Every step is
+/// best-effort and idempotent — an already-migrated tree is untouched.
+pub fn apps_root(home: &Path) -> PathBuf {
+    let root = home.join("apps");
+    let legacy = home.join("panels");
+    if !root.exists() && legacy.is_dir() {
+        let _ = std::fs::rename(&legacy, &root);
+    }
+    let legacy_state = root.join("panels.json");
+    let state = root.join("apps.json");
+    if legacy_state.is_file() && !state.exists() {
+        let _ = std::fs::rename(&legacy_state, &state);
+    }
+    let legacy_log = root.join("logs").join("panel-host.log");
+    let log = root.join("logs").join("app-host.log");
+    if legacy_log.is_file() && !log.exists() {
+        let _ = std::fs::rename(&legacy_log, &log);
+    }
+    if let Ok(entries) = std::fs::read_dir(&root) {
+        for entry in entries.flatten() {
+            let dir = entry.path();
+            if !dir.is_dir() {
+                continue;
+            }
+            let legacy_manifest = dir.join("panel.json");
+            let manifest = dir.join("app.json");
+            if legacy_manifest.is_file() && !manifest.exists() {
+                let _ = std::fs::rename(&legacy_manifest, &manifest);
+            }
+        }
+    }
+    root
+}
+
 pub fn root() -> PathBuf {
-    crate::future_home_root().join("panels")
+    apps_root(&crate::future_home_root())
 }
 
 pub fn panel_dir(root: &Path, id: &str) -> PathBuf {
@@ -90,7 +126,7 @@ pub fn load(root: &Path, id: &str) -> Result<PanelManifest, String> {
     if !valid_id(id) {
         return Err(format!("invalid panel id {id:?}"));
     }
-    let path = panel_dir(root, id).join("panel.json");
+    let path = panel_dir(root, id).join("app.json");
     let raw = std::fs::read_to_string(&path)
         .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
     let manifest: PanelManifest = serde_json::from_str(&raw)
@@ -163,7 +199,7 @@ pub fn scan(root: &Path) -> Result<Vec<PanelSummary>, Error> {
         // A directory without a manifest is not a panel: the root also holds
         // `logs/` and `data/`-style scaffolding, and listing those as broken
         // panels would make `future panel check` fail on a healthy install.
-        if !panel_dir(root, &id).join("panel.json").is_file() {
+        if !panel_dir(root, &id).join("app.json").is_file() {
             continue;
         }
         match load(root, &id) {
@@ -197,7 +233,7 @@ pub fn scan(root: &Path) -> Result<Vec<PanelSummary>, Error> {
     Ok(panels)
 }
 
-/// Rewrite a panel's display name and description in `panel.json`, preserving
+/// Rewrite a panel's display name and description in `app.json`, preserving
 /// every other field verbatim. The whole manifest is validated before the file
 /// is replaced, so an edit can never turn a working panel into an invalid one.
 pub fn update_meta(
@@ -206,7 +242,7 @@ pub fn update_meta(
     title: &str,
     description: Option<&str>,
 ) -> Result<PanelManifest, String> {
-    let path = panel_dir(root, id).join("panel.json");
+    let path = panel_dir(root, id).join("app.json");
     let raw = std::fs::read_to_string(&path)
         .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
     let mut value: serde_json::Value = serde_json::from_str(&raw)
@@ -267,7 +303,7 @@ mod tests {
         let dir = root.join("demo");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("index.html"), "ok").unwrap();
-        std::fs::write(dir.join("panel.json"), r#"{"id":"other","title":"Demo"}"#).unwrap();
+        std::fs::write(dir.join("app.json"), r#"{"id":"other","title":"Demo"}"#).unwrap();
         assert!(load(&root, "demo").unwrap_err().contains("does not match"));
         std::fs::remove_dir_all(&root).ok();
     }
@@ -279,7 +315,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("index.html"), "ok").unwrap();
         std::fs::write(
-            dir.join("panel.json"),
+            dir.join("app.json"),
             r#"{"id":"demo","title":"Old","description":"Old text","icon":"gauge","custom":{"keep":true}}"#,
         )
         .unwrap();
@@ -289,15 +325,13 @@ mod tests {
         assert_eq!(updated.title, "New name");
         assert_eq!(updated.description.as_deref(), Some("Fresh description"));
         let raw: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(dir.join("panel.json")).unwrap())
-                .unwrap();
+            serde_json::from_str(&std::fs::read_to_string(dir.join("app.json")).unwrap()).unwrap();
         assert_eq!(raw["icon"], "gauge");
         assert_eq!(raw["custom"]["keep"], true);
 
         update_meta(&root, "demo", "Only title", None).unwrap();
         let raw: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(dir.join("panel.json")).unwrap())
-                .unwrap();
+            serde_json::from_str(&std::fs::read_to_string(dir.join("app.json")).unwrap()).unwrap();
         assert!(raw.get("description").is_none());
 
         assert!(update_meta(&root, "demo", "   ", None)
@@ -313,8 +347,7 @@ mod tests {
             .contains("description"));
         // Rejected edits leave the file untouched.
         let after: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(dir.join("panel.json")).unwrap())
-                .unwrap();
+            serde_json::from_str(&std::fs::read_to_string(dir.join("app.json")).unwrap()).unwrap();
         assert_eq!(after["title"], "Only title");
         std::fs::remove_dir_all(&root).ok();
     }
@@ -327,7 +360,7 @@ mod tests {
         let demo = root.join("demo");
         std::fs::create_dir_all(&demo).unwrap();
         std::fs::write(demo.join("index.html"), "ok").unwrap();
-        std::fs::write(demo.join("panel.json"), r#"{"id":"demo","title":"Demo"}"#).unwrap();
+        std::fs::write(demo.join("app.json"), r#"{"id":"demo","title":"Demo"}"#).unwrap();
         let panels = scan(&root).unwrap();
         assert_eq!(panels.len(), 1, "{panels:?}");
         assert_eq!(panels[0].id, "demo");
@@ -341,7 +374,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         let dir = root.join("demo");
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("panel.json"), r#"{"id":"demo","title":"Demo"}"#).unwrap();
+        std::fs::write(dir.join("app.json"), r#"{"id":"demo","title":"Demo"}"#).unwrap();
         // The default entry does not exist yet.
         assert!(load(&root, "demo").unwrap_err().contains("does not exist"));
         std::fs::write(dir.join("index.html"), "ok").unwrap();
@@ -353,7 +386,7 @@ mod tests {
             ("backend", r#""missing.ts""#, "does not exist"),
         ] {
             std::fs::write(
-                dir.join("panel.json"),
+                dir.join("app.json"),
                 format!(r#"{{"id":"demo","title":"Demo","{field}":{value}}}"#),
             )
             .unwrap();
@@ -363,7 +396,7 @@ mod tests {
 
         for (title, expected) in [("", "title"), (&"x".repeat(81), "title")] {
             std::fs::write(
-                dir.join("panel.json"),
+                dir.join("app.json"),
                 serde_json::json!({"id": "demo", "title": title, "entry": "index.html"})
                     .to_string(),
             )
@@ -382,7 +415,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("index.html"), "ok").unwrap();
         std::fs::write(
-            dir.join("panel.json"),
+            dir.join("app.json"),
             r#"{"id":"demo","title":"Demo","draft":true}"#,
         )
         .unwrap();
@@ -391,5 +424,36 @@ mod tests {
         assert!(panels[0].draft);
         assert_eq!(panels[0].status, PanelStatus::Ok);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_legacy_panels_layout_migrates_to_apps() {
+        let home =
+            std::env::temp_dir().join(format!("futureos-apps-migrate-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let legacy = home.join("panels");
+        let demo = legacy.join("demo");
+        std::fs::create_dir_all(legacy.join("logs")).unwrap();
+        std::fs::create_dir_all(&demo).unwrap();
+        std::fs::write(demo.join("index.html"), "ok").unwrap();
+        std::fs::write(
+            demo.join("panel.json"),
+            r#"{"id":"demo","title":"Demo","entry":"index.html"}"#,
+        )
+        .unwrap();
+        std::fs::write(legacy.join("panels.json"), r#"{"version":1}"#).unwrap();
+        std::fs::write(legacy.join("logs").join("panel-host.log"), "log").unwrap();
+
+        let root = apps_root(&home);
+        assert_eq!(root, home.join("apps"));
+        assert!(!legacy.exists());
+        assert!(root.join("demo").join("app.json").is_file());
+        assert!(!root.join("demo").join("panel.json").exists());
+        assert!(root.join("apps.json").is_file());
+        assert!(root.join("logs").join("app-host.log").is_file());
+        // The migrated directory loads like any other app.
+        let manifest = load(&root, "demo").unwrap();
+        assert_eq!(manifest.title, "Demo");
+        let _ = std::fs::remove_dir_all(&home);
     }
 }

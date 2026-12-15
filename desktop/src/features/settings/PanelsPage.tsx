@@ -14,7 +14,7 @@ export interface PanelsSetupView {
 
 /**
  * The panels switch: off by default, and when on it reports what enabling
- * actually put on disk — the TypeScript runtime, the `future-panel` skill and
+ * actually put on disk — the TypeScript runtime, the `future-app` skill and
  * the starter panels — instead of leaving the user to guess.
  */
 export function PanelsPage({

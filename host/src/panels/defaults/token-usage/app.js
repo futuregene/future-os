@@ -28,6 +28,8 @@ const ui = {
   creditsChart: $("credits-chart"),
   modelsSub: $("models-sub"),
   models: $("models"),
+  sessionsSub: $("sessions-sub"),
+  sessions: $("sessions"),
 };
 
 const RANGE_LABELS = { today: "今天", "7d": "最近 7 天", "30d": "最近 30 天" };
@@ -57,6 +59,14 @@ function formatTokens(value) {
 function formatCredits(value) {
   const n = Number(value) || 0;
   return n.toLocaleString("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+function formatCreditsShort(value) {
+  const n = Number(value) || 0;
+  if (n >= 1000) return `${(n / 1000).toFixed(1)}K`;
+  if (n >= 100) return n.toFixed(0);
+  if (n >= 10) return n.toFixed(1);
+  return n.toFixed(2);
 }
 
 function formatPercent(ratio) {
@@ -141,7 +151,8 @@ function renderCharts(daily) {
   ui.trendSub.textContent = `${RANGE_LABELS[range]} · 峰值 ${formatTokens(stackChart.max)} / 天`;
 
   const creditMax = Math.max(1, ...enriched.map((day) => day.credits));
-  const credits = el("div", "bars bars-credits");
+  const dense = enriched.length > 14;
+  const credits = el("div", `bars bars-credits${dense ? " is-dense" : ""}`);
   for (const day of enriched) {
     const column = el("div", "bar-col");
     column.dataset.day = day.day;
@@ -149,6 +160,11 @@ function renderCharts(daily) {
     column.setAttribute("role", "button");
     column.setAttribute("aria-pressed", String(day.day === selectedDay));
     if (day.day === selectedDay) column.classList.add("is-selected");
+    if (day.credits > 0) {
+      const valueLabel = el("span", "bar-value", dense ? formatCreditsShort(day.credits) : formatCredits(day.credits));
+      valueLabel.setAttribute("aria-hidden", "true");
+      column.appendChild(valueLabel);
+    }
     const stack = el("div", "bar-stack");
     const segment = el("div", "seg seg-credits");
     segment.style.height = `${day.credits > 0 ? Math.max(2, (day.credits / creditMax) * 100) : 0}%`;
@@ -230,6 +246,31 @@ function renderModels(models, totalTokens) {
   }));
 }
 
+function renderSessions(sessions, totalTokens) {
+  ui.sessionsSub.textContent = `${sessions.length} 个会话`;
+  if (!sessions.length) {
+    ui.sessions.replaceChildren(el("p", "placeholder", "这个时间段里没有记录。"));
+    return;
+  }
+  const max = Math.max(1, ...sessions.map((session) => session.tokens));
+  ui.sessions.replaceChildren(...sessions.map((session) => {
+    const row = el("div", "row");
+    const head = el("div", "row-head");
+    head.appendChild(el("span", "row-title", session.title || session.id.slice(0, 8)));
+    head.appendChild(el("span", "mono row-stat", `${formatTokens(session.tokens)} · ${formatCredits(session.credits)}`));
+    row.appendChild(head);
+    const bar = el("div", "bar bar-thin");
+    const fill = el("div", "bar-fill bar-accent");
+    fill.style.width = `${Math.max(2, (session.tokens / max) * 100)}%`;
+    bar.appendChild(fill);
+    row.appendChild(bar);
+    const share = totalTokens > 0 ? ((session.tokens / totalTokens) * 100).toFixed(1) : "0";
+    row.appendChild(el("div", "row-foot", `${share}% 用量 · ${session.model} · ${formatTokens(session.requests)} 次请求`));
+    row.title = `${session.title || session.id} · ${formatTokens(session.runs)} 次运行`;
+    return row;
+  }));
+}
+
 function render(data) {
   lastLoaded = Date.now();
   setStatus("live");
@@ -249,6 +290,7 @@ function render(data) {
   renderKpis(data.totals);
   renderCharts(data.daily);
   renderModels(data.models, data.totals.tokens);
+  renderSessions(data.sessions || [], data.totals.tokens);
   try {
     localStorage.setItem(`${CACHE_PREFIX}${data.range}:${data.tz}`, JSON.stringify({ at: Date.now(), data }));
   } catch {
