@@ -203,6 +203,7 @@ function PanelSection({
                 "group relative flex w-76 shrink-0 flex-col gap-2 rounded-lg border border-line-soft bg-surface p-3 text-left transition-colors",
                 "hover:border-line hover:bg-surface-subtle",
               )}
+              data-testid="panel-card"
               key={panel.id}
             >
               <button

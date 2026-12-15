@@ -17,6 +17,12 @@ import { PanelsView } from "./PanelsView";
  * panel out of the app.
  */
 
+const windowApi = vi.hoisted(() => ({
+  isFullscreen: vi.fn(async () => false),
+  setFullscreen: vi.fn(async () => {}),
+}));
+vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => windowApi }));
+
 const invokeCommand = vi.fn<(command: string, args?: unknown) => Promise<unknown>>();
 vi.mock("../../integrations/tauri/invoke", () => ({
   invokeCommand: (command: string, args?: unknown) => invokeCommand(command, args),
@@ -37,6 +43,8 @@ beforeEach(async () => {
   document.body.append(container);
   root = createRoot(container);
   invokeCommand.mockReset();
+  windowApi.isFullscreen.mockReset().mockResolvedValue(false);
+  windowApi.setFullscreen.mockReset().mockResolvedValue(undefined);
   invokeCommand.mockImplementation(async (command) => {
     if (command === "panels_open")
       return SESSION_URL;
@@ -229,6 +237,56 @@ describe("opening a panel", () => {
     expect(container.querySelector("iframe")).toBeNull();
     await click(openButton("System monitor"));
     expect(invokeCommand.mock.calls.filter(([command]) => command === "panels_open")).toHaveLength(2);
+  });
+
+  it("goes fullscreen over the window, keeping the same document", async () => {
+    view(snapshot(PANELS));
+    await click(openButton("System monitor"));
+    const frame = container.querySelector<HTMLIFrameElement>("iframe[data-testid='panel-frame']")!;
+    const section = frame.closest("section")!;
+    expect(section.getAttribute("data-fullscreen")).toBeNull();
+
+    await click(container.querySelector<HTMLButtonElement>("button[aria-label='Fullscreen']")!);
+    expect(section.getAttribute("data-fullscreen")).toBe("true");
+    // The panel is not reloaded on the way in: same node, same src.
+    expect(container.querySelector("iframe")).toBe(frame);
+    expect(windowApi.setFullscreen).toHaveBeenCalledWith(true);
+    // And the button now offers the way back.
+    expect(container.querySelector("button[aria-label='Exit fullscreen']")).not.toBeNull();
+  });
+
+  it("leaves fullscreen on Escape", async () => {
+    view(snapshot(PANELS));
+    await click(openButton("System monitor"));
+    await click(container.querySelector<HTMLButtonElement>("button[aria-label='Fullscreen']")!);
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+      await Promise.resolve();
+    });
+    const section = container.querySelector("iframe[data-testid='panel-frame']")!.closest("section")!;
+    expect(section.getAttribute("data-fullscreen")).toBeNull();
+    expect(windowApi.setFullscreen).toHaveBeenLastCalledWith(false);
+  });
+
+  it("does not drop a reader who was already in native fullscreen", async () => {
+    windowApi.isFullscreen.mockResolvedValue(true);
+    view(snapshot(PANELS));
+    await click(openButton("System monitor"));
+    await click(container.querySelector<HTMLButtonElement>("button[aria-label='Fullscreen']")!);
+    expect(windowApi.setFullscreen).not.toHaveBeenCalledWith(true);
+    await click(container.querySelector<HTMLButtonElement>("button[aria-label='Exit fullscreen']")!);
+    // We did not enter it, so we do not leave it.
+    expect(windowApi.setFullscreen).not.toHaveBeenCalled();
+  });
+
+  it("leaves fullscreen when the panel is closed from it", async () => {
+    view(snapshot(PANELS));
+    await click(openButton("System monitor"));
+    await click(container.querySelector<HTMLButtonElement>("button[aria-label='Fullscreen']")!);
+    await click(container.querySelector<HTMLButtonElement>("button[aria-label='Back to the list']")!);
+    expect(container.querySelector("iframe")).toBeNull();
+    expect(windowApi.setFullscreen).toHaveBeenLastCalledWith(false);
+    expect(container.textContent).toContain("Trade OS");
   });
 
   it("offers a retry when the frame URL cannot be minted", async () => {

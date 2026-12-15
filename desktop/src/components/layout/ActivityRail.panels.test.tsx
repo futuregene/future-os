@@ -4,6 +4,7 @@ import type { Root } from "react-dom/client";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import i18n from "../../i18n";
 import { flushAsync } from "../../test/renderHook";
 import { ActivityRail } from "./ActivityRail";
 
@@ -26,7 +27,8 @@ vi.mock("../../lib/useFloatingScrollbar", () => ({
 let root: Root;
 let container: HTMLDivElement;
 
-beforeEach(() => {
+beforeEach(async () => {
+  await i18n.changeLanguage("en");
   container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
@@ -69,8 +71,22 @@ function props(): ComponentProps<typeof ActivityRail> {
   };
 }
 
+/** The label a reader (or a screen reader) sees on a rail button. */
+function labelOf(button: HTMLButtonElement): string {
+  // `textContent`, not `innerText`: jsdom does not implement the latter, and the
+  // nav rows carry their label as text rather than as an aria-label.
+  return (button.getAttribute("aria-label") ?? (button.textContent ?? "").trim()).trim();
+}
+
 function entries() {
-  return [...container.querySelectorAll<HTMLButtonElement>("button[aria-label='Panels']")];
+  return [...container.querySelectorAll<HTMLButtonElement>("button")]
+    .filter(button => labelOf(button) === "Panels");
+}
+
+/** The rail's nav rows in DOM order. */
+function navOrder(): string[] {
+  const nav = container.querySelector("[data-testid='rail-nav']");
+  return [...(nav?.querySelectorAll<HTMLButtonElement>("button") ?? [])].map(labelOf);
 }
 
 describe("panels entry", () => {
@@ -100,5 +116,19 @@ describe("panels entry", () => {
     act(() => root.render(<ActivityRail {...props()} active="settings" panelCount={2} />));
     await flushAsync();
     expect(entries()).toHaveLength(1);
+  });
+
+  it("sits between the tasks and the remote entries, not in the titlebar", async () => {
+    act(() => root.render(<ActivityRail {...props()} panelCount={2} />));
+    await flushAsync();
+    const order = navOrder();
+    const at = (label: string) => order.indexOf(label);
+    // A standing place, ordered with the other ones you keep coming back to.
+    expect(at("Panels")).toBeGreaterThan(at("Scheduled tasks"));
+    expect(at("Panels")).toBeLessThan(at("Remote"));
+    // In the nav column: the titlebar row holds only the sidebar toggle.
+    const entry = entries()[0]!;
+    expect(entry.closest("[data-testid='rail-nav']")).not.toBeNull();
+    expect(entry.className).not.toContain("absolute");
   });
 });

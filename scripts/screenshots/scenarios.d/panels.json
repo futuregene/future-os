@@ -2,7 +2,7 @@
   "_comment": "面板：左上角入口、面板列表、以及三个真实面板页。iframe 指向本机真实的面板服务（--dev-token dev），不是 mock 出来的页面；启动方式见 desktop/shot/mock/panels.ts 的注释。",
   "desktop": {
     "panels-entry": {
-      "note": "真实组件 · 桌面 · 深色。侧边栏标题栏里、折叠按钮右侧是面板入口——存在面板才出现。这一张只证明入口的位置与重量：一个 32px 的图标按钮，不抢新对话的主位。",
+      "note": "真实组件 · 桌面 · 深色。面板入口是侧边栏里的一行：排在「定时任务」之后、「远程」之前——面板是你会反复回来的地方，而它通常正是为这两者之一做的。只在有面板时出现。",
       "url": "http://localhost:5299/shot/?lang=zh&thread=th_review&theme=dark&panels=1",
       "width": 1440,
       "height": 900,
@@ -11,7 +11,7 @@
           "wait": 3500
         },
         {
-          "eval": "(() => { const entry=document.querySelector('button[aria-label=\"面板\"]'); if (!entry) throw new Error('the panels entry is missing from the rail titlebar'); const r=entry.getBoundingClientRect(); if (r.top > 60 || r.left > 220) throw new Error('the entry is not in the top-left corner: ' + JSON.stringify({top:r.top,left:r.left})); if (document.querySelectorAll('button[aria-label=\"面板\"]').length < 1) throw new Error('no entry'); return JSON.stringify({ top: Math.round(r.top), left: Math.round(r.left) }); })()"
+          "eval": "(() => { const nav=document.querySelector('[data-testid=\"rail-nav\"]'); if(!nav) throw new Error('the rail nav is missing'); const rows=[...nav.querySelectorAll('button')]; const at=(name)=>rows.findIndex(b=>((b.getAttribute('aria-label')||b.textContent||'').trim())===name); const panels=at('面板'), tasks=at('定时任务'), remote=at('远程'); if(panels<0) throw new Error('the panels row is missing from the rail nav: '+rows.map(b=>b.textContent).join('|')); if(!(panels>tasks && panels<remote)) throw new Error('the panels row is not between tasks and remote: ' + JSON.stringify({tasks,panels,remote})); const r=rows[panels].getBoundingClientRect(); return JSON.stringify({tasks, panels, remote, top:Math.round(r.top), left:Math.round(r.left)}); })()"
         },
         {
           "shot": "panels-entry.png"
@@ -28,13 +28,13 @@
           "wait": 3500
         },
         {
-          "eval": "(() => { const entry=document.querySelector('button[aria-label=\"面板\"]'); if (!entry) throw new Error('the panels entry is missing'); entry.click(); return 'opened the panels page'; })()"
+          "eval": "(() => { const entry=[...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '面板' || (b.textContent||'').trim() === '面板')); if (!entry) throw new Error('the panels entry is missing'); entry.click(); return 'opened the panels page'; })()"
         },
         {
           "wait": 900
         },
         {
-          "eval": "(() => { const t=document.body.innerText; for (const needle of ['面板','置顶','系统资源','Trade OS 市场','星云']) if (!t.includes(needle)) throw new Error('the list is missing ' + needle); const headings=[...document.querySelectorAll('h2')].map(h=>h.textContent); if (headings.length < 1) throw new Error('no section heading'); return JSON.stringify({ headings }); })()"
+          "eval": "(() => { const t=document.body.innerText; for (const needle of ['面板','置顶','系统资源','Trade OS 市场','星云'])  if (!t.includes(needle)) throw new Error('the list is missing ' + needle); const cards=[...document.querySelectorAll('[data-testid=\"panel-card\"]')]; if(cards.length < 3) throw new Error('expected at least 3 panel cards, got ' + cards.length); const widths=cards.map(c=>Math.round(c.getBoundingClientRect().width)); if(widths.some(w=>w<280||w>320)) throw new Error('cards are not the fixed 19rem width: ' + JSON.stringify(widths)); return JSON.stringify({cards:cards.length, widths}); })()"
         },
         {
           "shot": "panels-list.png"
@@ -51,7 +51,7 @@
           "wait": 3500
         },
         {
-          "eval": "(() => { document.querySelector('button[aria-label=\"面板\"]').click(); return 'opened'; })()"
+          "eval": "(() => { [...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '面板' || (b.textContent||'').trim() === '面板')).click(); return 'opened'; })()"
         },
         {
           "wait": 900
@@ -63,7 +63,7 @@
           "wait": 4200
         },
         {
-          "eval": "(() => { const frame=document.querySelector('iframe[data-testid=\"panel-frame\"]'); if (!frame) throw new Error('the panel iframe did not mount'); const src=frame.getAttribute('src')||''; if (!src.includes('/p/system-monitor/')) throw new Error('the iframe points at ' + src); return src; })()"
+          "eval": "(() => { const frame=document.querySelector('iframe[data-testid=\"panel-frame\"]'); const main=document.querySelector('main'); if(!main) throw new Error('no main'); const fr=frame.getBoundingClientRect(); const mr=main.getBoundingClientRect(); if(fr.width < mr.width - 2 || fr.height < mr.height - 60) throw new Error('panel frame does not fill main: frame '+Math.round(fr.width)+'x'+Math.round(fr.height)+' main '+Math.round(mr.width)+'x'+Math.round(mr.height)); if (!frame) throw new Error('the panel iframe did not mount'); const src=frame.getAttribute('src')||''; if (!src.includes('/p/system-monitor/')) throw new Error('the iframe points at ' + src); return src; })()"
         },
         {
           "shot": "panels-system-monitor.png"
@@ -80,7 +80,7 @@
           "wait": 3500
         },
         {
-          "eval": "(() => { document.querySelector('button[aria-label=\"面板\"]').click(); return 'opened'; })()"
+          "eval": "(() => { [...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '面板' || (b.textContent||'').trim() === '面板')).click(); return 'opened'; })()"
         },
         {
           "wait": 900
@@ -92,7 +92,7 @@
           "wait": 6000
         },
         {
-          "eval": "(() => { const frame=document.querySelector('iframe[data-testid=\"panel-frame\"]'); if (!frame) throw new Error('the panel iframe did not mount'); const src=frame.getAttribute('src')||''; if (!src.includes('/p/trade-os/')) throw new Error('the iframe points at ' + src); return src; })()"
+          "eval": "(() => { const frame=document.querySelector('iframe[data-testid=\"panel-frame\"]'); const main=document.querySelector('main'); if(!main) throw new Error('no main'); const fr=frame.getBoundingClientRect(); const mr=main.getBoundingClientRect(); if(fr.width < mr.width - 2 || fr.height < mr.height - 60) throw new Error('panel frame does not fill main: frame '+Math.round(fr.width)+'x'+Math.round(fr.height)+' main '+Math.round(mr.width)+'x'+Math.round(mr.height)); if (!frame) throw new Error('the panel iframe did not mount'); const src=frame.getAttribute('src')||''; if (!src.includes('/p/trade-os/')) throw new Error('the iframe points at ' + src); return src; })()"
         },
         {
           "shot": "panels-trade-os.png"
@@ -109,7 +109,7 @@
           "wait": 3500
         },
         {
-          "eval": "(() => { document.querySelector('button[aria-label=\"面板\"]').click(); return 'opened'; })()"
+          "eval": "(() => { [...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '面板' || (b.textContent||'').trim() === '面板')).click(); return 'opened'; })()"
         },
         {
           "wait": 900
@@ -121,7 +121,7 @@
           "wait": 4000
         },
         {
-          "eval": "(() => { const frame=document.querySelector('iframe[data-testid=\"panel-frame\"]'); if (!frame) throw new Error('the panel iframe did not mount'); return frame.getAttribute('src'); })()"
+          "eval": "(() => { const frame=document.querySelector('iframe[data-testid=\"panel-frame\"]'); const main=document.querySelector('main'); if(!main) throw new Error('no main'); const fr=frame.getBoundingClientRect(); const mr=main.getBoundingClientRect(); if(fr.width < mr.width - 2 || fr.height < mr.height - 60) throw new Error('panel frame does not fill main: frame '+Math.round(fr.width)+'x'+Math.round(fr.height)+' main '+Math.round(mr.width)+'x'+Math.round(mr.height)); if (!frame) throw new Error('the panel iframe did not mount'); return frame.getAttribute('src'); })()"
         },
         {
           "shot": "panels-nebula.png"
@@ -138,13 +138,13 @@
           "wait": 3500
         },
         {
-          "eval": "(() => { const entry=document.querySelector('button[aria-label=\"面板\"]'); if (!entry) throw new Error('the panels entry is missing'); entry.click(); return 'opened the panels page'; })()"
+          "eval": "(() => { const entry=[...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '面板' || (b.textContent||'').trim() === '面板')); if (!entry) throw new Error('the panels entry is missing'); entry.click(); return 'opened the panels page'; })()"
         },
         {
           "wait": 900
         },
         {
-          "eval": "(() => { const t=document.body.innerText; for (const needle of ['面板','置顶','系统资源','Trade OS 市场','星云']) if (!t.includes(needle)) throw new Error('the list is missing ' + needle); const headings=[...document.querySelectorAll('h2')].map(h=>h.textContent); if (headings.length < 1) throw new Error('no section heading'); return JSON.stringify({ headings }); })()"
+          "eval": "(() => { const t=document.body.innerText; for (const needle of ['面板','置顶','系统资源','Trade OS 市场','星云'])  if (!t.includes(needle)) throw new Error('the list is missing ' + needle); const cards=[...document.querySelectorAll('[data-testid=\"panel-card\"]')]; if(cards.length < 3) throw new Error('expected at least 3 panel cards, got ' + cards.length); const widths=cards.map(c=>Math.round(c.getBoundingClientRect().width)); if(widths.some(w=>w<280||w>320)) throw new Error('cards are not the fixed 19rem width: ' + JSON.stringify(widths)); return JSON.stringify({cards:cards.length, widths}); })()"
         },
         {
           "shot": "panels-list-light.png"
@@ -161,7 +161,7 @@
           "wait": 3500
         },
         {
-          "eval": "(() => { document.querySelector('button[aria-label=\"面板\"]').click(); return 'opened'; })()"
+          "eval": "(() => { [...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '面板' || (b.textContent||'').trim() === '面板')).click(); return 'opened'; })()"
         },
         {
           "wait": 900
@@ -173,7 +173,7 @@
           "wait": 4200
         },
         {
-          "eval": "(() => { const frame=document.querySelector('iframe[data-testid=\"panel-frame\"]'); if (!frame) throw new Error('the panel iframe did not mount'); const src=frame.getAttribute('src')||''; if (!src.includes('/p/system-monitor/')) throw new Error('the iframe points at ' + src); return src; })()"
+          "eval": "(() => { const frame=document.querySelector('iframe[data-testid=\"panel-frame\"]'); const main=document.querySelector('main'); if(!main) throw new Error('no main'); const fr=frame.getBoundingClientRect(); const mr=main.getBoundingClientRect(); if(fr.width < mr.width - 2 || fr.height < mr.height - 60) throw new Error('panel frame does not fill main: frame '+Math.round(fr.width)+'x'+Math.round(fr.height)+' main '+Math.round(mr.width)+'x'+Math.round(mr.height)); if (!frame) throw new Error('the panel iframe did not mount'); const src=frame.getAttribute('src')||''; if (!src.includes('/p/system-monitor/')) throw new Error('the iframe points at ' + src); return src; })()"
         },
         {
           "shot": "panels-system-monitor-light.png"
