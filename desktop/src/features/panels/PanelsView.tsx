@@ -2,7 +2,7 @@ import type { MessageAttachment } from "@future-os/thread-projection";
 import type { ReactNode, PointerEvent as ReactPointerEvent } from "react";
 import type { PanelsSnapshot, PanelSummary } from "./panelsClient";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { ChevronLeft, GripVertical, Pencil, Pin, PinOff, Plus, Puzzle, RefreshCw, Search, Trash2, TriangleAlert } from "lucide-react";
+import { ChevronLeft, CircleHelp, GripVertical, Pencil, Pin, PinOff, Plus, Puzzle, RefreshCw, Search, Trash2, TriangleAlert } from "lucide-react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "../../components/ui/Button";
@@ -14,6 +14,8 @@ import { useShortcutScope } from "../keyboard/scopes";
 import { PanelFrame } from "./PanelFrame";
 import { PANEL_ICONS, panelIconKey } from "./panelIcons";
 import { matchPanels, movePanel, orderPanels, removePanel, setPanelPinned, updatePanelMeta } from "./panelsClient";
+import { PanelsGuide } from "./PanelsGuide";
+import { hasSeenGuide, markGuideSeen, PANELS_LIST_GUIDE_KEY } from "./panelsGuideState";
 
 /** Absent snapshot: the same empty list every render. */
 const NO_PANELS: PanelSummary[] = [];
@@ -188,6 +190,8 @@ function PanelsViewInner({
   /** The card whose name/description form is open in the list. */
   const [edit, setEdit] = useState<PanelEditState | null>(null);
   const [dragId, setDragId] = useState<string | null>(null);
+  const viewRef = useRef<HTMLElement | null>(null);
+  const [listGuideOpen, setListGuideOpen] = useState(false);
   // Pointer position at the moment the card was picked up; the floating card
   // is positioned imperatively after that so moves do not re-render.
   const [dragOrigin, setDragOrigin] = useState<{ x: number; y: number } | null>(null);
@@ -653,6 +657,51 @@ function PanelsViewInner({
     : undefined;
   const ghostPanel = dragging ? dragPanel : undefined;
   const GhostIcon = ghostPanel ? (PANEL_ICONS[panelIconKey(ghostPanel.icon)] ?? Puzzle) : null;
+  // First run on the list: walk through create, pin, rename, delete and
+  // reorder once, then remember it for this installation.
+  useEffect(() => {
+    if (!active || open || !snapshot)
+      return;
+    if (hasSeenGuide(PANELS_LIST_GUIDE_KEY))
+      return;
+    setListGuideOpen(true);
+  }, [active, open, snapshot]);
+
+  const listGuideSteps = useMemo(() => {
+    const steps = [
+      {
+        target: "[data-testid='panel-create']",
+        title: t("guide.list.create.title"),
+        body: t("guide.list.create.body"),
+      },
+    ];
+    if (panels.length > 0) {
+      steps.push(
+        {
+          target: "[data-panel-pin]",
+          title: t("guide.list.pin.title"),
+          body: t("guide.list.pin.body"),
+        },
+        {
+          target: "[data-panel-edit]",
+          title: t("guide.list.edit.title"),
+          body: t("guide.list.edit.body"),
+        },
+        {
+          target: "[data-panel-delete]",
+          title: t("guide.list.delete.title"),
+          body: t("guide.list.delete.body"),
+        },
+        {
+          target: "[data-testid='panel-card']",
+          title: t("guide.list.move.title"),
+          body: t("guide.list.move.body"),
+        },
+      );
+    }
+    return steps;
+  }, [panels.length, t]);
+
   const shared = {
     busy: pinBusy,
     canDrag,
@@ -678,10 +727,11 @@ function PanelsViewInner({
     onEditDescription: (value: string) => changeEdit("description", value),
     onEditSave: () => void saveEdit(),
     onDragStart: startDrag,
+    guideActive: listGuideOpen,
   };
 
   return (
-    <section className="flex h-full min-h-0 flex-col bg-surface">
+    <section className="flex h-full min-h-0 flex-col bg-surface" ref={viewRef}>
       <div
         className={cn("flex min-h-0 flex-1 flex-col", open && "hidden")}
         data-testid="panel-list"
@@ -741,6 +791,16 @@ function PanelsViewInner({
               value={query}
             />
           </div>
+          <Button
+            aria-label={t("guide.open")}
+            data-testid="panels-guide-open"
+            size="xs"
+            title={t("guide.open")}
+            variant="ghost"
+            onClick={() => setListGuideOpen(true)}
+          >
+            <CircleHelp className="size-3.5" />
+          </Button>
           <Button
             aria-label={t("refresh")}
             size="xs"
@@ -808,6 +868,18 @@ function PanelsViewInner({
             : null}
         </div>
       </div>
+      {listGuideOpen && !open && active
+        ? (
+            <PanelsGuide
+              onDone={() => {
+                markGuideSeen(PANELS_LIST_GUIDE_KEY);
+                setListGuideOpen(false);
+              }}
+              rootRef={viewRef}
+              steps={listGuideSteps}
+            />
+          )
+        : null}
       <Dialog
         description={deleteTarget ? t("delete.body", { title: deleteTarget.title }) : undefined}
         footer={(
@@ -885,6 +957,7 @@ export const PanelsView = memo(PanelsViewInner);
 interface SharedSectionProps {
   busy: string | null;
   canDrag: boolean;
+  guideActive?: boolean;
   dragId: string | null;
   dragPanel: PanelSummary | undefined;
   dropTarget: DropTarget | null;
@@ -954,6 +1027,7 @@ function PanelSection({
   selectedId,
   testId,
   editing,
+  guideActive,
   onOpen,
   onSelect,
   onTogglePin,
@@ -1174,6 +1248,7 @@ function PanelSection({
                           "absolute right-2 top-2 inline-flex size-6 items-center justify-center rounded-md text-ink-muted opacity-0 transition-opacity",
                           "hover:bg-surface hover:text-ink focus-visible:opacity-100 group-hover:opacity-100",
                           panel.pinned && "opacity-100",
+                          guideActive && "opacity-100",
                         )}
                         data-panel-pin={panel.id}
                         disabled={busy === panel.id}
@@ -1190,6 +1265,7 @@ function PanelSection({
                         className={cn(
                           "absolute right-8 top-2 inline-flex size-6 items-center justify-center rounded-md text-ink-muted opacity-0 transition-opacity",
                           "hover:bg-surface hover:text-danger focus-visible:opacity-100 group-hover:opacity-100",
+                          guideActive && "opacity-100",
                         )}
                         data-panel-delete={panel.id}
                         disabled={busy === panel.id}
@@ -1204,6 +1280,7 @@ function PanelSection({
                         className={cn(
                           "absolute right-14 top-2 inline-flex size-6 items-center justify-center rounded-md text-ink-muted opacity-0 transition-opacity",
                           "hover:bg-surface hover:text-ink focus-visible:opacity-100 group-hover:opacity-100",
+                          guideActive && "opacity-100",
                         )}
                         data-panel-edit={panel.id}
                         disabled={busy === panel.id || panel.draft === true}
@@ -1270,6 +1347,7 @@ function EmptyState({ onCreatePanel }: { onCreatePanel: () => void }) {
       <p className="mt-1 text-xs leading-5 text-ink-muted">{t("empty.body")}</p>
       <Button
         className="mt-4"
+        data-testid="panel-create"
         leftIcon={<Plus className="size-3.5" />}
         size="sm"
         variant="primary"
