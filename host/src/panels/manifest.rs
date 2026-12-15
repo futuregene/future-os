@@ -121,11 +121,14 @@ fn validate(root: &Path, id: &str, manifest: &PanelManifest) -> Result<(), Strin
     ] {
         let Some(value) = value else { continue };
         let relative = Path::new(value);
-        if relative.is_absolute()
-            || relative
-                .components()
-                .any(|part| matches!(part, std::path::Component::ParentDir))
-        {
+        if relative.components().any(|part| {
+            matches!(
+                part,
+                std::path::Component::ParentDir
+                    | std::path::Component::RootDir
+                    | std::path::Component::Prefix(_)
+            )
+        }) {
             return Err(format!("{label} must be a relative path inside the panel"));
         }
         let file = panel_dir(root, id).join(relative);
