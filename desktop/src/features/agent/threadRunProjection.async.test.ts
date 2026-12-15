@@ -253,6 +253,37 @@ it("rebuilds the prefix if a reset invalidates an in-flight incremental read", a
   expect((await buildStreamingPreview(runId))?.content).toBe("PREFIXTAIL");
 });
 
+describe("buildStreamingPreview transient unknown run", () => {
+  it("retries a run the agent did not know yet instead of giving up for good", async () => {
+    let now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+    try {
+      listRunEventsSince.mockRejectedValueOnce(new Error("run r-new is not known by this session"));
+      listRunEventsSince.mockResolvedValueOnce(textEvents("r-new", "hello"));
+
+      await expect(buildStreamingPreview("r-new", 1_000)).resolves.toBeNull();
+      now += 2_000;
+      const bubble = await buildStreamingPreview("r-new", 1_000);
+
+      expect(bubble?.content).toBe("hello");
+    }
+    finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("stops reading a run the agent no longer knows once its events were read", async () => {
+    listRunEventsSince.mockResolvedValueOnce(textEvents("r-gone", "hello"));
+    listRunEventsSince.mockRejectedValueOnce(new Error("unknown run r-gone"));
+    listRunEventsSince.mockResolvedValue(textEvents("r-gone", "late"));
+
+    await expect(buildStreamingPreview("r-gone", 1_000)).resolves.toMatchObject({ content: "hello" });
+    await expect(buildStreamingPreview("r-gone", 1_000)).resolves.toBeNull();
+    await expect(buildStreamingPreview("r-gone", 1_000)).resolves.toBeNull();
+    expect(listRunEventsSince).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe("buildStreamingPreview", () => {
   it("returns null when nothing is renderable and a bubble otherwise", async () => {
     listRunEventsSince.mockResolvedValue([]);
