@@ -519,19 +519,10 @@ function PanelsViewInner({
     );
     if (card) {
       const center = card.left + (card.right - card.left) / 2;
-      const current = dropTargetRef.current;
-      const sameCard = current?.kind === "card"
-        && current.id === card.id
-        && current.pinned === card.pinned;
-      // A few pixels of hysteresis around the midpoint: a pointer resting on
-      // the centre must not toggle before/after (and so move the card) on
-      // every tiny movement.
-      const deadzone = Math.min(12, (card.right - card.left) / 4);
-      let position: "before" | "after";
-      if (sameCard)
-        position = clientX < center - deadzone ? "before" : clientX > center + deadzone ? "after" : current.position;
-      else
-        position = clientX < center ? "before" : "after";
+      // The pointer's half of the card decides: left half inserts before it,
+      // right half after it. No deadzone around the midpoint — a resting
+      // pointer must follow where it actually is rather than lag behind.
+      const position: "before" | "after" = clientX < center ? "before" : "after";
       return { target: { kind: "card", id: card.id, position, pinned: card.pinned }, overSelf: false };
     }
     const section = layout.sections.find(item =>
@@ -650,8 +641,13 @@ function PanelsViewInner({
   // While dragging, keep both groups visible as drop zones: an empty pinned
   // group still has to accept "drop here to pin", and an all-pinned list still
   // has to accept "drop here to unpin".
-  const showPinned = pinned.length > 0 || (dragging && dragPanel !== undefined && !dragPanel.pinned);
-  const showRest = rest.length > 0 || (dragging && dragPanel !== undefined && dragPanel.pinned);
+  // No pinned group until something is actually pinned: a drag must not
+  // conjure one up. The "all" group carries the create card and stays up
+  // whenever a pinned group sits above it.
+  const showPinned = pinned.length > 0;
+  const showRest = rest.length > 0
+    || (dragging && dragPanel !== undefined && dragPanel.pinned)
+    || (pinned.length > 0 && !searching);
   const createCard = panels.length > 0 && !searching
     ? <CreatePanelCard onCreatePanel={onCreatePanel} />
     : undefined;
@@ -846,7 +842,6 @@ function PanelsViewInner({
                   {...shared}
                   dropHint={t("dropPin")}
                   heading={searching ? t("pinnedMatches") : t("pinned")}
-                  leading={createCard}
                   panels={pinned}
                   pinned
                   testId="panel-section-pinned"
@@ -858,8 +853,8 @@ function PanelsViewInner({
                 <PanelSection
                   {...shared}
                   dropHint={t("dropUnpin")}
-                  heading={pinned.length > 0 && rest.length > 0 && !searching ? t("allPanels") : undefined}
-                  leading={showPinned ? undefined : createCard}
+                  heading={pinned.length > 0 && !searching ? t("allPanels") : undefined}
+                  leading={createCard}
                   panels={rest}
                   pinned={false}
                   testId="panel-section-rest"
