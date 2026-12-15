@@ -56,9 +56,7 @@ pub async fn get_computer_use_status() -> Result<serde_json::Value, crate::AppEr
 }
 
 #[tauri::command]
-pub async fn set_computer_use_enabled(
-    enabled: bool,
-) -> Result<serde_json::Value, crate::AppError> {
+pub async fn set_computer_use_enabled(enabled: bool) -> Result<serde_json::Value, crate::AppError> {
     agent_bridge::set_computer_use_enabled(enabled).await
 }
 

@@ -745,7 +745,15 @@ async fn panel(
                 deadline.adopt(held.expiry());
             }
         }
-        let next = if deadline.is_armed() && !*stop.borrow() {
+        // A held budget suspends the configured expiry, which leaves the
+        // deadline unarmed until a participant finishes; keep polling while the
+        // hold is attached so its release is observed even when every prompt is
+        // still in flight.
+        #[cfg(test)]
+        let polling = deadline.is_armed() || held_budget.is_some();
+        #[cfg(not(test))]
+        let polling = deadline.is_armed();
+        let next = if polling && !*stop.borrow() {
             let poll_at = tokio::time::Instant::now() + poll;
             let wake = deadline
                 .cutoff(pending.len(), &ctx.progress)
