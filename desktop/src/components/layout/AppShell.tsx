@@ -1,3 +1,4 @@
+import type { MessageAttachment } from "@future-os/thread-projection";
 import type { ChoiceAnswer, ChoiceCardQuestion } from "../../features/agent/composer/choiceAnswer";
 import type { ApprovalChipTier } from "../../features/agent/composer/ComposerControls";
 import type { PaletteCommand, PaletteTarget } from "../../features/palette/paletteItems";
@@ -1251,7 +1252,7 @@ function ReadyAppShell({
   // conversation unless its context has grown too long — then open a fresh one
   // in the same workspace. New conversations start on the default model chosen
   // in Settings (or the platform/agent default when none is chosen).
-  async function handleSendPanelModify(panelId: string, content: string) {
+  async function handleSendPanelModify(panelId: string, content: string, attachments?: MessageAttachment[]) {
     let prepared: { workspace: StoredWorkspace; reusable: StoredThread | null } | null = null;
     try {
       const workspace = await ensurePanelWorkspace(panelId);
@@ -1278,7 +1279,7 @@ function ReadyAppShell({
     }
     if (prepared.reusable) {
       handleSelectThread(prepared.reusable);
-      stagePromptForThread(prepared.reusable.id, content);
+      stagePromptForThread(prepared.reusable.id, content, attachments);
       return;
     }
     const modelId = (defaultModel ? modelKey(defaultModel) : "")
@@ -1290,6 +1291,7 @@ function ReadyAppShell({
     try {
       await startNewConversation({
         content,
+        ...(attachments && attachments.length > 0 ? { attachments } : {}),
         mode: "workspace",
         workspace: {
           id: prepared.workspace.id,

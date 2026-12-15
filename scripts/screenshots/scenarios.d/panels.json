@@ -28,7 +28,7 @@
           "wait": 3500
         },
         {
-          "eval": "(() => { const entry=[...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '面板' || (b.textContent||'').trim() === '面板')); if (!entry) throw new Error('the panels entry is missing'); entry.click(); return 'opened the panels page'; })()"
+          "eval": "(() => { try{localStorage.removeItem('future.panels.openId')}catch(e){}; const entry=[...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '面板' || (b.textContent||'').trim() === '面板')); if (!entry) throw new Error('the panels entry is missing'); entry.click(); return 'opened the panels page'; })()"
         },
         {
           "wait": 900
@@ -51,7 +51,7 @@
           "wait": 3500
         },
         {
-          "eval": "(() => { [...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '面板' || (b.textContent||'').trim() === '面板')).click(); return 'opened'; })()"
+          "eval": "(() => { try{localStorage.removeItem('future.panels.openId')}catch(e){}; [...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '面板' || (b.textContent||'').trim() === '面板')).click(); return 'opened'; })()"
         },
         {
           "wait": 900
@@ -80,7 +80,7 @@
           "wait": 3500
         },
         {
-          "eval": "(() => { [...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '面板' || (b.textContent||'').trim() === '面板')).click(); return 'opened'; })()"
+          "eval": "(() => { try{localStorage.removeItem('future.panels.openId')}catch(e){}; [...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '面板' || (b.textContent||'').trim() === '面板')).click(); return 'opened'; })()"
         },
         {
           "wait": 900
@@ -109,7 +109,7 @@
           "wait": 3500
         },
         {
-          "eval": "(() => { [...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '面板' || (b.textContent||'').trim() === '面板')).click(); return 'opened'; })()"
+          "eval": "(() => { try{localStorage.removeItem('future.panels.openId')}catch(e){}; [...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '面板' || (b.textContent||'').trim() === '面板')).click(); return 'opened'; })()"
         },
         {
           "wait": 900
@@ -138,7 +138,7 @@
           "wait": 3500
         },
         {
-          "eval": "(() => { const entry=[...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '面板' || (b.textContent||'').trim() === '面板')); if (!entry) throw new Error('the panels entry is missing'); entry.click(); return 'opened the panels page'; })()"
+          "eval": "(() => { try{localStorage.removeItem('future.panels.openId')}catch(e){}; const entry=[...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '面板' || (b.textContent||'').trim() === '面板')); if (!entry) throw new Error('the panels entry is missing'); entry.click(); return 'opened the panels page'; })()"
         },
         {
           "wait": 900
@@ -161,7 +161,7 @@
           "wait": 3500
         },
         {
-          "eval": "(() => { [...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '面板' || (b.textContent||'').trim() === '面板')).click(); return 'opened'; })()"
+          "eval": "(() => { try{localStorage.removeItem('future.panels.openId')}catch(e){}; [...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '面板' || (b.textContent||'').trim() === '面板')).click(); return 'opened'; })()"
         },
         {
           "wait": 900
@@ -263,7 +263,7 @@
           "wait": 3500
         },
         {
-          "eval": "(() => { [...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '面板' || (b.textContent||'').trim() === '面板')).click(); return 'opened'; })()"
+          "eval": "(() => { try{localStorage.removeItem('future.panels.openId')}catch(e){}; [...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '面板' || (b.textContent||'').trim() === '面板')).click(); return 'opened'; })()"
         },
         {
           "wait": 900
@@ -282,6 +282,97 @@
         }
       ]
     },
+    "panels-modify": {
+      "note": "真实组件 · 桌面 · 深色。列表卡片没有「修改」按钮；打开面板后在顶部工具栏点「修改」，元素注释收集在底部列表里，输入框可写整体要求或粘贴图片；元素旁的输入框由面板运行时在 iframe 内弹出（见 panels-annotate）。",
+      "url": "http://localhost:5299/shot/?lang=zh&thread=th_review&theme=dark&panels=1",
+      "width": 1440,
+      "height": 900,
+      "steps": [
+        {
+          "wait": 3500
+        },
+        {
+          "eval": "(() => { try{localStorage.removeItem('future.panels.openId')}catch(e){}; const entry=[...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '面板' || (b.textContent||'').trim() === '面板')); if (!entry) throw new Error('the panels entry is missing'); entry.click(); return 'opened'; })()"
+        },
+        {
+          "wait": 900
+        },
+        {
+          "eval": "(() => { const cards=[...document.querySelectorAll('[data-testid=\"panel-card\"]')]; if(!cards.length) throw new Error('no panel cards'); if(cards.some(c=>c.querySelector('[data-panel-modify]'))) throw new Error('a list card still has a Modify button'); return JSON.stringify({cards: cards.length}); })()"
+        },
+        {
+          "eval": "(() => { const card=[...document.querySelectorAll('button')].find(b => (b.textContent||'').includes('系统资源')); if (!card) throw new Error('the system-monitor card is missing'); card.click(); return 'opened system-monitor'; })()"
+        },
+        {
+          "wait": 4200
+        },
+        {
+          "eval": "(() => { const btn=document.querySelector('button[aria-label=\"修改\"]'); if(!btn) throw new Error('the modify button is missing'); btn.click(); return 'modify opened'; })()"
+        },
+        {
+          "wait": 900
+        },
+        {
+          "eval": "(() => { const frame=document.querySelector('iframe[data-testid=\"panel-frame\"]'); if(!frame) throw new Error('no frame'); const origin=new URL(frame.getAttribute('src')).origin; const items=[{selector:'section.card-cpu',text:'CPU',comment:'卡片标题再大一点'},{selector:'section.card-net',text:'网络',comment:'加上下行峰值标记'}]; for (const item of items) window.dispatchEvent(new MessageEvent('message',{data:{type:'future-panel:comment',selector:item.selector,text:item.text,comment:item.comment},origin,source:frame.contentWindow})); const r=frame.getBoundingClientRect(); return JSON.stringify({frame:{x:Math.round(r.left),y:Math.round(r.top),w:Math.round(r.width),h:Math.round(r.height)}}); })()"
+        },
+        {
+          "wait": 300
+        },
+        {
+          "eval": "(() => { const panel=document.querySelector('[data-testid=\"panel-modify-panel\"]'); if(!panel) throw new Error('the modify composer is missing'); const rows=document.querySelectorAll('[data-testid=\"panel-annotation\"]'); if(rows.length!==2) throw new Error('expected 2 element comments, got '+rows.length); return 'composer ok'; })()"
+        },
+        {
+          "shot": "panels-modify.png"
+        }
+      ]
+    },
+    "panels-annotate": {
+      "note": "真实组件 · 桌面 · 深色。进入修改模式后直接在面板里点元素：元素旁边弹出输入框，输入意见回车后加入底部列表；输入框是面板运行时用 Shadow DOM 画在 iframe 内的。",
+      "url": "http://localhost:5299/shot/?lang=zh&thread=th_review&theme=dark&panels=1",
+      "width": 1440,
+      "height": 900,
+      "steps": [
+        {
+          "wait": 3500
+        },
+        {
+          "eval": "(() => { try{localStorage.removeItem('future.panels.openId')}catch(e){}; const entry=[...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '面板' || (b.textContent||'').trim() === '面板')); if (!entry) throw new Error('the panels entry is missing'); entry.click(); return 'opened'; })()"
+        },
+        {
+          "wait": 900
+        },
+        {
+          "eval": "(() => { const card=[...document.querySelectorAll('button')].find(b => (b.textContent||'').includes('系统资源')); if (!card) throw new Error('the system-monitor card is missing'); card.click(); return 'opened system-monitor'; })()"
+        },
+        {
+          "wait": 4200
+        },
+        {
+          "eval": "(() => { const btn=document.querySelector('button[aria-label=\"修改\"]'); if(!btn) throw new Error('the modify button is missing'); btn.click(); return 'modify opened'; })()"
+        },
+        {
+          "wait": 900
+        },
+        {
+          "tapAt": [
+            520,
+            300
+          ]
+        },
+        {
+          "wait": 500
+        },
+        {
+          "type": "这张卡片再高一点"
+        },
+        {
+          "wait": 300
+        },
+        {
+          "shot": "panels-annotate.png"
+        }
+      ]
+    },
     "panels-fullscreen": {
       "note": "真实组件 · 桌面 · 深色。点面板工具栏的全屏按钮后，整个窗口留给面板：侧边栏、App 外框和面板自己的标题栏都消失，窗口进入系统全屏；Esc 退出。",
       "url": "http://localhost:5299/shot/?lang=zh&thread=th_review&theme=dark&panels=1",
@@ -292,7 +383,7 @@
           "wait": 3500
         },
         {
-          "eval": "(() => { const entry=[...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '面板' || (b.textContent||'').trim() === '面板')); if (!entry) throw new Error('the panels entry is missing'); entry.click(); return 'opened'; })()"
+          "eval": "(() => { try{localStorage.removeItem('future.panels.openId')}catch(e){}; const entry=[...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '面板' || (b.textContent||'').trim() === '面板')); if (!entry) throw new Error('the panels entry is missing'); entry.click(); return 'opened'; })()"
         },
         {
           "wait": 900

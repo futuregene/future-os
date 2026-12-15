@@ -495,39 +495,107 @@ const RUNTIME_JS = String.raw`(function () {
   // so the app can leave fullscreen from inside the panel too.
   window.addEventListener("keydown", function (event) {
     if (event.key !== "Escape" && event.key !== "Esc") return;
+    if (annotatePopoverOpen) return;
     try { window.parent.postMessage({ type: "future-panel:escape" }, "*"); } catch (error) {}
   }, true);
 
   // Element annotation mode. The app cannot read this document (another
   // origin), so when its panel toolbar asks for "modify", this script runs the
-  // picker inside the page, draws the highlight, and posts the picked element's
-  // selector + text to the parent window. The parent keeps the composer UI.
+  // picker inside the page. Clicking an element opens a small comment box
+  // right beside it, in a shadow root so the panel's own CSS cannot touch it;
+  // adding a comment posts the selector, element text and comment to the
+  // parent, which keeps the collected list below its own composer.
   var annotateOn = false;
-  var annotateHoverNode = null;
-  var annotatePickNode = null;
-  var annotateLabelNode = null;
+  var annotatePopoverOpen = false;
   var annotateHostOrigin = "*";
+  var annotateLabels = {};
   var annotateHoverTarget = null;
   var annotatePickTarget = null;
+  var annotateShadowHost = null;
+  var annotateShadow = null;
+  var annotateHoverBox = null;
+  var annotatePickBox = null;
+  var annotateTag = null;
+  var annotatePopover = null;
+  var annotatePopInput = null;
+  var annotatePopSubmit = null;
+  var annotatePopCancel = null;
+  var annotatePopSelector = null;
   function ensureAnnotateNodes() {
-    if (!annotateHoverNode) {
-      annotateHoverNode = document.createElement("div");
-      annotateHoverNode.setAttribute("data-future-panel-overlay", "hover");
-      annotateHoverNode.style.cssText = "position:fixed;pointer-events:none;z-index:2147483646;display:none;box-sizing:border-box;border:1px solid rgba(59,130,246,.95);background:rgba(59,130,246,.12);border-radius:4px;transition:left .05s linear,top .05s linear,width .05s linear,height .05s linear;";
-      document.documentElement.appendChild(annotateHoverNode);
-    }
-    if (!annotatePickNode) {
-      annotatePickNode = document.createElement("div");
-      annotatePickNode.setAttribute("data-future-panel-overlay", "selected");
-      annotatePickNode.style.cssText = "position:fixed;pointer-events:none;z-index:2147483647;display:none;box-sizing:border-box;border:2px solid #f59e0b;background:rgba(245,158,11,.08);border-radius:4px;";
-      document.documentElement.appendChild(annotatePickNode);
-    }
-    if (!annotateLabelNode) {
-      annotateLabelNode = document.createElement("div");
-      annotateLabelNode.setAttribute("data-future-panel-overlay", "label");
-      annotateLabelNode.style.cssText = "position:fixed;pointer-events:none;z-index:2147483647;display:none;padding:2px 6px;border-radius:4px;background:#111827;color:#ffffff;font:11px/1.4 -apple-system,BlinkMacSystemFont,sans-serif;white-space:nowrap;max-width:340px;overflow:hidden;text-overflow:ellipsis;";
-      document.documentElement.appendChild(annotateLabelNode);
-    }
+    if (annotateShadowHost) return;
+    annotateShadowHost = document.createElement("div");
+    annotateShadowHost.setAttribute("data-future-panel-overlay", "root");
+    annotateShadowHost.style.cssText = "position:fixed;inset:0;z-index:2147483647;pointer-events:none;";
+    if (window.futurePanel && window.futurePanel.theme === "dark")
+      annotateShadowHost.className = "theme-dark";
+    annotateShadow = annotateShadowHost.attachShadow({ mode: "open" });
+    var style = document.createElement("style");
+    style.textContent = [
+      ":host { all: initial; }",
+      ".box, .tag, .pop { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; }",
+      ".box { position: fixed; pointer-events: none; display: none; border-radius: 4px; }",
+      ".hover { border: 1px solid rgba(59,130,246,.95); background: rgba(59,130,246,.12); z-index: 1; }",
+      ".pick { border: 2px solid #f59e0b; background: rgba(245,158,11,.08); z-index: 2; }",
+      ".tag { position: fixed; pointer-events: none; display: none; padding: 2px 6px; border-radius: 4px; background: #111827; color: #ffffff; font-size: 11px; line-height: 1.4; white-space: nowrap; max-width: 340px; overflow: hidden; text-overflow: ellipsis; z-index: 3; }",
+      ".pop { --bg: #ffffff; --fg: #111827; --muted: #6b7280; --line: #d1d5db; --input: #ffffff; --accent: #2563eb; position: fixed; display: none; width: 288px; max-width: calc(100vw - 16px); padding: 8px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); color: var(--fg); box-shadow: 0 12px 32px rgba(15,23,42,.22); font-size: 12px; line-height: 1.4; pointer-events: auto; z-index: 4; }",
+      ".theme-dark .pop { --bg: #1f2937; --fg: #f9fafb; --muted: #9ca3af; --line: #4b5563; --input: #111827; --accent: #3b82f6; }",
+      ".sel { font: 10px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-bottom: 6px; }",
+      "textarea { display: block; width: 100%; min-height: 58px; resize: vertical; border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; font: inherit; color: var(--fg); background: var(--input); outline: none; }",
+      "textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(59,130,246,.22); }",
+      ".row { display: flex; justify-content: flex-end; gap: 6px; margin-top: 6px; }",
+      "button { border: 1px solid var(--line); background: var(--bg); color: var(--fg); border-radius: 6px; padding: 3px 10px; font: inherit; cursor: pointer; }",
+      "button.primary { background: var(--accent); border-color: var(--accent); color: #ffffff; }",
+      "button.primary:disabled { opacity: .45; cursor: default; }"
+    ].join("\n");
+    annotateShadow.appendChild(style);
+    annotateHoverBox = document.createElement("div");
+    annotateHoverBox.className = "box hover";
+    annotateShadow.appendChild(annotateHoverBox);
+    annotatePickBox = document.createElement("div");
+    annotatePickBox.className = "box pick";
+    annotateShadow.appendChild(annotatePickBox);
+    annotateTag = document.createElement("div");
+    annotateTag.className = "tag";
+    annotateShadow.appendChild(annotateTag);
+    annotatePopover = document.createElement("div");
+    annotatePopover.className = "pop";
+    var sel = document.createElement("div");
+    sel.className = "sel";
+    annotatePopSelector = sel;
+    annotatePopover.appendChild(sel);
+    annotatePopInput = document.createElement("textarea");
+    annotatePopInput.rows = 3;
+    annotatePopover.appendChild(annotatePopInput);
+    var row = document.createElement("div");
+    row.className = "row";
+    annotatePopCancel = document.createElement("button");
+    annotatePopCancel.type = "button";
+    annotatePopSubmit = document.createElement("button");
+    annotatePopSubmit.type = "button";
+    annotatePopSubmit.className = "primary";
+    row.appendChild(annotatePopCancel);
+    row.appendChild(annotatePopSubmit);
+    annotatePopover.appendChild(row);
+    annotateShadow.appendChild(annotatePopover);
+    annotatePopInput.addEventListener("input", function () {
+      annotatePopSubmit.disabled = !annotatePopInput.value.trim();
+    });
+    annotatePopInput.addEventListener("keydown", function (event) {
+      if (event.key === "Escape" || event.key === "Esc") {
+        event.preventDefault();
+        event.stopPropagation();
+        if (event.stopImmediatePropagation) event.stopImmediatePropagation();
+        annotateClosePopover();
+        return;
+      }
+      if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+        event.preventDefault();
+        annotateSubmit();
+      }
+    });
+    annotatePopSubmit.addEventListener("click", annotateSubmit);
+    annotatePopCancel.addEventListener("click", annotateClosePopover);
+    document.documentElement.appendChild(annotateShadowHost);
   }
   function annotateCssEscape(value) {
     return String(value).replace(/[^a-zA-Z0-9_-]/g, "\\$&");
@@ -570,7 +638,7 @@ const RUNTIME_JS = String.raw`(function () {
     if (!text) text = el.getAttribute("aria-label") || el.getAttribute("title") || "";
     return text.slice(0, 80);
   }
-  function annotatePlace(node, target) {
+  function annotatePlaceBox(node, target) {
     if (!node) return;
     if (!annotateOn || !target) { node.style.display = "none"; return; }
     var rect = target.getBoundingClientRect();
@@ -581,46 +649,113 @@ const RUNTIME_JS = String.raw`(function () {
     node.style.width = rect.width + "px";
     node.style.height = rect.height + "px";
   }
+  function annotatePlacePopover() {
+    if (!annotatePopover || !annotatePickTarget) return;
+    var rect = annotatePickTarget.getBoundingClientRect();
+    annotatePopover.style.visibility = "hidden";
+    annotatePopover.style.display = "block";
+    var width = annotatePopover.offsetWidth;
+    var height = annotatePopover.offsetHeight;
+    var left = Math.min(Math.max(8, rect.left), Math.max(8, window.innerWidth - width - 8));
+    var top = rect.bottom + 8;
+    if (top + height > window.innerHeight - 8) top = rect.top - height - 8;
+    if (top < 8) top = 8;
+    annotatePopover.style.left = left + "px";
+    annotatePopover.style.top = top + "px";
+    annotatePopover.style.visibility = "visible";
+    if (annotatePopSelector) annotatePopSelector.textContent = annotateSelector(annotatePickTarget);
+  }
   function annotateRefresh() {
     if (!annotateOn) return;
-    annotatePlace(annotateHoverNode, annotateHoverTarget);
-    annotatePlace(annotatePickNode, annotatePickTarget);
-    if (annotateLabelNode && annotatePickTarget) {
+    if (annotatePopoverOpen && annotatePickTarget) {
+      if (annotateHoverBox) annotateHoverBox.style.display = "none";
+      annotatePlaceBox(annotatePickBox, annotatePickTarget);
+      annotatePlacePopover();
+    } else {
+      annotatePlaceBox(annotateHoverBox, annotateHoverTarget);
+      annotatePlaceBox(annotatePickBox, annotatePickTarget);
+      if (annotatePopover) annotatePopover.style.display = "none";
+    }
+    if (annotateTag && annotatePickTarget) {
       var rect = annotatePickTarget.getBoundingClientRect();
-      annotateLabelNode.textContent = annotateSelector(annotatePickTarget);
-      annotateLabelNode.style.display = "block";
-      annotateLabelNode.style.left = Math.max(4, rect.left) + "px";
-      annotateLabelNode.style.top = Math.max(4, rect.top - 22) + "px";
-    } else if (annotateLabelNode) {
-      annotateLabelNode.style.display = "none";
+      annotateTag.textContent = annotateSelector(annotatePickTarget);
+      annotateTag.style.display = "block";
+      annotateTag.style.left = Math.max(4, rect.left) + "px";
+      annotateTag.style.top = Math.max(4, rect.top - 22) + "px";
+    } else if (annotateTag) {
+      annotateTag.style.display = "none";
     }
   }
+  function annotateInOverlay(event) {
+    var path = event.composedPath ? event.composedPath() : [];
+    return annotateShadowHost ? path.indexOf(annotateShadowHost) >= 0 || event.target === annotateShadowHost : false;
+  }
   function annotateMove(event) {
-    if (!annotateOn) return;
+    if (!annotateOn || annotatePopoverOpen) return;
+    if (annotateInOverlay(event)) return;
     var el = event.target;
-    if (!el || el.nodeType !== 1 || el.getAttribute("data-future-panel-overlay")) return;
+    if (!el || el.nodeType !== 1) return;
     if (el === annotateHoverTarget) return;
     annotateHoverTarget = el;
     annotateRefresh();
   }
   function annotateLeave() {
     annotateHoverTarget = null;
-    if (annotateHoverNode) annotateHoverNode.style.display = "none";
+    if (annotateHoverBox) annotateHoverBox.style.display = "none";
+  }
+  function annotateOpenPopover(el) {
+    ensureAnnotateNodes();
+    annotatePickTarget = el;
+    annotatePopoverOpen = true;
+    annotateHoverTarget = null;
+    if (annotateHoverBox) annotateHoverBox.style.display = "none";
+    annotatePopInput.value = "";
+    annotatePopSubmit.disabled = true;
+    annotatePopInput.placeholder = annotateLabels.placeholder || "Describe the change for this element";
+    annotatePopSubmit.textContent = annotateLabels.add || "Add";
+    annotatePopCancel.textContent = annotateLabels.cancel || "Cancel";
+    annotateRefresh();
+    try { annotatePopInput.focus(); } catch (error) {}
+  }
+  function annotateClosePopover() {
+    annotatePopoverOpen = false;
+    if (annotatePopover) annotatePopover.style.display = "none";
+    annotatePickTarget = null;
+    if (annotateTag) annotateTag.style.display = "none";
+    if (annotatePickBox) annotatePickBox.style.display = "none";
+    if (annotateHoverBox) annotateHoverBox.style.display = "none";
+  }
+  function annotateSubmit() {
+    if (!annotatePopoverOpen || !annotatePickTarget) return;
+    var comment = (annotatePopInput.value || "").trim();
+    if (!comment) return;
+    var selector = annotateSelector(annotatePickTarget);
+    var text = annotateText(annotatePickTarget);
+    window.parent.postMessage({
+      type: "future-panel:comment",
+      selector: selector,
+      text: text,
+      comment: comment
+    }, annotateHostOrigin);
+    annotateClosePopover();
   }
   function annotateClick(event) {
     if (!annotateOn) return;
+    if (annotateInOverlay(event)) return;
     event.preventDefault();
     event.stopPropagation();
     if (event.stopImmediatePropagation) event.stopImmediatePropagation();
     var el = event.target;
-    if (!el || el.nodeType !== 1 || el.getAttribute("data-future-panel-overlay")) return;
-    annotatePickTarget = el;
-    annotateRefresh();
-    window.parent.postMessage({
-      type: "future-panel:element",
-      selector: annotateSelector(el),
-      text: annotateText(el)
-    }, annotateHostOrigin);
+    if (!el || el.nodeType !== 1) return;
+    annotateOpenPopover(el);
+  }
+  function annotateKeydown(event) {
+    if (event.key !== "Escape" && event.key !== "Esc") return;
+    if (!annotatePopoverOpen) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.stopImmediatePropagation) event.stopImmediatePropagation();
+    annotateClosePopover();
   }
   function annotateScroll() {
     if (annotateOn) annotateRefresh();
@@ -636,6 +771,7 @@ const RUNTIME_JS = String.raw`(function () {
       document.addEventListener("mousemove", annotateMove, true);
       document.addEventListener("click", annotateClick, true);
       document.addEventListener("mouseleave", annotateLeave, true);
+      document.addEventListener("keydown", annotateKeydown, true);
       window.addEventListener("scroll", annotateScroll, true);
       window.addEventListener("resize", annotateScroll, true);
       document.documentElement.style.cursor = "crosshair";
@@ -643,13 +779,12 @@ const RUNTIME_JS = String.raw`(function () {
       document.removeEventListener("mousemove", annotateMove, true);
       document.removeEventListener("click", annotateClick, true);
       document.removeEventListener("mouseleave", annotateLeave, true);
+      document.removeEventListener("keydown", annotateKeydown, true);
       window.removeEventListener("scroll", annotateScroll, true);
       window.removeEventListener("resize", annotateScroll, true);
       document.documentElement.style.cursor = "";
       annotateHoverTarget = null;
-      annotatePickTarget = null;
-      annotateRefresh();
-      if (annotateLabelNode) annotateLabelNode.style.display = "none";
+      annotateClosePopover();
     }
   }
   window.addEventListener("message", function (event) {
@@ -657,13 +792,12 @@ const RUNTIME_JS = String.raw`(function () {
     var data = event.data || {};
     if (data.type === "future-panel:annotate") {
       annotateHostOrigin = event.origin && event.origin !== "null" ? event.origin : "*";
+      if (data.labels && typeof data.labels === "object") annotateLabels = data.labels;
       setAnnotate(Boolean(data.enabled));
     } else if (data.type === "future-panel:clear-selection") {
-      annotatePickTarget = null;
-      annotateRefresh();
+      annotateClosePopover();
     }
   });
-
   if (!token) document.documentElement.setAttribute("data-panel-auth", "missing");
 })();`;
 

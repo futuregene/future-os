@@ -1,5 +1,5 @@
 ---
-version: 1.3.0
+version: 1.4.0
 name: future-panel
 description: >
   Create or change a FutureOS panel: a small local app made of HTML/JS plus an
@@ -170,9 +170,10 @@ export function health() {
 
 ## Requests from the Modify composer
 
-The user can click 修改 on a panel card (or the panel toolbar), pick elements
-inside the page, leave a comment on each, and send them together. Such a
-message looks like:
+The user can click 修改 on the panel toolbar, click elements inside the page
+(an inline comment box opens beside each element), leave a comment on each, and
+send them together — optionally with pasted images attached to the message.
+Such a message looks like:
 
 ```
 请修改面板「系统资源」（system-monitor）：
