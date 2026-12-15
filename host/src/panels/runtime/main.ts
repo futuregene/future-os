@@ -830,16 +830,14 @@ const RUNTIME_JS = String.raw`(function () {
       annotatePopSubmit.disabled = !annotatePopInput.value.trim();
     });
     annotatePopInput.addEventListener("keydown", function (event) {
+      // Only the Add button submits a comment: Enter stays a newline in the
+      // textarea, so a half-written note is never sent by accident.
       if (event.key === "Escape" || event.key === "Esc") {
         event.preventDefault();
         event.stopPropagation();
         if (event.stopImmediatePropagation) event.stopImmediatePropagation();
         annotateClosePopover();
         return;
-      }
-      if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
-        event.preventDefault();
-        annotateSubmit();
       }
     });
     annotatePopSubmit.addEventListener("click", annotateSubmit);
