@@ -927,6 +927,45 @@ fn a_projection_blanks_reasoning_and_keeps_what_a_client_still_reads() {
     );
 }
 
+/// Blanking a canonical reasoning delta drops the byte range that described its
+/// body: keeping the range beside an empty text makes the client reject the
+/// snapshot (`content length mismatch`) and the whole projected run is lost.
+#[test]
+fn a_projection_blanking_canonical_reasoning_drops_its_byte_range() {
+    let mut events = vec![SseEvent::new(
+        "thinking_delta",
+        serde_json::json!({
+            "text": "reasoning body",
+            "type": "thinking_delta",
+            "entry_id": "entry-1",
+            "block_id": "reasoning",
+            "content_key": "entry-1:thinking:reasoning",
+            "content_offset": 4,
+            "content_bytes": 14,
+            "content_first_idx": 7,
+            "content_format": 2,
+        }),
+    )];
+    crate::rpc::broadcaster::trim_projection(&mut events);
+
+    let value: serde_json::Value = serde_json::from_str(&events[0].data).unwrap();
+    assert_eq!(value["text"], "");
+    for key in [
+        "content_key",
+        "content_offset",
+        "content_bytes",
+        "content_first_idx",
+    ] {
+        assert!(
+            value.get(key).is_none(),
+            "{key} must not outlive the blanked body: {value}"
+        );
+    }
+    assert_eq!(value["entry_id"], "entry-1");
+    assert_eq!(value["block_id"], "reasoning");
+    assert_eq!(value["content_format"], 2);
+}
+
 /// A fold kept beside the journal is what makes the *next* open of a finished
 /// run cheap. The write is deliberately off the request, so the contract is
 /// observable only after it lands: the stored fold must be the one this reply
