@@ -521,6 +521,32 @@ const RUNTIME_JS = String.raw`(function () {
   var annotatePopSubmit = null;
   var annotatePopCancel = null;
   var annotatePopSelector = null;
+  // The app sends its resolved semantic color tokens so the comment box
+  // matches the app's current theme and palette instead of a fixed palette.
+  var annotatePaletteVars = {
+    surface: "--fp-surface",
+    surfaceSubtle: "--fp-surface-subtle",
+    ink: "--fp-ink",
+    inkMuted: "--fp-ink-muted",
+    line: "--fp-line",
+    accent: "--fp-accent",
+    accentFill: "--fp-accent-fill",
+    accentFillHover: "--fp-accent-fill-hover",
+    accentFillDisabled: "--fp-accent-fill-disabled",
+    focus: "--fp-focus",
+    warning: "--fp-warning",
+    shadowDialog: "--fp-shadow-dialog",
+    font: "--fp-font"
+  };
+  function annotateApplyPalette(palette) {
+    if (!annotateShadowHost || !palette || typeof palette !== "object") return;
+    for (var key in annotatePaletteVars) {
+      if (!Object.prototype.hasOwnProperty.call(annotatePaletteVars, key)) continue;
+      var value = palette[key];
+      if (typeof value === "string" && value.trim())
+        annotateShadowHost.style.setProperty(annotatePaletteVars[key], value.trim());
+    }
+  }
   function ensureAnnotateNodes() {
     if (annotateShadowHost) return;
     annotateShadowHost = document.createElement("div");
@@ -531,21 +557,27 @@ const RUNTIME_JS = String.raw`(function () {
     annotateShadow = annotateShadowHost.attachShadow({ mode: "open" });
     var style = document.createElement("style");
     style.textContent = [
-      ":host { all: initial; }",
-      ".box, .tag, .pop { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; }",
+      // Light/dark fallback (the app's default futureos palette). When the
+      // app sends its resolved tokens, they arrive as inline --fp-* values on
+      // the host and win over both blocks.
+      ":host { all: initial; --fp-surface: #ffffff; --fp-surface-subtle: #f1f4f8; --fp-ink: #172033; --fp-ink-muted: #818c9f; --fp-line: #d9dee7; --fp-accent: #2563eb; --fp-accent-fill: #2563eb; --fp-accent-fill-hover: #1d4ed8; --fp-accent-fill-disabled: #bfdbfe; --fp-focus: #93c5fd; --fp-warning: #b45309; --fp-shadow-dialog: 0 24px 60px rgba(15, 23, 42, 0.18); --fp-font: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; }",
+      ":host(.theme-dark) { --fp-surface: #161b22; --fp-surface-subtle: #1d232c; --fp-ink: #e6ebf2; --fp-ink-muted: #78828f; --fp-line: #2b333d; --fp-accent: #60a5fa; --fp-accent-fill: #2563eb; --fp-accent-fill-hover: #1d4ed8; --fp-accent-fill-disabled: #1e3a5f; --fp-focus: #3b82f6; --fp-warning: #fbbf24; --fp-shadow-dialog: 0 24px 60px rgba(0, 0, 0, 0.55); }",
+      ".box, .tag, .pop { box-sizing: border-box; font-family: var(--fp-font); }",
       ".box { position: fixed; pointer-events: none; display: none; border-radius: 4px; }",
-      ".hover { border: 1px solid rgba(59,130,246,.95); background: rgba(59,130,246,.12); z-index: 1; }",
-      ".pick { border: 2px solid #f59e0b; background: rgba(245,158,11,.08); z-index: 2; }",
-      ".tag { position: fixed; pointer-events: none; display: none; padding: 2px 6px; border-radius: 4px; background: #111827; color: #ffffff; font-size: 11px; line-height: 1.4; white-space: nowrap; max-width: 340px; overflow: hidden; text-overflow: ellipsis; z-index: 3; }",
-      ".pop { --bg: #ffffff; --fg: #111827; --muted: #6b7280; --line: #d1d5db; --input: #ffffff; --accent: #2563eb; position: fixed; display: none; width: 340px; max-width: calc(100vw - 16px); padding: 8px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); color: var(--fg); box-shadow: 0 12px 32px rgba(15,23,42,.22); font-size: 12px; line-height: 1.4; pointer-events: auto; z-index: 4; }",
-      ".theme-dark .pop { --bg: #1f2937; --fg: #f9fafb; --muted: #9ca3af; --line: #4b5563; --input: #111827; --accent: #3b82f6; }",
-      ".sel { font: 10px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-bottom: 6px; }",
-      "textarea { display: block; box-sizing: border-box; width: 100%; min-height: 58px; resize: vertical; border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; font: inherit; color: var(--fg); background: var(--input); outline: none; }",
-      "textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(59,130,246,.22); }",
+      ".hover { border: 1px solid var(--fp-accent); background: color-mix(in srgb, var(--fp-accent) 12%, transparent); z-index: 1; }",
+      ".pick { border: 2px solid var(--fp-warning); background: color-mix(in srgb, var(--fp-warning) 10%, transparent); z-index: 2; }",
+      ".tag { position: fixed; pointer-events: none; display: none; padding: 2px 6px; border-radius: 4px; background: var(--fp-ink); color: var(--fp-surface); font-size: 11px; line-height: 1.4; white-space: nowrap; max-width: 340px; overflow: hidden; text-overflow: ellipsis; z-index: 3; }",
+      ".pop { position: fixed; display: none; width: 340px; max-width: calc(100vw - 16px); padding: 8px; border-radius: 10px; border: 1px solid var(--fp-line); background: var(--fp-surface); color: var(--fp-ink); box-shadow: var(--fp-shadow-dialog); font-size: 12px; line-height: 1.4; pointer-events: auto; z-index: 4; }",
+      ".sel { font: 10px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--fp-ink-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-bottom: 6px; }",
+      "textarea { display: block; box-sizing: border-box; width: 100%; min-height: 58px; resize: vertical; border: 1px solid var(--fp-line); border-radius: 6px; padding: 6px 8px; font: inherit; color: var(--fp-ink); background: var(--fp-surface); outline: none; }",
+      "textarea::placeholder { color: var(--fp-ink-muted); }",
+      "textarea:focus { border-color: var(--fp-accent); box-shadow: 0 0 0 2px var(--fp-focus); }",
       ".row { display: flex; justify-content: flex-end; gap: 6px; margin-top: 6px; }",
-      "button { border: 1px solid var(--line); background: var(--bg); color: var(--fg); border-radius: 6px; padding: 3px 10px; font: inherit; cursor: pointer; }",
-      "button.primary { background: var(--accent); border-color: var(--accent); color: #ffffff; }",
-      "button.primary:disabled { opacity: .45; cursor: default; }"
+      "button { border: 1px solid var(--fp-line); background: var(--fp-surface); color: var(--fp-ink); border-radius: 6px; padding: 3px 10px; font: inherit; cursor: pointer; }",
+      "button:hover { background: var(--fp-surface-subtle); }",
+      "button.primary { background: var(--fp-accent-fill); border-color: var(--fp-accent-fill); color: #ffffff; }",
+      "button.primary:hover { background: var(--fp-accent-fill-hover); border-color: var(--fp-accent-fill-hover); }",
+      "button.primary:disabled { background: var(--fp-accent-fill-disabled); border-color: var(--fp-accent-fill-disabled); color: var(--fp-accent-fill-hover); opacity: .5; cursor: default; }"
     ].join("\n");
     annotateShadow.appendChild(style);
     annotateHoverBox = document.createElement("div");
@@ -800,6 +832,8 @@ const RUNTIME_JS = String.raw`(function () {
     var data = event.data || {};
     if (data.type === "future-panel:annotate") {
       annotateHostOrigin = event.origin && event.origin !== "null" ? event.origin : "*";
+      ensureAnnotateNodes();
+      annotateApplyPalette(data.palette);
       if (data.labels && typeof data.labels === "object") annotateLabels = data.labels;
       setAnnotate(Boolean(data.enabled));
     } else if (data.type === "future-panel:clear-selection") {

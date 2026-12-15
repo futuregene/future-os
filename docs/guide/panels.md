@@ -233,7 +233,10 @@ it.
 - **Modify in the page.** The toolbar's Modify puts the injected panel runtime
   into an element picker: hovering outlines the element, and clicking an element
   opens a small comment box right beside it (inside a shadow root, so the
-  panel's own CSS cannot touch it). Add appends the comment to the list below
+  panel's own CSS cannot touch it; its colors and font are the app's resolved
+  theme tokens, pushed into the frame with the annotate message, so it follows
+  the current light/dark theme and palette rather than a fixed look). Add
+  appends the comment to the list below
   and leaves the picker active for the next element. The bottom box also takes
   general requests (Add) and pasted images (kept as attachments on the message,
   up to four); Send to agent turns every element comment, general request and
