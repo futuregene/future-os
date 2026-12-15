@@ -1309,6 +1309,7 @@ mod gui {
                 panels_list,
                 panels_open,
                 panels_set_pinned,
+                panels_move,
                 panels_restart,
                 panels_doctor,
                 panels_setup_status,

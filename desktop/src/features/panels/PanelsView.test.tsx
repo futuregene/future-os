@@ -101,7 +101,9 @@ function view(data: PanelsSnapshot | null, over: Partial<Parameters<typeof Panel
       error={null}
       leftPanelExpanded
       loading={false}
+      onCreatePanel={vi.fn()}
       onReload={vi.fn()}
+      onSendModify={vi.fn()}
       onToggleLeftPanel={vi.fn()}
       snapshot={data}
       {...over}
@@ -141,6 +143,55 @@ async function click(element: HTMLElement) {
     element.click();
     await Promise.resolve();
   });
+}
+
+/** Set a textarea's value the way React's controlled input listens for it. */
+function typeTextarea(value: string) {
+  const textarea = document.querySelector<HTMLTextAreaElement>("[data-testid='panel-annotation-input']")!;
+  const setValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
+  act(() => {
+    setValue.call(textarea, value);
+    textarea.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+
+function buttonByText(root: HTMLElement, label: string): HTMLButtonElement {
+  const button = [...root.querySelectorAll<HTMLButtonElement>("button")]
+    .find(node => node.textContent?.trim() === label);
+  if (!button)
+    throw new Error(`no button labelled ${label}`);
+  return button;
+}
+
+function dragEvent(type: string, x = 0): Event {
+  const event = new Event(type, { bubbles: true, cancelable: true });
+  Object.defineProperty(event, "clientX", { value: x });
+  Object.defineProperty(event, "dataTransfer", {
+    value: { effectAllowed: "", dropEffect: "", setData: vi.fn(), getData: vi.fn() },
+  });
+  return event;
+}
+
+async function fire(element: HTMLElement, event: Event) {
+  await act(async () => {
+    element.dispatchEvent(event);
+    await Promise.resolve();
+  });
+}
+
+/** jsdom has no layout: give a card a 100px wide box so before/after can be asked. */
+function cardBox(element: HTMLElement, left = 0, width = 100) {
+  element.getBoundingClientRect = () => ({
+    x: left,
+    y: 0,
+    top: 0,
+    left,
+    right: left + width,
+    bottom: 100,
+    height: 100,
+    width,
+    toJSON: () => ({}),
+  }) as DOMRect;
 }
 
 describe("panel list", () => {
@@ -186,6 +237,30 @@ describe("panel list", () => {
     expect(container.textContent).toContain("panels.json is not readable");
     expect(container.textContent).toContain("Trade OS");
   });
+
+  it("creates a panel from the header and from the empty state", async () => {
+    const onCreatePanel = vi.fn();
+    view(snapshot(PANELS), { onCreatePanel });
+    await click(container.querySelector<HTMLButtonElement>("[data-testid='panel-create']")!);
+    expect(onCreatePanel).toHaveBeenCalledTimes(1);
+
+    const emptyCreate = vi.fn();
+    view(snapshot([]), { onCreatePanel: emptyCreate });
+    const button = [...container.querySelectorAll<HTMLButtonElement>("button")]
+      .find(node => node.textContent?.includes("Create panel"))!;
+    await click(button);
+    expect(emptyCreate).toHaveBeenCalledTimes(1);
+  });
+
+  it("opens the card's Modify straight into the panel's in-page composer", async () => {
+    view(snapshot(PANELS));
+    const modify = card("Trade OS").querySelector<HTMLButtonElement>("[data-panel-modify='trade-os']")!;
+    await click(modify);
+    expect(invokeCommand).toHaveBeenCalledWith("panels_open", { id: "trade-os", theme: "dark" });
+    expect(container.querySelector("iframe[data-testid='panel-frame']")).not.toBeNull();
+    // The composer is the app's own overlay over the frame, not a new chat.
+    expect(container.querySelector("[data-testid='panel-modify-panel']")).not.toBeNull();
+  });
 });
 
 describe("pinning", () => {
@@ -212,6 +287,74 @@ describe("pinning", () => {
     view(snapshot(PANELS));
     await click(pinButton("Trade OS"));
     expect(container.textContent).toContain("panels.json is read-only");
+  });
+});
+
+describe("drag and drop", () => {
+  it("reorders unpinned cards by dragging one past another", async () => {
+    view(snapshot(PANELS));
+    const source = card("Trade OS");
+    const target = card("Nebula");
+    cardBox(target, 0, 100);
+    await fire(source, dragEvent("dragstart"));
+    await fire(target, dragEvent("dragover", 90));
+    await fire(target, dragEvent("drop", 90));
+    expect(invokeCommand).toHaveBeenCalledWith("panels_move", { id: "trade-os", pinned: false, index: 1 });
+  });
+
+  it("pins a card dropped onto the pinned section", async () => {
+    view(snapshot(PANELS));
+    const source = card("Trade OS");
+    const target = card("System monitor");
+    cardBox(target, 0, 100);
+    await fire(source, dragEvent("dragstart"));
+    await fire(target, dragEvent("dragover", 10));
+    await fire(target, dragEvent("drop", 10));
+    expect(invokeCommand).toHaveBeenCalledWith("panels_move", { id: "trade-os", pinned: true, index: 0 });
+  });
+
+  it("unpins a pinned card dropped back into the rest", async () => {
+    view(snapshot(PANELS));
+    const source = card("System monitor");
+    const target = card("Trade OS");
+    cardBox(target, 0, 100);
+    await fire(source, dragEvent("dragstart"));
+    await fire(target, dragEvent("dragover", 90));
+    await fire(target, dragEvent("drop", 90));
+    expect(invokeCommand).toHaveBeenCalledWith("panels_move", { id: "system-monitor", pinned: false, index: 1 });
+  });
+
+  it("offers a drop zone to pin when nothing is pinned yet", async () => {
+    view(snapshot(PANELS.slice(1)));
+    await fire(card("Trade OS"), dragEvent("dragstart"));
+    const zone = container.querySelector<HTMLElement>("[data-testid='panel-pin-dropzone']");
+    expect(zone).not.toBeNull();
+    await fire(zone!, dragEvent("dragover"));
+    await fire(zone!, dragEvent("drop"));
+    expect(invokeCommand).toHaveBeenCalledWith("panels_move", { id: "trade-os", pinned: true, index: 0 });
+  });
+
+  it("disables dragging while a search narrows the list", () => {
+    view(snapshot(PANELS));
+    expect(card("Trade OS").getAttribute("draggable")).toBe("true");
+    type("trade");
+    expect(card("Trade OS").getAttribute("draggable")).toBe("false");
+  });
+
+  it("keeps the failure visible when a move cannot be saved", async () => {
+    invokeCommand.mockImplementation(async (command) => {
+      if (command === "panels_move")
+        throw new Error("panel trade-os does not exist");
+      return undefined;
+    });
+    view(snapshot(PANELS));
+    const source = card("Trade OS");
+    const target = card("Nebula");
+    cardBox(target, 0, 100);
+    await fire(source, dragEvent("dragstart"));
+    await fire(target, dragEvent("dragover", 90));
+    await fire(target, dragEvent("drop", 90));
+    expect(container.textContent).toContain("panel trade-os does not exist");
   });
 });
 
@@ -287,6 +430,66 @@ describe("opening a panel", () => {
     expect(container.querySelector("iframe")).toBeNull();
     expect(windowApi.setFullscreen).toHaveBeenLastCalledWith(false);
     expect(container.textContent).toContain("Trade OS");
+  });
+
+  it("collects element annotations in the page and sends them as one message", async () => {
+    const onSendModify = vi.fn();
+    view(snapshot(PANELS), { onSendModify });
+    await click(openButton("System monitor"));
+    await click(container.querySelector<HTMLButtonElement>("button[aria-label='Modify']")!);
+    const frame = container.querySelector<HTMLIFrameElement>("iframe[data-testid='panel-frame']")!;
+
+    const pick = async (selector: string, text: string) => {
+      await act(async () => {
+        window.dispatchEvent(new MessageEvent("message", {
+          data: { type: "future-panel:element", selector, text },
+          origin: new URL(SESSION_URL).origin,
+          source: frame.contentWindow,
+        }));
+        await Promise.resolve();
+      });
+    };
+    await pick("main > section.card-cpu", "CPU 12%");
+    expect(container.textContent).toContain("main > section.card-cpu");
+    typeTextarea("Make this card taller");
+    await click(buttonByText(container, "Add"));
+    expect(container.querySelectorAll("[data-testid='panel-annotation']")).toHaveLength(1);
+
+    await pick(".card-gpu", "GPU 0%");
+    typeTextarea("Use a line chart");
+    await click(buttonByText(container, "Add"));
+    expect(container.querySelectorAll("[data-testid='panel-annotation']")).toHaveLength(2);
+
+    // A final general request typed but not added yet is sent too.
+    typeTextarea("Overall darker palette");
+    await click(buttonByText(container, "Send to agent"));
+    expect(onSendModify).toHaveBeenCalledTimes(1);
+    const prompt = String(onSendModify.mock.calls[0]?.[0] ?? "");
+    expect(prompt).toContain("Modify the panel \"System monitor\" (system-monitor):");
+    expect(prompt).toContain("Element `main > section.card-cpu` (text: CPU 12%):");
+    expect(prompt).toContain("Make this card taller");
+    expect(prompt).toContain("Element `.card-gpu` (text: GPU 0%):");
+    expect(prompt).toContain("Use a line chart");
+    expect(prompt).toContain("General:");
+    expect(prompt).toContain("Overall darker palette");
+    // The composer closes and the frame stays.
+    expect(container.querySelector("[data-testid='panel-modify-panel']")).toBeNull();
+    expect(container.querySelector("iframe[data-testid='panel-frame']")).not.toBeNull();
+  });
+
+  it("ignores element picks that did not come from the panel frame", async () => {
+    view(snapshot(PANELS));
+    await click(openButton("System monitor"));
+    await click(container.querySelector<HTMLButtonElement>("button[aria-label='Modify']")!);
+    await act(async () => {
+      window.dispatchEvent(new MessageEvent("message", {
+        data: { type: "future-panel:element", selector: "body > script", text: "forged" },
+        origin: "http://evil.example",
+        source: window,
+      }));
+      await Promise.resolve();
+    });
+    expect(container.textContent).not.toContain("body > script");
   });
 
   it("offers a retry when the frame URL cannot be minted", async () => {

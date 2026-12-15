@@ -1938,6 +1938,7 @@ const handlers: Record<string, (args: any) => unknown> = {
   panels_list: () => panelsSnapshot(),
   panels_open: args => panelsOpenUrl(args),
   panels_set_pinned: () => null,
+  panels_move: () => null,
   panels_restart: () => ({ url: "http://127.0.0.1:4321", port: 4321 }),
   panels_doctor: () => ({
     root: `${HOME}/.future/panels`,

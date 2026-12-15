@@ -52,6 +52,11 @@ export function setPanelPinned(id: string, pinned: boolean): Promise<void> {
   return invokeCommand<void>("panels_set_pinned", { id, pinned });
 }
 
+/** Move a card to `index` inside the pinned or unpinned group (flips pin on crossing). */
+export function movePanel(id: string, pinned: boolean, index: number): Promise<void> {
+  return invokeCommand<void>("panels_move", { id, pinned, index });
+}
+
 export function restartPanels(): Promise<{ url: string; port: number }> {
   return invokeCommand<{ url: string; port: number }>("panels_restart");
 }
@@ -83,19 +88,12 @@ export function applyPanelsEnabled(enabled: boolean): Promise<PanelsSetupStatus>
 }
 
 /**
- * Pinned first (newest pin first), then by most recently opened, then by title.
- * The backend returns the filesystem's order; this is the order a reader
- * expects and it must be stable across a re-scan.
+ * The supervisor already returns cards in the saved order (pinned first, then
+ * the dragged order). Keep that order and only repair a snapshot whose pinned
+ * flag disagrees with its position — sorting again here would erase a drag.
  */
 export function orderPanels(panels: PanelSummary[]): PanelSummary[] {
-  return [...panels].sort((a, b) => {
-    if (a.pinned !== b.pinned)
-      return a.pinned ? -1 : 1;
-    const opened = (b.lastOpened ?? 0) - (a.lastOpened ?? 0);
-    if (opened !== 0)
-      return opened;
-    return a.title.localeCompare(b.title);
-  });
+  return [...panels.filter(panel => panel.pinned), ...panels.filter(panel => !panel.pinned)];
 }
 
 export function matchPanels(panels: PanelSummary[], query: string): PanelSummary[] {

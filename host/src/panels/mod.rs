@@ -89,6 +89,15 @@ pub fn set_pinned(id: &str, pinned: bool) -> Result<(), String> {
     state::set_pinned(&manifest::root(), id, pinned).map_err(|error| error.to_string())
 }
 
+/// Move a panel by drag-and-drop. `pinned` is the target group and `index` the
+/// insertion point in that group; crossing groups flips the pin state.
+pub fn move_panel(id: &str, pinned: bool, index: usize) -> Result<(), String> {
+    if !valid_id(id) {
+        return Err(format!("invalid panel id {id:?}"));
+    }
+    state::move_panel(&manifest::root(), id, pinned, index).map_err(|error| error.to_string())
+}
+
 fn write(path: &Path, contents: &str) -> Result<(), String> {
     std::fs::write(path, contents).map_err(|error| format!("{}: {error}", path.display()))
 }

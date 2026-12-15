@@ -219,9 +219,11 @@ async function load(refresh = false) {
   loading = true;
   const tz = -new Date().getTimezoneOffset();
   const params = new URLSearchParams({ range, tz: String(tz) });
-  if (refresh) params.set("refresh", "1");
   try {
-    const response = await fetch(`./api/overview?${params.toString()}`);
+    const response = await fetch(
+      `./api/overview?${params.toString()}`,
+      refresh ? { headers: { "x-panel-refresh": "1" } } : undefined,
+    );
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     render(await response.json());
   } catch (error) {

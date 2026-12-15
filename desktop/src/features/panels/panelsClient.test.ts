@@ -26,15 +26,21 @@ function ids(panels: PanelSummary[]): string[] {
   return panels.map(entry => entry.id);
 }
 
-it("puts pinned panels first, then recent, then title", () => {
+it("keeps the supervisor's order and only groups pinned cards first", () => {
   const ordered = orderPanels([
-    panel("alpha", { lastOpened: 10 }),
-    panel("beta", { lastOpened: 30 }),
-    panel("pinned-old", { pinned: true, lastOpened: 1 }),
-    panel("pinned-new", { pinned: true, lastOpened: 5 }),
-    panel("gamma"),
+    panel("alpha"),
+    panel("pinned", { pinned: true }),
+    panel("beta"),
   ]);
-  expect(ids(ordered)).toEqual(["pinned-new", "pinned-old", "beta", "alpha", "gamma"]);
+  expect(ids(ordered)).toEqual(["pinned", "alpha", "beta"]);
+});
+
+it("does not re-sort unpinned cards by lastOpened, so a dragged order survives", () => {
+  const ordered = orderPanels([
+    panel("dragged-first", { lastOpened: 1 }),
+    panel("dragged-second", { lastOpened: 9 }),
+  ]);
+  expect(ids(ordered)).toEqual(["dragged-first", "dragged-second"]);
 });
 
 it("never mutates the array it is handed", () => {
@@ -48,12 +54,8 @@ it("is stable across a re-scan: equal panels keep their relative order", () => {
   // not shuffle because two panels happen to share a title and an open time.
   const first = orderPanels([panel("x"), panel("y")]);
   const second = orderPanels([panel("y"), panel("x")]);
-  expect(ids(first)).toEqual(ids(second));
-});
-
-it("treats a missing lastOpened as never opened", () => {
-  const ordered = orderPanels([panel("never"), panel("once", { lastOpened: 1 })]);
-  expect(ids(ordered)).toEqual(["once", "never"]);
+  expect(ids(first)).toEqual(["x", "y"]);
+  expect(ids(second)).toEqual(["y", "x"]);
 });
 
 it("searches id, title and description, case- and space-insensitively", () => {
