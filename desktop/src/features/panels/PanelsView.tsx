@@ -3,7 +3,7 @@ import type { ReactNode, PointerEvent as ReactPointerEvent } from "react";
 import type { PanelsSnapshot, PanelSummary } from "./panelsClient";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { ChevronLeft, GripVertical, Pin, PinOff, Plus, Puzzle, RefreshCw, Search, Trash2, TriangleAlert } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "../../components/ui/Button";
 import { Dialog } from "../../components/ui/Dialog";
@@ -83,7 +83,7 @@ interface PanelsViewProps {
  * group is persisted as one order. Dragging is disabled while a search narrows
  * the list, because "before which of the hidden cards" has no answer.
  */
-export function PanelsView({
+function PanelsViewInner({
   active = true,
   snapshot,
   loading,
@@ -648,6 +648,14 @@ export function PanelsView({
     </section>
   );
 }
+
+/**
+ * Memoised so the kept-alive panel frames and the list are not re-rendered
+ * when the shell re-renders for unrelated chat/streaming state: every prop is
+ * either a primitive, a stable callback, or the snapshot object (which only
+ * changes when a scan finds a change).
+ */
+export const PanelsView = memo(PanelsViewInner);
 
 interface SharedSectionProps {
   busy: string | null;

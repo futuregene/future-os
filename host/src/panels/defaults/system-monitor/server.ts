@@ -141,11 +141,22 @@ async function readLinuxMemory(): Promise<MemoryInfo | null> {
   }
 }
 
+// Swap totals change rarely; spawning `sysctl` on every 2 s sample was half of
+// the memory probe's process cost.
+let swapRawCache: { at: number; raw: string } | null = null;
+
+async function readSwapRaw(): Promise<string> {
+  if (swapRawCache && Date.now() - swapRawCache.at < 30_000) return swapRawCache.raw;
+  const raw = await run("sysctl", ["-n", "vm.swapusage"]).catch(() => "");
+  if (raw) swapRawCache = { at: Date.now(), raw };
+  return raw;
+}
+
 async function readDarwinMemory(): Promise<MemoryInfo | null> {
   try {
     const [vm, swapRaw] = await Promise.all([
       run("vm_stat", []),
-      run("sysctl", ["-n", "vm.swapusage"]).catch(() => ""),
+      readSwapRaw(),
     ]);
     const pageMatch = vm.match(/page size of (\d+) bytes/);
     const pageSize = pageMatch ? Number(pageMatch[1]) : 4096;
@@ -356,7 +367,18 @@ interface DiskInfo {
   usage: number;
 }
 
+// Disk usage moves slowly compared with the 2 s sample cadence; caching it
+// removes one `df` spawn from most samples.
+let diskCache: { at: number; value: DiskInfo[] } | null = null;
+
 async function readDisks(): Promise<DiskInfo[]> {
+  if (diskCache && Date.now() - diskCache.at < 10_000) return diskCache.value;
+  const value = await probeDisks();
+  diskCache = { at: Date.now(), value };
+  return value;
+}
+
+async function probeDisks(): Promise<DiskInfo[]> {
   if (process.platform === "win32") return [];
   try {
     const raw = await run("df", ["-kP"]);

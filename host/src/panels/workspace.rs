@@ -36,6 +36,12 @@ pub fn ensure_workspace(id: &str) -> Result<store::WorkspaceRecord, String> {
             "FutureOS: could not initialise the panel Git repository"
         );
     }
+    // Already a workspace: return the row without opening a write transaction
+    // or marking the phone's workspace catalog dirty. This runs on every app
+    // launch for every panel, so the read path is the common one.
+    if let Ok(Some(existing)) = store::find_workspace_by_path(&dir) {
+        return Ok(existing);
+    }
     let title = manifest::load(&root, id)
         .map(|manifest| manifest.title)
         .unwrap_or_else(|_| id.to_string());
