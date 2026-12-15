@@ -109,6 +109,39 @@ describe("panel runtime annotation picker", () => {
     expect((shadow.querySelector(".pop") as HTMLElement).style.display).toBe("none");
   });
 
+  it("adds an element comment only from the Add button — Enter never submits it", () => {
+    const dom = mountPanel();
+    const posted: unknown[] = [];
+    dom.window.postMessage = ((message: unknown) => {
+      posted.push(message);
+    }) as typeof dom.window.postMessage;
+    sendAnnotate(dom, true);
+    const card = dom.window.document.getElementById("card")!;
+    card.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true, cancelable: true }));
+    const shadow = overlay(dom)!;
+    const input = shadow.querySelector("textarea") as HTMLTextAreaElement;
+    input.value = "Make this denser";
+    input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+
+    // Enter (with or without modifiers) stays a textarea edit, never a submit.
+    for (const init of [{}, { shiftKey: true }, { metaKey: true }, { ctrlKey: true }]) {
+      const enter = new dom.window.KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true, cancelable: true, ...init });
+      input.dispatchEvent(enter);
+      expect(enter.defaultPrevented).toBe(false);
+    }
+    expect(posted).toHaveLength(0);
+    expect((shadow.querySelector(".pop") as HTMLElement).style.display).toBe("block");
+
+    // The Add button is the way to append the comment to the list.
+    (shadow.querySelector("button.primary") as HTMLButtonElement).click();
+    expect(posted).toEqual([expect.objectContaining({
+      type: "future-panel:comment",
+      selector: expect.stringContaining("#card"),
+      comment: "Make this denser",
+    })]);
+    expect((shadow.querySelector(".pop") as HTMLElement).style.display).toBe("none");
+  });
+
   it("paints the comment box with the app's resolved theme tokens", () => {
     const dom = mountPanel();
     sendAnnotate(dom, true, {
