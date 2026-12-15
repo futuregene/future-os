@@ -154,10 +154,18 @@ fn check(rest: &[String], out: &Output) -> Result<()> {
                 if report.ok { "ok" } else { "FAILED" }
             ));
             if let Some(status) = report.entry_status {
-                out.log(&format!("  entry      HTTP {status}"));
+                let ms = report
+                    .entry_ms
+                    .map(|ms| format!(" ({ms} ms)"))
+                    .unwrap_or_default();
+                out.log(&format!("  entry      HTTP {status}{ms}"));
             }
             if let Some(status) = report.backend_status {
-                out.log(&format!("  backend    HTTP {status}"));
+                let ms = report
+                    .backend_ms
+                    .map(|ms| format!(" ({ms} ms)"))
+                    .unwrap_or_default();
+                out.log(&format!("  backend    HTTP {status}{ms}"));
             }
             if !report.routes.is_empty() {
                 out.log(&format!("  routes     {}", report.routes.join(", ")));

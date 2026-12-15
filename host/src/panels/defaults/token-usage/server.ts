@@ -13,14 +13,17 @@
 import { execFile } from "node:child_process";
 import { stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
 type Request = { dataDir: string; query: URLSearchParams };
 type Row = Record<string, unknown>;
 type Param = number | string;
 
 const DAY_MS = 86_400_000;
+const CACHE_MS = 45_000;
 const RANGES: Record<string, number> = { today: 1, "7d": 7, "30d": 30 };
+const MAX_DAYS = 30;
 
 interface SqliteDb {
   all(sql: string, params?: Param[]): Promise<Row[]>;
@@ -235,181 +238,222 @@ interface Overview {
   sessions: SessionRow[];
 }
 
-interface DayBucket {
-  prompt: number;
-  cacheRead: number;
-  completion: number;
-  credits: number;
-  requests: number;
-  sessions: Set<string>;
-}
-
-interface ModelBucket {
-  prompt: number;
-  cacheRead: number;
-  completion: number;
-  credits: number;
-  requests: number;
-}
-
-interface SessionBucket {
-  title: string;
+interface UsageRow {
+  day: string;
+  id: string;
+  rid: string;
   model: string;
+  title: string;
+  requests: number;
   prompt: number;
   cacheRead: number;
   completion: number;
   credits: number;
-  requests: number;
-  runs: Set<string>;
   lastAt: string;
 }
 
-// One scan of the usage records, grouped by (day, session, run), then folded in
-// JS. Four separate SQL aggregates used to walk the same two tables four times
-// (about 0.9 s on a large log); the single walk is the cold-start cost a panel
-// open actually pays, and the response cache in the panel host covers repeats.
-const AGGREGATE = `${USAGE}
-  SELECT strftime('%Y-%m-%d', u.ts, ?) AS day,
-         CASE typeof(u.sid) WHEN 'blob' THEN hex(u.sid) ELSE u.sid END AS sid,
-         u.rid AS rid,
-         COALESCE(s.title, '') AS title,
-         COALESCE(NULLIF(s.model, ''), '未知') AS model,
-         COUNT(*) AS requests,
-         SUM(u.prompt) AS prompt,
-         SUM(u.cache_read) AS cache_read,
-         SUM(u.completion) AS completion,
-         SUM(u.credits) AS credits,
-         MAX(u.ts) AS last_at
-  FROM u LEFT JOIN sessions s ON s.id = u.sid
-  GROUP BY 1, u.sid, u.rid`;
+const overviewCache = new Map<string, { at: number; value: Overview }>();
+const bundleCache = new Map<string, { at: number; dbPath: string; rows: UsageRow[] }>();
+let bundleFlight: { key: string; promise: Promise<{ at: number; dbPath: string; rows: UsageRow[] }> } | null = null;
+// `import.meta.url` is the panel's server.ts, so the warm-up below can find the
+// database before the first request hands over `req.dataDir`.
+const selfDataDir = join(dirname(fileURLToPath(import.meta.url)), "data");
 
-async function buildOverview(db: SqliteDb, range: string, tz: number): Promise<Overview> {
-  const days = RANGES[range] ?? 7;
-  const now = Date.now();
-  const startToday = localMidnightUtc(now, tz);
-  const start = startToday - (days - 1) * DAY_MS;
-  const from = isoUtc(start);
+/**
+ * The 30-day bundle for one (database, timezone), single-flight: the warm-up
+ * started at import and the first `/overview` request share one scan instead
+ * of racing two.
+ */
+async function ensureBundle(
+  dbPath: string,
+  tz: number,
+  from: string,
+  now: number,
+  refresh: boolean,
+): Promise<{ at: number; dbPath: string; rows: UsageRow[] }> {
+  const key = `${dbPath}:${tz}`;
+  const cached = bundleCache.get(key);
+  if (!refresh && cached && now - cached.at < CACHE_MS) return cached;
+  if (!refresh && bundleFlight && bundleFlight.key === key) return bundleFlight.promise;
+  const promise = (async () => {
+    const db = await getDb(dbPath);
+    const rows = await loadUsageRows(db, tz, from);
+    const next = { at: now, dbPath, rows };
+    bundleCache.set(key, next);
+    return next;
+  })().finally(() => {
+    if (bundleFlight?.key === key) bundleFlight = null;
+  });
+  bundleFlight = { key, promise };
+  return promise;
+}
+
+let dbHandle: SqliteDb | null = null;
+let dbHandlePath: string | null = null;
+
+async function getDb(path: string): Promise<SqliteDb> {
+  if (dbHandle && dbHandlePath === path) return dbHandle;
+  try {
+    dbHandle?.close();
+  } catch {
+    // already closed
+  }
+  dbHandle = await openDb(path);
+  dbHandlePath = path;
+  return dbHandle;
+}
+
+/**
+ * One grouped read of the last 30 days, whatever range was asked for. One
+ * range can then be derived in memory, so switching 今天 / 7 天 / 30 天 costs no
+ * further database pass.
+ */
+async function loadUsageRows(db: SqliteDb, tz: number, from: string): Promise<UsageRow[]> {
   const modifier = `${tz >= 0 ? "+" : ""}${tz} minutes`;
+  const rows = await db.all(
+    `${USAGE}
+     SELECT strftime('%Y-%m-%d', u.ts, ?) AS day,
+            CASE typeof(u.sid) WHEN 'blob' THEN hex(u.sid) ELSE u.sid END AS id,
+            u.rid AS rid,
+            COALESCE(NULLIF(MAX(s.model), ''), '未知') AS model,
+            COALESCE(MAX(s.title), '') AS title,
+            COUNT(*) AS requests,
+            SUM(u.prompt) AS prompt, SUM(u.cache_read) AS cache_read,
+            SUM(u.completion) AS completion, SUM(u.credits) AS credits,
+            MAX(u.ts) AS last_at
+     FROM u LEFT JOIN sessions s ON s.id = u.sid
+     GROUP BY u.sid, u.rid, day`,
+    [from, from, modifier],
+  );
+  return rows.map((row) => ({
+    day: String(row.day ?? ""),
+    id: String(row.id ?? ""),
+    rid: String(row.rid ?? ""),
+    model: String(row.model ?? "未知"),
+    title: String(row.title ?? ""),
+    requests: num(row.requests),
+    prompt: num(row.prompt),
+    cacheRead: num(row.cache_read),
+    completion: num(row.completion),
+    credits: num(row.credits),
+    lastAt: String(row.last_at ?? ""),
+  }));
+}
 
-  const rows = await db.all(AGGREGATE, [from, from, modifier]);
+function summarizeRange(
+  rows: UsageRow[],
+  range: string,
+  tz: number,
+  days: number,
+  startToday: number,
+  generatedAt: number,
+): Overview {
+  const startDay = localDay(startToday - (days - 1) * DAY_MS, tz);
+  const scoped = rows.filter((row) => row.day >= startDay);
 
-  const byDay = new Map<string, DayBucket>();
-  const byModel = new Map<string, ModelBucket>();
-  const bySession = new Map<string, SessionBucket>();
-  const allSessions = new Set<string>();
-  const allRuns = new Set<string>();
+  const dayTotals = new Map<string, { prompt: number; cacheRead: number; completion: number; credits: number; requests: number; sessions: Set<string> }>();
+  const modelTotals = new Map<string, { requests: number; prompt: number; cacheRead: number; completion: number; credits: number }>();
+  const sessionTotals = new Map<string, { title: string; model: string; requests: number; runs: Set<string>; prompt: number; cacheRead: number; completion: number; credits: number; lastAt: string }>();
+  const sessions = new Set<string>();
+  const runs = new Set<string>();
   let prompt = 0;
   let cacheRead = 0;
   let completion = 0;
   let credits = 0;
   let requests = 0;
-  let lastAt: string | null = null;
+  let lastAt = "";
 
-  for (const row of rows) {
-    const sid = String(row.sid ?? "");
-    const rid = String(row.rid ?? "");
-    const day = String(row.day ?? "");
-    const model = String(row.model ?? "未知");
-    const title = String(row.title ?? "");
-    const rowPrompt = num(row.prompt);
-    const rowCacheRead = num(row.cache_read);
-    const rowCompletion = num(row.completion);
-    const rowCredits = num(row.credits);
-    const rowRequests = num(row.requests);
-    const rowLastAt = String(row.last_at ?? "");
+  for (const row of scoped) {
+    prompt += row.prompt;
+    cacheRead += row.cacheRead;
+    completion += row.completion;
+    credits += row.credits;
+    requests += row.requests;
+    sessions.add(row.id);
+    runs.add(`${row.id}/${row.rid}`);
+    if (row.lastAt > lastAt) lastAt = row.lastAt;
 
-    prompt += rowPrompt;
-    cacheRead += rowCacheRead;
-    completion += rowCompletion;
-    credits += rowCredits;
-    requests += rowRequests;
-    if (rowLastAt && (!lastAt || rowLastAt > lastAt)) lastAt = rowLastAt;
-    allSessions.add(sid);
-    allRuns.add(`${sid}/${rid}`);
+    let daily = dayTotals.get(row.day);
+    if (!daily) {
+      daily = { prompt: 0, cacheRead: 0, completion: 0, credits: 0, requests: 0, sessions: new Set() };
+      dayTotals.set(row.day, daily);
+    }
+    daily.prompt += row.prompt;
+    daily.cacheRead += row.cacheRead;
+    daily.completion += row.completion;
+    daily.credits += row.credits;
+    daily.requests += row.requests;
+    daily.sessions.add(row.id);
 
-    const dayBucket = byDay.get(day) ?? { prompt: 0, cacheRead: 0, completion: 0, credits: 0, requests: 0, sessions: new Set<string>() };
-    dayBucket.prompt += rowPrompt;
-    dayBucket.cacheRead += rowCacheRead;
-    dayBucket.completion += rowCompletion;
-    dayBucket.credits += rowCredits;
-    dayBucket.requests += rowRequests;
-    dayBucket.sessions.add(sid);
-    byDay.set(day, dayBucket);
+    let model = modelTotals.get(row.model);
+    if (!model) {
+      model = { requests: 0, prompt: 0, cacheRead: 0, completion: 0, credits: 0 };
+      modelTotals.set(row.model, model);
+    }
+    model.requests += row.requests;
+    model.prompt += row.prompt;
+    model.cacheRead += row.cacheRead;
+    model.completion += row.completion;
+    model.credits += row.credits;
 
-    const modelBucket = byModel.get(model) ?? { prompt: 0, cacheRead: 0, completion: 0, credits: 0, requests: 0 };
-    modelBucket.prompt += rowPrompt;
-    modelBucket.cacheRead += rowCacheRead;
-    modelBucket.completion += rowCompletion;
-    modelBucket.credits += rowCredits;
-    modelBucket.requests += rowRequests;
-    byModel.set(model, modelBucket);
-
-    const sessionBucket = bySession.get(sid) ?? {
-      title: "",
-      model,
-      prompt: 0,
-      cacheRead: 0,
-      completion: 0,
-      credits: 0,
-      requests: 0,
-      runs: new Set<string>(),
-      lastAt: "",
-    };
-    if (!sessionBucket.title && title) sessionBucket.title = title;
-    sessionBucket.prompt += rowPrompt;
-    sessionBucket.cacheRead += rowCacheRead;
-    sessionBucket.completion += rowCompletion;
-    sessionBucket.credits += rowCredits;
-    sessionBucket.requests += rowRequests;
-    sessionBucket.runs.add(rid);
-    if (rowLastAt > sessionBucket.lastAt) sessionBucket.lastAt = rowLastAt;
-    bySession.set(sid, sessionBucket);
+    let session = sessionTotals.get(row.id);
+    if (!session) {
+      session = { title: row.title, model: row.model, requests: 0, runs: new Set(), prompt: 0, cacheRead: 0, completion: 0, credits: 0, lastAt: "" };
+      sessionTotals.set(row.id, session);
+    }
+    session.requests += row.requests;
+    session.runs.add(row.rid);
+    session.prompt += row.prompt;
+    session.cacheRead += row.cacheRead;
+    session.completion += row.completion;
+    session.credits += row.credits;
+    if (row.lastAt > session.lastAt) session.lastAt = row.lastAt;
   }
 
   const daily: DailyRow[] = [];
   for (let offset = 0; offset < days; offset += 1) {
-    const day = localDay(start + offset * DAY_MS, tz);
-    const bucket = byDay.get(day);
-    const dayPrompt = bucket?.prompt ?? 0;
-    const dayCompletion = bucket?.completion ?? 0;
+    const day = localDay(startToday - (days - 1 - offset) * DAY_MS, tz);
+    const row = dayTotals.get(day);
+    const dayPrompt = row?.prompt ?? 0;
+    const dayCompletion = row?.completion ?? 0;
     daily.push({
       day,
       prompt: dayPrompt,
-      cacheRead: bucket?.cacheRead ?? 0,
+      cacheRead: row?.cacheRead ?? 0,
       completion: dayCompletion,
       tokens: dayPrompt + dayCompletion,
-      credits: bucket?.credits ?? 0,
-      requests: bucket?.requests ?? 0,
-      sessions: bucket?.sessions.size ?? 0,
+      credits: row?.credits ?? 0,
+      requests: row?.requests ?? 0,
+      sessions: row?.sessions.size ?? 0,
     });
   }
 
-  const models: ModelRow[] = [...byModel.entries()]
-    .map(([model, bucket]) => ({
+  const models: ModelRow[] = [...modelTotals.entries()]
+    .map(([model, totals]) => ({
       model,
-      prompt: bucket.prompt,
-      cacheRead: bucket.cacheRead,
-      completion: bucket.completion,
-      tokens: bucket.prompt + bucket.completion,
-      credits: bucket.credits,
-      requests: bucket.requests,
+      prompt: totals.prompt,
+      cacheRead: totals.cacheRead,
+      completion: totals.completion,
+      tokens: totals.prompt + totals.completion,
+      credits: totals.credits,
+      requests: totals.requests,
     }))
     .sort((a, b) => b.prompt - a.prompt)
     .slice(0, 8);
 
-  const sessions: SessionRow[] = [...bySession.entries()]
-    .map(([id, bucket]) => ({
+  const sessionRows: SessionRow[] = [...sessionTotals.entries()]
+    .map(([id, totals]) => ({
       id,
-      title: bucket.title || id.slice(0, 8),
-      model: bucket.model,
-      prompt: bucket.prompt,
-      cacheRead: bucket.cacheRead,
-      completion: bucket.completion,
-      tokens: bucket.prompt + bucket.completion,
-      credits: bucket.credits,
-      requests: bucket.requests,
-      runs: bucket.runs.size,
-      lastAt: bucket.lastAt,
+      title: totals.title || id.slice(0, 8),
+      model: totals.model,
+      prompt: totals.prompt,
+      cacheRead: totals.cacheRead,
+      completion: totals.completion,
+      tokens: totals.prompt + totals.completion,
+      credits: totals.credits,
+      requests: totals.requests,
+      runs: totals.runs.size,
+      lastAt: totals.lastAt,
     }))
     .sort((a, b) => b.credits - a.credits || b.prompt - a.prompt)
     .slice(0, 8);
@@ -418,8 +462,8 @@ async function buildOverview(db: SqliteDb, range: string, tz: number): Promise<O
     available: true,
     range,
     tz,
-    generatedAt: now,
-    updatedAt: lastAt,
+    generatedAt,
+    updatedAt: lastAt || null,
     totals: {
       prompt,
       cacheRead,
@@ -428,23 +472,28 @@ async function buildOverview(db: SqliteDb, range: string, tz: number): Promise<O
       tokens: prompt + completion,
       credits,
       requests,
-      sessions: allSessions.size,
-      runs: allRuns.size,
+      sessions: sessions.size,
+      runs: runs.size,
       cacheHitRate: prompt > 0 ? cacheRead / prompt : 0,
     },
     daily,
     models,
-    sessions,
+    sessions: sessionRows,
   };
 }
 
-function rangeOf(query: URLSearchParams): string {
-  const raw = query.get("range") ?? "";
-  return Object.hasOwn(RANGES, raw) ? raw : "7d";
-}
+async function overview(request: Request): Promise<unknown> {
+  const query = request.query;
+  const range = Object.hasOwn(RANGES, query.get("range") ?? "") ? String(query.get("range")) : "7d";
+  const days = RANGES[range] ?? 7;
+  const tz = timezoneOf(query);
+  const refresh = query.get("refresh") === "1";
+  const key = `${range}:${tz}`;
+  if (!refresh) {
+    const hit = overviewCache.get(key);
+    if (hit && Date.now() - hit.at < CACHE_MS) return hit.value;
+  }
 
-async function loadOverview(request: Request, range: string): Promise<Overview | { available: false; reason: string; db: { path: string } }> {
-  const tz = timezoneOf(request.query);
   const dbPath = await resolveDbPath(request.dataDir);
   if (!dbPath) {
     return {
@@ -454,51 +503,56 @@ async function loadOverview(request: Request, range: string): Promise<Overview |
     };
   }
 
-  let db: SqliteDb | null = null;
   try {
-    db = await openDb(dbPath);
-    return await buildOverview(db, range, tz);
+    const now = Date.now();
+    const startToday = localMidnightUtc(now, tz);
+    const from = isoUtc(startToday - (MAX_DAYS - 1) * DAY_MS);
+    const bundle = await ensureBundle(dbPath, tz, from, now, refresh);
+    const value = summarizeRange(bundle.rows, range, tz, days, startToday, now);
+    overviewCache.set(key, { at: now, value });
+    return value;
   } catch (error) {
     return {
       available: false,
       reason: `读取用量库失败：${(error as Error).message}`,
       db: { path: dbPath },
     };
-  } finally {
-    try {
-      db?.close();
-    } catch {
-      // already closed
-    }
   }
 }
 
-async function overview(request: Request): Promise<unknown> {
-  return loadOverview(request, rangeOf(request.query));
-}
-
-async function summary(request: Request): Promise<unknown> {
-  const result = await loadOverview(request, "today");
-  if (!result.available) return result;
-  return { at: new Date().toISOString(), ...result.totals };
-}
-
-// Caching is declared here and handled by the panel host: 45 s fresh, then
-// stale-while-revalidate for two minutes. A manual refresh asks for a fresh
-// read with the `x-panel-refresh: 1` header and still updates the same entry.
 export const routes = {
   "GET /overview": {
-    handler: overview,
+    handler: (request: Request) => overview(request),
     cacheMs: 45_000,
-    staleMs: 120_000,
+    staleMs: 600_000,
   },
-  "GET /summary": {
-    handler: summary,
-    cacheMs: 30_000,
-    staleMs: 120_000,
+  "GET /summary": async (request: Request) => {
+    const result = (await overview({ ...request, query: new URLSearchParams("range=today") })) as
+      | Overview
+      | { available: false };
+    if (!result.available) return result;
+    return { at: new Date().toISOString(), ...result.totals };
   },
 };
 
 export function health() {
   return { ok: true, db: process.env.FUTURE_AGENT_DB || join(process.env.FUTURE_HOME || join(homedir(), ".future"), "agent", "agent.db") };
 }
+
+// The runtime imports this module as soon as the panel is opened (before the
+// page asks for data), so the one large scan starts then and the first
+// `/overview` awaits the same promise instead of paying for it on screen. It
+// is delayed a little so the HTML and static assets of the open finish writing
+// first: the scan is synchronous SQLite work and would otherwise hold the
+// event loop long enough to stall the page itself.
+setTimeout(() => {
+  void (async () => {
+    const dbPath = await resolveDbPath(selfDataDir);
+    if (!dbPath) return;
+    const now = Date.now();
+    const tz = -new Date().getTimezoneOffset();
+    const startToday = localMidnightUtc(now, tz);
+    const from = isoUtc(startToday - (MAX_DAYS - 1) * DAY_MS);
+    await ensureBundle(dbPath, tz, from, now, false);
+  })().catch(() => {});
+}, 25);

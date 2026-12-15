@@ -161,6 +161,18 @@ backend reload drops that panel's cache; responses carry `X-Panel-Cache:
 hit|stale|miss|refresh`, and `x-panel-refresh: 1` forces a refresh. Starters
 such as `token-usage` use it for their SQLite reads.
 
+**Opening speed is a product metric.** The runtime preloads a panel's
+`server.ts` as soon as the panel is opened (session minted or entry page
+requested) — one import shared with the first request — so import-time warm-up
+overlaps the browser loading the page. Every API request is logged with its
+latency and cache state (`[panel:<id>] GET /overview 346ms (miss)` then `0ms
+(hit)`), visible in `future panel logs`; `future panel check` prints the entry
+and first-backend latency in ms. The starters show the pattern: `system-monitor`
+answers in ~20 ms by reading GPU details from `ioreg` and letting the slow
+`system_profiler` refresh in the background; `token-usage` runs one 30-day
+SQLite scan at import (single-flight, shared with the first `/overview`) and
+derives every range from it, cached in the route and in `localStorage`.
+
 ## The settings switch
 
 Panels are off by default (`app_settings.panels_enabled = false`). Turning the
@@ -193,7 +205,7 @@ so the agent never offers a panel the user cannot open.
 ```text
 future panel list [--json]                 every panel, state, whether the service runs
 future panel new <id> --title "…"          scaffold (panel.json + page + server.ts stub)
-future panel check [<id>…] [--json]        manifest → entry HTTP → backend import → health
+future panel check [<id>…] [--json]        manifest → entry HTTP → backend import → health, with ms latencies
 future panel open <id> [--theme dark]      start/reuse the service, print a tokenised URL
 future panel pin|unpin <id>                top of the desktop list
 future panel rm <id> --yes                 delete the directory, data included

@@ -1,5 +1,5 @@
 ---
-version: 1.4.0
+version: 1.5.0
 name: future-panel
 description: >
   Create or change a FutureOS panel: a small local app made of HTML/JS plus an
@@ -77,7 +77,9 @@ for a browser.
    ```
    It checks the manifest, fetches the entry page, imports the backend and calls
    its `GET /api/__health`. Non-zero exit means it is not done. Read the error,
-   fix it, run it again.
+   fix it, run it again. The entry and backend lines also print their latency in
+   ms — hold them to the budget in **Open speed** below before you call the
+   panel done.
 6. **Commit it.** Every panel directory is a Git repository (and a FutureOS
    workspace). From the panel directory run `git status` and commit the files
    you created or changed with a short message such as
@@ -148,6 +150,56 @@ export function health() {
   restart.
 - Only standard library modules. If a job needs a package, do it another way or
   tell the user why that panel is not possible.
+
+## Open speed
+
+A panel that takes a second to show is a broken panel. **Opening speed — from
+the click that opens it to the first useful data on screen — is a primary
+metric**, and the backend is almost always where the time goes. Every panel
+gets checked on it before hand-over and is expected to keep it fast as it grows.
+
+Budget on a local machine: entry and static assets ≤ 20 ms each, a cached API
+answer ≤ 20 ms, the first answer of a cold backend as small as the data source
+allows (aim for ≤ 150–200 ms). Anything slower needs a reason and a cache.
+
+Measure, don't guess:
+
+- `future panel check <id>` prints entry and backend latency in ms:
+  `entry HTTP 200 (2 ms)` / `backend HTTP 200 (18 ms)`.
+- `future panel logs` prints every API request with its latency and cache
+  state: `[panel:<id>] GET /overview 346ms (miss)` then `0ms (hit)`.
+
+Make it fast, in this order:
+
+1. **Never put the slow thing in the request path.** Move it to module load —
+   the runtime preloads `server.ts` as soon as the panel is opened, before the
+   page's first `/api/` call, so import-time work overlaps the page loading.
+   For data that is remote, expensive or slow-changing (a database somewhere
+   else, an SSH command, a big query), store it in `data/<name>.db` with a
+   scheduled job and have requests read SQLite only — see **Data sources**.
+2. **Warm at import and single-flight.** Start the one expensive read during
+   module load and keep its promise; the first request awaits that promise
+   instead of starting a second one. If the warm-up is synchronous SQLite work,
+   delay it slightly (e.g. `setTimeout(..., 25)`) so the entry page and assets
+   finish writing before the scan takes the event loop.
+3. **Cache slow routes** with `{ handler, cacheMs, staleMs }` on the route
+   entry (see the backend contract). Serve stale immediately and refresh in the
+   background. Keep the cache in the route entry, not in a map filled by the
+   handler — the runtime handles single-flight and invalidation.
+4. **Compute wide, derive narrow.** One query for the widest range you need,
+   then derive today / 7 days / 30 days in memory, instead of one query per
+   view. Keep a read-only SQLite connection open rather than reopening it per
+   request.
+5. **Cache in the browser too.** Paint the last response from `localStorage`
+   immediately and replace it when fresh data arrives.
+6. **Parallelize, background, or drop slow commands.** Run independent probes
+   with `Promise.all`; when one probe is slow (macOS `system_profiler` takes
+   ~300 ms), read the fast source synchronously (`ioreg` is ~20 ms) and let the
+   slow detail arrive in the background; cache subprocess results for a few
+   seconds.
+
+Never block the first paint on data: render the shell and a loading state
+immediately.
 
 ## Frontend rules
 

@@ -254,21 +254,50 @@ function cleanSessions(): void {
   }
 }
 
+const moduleFlights = new Map<string, Promise<Record<string, unknown>>>();
+
 async function loadPanel(id: string, manifest: PanelManifest): Promise<Record<string, unknown>> {
   const backend = manifest.backend ?? "server.ts";
   const file = resolve(join(HOME, id), backend);
   const info = await stat(file);
   const cached = modules.get(id);
   if (cached && cached.mtimeMs === info.mtimeMs) return cached.module;
-  // The mtime query busts the module cache on edit, which is how a panel picks
-  // up a changed backend without restarting the whole service. A reload also
-  // drops that panel's response cache, so a new route never answers with the
-  // old module's rendered bytes.
-  panelEpochs.set(id, (panelEpochs.get(id) ?? 0) + 1);
-  routeCaches.delete(id);
-  const module = (await import(`${pathToFileURL(file).href}?v=${info.mtimeMs}`)) as Record<string, unknown>;
-  modules.set(id, { mtimeMs: info.mtimeMs, module });
-  return module;
+  // One import per (panel, mtime), shared by the preload and by the first
+  // request that arrives while it is still loading. Without this, opening a
+  // panel would import the backend twice and run its warm-up twice.
+  const flightKey = `${id}:${info.mtimeMs}`;
+  const existing = moduleFlights.get(flightKey);
+  if (existing) return existing;
+  const flight = (async () => {
+    // The mtime query busts the module cache on edit, which is how a panel picks
+    // up a changed backend without restarting the whole service. A reload also
+    // drops that panel's response cache, so a new route never answers with the
+    // old module's rendered bytes.
+    panelEpochs.set(id, (panelEpochs.get(id) ?? 0) + 1);
+    routeCaches.delete(id);
+    const module = (await import(`${pathToFileURL(file).href}?v=${info.mtimeMs}`)) as Record<string, unknown>;
+    modules.set(id, { mtimeMs: info.mtimeMs, module });
+    return module;
+  })().finally(() => {
+    moduleFlights.delete(flightKey);
+  });
+  moduleFlights.set(flightKey, flight);
+  return flight;
+}
+
+/**
+ * Start loading a panel's backend as soon as it is opened (session minted or
+ * page requested), before the page's first `/api/` call. A backend that does
+ * its expensive work at import time (a warm-up query, a background probe) then
+ * overlaps with the browser loading the HTML and scripts instead of holding up
+ * the first request. Failures are logged once and do not fail the open: the
+ * request that needs the module will report the same error.
+ */
+function preloadPanel(id: string, manifest: PanelManifest): void {
+  if (!manifest.backend) return;
+  void loadPanel(id, manifest).catch((error: Error) => {
+    process.stderr.write(`[panel:${id}] preload failed: ${error.stack ?? error.message}\n`);
+  });
 }
 
 function isRouteDefinition(entry: unknown): entry is RouteDefinition {
@@ -920,6 +949,25 @@ async function handleApi(
   manifest: PanelManifest,
   apiPath: string,
 ): Promise<void> {
+  const started = Date.now();
+  try {
+    await handleApiInner(req, res, id, manifest, apiPath);
+  } finally {
+    const cache = res.getHeader("X-Panel-Cache");
+    const method = (req.method ?? "GET").toUpperCase();
+    process.stderr.write(
+      `[panel:${id}] ${method} ${apiPath || "/"} ${Date.now() - started}ms${cache ? ` (${String(cache)})` : ""}\n`,
+    );
+  }
+}
+
+async function handleApiInner(
+  req: IncomingMessage,
+  res: ServerResponse,
+  id: string,
+  manifest: PanelManifest,
+  apiPath: string,
+): Promise<void> {
   if (!authorized(req, id)) {
     json(res, 401, { error: "missing or invalid panel session; reopen this panel from the list" });
     return;
@@ -1045,6 +1093,7 @@ async function serveStatic(
     return;
   }
   const type = MIME[extname(real).toLowerCase()] ?? "application/octet-stream";
+  if (type.startsWith("text/html")) preloadPanel(id, manifest);
   const etag = `W/"${info.mtimeMs}-${info.size}"`;
   if (req.headers["if-none-match"] === etag) {
     res.statusCode = 304;
@@ -1131,6 +1180,8 @@ async function handleControl(req: IncomingMessage, res: ServerResponse, pathname
       const expires = Date.now() + SESSION_TTL_MS;
       sessions.set(token, { panel: id, expires });
       json(res, 200, { token, expiresAt: expires });
+      const manifest = await readManifest(id);
+      if (manifest) preloadPanel(id, manifest);
     } catch (error) {
       json(res, 400, { error: (error as Error).message });
     }

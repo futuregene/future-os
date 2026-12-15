@@ -188,9 +188,12 @@ main { flex: 1; min-height: 0; }
   border-bottom: 1px solid var(--line-soft);
 }
 .bars-credits { height: 78px; }
-.bar-col { flex: 1; height: 100%; display: flex; align-items: flex-end; min-width: 0; }
+.bar-col { flex: 1; height: 100%; display: flex; align-items: flex-end; min-width: 0; cursor: pointer; border-radius: 4px 4px 0 0; }
 .bar-col:hover .seg { filter: brightness(1.2); }
-.stack { display: flex; flex-direction: column; justify-content: flex-end; width: 100%; height: 100%; }
+.bar-col:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.bar-col.is-selected { background: color-mix(in srgb, var(--accent) 14%, transparent); }
+.bar-col.is-selected .seg { filter: brightness(1.15); }
+.bar-stack { display: flex; flex-direction: column; justify-content: flex-end; width: 100%; height: 100%; }
 .seg { flex: none; width: 100%; border-radius: 2px 2px 0 0; transition: height 320ms cubic-bezier(0.22, 1, 0.36, 1); }
 .seg-cacheRead { background: var(--accent-soft); }
 .seg-uncached { background: var(--accent); }
@@ -200,6 +203,26 @@ main { flex: 1; min-height: 0; }
 .axis { display: flex; gap: 3px; margin-top: 6px; }
 .axis-label { flex: 1; min-width: 0; text-align: center; font: 10px/1.4 var(--mono); color: var(--ink-muted); white-space: nowrap; overflow: visible; }
 .axis-hidden { visibility: hidden; }
+
+.day-detail {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--line-soft);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--panel-solid) 55%, transparent);
+}
+.day-detail-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+.day-detail-date { font: 600 12px/1.4 var(--mono); color: var(--ink); }
+.day-detail-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  margin-top: 8px;
+}
+.day-detail-item { display: flex; flex-direction: column; gap: 1px; min-width: 62px; }
+.day-detail-label { display: inline-flex; align-items: center; gap: 5px; font-size: 10px; color: var(--ink-muted); }
+.day-detail-label i { width: 8px; height: 8px; border-radius: 2px; display: inline-block; }
+.day-detail-value { font-size: 12px; color: var(--ink-soft); font-variant-numeric: tabular-nums; }
 
 .rows { display: flex; flex-direction: column; gap: 11px; margin-top: 12px; min-width: 0; }
 .row { min-width: 0; }

@@ -139,6 +139,15 @@ cacheKey }`。`cacheMs` 内直接返回渲染好的字节、不运行 handler；
 hit|stale|miss|refresh`，请求头 `x-panel-refresh: 1` 强制刷新。`token-usage` 这类
 慢查询面板就用它缓存 SQLite 读取结果。
 
+**打开速度是产品指标。** 面板一打开（换 session 或请求入口页）运行时就会预加载它的
+`server.ts`，与第一次请求共享同一次导入，导入期做的预热与浏览器加载页面重叠。每次
+API 请求都按耗时与缓存状态记一行日志（`[panel:<id>] GET /overview 346ms (miss)`，
+之后 `0ms (hit)`），在 `future panel logs` 里能看到；`future panel check` 会打印入口
+与首次后端的耗时（毫秒）。两个默认面板就是范例：`system-monitor` 从 `ioreg` 读 GPU
+动态数据（约 20 ms），慢的 `system_profiler` 放后台刷新；`token-usage` 在导入时做一次
+30 天 SQLite 扫描（单飞，第一次 `/overview` 共用）并从它派生各时间范围，路由层和
+`localStorage` 各缓存一层。
+
 ## 设置里的开关
 
 面板默认关闭（`app_settings.panels_enabled = false`）。打开 设置 → 面板 里的开关会：
@@ -163,7 +172,7 @@ hit|stale|miss|refresh`，请求头 `x-panel-refresh: 1` 强制刷新。`token-u
 ```text
 future panel list [--json]                全部面板、状态、服务是否在跑
 future panel new <id> --title "…"         生成骨架（panel.json + 页面 + server.ts 存根）
-future panel check [<id>…] [--json]       清单 → 入口 HTTP → 后端导入 → health
+future panel check [<id>…] [--json]       清单 → 入口 HTTP → 后端导入 → health，并显示毫秒耗时
 future panel open <id> [--theme dark]     启动/复用服务，打印带 token 的 URL
 future panel pin|unpin <id>               置顶/取消置顶
 future panel rm <id> --yes                删除目录，含数据

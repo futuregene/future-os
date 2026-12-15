@@ -225,33 +225,81 @@ interface GpuInfo {
 let gpuCache: { at: number; value: GpuInfo[] } = { at: 0, value: [] };
 let gpuFlight: Promise<GpuInfo[]> | null = null;
 
+interface GpuDisplay {
+  family?: string;
+  pixels?: string;
+  name?: string;
+  cores?: number;
+}
+
+let gpuDisplay: GpuDisplay | null = null;
+let gpuDisplayFlight: Promise<void> | null = null;
+
+// The slow half of the macOS probe. `system_profiler` takes about 300 ms and
+// only supplies static display details (Metal family, display resolution);
+// everything dynamic comes from `ioreg` in ~20 ms. It runs in the background
+// and is reused for the life of the process, so it never decides the latency
+// of the first snapshot or of the two-second poll.
+function refreshGpuDisplay(): Promise<void> {
+  if (process.platform !== "darwin") return Promise.resolve();
+  if (gpuDisplayFlight) return gpuDisplayFlight;
+  gpuDisplayFlight = (async () => {
+    try {
+      const raw = JSON.parse(await run("system_profiler", ["SPDisplaysDataType", "-json"], 5000));
+      const entry = ((raw.SPDisplaysDataType ?? [])[0] ?? null) as Record<string, unknown> | null;
+      if (!entry) return;
+      const displays = (entry.spdisplays_ndrvs as Array<Record<string, unknown>>) ?? [];
+      const pixels = displays.map(display => String(display._spdisplays_pixels ?? "")).filter(Boolean);
+      const family = String(entry.spdisplays_mtlgpufamilysupport ?? "").replace("spdisplays_", "");
+      const cores = Number.parseInt(String(entry.sppci_cores ?? ""), 10);
+      gpuDisplay = {
+        family: family || undefined,
+        pixels: pixels[0] ?? undefined,
+        name: String(entry.sppci_model ?? entry._name ?? "") || undefined,
+        cores: Number.isFinite(cores) ? cores : undefined,
+      };
+      // Let the next poll recompose with the newly known display details.
+      if (gpuCache.at > 0) gpuCache.at = 0;
+    } catch {
+      gpuDisplay = gpuDisplay ?? {};
+    }
+  })().finally(() => {
+    gpuDisplayFlight = null;
+  });
+  return gpuDisplayFlight;
+}
+
+function gpuDetail(display: GpuDisplay | null): string | undefined {
+  const detail = [display?.family && display.family.toUpperCase(), display?.pixels].filter(Boolean).join(" · ");
+  return detail || undefined;
+}
+
 function probeGpu(): Promise<GpuInfo[]> {
   if (gpuFlight) return gpuFlight;
   gpuFlight = (async () => {
     let value: GpuInfo[] = [];
     try {
       if (process.platform === "darwin") {
-        const raw = JSON.parse(await run("system_profiler", ["SPDisplaysDataType", "-json"], 5000));
-        const entries = raw.SPDisplaysDataType ?? [];
         const stats = await run("ioreg", ["-r", "-d", "1", "-c", "IOAccelerator", "-w0"], 2500).catch(() => "");
         const utilMatches = [...stats.matchAll(/"Device Utilization %"=(\d+)/g)].map(match => Number(match[1]));
         const inUse = stats.match(/"In use system memory"=(\d+)/);
         const alloc = stats.match(/"Alloc system memory"=(\d+)/);
-        value = entries.map((entry: Record<string, unknown>, index: number) => {
-          const displays = (entry.spdisplays_ndrvs as Array<Record<string, unknown>>) ?? [];
-          const pixels = displays.map(display => String(display._spdisplays_pixels ?? "")).filter(Boolean);
-          const family = String(entry.spdisplays_mtlgpufamilysupport ?? "").replace("spdisplays_", "");
-          const cores = Number.parseInt(String(entry.sppci_cores ?? ""), 10);
-          const utilization = utilMatches.length > 0 ? Math.max(...utilMatches) / 100 : undefined;
-          return {
-            name: String(entry.sppci_model ?? entry._name ?? "GPU"),
-            cores: Number.isFinite(cores) ? cores : undefined,
-            detail: [family && family.toUpperCase(), pixels[0]].filter(Boolean).join(" · "),
-            utilization: index === 0 ? utilization : undefined,
-            memoryUsed: index === 0 && inUse ? Number(inUse[1]) : undefined,
-            memoryTotal: index === 0 && alloc ? Number(alloc[1]) : undefined,
-          };
-        });
+        const model = stats.match(/"model" = "([^"]+)"/);
+        const cores = stats.match(/"gpu-core-count"=(\d+)/);
+        const display = gpuDisplay;
+        if (stats.trim() && (model || utilMatches.length > 0 || inUse || alloc)) {
+          value = [{
+            name: model?.[1] ?? display?.name ?? "GPU",
+            cores: cores ? Number(cores[1]) : display?.cores,
+            detail: gpuDetail(display),
+            utilization: utilMatches.length > 0 ? Math.max(...utilMatches) / 100 : undefined,
+            memoryUsed: inUse ? Number(inUse[1]) : undefined,
+            memoryTotal: alloc ? Number(alloc[1]) : undefined,
+          }];
+        } else if (display?.name) {
+          value = [{ name: display.name, cores: display.cores, detail: gpuDetail(display) }];
+        }
+        if (!gpuDisplay && !gpuDisplayFlight) void refreshGpuDisplay();
       } else if (process.platform === "linux") {
         const raw = await run("nvidia-smi", [
           "--query-gpu=name,utilization.gpu,memory.used,memory.total",
@@ -288,12 +336,12 @@ function probeGpu(): Promise<GpuInfo[]> {
 async function readGpu(): Promise<GpuInfo[]> {
   if (gpuCache.at > 0 && Date.now() - gpuCache.at < 5000) return gpuCache.value;
   if (gpuCache.at > 0) {
-    // Serve the previous sample while the slow probe refreshes in the
-    // background: one system_profiler round costs hundreds of ms and must not
-    // decide the latency of the panel's two-second poll.
+    // Serve the previous sample while the probe refreshes in the background.
     void probeGpu();
     return gpuCache.value;
   }
+  // First sample: kick off the slow display probe but answer with the fast one.
+  void refreshGpuDisplay();
   return probeGpu();
 }
 
