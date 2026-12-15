@@ -1311,6 +1311,8 @@ mod gui {
                 panels_set_pinned,
                 panels_restart,
                 panels_doctor,
+                panels_setup_status,
+                panels_apply_enabled,
                 list_installed_skills,
                 list_available_skills,
                 get_skill_guide,

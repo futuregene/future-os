@@ -395,6 +395,7 @@ describe("settingsDialog dev-only environment tab", () => {
       "Providers",
       "Models",
       "Skills",
+      "Panels",
       "Fusion",
       "Account",
       "Check for updates",

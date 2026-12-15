@@ -29,5 +29,8 @@
     "example": "Create a watchlist panel"
   },
   "fullscreen": "Fullscreen",
-  "exitFullscreen": "Exit fullscreen"
+  "exitFullscreen": "Exit fullscreen",
+  "runtime": {
+    "setupPrompt": "Install the TypeScript runtime the panels feature needs (Node.js 22.6 or newer, or Bun) and finish setting up panels.\n\nSteps:\n1. Run `future panel doctor` first to see the current state.\n2. If no usable Node.js 22.6+ / Bun is found, install one (Homebrew on macOS, the official installer or the platform package manager elsewhere); tell me the command before running it.\n3. Run `future panel doctor` again and confirm the runtime is detected.\n4. Run `future panel list` and confirm the starter panels (System resources, Token usage) are installed and healthy.\n5. Report the result briefly.\n\nDo not create or edit any panel; only install the runtime and check the setup."
+  }
 }

@@ -2,9 +2,14 @@
 
 A panel is a small local app: an HTML/JS page plus an optional TypeScript
 backend, stored in one directory under `~/.future/panels/`. The desktop lists
-them behind one entry at the top-left of the rail and opens a panel in the main
-column; the agent creates and validates them with `future panel`. There is no
-build step, no packaging and no registration.
+them behind one entry in the rail (between scheduled tasks and remote) and
+opens a panel in the main column; the agent creates and validates them with
+`future panel`. There is no build step, no packaging and no registration.
+
+**Panels are off by default.** Turning them on in Settings → Panels is what
+shows the entry and installs the `future-panel` skill plus two starter panels
+(System resources, Token usage); turning them off hides the entry, stops the
+service and removes the skill from the agent's skill directory.
 
 The design decision that shapes everything else: **one service hosts every
 panel**, on one loopback port, and a panel is a path prefix on it. A second
@@ -147,6 +152,33 @@ Limits: 32 MiB request body, standard library only, one process. A panel that
 blocks the event loop for seconds (a synchronous `psql` exec, a huge sort)
 delays everything else — keep such work bounded and cached.
 
+## The settings switch
+
+Panels are off by default (`app_settings.panels_enabled = false`). Turning the
+switch on in Settings → Panels:
+
+1. installs the `future-panel` skill at
+   `~/.future/skills/future-panel/SKILL.md` (rewritten only when the contents
+   differ, so an upgrade replacing the skill text replaces the old copy) and
+   refreshes the agent's skill cache, so the Skills page and the model see it
+   immediately;
+2. writes the two starter panels (`system-monitor`, `token-usage`) — only the
+   directories that do not exist yet, so a starter panel the user or agent
+   edited is kept; they are embedded in the binary and install offline;
+3. probes the TypeScript runtime. Found: done. Missing: Settings reports it and
+   opens a new conversation that asks the agent to install Node ≥ 22.6 or Bun
+   and verify with `future panel doctor` and `future panel list` (the prompt
+   says to tell the user before installing system software).
+
+The entry follows the switch alone, not how many panels exist: once enabled the
+rail entry is there even with zero panels, and the list page has its own empty
+state. Turning the switch off stops the panel service and uninstalls the skill
+(the directory goes too when empty); the panel directories stay, and turning it
+back on brings them back. The app also reconciles the disk with the switch on
+every launch (both directions are idempotent and write nothing when already
+right): while panels are off the skill is not in the agent's skill directory,
+so the agent never offers a panel the user cannot open.
+
 ## CLI
 
 ```text
@@ -170,8 +202,9 @@ it.
 
 - The entry is a standing row in the rail, between scheduled tasks and remote —
   a place you keep going back to, next to the two things a panel is usually
-  *for*. It exists only while at least one panel does (`panelCount > 0`), and
-  collapses into the icon column in the same slot.
+  *for*. It follows the settings switch (`panelsEnabled`), not the number of
+  panels, and collapses into the icon column in the same slot. Turning the
+  switch off while the panels page is open returns to chat.
 - The list: search over id/title/description, pinned section first, then by last
   opened, then by title. Cards are a fixed width so three panels read as three
   cards; each carries the icon, title, description and a "backend" mark, and a
@@ -220,6 +253,10 @@ automatic; a panel that keeps crashing is visible in the list and the log.
 - Rust: manifest validation and scanning (`host/src/panels/manifest.rs`), state
   ordering (`state.rs`), and the skill's presence (`skill.rs`).
 - Desktop: `desktop/src/features/panels/*.test.tsx` covers ordering/search, the
-  entry's visibility rule, pinning, and the frame's sandbox attributes.
+  entry's visibility rule (follows the settings switch), pinning, and the
+  frame's sandbox attributes.
+- Settings: `host/src/panels/setup.rs` and `defaults/mod.rs` cover installing
+  the skill and starter panels on enable, never overwriting an existing
+  directory, and removing the skill while keeping panels on disable.
 - Screenshots: `scripts/screenshots/scenarios.d/panels.json` captures the entry,
   the list and all three example panels against the real panel service.

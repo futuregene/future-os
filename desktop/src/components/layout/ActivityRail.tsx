@@ -82,11 +82,11 @@ interface ActivityRailProps {
   active: ActivitySection;
   expanded: boolean;
   /**
-   * How many panels exist on disk. Zero hides the entry entirely: an entry that
-   * opens an empty page is worse than no entry, and panels are made by asking
-   * the agent, not by browsing to them.
+   * Whether panels are switched on in Settings. The entry follows the switch,
+   * not the number of panels on disk: once enabled, the list page (with its
+   * empty state) is a place the user can always go to.
    */
-  panelCount?: number;
+  panelsEnabled?: boolean;
   floating?: boolean;
   activeThreadId: string | null;
   hasUpdate?: boolean;
@@ -289,7 +289,7 @@ export function ActivityRail({
   active,
   activeThreadId,
   expanded,
-  panelCount = 0,
+  panelsEnabled = false,
   floating,
   hasUpdate,
   threads,
@@ -2087,9 +2087,9 @@ export function ActivityRail({
                       like tasks and remote, this is a place you keep going back
                       to, and the titlebar holds window chrome. Between the two
                       because a panel is usually *for* one of them — a task's
-                      output, a machine's resources. Absent while there are no
-                      panels — see `panelCount`. */}
-                  {panelCount > 0
+                      output, a machine's resources. Shown once panels are
+                      enabled in Settings — see `panelsEnabled`. */}
+                  {panelsEnabled
                     ? (
                         <NavButton
                           active={active === "panels"}
@@ -2793,7 +2793,7 @@ export function ActivityRail({
                   active={active === "tasks"}
                   onClick={() => onChange("tasks")}
                 />
-                {panelCount > 0
+                {panelsEnabled
                   ? (
                       <IconButton
                         icon={<PANELS_GLYPH className="size-4" />}
