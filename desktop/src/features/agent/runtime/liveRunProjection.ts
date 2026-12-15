@@ -39,6 +39,34 @@ const REPAIR_OUTCOMES_MAX = 64;
  */
 const previewGiveUpReasons = new Map<string, string>();
 
+/** How long a never-seen run's unknown verdict suppresses another read. */
+const UNKNOWN_RUN_RETRY_MS = 1_000;
+
+/**
+ * Runs the agent answered "not known" for, keyed to the time of that answer.
+ * A freshly created run can be queued behind the active one and stay unknown
+ * until it starts; the verdict expires so a later tick or reload can pick it
+ * up. Bounded like the repair ledger.
+ */
+const unknownRunVerdicts = new Map<string, number>();
+
+function suppressUnknownRun(runId: string): boolean {
+  const at = unknownRunVerdicts.get(runId);
+  const now = Date.now();
+  if (at !== undefined && now - at < UNKNOWN_RUN_RETRY_MS)
+    return true;
+  unknownRunVerdicts.delete(runId);
+  unknownRunVerdicts.set(runId, now);
+  while (unknownRunVerdicts.size > REPAIR_OUTCOMES_MAX) {
+    const oldest = unknownRunVerdicts.keys().next().value;
+    /* v8 ignore next 2 -- size > MAX (>= 1) guarantees a first key exists */
+    if (oldest === undefined)
+      break;
+    unknownRunVerdicts.delete(oldest);
+  }
+  return false;
+}
+
 function markRepairOutcome(runId: string, outcome: RepairOutcome) {
   repairOutcomes.delete(runId);
   repairOutcomes.set(runId, outcome);
@@ -209,6 +237,7 @@ export function resetRunProjection(runId: string) {
   repairOutcomes.delete(runId);
   previewGiveUpReasons.delete(runId);
   previewFailureStreaks.delete(runId);
+  unknownRunVerdicts.delete(runId);
 }
 
 /**
@@ -262,6 +291,8 @@ async function projectRunForLivePreview(
   if (repairOutcomes.get(runId) === "failed")
     return null;
   const cached = liveProjectionCache.get(runId) ?? null;
+  if (!cached && unknownRunVerdicts.has(runId) && suppressUnknownRun(runId))
+    return null;
   const since = cached?.projector.lastSequence ?? -1;
   let events: Awaited<ReturnType<typeof readRunEvents>>;
   try {
@@ -277,13 +308,25 @@ async function projectRunForLivePreview(
     // claim this client is behind on a run that does not exist. An explicit
     // reset re-opens the run if it ever becomes real.
     if (isUnknownRunError(error)) {
-      markRepairOutcome(runId, "failed");
+      // A newly created run can be queued behind the one still executing; the
+      // agent answers "not known/active" until it actually starts. That is a
+      // race, not a retired run — permanently failing it kept the run's live
+      // preview empty for its whole life. Only a run whose events were already
+      // read is declared gone; a never-seen run is re-asked after a cooldown.
+      if (cached) {
+        markRepairOutcome(runId, "failed");
+      }
+      else {
+        unknownRunVerdicts.delete(runId);
+        suppressUnknownRun(runId);
+      }
       return null;
     }
     throw error;
   }
   if (!shouldApply())
     return null;
+  unknownRunVerdicts.delete(runId);
 
   // A reset (or LRU eviction) during the IPC read invalidates its cursor.
   // Never ingest that tail into a new empty projector: its prefix would be

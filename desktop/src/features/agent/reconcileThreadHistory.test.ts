@@ -207,6 +207,42 @@ it("keeps older rows when a complete tail page carries only newer history", () =
   expect(result.messages.map(item => item.id)).toEqual(["u1", "a1", "u2", "a2"]);
 });
 
+it("does not duplicate a live reply across repeated divider-first reloads", () => {
+  const question = message("u1", { role: "user", runId: "run-1", createdAt: "2026-01-01T00:00:00Z" });
+  const streaming = message("pending_live", {
+    runId: "run-1",
+    status: "streaming",
+    content: "",
+    createdAt: "2026-01-01T00:00:05Z",
+  });
+  const divider = message("m_checkpoint_1", {
+    content: "",
+    createdAt: "2026-01-01T00:10:00Z",
+    segments: [{ id: "seg_cp_1", kind: "compaction", checkpointId: "cp-1" }],
+  });
+  const pageLive = message("stream_run-1", { ...streaming });
+
+  const first = reconcileThreadHistory(
+    [question, streaming],
+    [divider, pageLive],
+    [question, streaming],
+    true,
+    false,
+    true,
+  );
+  expect(first.messages.map(item => item.id)).toEqual(["u1", "pending_live", "m_checkpoint_1"]);
+
+  const second = reconcileThreadHistory(
+    first.messages,
+    [divider, pageLive],
+    first.messages,
+    true,
+    false,
+    true,
+  );
+  expect(second.messages.map(item => item.id)).toEqual(["u1", "m_checkpoint_1", "pending_live"]);
+});
+
 it("keeps a live bubble below a truncated page's newest rows", () => {
   const question = message("u1", { role: "user", runId: "run-1", createdAt: "2026-01-01T00:00:00Z" });
   const reply = message("a1", { runId: "run-1", createdAt: "2026-01-01T00:00:05Z" });
