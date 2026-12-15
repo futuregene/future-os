@@ -183,9 +183,11 @@ export function ModelsPage({
                     value={selectedDefault}
                     wrapperClassName="min-w-56"
                   >
-                    {selectedDefault ? null : (
-                      <option value="">{t("models.defaultModel.placeholder")}</option>
-                    )}
+                    {selectedDefault
+                      ? null
+                      : (
+                          <option value="">{t("models.defaultModel.placeholder")}</option>
+                        )}
                     {defaultOptions.map(model => (
                       <option key={modelKey(model)} value={modelKey(model)}>
                         {model.label}
