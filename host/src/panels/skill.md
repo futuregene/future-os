@@ -1,5 +1,5 @@
 ---
-version: 1.1.0
+version: 1.2.0
 name: future-panel
 description: >
   Create or change a FutureOS panel: a small local app made of HTML/JS plus an
@@ -73,10 +73,10 @@ for a browser.
    It checks the manifest, fetches the entry page, imports the backend and calls
    its `GET /api/__health`. Non-zero exit means it is not done. Read the error,
    fix it, run it again.
-6. **Hand it over** in one or two sentences: the desktop entry is at the top
-   left (面板 / Panels), the panel's title, and that editing a file and pressing
-   reload in the panel's own toolbar picks the change up. Do not ask the user to
-   restart the app.
+6. **Hand it over** in one or two sentences: the desktop entry is in the left
+   rail, under 定时任务 and above 远程 (面板 / Panels), the panel's title, and
+   that editing a file and pressing reload in the panel's own toolbar picks the
+   change up. Do not ask the user to restart the app.
 
 ## Backend contract (`server.ts`)
 
@@ -111,6 +111,24 @@ export function health() {
 
 - A handler returns an object or array (JSON 200), a string (text/plain), a
   `Buffer`, or a `Response` for full control.
+- **Cache slow reads in the route, not in the handler.** A route entry may be
+  `{ handler, cacheMs, staleMs, cacheKey }`: for `cacheMs` the runtime serves the
+  rendered bytes without calling `handler`; for the following `staleMs` it
+  serves the stale response immediately and refreshes in the background
+  (single-flight — concurrent requests share one refresh); `cacheKey` defaults
+  to method + path + query. A handler reload drops that panel's cache. The
+  response says `X-Panel-Cache: hit|stale|miss|refresh`, and
+  `x-panel-refresh: 1` on the request forces a refresh.
+
+  ```ts
+  export const routes = {
+    "GET /overview": {
+      handler: (req: Request) => expensiveRead(req),
+      cacheMs: 45_000,
+      staleMs: 120_000,
+    },
+  };
+  ```
 - Throw to fail: an exception becomes a 500 for that request only. The service
   and the other panels stay up.
 - Use `req.dataDir` for anything persistent. Files stay with the panel and are
@@ -138,6 +156,30 @@ export function health() {
   only looks like a web page that escaped its app.
 - `prefers-reduced-motion` is honoured by the app's own chrome — respect it in
   animation too (drop particle counts or stop the animation).
+
+## Requests from the Modify composer
+
+The user can click 修改 on a panel card (or the panel toolbar), pick elements
+inside the page, leave a comment on each, and send them together. Such a
+message looks like:
+
+```
+请修改面板「系统资源」（system-monitor）：
+
+1. 关于元素 `main > section.card-cpu`（文字：CPU 18%）：
+这张卡片太高了，会压到下面的磁盘
+2. 关于元素 `section.card-net > header`（文字：网络）：
+加上下行和上行的峰值标记
+3. 整体：
+整体再紧凑一点
+```
+
+Treat every numbered item as one requested change: find the element that the
+CSS selector names in the panel's `index.html` / `app.js` / `style.css`, make
+the smallest change that satisfies that comment, apply the general request
+separately, then run `future panel check <id>`. Selectors come from the live DOM
+(including classes added by `app.js`), so search both the markup and the script
+that renders it. Never rewrite the whole panel when a comment names one element.
 
 ## What a good panel looks like
 
