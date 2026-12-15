@@ -311,13 +311,17 @@ fn reclaim_returns_freed_pages_and_honours_both_budgets() {
 fn a_non_busy_transaction_failure_is_returned_instead_of_retried() {
     let dir = tempfile::tempdir().unwrap();
     let db = Database::open(&dir.path().join("agent.db")).unwrap();
-    let started = std::time::Instant::now();
+    let retries = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let recorded = retries.clone();
     let error = db
-        .call(|connection| {
+        .call(move |connection| {
             // An open write transaction makes the second BEGIN fail with a
             // plain SQLite error, which is not a busy condition.
             let first = super::begin_write_transaction(connection)?;
-            let error = match super::begin_write_transaction(connection) {
+            let error = match super::transactions::begin_write_transaction_observing_retries(
+                connection,
+                |delay| recorded.lock().unwrap().push(delay),
+            ) {
                 Ok(_) => panic!("a second BEGIN IMMEDIATE cannot succeed"),
                 Err(error) => error,
             };
@@ -326,8 +330,9 @@ fn a_non_busy_transaction_failure_is_returned_instead_of_retried() {
         })
         .unwrap();
     assert!(error.contains("begin immediate transaction"), "{error}");
+    let retries = retries.lock().unwrap();
     assert!(
-        started.elapsed() < Duration::from_millis(20),
-        "a non-busy failure must not go through the retry ladder"
+        retries.is_empty(),
+        "a non-busy failure must not go through the retry ladder: {retries:?}"
     );
 }
