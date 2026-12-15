@@ -6433,6 +6433,9 @@ mod tests {
         let mut loop_ = Loop::new(provider, "mock")
             .with_tools(vec![echo_tool()])
             .with_config(config);
+        // This test pins the sequential interrupt path: the first tool's
+        // after-hook raises interrupt before the next call starts.
+        loop_.parallel_tools = false;
         loop_.interrupt_flag = flag;
         let (_, messages) = loop_
             .run_streaming_with_messages(
@@ -6485,6 +6488,9 @@ mod tests {
         let mut loop_ = Loop::new(provider, "mock")
             .with_tools(vec![echo_tool()])
             .with_config(config);
+        // Sequential path: interrupt raised during the first tool skips the
+        // second and persists its placeholder.
+        loop_.parallel_tools = false;
         loop_.interrupt_flag = flag;
         let saved = Arc::new(parking_lot::Mutex::new(Vec::new()));
         let collect = {

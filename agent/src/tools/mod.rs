@@ -990,6 +990,13 @@ fn active_workspace() -> Result<PathBuf> {
     Ok(std::env::current_dir()?)
 }
 
+/// Workspace used to resolve path-taking tool arguments for concurrency
+/// conflict detection. Falls back to an empty path when the process cwd is
+/// unavailable, which simply skips conflict detection for that call.
+pub(crate) fn active_tool_workspace() -> PathBuf {
+    active_workspace().unwrap_or_default()
+}
+
 fn ensure_workspace_access(_workspace: &Path, path: &Path) -> Result<()> {
     if TOOL_SCOPE.try_with(|_| ()).is_err() {
         return Ok(());
