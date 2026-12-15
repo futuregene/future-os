@@ -51,7 +51,7 @@ import {
   workspaces,
 } from "./data";
 import { emit } from "./event";
-import { panelsOpenUrl, panelsSnapshot } from "./panels";
+import { panelsEnabled, panelsOpenUrl, panelsSetupStatus, panelsSnapshot } from "./panels";
 import { replayPage, replayState, sessionEntries, streamRemoteRun } from "./remoteStream";
 import { quotedPrompt } from "./replyQuote";
 
@@ -84,7 +84,7 @@ function saveFusionSettings(patch: FusionSettingsPatch) {
   void emit("app_settings_changed");
   return fusionSettings;
 }
-let settings: typeof appSettings = { ...appSettings };
+let settings: typeof appSettings = { ...appSettings, panelsEnabled: panelsEnabled() };
 
 /**
  * Threads the harness has put into a *running* state.
@@ -1938,6 +1938,7 @@ const handlers: Record<string, (args: any) => unknown> = {
   panels_list: () => panelsSnapshot(),
   panels_open: args => panelsOpenUrl(args),
   panels_set_pinned: () => null,
+  panels_move: () => null,
   panels_restart: () => ({ url: "http://127.0.0.1:4321", port: 4321 }),
   panels_doctor: () => ({
     root: `${HOME}/.future/panels`,
@@ -1947,6 +1948,8 @@ const handlers: Record<string, (args: any) => unknown> = {
     server: { url: "http://127.0.0.1:4321", port: 4321 },
     log: `${HOME}/.future/panels/logs/panel-host.log`,
   }),
+  panels_setup_status: args => panelsSetupStatus(Boolean(args?.enabled)),
+  panels_apply_enabled: args => panelsSetupStatus(Boolean(args?.enabled)),
 
   // ── Settings pages ─────────────────────────────────────────────────────
   clear_app_data: () => null,

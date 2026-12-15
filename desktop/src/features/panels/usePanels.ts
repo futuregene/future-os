@@ -22,9 +22,9 @@ export interface PanelsState {
   reload: () => void;
 }
 
-export function usePanels(): PanelsState {
+export function usePanels(enabled: boolean): PanelsState {
   const [snapshot, setSnapshot] = useState<PanelsSnapshot | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(enabled);
   const [error, setError] = useState<string | null>(null);
   const aliveRef = useRef(true);
   const inFlightRef = useRef(false);
@@ -56,6 +56,16 @@ export function usePanels(): PanelsState {
 
   useEffect(() => {
     aliveRef.current = true;
+    if (!enabled) {
+      // Panels are off: no scan, no poll, and nothing stale left on screen.
+      setSnapshot(null);
+      setError(null);
+      setLoading(false);
+      return () => {
+        aliveRef.current = false;
+      };
+    }
+    setLoading(true);
     void load();
     const timer = window.setInterval(() => void load(), POLL_MS);
     const onFocus = () => void load();
@@ -65,7 +75,7 @@ export function usePanels(): PanelsState {
       window.clearInterval(timer);
       window.removeEventListener("focus", onFocus);
     };
-  }, [load]);
+  }, [enabled, load]);
 
   return { snapshot, loading, error, reload: () => void load() };
 }

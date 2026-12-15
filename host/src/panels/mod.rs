@@ -1,12 +1,14 @@
 //! Panels: small local apps made of HTML/JS and an optional TypeScript backend.
 //!
-//! One Python-free service hosts every panel on one loopback port; the part in
+//! One TypeScript service hosts every panel on one loopback port; the part in
 //! this module is discovery, scaffolding and the supervisor. The HTTP runtime and
 //! its contract are documented in `runtime/main.ts` and `docs/guide/panels.md`.
 
+pub mod defaults;
 pub mod manifest;
 pub mod runtime;
 pub mod server;
+pub mod setup;
 pub mod skill;
 pub mod state;
 
@@ -85,6 +87,15 @@ pub fn set_pinned(id: &str, pinned: bool) -> Result<(), String> {
         return Err(format!("invalid panel id {id:?}"));
     }
     state::set_pinned(&manifest::root(), id, pinned).map_err(|error| error.to_string())
+}
+
+/// Move a panel by drag-and-drop. `pinned` is the target group and `index` the
+/// insertion point in that group; crossing groups flips the pin state.
+pub fn move_panel(id: &str, pinned: bool, index: usize) -> Result<(), String> {
+    if !valid_id(id) {
+        return Err(format!("invalid panel id {id:?}"));
+    }
+    state::move_panel(&manifest::root(), id, pinned, index).map_err(|error| error.to_string())
 }
 
 fn write(path: &Path, contents: &str) -> Result<(), String> {

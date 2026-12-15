@@ -273,6 +273,7 @@ mod tests {
         assert!(listed.contains("bellOnComplete = true"), "{listed}");
         assert!(listed.contains("titleLanguage = en"), "{listed}");
         assert!(listed.contains("hiddenModels = []"), "{listed}");
+        assert!(listed.contains("panelsEnabled = false"), "{listed}");
         // Reading reports the defaults; it must not create the database.
         assert!(!home.db().exists());
     }

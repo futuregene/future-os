@@ -1,13 +1,14 @@
 ---
-version: 1.0.0
+version: 1.2.0
 name: future-panel
 description: >
   Create or change a FutureOS panel: a small local app made of HTML/JS plus an
   optional TypeScript backend, hosted with every other panel on one loopback
-  service and opened from the desktop's top-left Panels entry. Use when the user
-  says "创建一个 xxx 的面板", "做个面板/看板/小工具", "把它做成面板", "把这个数据做成面板",
-  "create a panel for …", or asks to fix a panel that will not open. Also covers
-  changing an existing panel's layout or backend.
+  service and opened from the desktop's left rail (面板 / Panels, under 定时任务).
+  Panels are off until enabled in Settings. Use when the user says "创建一个 xxx 的面板",
+  "做个面板/看板/小工具", "把它做成面板", "把这个数据做成面板", "create a panel for …",
+  or asks to fix a panel that will not open. Also covers changing an existing panel's
+  layout or backend.
 category: tools
 allowed-tools: Bash(future:*)
 ---
@@ -18,6 +19,22 @@ A panel is a directory under `~/.future/panels/<id>/`: a `panel.json`, an
 `index.html`, its assets, and an optional `server.ts`. The desktop lists it and
 opens it inside the app; the CLI validates it. Nothing else is involved — no
 build step, no packaging, no registration.
+
+**Panels are off by default.** They are turned on in 设置 → 面板 (Settings →
+Panels), which installs this skill, the starter panels and checks for a
+TypeScript runtime. If the feature is off (the entry is missing and
+`future panel list` shows no panels), tell the user to enable it there — do not
+write panel files the desktop will not show.
+
+**Check the runtime before writing a backend.**
+
+```bash
+future panel doctor
+```
+
+If it reports no Node.js 22.6+ or Bun, every backend panel will fail. Ask the
+user before installing anything system-wide, then install Node.js 22.6+ (or Bun)
+and re-run `future panel doctor`. Never install a runtime silently.
 
 Every panel shares **one** loopback service that the desktop supervises. Each
 panel is one path prefix on that one port:
@@ -56,10 +73,10 @@ for a browser.
    It checks the manifest, fetches the entry page, imports the backend and calls
    its `GET /api/__health`. Non-zero exit means it is not done. Read the error,
    fix it, run it again.
-6. **Hand it over** in one or two sentences: the desktop entry is at the top
-   left (面板 / Panels), the panel's title, and that editing a file and pressing
-   reload in the panel's own toolbar picks the change up. Do not ask the user to
-   restart the app.
+6. **Hand it over** in one or two sentences: the desktop entry is in the left
+   rail, under 定时任务 and above 远程 (面板 / Panels), the panel's title, and
+   that editing a file and pressing reload in the panel's own toolbar picks the
+   change up. Do not ask the user to restart the app.
 
 ## Backend contract (`server.ts`)
 
@@ -94,6 +111,24 @@ export function health() {
 
 - A handler returns an object or array (JSON 200), a string (text/plain), a
   `Buffer`, or a `Response` for full control.
+- **Cache slow reads in the route, not in the handler.** A route entry may be
+  `{ handler, cacheMs, staleMs, cacheKey }`: for `cacheMs` the runtime serves the
+  rendered bytes without calling `handler`; for the following `staleMs` it
+  serves the stale response immediately and refreshes in the background
+  (single-flight — concurrent requests share one refresh); `cacheKey` defaults
+  to method + path + query. A handler reload drops that panel's cache. The
+  response says `X-Panel-Cache: hit|stale|miss|refresh`, and
+  `x-panel-refresh: 1` on the request forces a refresh.
+
+  ```ts
+  export const routes = {
+    "GET /overview": {
+      handler: (req: Request) => expensiveRead(req),
+      cacheMs: 45_000,
+      staleMs: 120_000,
+    },
+  };
+  ```
 - Throw to fail: an exception becomes a 500 for that request only. The service
   and the other panels stay up.
 - Use `req.dataDir` for anything persistent. Files stay with the panel and are
@@ -122,6 +157,30 @@ export function health() {
 - `prefers-reduced-motion` is honoured by the app's own chrome — respect it in
   animation too (drop particle counts or stop the animation).
 
+## Requests from the Modify composer
+
+The user can click 修改 on a panel card (or the panel toolbar), pick elements
+inside the page, leave a comment on each, and send them together. Such a
+message looks like:
+
+```
+请修改面板「系统资源」（system-monitor）：
+
+1. 关于元素 `main > section.card-cpu`（文字：CPU 18%）：
+这张卡片太高了，会压到下面的磁盘
+2. 关于元素 `section.card-net > header`（文字：网络）：
+加上下行和上行的峰值标记
+3. 整体：
+整体再紧凑一点
+```
+
+Treat every numbered item as one requested change: find the element that the
+CSS selector names in the panel's `index.html` / `app.js` / `style.css`, make
+the smallest change that satisfies that comment, apply the general request
+separately, then run `future panel check <id>`. Selectors come from the live DOM
+(including classes added by `app.js`), so search both the markup and the script
+that renders it. Never rewrite the whole panel when a comment names one element.
+
 ## What a good panel looks like
 
 The bar is "a small tool I would leave on a second monitor", not "a demo":
@@ -137,10 +196,10 @@ The bar is "a small tool I would leave on a second monitor", not "a demo":
 - No emoji, no gradients for their own sake, no fake data presented as real. If
   a value is unavailable, say so.
 
-Three installed panels are worth copying from:
-`system-monitor` (polling backend, per-core bars, one SVG sparkline),
-`trade-os` (psql through a short-lived process, cached response, a legend for
-direction colours), `nebula` (no backend at all, canvas animation).
+Two starter panels are installed when the user enables panels, and are worth
+copying from: `system-monitor` (polling backend, per-core bars, CPU/memory/GPU
+disk/network cards) and `token-usage` (reads a local SQLite file through
+`node:sqlite`, cached for 45 s, daily stacked bars and leaderboards).
 
 ## Data sources
 
@@ -148,9 +207,10 @@ direction colours), `nebula` (no backend at all, canvas animation).
   `child_process` with a timeout. The desktop launches the service with a short
   PATH, so probe absolute paths (`/opt/homebrew/bin/...`, `/usr/bin/...`) and
   fall back to `PATH`.
-- **A local database**: `psql`, `sqlite3` and friends are fine through
-  `execFile` with a timeout; keep queries bounded and cache the result (30–60 s)
-  so opening the panel does not hammer the database.
+- **A local database**: `node:sqlite` (`DatabaseSync`, read-only) on Node, or
+  `bun:sqlite`, or `psql` / `sqlite3` through `execFile` with a timeout. Keep
+  queries bounded and cache the result (30–60 s) so opening the panel does not
+  hammer the database.
 - **The network**: only from the backend (`fetch`), never from the panel page,
   and say in the panel where the data comes from. Cache it.
 
@@ -161,7 +221,8 @@ direction colours), `nebula` (no backend at all, canvas animation).
 2. `future panel check <id>` — which step fails: entry, backend import, health?
 3. `future panel logs --lines 50` — the backend's exception and its stack.
 4. `future panel doctor` — no Node/Bun found is the one failure that stops every
-   backend; the panel page shows the same message.
+   backend; the panel page shows the same message. Tell the user to install
+   Node.js 22.6+ or Bun (asking first) or to enable panels in Settings.
 5. Still stuck after a backend change: `future panel open <id>` starts a fresh
    service and prints a URL to try in a browser.
 
@@ -175,3 +236,5 @@ direction colours), `nebula` (no backend at all, canvas animation).
 - Do not move a panel's data out of `data/`, and do not delete a panel the user
   did not ask to remove (`future panel rm <id> --yes`).
 - Every user-visible string follows the language the user is speaking.
+- Do not enable or disable panels on the user's behalf (no editing settings
+  files to flip the switch); the setting belongs to them.

@@ -52,6 +52,11 @@ export function setPanelPinned(id: string, pinned: boolean): Promise<void> {
   return invokeCommand<void>("panels_set_pinned", { id, pinned });
 }
 
+/** Move a card to `index` inside the pinned or unpinned group (flips pin on crossing). */
+export function movePanel(id: string, pinned: boolean, index: number): Promise<void> {
+  return invokeCommand<void>("panels_move", { id, pinned, index });
+}
+
 export function restartPanels(): Promise<{ url: string; port: number }> {
   return invokeCommand<{ url: string; port: number }>("panels_restart");
 }
@@ -60,20 +65,35 @@ export function panelDoctor(): Promise<PanelsDoctor> {
   return invokeCommand<PanelsDoctor>("panels_doctor");
 }
 
+/** What enabling panels has put on disk, without starting the service. */
+export interface PanelsSetupStatus {
+  enabled: boolean;
+  runtime?: { kind: string; program: string; version: string } | null;
+  runtimeError?: string | null;
+  skillInstalled: boolean;
+  panels: number;
+  defaultsInstalled: string[];
+}
+
+export function panelsSetupStatus(enabled: boolean): Promise<PanelsSetupStatus> {
+  return invokeCommand<PanelsSetupStatus>("panels_setup_status", { enabled });
+}
+
 /**
- * Pinned first (newest pin first), then by most recently opened, then by title.
- * The backend returns the filesystem's order; this is the order a reader
- * expects and it must be stable across a re-scan.
+ * Apply the panels switch on disk: enabling installs the skill and the starter
+ * panels, disabling stops the service and removes the skill.
+ */
+export function applyPanelsEnabled(enabled: boolean): Promise<PanelsSetupStatus> {
+  return invokeCommand<PanelsSetupStatus>("panels_apply_enabled", { enabled });
+}
+
+/**
+ * The supervisor already returns cards in the saved order (pinned first, then
+ * the dragged order). Keep that order and only repair a snapshot whose pinned
+ * flag disagrees with its position — sorting again here would erase a drag.
  */
 export function orderPanels(panels: PanelSummary[]): PanelSummary[] {
-  return [...panels].sort((a, b) => {
-    if (a.pinned !== b.pinned)
-      return a.pinned ? -1 : 1;
-    const opened = (b.lastOpened ?? 0) - (a.lastOpened ?? 0);
-    if (opened !== 0)
-      return opened;
-    return a.title.localeCompare(b.title);
-  });
+  return [...panels.filter(panel => panel.pinned), ...panels.filter(panel => !panel.pinned)];
 }
 
 export function matchPanels(panels: PanelSummary[], query: string): PanelSummary[] {

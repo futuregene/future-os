@@ -98,6 +98,12 @@ export interface AppSettings {
    * fence exists.
    */
   choiceCards: boolean;
+  /**
+   * Local panels: the left-rail entry, the `future-panel` skill and the starter
+   * panels. **Off by default** — turning it on installs the skill and the
+   * starter panels, and checks for a TypeScript runtime.
+   */
+  panelsEnabled: boolean;
 }
 
 /** Fallback used before the persisted settings load. */
@@ -122,6 +128,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   communityEdition: false,
   skillRecommend: false,
   choiceCards: true,
+  panelsEnabled: false,
 };
 
 export async function getAppSettings() {
@@ -149,6 +156,7 @@ export async function updateAppSettings(input: {
   communityEdition?: boolean;
   skillRecommend?: boolean;
   choiceCards?: boolean;
+  panelsEnabled?: boolean;
 }) {
   return invokeCommand<AppSettings>("update_app_settings", { input });
 }

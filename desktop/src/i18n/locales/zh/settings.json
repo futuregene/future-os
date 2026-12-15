@@ -240,7 +240,8 @@
       "permission": "权限",
       "reply": "回复",
       "storage": "存储",
-      "skills": "技能"
+      "skills": "技能",
+      "panels": "面板"
     },
     "search": "搜索设置",
     "searchPlaceholder": "搜索设置",
@@ -524,5 +525,34 @@
   },
   "alerts": {
     "section": "提示"
+  },
+  "panels": {
+    "title": "本地面板",
+    "description": "面板就像给 FutureOS 加的小仪表盘：把平时要反复查看的信息放到一页里，从左侧栏一点就能看到，也可以让 Agent 帮你做新的。开启后会附送两个现成面板：系统资源、Token 消耗。",
+    "statusTitle": "面板状态",
+    "loading": "正在读取状态…",
+    "error": "面板设置没有生效：{{message}}",
+    "runtime": {
+      "present": "{{kind}} {{version}}",
+      "missing": "还没装好运行面板所需的小工具",
+      "missingDescription": "缺少 Node.js 22.6+ 或 Bun；点右边的按钮，让 Agent 帮你装上并检查一遍。",
+      "install": "新建对话安装",
+      "program": "位置：{{program}}"
+    },
+    "skill": {
+      "title": "future-panel 技能",
+      "installed": "已安装：Agent 可以创建和修改面板",
+      "missing": "未安装"
+    },
+    "starters": {
+      "title": "默认面板",
+      "installed": "已安装 {{installed}} / {{total}} 个默认面板 · 共 {{count}} 个面板"
+    },
+    "recheck": {
+      "title": "重新检测",
+      "description": "重新检查小工具、技能和面板是不是都就绪",
+      "action": "重新检测",
+      "busy": "正在处理…"
+    }
   }
 }

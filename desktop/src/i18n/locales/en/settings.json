@@ -240,7 +240,8 @@
       "permission": "Permissions",
       "reply": "Replies",
       "storage": "Storage",
-      "skills": "Skills"
+      "skills": "Skills",
+      "panels": "Panels"
     },
     "search": "Search settings",
     "searchPlaceholder": "Search settings",
@@ -527,5 +528,34 @@
   },
   "alerts": {
     "section": "Alerts"
+  },
+  "panels": {
+    "title": "Local panels",
+    "description": "Panels are little dashboards for FutureOS: put the things you keep checking — how busy the computer is, how much you have used — on one page and open it from the left rail. You can also ask the agent to build new ones. Turning this on includes two ready-made panels: System resources and Token usage.",
+    "statusTitle": "Panels status",
+    "loading": "Reading status…",
+    "error": "The panels setting did not take effect: {{message}}",
+    "runtime": {
+      "present": "{{kind}} {{version}}",
+      "missing": "The helper that runs panels is not installed yet",
+      "missingDescription": "Node.js 22.6+ or Bun is missing; use the button on the right and the agent will install it and check the setup.",
+      "install": "Install in a new chat",
+      "program": "Location: {{program}}"
+    },
+    "skill": {
+      "title": "future-panel skill",
+      "installed": "Installed: the agent can create and edit panels",
+      "missing": "Not installed"
+    },
+    "starters": {
+      "title": "Starter panels",
+      "installed": "{{installed}} / {{total}} starter panels · {{count}} panels in total"
+    },
+    "recheck": {
+      "title": "Recheck",
+      "description": "Check again that the helper, the skill and the panels are all ready",
+      "action": "Recheck",
+      "busy": "Working…"
+    }
   }
 }

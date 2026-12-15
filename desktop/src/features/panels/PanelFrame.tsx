@@ -1,6 +1,6 @@
 import type { PanelSummary } from "./panelsClient";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { ExternalLink, Maximize2, Minimize2, RefreshCw, X } from "lucide-react";
+import { ExternalLink, Maximize2, Minimize2, Pencil, RefreshCw, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "../../components/ui/Button";
@@ -12,6 +12,22 @@ import { openPanel } from "./panelsClient";
 interface PanelFrameProps {
   panel: PanelSummary;
   onBack: () => void;
+  /** Open straight into the in-page modification composer (from a card's 「修改」). */
+  initialModify?: boolean;
+  /** Send the collected change requests to the agent as one message. */
+  onSendModify: (prompt: string) => void;
+}
+
+interface SelectedElement {
+  selector: string;
+  text: string;
+}
+
+interface PanelAnnotation {
+  /** Empty for a general request that is not anchored to one element. */
+  selector: string;
+  text: string;
+  comment: string;
 }
 
 /**
@@ -34,8 +50,14 @@ interface PanelFrameProps {
  * document is never remounted — only the wrapper's class changes — so a panel
  * keeps its scroll position and its running work. `Esc` leaves, which is the
  * key a reader reaches for; leaving the panel leaves fullscreen with it.
+ *
+ * Modification is done in place: the injected panel runtime puts an element
+ * picker inside the iframe on request, the composer stays down here (the app's
+ * own DOM, not inside the sandbox), and every picked element crosses origins as
+ * a `postMessage` descriptor. The reader ends up with one message listing every
+ * annotated element and every general request.
  */
-export function PanelFrame({ panel, onBack }: PanelFrameProps) {
+export function PanelFrame({ panel, onBack, initialModify = false, onSendModify }: PanelFrameProps) {
   const { t } = useTranslation("panels");
   const theme = useResolvedTheme();
   const [url, setUrl] = useState<string | null>(null);
@@ -43,6 +65,12 @@ export function PanelFrame({ panel, onBack }: PanelFrameProps) {
   const [nonce, setNonce] = useState(0);
   const [loaded, setLoaded] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
+  const [modifyOpen, setModifyOpen] = useState(initialModify);
+  const [selected, setSelected] = useState<SelectedElement | null>(null);
+  const [annotations, setAnnotations] = useState<PanelAnnotation[]>([]);
+  const [draft, setDraft] = useState("");
+  const iframeRef = useRef<HTMLIFrameElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
   /**
    * Whether *we* put the window into native fullscreen. A reader who was
    * already fullscreen (the macOS green button) must be left there when they
@@ -68,6 +96,60 @@ export function PanelFrame({ panel, onBack }: PanelFrameProps) {
       alive = false;
     };
   }, [panel.id, theme, nonce]);
+
+  const postToFrame = useCallback((message: unknown) => {
+    const frame = iframeRef.current;
+    if (!frame?.contentWindow || !url)
+      return;
+    let targetOrigin = "*";
+    try {
+      targetOrigin = new URL(url).origin;
+    }
+    catch {
+      // keep the wildcard for an unparseable URL
+    }
+    frame.contentWindow.postMessage(message, targetOrigin);
+  }, [url]);
+
+  // Element picks arrive from the panel's injected runtime. Only the panel's
+  // own frame and origin are accepted, so another window cannot forge one.
+  useEffect(() => {
+    if (!modifyOpen)
+      return;
+    const onMessage = (event: MessageEvent) => {
+      const frame = iframeRef.current;
+      if (!frame || event.source !== frame.contentWindow)
+        return;
+      if (url) {
+        try {
+          if (new URL(url).origin !== event.origin)
+            return;
+        }
+        catch {
+          return;
+        }
+      }
+      const data = event.data as { type?: unknown; selector?: unknown; text?: unknown } | null;
+      if (data?.type !== "future-panel:element" || typeof data.selector !== "string")
+        return;
+      setSelected({ selector: data.selector, text: typeof data.text === "string" ? data.text : "" });
+      setDraft("");
+      window.requestAnimationFrame(() => textareaRef.current?.focus());
+    };
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, [modifyOpen, url]);
+
+  // Tell the iframe when it is in annotation mode, and tell it again after a
+  // reload: the runtime script is re-created with the document.
+  useEffect(() => {
+    if (!modifyOpen || !loaded)
+      return;
+    postToFrame({ type: "future-panel:annotate", enabled: true });
+    return () => {
+      postToFrame({ type: "future-panel:annotate", enabled: false });
+    };
+  }, [modifyOpen, loaded, url, nonce, postToFrame]);
 
   const leaveFullscreen = useCallback(() => {
     setFullscreen(false);
@@ -114,6 +196,60 @@ export function PanelFrame({ panel, onBack }: PanelFrameProps) {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [fullscreen, leaveFullscreen]);
 
+  const closeModify = useCallback(() => {
+    setModifyOpen(false);
+    setSelected(null);
+    setAnnotations([]);
+    setDraft("");
+  }, []);
+
+  const clearSelection = () => {
+    setSelected(null);
+    postToFrame({ type: "future-panel:clear-selection" });
+  };
+
+  function commitDraft() {
+    const comment = draft.trim();
+    if (!comment)
+      return;
+    setAnnotations(list => [
+      ...list,
+      selected
+        ? { selector: selected.selector, text: selected.text, comment }
+        : { selector: "", text: "", comment },
+    ]);
+    setDraft("");
+    clearSelection();
+  }
+
+  function sendModify() {
+    const comment = draft.trim();
+    const items: PanelAnnotation[] = comment
+      ? [
+          ...annotations,
+          selected
+            ? { selector: selected.selector, text: selected.text, comment }
+            : { selector: "", text: "", comment },
+        ]
+      : annotations;
+    if (items.length === 0)
+      return;
+    const lines = [t("modifyPromptTitle", { title: panel.title, id: panel.id })];
+    items.forEach((item, index) => {
+      lines.push("");
+      if (item.selector) {
+        const hint = item.text ? t("modifyElementText", { text: item.text }) : "";
+        lines.push(`${index + 1}. ${t("modifyElementLine", { selector: item.selector, hint })}`);
+      }
+      else {
+        lines.push(`${index + 1}. ${t("modifyGeneralLine")}`);
+      }
+      lines.push(item.comment);
+    });
+    closeModify();
+    onSendModify(lines.join("\n"));
+  }
+
   const back = () => {
     leaveFullscreen();
     onBack();
@@ -138,6 +274,21 @@ export function PanelFrame({ panel, onBack }: PanelFrameProps) {
             ? <p className="truncate text-xs text-ink-muted">{panel.description}</p>
             : null}
         </div>
+        <Button
+          aria-label={t("modify")}
+          leftIcon={<Pencil className="size-3.5" />}
+          size="xs"
+          title={t("modifyNamed", { title: panel.title })}
+          variant={modifyOpen ? "primary" : "ghost"}
+          onClick={() => {
+            if (modifyOpen)
+              closeModify();
+            else
+              setModifyOpen(true);
+          }}
+        >
+          {t("modify")}
+        </Button>
         <Button
           aria-label={t("reload")}
           size="xs"
@@ -194,15 +345,99 @@ export function PanelFrame({ panel, onBack }: PanelFrameProps) {
         {url && !error
           ? (
               <iframe
-                key={url}
                 allow="clipboard-read; clipboard-write"
                 className="size-full border-0 bg-surface"
                 data-testid="panel-frame"
+                key={url}
                 onLoad={() => setLoaded(true)}
+                ref={iframeRef}
                 sandbox="allow-scripts allow-same-origin allow-forms allow-modals allow-downloads allow-popups"
                 src={url}
                 title={panel.title}
               />
+            )
+          : null}
+        {modifyOpen && !error
+          ? (
+              <div className="pointer-events-none absolute inset-x-0 bottom-0 z-20 flex justify-center p-3">
+                <div
+                  className="pointer-events-auto w-full max-w-3xl rounded-xl border border-line bg-surface/95 p-3 shadow-lg backdrop-blur-sm"
+                  data-testid="panel-modify-panel"
+                >
+                  <div className="flex items-start gap-2">
+                    <p className="min-w-0 flex-1 text-xs text-ink-muted">{t("annotateHint")}</p>
+                    <Button aria-label={t("annotateClose")} size="xs" variant="ghost" onClick={closeModify}>
+                      <X className="size-3.5" />
+                    </Button>
+                  </div>
+                  {selected
+                    ? (
+                        <div className="mt-2 flex items-center gap-2 rounded-md border border-info-line bg-accent-soft px-2 py-1 text-[11px] text-accent" data-testid="panel-annotation-selection">
+                          <span className="min-w-0 flex-1 truncate" title={selected.selector}>
+                            {t("annotateSelected", { selector: selected.selector })}
+                          </span>
+                          <button
+                            className="shrink-0 font-medium underline-offset-2 hover:underline"
+                            onClick={clearSelection}
+                            type="button"
+                          >
+                            {t("annotateClearSelection")}
+                          </button>
+                        </div>
+                      )
+                    : null}
+                  {annotations.length > 0
+                    ? (
+                        <ul className="mt-2 max-h-28 space-y-1 overflow-y-auto" data-testid="panel-annotation-list">
+                          {annotations.map((item, index) => (
+                            <li
+                              className="flex items-start gap-2 rounded-md border border-line-soft bg-surface-subtle px-2 py-1 text-[11px]"
+                              data-testid="panel-annotation"
+                              key={`${item.selector}-${index}`}
+                            >
+                              <span className="min-w-0 flex-1">
+                                <span className="block truncate font-medium text-ink-soft" title={item.selector}>
+                                  {item.selector || t("annotateGeneralLabel")}
+                                </span>
+                                <span className="block text-ink-muted">{item.comment}</span>
+                              </span>
+                              <button
+                                aria-label={t("annotateRemove")}
+                                className="shrink-0 rounded p-0.5 text-ink-muted hover:bg-surface hover:text-ink"
+                                onClick={() => setAnnotations(list => list.filter((_, at) => at !== index))}
+                                type="button"
+                              >
+                                <X className="size-3" />
+                              </button>
+                            </li>
+                          ))}
+                        </ul>
+                      )
+                    : null}
+                  <div className="mt-2 flex items-end gap-2">
+                    <textarea
+                      className="min-h-9 flex-1 resize-none rounded-md border border-line bg-surface px-2.5 py-1.5 text-xs text-ink outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                      data-testid="panel-annotation-input"
+                      onChange={event => setDraft(event.target.value)}
+                      placeholder={selected ? t("annotatePlaceholderSelected") : t("annotatePlaceholderGeneral")}
+                      ref={textareaRef}
+                      rows={2}
+                      value={draft}
+                    />
+                    <Button disabled={!draft.trim()} size="sm" variant="secondary" onClick={commitDraft}>
+                      {t("annotateAdd")}
+                    </Button>
+                    <Button
+                      disabled={annotations.length === 0 && !draft.trim()}
+                      size="sm"
+                      variant="primary"
+                      onClick={sendModify}
+                    >
+                      {t("annotateSend")}
+                    </Button>
+                  </div>
+                </div>
+              </div>
             )
           : null}
       </div>

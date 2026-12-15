@@ -6,12 +6,33 @@
   "refresh": "刷新",
   "showSidebar": "展开侧边栏",
   "pinned": "置顶",
+  "create": "创建面板",
+  "modify": "修改",
+  "modifyNamed": "修改面板 {{title}}",
+  "createPrompt": "请创建面板实现功能：",
+  "modifyPromptTitle": "请修改面板「{{title}}」（{{id}}）：",
+  "modifyElementLine": "关于元素 `{{selector}}`{{hint}}：",
+  "modifyElementText": "（文字：{{text}}）",
+  "modifyGeneralLine": "整体：",
+  "annotateHint": "点击面板上的元素，为它写明修改意见；也可以直接描述整体修改要求",
+  "annotatePlaceholderSelected": "描述对这个元素的修改…",
+  "annotatePlaceholderGeneral": "描述整体修改要求，或先点击面板上的元素…",
+  "annotateAdd": "添加",
+  "annotateSend": "发送给 Agent",
+  "annotateRemove": "删除这条修改意见",
+  "annotateClearSelection": "取消选择",
+  "annotateSelected": "已选元素：{{selector}}",
+  "annotateGeneralLabel": "整体要求",
+  "annotateClose": "关闭修改面板",
   "pinnedMatches": "置顶的匹配",
   "allPanels": "全部面板",
   "noMatches": "没有匹配“{{query}}”的面板",
   "backend": "后端",
   "pin": "置顶",
   "unpin": "取消置顶",
+  "dragHint": "拖动调整顺序；拖到置顶区可置顶，拖回普通区可取消置顶",
+  "dropPin": "松手置顶",
+  "dropUnpin": "松手取消置顶",
   "state": {
     "ok": "正常",
     "invalid": "配置有问题",
@@ -25,9 +46,12 @@
   "retry": "重试",
   "empty": {
     "title": "还没有面板",
-    "body": "面板是一个本地小应用，用 HTML/JS 写界面，用 TypeScript 写数据接口。让 Agent 帮你做一个，它会出现在这里。",
+    "body": "面板是给 FutureOS 加的小工具：把你会反复查看的信息放在一页里，点一下就能打开。让 Agent 帮你做一个，它会出现在这里。",
     "example": "创建一个自选股面板"
   },
   "fullscreen": "全屏",
-  "exitFullscreen": "退出全屏"
+  "exitFullscreen": "退出全屏",
+  "runtime": {
+    "setupPrompt": "帮我安装面板运行所需的 TypeScript 运行时（Node.js 22.6 或更高版本，或者 Bun），并完成面板功能的准备工作。\n\n步骤：\n1. 先运行 `future panel doctor`，确认当前状态。\n2. 如果没有可用的 Node.js 22.6+ / Bun，帮我安装一个（macOS 可以用 Homebrew，其他系统用官方安装包或对应的包管理器）；安装前先告诉我你准备执行什么命令。\n3. 再运行 `future panel doctor`，确认已经识别到运行时。\n4. 运行 `future panel list`，确认默认面板（系统资源、Token 消耗）已经装上且状态正常。\n5. 完成后简短告诉我结果。\n\n不要新建或修改任何面板，只做运行时的安装和检查。"
+  }
 }

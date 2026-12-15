@@ -22,6 +22,7 @@ const TABS = [
   "providers",
   "models",
   "skills",
+  "panels",
   "account",
   "update",
   "about",
