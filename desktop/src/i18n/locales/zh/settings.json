@@ -528,14 +528,14 @@
   },
   "panels": {
     "title": "本地面板",
-    "description": "本地小应用：用 HTML/JS 画界面、用 TypeScript 读数据，从左侧栏打开。默认关闭；开启后会安装 future-panel 技能与两个默认面板（系统资源、Token 消耗）。",
+    "description": "面板就像给 FutureOS 加的小仪表盘：把平时要反复查看的信息放到一页里，从左侧栏一点就能看到，也可以让 Agent 帮你做新的。开启后会附送两个现成面板：系统资源、Token 消耗。",
     "statusTitle": "面板状态",
     "loading": "正在读取状态…",
     "error": "面板设置没有生效：{{message}}",
     "runtime": {
       "present": "{{kind}} {{version}}",
-      "missing": "未找到 Node.js 22.6+ 或 Bun",
-      "missingDescription": "没有运行时，带后端的面板无法加载。",
+      "missing": "还没装好运行面板所需的小工具",
+      "missingDescription": "缺少 Node.js 22.6+ 或 Bun；点右边的按钮，让 Agent 帮你装上并检查一遍。",
       "install": "新建对话安装",
       "program": "位置：{{program}}"
     },
@@ -550,7 +550,7 @@
     },
     "recheck": {
       "title": "重新检测",
-      "description": "重新探测运行时并读取技能与面板的状态",
+      "description": "重新检查小工具、技能和面板是不是都就绪",
       "action": "重新检测",
       "busy": "正在处理…"
     }

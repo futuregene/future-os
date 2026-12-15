@@ -25,7 +25,7 @@
   "retry": "Retry",
   "empty": {
     "title": "No panels yet",
-    "body": "A panel is a small local app: HTML/JS for the screen, TypeScript for its data. Ask the agent to build one and it shows up here.",
+    "body": "Panels are small tools inside FutureOS: a single page for the things you check often, one click away. Ask the agent to make one and it will show up here.",
     "example": "Create a watchlist panel"
   },
   "fullscreen": "Fullscreen",

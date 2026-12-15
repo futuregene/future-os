@@ -7,6 +7,8 @@
   <link rel="stylesheet" href="./style.css">
 </head>
 <body>
+  <div class="aurora" aria-hidden="true"><i></i><i></i><i></i></div>
+
   <header class="top">
     <div class="identity">
       <span class="dot" id="status" data-state="live"></span>
@@ -16,6 +18,7 @@
       </div>
     </div>
     <div class="stamp">
+      <span class="live-chip"><i></i>实时</span>
       <span id="uptime">—</span>
       <span class="sep">·</span>
       <span id="clock">—</span>
@@ -28,28 +31,53 @@
         <span class="eyebrow">CPU</span>
         <span class="sub" id="cpu-model">—</span>
       </div>
-      <div class="metric">
-        <span class="value" id="cpu-value">—</span><span class="unit">%</span>
-        <span class="delta" id="cores-label">—</span>
+      <div class="hero">
+        <div class="gauge">
+          <svg viewBox="0 0 120 120" aria-hidden="true">
+            <defs>
+              <linearGradient id="cpu-grad" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0%" stop-color="var(--accent)"/>
+                <stop offset="100%" stop-color="var(--ok)"/>
+              </linearGradient>
+            </defs>
+            <circle class="ring-track" cx="60" cy="60" r="52"/>
+            <circle class="ring-value" id="cpu-ring" cx="60" cy="60" r="52" stroke="url(#cpu-grad)"/>
+          </svg>
+          <div class="gauge-read">
+            <div><span class="value" id="cpu-value">—</span><span class="unit">%</span></div>
+            <small>CPU 占用</small>
+          </div>
+        </div>
+        <div class="hero-side">
+          <div class="stat">
+            <span>负载均值</span>
+            <strong id="cores-label" class="mono">—</strong>
+          </div>
+          <div class="stat-muted">CPU 历史 · 内存 · GPU</div>
+        </div>
       </div>
       <div class="chart">
         <svg id="history-chart" preserveAspectRatio="none" viewBox="0 0 600 140" aria-hidden="true">
           <defs>
             <linearGradient id="cpu-fill" x1="0" x2="0" y1="0" y2="1">
-              <stop offset="0%" stop-color="var(--accent)" stop-opacity="0.32"/>
+              <stop offset="0%" stop-color="var(--accent)" stop-opacity="0.34"/>
               <stop offset="100%" stop-color="var(--accent)" stop-opacity="0"/>
             </linearGradient>
           </defs>
           <path id="cpu-area" fill="url(#cpu-fill)"/>
           <path id="mem-line" fill="none" stroke="var(--ok)" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="4 4"/>
           <path id="gpu-line" fill="none" stroke="var(--warn)" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"/>
-          <path id="cpu-line" fill="none" stroke="var(--accent)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+          <path id="cpu-line" fill="none" stroke="var(--accent)" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round" class="glow-accent"/>
         </svg>
         <div class="legend">
           <span><i style="background: var(--accent)"></i>CPU</span>
           <span><i style="background: var(--ok)"></i>内存</span>
           <span><i style="background: var(--warn)"></i>GPU</span>
         </div>
+      </div>
+      <div class="cores-head">
+        <span>每核占用</span>
+        <span class="mono" id="cores-count"></span>
       </div>
       <div class="cores" id="cores" aria-label="每核占用"></div>
     </section>
@@ -59,16 +87,28 @@
         <span class="eyebrow">内存</span>
         <span class="sub" id="memory-total">—</span>
       </div>
-      <div class="metric">
-        <span class="value" id="memory-value">—</span><span class="unit">%</span>
-        <span class="delta" id="memory-used">—</span>
+      <div class="gauge-row">
+        <div class="gauge gauge-sm">
+          <svg viewBox="0 0 120 120" aria-hidden="true">
+            <defs>
+              <linearGradient id="mem-grad" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0%" stop-color="var(--ok)"/>
+                <stop offset="100%" stop-color="var(--accent)"/>
+              </linearGradient>
+            </defs>
+            <circle class="ring-track" cx="60" cy="60" r="52"/>
+            <circle class="ring-value" id="memory-ring" cx="60" cy="60" r="52" stroke="url(#mem-grad)"/>
+          </svg>
+          <div class="gauge-read">
+            <div><span class="value" id="memory-value">—</span><span class="unit">%</span></div>
+          </div>
+        </div>
+        <div class="gauge-side">
+          <div class="mini"><span>已用</span><strong id="memory-used-line">—</strong></div>
+          <div class="mini"><span>可用</span><strong id="memory-free-line">—</strong></div>
+          <div class="mini"><span>缓存</span><strong id="memory-cache-line">—</strong></div>
+        </div>
       </div>
-      <div class="bar"><div class="bar-fill" id="memory-bar"></div></div>
-      <dl class="facts">
-        <div><dt>已用</dt><dd id="memory-used-line">—</dd></div>
-        <div><dt>可用</dt><dd id="memory-free-line">—</dd></div>
-        <div><dt>缓存</dt><dd id="memory-cache-line">—</dd></div>
-      </dl>
       <div class="swap">
         <div class="swap-head">
           <span>交换空间</span>
@@ -105,13 +145,26 @@
       </div>
       <div class="rates">
         <div class="rate">
-          <span class="rate-label">下行</span>
+          <span class="rate-label">↓ 下行</span>
           <span class="rate-value" id="net-rx">—</span>
         </div>
         <div class="rate">
-          <span class="rate-label">上行</span>
+          <span class="rate-label">↑ 上行</span>
           <span class="rate-value" id="net-tx">—</span>
         </div>
+      </div>
+      <div class="net-chart">
+        <svg viewBox="0 0 600 80" preserveAspectRatio="none" aria-hidden="true">
+          <path id="net-down-area" fill="url(#net-fill)"/>
+          <defs>
+            <linearGradient id="net-fill" x1="0" x2="0" y1="0" y2="1">
+              <stop offset="0%" stop-color="var(--accent)" stop-opacity="0.28"/>
+              <stop offset="100%" stop-color="var(--accent)" stop-opacity="0"/>
+            </linearGradient>
+          </defs>
+          <path id="net-up-line" fill="none" stroke="var(--warn)" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/>
+          <path id="net-down-line" fill="none" stroke="var(--accent)" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round" class="glow-accent"/>
+        </svg>
       </div>
       <div id="net-list" class="rows rows-net">
         <p class="placeholder">正在读取网络…</p>

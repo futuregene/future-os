@@ -25,7 +25,7 @@
   "retry": "重试",
   "empty": {
     "title": "还没有面板",
-    "body": "面板是一个本地小应用，用 HTML/JS 写界面，用 TypeScript 写数据接口。让 Agent 帮你做一个，它会出现在这里。",
+    "body": "面板是给 FutureOS 加的小工具：把你会反复查看的信息放在一页里，点一下就能打开。让 Agent 帮你做一个，它会出现在这里。",
     "example": "创建一个自选股面板"
   },
   "fullscreen": "全屏",
