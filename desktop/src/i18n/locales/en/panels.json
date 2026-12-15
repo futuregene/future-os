@@ -32,7 +32,6 @@
   "pinnedMatches": "Pinned matches",
   "allPanels": "All panels",
   "noMatches": "No panel matches \"{{query}}\"",
-  "backend": "Backend",
   "pin": "Pin",
   "unpin": "Unpin",
   "dragHint": "Drag to reorder; drop on Pinned to pin, or back to the rest to unpin",
