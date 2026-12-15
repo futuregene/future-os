@@ -7,7 +7,7 @@
 
 use std::path::Path;
 
-use super::manifest;
+use super::{git, manifest};
 use crate::Error;
 
 pub struct DefaultPanel {
@@ -52,6 +52,14 @@ fn install_one(root: &Path, panel: &DefaultPanel) -> Result<bool, Error> {
             std::fs::create_dir_all(parent)?;
         }
         std::fs::write(&path, contents)?;
+    }
+    if let Err(error) = git::ensure_repo(&dir) {
+        tracing::warn!(
+            event = "panel_git_init_failed",
+            panel = panel.id,
+            %error,
+            "FutureOS: could not initialise the starter panel's Git repository"
+        );
     }
     Ok(true)
 }

@@ -23,7 +23,7 @@ interface PanelsViewProps {
   error: string | null;
   leftPanelExpanded: boolean;
   onCreatePanel: () => void;
-  onSendModify: (prompt: string) => void;
+  onSendModify: (panelId: string, prompt: string) => void | Promise<void>;
   onReload: () => void;
   onToggleLeftPanel: () => void;
 }

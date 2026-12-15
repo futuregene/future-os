@@ -297,6 +297,12 @@
   "models": {
     "searchPlaceholder": "Search models…",
     "pickerHint": "Turn a model on and it appears in the picker.",
+    "defaultModel": {
+      "title": "Default model",
+      "hint": "New panel conversations start on this model; leave it unset to follow the platform default.",
+      "follow": "Follow platform default ({{model}})",
+      "platformFallback": "Follow platform default"
+    },
     "noModels": "No models loaded from the Agent. Make sure it's running and signed in.",
     "noMatch": "No matching models.",
     "modality": {

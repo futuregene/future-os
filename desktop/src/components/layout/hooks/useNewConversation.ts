@@ -51,6 +51,11 @@ export interface NewConversationFlow {
   pendingPrompt: PendingPrompt | null;
   /** Create the thread, prime the selection, and stage the first message. */
   startNewConversation: (input: NewConversationStart) => Promise<void>;
+  /**
+   * Stage a message for a conversation that already exists — the caller opens
+   * that thread first; the pending prompt is delivered once it is active.
+   */
+  stagePromptForThread: (threadId: string, content: string) => void;
   /** Drop the staged prompt once the thread has consumed it (by id). */
   consumePendingPrompt: (id: string) => void;
 }
@@ -160,6 +165,20 @@ export function useNewConversation({
     }
   }
 
+  /**
+   * Stage a message for an existing conversation. The caller selects that
+   * thread; the pending-prompt effect delivers the message once it is active.
+   */
+  function stagePromptForThread(threadId: string, content: string) {
+    if (pendingPrompt && !isPromptSendInFlight(pendingPrompt.id))
+      restoreComposerDraft(pendingPrompt.targetThreadId, pendingPrompt);
+    setPendingPrompt({
+      id: newPendingPromptId(threadId),
+      content,
+      targetThreadId: threadId,
+    });
+  }
+
   function consumePendingPrompt(id: string) {
     setPendingPrompt(current => (current?.id === id ? null : current));
   }
@@ -167,6 +186,7 @@ export function useNewConversation({
   return {
     pendingPrompt,
     startNewConversation,
+    stagePromptForThread,
     consumePendingPrompt,
   };
 }

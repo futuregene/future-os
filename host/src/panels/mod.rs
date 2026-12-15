@@ -4,13 +4,16 @@
 //! this module is discovery, scaffolding and the supervisor. The HTTP runtime and
 //! its contract are documented in `runtime/main.ts` and `docs/guide/panels.md`.
 
+pub mod conversation;
 pub mod defaults;
+pub mod git;
 pub mod manifest;
 pub mod runtime;
 pub mod server;
 pub mod setup;
 pub mod skill;
 pub mod state;
+pub mod workspace;
 
 use std::path::Path;
 
@@ -42,6 +45,23 @@ pub fn list() -> PanelsSnapshot {
         }
     };
     panels = state::applied(panels, &state);
+    // Existing panels created before panels were Git-managed (or by a version
+    // that did not initialise them) get their repository on the first scan.
+    // Best effort: an init failure is logged and never hides a panel.
+    for panel in &panels {
+        if panel.status == PanelStatus::Invalid {
+            continue;
+        }
+        let dir = manifest::panel_dir(&root, &panel.id);
+        if let Err(git_error) = git::ensure_repo(&dir) {
+            tracing::warn!(
+                event = "panel_git_init_failed",
+                panel = %panel.id,
+                %git_error,
+                "FutureOS: could not initialise the panel Git repository"
+            );
+        }
+    }
     let mut server_running = false;
     if let Some(health) = server::running_health() {
         match health {
@@ -141,6 +161,14 @@ pub fn create(
     write(&dir.join("app.js"), runtime::TEMPLATE_APP_JS)?;
     write(&dir.join("style.css"), runtime::TEMPLATE_STYLE_CSS)?;
     write(&dir.join("server.ts"), runtime::TEMPLATE_SERVER_TS)?;
+    if let Err(error) = git::ensure_repo(&dir) {
+        tracing::warn!(
+            event = "panel_git_init_failed",
+            panel = id,
+            %error,
+            "FutureOS: could not initialise the new panel's Git repository"
+        );
+    }
     Ok(dir)
 }
 

@@ -464,7 +464,8 @@ describe("opening a panel", () => {
     typeTextarea("Overall darker palette");
     await click(buttonByText(container, "Send to agent"));
     expect(onSendModify).toHaveBeenCalledTimes(1);
-    const prompt = String(onSendModify.mock.calls[0]?.[0] ?? "");
+    expect(onSendModify.mock.calls[0]?.[0]).toBe("system-monitor");
+    const prompt = String(onSendModify.mock.calls[0]?.[1] ?? "");
     expect(prompt).toContain("Modify the panel \"System monitor\" (system-monitor):");
     expect(prompt).toContain("Element `main > section.card-cpu` (text: CPU 12%):");
     expect(prompt).toContain("Make this card taller");

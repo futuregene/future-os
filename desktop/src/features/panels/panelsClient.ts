@@ -1,3 +1,4 @@
+import type { StoredWorkspace } from "../../integrations/storage/threadStore";
 import { invokeCommand } from "../../integrations/tauri/invoke";
 
 /**
@@ -63,6 +64,29 @@ export function restartPanels(): Promise<{ url: string; port: number }> {
 
 export function panelDoctor(): Promise<PanelsDoctor> {
   return invokeCommand<PanelsDoctor>("panels_doctor");
+}
+
+/**
+ * The workspace behind one panel: the panel directory as a Git repository and a
+ * user workspace row keyed by its path. Creates either when missing.
+ */
+export function ensurePanelWorkspace(id: string): Promise<StoredWorkspace> {
+  return invokeCommand<StoredWorkspace>("panels_ensure_workspace", { id });
+}
+
+export interface PanelThreadContext {
+  threadId: string;
+  /** Display rows in the agent session, when one exists. */
+  entries: number | null;
+  tooLong: boolean;
+}
+
+/**
+ * How full a panel conversation's context is — the frame reuses the thread
+ * unless `tooLong` asks for a fresh conversation in the same workspace.
+ */
+export function panelThreadContext(threadId: string): Promise<PanelThreadContext> {
+  return invokeCommand<PanelThreadContext>("panels_thread_context", { threadId });
 }
 
 /** What enabling panels has put on disk, without starting the service. */

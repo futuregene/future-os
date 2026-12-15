@@ -15,7 +15,7 @@ interface PanelFrameProps {
   /** Open straight into the in-page modification composer (from a card's 「修改」). */
   initialModify?: boolean;
   /** Send the collected change requests to the agent as one message. */
-  onSendModify: (prompt: string) => void;
+  onSendModify: (panelId: string, prompt: string) => void | Promise<void>;
 }
 
 interface SelectedElement {
@@ -247,7 +247,7 @@ export function PanelFrame({ panel, onBack, initialModify = false, onSendModify 
       lines.push(item.comment);
     });
     closeModify();
-    onSendModify(lines.join("\n"));
+    void onSendModify(panel.id, lines.join("\n"));
   }
 
   const back = () => {

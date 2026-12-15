@@ -51,6 +51,7 @@
   },
   "fullscreen": "全屏",
   "exitFullscreen": "退出全屏",
+  "modifyFailed": "无法开始修改：{{error}}",
   "runtime": {
     "setupPrompt": "帮我安装面板运行所需的 TypeScript 运行时（Node.js 22.6 或更高版本，或者 Bun），并完成面板功能的准备工作。\n\n步骤：\n1. 先运行 `future panel doctor`，确认当前状态。\n2. 如果没有可用的 Node.js 22.6+ / Bun，帮我安装一个（macOS 可以用 Homebrew，其他系统用官方安装包或对应的包管理器）；安装前先告诉我你准备执行什么命令。\n3. 再运行 `future panel doctor`，确认已经识别到运行时。\n4. 运行 `future panel list`，确认默认面板（系统资源、Token 消耗）已经装上且状态正常。\n5. 完成后简短告诉我结果。\n\n不要新建或修改任何面板，只做运行时的安装和检查。"
   }

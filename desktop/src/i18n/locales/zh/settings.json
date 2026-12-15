@@ -297,6 +297,12 @@
   "models": {
     "searchPlaceholder": "搜索模型…",
     "pickerHint": "开启后该模型出现在选择器中。",
+    "defaultModel": {
+      "title": "默认模型",
+      "hint": "面板对话新建时使用这个模型；不设置则跟随平台默认。",
+      "follow": "跟随平台默认（{{model}}）",
+      "platformFallback": "跟随平台默认"
+    },
     "noModels": "未从 Agent 读取到模型。请确认 Agent 已启动并完成登录。",
     "noMatch": "没有匹配的模型。",
     "modality": {

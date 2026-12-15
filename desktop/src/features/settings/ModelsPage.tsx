@@ -1,8 +1,9 @@
 import type { AgentModelOption } from "../../integrations/agent/agentClient";
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { Select } from "../../components/ui/Select";
 import { TextInput } from "../../components/ui/TextInput";
-import { isModelVisible, localizedModelDescription, modelKey } from "../../integrations/agent/agentClient";
+import { defaultModelOption, isModelVisible, localizedModelDescription, modelKey } from "../../integrations/agent/agentClient";
 import { requestModelCatalogRefresh } from "../../integrations/agent/modelCatalogRefresh";
 import { useProviderNames } from "../../integrations/agent/useProviderNames";
 import { SettingsList, SettingsRow, SettingsSection, Switch } from "./SettingsPrimitives";
@@ -26,14 +27,19 @@ export function ModelsPage({
   hiddenModels,
   entitledModels,
   modelOptions,
+  defaultModel,
   onChangeVisibility,
+  onChangeDefaultModel,
 }: {
   enabledModels: string[];
   hiddenModels: string[];
   /** Models the active plan pays for (bare ids) — on here, like recommended ones. */
   entitledModels?: string[];
   modelOptions: AgentModelOption[];
+  /** Model reference (`provider/id`) panel conversations start on; empty = platform default. */
+  defaultModel?: string;
   onChangeVisibility: (next: ModelVisibilityPatch) => void;
+  onChangeDefaultModel?: (value: string) => void | Promise<void>;
 }) {
   const { t, i18n } = useTranslation("settings");
   const [query, setQuery] = useState("");
@@ -57,6 +63,19 @@ export function ModelsPage({
 
   // Built-in catalog providers (deepseek, openai, …) have no name → fall back to id.
   const providerLabel = (providerId: string) => providerNames[providerId] ?? providerId;
+
+  const defaultOptions = useMemo(() => {
+    const seen = new Set<string>();
+    return modelOptions.filter((model) => {
+      const key = modelKey(model);
+      if (seen.has(key))
+        return false;
+      seen.add(key);
+      return isModelVisible(model, visibility) || key === defaultModel;
+    });
+  }, [defaultModel, modelOptions, visibility]);
+
+  const platformDefault = useMemo(() => defaultModelOption(modelOptions), [modelOptions]);
 
   const groups = useMemo(() => {
     const label = (providerId: string) => providerNames[providerId] ?? providerId;
@@ -117,6 +136,36 @@ export function ModelsPage({
 
   return (
     <div className="space-y-8">
+      {onChangeDefaultModel
+        ? (
+            <SettingsList>
+              <SettingsRow
+                title={t("models.defaultModel.title")}
+                description={t("models.defaultModel.hint")}
+              >
+                <Select
+                  aria-label={t("models.defaultModel.title")}
+                  data-testid="default-model-select"
+                  onChange={event => void onChangeDefaultModel(event.target.value)}
+                  size="sm"
+                  value={defaultModel ?? ""}
+                  wrapperClassName="min-w-56"
+                >
+                  <option value="">
+                    {platformDefault
+                      ? t("models.defaultModel.follow", { model: platformDefault.label })
+                      : t("models.defaultModel.platformFallback")}
+                  </option>
+                  {defaultOptions.map(model => (
+                    <option key={modelKey(model)} value={modelKey(model)}>
+                      {model.label}
+                    </option>
+                  ))}
+                </Select>
+              </SettingsRow>
+            </SettingsList>
+          )
+        : null}
       <p className="text-sm text-ink-muted">{t("models.pickerHint")}</p>
       <TextInput
         onChange={event => setQuery(event.target.value)}

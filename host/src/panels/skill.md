@@ -1,5 +1,5 @@
 ---
-version: 1.2.0
+version: 1.3.0
 name: future-panel
 description: >
   Create or change a FutureOS panel: a small local app made of HTML/JS plus an
@@ -8,9 +8,11 @@ description: >
   Panels are off until enabled in Settings. Use when the user says "创建一个 xxx 的面板",
   "做个面板/看板/小工具", "把它做成面板", "把这个数据做成面板", "create a panel for …",
   or asks to fix a panel that will not open. Also covers changing an existing panel's
-  layout or backend.
+  "layout or backend.
+  Each panel directory is also a Git repository and a workspace: when you change
+  a panel, commit the change there.
 category: tools
-allowed-tools: Bash(future:*)
+allowed-tools: Bash(future:*), Bash(git:*)
 ---
 
 # FutureOS panels
@@ -50,6 +52,9 @@ for a browser.
 
 ## Workflow
 
+0. **If this conversation is already inside a panel's workspace** (`~/.future/panels/<id>`),
+   you are modifying that panel: change the files in place, validate, and commit.
+   Do not scaffold a new panel or touch another panel's directory.
 1. **Understand the panel before writing it.** What data, from where, how often
    refreshed, which language, does it need a backend at all? A panel that only
    draws something needs no `server.ts`.
@@ -73,7 +78,13 @@ for a browser.
    It checks the manifest, fetches the entry page, imports the backend and calls
    its `GET /api/__health`. Non-zero exit means it is not done. Read the error,
    fix it, run it again.
-6. **Hand it over** in one or two sentences: the desktop entry is in the left
+6. **Commit it.** Every panel directory is a Git repository (and a FutureOS
+   workspace). From the panel directory run `git status` and commit the files
+   you created or changed with a short message such as
+   `panel(<id>): add <what it shows>`. Leave `data/` and `.gitignore` staged as
+   they are — `data/` is already ignored. Do not rewrite earlier commits, do not
+   push anywhere, and never commit from outside the panel directory.
+7. **Hand it over** in one or two sentences: the desktop entry is in the left
    rail, under 定时任务 and above 远程 (面板 / Panels), the panel's title, and
    that editing a file and pressing reload in the panel's own toolbar picks the
    change up. Do not ask the user to restart the app.

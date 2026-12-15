@@ -244,6 +244,27 @@ it.
   because an agent wrote a directory — there is no event to listen to, and a
   scan is cheap.
 
+## Panel workspaces and the default model
+
+Every panel directory is also a Git repository and a FutureOS workspace
+(`~/.future/panels/<id>`): when a panel is installed or created the directory is
+`git init`-ed with an initial commit, and `.gitignore` keeps `data/` out of
+history.
+
+A message sent from the in-page modification composer runs in that panel's
+workspace: the first modification starts a conversation in it, later ones reuse
+the latest active conversation there. If that conversation's context has grown
+too long for the model's window budget, a fresh conversation is started in the
+same workspace and the message goes to it. The conversation starts on the
+**Default model** chosen in Settings → Models (`appSettings.defaultModel`);
+when unset it follows the platform default / the currently selected model.
+Changes an agent makes to a panel are therefore reviewable commits in that
+repository (`git diff` / `git log`).
+
+Pick it from the **Default model** dropdown at the top of Settings → Models
+(`future desktop settings set defaultModel provider/model`); choosing "Follow
+platform default" clears the setting.
+
 ## Security summary
 
 | Surface | Trust |

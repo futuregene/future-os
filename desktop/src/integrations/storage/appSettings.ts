@@ -29,6 +29,11 @@ export interface AppSettings {
    */
   enabledModels: string[];
   /**
+   * The model a panel's modification conversation starts on (`provider/id`).
+   * Empty follows the platform/agent default model.
+   */
+  defaultModel: string;
+  /**
    * The one-time composer hint telling a new account that a default model is
    * already selected and where model settings live. Never shown to an
    * anonymous user.
@@ -111,6 +116,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   approvalTier: "off",
   hiddenModels: [],
   enabledModels: [],
+  defaultModel: "",
   modelPickerGuideSeen: false,
   modelPickerNoticeSeen: false,
   autoUpgradeSkills: false,
@@ -139,6 +145,7 @@ export async function updateAppSettings(input: {
   approvalTier?: ApprovalTier;
   hiddenModels?: string[];
   enabledModels?: string[];
+  defaultModel?: string;
   modelPickerGuideSeen?: boolean;
   modelPickerNoticeSeen?: boolean;
   autoUpgradeSkills?: boolean;
