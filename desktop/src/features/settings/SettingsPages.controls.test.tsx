@@ -538,6 +538,11 @@ describe("settings page switches", () => {
 
     const switches = [...container.querySelectorAll<HTMLButtonElement>("[role=switch]")];
     expect(switches.map(item => item.getAttribute("aria-label"))).toEqual([
+      "Show Models",
+      "Show Skills",
+      "Show Scheduled tasks",
+      "Show Panels",
+      "Show Remote",
       "Completion bell",
       "Choice cards",
       "Generate a title after the first answer",
@@ -546,7 +551,7 @@ describe("settings page switches", () => {
       "Clear run logs when archiving",
       "Archive idle conversations automatically",
     ]);
-    expect(switches.map(item => item.getAttribute("aria-checked"))).toEqual(["false", "false", "true", "true", "false", "true", "false"]);
+    expect(switches.map(item => item.getAttribute("aria-checked"))).toEqual(["true", "true", "true", "true", "true", "false", "false", "true", "true", "false", "true", "false"]);
   });
 
   it("reports each toggle to its own callback, inverted", () => {
