@@ -452,6 +452,8 @@ interface Sample {
   cpu: number;
   memory: number;
   gpu: number | null;
+  netRx?: number;
+  netTx?: number;
 }
 
 const HISTORY: Sample[] = [];
@@ -466,7 +468,14 @@ async function snapshot() {
   ]);
   const cpu = readCpu();
   const gpuUsage = gpuList.find(gpu => gpu.utilization !== undefined)?.utilization ?? null;
-  HISTORY.push({ at: Date.now(), cpu: cpu.usage, memory: memory.usage, gpu: gpuUsage });
+  HISTORY.push({
+    at: Date.now(),
+    cpu: cpu.usage,
+    memory: memory.usage,
+    gpu: gpuUsage,
+    netRx: network.rxRate,
+    netTx: network.txRate,
+  });
   if (HISTORY.length > HISTORY_LIMIT) HISTORY.shift();
   return {
     at: Date.now(),

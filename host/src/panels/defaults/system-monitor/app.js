@@ -1,7 +1,11 @@
-// System resources: poll the backend every two seconds and paint five meters.
+// System resources: poll the backend every two seconds and paint the board.
 // No framework — a panel is a page, and this one only ever redraws its numbers.
 
 const POLL_MS = 2000;
+const RING_C = 326.73; // 2πr for the 120-viewBox rings (r = 52)
+const SVG_NS = "http://www.w3.org/2000/svg";
+let gradientSeq = 0;
+
 const $ = (id) => document.getElementById(id);
 
 const ui = {
@@ -13,6 +17,9 @@ const ui = {
   cpuModel: $("cpu-model"),
   cpuValue: $("cpu-value"),
   coresLabel: $("cores-label"),
+  coresCount: $("cores-count"),
+  cpuRing: $("cpu-ring"),
+  memoryRing: $("memory-ring"),
   cpuLine: $("cpu-line"),
   cpuArea: $("cpu-area"),
   memLine: $("mem-line"),
@@ -20,8 +27,6 @@ const ui = {
   cores: $("cores"),
   memoryValue: $("memory-value"),
   memoryTotal: $("memory-total"),
-  memoryUsed: $("memory-used"),
-  memoryBar: $("memory-bar"),
   memoryUsedLine: $("memory-used-line"),
   memoryFreeLine: $("memory-free-line"),
   memoryCacheLine: $("memory-cache-line"),
@@ -34,12 +39,18 @@ const ui = {
   netDetail: $("net-detail"),
   netRx: $("net-rx"),
   netTx: $("net-tx"),
+  netDownArea: $("net-down-area"),
+  netDownLine: $("net-down-line"),
+  netUpLine: $("net-up-line"),
   netList: $("net-list"),
 };
 
 const PLATFORM_NAMES = { darwin: "macOS", win32: "Windows", linux: "Linux" };
 let coreCount = 0;
 let lastAt = 0;
+/** Client-accumulated rates for the network sparkline. */
+const netHistory = { rx: [], tx: [] };
+const NET_LIMIT = 48;
 
 function setStatus(state) {
   ui.status.dataset.state = state;
@@ -85,13 +96,75 @@ function tone(percent) {
   return "var(--ok)";
 }
 
-/** Smooth a point list into a cubic path and return `{ line, area }`. */
-function curve(values, width, height, pad = 3) {
+/** Drive a static ring gauge (its dasharray comes from CSS). */
+function setRing(circle, percent) {
+  const clamped = Math.max(0, Math.min(100, Number.isFinite(percent) ? percent : 0));
+  circle.style.strokeDashoffset = String(RING_C * (1 - clamped / 100));
+}
+
+/**
+ * A ring dial built for a GPU or a disk: an SVG ring with its own gradient
+ * and a percentage in the middle. Returns the wrapper; the caller mounts it.
+ */
+function dial(percent, toneColor, label) {
+  const clamped = Math.max(0, Math.min(100, Number.isFinite(percent) ? percent : 0));
+  const id = `dial-grad-${++gradientSeq}`;
+  const svg = document.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("viewBox", "0 0 120 120");
+  svg.setAttribute("aria-hidden", "true");
+
+  const defs = document.createElementNS(SVG_NS, "defs");
+  const grad = document.createElementNS(SVG_NS, "linearGradient");
+  grad.setAttribute("id", id);
+  grad.setAttribute("x1", "0");
+  grad.setAttribute("y1", "0");
+  grad.setAttribute("x2", "1");
+  grad.setAttribute("y2", "1");
+  for (const [offset, color] of [["0%", "var(--accent)"], ["100%", toneColor]]) {
+    const stop = document.createElementNS(SVG_NS, "stop");
+    stop.setAttribute("offset", offset);
+    stop.setAttribute("stop-color", color);
+    grad.appendChild(stop);
+  }
+  defs.appendChild(grad);
+  svg.appendChild(defs);
+
+  const track = document.createElementNS(SVG_NS, "circle");
+  track.setAttribute("class", "ring-track");
+  track.setAttribute("cx", "60");
+  track.setAttribute("cy", "60");
+  track.setAttribute("r", "52");
+  svg.appendChild(track);
+
+  const value = document.createElementNS(SVG_NS, "circle");
+  value.setAttribute("class", "ring-value");
+  value.setAttribute("cx", "60");
+  value.setAttribute("cy", "60");
+  value.setAttribute("r", "52");
+  value.setAttribute("stroke", `url(#${id})`);
+  value.style.strokeDashoffset = String(RING_C * (1 - clamped / 100));
+  svg.appendChild(value);
+
+  const wrapper = el("div", "dial");
+  const read = el("div", "dial-read", label);
+  wrapper.append(svg, read);
+  return wrapper;
+}
+
+/**
+ * Smooth a point list into a cubic path and return `{ line, area }`.
+ * Values are drawn on a 0..max scale (default 100, i.e. a percentage).
+ */
+function curve(values, width, height, options = {}) {
   if (values.length < 2) return null;
+  const max = options.max ?? 100;
+  const pad = options.pad ?? 3;
+  const top = 8;
   const step = (width - pad * 2) / (values.length - 1);
   const points = values.map((value, index) => {
+    const ratio = Math.min(1, Math.max(0, value / max));
     const x = pad + index * step;
-    const y = height - (Math.min(100, Math.max(0, value)) / 100) * (height - 8) - 4;
+    const y = height - ratio * (height - top) - 4;
     return [x, y];
   });
   let line = `M ${points[0][0].toFixed(1)} ${points[0][1].toFixed(1)}`;
@@ -138,6 +211,7 @@ function renderCores(perCore) {
       cell.className = "core";
       return cell;
     }));
+    if (ui.coresCount) ui.coresCount.textContent = `${perCore.length} 核`;
   }
   const cells = ui.cores.children;
   perCore.forEach((value, index) => {
@@ -152,9 +226,9 @@ function renderCores(perCore) {
 function renderMemory(memory) {
   ui.memoryValue.textContent = memory.usage.toFixed(1);
   ui.memoryTotal.textContent = `共 ${formatBytes(memory.total)}`;
-  ui.memoryUsed.textContent = `${formatBytes(memory.used)} 已用`;
-  ui.memoryBar.style.width = `${Math.max(2, Math.min(100, memory.usage))}%`;
-  ui.memoryBar.style.background = `linear-gradient(90deg, color-mix(in srgb, ${tone(memory.usage)} 70%, transparent), ${tone(memory.usage)})`;
+  setRing(ui.memoryRing, memory.usage);
+  // Recolour the glow as it fills: a quiet cue that pressure is rising.
+  ui.memoryRing.style.filter = `drop-shadow(0 0 6px color-mix(in srgb, ${tone(memory.usage)} 55%, transparent))`;
   ui.memoryUsedLine.textContent = formatBytes(memory.used);
   ui.memoryFreeLine.textContent = formatBytes(memory.free);
   ui.memoryCacheLine.textContent = memory.cache ? formatBytes(memory.cache) : "—";
@@ -177,12 +251,30 @@ function renderGpu(gpus) {
   ui.gpuDetail.textContent = gpus.length > 1 ? `${gpus.length} 块` : "已连接";
   ui.gpuList.replaceChildren(...gpus.map((gpu) => {
     const card = el("div", "gpu");
-    card.appendChild(el("div", "gpu-name", gpu.name));
-    card.appendChild(el("div", "gpu-detail", gpu.detail || (gpu.memoryTotal ? "" : "无实时利用率（系统未提供）")));
+
+    // The dial shows memory pressure when the OS reports it, otherwise the
+    // utilisation, otherwise an empty ring with the core count in the middle.
+    const hasMemory = Boolean(gpu.memoryTotal);
+    const memoryPercent = hasMemory ? ((gpu.memoryUsed ?? 0) / gpu.memoryTotal) * 100 : null;
+    const utilPercent = gpu.utilization != null ? gpu.utilization * 100 : null;
+    const dialPercent = memoryPercent ?? utilPercent ?? 0;
+    const dialLabel = memoryPercent != null
+      ? `${Math.round(memoryPercent)}%`
+      : utilPercent != null
+        ? `${Math.round(utilPercent)}%`
+        : (gpu.cores ? `${gpu.cores}` : "—");
+    const dialEl = dial(dialPercent, tone(dialPercent), dialLabel);
+    dialEl.classList.add("gpu-dial");
+    dialEl.querySelector(".dial-read")?.classList.add("gpu-dial-read");
+    card.appendChild(dialEl);
+
+    const body = el("div", "gpu-body");
+    body.appendChild(el("div", "gpu-name", gpu.name));
+    body.appendChild(el("div", "gpu-detail", gpu.detail || (gpu.memoryTotal ? "" : "无实时利用率（系统未提供）")));
     const specs = [];
     if (gpu.cores) specs.push(["核心", String(gpu.cores)]);
-    if (gpu.memoryTotal) specs.push(["显存占用", `${formatBytes(gpu.memoryUsed ?? 0)} / ${formatBytes(gpu.memoryTotal)}`]);
-    if (gpu.utilization != null) specs.push(["利用率", `${(gpu.utilization * 100).toFixed(0)}%`]);
+    if (gpu.memoryTotal) specs.push(["显存", `${formatBytes(gpu.memoryUsed ?? 0)} / ${formatBytes(gpu.memoryTotal)}`]);
+    if (utilPercent != null) specs.push(["利用率", `${utilPercent.toFixed(0)}%`]);
     if (specs.length) {
       const row = el("div", "gpu-specs");
       for (const [label, value] of specs) {
@@ -191,15 +283,16 @@ function renderGpu(gpus) {
         cell.appendChild(el("span", "", label));
         row.appendChild(cell);
       }
-      card.appendChild(row);
+      body.appendChild(row);
     }
-    if (gpu.utilization != null) {
+    if (utilPercent != null) {
       const util = el("div", "gpu-util");
       const fill = el("i");
-      fill.style.width = `${Math.max(2, Math.min(100, gpu.utilization * 100))}%`;
+      fill.style.width = `${Math.max(2, Math.min(100, utilPercent))}%`;
       util.appendChild(fill);
-      card.appendChild(util);
+      body.appendChild(util);
     }
+    card.appendChild(body);
     return card;
   }));
 }
@@ -212,37 +305,61 @@ function renderDisks(disks) {
   }
   ui.diskDetail.textContent = `${disks.length} 个卷`;
   ui.diskList.replaceChildren(...disks.map((disk) => {
-    const row = el("div", "row");
+    const row = el("div", "disk");
+    const dialEl = dial(disk.usage, tone(disk.usage), `${disk.usage}%`);
+    dialEl.classList.add("disk-dial");
+    dialEl.querySelector(".dial-read")?.classList.add("disk-dial-read");
+    row.appendChild(dialEl);
+
+    const body = el("div", "disk-body");
     const head = el("div", "row-head");
     const name = el("div", "row-name");
     name.appendChild(el("span", "row-title", disk.label));
     name.appendChild(el("span", "row-sub", disk.mount));
     head.appendChild(name);
-    const stat = el("span", "mono row-stat", `${disk.usage}%`);
-    stat.style.color = tone(disk.usage);
-    head.appendChild(stat);
-    row.appendChild(head);
-    const bar = el("div", "bar bar-thin");
-    const fill = el("div", "bar-fill");
-    fill.style.width = `${Math.max(2, Math.min(100, disk.usage))}%`;
-    fill.style.background = `linear-gradient(90deg, color-mix(in srgb, ${tone(disk.usage)} 70%, transparent), ${tone(disk.usage)})`;
-    bar.appendChild(fill);
-    row.appendChild(bar);
-    row.appendChild(el("div", "row-foot", `${formatBytes(disk.used)} 已用 · ${formatBytes(disk.available)} 可用 · 共 ${formatBytes(disk.total)}`));
+    body.appendChild(head);
+    body.appendChild(el("div", "row-foot", `${formatBytes(disk.used)} 已用 · ${formatBytes(disk.available)} 可用 · 共 ${formatBytes(disk.total)}`));
+    row.appendChild(body);
     return row;
   }));
 }
 
-function renderNetwork(network) {
+function renderNetwork(network, samples) {
   ui.netRx.textContent = formatRate(network.rxRate);
   ui.netTx.textContent = formatRate(network.txRate);
+
+  // Prefer the backend's own history (it starts filling as soon as the service
+  // polls, before this page loaded); fall back to accumulating here.
+  const fromServer = (samples ?? []).filter(sample => typeof sample.netRx === "number");
+  if (fromServer.length >= 2) {
+    netHistory.rx = fromServer.map(sample => sample.netRx);
+    netHistory.tx = fromServer.map(sample => sample.netTx ?? 0);
+    if (netHistory.rx.length > NET_LIMIT) {
+      netHistory.rx = netHistory.rx.slice(-NET_LIMIT);
+      netHistory.tx = netHistory.tx.slice(-NET_LIMIT);
+    }
+  } else {
+    netHistory.rx.push(network.rxRate ?? 0);
+    netHistory.tx.push(network.txRate ?? 0);
+    if (netHistory.rx.length > NET_LIMIT) netHistory.rx.shift();
+    if (netHistory.tx.length > NET_LIMIT) netHistory.tx.shift();
+  }
+  const peak = Math.max(1024, ...netHistory.rx, ...netHistory.tx);
+  const width = 600;
+  const height = 80;
+  const down = curve(netHistory.rx, width, height, { max: peak });
+  const up = curve(netHistory.tx, width, height, { max: peak });
+  ui.netDownLine.setAttribute("d", down ? down.line : "");
+  ui.netDownArea.setAttribute("d", down ? down.area : "");
+  ui.netUpLine.setAttribute("d", up ? up.line : "");
+
   const interfaces = (network.interfaces ?? []).filter(entry => entry.rxRate > 0 || entry.txRate > 0 || entry.rx > 0 || entry.tx > 0);
   ui.netDetail.textContent = `${interfaces.length} 个接口`;
   if (!interfaces.length) {
     ui.netList.replaceChildren(el("p", "placeholder", "没有活动的网络接口。"));
     return;
   }
-  ui.netList.replaceChildren(...interfaces.slice(0, 5).map((entry) => {
+  ui.netList.replaceChildren(...interfaces.slice(0, 4).map((entry) => {
     const row = el("div", "row row-net");
     const head = el("div", "row-head");
     const name = el("div", "row-name");
@@ -251,7 +368,6 @@ function renderNetwork(network) {
     head.appendChild(name);
     head.appendChild(el("span", "mono row-stat", `${formatRate(entry.rxRate)} ↓ · ${formatRate(entry.txRate)} ↑`));
     row.appendChild(head);
-    row.appendChild(el("div", "row-foot", `累计 ↓ ${formatBytes(entry.rx)} · ↑ ${formatBytes(entry.tx)}`));
     return row;
   }));
 }
@@ -271,13 +387,14 @@ function render(snapshot) {
     : `${snapshot.cpu.cores} 核`;
   ui.cpuModel.textContent = `${cpuLine} · ${snapshot.cpu.model}`;
   ui.cpuValue.textContent = snapshot.cpu.usage.toFixed(1);
-  ui.coresLabel.textContent = `负载 ${snapshot.load.map(value => value.toFixed(2)).join(" / ")}`;
+  ui.coresLabel.textContent = snapshot.load.map(value => value.toFixed(2)).join(" / ");
+  setRing(ui.cpuRing, snapshot.cpu.usage);
   renderCores(snapshot.cpu.perCore);
   renderHistory(snapshot.history ?? []);
   renderMemory(snapshot.memory);
   renderGpu(snapshot.gpu ?? []);
   renderDisks(snapshot.disks ?? []);
-  renderNetwork(snapshot.network);
+  renderNetwork(snapshot.network, snapshot.history ?? []);
 }
 
 async function tick() {

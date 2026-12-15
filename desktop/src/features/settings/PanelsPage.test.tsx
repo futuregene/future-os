@@ -97,7 +97,7 @@ describe("panelsPage", () => {
         onStartRuntimeSetup,
       },
     });
-    expect(container.textContent).toContain("No Node.js 22.6+ or Bun found");
+    expect(container.textContent).toContain("The helper that runs panels is not installed yet");
     const install = [...container.querySelectorAll("button")].find(button => button.textContent === "Install in a new chat");
     expect(install).toBeDefined();
     act(() => install!.click());
