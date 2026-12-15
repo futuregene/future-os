@@ -27,7 +27,16 @@ const invokeCommand = vi.fn<(command: string, args?: unknown) => Promise<unknown
 vi.mock("../../integrations/tauri/invoke", () => ({
   invokeCommand: (command: string, args?: unknown) => invokeCommand(command, args),
 }));
-vi.mock("../../integrations/storage/files", () => ({ openExternalUrl: vi.fn(async () => {}) }));
+const savePastedImage = vi.fn<(input: { bytes: number[]; extension: string }) => Promise<{ name: string; path: string }>>();
+const deleteTempAttachment = vi.fn<(path: string) => Promise<void>>(async () => {});
+const readNativeClipboardImage = vi.fn<() => Promise<{ name: string; path: string } | null>>(async () => null);
+vi.mock("../../integrations/storage/files", () => ({
+  deleteTempAttachment: (path: string) => deleteTempAttachment(path),
+  openExternalUrl: vi.fn(async () => {}),
+  readNativeClipboardImage: () => readNativeClipboardImage(),
+  savePastedImage: (input: { bytes: number[]; extension: string }) => savePastedImage(input),
+}));
+vi.mock("@tauri-apps/api/core", () => ({ convertFileSrc: (path: string) => `asset://${path}` }));
 vi.mock("../../lib/theme", () => ({ useResolvedTheme: () => "dark" }));
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -43,6 +52,11 @@ beforeEach(async () => {
   document.body.append(container);
   root = createRoot(container);
   invokeCommand.mockReset();
+  savePastedImage.mockReset().mockImplementation(async () => ({ name: "pasted.png", path: "/tmp/pasted.png" }));
+  deleteTempAttachment.mockClear();
+  readNativeClipboardImage.mockReset().mockResolvedValue(null);
+  window.localStorage.clear();
+  document.elementFromPoint = vi.fn(() => null);
   windowApi.isFullscreen.mockReset().mockResolvedValue(false);
   windowApi.setFullscreen.mockReset().mockResolvedValue(undefined);
   invokeCommand.mockImplementation(async (command) => {
@@ -113,7 +127,7 @@ function view(data: PanelsSnapshot | null, over: Partial<Parameters<typeof Panel
 
 /** The card whose text contains `title`. */
 function card(title: string): HTMLElement {
-  const found = [...container.querySelectorAll<HTMLElement>("div.group")]
+  const found = [...container.querySelectorAll<HTMLElement>("[data-panel-card-id]")]
     .find(node => node.textContent?.includes(title));
   if (!found)
     throw new Error(`no card for ${title}`);
@@ -163,22 +177,6 @@ function buttonByText(root: HTMLElement, label: string): HTMLButtonElement {
   return button;
 }
 
-function dragEvent(type: string, x = 0): Event {
-  const event = new Event(type, { bubbles: true, cancelable: true });
-  Object.defineProperty(event, "clientX", { value: x });
-  Object.defineProperty(event, "dataTransfer", {
-    value: { effectAllowed: "", dropEffect: "", setData: vi.fn(), getData: vi.fn() },
-  });
-  return event;
-}
-
-async function fire(element: HTMLElement, event: Event) {
-  await act(async () => {
-    element.dispatchEvent(event);
-    await Promise.resolve();
-  });
-}
-
 /** jsdom has no layout: give a card a 100px wide box so before/after can be asked. */
 function cardBox(element: HTMLElement, left = 0, width = 100) {
   element.getBoundingClientRect = () => ({
@@ -192,6 +190,30 @@ function cardBox(element: HTMLElement, left = 0, width = 100) {
     width,
     toJSON: () => ({}),
   }) as DOMRect;
+}
+
+function pointerEvent(type: string, x = 0, y = 0) {
+  const event = new Event(type, { bubbles: true, cancelable: true });
+  Object.defineProperty(event, "clientX", { value: x });
+  Object.defineProperty(event, "clientY", { value: y });
+  Object.defineProperty(event, "button", { value: 0 });
+  return event;
+}
+
+async function fire(element: EventTarget, event: Event) {
+  await act(async () => {
+    element.dispatchEvent(event);
+    await Promise.resolve();
+  });
+}
+
+/** Press and hold on `source`, drag to `x/y` over `over`, then release. */
+async function drag(source: HTMLElement, over: HTMLElement, x: number, y = 50) {
+  const hit = vi.spyOn(document, "elementFromPoint").mockReturnValue(over);
+  await fire(source, pointerEvent("pointerdown", 0, 50));
+  await fire(window, pointerEvent("pointermove", x, y));
+  await fire(window, pointerEvent("pointerup", x, y));
+  hit.mockRestore();
 }
 
 describe("panel list", () => {
@@ -252,12 +274,12 @@ describe("panel list", () => {
     expect(emptyCreate).toHaveBeenCalledTimes(1);
   });
 
-  it("opens the card's Modify straight into the panel's in-page composer", async () => {
+  it("offers no Modify button on the list card, only in the opened panel", async () => {
     view(snapshot(PANELS));
-    const modify = card("Trade OS").querySelector<HTMLButtonElement>("[data-panel-modify='trade-os']")!;
-    await click(modify);
-    expect(invokeCommand).toHaveBeenCalledWith("panels_open", { id: "trade-os", theme: "dark" });
-    expect(container.querySelector("iframe[data-testid='panel-frame']")).not.toBeNull();
+    expect(container.querySelector("[data-panel-modify]")).toBeNull();
+    expect(card("Trade OS").textContent).not.toContain("Modify");
+    await click(openButton("Trade OS"));
+    await click(container.querySelector<HTMLButtonElement>("button[aria-label='Modify']")!);
     // The composer is the app's own overlay over the frame, not a new chat.
     expect(container.querySelector("[data-testid='panel-modify-panel']")).not.toBeNull();
   });
@@ -291,54 +313,56 @@ describe("pinning", () => {
 });
 
 describe("drag and drop", () => {
-  it("reorders unpinned cards by dragging one past another", async () => {
+  it("reorders unpinned cards by pressing, dragging and releasing", async () => {
     view(snapshot(PANELS));
     const source = card("Trade OS");
     const target = card("Nebula");
     cardBox(target, 0, 100);
-    await fire(source, dragEvent("dragstart"));
-    await fire(target, dragEvent("dragover", 90));
-    await fire(target, dragEvent("drop", 90));
+    await drag(source, target, 90);
     expect(invokeCommand).toHaveBeenCalledWith("panels_move", { id: "trade-os", pinned: false, index: 1 });
   });
 
-  it("pins a card dropped onto the pinned section", async () => {
+  it("pins a card dragged onto the pinned section", async () => {
     view(snapshot(PANELS));
     const source = card("Trade OS");
     const target = card("System monitor");
     cardBox(target, 0, 100);
-    await fire(source, dragEvent("dragstart"));
-    await fire(target, dragEvent("dragover", 10));
-    await fire(target, dragEvent("drop", 10));
+    await drag(source, target, 10);
     expect(invokeCommand).toHaveBeenCalledWith("panels_move", { id: "trade-os", pinned: true, index: 0 });
   });
 
-  it("unpins a pinned card dropped back into the rest", async () => {
+  it("unpins a pinned card dragged back into the rest", async () => {
     view(snapshot(PANELS));
     const source = card("System monitor");
     const target = card("Trade OS");
     cardBox(target, 0, 100);
-    await fire(source, dragEvent("dragstart"));
-    await fire(target, dragEvent("dragover", 90));
-    await fire(target, dragEvent("drop", 90));
+    await drag(source, target, 90);
     expect(invokeCommand).toHaveBeenCalledWith("panels_move", { id: "system-monitor", pinned: false, index: 1 });
   });
 
   it("offers a drop zone to pin when nothing is pinned yet", async () => {
     view(snapshot(PANELS.slice(1)));
-    await fire(card("Trade OS"), dragEvent("dragstart"));
+    const source = card("Trade OS");
+    // The zone only exists while a drag is active, so discover it after the press.
+    const hit = vi.spyOn(document, "elementFromPoint").mockImplementation(() => container.querySelector("[data-testid='panel-pin-dropzone']"));
+    await fire(source, pointerEvent("pointerdown", 0, 50));
+    await fire(window, pointerEvent("pointermove", 20, 50));
     const zone = container.querySelector<HTMLElement>("[data-testid='panel-pin-dropzone']");
     expect(zone).not.toBeNull();
-    await fire(zone!, dragEvent("dragover"));
-    await fire(zone!, dragEvent("drop"));
+    await fire(window, pointerEvent("pointermove", 30, 50));
+    await fire(window, pointerEvent("pointerup", 30, 50));
+    hit.mockRestore();
     expect(invokeCommand).toHaveBeenCalledWith("panels_move", { id: "trade-os", pinned: true, index: 0 });
   });
 
-  it("disables dragging while a search narrows the list", () => {
+  it("does not start a drag while a search narrows the list", async () => {
     view(snapshot(PANELS));
-    expect(card("Trade OS").getAttribute("draggable")).toBe("true");
-    type("trade");
-    expect(card("Trade OS").getAttribute("draggable")).toBe("false");
+    type("e");
+    const source = card("Trade OS");
+    const target = card("System monitor");
+    cardBox(target, 0, 100);
+    await drag(source, target, 90);
+    expect(invokeCommand.mock.calls.filter(([command]) => command === "panels_move")).toHaveLength(0);
   });
 
   it("keeps the failure visible when a move cannot be saved", async () => {
@@ -351,9 +375,7 @@ describe("drag and drop", () => {
     const source = card("Trade OS");
     const target = card("Nebula");
     cardBox(target, 0, 100);
-    await fire(source, dragEvent("dragstart"));
-    await fire(target, dragEvent("dragover", 90));
-    await fire(target, dragEvent("drop", 90));
+    await drag(source, target, 90);
     expect(container.textContent).toContain("panel trade-os does not exist");
   });
 });
@@ -435,6 +457,7 @@ describe("opening a panel", () => {
     await act(async () => {
       window.dispatchEvent(new MessageEvent("message", {
         data: { type: "future-panel:escape" },
+        origin: new URL(SESSION_URL).origin,
         source: frame.contentWindow,
       }));
       await Promise.resolve();
@@ -460,32 +483,29 @@ describe("opening a panel", () => {
     expect(frame.closest("section")!.getAttribute("data-fullscreen")).toBe("true");
   });
 
-  it("collects element annotations in the page and sends them as one message", async () => {
+  it("collects inline element comments and sends them as one message", async () => {
     const onSendModify = vi.fn();
     view(snapshot(PANELS), { onSendModify });
     await click(openButton("System monitor"));
     await click(container.querySelector<HTMLButtonElement>("button[aria-label='Modify']")!);
     const frame = container.querySelector<HTMLIFrameElement>("iframe[data-testid='panel-frame']")!;
 
-    const pick = async (selector: string, text: string) => {
+    const comment = async (selector: string, text: string, body: string) => {
       await act(async () => {
         window.dispatchEvent(new MessageEvent("message", {
-          data: { type: "future-panel:element", selector, text },
+          data: { type: "future-panel:comment", selector, text, comment: body },
           origin: new URL(SESSION_URL).origin,
           source: frame.contentWindow,
         }));
         await Promise.resolve();
       });
     };
-    await pick("main > section.card-cpu", "CPU 12%");
+    await comment("main > section.card-cpu", "CPU 12%", "Make this card taller");
     expect(container.textContent).toContain("main > section.card-cpu");
-    typeTextarea("Make this card taller");
-    await click(buttonByText(container, "Add"));
+    expect(container.textContent).toContain("Make this card taller");
     expect(container.querySelectorAll("[data-testid='panel-annotation']")).toHaveLength(1);
 
-    await pick(".card-gpu", "GPU 0%");
-    typeTextarea("Use a line chart");
-    await click(buttonByText(container, "Add"));
+    await comment(".card-gpu", "GPU 0%", "Use a line chart");
     expect(container.querySelectorAll("[data-testid='panel-annotation']")).toHaveLength(2);
 
     // A final general request typed but not added yet is sent too.
@@ -506,19 +526,54 @@ describe("opening a panel", () => {
     expect(container.querySelector("iframe[data-testid='panel-frame']")).not.toBeNull();
   });
 
-  it("ignores element picks that did not come from the panel frame", async () => {
+  it("pastes an image into the modify input and sends it as an attachment", async () => {
+    const onSendModify = vi.fn();
+    view(snapshot(PANELS), { onSendModify });
+    await click(openButton("System monitor"));
+    await click(container.querySelector<HTMLButtonElement>("button[aria-label='Modify']")!);
+    const textarea = container.querySelector<HTMLTextAreaElement>("[data-testid='panel-annotation-input']")!;
+    const file = {
+      type: "image/png",
+      size: 4,
+      arrayBuffer: async () => new Uint8Array([1, 2, 3, 4]).buffer,
+    } as File;
+    const event = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(event, "clipboardData", {
+      value: {
+        getData: () => "",
+        items: [{ kind: "file", getAsFile: () => file }],
+      },
+    });
+    await act(async () => {
+      textarea.dispatchEvent(event);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(savePastedImage).toHaveBeenCalledWith({ bytes: [1, 2, 3, 4], extension: "png" });
+    expect(container.querySelectorAll("[data-testid='panel-attachment']")).toHaveLength(1);
+    expect(container.querySelector<HTMLImageElement>("[data-testid='panel-attachment'] img")?.getAttribute("src")).toBe("asset:///tmp/pasted.png");
+
+    await click(buttonByText(container, "Send to agent"));
+    expect(onSendModify).toHaveBeenCalledTimes(1);
+    expect(onSendModify.mock.calls[0]?.[2]).toEqual([
+      { kind: "image", name: "pasted.png", path: "/tmp/pasted.png", temporary: true },
+    ]);
+  });
+
+  it("ignores element comments that did not come from the panel frame", async () => {
     view(snapshot(PANELS));
     await click(openButton("System monitor"));
     await click(container.querySelector<HTMLButtonElement>("button[aria-label='Modify']")!);
     await act(async () => {
       window.dispatchEvent(new MessageEvent("message", {
-        data: { type: "future-panel:element", selector: "body > script", text: "forged" },
+        data: { type: "future-panel:comment", selector: "body > script", text: "forged", comment: "forged" },
         origin: "http://evil.example",
         source: window,
       }));
       await Promise.resolve();
     });
     expect(container.textContent).not.toContain("body > script");
+    expect(container.querySelectorAll("[data-testid='panel-annotation']")).toHaveLength(0);
   });
 
   it("offers a retry when the frame URL cannot be minted", async () => {
@@ -532,5 +587,44 @@ describe("opening a panel", () => {
     expect(container.textContent).toContain("the panel service is not running");
     expect(container.textContent).toContain("Retry");
     expect(container.querySelector("iframe")).toBeNull();
+  });
+});
+
+describe("remembering the view", () => {
+  it("returns to the panel that was open when the view remounts", async () => {
+    view(snapshot(PANELS));
+    await click(openButton("System monitor"));
+    expect(window.localStorage.getItem("future.panels.openId")).toBe("system-monitor");
+
+    act(() => root.unmount());
+    container.remove();
+    container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+    invokeCommand.mockClear();
+    view(snapshot(PANELS));
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(container.querySelector("iframe[data-testid='panel-frame']")).not.toBeNull();
+    expect(invokeCommand).toHaveBeenCalledWith("panels_open", { id: "system-monitor", theme: "dark" });
+  });
+
+  it("stays on the list when the last view was the list", async () => {
+    view(snapshot(PANELS));
+    await click(openButton("System monitor"));
+    await click(container.querySelector<HTMLButtonElement>("button[aria-label='Back to the list']")!);
+    expect(window.localStorage.getItem("future.panels.openId")).toBeNull();
+    expect(container.querySelector("iframe")).toBeNull();
+    expect(card("Trade OS")).toBeTruthy();
+  });
+
+  it("falls back to the list when the remembered panel no longer exists", () => {
+    window.localStorage.setItem("future.panels.openId", "deleted-panel");
+    view(snapshot(PANELS));
+    expect(container.querySelector("iframe")).toBeNull();
+    expect(card("Trade OS")).toBeTruthy();
+    expect(window.localStorage.getItem("future.panels.openId")).toBeNull();
   });
 });

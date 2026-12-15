@@ -217,25 +217,28 @@ it.
 - The list: search over id/title/description, pinned section first, then by last
   opened, then by title. Cards are a fixed width so three panels read as three
   cards; each carries the icon, title, description and a "backend" mark, and a
-  broken panel says why instead of disappearing. Cards can be dragged to
-  reorder within a section or across the pinned boundary (drop on Pinned to pin,
-  back on the rest to unpin); dragging is disabled while a search narrows the
-  list.
+  broken panel says why instead of disappearing. Pressing and holding a card
+  (past a small movement threshold) drags it: drop within a section to reorder,
+  across the boundary to pin or unpin; dragging is disabled while a search
+  narrows the list. Cards have no Modify button.
 - The header has **Create panel**, which opens a new chat with the request
-  prefilled (`Create a panel that: ` / `请创建面板实现功能：`). Each card has
-  **Modify**, which opens the panel straight into the in-page modification
-  composer.
+  prefilled (`Create a panel that: ` / `请创建面板实现功能：`).
+- The panels view remembers whether it was left on the list or on one panel
+  (localStorage): switching to another section and clicking Panels returns to
+  the last-opened panel; Back to list makes the list the remembered state; a
+  panel removed from disk falls back to the list.
 - Opening fills the main column with the panel and a thin toolbar (Modify,
   close, title, reload, fullscreen, open in browser). The panel page fills that
   column edge to edge. The list keeps its query and scroll position behind it.
-- **Modify in the page.** The composer sits over the bottom of the panel, not
-  in a separate chat. While it is open the injected panel runtime switches to an
-  element picker: hovering outlines the element, clicking picks it and sends
-  its CSS selector and text to the app; the comment typed below is collected as
-  an annotation. The user can pick several elements, add a general request, then
-  Send to agent — the collected items become one message listing every element
-  and comment. Element text is what the user called out, so the prompt names
-  the element, not just a redraw.
+- **Modify in the page.** The toolbar's Modify puts the injected panel runtime
+  into an element picker: hovering outlines the element, and clicking an element
+  opens a small comment box right beside it (inside a shadow root, so the
+  panel's own CSS cannot touch it). Add appends the comment to the list below
+  and leaves the picker active for the next element. The bottom box also takes
+  general requests (Add) and pasted images (kept as attachments on the message,
+  up to four); Send to agent turns every element comment, general request and
+  image into one message. Element text is what the user called out, so the
+  prompt names the element, not just a redraw.
 - Fullscreen takes the whole window: the rail, the app's chrome and the
   panel's own title bar step aside, and the window goes native-fullscreen, so
   the OS title bar goes too. `Esc` leaves — from the app window or from inside
