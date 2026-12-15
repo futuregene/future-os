@@ -185,18 +185,22 @@ function buttonByText(root: HTMLElement, label: string): HTMLButtonElement {
 }
 
 /** jsdom has no layout: give a card a 100px wide box so before/after can be asked. */
-function cardBox(element: HTMLElement, left = 0, width = 100) {
-  element.getBoundingClientRect = () => ({
+function rectOf(left: number, top: number, width: number, height: number): DOMRect {
+  return {
     x: left,
-    y: 0,
-    top: 0,
+    y: top,
+    top,
     left,
     right: left + width,
-    bottom: 100,
-    height: 100,
+    bottom: top + height,
+    height,
     width,
     toJSON: () => ({}),
-  }) as DOMRect;
+  } as DOMRect;
+}
+
+function cardBox(element: HTMLElement, left = 0, width = 100) {
+  element.getBoundingClientRect = () => rectOf(left, 0, width, 100);
 }
 
 function pointerEvent(type: string, x = 0, y = 0) {
@@ -218,6 +222,9 @@ async function fire(element: EventTarget, event: Event) {
 async function drag(source: HTMLElement, over: HTMLElement, x: number, y = 50) {
   const hit = vi.spyOn(document, "elementFromPoint").mockReturnValue(over);
   await fire(source, pointerEvent("pointerdown", 0, 50));
+  // The first move lifts the card and freezes the layout; the second resolves
+  // the drop target against it.
+  await fire(window, pointerEvent("pointermove", x, y));
   await fire(window, pointerEvent("pointermove", x, y));
   await fire(window, pointerEvent("pointerup", x, y));
   hit.mockRestore();
@@ -354,6 +361,7 @@ describe("drag and drop", () => {
 
     await fire(source, pointerEvent("pointerdown", 0, 50));
     await fire(window, pointerEvent("pointermove", 10, 50));
+    await fire(window, pointerEvent("pointermove", 10, 50));
     // Dragged before Trade OS: the dragged card previews in the gap and Trade OS
     // moves back to make room.
     expect(cardIds()).toEqual(["system-monitor", "nebula", "trade-os"]);
@@ -379,6 +387,7 @@ describe("drag and drop", () => {
 
     await fire(source, pointerEvent("pointerdown", 0, 50));
     await fire(window, pointerEvent("pointermove", 90, 50));
+    await fire(window, pointerEvent("pointermove", 90, 50));
     expect(idsIn("panel-section-pinned")).toEqual(["system-monitor", "nebula"]);
     expect(idsIn("panel-section-rest")).toEqual(["trade-os"]);
 
@@ -394,6 +403,7 @@ describe("drag and drop", () => {
     cardBox(target, 0, 100);
     const hit = vi.spyOn(document, "elementFromPoint").mockReturnValue(target);
     await fire(source, pointerEvent("pointerdown", 0, 50));
+    await fire(window, pointerEvent("pointermove", 90, 50));
     await fire(window, pointerEvent("pointermove", 90, 50));
     const ghost = container.querySelector<HTMLElement>("[data-testid='panel-drag-ghost']");
     expect(ghost).not.toBeNull();
@@ -442,16 +452,70 @@ describe("drag and drop", () => {
   it("offers a drop zone to pin when nothing is pinned yet", async () => {
     view(snapshot(PANELS.slice(1)));
     const source = card("Trade OS");
-    // The zone only exists while a drag is active, so discover it after the press.
-    const hit = vi.spyOn(document, "elementFromPoint").mockImplementation(() => container.querySelector("[data-testid='panel-pin-dropzone']"));
+    // The zone only exists while a drag is active; its section gets a box so
+    // the drag layout captured at pickup can resolve the pointer over it.
+    const stub = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      if (this.getAttribute("data-pinned-section") === "true")
+        return rectOf(0, 0, 400, 100);
+      return rectOf(0, 0, 0, 0);
+    });
     await fire(source, pointerEvent("pointerdown", 0, 50));
+    await fire(window, pointerEvent("pointermove", 20, 50));
     await fire(window, pointerEvent("pointermove", 20, 50));
     const zone = container.querySelector<HTMLElement>("[data-testid='panel-pin-dropzone']");
     expect(zone).not.toBeNull();
     await fire(window, pointerEvent("pointermove", 30, 50));
     await fire(window, pointerEvent("pointerup", 30, 50));
-    hit.mockRestore();
+    stub.mockRestore();
     expect(invokeCommand).toHaveBeenCalledWith("panels_move", { id: "trade-os", pinned: true, index: 0 });
+  });
+
+  it("resolves the drop target from the layout captured at pickup, not the moving preview", async () => {
+    view(snapshot(PANELS));
+    const source = card("Nebula");
+    const target = card("Trade OS");
+    cardBox(target, 0, 100);
+    const hit = vi.spyOn(document, "elementFromPoint");
+    const cardIds = () => [...container.querySelectorAll<HTMLElement>("[data-testid='panel-card']")]
+      .map(element => element.getAttribute("data-panel-card-id"));
+
+    await fire(source, pointerEvent("pointerdown", 0, 50));
+    await fire(window, pointerEvent("pointermove", 10, 50));
+    await fire(window, pointerEvent("pointermove", 10, 50));
+    expect(cardIds()).toEqual(["system-monitor", "nebula", "trade-os"]);
+
+    // The preview now puts Nebula under the pointer; a live hit-test would
+    // report Nebula and flip the target back and forth on every move.
+    hit.mockReturnValue(card("Nebula"));
+    await fire(window, pointerEvent("pointermove", 10, 50));
+    await fire(window, pointerEvent("pointermove", 12, 50));
+    expect(cardIds()).toEqual(["system-monitor", "nebula", "trade-os"]);
+    expect(hit).not.toHaveBeenCalled();
+
+    await fire(window, pointerEvent("pointerup", 12, 50));
+    hit.mockRestore();
+    expect(invokeCommand).toHaveBeenCalledWith("panels_move", { id: "nebula", pinned: false, index: 0 });
+  });
+
+  it("keeps the side of the target stable while the pointer rests near its midpoint", async () => {
+    view(snapshot(PANELS));
+    const source = card("Nebula");
+    const target = card("Trade OS");
+    cardBox(target, 0, 200);
+    const cardIds = () => [...container.querySelectorAll<HTMLElement>("[data-testid='panel-card']")]
+      .map(element => element.getAttribute("data-panel-card-id"));
+
+    await fire(source, pointerEvent("pointerdown", 0, 50));
+    await fire(window, pointerEvent("pointermove", 98, 50));
+    await fire(window, pointerEvent("pointermove", 98, 50));
+    expect(cardIds()).toEqual(["system-monitor", "nebula", "trade-os"]);
+    await fire(window, pointerEvent("pointermove", 102, 50));
+    await fire(window, pointerEvent("pointermove", 97, 50));
+    // Still on the left side of the centre: no bounced preview.
+    expect(cardIds()).toEqual(["system-monitor", "nebula", "trade-os"]);
+    await fire(window, pointerEvent("pointermove", 130, 50));
+    expect(cardIds()).toEqual(["system-monitor", "trade-os", "nebula"]);
+    await fire(window, pointerEvent("pointercancel", 130, 50));
   });
 
   it("does not start a drag while a search narrows the list", async () => {

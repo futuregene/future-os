@@ -22,6 +22,63 @@ type DropTarget
   = | { kind: "card"; id: string; position: "before" | "after"; pinned: boolean }
     | { kind: "section"; pinned: boolean };
 
+/** One card's box at the moment the drag began, before any preview moved it. */
+interface DragCardRect {
+  id: string;
+  pinned: boolean;
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
+}
+
+interface DragSectionRect {
+  pinned: boolean;
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
+}
+
+/**
+ * Where everything sat when the card was picked up. Drop targets are resolved
+ * against this frozen layout, never against the animated preview: hit-testing
+ * the live DOM let the cards sliding away from the pointer change the target,
+ * which moved them again — a feedback loop that made the list jitter.
+ */
+interface DragLayout {
+  cards: DragCardRect[];
+  sections: DragSectionRect[];
+  scrollTop: number;
+}
+
+function captureDragLayout(root: HTMLElement): DragLayout {
+  const cards: DragCardRect[] = [];
+  for (const el of Array.from(root.querySelectorAll<HTMLElement>("[data-panel-card-id]"))) {
+    const rect = el.getBoundingClientRect();
+    cards.push({
+      id: el.getAttribute("data-panel-card-id") ?? "",
+      pinned: el.closest("[data-pinned-section]")?.getAttribute("data-pinned-section") === "true",
+      left: rect.left,
+      right: rect.right,
+      top: rect.top,
+      bottom: rect.bottom,
+    });
+  }
+  const sections: DragSectionRect[] = [];
+  for (const el of Array.from(root.querySelectorAll<HTMLElement>("[data-pinned-section]"))) {
+    const rect = el.getBoundingClientRect();
+    sections.push({
+      pinned: el.getAttribute("data-pinned-section") === "true",
+      left: rect.left,
+      right: rect.right,
+      top: rect.top,
+      bottom: rect.bottom,
+    });
+  }
+  return { cards, sections, scrollTop: root.scrollTop };
+}
+
 /** Inline name/description edit of one card in the list. */
 interface PanelEditState {
   id: string;
@@ -135,6 +192,9 @@ function PanelsViewInner({
   // is positioned imperatively after that so moves do not re-render.
   const [dragOrigin, setDragOrigin] = useState<{ x: number; y: number } | null>(null);
   const dragGhostRef = useRef<HTMLDivElement | null>(null);
+  /** The scrolling list, for reading its scroll offset and capturing drag geometry. */
+  const listScrollRef = useRef<HTMLDivElement | null>(null);
+  const dragLayoutRef = useRef<DragLayout | null>(null);
   /** Which card the keyboard acts on while the list is on screen. */
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [dropTarget, setDropTarget] = useState<DropTarget | null>(null);
@@ -143,6 +203,17 @@ function PanelsViewInner({
   const dragTeardownRef = useRef<(() => void) | null>(null);
   /** A release that ended a drag must not also press the card it started on. */
   const suppressClickRef = useRef(false);
+
+  // Capture the layout once the drag is on screen: by then the pinned drop
+  // zone exists if it had to appear, and no preview has moved a card yet.
+  useLayoutEffect(() => {
+    if (!dragId) {
+      dragLayoutRef.current = null;
+      return;
+    }
+    const root = listScrollRef.current;
+    dragLayoutRef.current = root ? captureDragLayout(root) : null;
+  }, [dragId]);
 
   const changeFullscreen = useCallback((next: boolean) => {
     setFullscreen((current) => {
@@ -428,24 +499,43 @@ function PanelsViewInner({
    * target rather than flickering off while the pointer crosses its own box.
    */
   function dropTargetAt(clientX: number, clientY: number): { target: DropTarget | null; overSelf: boolean } {
-    const hit = document.elementFromPoint(clientX, clientY) as HTMLElement | null;
-    if (!hit)
+    const layout = dragLayoutRef.current;
+    if (!layout)
       return { target: null, overSelf: false };
-    const cardEl = hit.closest<HTMLElement>("[data-panel-card-id]");
-    if (cardEl) {
-      const id = cardEl.getAttribute("data-panel-card-id") ?? "";
-      if (id === dragRef.current?.id)
-        return { target: null, overSelf: true };
-      const rect = cardEl.getBoundingClientRect();
-      const position = clientX < rect.left + rect.width / 2 ? "before" : "after";
-      const targetPinned = cardEl.closest("[data-pinned-section]")?.getAttribute("data-pinned-section") === "true";
-      return { target: { kind: "card", id, position, pinned: targetPinned }, overSelf: false };
+    const scrollDelta = listScrollRef.current ? listScrollRef.current.scrollTop - layout.scrollTop : 0;
+    const y = clientY + scrollDelta;
+    const dragIdNow = dragRef.current?.id;
+    const dragged = layout.cards.find(item => item.id === dragIdNow);
+    if (dragged && clientX >= dragged.left && clientX <= dragged.right && y >= dragged.top && y <= dragged.bottom)
+      return { target: null, overSelf: true };
+    const card = layout.cards.find(item =>
+      item.id !== dragIdNow
+      && clientX >= item.left && clientX <= item.right
+      && y >= item.top && y <= item.bottom,
+    );
+    if (card) {
+      const center = card.left + (card.right - card.left) / 2;
+      const current = dropTargetRef.current;
+      const sameCard = current?.kind === "card"
+        && current.id === card.id
+        && current.pinned === card.pinned;
+      // A few pixels of hysteresis around the midpoint: a pointer resting on
+      // the centre must not toggle before/after (and so move the card) on
+      // every tiny movement.
+      const deadzone = Math.min(12, (card.right - card.left) / 4);
+      let position: "before" | "after";
+      if (sameCard)
+        position = clientX < center - deadzone ? "before" : clientX > center + deadzone ? "after" : current.position;
+      else
+        position = clientX < center ? "before" : "after";
+      return { target: { kind: "card", id: card.id, position, pinned: card.pinned }, overSelf: false };
     }
-    const sectionEl = hit.closest<HTMLElement>("[data-pinned-section]");
-    if (sectionEl) {
-      const targetPinned = sectionEl.getAttribute("data-pinned-section") === "true";
-      return { target: { kind: "section", pinned: targetPinned }, overSelf: false };
-    }
+    const section = layout.sections.find(item =>
+      clientX >= item.left && clientX <= item.right
+      && y >= item.top && y <= item.bottom,
+    );
+    if (section)
+      return { target: { kind: "section", pinned: section.pinned }, overSelf: false };
     return { target: null, overSelf: false };
   }
 
@@ -661,7 +751,7 @@ function PanelsViewInner({
           </Button>
         </header>
 
-        <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5">
+        <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5" ref={listScrollRef}>
           {error
             ? (
                 <div className="mb-4 flex items-start gap-2 rounded-md border border-danger-line bg-danger-soft px-3 py-2 text-xs text-danger">
