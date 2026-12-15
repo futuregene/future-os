@@ -1,5 +1,5 @@
 ---
-version: 1.6.0
+version: 1.7.0
 name: future-panel
 description: >
   Create or change a FutureOS panel: a small local app made of HTML/JS plus an
@@ -115,7 +115,11 @@ type Request = {
   text: () => string;
   panelId: string;
   dataDir: string;                     // ~/.future/panels/<id>/data
+  openDb: (name?: string) => Promise<PanelDatabase>; // data/<name>.db, WAL + busy_timeout
 };
+
+// PanelDatabase: { all(sql, ...params), get(sql, ...params), run(sql, ...params), close() }
+// backed by node:sqlite (or bun:sqlite) — same API on both.
 
 export const routes = {
   "GET /quotes": (req: Request) => ({ items: [] }),
@@ -205,6 +209,11 @@ Make it fast, in this order:
    ~300 ms), read the fast source synchronously (`ioreg` is ~20 ms) and let the
    slow detail arrive in the background; cache subprocess results for a few
    seconds.
+7. **One event loop serves every panel.** Synchronous work inside a request (a
+   big JSON parse, a synchronous SQLite scan, reading a huge file) stalls every
+   other panel's requests too. Keep synchronous work per request under ~50 ms;
+   move anything heavier to a delayed import-time warm-up, a subprocess, or
+   `worker_threads`.
 
 Never block the first paint on data: render the shell and a loading state
 immediately.
@@ -223,8 +232,16 @@ immediately.
   `fetch` or `XMLHttpRequest`. `window.futurePanel.api(path, init)` is available
   if an explicit call is easier.
 - **Theme.** The runtime sets `data-theme="dark"` or `"light"` on `<html>` to
-  match the app. Write both renditions with CSS variables; a panel that is dark
-  only looks like a web page that escaped its app.
+  match the app, and updates it live when the user switches (dispatching
+  `futurepanel:themechange`); a theme switch does not reload the page. Write
+  both renditions with CSS variables; a panel that is dark only looks like a
+  web page that escaped its app.
+- **Visibility.** Opened panels stay mounted while hidden (the list or another
+  panel is on screen), so `document.hidden` stays false. `window.futurePanel.active`
+  is false while the panel is off screen, and the runtime dispatches
+  `futurepanel:visibilitychange` (with `detail.active`) when that changes. Pause
+  timers and polling while inactive and refresh once when it becomes active
+  again; a hidden panel that keeps polling wastes work and battery.
 - `prefers-reduced-motion` is honoured by the app's own chrome — respect it in
   animation too (drop particle counts or stop the animation).
 

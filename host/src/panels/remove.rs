@@ -34,8 +34,9 @@ pub struct RemoveReport {
 /// workspace and conversations (with their agent sessions), its UI state, and
 /// finally its directory (files + `data/`).
 ///
-/// The shared panel service is stopped first so cached backend modules and any
-/// open handles on the directory go away; the next open lazy-starts it again.
+/// The panel is unloaded from the shared service (its module, caches and
+/// sessions) but the service itself keeps running: stopping it would drop every
+/// other panel's session and break the pages still open behind the list.
 pub async fn remove(id: &str) -> Result<RemoveReport, String> {
     if !manifest::valid_id(id) {
         return Err(format!("invalid panel id {id:?}"));
@@ -45,7 +46,14 @@ pub async fn remove(id: &str) -> Result<RemoveReport, String> {
     if !dir.is_dir() {
         return Err(format!("panel {id} does not exist"));
     }
-    server::stop();
+    if let Err(error) = server::unload(id) {
+        tracing::warn!(
+            event = "panel_remove_unload_failed",
+            panel = id,
+            %error,
+            "FutureOS: could not unload the panel from the shared service before removing it"
+        );
+    }
     let mut report = RemoveReport {
         id: id.to_string(),
         directory: dir.to_string_lossy().into_owned(),

@@ -320,11 +320,21 @@ for (const container of [ui.tokensChart, ui.creditsChart]) {
   });
 }
 
+// Kept-alive frames stay mounted while hidden, so check `futurePanel.active`
+// as well as `document.hidden`; the runtime fires `futurepanel:visibilitychange`
+// whenever the app shows or hides this panel.
+function panelActive() {
+  return !document.hidden && !(window.futurePanel && window.futurePanel.active === false);
+}
+
 load();
 setInterval(() => {
-  if (document.hidden) return;
+  if (!panelActive()) return;
   load();
 }, POLL_MS);
 document.addEventListener("visibilitychange", () => {
-  if (!document.hidden) load();
+  if (panelActive()) load();
+});
+window.addEventListener("futurepanel:visibilitychange", () => {
+  if (panelActive()) load();
 });

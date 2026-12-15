@@ -23,6 +23,11 @@ pub struct PanelsSetupStatus {
     pub skill_installed: bool,
     pub panels: usize,
     pub defaults_installed: Vec<String>,
+    /// Set by `apply_enabled`: whether the skill file on disk changed, so the
+    /// caller only refreshes the agent's skill cache when there is something to
+    /// pick up. Not part of the status payload.
+    #[serde(skip)]
+    pub skill_changed: bool,
 }
 
 /// Read-only view of what enabling panels has put on disk. Never writes and
@@ -39,6 +44,7 @@ pub fn status(enabled: bool) -> PanelsSetupStatus {
             .map(|panels| panels.len())
             .unwrap_or(0),
         defaults_installed: defaults::installed(&root),
+        skill_changed: false,
     }
 }
 
@@ -46,8 +52,8 @@ pub fn status(enabled: bool) -> PanelsSetupStatus {
 /// any starter panel whose directory does not exist yet; disabling stops the
 /// panel service and uninstalls the skill. Both directions are idempotent.
 pub fn apply_enabled(enabled: bool) -> Result<PanelsSetupStatus, String> {
-    if enabled {
-        skill::install_skill().map_err(|error| error.to_string())?;
+    let skill_changed = if enabled {
+        let (_, changed) = skill::install_skill().map_err(|error| error.to_string())?;
         defaults::install_missing().map_err(|error| error.to_string())?;
         // Every panel is also a Git-backed workspace for its own conversation.
         // Best effort: a panel without a repo still opens, and the next launch
@@ -55,11 +61,14 @@ pub fn apply_enabled(enabled: bool) -> Result<PanelsSetupStatus, String> {
         workspace::ensure_all();
         // A panel created while the service was running is picked up by the
         // next snapshot; nothing to restart here.
+        changed
     } else {
         server::stop();
-        skill::uninstall_skill().map_err(|error| error.to_string())?;
-    }
-    Ok(status(enabled))
+        skill::uninstall_skill().map_err(|error| error.to_string())?
+    };
+    let mut current = status(enabled);
+    current.skill_changed = skill_changed;
+    Ok(current)
 }
 
 #[cfg(test)]

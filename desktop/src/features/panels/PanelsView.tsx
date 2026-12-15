@@ -74,8 +74,9 @@ interface PanelsViewProps {
  * ones — so stepping back to the list, switching to another panel, or leaving
  * for another section and returning restores each panel's page exactly as it
  * was: scroll, inputs, canvas, running work. The iframe is never moved or
- * remounted, because moving it would reload the page. Only the reload button,
- * a theme change, or opening a fourth panel drops an old document.
+ * remounted, because moving it would reload the page. Only the reload button or
+ * opening a fourth panel drops an old document; a theme switch updates the live
+ * page in place and a hidden panel is told to pause its polling.
  *
  * Cards are reordered (and pinned/unpinned) by dragging: the group a card is
  * dropped into decides its pin state, and the insertion point inside that
