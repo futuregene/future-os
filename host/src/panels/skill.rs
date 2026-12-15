@@ -109,6 +109,8 @@ mod tests {
         assert!(SKILL_MD.contains("data-theme=\"dark\"` and `\"light\""));
         // The scheduled-job feature this used to point at does not exist.
         assert!(!SKILL_MD.contains("scheduled job"));
+        assert!(SKILL_MD.contains("future panel api <id> /overview"));
+        assert!(SKILL_MD.contains("## Reading a panel's data from another conversation"));
     }
 
     #[test]

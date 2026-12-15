@@ -58,7 +58,7 @@ Run 'future <group> --help' for per-group details.
   future config --help       Interactive model-provider setup
   future desktop --help      Desktop app settings
   future workspace --help    Desktop app workspaces (list/add/archive/restore)
-  future panel --help        Local panels (list/new/check/open/pin/serve)
+  future panel --help        Local panels (list/new/check/open/api/pin/serve)
   future remote --help       Paired remote devices (list/remove/use)
   future fusion --help       Inspect multi-model discussions
   future run --help          All run options (model, fork, thinking, tools, etc.)
@@ -1336,6 +1336,7 @@ Commands:
   new <id>             Scaffold a panel directory under ~/.future/panels/
   check [<id>...]      Validate manifest, static entry, backend import and API
   open <id>            Print a ready-to-open URL for a panel (starts the service)
+  api <id> [<path>]    Read the data a panel's backend serves (its /api routes)
   pin <id>             Pin a panel to the top of the desktop list
   unpin <id>           Unpin a panel
   rm <id> --yes        Delete a panel: directory + data, workspace, conversations, tasks
@@ -1397,6 +1398,30 @@ the desktop app. One service hosts every panel, and it keeps running after this
 command returns, so the printed URL still answers when you paste it later;
 `future panel list` says whether it is up. `future panel serve` runs the same
 runtime in the foreground instead."#;
+
+pub const PANEL_API_HELP: &str = r#"future panel api — read the data a panel's backend serves
+
+Usage:
+  future panel api <id> [<path>] [--method GET|POST|PUT|PATCH|DELETE] [--data <json>] [--raw]
+
+Calls the panel's own API (the same /p/<id>/api/... routes its page uses):
+starts or reuses the shared service, mints a short-lived session and prints the
+response body, with JSON pretty-printed. With no <path> it calls the health
+route, which lists every route the backend exposes.
+
+<path> is relative to /api: "/overview?range=7d" or "overview?range=7d".
+--data sends a JSON request body (use with --method POST). --raw prints the
+body exactly as the backend returned it. A non-2xx response exits non-zero
+with the status and body, so an agent can tell "the route failed" from "the
+route is fine and the number is bad".
+
+Use it from another conversation to inspect what a panel sees — for example
+future panel api future-server /overview — without opening the desktop or
+handling a token. A panel with no backend (no server.ts) has no API; its files
+are plain files under ~/.future/panels/<id>/data/ that you can read directly.
+
+Inspect the data read-only: do not edit the panel's files unless the user asked
+you to change the panel."#;
 
 pub const PANEL_SERVE_HELP: &str = r#"future panel serve — run the panel service in the foreground
 

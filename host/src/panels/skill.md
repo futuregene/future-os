@@ -1,5 +1,5 @@
 ---
-version: 1.8.0
+version: 1.9.0
 name: future-panel
 description: >
   Create or change a FutureOS panel: a small local app made of HTML/JS plus an
@@ -259,6 +259,28 @@ immediately.
   `setTimeout` loops and audio do not.
 - `prefers-reduced-motion` is honoured by the app's own chrome — respect it in
   animation too (drop particle counts or stop the animation).
+
+## Reading a panel's data from another conversation
+
+When the user asks you to look at a panel's data (for example to diagnose a
+problem the panel is surfacing in another system — not to change the panel),
+read it through the panel's own API instead of guessing from files:
+
+```bash
+future panel api <id>              # health + the list of routes the backend exposes
+future panel api <id> /overview    # GET /p/<id>/api/overview (JSON pretty-printed)
+future panel api <id> '/x?range=7d'
+future panel api <id> /refresh --method POST --data '{"force":true}'
+```
+
+`future panel api` starts or reuses the shared service, mints its own session
+and prints the body; it never needs the desktop or a token. Check the panel's
+`server.ts` when you want to know what a route returns or which query
+parameters it takes. A panel without a backend has no API: read its files under
+`~/.future/panels/<id>/data/` directly (SQLite via the `sqlite3` CLI if
+needed). Keep this read-only: do not edit panel files when the task is only to
+inspect its data, and report the numbers with their timestamps (many panels
+cache or snapshot, so say how fresh the data is).
 
 ## Saving state between runs
 

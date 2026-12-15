@@ -190,6 +190,8 @@ future panel list [--json]                全部面板、状态、服务是否�
 future panel new <id> --title "…"         生成骨架（panel.json + 页面 + server.ts 存根）
 future panel check [<id>…] [--json]       清单 → 入口 HTTP → 后端导入 → health，并显示毫秒耗时
 future panel open <id> [--theme dark]     启动/复用服务，打印带 token 的 URL
+future panel api <id> [<path>] [--method M] [--data JSON] [--raw]
+                                           读取面板后端的数据（空路径 = 路由列表）
 future panel pin|unpin <id>               置顶/取消置顶
 future panel rm <id> --yes                彻底删除：面板目录与 data/、工作区与会话、相关定时任务
 future panel serve [--port N]             前台运行运行时
@@ -283,6 +285,23 @@ future panel skill [--print]              安装 future-panel 技能
 这套模型**没有**做到的是在操作系统层面把面板彼此隔离：它们共享一个进程，所以调用
 `process.exit()` 的面板会把服务对所有面板带下去，直到监督器把它拉起来。重启是自动
 的；反复崩溃的面板会体现在列表和日志里。
+
+## 从别的会话读取面板数据
+
+面板里的数据在面板页面之外也有用：某个面板暴露了其他系统的问题时，可以在任意对话里
+查看它。`future panel api` 访问的就是面板页面用的那套 API——自动启动或复用服务、自己
+换一个 session，然后把响应体打印出来（JSON 会格式化）：
+
+```bash
+future panel api future-server            # health：列出后端暴露的路由
+future panel api future-server /overview  # GET /p/future-server/api/overview
+future panel api token-usage '/overview?range=7d'
+future panel api <id> /refresh --method POST --data '{"force":true}'
+```
+
+`--raw` 原样输出响应体；非 2xx 状态会以非零退出并输出状态码和响应体。`future panel
+api` 是只读用途——它把数字交给 Agent，不是让 Agent 去改面板。没有后端（没有
+`server.ts`）的面板没有 API，数据文件在 `~/.future/panels/<id>/data/` 下，可直接读取。
 
 ## 排障
 

@@ -226,6 +226,8 @@ future panel list [--json]                 every panel, state, whether the servi
 future panel new <id> --title "…"          scaffold (panel.json + page + server.ts stub)
 future panel check [<id>…] [--json]        manifest → entry HTTP → backend import → health, with ms latencies
 future panel open <id> [--theme dark]      start/reuse the service, print a tokenised URL
+future panel api <id> [<path>] [--method M] [--data JSON] [--raw]
+                                           read a panel backend's data (empty path = routes)
 future panel pin|unpin <id>                top of the desktop list
 future panel rm <id> --yes                 remove the directory + data/, workspace, conversations, panel tasks
 future panel serve [--port N]              the runtime in the foreground
@@ -366,6 +368,26 @@ The one thing this does not do is isolate panels **from each other** at the OS
 level: they share a process, so a panel that calls `process.exit()` takes the
 service down for everyone until the supervisor restarts it. That restart is
 automatic; a panel that keeps crashing is visible in the list and the log.
+
+## Reading a panel's data from another conversation
+
+A panel's data is also useful outside the panel page: a panel exposing a
+production problem can be inspected from any conversation. `future panel api`
+reaches the same API the page uses — it starts or reuses the service, mints
+its own session and prints the body (JSON pretty-printed):
+
+```bash
+future panel api future-server            # health: lists the routes the backend exposes
+future panel api future-server /overview  # GET /p/future-server/api/overview
+future panel api token-usage '/overview?range=7d'
+future panel api <id> /refresh --method POST --data '{"force":true}'
+```
+
+`--raw` keeps the response body verbatim; a non-2xx status exits non-zero with
+the status and body. `future panel api` is read-only in spirit — it hands an
+agent the numbers, not a reason to edit the panel. Panels without a backend
+(no `server.ts`) have no API; their data files live under
+`~/.future/panels/<id>/data/` and can be read directly.
 
 ## Debugging
 

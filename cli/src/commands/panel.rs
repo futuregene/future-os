@@ -12,7 +12,7 @@ use serde_json::json;
 type Result<T> = std::result::Result<T, String>;
 
 const USAGE: &str =
-    "future panel <list|new|check|open|pin|unpin|rm|serve|doctor|logs|skill> [args]";
+    "future panel <list|new|check|open|api|pin|unpin|rm|serve|doctor|logs|skill> [args]";
 
 /// Parse the group and dispatch. Unknown flags are refused here rather than
 /// ignored: a typo must not create or delete a panel.
@@ -29,6 +29,7 @@ pub async fn panel(command: Option<&str>, rest: &[String], out: &Output) -> Resu
         "new" => create(rest, out),
         "check" => check(rest, out),
         "open" => open(rest, out),
+        "api" => api(rest, out),
         "pin" => pin(rest, out, true),
         "unpin" => pin(rest, out, false),
         "rm" => remove(rest, out).await,
@@ -210,6 +211,65 @@ fn open(rest: &[String], out: &Output) -> Result<()> {
     // in a browser.
     let url = panels::server::open_detached(id, None)?;
     out.log(&url);
+    Ok(())
+}
+
+fn api(rest: &[String], out: &Output) -> Result<()> {
+    if has(rest, "--help") {
+        out.log(help::PANEL_API_HELP);
+        return Ok(());
+    }
+    // `--method` and `--data` take a value, which must not be mistaken for the
+    // panel id or the path.
+    let mut words: Vec<&str> = Vec::new();
+    let mut index = 0;
+    while index < rest.len() {
+        let arg = rest[index].as_str();
+        if arg == "--method" || arg == "--data" {
+            index += 2;
+            continue;
+        }
+        if arg.starts_with('-') {
+            index += 1;
+            continue;
+        }
+        words.push(arg);
+        index += 1;
+    }
+    let id = words
+        .first()
+        .copied()
+        .ok_or_else(|| format!("missing panel id\n\n{}", help::PANEL_API_HELP))?;
+    let path = words.get(1).copied().unwrap_or("");
+    let method = value(rest, "--method").unwrap_or("GET");
+    let data = value(rest, "--data");
+    if let Some(data) = data {
+        if serde_json::from_str::<serde_json::Value>(data).is_err() {
+            return Err("--data must be valid JSON".to_string());
+        }
+    }
+    let call = panels::api(id, method, path, data)?;
+    let text = call.text();
+    if !(200..300).contains(&call.status) {
+        let shown = if path.is_empty() { "/__health" } else { path };
+        return Err(format!(
+            "{} {} -> HTTP {}\n{}",
+            method.to_ascii_uppercase(),
+            shown,
+            call.status,
+            text.trim_end()
+        ));
+    }
+    if has(rest, "--raw") {
+        out.log(text.trim_end_matches(['\r', '\n']));
+        return Ok(());
+    }
+    match serde_json::from_str::<serde_json::Value>(&text) {
+        Ok(value) => {
+            out.log(&serde_json::to_string_pretty(&value).map_err(|error| error.to_string())?)
+        }
+        Err(_) => out.log(text.trim_end_matches(['\r', '\n'])),
+    }
     Ok(())
 }
 
