@@ -164,4 +164,41 @@ describe("panel runtime annotation picker", () => {
     expect(textarea).toContain("box-sizing: border-box");
     expect(textarea).toContain("width: 100%");
   });
+
+  it("forwards shortcut keys to the app, leaving keys for form controls in the page", () => {
+    const dom = mountPanel();
+    const posted: unknown[] = [];
+    dom.window.postMessage = ((message: unknown) => {
+      posted.push(message);
+    }) as typeof dom.window.postMessage;
+
+    // A key pressed on the page body is the app's shortcut.
+    dom.window.document.body.dispatchEvent(new dom.window.KeyboardEvent("keydown", {
+      key: "ArrowRight",
+      code: "ArrowRight",
+      bubbles: true,
+    }));
+    expect(posted).toEqual([expect.objectContaining({
+      type: "future-panel:key",
+      key: "ArrowRight",
+      code: "ArrowRight",
+      altKey: false,
+      ctrlKey: false,
+      metaKey: false,
+      shiftKey: false,
+    })]);
+
+    // A key aimed at a field or a button stays with the page…
+    posted.length = 0;
+    const input = dom.window.document.createElement("input");
+    const button = dom.window.document.getElementById("go")!;
+    dom.window.document.body.append(input);
+    input.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "f", code: "KeyF", bubbles: true }));
+    button.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true }));
+    expect(posted).toHaveLength(0);
+
+    // …except Escape, which always belongs to the app (leave fullscreen/back).
+    input.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true }));
+    expect(posted).toEqual([expect.objectContaining({ type: "future-panel:key", key: "Escape" })]);
+  });
 });

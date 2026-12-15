@@ -6,6 +6,7 @@
     "terminal": "Terminal",
     "settings": "Settings",
     "vibe": "Vibe panel",
+    "panelview": "Panels page",
     "palette": "Search and help"
   },
   "sections": {
@@ -13,7 +14,8 @@
     "navigation": "Navigation",
     "layout": "Panels and terminal",
     "search": "Search and settings",
-    "vibe": "Vibe panel"
+    "vibe": "Vibe panel",
+    "panelview": "Panels page"
   },
   "commands": {
     "chat": {
@@ -145,6 +147,13 @@
     "shortcuts": {
       "help": "Show all keyboard shortcuts",
       "settings": "Keyboard shortcut settings"
+    },
+    "panels": {
+      "next": "Next panel",
+      "previous": "Previous panel",
+      "open": "Open the selected panel",
+      "back": "Back to the panel list",
+      "fullscreen": "Toggle panel fullscreen"
     }
   },
   "page": {

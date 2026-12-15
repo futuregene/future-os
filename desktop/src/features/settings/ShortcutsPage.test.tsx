@@ -189,6 +189,7 @@ describe("keyboard shortcut settings", () => {
       "Panels and terminal",
       "Search and settings",
       "Vibe panel",
+      "Panels page",
       "Fixed keys",
     ]);
   });

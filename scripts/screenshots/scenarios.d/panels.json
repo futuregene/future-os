@@ -19,7 +19,7 @@
       ]
     },
     "panels-list": {
-      "note": "真实组件 · 桌面 · 深色。点入口进入面板列表：置顶区在前（系统资源已置顶），下面是其余面板；顶部有搜索与刷新。卡片写着标题、描述、后端标记。",
+      "note": "真实组件 · 桌面 · 深色。面板列表：卡片区最前是「创建面板」卡片（虚线边框），第一张卡片默认选中；置顶区在前，下面是其余面板；顶部有搜索与刷新。",
       "url": "http://localhost:5299/shot/?lang=zh&thread=th_review&theme=dark&panels=1",
       "width": 1440,
       "height": 900,
@@ -34,7 +34,7 @@
           "wait": 900
         },
         {
-          "eval": "(() => { const t=document.body.innerText; for (const needle of ['面板','置顶','系统资源','Trade OS 市场','星云'])  if (!t.includes(needle)) throw new Error('the list is missing ' + needle); const cards=[...document.querySelectorAll('[data-testid=\"panel-card\"]')]; if(cards.length < 3) throw new Error('expected at least 3 panel cards, got ' + cards.length); const widths=cards.map(c=>Math.round(c.getBoundingClientRect().width)); if(widths.some(w=>w<280||w>320)) throw new Error('cards are not the fixed 19rem width: ' + JSON.stringify(widths)); return JSON.stringify({cards:cards.length, widths}); })()"
+          "eval": "(() => { const t=document.body.innerText; for (const needle of ['面板','置顶','系统资源','Trade OS 市场','星云'])  if (!t.includes(needle)) throw new Error('the list is missing ' + needle); const create=document.querySelector(\"[data-testid='panel-create']\"); if(!create) throw new Error('the create panel card is missing'); if(create.closest('header')) throw new Error('the create card is still in the header'); if(!create.closest('[data-pinned-section]')) throw new Error('the create card is not in a card grid'); const cards=[...document.querySelectorAll('[data-testid=\"panel-card\"]')]; if(cards.length < 3) throw new Error('expected at least 3 panel cards, got ' + cards.length); const widths=cards.map(c=>Math.round(c.getBoundingClientRect().width)); if(widths.some(w=>w<280||w>320)) throw new Error('cards are not the fixed 19rem width: ' + JSON.stringify(widths)); const selected=document.querySelector('[data-panel-card-id][data-selected=\"true\"]'); if(!selected || selected.getAttribute('data-panel-card-id')!=='system-monitor') throw new Error('the first card is not selected by default'); return JSON.stringify({cards:cards.length, widths, createWidth:Math.round(create.getBoundingClientRect().width), selected:selected.getAttribute('data-panel-card-id')}); })()"
         },
         {
           "shot": "panels-list.png"
@@ -414,6 +414,53 @@
         },
         {
           "eval": "(() => { const frame=document.querySelector('iframe[data-testid=\"panel-frame\"]'); if(!frame) throw new Error('the panel disappeared after Escape'); const section=frame.closest('section'); if(!section) throw new Error('no panel section after Escape'); if(section.getAttribute('data-fullscreen')!==null) throw new Error('Escape did not leave fullscreen'); if(!section.querySelector('header')) throw new Error('the title bar did not come back after Escape'); return 'left fullscreen on Escape, header restored'; })()"
+        }
+      ]
+    },
+    "panels-shortcuts": {
+      "note": "真实组件 · 桌面 · 深色。设置 → 快捷键：最下面是新的「面板页面」一组（默认折叠），列出 上一个/下一个面板、打开选中的面板、返回面板列表、切换面板全屏。",
+      "url": "http://localhost:5299/shot/?lang=zh&thread=th_review&theme=dark&panels=1",
+      "width": 1440,
+      "height": 900,
+      "steps": [
+        {
+          "wait": 3500
+        },
+        {
+          "eval": "(() => { const btn=[...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'') + ' ' + (b.textContent||'')).includes('lixin')); if(!btn) throw new Error('the account button is missing'); btn.click(); return 'account menu opened'; })()"
+        },
+        {
+          "wait": 400
+        },
+        {
+          "eval": "(() => { const item=[...document.querySelectorAll('button,[role=menuitem]')].find(b => (b.textContent||'').trim() === '设置'); if(!item) throw new Error('the settings menu item is missing'); item.click(); return 'settings opened'; })()"
+        },
+        {
+          "wait": 900
+        },
+        {
+          "eval": "(() => { const dlg=document.querySelector('[role=\"dialog\"]'); const tab=dlg && [...dlg.querySelectorAll('button')].find(b => (b.textContent||'').trim() === '快捷键'); if(!tab) throw new Error('the shortcuts settings tab is missing'); tab.click(); return 'shortcuts tab opened'; })()"
+        },
+        {
+          "wait": 900
+        },
+        {
+          "eval": "(() => { const dlg=document.querySelector('[role=\"dialog\"]'); const h=[...dlg.querySelectorAll('h3')].find(x => (x.textContent||'').trim() === '面板页面'); if(!h) throw new Error('the panels page section is missing: ' + [...dlg.querySelectorAll('h3')].map(x=>x.textContent).join('|')); h.scrollIntoView({block:'center'}); return 'panels page section found'; })()"
+        },
+        {
+          "wait": 300
+        },
+        {
+          "eval": "(() => { const dlg=document.querySelector('[role=\"dialog\"]'); const h=[...dlg.querySelectorAll('h3')].find(x => (x.textContent||'').trim() === '面板页面'); const toggle=h.closest('button') || h.querySelector('button') || h.parentElement.querySelector('button'); if(toggle) toggle.click(); return 'expanded'; })()"
+        },
+        {
+          "wait": 500
+        },
+        {
+          "eval": "(() => { const t=document.body.innerText; for (const needle of ['面板页面','下一个面板','上一个面板','打开选中的面板','返回面板列表','切换面板全屏']) { if(!t.includes(needle)) throw new Error('the shortcuts page is missing ' + needle); } return 'panels shortcuts listed'; })()"
+        },
+        {
+          "shot": "panels-shortcuts.png"
         }
       ]
     }

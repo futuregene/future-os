@@ -7,6 +7,7 @@
   "showSidebar": "Show sidebar",
   "pinned": "Pinned",
   "create": "Create panel",
+  "createHint": "Describe what you want and the agent builds it in a new conversation",
   "modify": "Modify",
   "modifyNamed": "Modify panel {{title}}",
   "createPrompt": "Create a panel that: ",
