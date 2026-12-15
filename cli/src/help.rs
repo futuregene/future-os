@@ -56,6 +56,7 @@ Run 'future <group> --help' for per-group details.
   future host --help         Foreground host, login and pairing
   future init --help         Initialization behavior
   future config --help       Interactive model-provider setup
+  future computer-use --help Screen and mouse/keyboard control helper
   future desktop --help      Desktop app settings
   future workspace --help    Desktop app workspaces (list/add/archive/restore)
   future panel --help        Local panels (list/new/check/open/api/pin/serve)
@@ -152,6 +153,7 @@ Settable keys (the dotted names are the exact keys in settings.json):
   compaction.enabled                  true|false  Auto-compaction on/off
   compaction.reserve_tokens           integer     Context reserved for the reply
   compaction.keep_recent_tokens       integer     Recent tokens kept verbatim
+  computerUse.enabled                 true|false  Computer Use (default false)
   retry.enabled                       true|false  Automatic retry on/off
   retry.max_retries                   integer     Retries per request
   retry.base_delay_ms                 integer     Base backoff delay (ms)
@@ -185,6 +187,7 @@ snake_case inside the camelCase top level):
   compaction.enabled                  true|false  Auto-compaction on/off
   compaction.reserve_tokens           integer     Context reserved for the reply
   compaction.keep_recent_tokens       integer     Recent tokens kept verbatim
+  computerUse.enabled                 true|false  Computer Use (default false)
   retry.enabled                       true|false  Automatic retry on/off
   retry.max_retries                   integer     Retries per request
   retry.base_delay_ms                 integer     Base backoff delay (ms)

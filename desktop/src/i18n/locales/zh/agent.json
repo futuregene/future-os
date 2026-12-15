@@ -360,6 +360,8 @@
     "outsideWriteSummary": "Agent 想修改工作区外的文件。",
     "shellTitle": "允许执行命令",
     "shellSummary": "Agent 想运行一条 shell 命令。",
+    "computerUseTitle": "允许控制电脑",
+    "computerUseSummary": "Agent 想查看屏幕并控制鼠标或键盘。",
     "fileScope": "单个文件",
     "directoryScope": "目录及其内容",
     "filePermissionsTitle": "允许访问文件",

@@ -241,7 +241,8 @@
       "reply": "Replies",
       "storage": "Storage",
       "skills": "Skills",
-      "panels": "Panels"
+      "panels": "Panels",
+      "computerUse": "Computer Use"
     },
     "search": "Search settings",
     "searchPlaceholder": "Search settings",
@@ -572,5 +573,38 @@
       "action": "Recheck",
       "busy": "Working…"
     }
+  },
+  "computerUse": {
+    "title": "Computer Use",
+    "description": "Let the assistant view the screen and control the mouse and keyboard. Off by default; while off no helper starts and the tools and system prompt stay exactly as they are.",
+    "enabledNote": "While on, models with image input get the computer tool and its system-prompt section. The first control of an app asks for your approval.",
+    "loading": "Reading status…",
+    "error": "The Computer Use setting did not take effect: {{message}}",
+    "platformUnsupported": {
+      "title": "Not available on this platform yet",
+      "description": "The helper protocol is defined; this platform's backend is planned."
+    },
+    "permissionsTitle": "System permissions",
+    "permissionsDescription": "The helper grants these to its own app identity (FutureOS Computer Use), never to Terminal or the future command.",
+    "screenRecording": "Screen Recording",
+    "accessibility": "Accessibility",
+    "granted": "Granted",
+    "notGranted": "Not granted",
+    "openSettings": "Open System Settings",
+    "permissionRequest": "Request permissions",
+    "requesting": "Requesting…",
+    "requestPermissions": "Permission prompts",
+    "requestPermissionsDescription": "Trigger the macOS prompts for Screen Recording and Accessibility.",
+    "statusTitle": "Helper status",
+    "helper": "Computer Use helper",
+    "installed": "Installed",
+    "notInstalled": "Not installed",
+    "helperMissing": "Helper not installed. On macOS run make install or future computer-use install.",
+    "running": "Running",
+    "runningValue": "Running",
+    "notRunning": "Not running",
+    "frontmost": "Frontmost application",
+    "recheck": "Recheck",
+    "note": "Note"
   }
 }

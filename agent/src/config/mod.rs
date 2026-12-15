@@ -63,6 +63,17 @@ fn default_max_retry_delay_ms() -> Option<i32> {
     Some(60000)
 }
 
+// ─── Computer Use ──────────────────────────────────────────────────────────
+
+/// Default-off Computer Use capability gate. Absent means disabled; the
+/// feature must be explicitly switched on in settings.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ComputerUseSettings {
+    #[serde(default)]
+    pub enabled: bool,
+}
+
 // ─── Main Settings ─────────────────────────────────────────────────────────
 
 /// Settings read from ~/.future/agent/settings.json
@@ -105,6 +116,11 @@ pub struct Settings {
     /// change takes effect without restarting the agent.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub default_model: String,
+    /// Computer Use (screen + mouse/keyboard). Absent = disabled; when absent
+    /// the settings document is serialized without this key, keeping the
+    /// feature invisible to every off-path consumer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub computer_use: Option<ComputerUseSettings>,
 }
 
 // ─── Defaults ──────────────────────────────────────────────────────────────
@@ -165,6 +181,10 @@ impl Settings {
     pub fn retry_enabled(&self) -> bool {
         self.retry.as_ref().and_then(|r| r.enabled).unwrap_or(true)
     }
+    /// Computer Use is opt-in: absent/false both mean disabled.
+    pub fn computer_use_enabled(&self) -> bool {
+        self.computer_use.as_ref().is_some_and(|c| c.enabled)
+    }
     /// Whether a reply cut off by the output limit is continued inside the run.
     /// Absent means enabled (see [`default_output_continuation`]).
     pub fn output_continuation_enabled(&self) -> bool {
@@ -218,6 +238,7 @@ impl Default for Settings {
             default_permission_level: default_permission_level(),
             default_model: String::new(),
             output_continuation: default_output_continuation(),
+            computer_use: None,
         }
     }
 }
@@ -234,6 +255,25 @@ mod tests {
         let s = Settings::default();
         assert_eq!(s.max_turns, 0);
         assert_eq!(s.default_permission_level, "all");
+        assert!(!s.computer_use_enabled());
+    }
+
+    #[test]
+    fn computer_use_setting_is_opt_in_and_round_trips() {
+        let s = Settings {
+            computer_use: Some(ComputerUseSettings { enabled: true }),
+            ..Default::default()
+        };
+        let saved = serde_json::to_string(&s).unwrap();
+        let parsed: Settings = serde_json::from_str(&saved).unwrap();
+        assert!(parsed.computer_use_enabled());
+
+        let mut explicit_off: Settings =
+            serde_json::from_str(r#"{"computerUse":{"enabled":false}}"#).unwrap();
+        assert!(!explicit_off.computer_use_enabled());
+        explicit_off.computer_use = None;
+        let cleared = serde_json::to_string(&explicit_off).unwrap();
+        assert!(!cleared.contains("computerUse"));
     }
 
     #[test]

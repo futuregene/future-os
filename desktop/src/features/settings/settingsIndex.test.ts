@@ -23,6 +23,7 @@ const TABS = [
   "models",
   "skills",
   "panels",
+  "computerUse",
   "account",
   "update",
   "about",

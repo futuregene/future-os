@@ -579,6 +579,24 @@ fn fetch_future_models(api_key: &str, base_url: &str) -> Option<FutureCatalog> {
     .ok()?
 }
 
+/// Future-platform models whose catalogue entry omits `architecture.modality`
+/// even though the upstream accepts image input. Today the platform payload for
+/// `deepseek-flash` carries no architecture at all, which would otherwise
+/// default to text-only and make the Computer Use vision gate strip the tool
+/// from the exact model the feature was built for. Drop this override once the
+/// catalogue declares image input itself.
+const FUTURE_IMAGE_INPUT_MODELS: &[&str] = &["deepseek-flash"];
+
+fn apply_known_input_modalities(id: &str, input: &mut Vec<String>) {
+    if FUTURE_IMAGE_INPUT_MODELS
+        .iter()
+        .any(|known| known.eq_ignore_ascii_case(id))
+        && !input.iter().any(|kind| kind == "image")
+    {
+        input.push("image".to_string());
+    }
+}
+
 /// Future-platform models that always reason: the access path rejects any
 /// request that disables the thinking toggle (`HTTP 400 …该模型始终思考，
 /// 不支持关闭思考；请使用 low、high 或 max`), although the platform's
@@ -720,7 +738,7 @@ fn convert_future_model(entry: FutureModelEntry, base_url: &str) -> Model {
         entry.thinking_levels.clone().unwrap_or_default(),
     );
 
-    let (input, output) = entry
+    let (mut input, output) = entry
         .architecture
         .as_ref()
         .and_then(|a| a.modality.as_ref())
@@ -744,6 +762,7 @@ fn convert_future_model(entry: FutureModelEntry, base_url: &str) -> Model {
             (input, output)
         })
         .unwrap_or_else(|| (vec!["text".to_string()], vec!["text".to_string()]));
+    apply_known_input_modalities(&entry.id, &mut input);
 
     let context_window = entry
         .context_length
@@ -1376,6 +1395,20 @@ mod tests {
                 expected
             );
         }
+    }
+
+    #[test]
+    fn deepseek_flash_catalogue_entry_declares_image_input_for_computer_use() {
+        let model = convert_future_model(
+            serde_json::from_value(serde_json::json!({"id":"deepseek-flash"})).unwrap(),
+            "https://example.invalid",
+        );
+        assert!(model.input.iter().any(|kind| kind == "image"));
+        let other = convert_future_model(
+            serde_json::from_value(serde_json::json!({"id":"text-only-model"})).unwrap(),
+            "https://example.invalid",
+        );
+        assert!(!other.input.iter().any(|kind| kind == "image"));
     }
 
     #[test]
