@@ -259,7 +259,14 @@ it.
   stopping it — every other open panel keeps its session — deletes tasks,
   thread trees, the workspace row, the directory, and forgets its pin/order
   state).
-- The list: search over id/title/description, pinned section first, then by last
+- First-run guides: the first visit to the panel list shows a five-step tour
+  (add a panel, pin, rename and describe, delete, reorder); the first time a
+  panel is opened a four-step tour shows clicking Modify, picking an element,
+  pasting a screenshot and sending — the element step opens the modify box
+  automatically. The overlay only intercepts its own buttons, so the page stays
+  usable, and Esc or Skip closes it. Each tour is remembered in `localStorage`
+  (`future.panels.guide.list` / `future.panels.guide.panel`) and can be
+  reopened from the `?` button on the list header and the panel toolbar.
   opened, then by title. Cards are a fixed width so three panels read as three
   cards; each carries the icon, title and description, and a broken panel says
   why instead of disappearing. Pressing and holding a card (past a small

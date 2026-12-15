@@ -6,6 +6,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import i18n from "../../i18n";
 import { ShortcutHost } from "../keyboard/ShortcutHost";
+import { PANEL_MODIFY_GUIDE_KEY, PANELS_LIST_GUIDE_KEY } from "./panelsGuideState";
 import { PanelsView } from "./PanelsView";
 
 /**
@@ -60,6 +61,10 @@ beforeEach(async () => {
   deleteTempAttachment.mockClear();
   readNativeClipboardImage.mockReset().mockResolvedValue(null);
   window.localStorage.clear();
+  // The first-run tours have their own describe block; every other test starts
+  // with them already seen so they do not appear over the UI under test.
+  window.localStorage.setItem(PANELS_LIST_GUIDE_KEY, "1");
+  window.localStorage.setItem(PANEL_MODIFY_GUIDE_KEY, "1");
   document.elementFromPoint = vi.fn(() => null);
   windowApi.isFullscreen.mockReset().mockResolvedValue(false);
   windowApi.setFullscreen.mockReset().mockResolvedValue(undefined);
@@ -1279,5 +1284,105 @@ describe("live panel updates", () => {
     });
     expect(frame).toBeTruthy();
     expect(invokeCommand.mock.calls.filter(([command]) => command === "panels_open")).toHaveLength(1);
+  });
+});
+
+describe("first-run guides", () => {
+  function guide() {
+    return document.querySelector<HTMLElement>("[data-testid='panels-guide']");
+  }
+
+  async function waitForGuide() {
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    return guide();
+  }
+
+  async function next() {
+    await click(document.querySelector<HTMLElement>("[data-testid='panels-guide-next']")!);
+  }
+
+  it("walks through the list once: add, pin, rename, delete and reorder", async () => {
+    window.localStorage.removeItem(PANELS_LIST_GUIDE_KEY);
+    view(snapshot(PANELS));
+    const first = await waitForGuide();
+    expect(first).not.toBeNull();
+    expect(first!.textContent).toContain("1 / 5");
+    expect(first!.textContent).toContain("Add a panel");
+    // The hover-only action buttons stay visible while the tour points at them.
+    expect(card("Trade OS").querySelector("[data-panel-pin]")!.className).toContain("opacity-100");
+
+    await next();
+    expect(guide()!.getAttribute("data-guide-step")).toBe("1");
+    expect(guide()!.textContent).toContain("Pin a panel");
+    await next();
+    expect(guide()!.textContent).toContain("Rename or describe");
+    await next();
+    expect(guide()!.textContent).toContain("Delete a panel");
+    await next();
+    expect(guide()!.textContent).toContain("Reorder panels");
+    expect(guide()!.textContent).toContain("5 / 5");
+
+    await next();
+    expect(guide()).toBeNull();
+    expect(window.localStorage.getItem(PANELS_LIST_GUIDE_KEY)).toBe("1");
+
+    // Reopened from the header button; Skip closes it again.
+    await click(container.querySelector<HTMLElement>("[data-testid='panels-guide-open']")!);
+    expect(guide()!.getAttribute("data-guide-step")).toBe("0");
+    await click(document.querySelector<HTMLElement>("[data-testid='panels-guide-skip']")!);
+    expect(guide()).toBeNull();
+  });
+
+  it("shows only the add step when there are no panels yet", async () => {
+    window.localStorage.removeItem(PANELS_LIST_GUIDE_KEY);
+    view(snapshot([]));
+    const first = await waitForGuide();
+    expect(first).not.toBeNull();
+    expect(first!.textContent).toContain("1 / 1");
+    expect(first!.textContent).toContain("Add a panel");
+    await next();
+    expect(guide()).toBeNull();
+  });
+
+  it("walks through changing a panel and opens the modify box for the element step", async () => {
+    window.localStorage.removeItem(PANEL_MODIFY_GUIDE_KEY);
+    view(snapshot(PANELS));
+    await click(openButton("System monitor"));
+    const first = await waitForGuide();
+    expect(first).not.toBeNull();
+    expect(first!.textContent).toContain("1 / 4");
+    expect(first!.textContent).toContain("Change this panel");
+    expect(container.querySelector("[data-testid='panel-modify-panel']")).toBeNull();
+
+    await next();
+    expect(guide()!.getAttribute("data-guide-step")).toBe("1");
+    expect(guide()!.textContent).toContain("Pick an element");
+    expect(container.querySelector("[data-testid='panel-modify-panel']")).not.toBeNull();
+
+    await next();
+    expect(guide()!.textContent).toContain("Paste a screenshot");
+    await next();
+    expect(guide()!.textContent).toContain("Send the changes");
+    await next();
+    expect(guide()).toBeNull();
+    expect(window.localStorage.getItem(PANEL_MODIFY_GUIDE_KEY)).toBe("1");
+    // Finishing leaves the modify box open so the reader can try it.
+    expect(container.querySelector("[data-testid='panel-modify-panel']")).not.toBeNull();
+  });
+
+  it("closes the modify box it opened when the panel tour is skipped", async () => {
+    window.localStorage.removeItem(PANEL_MODIFY_GUIDE_KEY);
+    view(snapshot(PANELS));
+    await click(openButton("System monitor"));
+    await waitForGuide();
+    await next();
+    expect(container.querySelector("[data-testid='panel-modify-panel']")).not.toBeNull();
+    await click(document.querySelector<HTMLElement>("[data-testid='panels-guide-skip']")!);
+    expect(guide()).toBeNull();
+    expect(container.querySelector("[data-testid='panel-modify-panel']")).toBeNull();
+    expect(window.localStorage.getItem(PANEL_MODIFY_GUIDE_KEY)).toBe("1");
   });
 });

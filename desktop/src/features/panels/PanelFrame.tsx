@@ -2,8 +2,8 @@ import type { MessageAttachment } from "@future-os/thread-projection";
 import type { ClipboardEvent } from "react";
 import type { PanelSummary } from "./panelsClient";
 import { convertFileSrc } from "@tauri-apps/api/core";
-import { ExternalLink, Loader2, Maximize2, Pencil, RefreshCw, X } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { CircleHelp, ExternalLink, Loader2, Maximize2, Pencil, RefreshCw, X } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "../../components/ui/Button";
 import { deleteTempAttachment, openExternalUrl, readNativeClipboardImage, savePastedImage } from "../../integrations/storage/files";
@@ -12,6 +12,8 @@ import { useResolvedTheme, useThemePalette } from "../../lib/theme";
 import { imageExtensionFromMime, MAX_IMAGES_PER_TURN, READ_SOURCE_MAX_BYTES } from "../agent/attachments";
 import { useCommand } from "../keyboard/commands";
 import { openPanel } from "./panelsClient";
+import { PanelsGuide } from "./PanelsGuide";
+import { hasSeenGuide, markGuideSeen, PANEL_MODIFY_GUIDE_KEY } from "./panelsGuideState";
 
 interface PanelFrameProps {
   panel: PanelSummary;
@@ -125,6 +127,10 @@ export function PanelFrame({ panel, active, fullscreen, onFullscreenChange, onBa
   const [attachments, setAttachments] = useState<MessageAttachment[]>([]);
   const [attachError, setAttachError] = useState<string | null>(null);
   const iframeRef = useRef<HTMLIFrameElement>(null);
+  const rootRef = useRef<HTMLElement | null>(null);
+  const [panelGuideOpen, setPanelGuideOpen] = useState(false);
+  const modifyOpenRef = useRef(false);
+  const guideOpenedModifyRef = useRef(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const attachmentsRef = useRef<MessageAttachment[]>([]);
   attachmentsRef.current = attachments;
@@ -141,6 +147,24 @@ export function PanelFrame({ panel, active, fullscreen, onFullscreenChange, onBa
   // Once the agent clears the flag, the list snapshot flips `panel.draft` and
   // this effect opens the real panel without the reader doing anything.
   const building = panel.draft === true;
+
+  useEffect(() => {
+    modifyOpenRef.current = modifyOpen;
+  }, [modifyOpen]);
+
+  // First time this panel is opened: introduce the modify flow (modify button →
+  // pick an element → paste a screenshot → send), then stay out of the way.
+  useEffect(() => {
+    if (!active) {
+      setPanelGuideOpen(false);
+      return;
+    }
+    if (building || error)
+      return;
+    if (hasSeenGuide(PANEL_MODIFY_GUIDE_KEY))
+      return;
+    setPanelGuideOpen(true);
+  }, [active, building, error, panel.id]);
 
   useEffect(() => {
     let alive = true;
@@ -401,6 +425,49 @@ export function PanelFrame({ panel, active, fullscreen, onFullscreenChange, onBa
     });
   }, []);
 
+  const panelGuideSteps = useMemo(() => [
+    {
+      target: "[data-testid='panel-modify-button']",
+      title: t("guide.panel.modify.title"),
+      body: t("guide.panel.modify.body"),
+    },
+    {
+      target: "[data-testid='panel-frame-area']",
+      title: t("guide.panel.element.title"),
+      body: t("guide.panel.element.body"),
+    },
+    {
+      target: "[data-testid='panel-modify-panel']",
+      title: t("guide.panel.paste.title"),
+      body: t("guide.panel.paste.body"),
+    },
+    {
+      target: "[data-testid='panel-modify-send']",
+      title: t("guide.panel.send.title"),
+      body: t("guide.panel.send.body"),
+    },
+  ], [t]);
+
+  const handlePanelGuideStep = useCallback((index: number) => {
+    if (index >= 1 && !modifyOpenRef.current) {
+      guideOpenedModifyRef.current = true;
+      setModifyOpen(true);
+    }
+    if (index >= 2)
+      window.requestAnimationFrame(() => textareaRef.current?.focus());
+  }, []);
+
+  const finishPanelGuide = useCallback((completed: boolean) => {
+    markGuideSeen(PANEL_MODIFY_GUIDE_KEY);
+    setPanelGuideOpen(false);
+    // Skipping the tour restores the panel as it was before the guide opened
+    // the modify box; finishing leaves the box open so the reader can try it.
+    if (!completed && guideOpenedModifyRef.current) {
+      closeModify();
+    }
+    guideOpenedModifyRef.current = false;
+  }, [closeModify]);
+
   // The panel page's own keys, in the `panelView` scope: `f` toggles full
   // screen and `Esc` steps back one layer at a time — full screen, then the
   // modify box, then the list.
@@ -568,6 +635,7 @@ export function PanelFrame({ panel, active, fullscreen, onFullscreenChange, onBa
         fullscreen ? "fixed inset-0 z-50" : "h-full min-h-0",
       )}
       data-fullscreen={fullscreen ? "true" : undefined}
+      ref={rootRef}
     >
       {fullscreen
         ? null
@@ -588,6 +656,7 @@ export function PanelFrame({ panel, active, fullscreen, onFullscreenChange, onBa
                     <>
                       <Button
                         aria-label={t("modify")}
+                        data-testid="panel-modify-button"
                         leftIcon={<Pencil className="size-3.5" />}
                         size="xs"
                         title={t("modifyNamed", { title: panel.title })}
@@ -630,11 +699,21 @@ export function PanelFrame({ panel, active, fullscreen, onFullscreenChange, onBa
                       >
                         {t("openInBrowser")}
                       </Button>
+                      <Button
+                        aria-label={t("guide.open")}
+                        data-testid="panel-guide-open"
+                        size="xs"
+                        title={t("guide.open")}
+                        variant="ghost"
+                        onClick={() => setPanelGuideOpen(true)}
+                      >
+                        <CircleHelp className="size-3.5" />
+                      </Button>
                     </>
                   )}
             </header>
           )}
-      <div className="relative min-h-0 flex-1">
+      <div className="relative min-h-0 flex-1" data-testid="panel-frame-area">
         {building
           ? (
               <div
@@ -770,6 +849,7 @@ export function PanelFrame({ panel, active, fullscreen, onFullscreenChange, onBa
                       {t("annotateAdd")}
                     </Button>
                     <Button
+                      data-testid="panel-modify-send"
                       disabled={annotations.length === 0 && !draft.trim() && attachments.length === 0}
                       size="sm"
                       variant="primary"
@@ -783,6 +863,16 @@ export function PanelFrame({ panel, active, fullscreen, onFullscreenChange, onBa
             )
           : null}
       </div>
+      {panelGuideOpen && active && !fullscreen && !building && !error
+        ? (
+            <PanelsGuide
+              onDone={finishPanelGuide}
+              onStepChange={handlePanelGuideStep}
+              rootRef={rootRef}
+              steps={panelGuideSteps}
+            />
+          )
+        : null}
     </section>
   );
 }
