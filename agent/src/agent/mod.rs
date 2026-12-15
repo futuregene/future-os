@@ -90,6 +90,10 @@ pub struct StreamContext {
     /// journal entry was fsync'd and a committed event may be emitted.
     pub on_checkpoint: Option<CheckpointCallback>,
     pub compaction_journal: Option<crate::compaction::CompactionJournal>,
+    /// Latest Computer Use screenshot for this run. Screenshots are ephemeral:
+    /// they are attached to the next model request as a synthetic multimodal
+    /// user message and never written into the session journal.
+    pub cua_observation: Arc<crate::computer_use::ObservationSlot>,
 }
 
 impl StreamContext {
@@ -474,8 +478,17 @@ impl Loop {
     {
         // `parallel_tools` enables the conflict-aware concurrent executor. Fusion
         // modes explicitly disable it because their tool loop owns staged,
-        // single-call delivery semantics.
-        if self.parallel_tools && tool_calls.len() > 1 {
+        // single-call delivery semantics. Computer Use calls also force the
+        // sequential path: desktop actions share one mouse/keyboard and one
+        // latest-screenshot coordinate frame, so a batch must execute in order.
+        let has_computer_call = tool_calls.iter().any(|tc| tc.function.name == "computer");
+        if has_computer_call {
+            // Drop the previous frame before this batch runs. If every action
+            // is denied or fails before capturing, the model must not receive
+            // a stale screenshot that looks like the action succeeded.
+            ctx.cua_observation.clear();
+        }
+        if self.parallel_tools && tool_calls.len() > 1 && !has_computer_call {
             self.execute_tools_parallel(turn, tool_calls, messages, on_event, ctx)
                 .await
         } else {
@@ -894,13 +907,22 @@ impl Loop {
              This may happen if the model is not compatible with the tool set.",
             tool_name
         ));
+        let cua_slot = ctx.map(|c| c.cua_observation.clone());
         for tool in tools {
             if tool.def.function.name == tool_name {
-                result = crate::tools::with_tool_call_id(
-                    tool_id.clone(),
-                    (tool.handler)(effective_args.clone()),
-                )
-                .await;
+                let handler_call = (tool.handler)(effective_args.clone());
+                let call = async {
+                    if tool_name == "computer" {
+                        crate::tools::computer::with_observation_slot(
+                            cua_slot.unwrap_or_default(),
+                            handler_call,
+                        )
+                        .await
+                    } else {
+                        handler_call.await
+                    }
+                };
+                result = crate::tools::with_tool_call_id(tool_id.clone(), call).await;
                 break;
             }
         }

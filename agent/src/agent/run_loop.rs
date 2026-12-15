@@ -651,6 +651,40 @@ impl Loop {
                 .map(|projected| projected.message)
                 .collect();
 
+            // Computer Use observation: right after an assistant batch that
+            // called the `computer` tool, attach the latest screenshot as an
+            // ephemeral multimodal user message. This is request-only (never
+            // persisted to messages/JSONL) and replaces any older screenshot,
+            // so screen images stay out of storage and context growth is one
+            // image per request rather than one per step.
+            let last_assistant_called_computer = work_messages
+                .iter()
+                .rev()
+                .find(|message| message.role == "assistant")
+                .is_some_and(|message| {
+                    message.content.iter().any(|block| {
+                        matches!(block, ContentBlock::ToolCall { name, .. } if name == "computer")
+                    })
+                });
+            if last_assistant_called_computer {
+                if let Some(observation) = ctx.cua_observation.latest() {
+                    let mut message = AgentMessage {
+                        role: "user".into(),
+                        content: vec![
+                            ContentBlock::text(observation.caption),
+                            ContentBlock::image(observation.image_data_url),
+                        ],
+                        metadata: Some(serde_json::Map::from_iter([(
+                            "cuaObservation".into(),
+                            serde_json::json!(observation.seq),
+                        )])),
+                        ..Default::default()
+                    };
+                    message.ensure_journal_entry_id();
+                    work_messages.push(message);
+                }
+            }
+
             // Keep the first action salient after a long self-contained task.
             // Only the run-scoped Fusion tool enables this; ordinary runs and
             // inner participants are unchanged. Never persist it as user text.

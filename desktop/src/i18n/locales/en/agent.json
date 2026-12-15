@@ -359,6 +359,8 @@
     "outsideWriteSummary": "Agent wants to modify a file outside the workspace.",
     "shellTitle": "Approve shell command",
     "shellSummary": "Agent wants to run a shell command.",
+    "computerUseTitle": "Allow computer control",
+    "computerUseSummary": "Agent wants to view the screen and control mouse or keyboard input.",
     "fileScope": "Single file",
     "directoryScope": "Directory and descendants",
     "filePermissionsTitle": "Allow file access",
