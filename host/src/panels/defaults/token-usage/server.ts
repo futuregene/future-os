@@ -20,7 +20,6 @@ type Row = Record<string, unknown>;
 type Param = number | string;
 
 const DAY_MS = 86_400_000;
-const CACHE_MS = 45_000;
 const RANGES: Record<string, number> = { today: 1, "7d": 7, "30d": 30 };
 
 interface SqliteDb {
@@ -236,7 +235,53 @@ interface Overview {
   sessions: SessionRow[];
 }
 
-const cache = new Map<string, { at: number; value: Overview }>();
+interface DayBucket {
+  prompt: number;
+  cacheRead: number;
+  completion: number;
+  credits: number;
+  requests: number;
+  sessions: Set<string>;
+}
+
+interface ModelBucket {
+  prompt: number;
+  cacheRead: number;
+  completion: number;
+  credits: number;
+  requests: number;
+}
+
+interface SessionBucket {
+  title: string;
+  model: string;
+  prompt: number;
+  cacheRead: number;
+  completion: number;
+  credits: number;
+  requests: number;
+  runs: Set<string>;
+  lastAt: string;
+}
+
+// One scan of the usage records, grouped by (day, session, run), then folded in
+// JS. Four separate SQL aggregates used to walk the same two tables four times
+// (about 0.9 s on a large log); the single walk is the cold-start cost a panel
+// open actually pays, and the response cache in the panel host covers repeats.
+const AGGREGATE = `${USAGE}
+  SELECT strftime('%Y-%m-%d', u.ts, ?) AS day,
+         CASE typeof(u.sid) WHEN 'blob' THEN hex(u.sid) ELSE u.sid END AS sid,
+         u.rid AS rid,
+         COALESCE(s.title, '') AS title,
+         COALESCE(NULLIF(s.model, ''), '未知') AS model,
+         COUNT(*) AS requests,
+         SUM(u.prompt) AS prompt,
+         SUM(u.cache_read) AS cache_read,
+         SUM(u.completion) AS completion,
+         SUM(u.credits) AS credits,
+         MAX(u.ts) AS last_at
+  FROM u LEFT JOIN sessions s ON s.id = u.sid
+  GROUP BY 1, u.sid, u.rid`;
 
 async function buildOverview(db: SqliteDb, range: string, tz: number): Promise<Overview> {
   const days = RANGES[range] ?? 7;
@@ -246,126 +291,145 @@ async function buildOverview(db: SqliteDb, range: string, tz: number): Promise<O
   const from = isoUtc(start);
   const modifier = `${tz >= 0 ? "+" : ""}${tz} minutes`;
 
-  const dailyRows = await db.all(
-    `${USAGE}
-     SELECT strftime('%Y-%m-%d', ts, ?) AS day,
-            COUNT(*) AS requests,
-            COUNT(DISTINCT sid) AS sessions,
-            SUM(prompt) AS prompt, SUM(cache_read) AS cache_read,
-            SUM(completion) AS completion, SUM(credits) AS credits
-     FROM u GROUP BY day ORDER BY day`,
-    [from, from, modifier],
-  );
-  const byDay = new Map<string, Row>();
-  for (const row of dailyRows) byDay.set(String(row.day ?? ""), row);
+  const rows = await db.all(AGGREGATE, [from, from, modifier]);
+
+  const byDay = new Map<string, DayBucket>();
+  const byModel = new Map<string, ModelBucket>();
+  const bySession = new Map<string, SessionBucket>();
+  const allSessions = new Set<string>();
+  const allRuns = new Set<string>();
+  let prompt = 0;
+  let cacheRead = 0;
+  let completion = 0;
+  let credits = 0;
+  let requests = 0;
+  let lastAt: string | null = null;
+
+  for (const row of rows) {
+    const sid = String(row.sid ?? "");
+    const rid = String(row.rid ?? "");
+    const day = String(row.day ?? "");
+    const model = String(row.model ?? "未知");
+    const title = String(row.title ?? "");
+    const rowPrompt = num(row.prompt);
+    const rowCacheRead = num(row.cache_read);
+    const rowCompletion = num(row.completion);
+    const rowCredits = num(row.credits);
+    const rowRequests = num(row.requests);
+    const rowLastAt = String(row.last_at ?? "");
+
+    prompt += rowPrompt;
+    cacheRead += rowCacheRead;
+    completion += rowCompletion;
+    credits += rowCredits;
+    requests += rowRequests;
+    if (rowLastAt && (!lastAt || rowLastAt > lastAt)) lastAt = rowLastAt;
+    allSessions.add(sid);
+    allRuns.add(`${sid}/${rid}`);
+
+    const dayBucket = byDay.get(day) ?? { prompt: 0, cacheRead: 0, completion: 0, credits: 0, requests: 0, sessions: new Set<string>() };
+    dayBucket.prompt += rowPrompt;
+    dayBucket.cacheRead += rowCacheRead;
+    dayBucket.completion += rowCompletion;
+    dayBucket.credits += rowCredits;
+    dayBucket.requests += rowRequests;
+    dayBucket.sessions.add(sid);
+    byDay.set(day, dayBucket);
+
+    const modelBucket = byModel.get(model) ?? { prompt: 0, cacheRead: 0, completion: 0, credits: 0, requests: 0 };
+    modelBucket.prompt += rowPrompt;
+    modelBucket.cacheRead += rowCacheRead;
+    modelBucket.completion += rowCompletion;
+    modelBucket.credits += rowCredits;
+    modelBucket.requests += rowRequests;
+    byModel.set(model, modelBucket);
+
+    const sessionBucket = bySession.get(sid) ?? {
+      title: "",
+      model,
+      prompt: 0,
+      cacheRead: 0,
+      completion: 0,
+      credits: 0,
+      requests: 0,
+      runs: new Set<string>(),
+      lastAt: "",
+    };
+    if (!sessionBucket.title && title) sessionBucket.title = title;
+    sessionBucket.prompt += rowPrompt;
+    sessionBucket.cacheRead += rowCacheRead;
+    sessionBucket.completion += rowCompletion;
+    sessionBucket.credits += rowCredits;
+    sessionBucket.requests += rowRequests;
+    sessionBucket.runs.add(rid);
+    if (rowLastAt > sessionBucket.lastAt) sessionBucket.lastAt = rowLastAt;
+    bySession.set(sid, sessionBucket);
+  }
 
   const daily: DailyRow[] = [];
   for (let offset = 0; offset < days; offset += 1) {
     const day = localDay(start + offset * DAY_MS, tz);
-    const row = byDay.get(day);
-    const prompt = num(row?.prompt);
-    const cacheRead = num(row?.cache_read);
-    const completion = num(row?.completion);
+    const bucket = byDay.get(day);
+    const dayPrompt = bucket?.prompt ?? 0;
+    const dayCompletion = bucket?.completion ?? 0;
     daily.push({
       day,
-      prompt,
-      cacheRead,
-      completion,
-      tokens: prompt + completion,
-      credits: num(row?.credits),
-      requests: num(row?.requests),
-      sessions: num(row?.sessions),
+      prompt: dayPrompt,
+      cacheRead: bucket?.cacheRead ?? 0,
+      completion: dayCompletion,
+      tokens: dayPrompt + dayCompletion,
+      credits: bucket?.credits ?? 0,
+      requests: bucket?.requests ?? 0,
+      sessions: bucket?.sessions.size ?? 0,
     });
   }
 
-  const totalsRow = (
-    await db.all(
-      `${USAGE}
-       SELECT COUNT(*) AS requests, COUNT(DISTINCT sid) AS sessions,
-              COUNT(DISTINCT sid || '/' || rid) AS runs,
-              SUM(prompt) AS prompt, SUM(cache_read) AS cache_read,
-              SUM(completion) AS completion, SUM(credits) AS credits,
-              MAX(ts) AS last_at
-       FROM u`,
-      [from, from],
-    )
-  )[0] ?? {};
-  const prompt = num(totalsRow.prompt);
-  const cacheRead = num(totalsRow.cache_read);
-  const completion = num(totalsRow.completion);
+  const models: ModelRow[] = [...byModel.entries()]
+    .map(([model, bucket]) => ({
+      model,
+      prompt: bucket.prompt,
+      cacheRead: bucket.cacheRead,
+      completion: bucket.completion,
+      tokens: bucket.prompt + bucket.completion,
+      credits: bucket.credits,
+      requests: bucket.requests,
+    }))
+    .sort((a, b) => b.prompt - a.prompt)
+    .slice(0, 8);
 
-  const modelRows = await db.all(
-    `${USAGE}
-     SELECT COALESCE(NULLIF(s.model, ''), '未知') AS model,
-            COUNT(*) AS requests,
-            SUM(u.prompt) AS prompt, SUM(u.cache_read) AS cache_read,
-            SUM(u.completion) AS completion, SUM(u.credits) AS credits
-     FROM u LEFT JOIN sessions s ON s.id = u.sid
-     GROUP BY 1 ORDER BY prompt DESC LIMIT 8`,
-    [from, from],
-  );
-  const models: ModelRow[] = modelRows.map((row) => {
-    const modelPrompt = num(row.prompt);
-    const modelCompletion = num(row.completion);
-    return {
-      model: String(row.model ?? "未知"),
-      prompt: modelPrompt,
-      cacheRead: num(row.cache_read),
-      completion: modelCompletion,
-      tokens: modelPrompt + modelCompletion,
-      credits: num(row.credits),
-      requests: num(row.requests),
-    };
-  });
-
-  const sessionRows = await db.all(
-    `${USAGE}
-     SELECT CASE typeof(u.sid) WHEN 'blob' THEN hex(u.sid) ELSE u.sid END AS id,
-            COALESCE(s.title, '') AS title,
-            COALESCE(NULLIF(s.model, ''), '未知') AS model,
-            COUNT(*) AS requests, COUNT(DISTINCT u.rid) AS runs,
-            SUM(u.prompt) AS prompt, SUM(u.cache_read) AS cache_read,
-            SUM(u.completion) AS completion, SUM(u.credits) AS credits,
-            MAX(u.ts) AS last_at
-     FROM u LEFT JOIN sessions s ON s.id = u.sid
-     GROUP BY u.sid ORDER BY credits DESC, prompt DESC LIMIT 8`,
-    [from, from],
-  );
-  const sessions: SessionRow[] = sessionRows.map((row) => {
-    const id = String(row.id ?? "");
-    const sessionPrompt = num(row.prompt);
-    const sessionCompletion = num(row.completion);
-    return {
+  const sessions: SessionRow[] = [...bySession.entries()]
+    .map(([id, bucket]) => ({
       id,
-      title: String(row.title ?? "") || id.slice(0, 8),
-      model: String(row.model ?? "未知"),
-      prompt: sessionPrompt,
-      cacheRead: num(row.cache_read),
-      completion: sessionCompletion,
-      tokens: sessionPrompt + sessionCompletion,
-      credits: num(row.credits),
-      requests: num(row.requests),
-      runs: num(row.runs),
-      lastAt: String(row.last_at ?? ""),
-    };
-  });
+      title: bucket.title || id.slice(0, 8),
+      model: bucket.model,
+      prompt: bucket.prompt,
+      cacheRead: bucket.cacheRead,
+      completion: bucket.completion,
+      tokens: bucket.prompt + bucket.completion,
+      credits: bucket.credits,
+      requests: bucket.requests,
+      runs: bucket.runs.size,
+      lastAt: bucket.lastAt,
+    }))
+    .sort((a, b) => b.credits - a.credits || b.prompt - a.prompt)
+    .slice(0, 8);
 
   return {
     available: true,
     range,
     tz,
     generatedAt: now,
-    updatedAt: typeof totalsRow.last_at === "string" ? totalsRow.last_at : null,
+    updatedAt: lastAt,
     totals: {
       prompt,
       cacheRead,
       uncached: Math.max(0, prompt - cacheRead),
       completion,
       tokens: prompt + completion,
-      credits: num(totalsRow.credits),
-      requests: num(totalsRow.requests),
-      sessions: num(totalsRow.sessions),
-      runs: num(totalsRow.runs),
+      credits,
+      requests,
+      sessions: allSessions.size,
+      runs: allRuns.size,
       cacheHitRate: prompt > 0 ? cacheRead / prompt : 0,
     },
     daily,
@@ -374,17 +438,13 @@ async function buildOverview(db: SqliteDb, range: string, tz: number): Promise<O
   };
 }
 
-async function overview(request: Request): Promise<unknown> {
-  const query = request.query;
-  const range = Object.hasOwn(RANGES, query.get("range") ?? "") ? String(query.get("range")) : "7d";
-  const tz = timezoneOf(query);
-  const refresh = query.get("refresh") === "1";
-  const key = `${range}:${tz}`;
-  if (!refresh) {
-    const hit = cache.get(key);
-    if (hit && Date.now() - hit.at < CACHE_MS) return hit.value;
-  }
+function rangeOf(query: URLSearchParams): string {
+  const raw = query.get("range") ?? "";
+  return Object.hasOwn(RANGES, raw) ? raw : "7d";
+}
 
+async function loadOverview(request: Request, range: string): Promise<Overview | { available: false; reason: string; db: { path: string } }> {
+  const tz = timezoneOf(request.query);
   const dbPath = await resolveDbPath(request.dataDir);
   if (!dbPath) {
     return {
@@ -397,9 +457,7 @@ async function overview(request: Request): Promise<unknown> {
   let db: SqliteDb | null = null;
   try {
     db = await openDb(dbPath);
-    const value = await buildOverview(db, range, tz);
-    cache.set(key, { at: Date.now(), value });
-    return value;
+    return await buildOverview(db, range, tz);
   } catch (error) {
     return {
       available: false,
@@ -415,14 +473,29 @@ async function overview(request: Request): Promise<unknown> {
   }
 }
 
+async function overview(request: Request): Promise<unknown> {
+  return loadOverview(request, rangeOf(request.query));
+}
+
+async function summary(request: Request): Promise<unknown> {
+  const result = await loadOverview(request, "today");
+  if (!result.available) return result;
+  return { at: new Date().toISOString(), ...result.totals };
+}
+
+// Caching is declared here and handled by the panel host: 45 s fresh, then
+// stale-while-revalidate for two minutes. A manual refresh asks for a fresh
+// read with the `x-panel-refresh: 1` header and still updates the same entry.
 export const routes = {
-  "GET /overview": (request: Request) => overview(request),
-  "GET /summary": async (request: Request) => {
-    const result = (await overview({ ...request, query: new URLSearchParams("range=today") })) as
-      | Overview
-      | { available: false };
-    if (!result.available) return result;
-    return { at: new Date().toISOString(), ...result.totals };
+  "GET /overview": {
+    handler: overview,
+    cacheMs: 45_000,
+    staleMs: 120_000,
+  },
+  "GET /summary": {
+    handler: summary,
+    cacheMs: 30_000,
+    staleMs: 120_000,
   },
 };
 

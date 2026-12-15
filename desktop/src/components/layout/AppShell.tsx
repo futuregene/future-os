@@ -1235,6 +1235,25 @@ function ReadyAppShell({
     handleOpenNewChat();
   }
 
+  // Panels page 「创建面板」: open the new-chat composer with the request
+  // prefilled so the agent (with the panel skill) can take it from there —
+  // same hand-off the Skills page uses.
+  function handleCreatePanel() {
+    saveComposerDraft("new", { text: tPanels("createPrompt") });
+    handleOpenNewChat();
+  }
+
+  // Panels page in-page modification composer: send the collected element
+  // annotations as carried by the panel frame's own message.
+  function handleSendPanelModify(content: string) {
+    return startNewConversation({
+      content,
+      mode: "chat",
+      modelId: selectedModelId || defaultAgentModelId,
+      thinkingLevel: selectedThinkingLevel,
+    });
+  }
+
   /**
    * The rail's plain "new conversation": device first, then the conversation.
    *
@@ -2407,6 +2426,8 @@ function ReadyAppShell({
                                   error={panels.error}
                                   leftPanelExpanded={showLeftPanel}
                                   loading={panels.loading}
+                                  onCreatePanel={handleCreatePanel}
+                                  onSendModify={handleSendPanelModify}
                                   onReload={panels.reload}
                                   onToggleLeftPanel={handleToggleLeftPanel}
                                   snapshot={panels.snapshot}

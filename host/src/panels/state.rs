@@ -1,4 +1,5 @@
-//! UI state for panels: which are pinned, and when each was last opened.
+//! UI state for panels: which are pinned, their card order, and when each was
+//! last opened.
 //!
 //! Kept beside the panels rather than in `app.db`: the TUI and the CLI read the
 //! same order, and a user who resets the desktop database keeps their pins. The
@@ -18,8 +19,13 @@ use crate::Error;
 pub struct PanelState {
     #[serde(default = "default_version")]
     pub version: u32,
+    /// Pinned panel ids, top to bottom.
     #[serde(default)]
     pub pinned: Vec<String>,
+    /// Unpinned panel ids in card order; ids not listed here fall back to the
+    /// last-opened heuristic and appear after the ordered ones.
+    #[serde(default)]
+    pub order: Vec<String>,
     #[serde(default)]
     pub last_opened: HashMap<String, u64>,
 }
@@ -29,6 +35,7 @@ impl Default for PanelState {
         Self {
             version: default_version(),
             pinned: Vec::new(),
+            order: Vec::new(),
             last_opened: HashMap::new(),
         }
     }
@@ -60,9 +67,45 @@ fn write(root: &Path, state: &PanelState) -> Result<(), Error> {
 pub fn set_pinned(root: &Path, id: &str, pinned: bool) -> Result<(), Error> {
     let mut state = read(root);
     state.pinned.retain(|entry| entry != id);
+    state.order.retain(|entry| entry != id);
     if pinned {
         state.pinned.insert(0, id.to_string());
+    } else {
+        state.order.insert(0, id.to_string());
     }
+    write(root, &state)
+}
+
+/// Move a panel to `index` inside the pinned or unordered group, flipping its
+/// pin state when it crosses groups. The lists are rebuilt from the current
+/// display order first, so a legacy state without `order` becomes explicit on
+/// the first drag and ids removed from disk disappear from the state file.
+pub fn move_panel(root: &Path, id: &str, pinned: bool, index: usize) -> Result<(), Error> {
+    let mut state = read(root);
+    let current = applied(super::manifest::scan(root)?, &state);
+    if !current.iter().any(|panel| panel.id == id) {
+        return Err(Error::from(format!("panel {id} does not exist")));
+    }
+    let mut pinned_ids: Vec<String> = current
+        .iter()
+        .filter(|panel| panel.pinned)
+        .map(|panel| panel.id.clone())
+        .collect();
+    let mut rest_ids: Vec<String> = current
+        .iter()
+        .filter(|panel| !panel.pinned)
+        .map(|panel| panel.id.clone())
+        .collect();
+    pinned_ids.retain(|entry| entry != id);
+    rest_ids.retain(|entry| entry != id);
+    let target = if pinned {
+        &mut pinned_ids
+    } else {
+        &mut rest_ids
+    };
+    target.insert(index.min(target.len()), id.to_string());
+    state.pinned = pinned_ids;
+    state.order = rest_ids;
     write(root, &state)
 }
 
@@ -77,16 +120,17 @@ pub fn applied(mut panels: Vec<PanelSummary>, state: &PanelState) -> Vec<PanelSu
         panel.pinned = state.pinned.iter().any(|id| id == &panel.id);
     }
     panels.sort_by(|a, b| {
-        let pin = |panel: &PanelSummary| {
-            state
-                .pinned
-                .iter()
-                .position(|id| id == &panel.id)
-                .map(|index| (0usize, index))
-                .unwrap_or((1, 0))
+        let rank = |panel: &PanelSummary| {
+            if let Some(index) = state.pinned.iter().position(|id| id == &panel.id) {
+                (0u8, index)
+            } else if let Some(index) = state.order.iter().position(|id| id == &panel.id) {
+                (1, index)
+            } else {
+                (2, 0)
+            }
         };
-        pin(a)
-            .cmp(&pin(b))
+        rank(a)
+            .cmp(&rank(b))
             .then_with(|| {
                 let left = state.last_opened.get(&a.id).copied().unwrap_or(0);
                 let right = state.last_opened.get(&b.id).copied().unwrap_or(0);
@@ -129,6 +173,7 @@ mod tests {
         let state = PanelState {
             version: 1,
             pinned: vec!["b".into()],
+            order: Vec::new(),
             last_opened: HashMap::from([("c".to_string(), 2)]),
         };
         let sorted = applied(
@@ -144,5 +189,71 @@ mod tests {
             vec!["b", "c", "a"]
         );
         assert!(sorted[0].pinned);
+    }
+
+    #[test]
+    fn explicit_order_beats_last_opened_within_each_group() {
+        let state = PanelState {
+            version: 1,
+            pinned: vec!["p2".into(), "p1".into()],
+            order: vec!["c".into(), "a".into()],
+            last_opened: HashMap::from([("a".to_string(), 9), ("c".to_string(), 1)]),
+        };
+        let sorted = applied(
+            vec![
+                panel("a", "2026-01-01T00:00:00Z"),
+                panel("b", "2026-01-01T00:00:00Z"),
+                panel("c", "2026-01-01T00:00:00Z"),
+                panel("p1", "2026-01-01T00:00:00Z"),
+                panel("p2", "2026-01-01T00:00:00Z"),
+            ],
+            &state,
+        );
+        assert_eq!(
+            sorted.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+            vec!["p2", "p1", "c", "a", "b"]
+        );
+    }
+
+    #[test]
+    fn move_panel_reorders_and_crosses_pin_state() {
+        let root = std::env::temp_dir().join(format!("future-panels-state-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for id in ["aa", "bb", "cc"] {
+            let dir = root.join(id);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(
+                dir.join("panel.json"),
+                format!(r#"{{"id":"{id}","title":"{id}","entry":"index.html","version":1}}"#),
+            )
+            .unwrap();
+            std::fs::write(dir.join("index.html"), "<html></html>").unwrap();
+        }
+        let state = PanelState {
+            pinned: vec!["bb".into()],
+            order: vec!["aa".into(), "cc".into()],
+            ..Default::default()
+        };
+        write(&root, &state).unwrap();
+
+        // Drop a onto the pinned list at the front.
+        move_panel(&root, "aa", true, 0).unwrap();
+        let after = read(&root);
+        assert_eq!(after.pinned, vec!["aa", "bb"]);
+        assert_eq!(after.order, vec!["cc"]);
+
+        // Move pinned b to the end of the unpinned group.
+        move_panel(&root, "bb", false, 1).unwrap();
+        let after = read(&root);
+        assert_eq!(after.pinned, vec!["aa"]);
+        assert_eq!(after.order, vec!["cc", "bb"]);
+
+        // Reorder inside the pinned group.
+        move_panel(&root, "aa", true, 1).unwrap();
+        move_panel(&root, "bb", true, 0).unwrap();
+        let after = read(&root);
+        assert_eq!(after.pinned, vec!["bb", "aa"]);
+        assert_eq!(after.order, vec!["cc"]);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

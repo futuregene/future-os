@@ -32,17 +32,6 @@ interface MockPanel {
 
 const PANELS: MockPanel[] = [
   {
-    id: "nebula",
-    title: "星云",
-    description: "一个可以吹散粒子的流场",
-    icon: "sparkles",
-    hasBackend: false,
-    pinned: false,
-    status: "ok",
-    error: null,
-    lastOpened: Date.now() - 1000 * 60 * 90,
-  },
-  {
     id: "system-monitor",
     title: "系统资源",
     description: "CPU、GPU、内存、硬盘与网络的实时占用",
@@ -74,6 +63,17 @@ const PANELS: MockPanel[] = [
     status: "ok",
     error: null,
     lastOpened: Date.now() - 1000 * 60 * 20,
+  },
+  {
+    id: "nebula",
+    title: "星云",
+    description: "一个可以吹散粒子的流场",
+    icon: "sparkles",
+    hasBackend: false,
+    pinned: false,
+    status: "ok",
+    error: null,
+    lastOpened: Date.now() - 1000 * 60 * 90,
   },
 ];
 

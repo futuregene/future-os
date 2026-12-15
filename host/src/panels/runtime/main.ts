@@ -29,6 +29,8 @@ import { pathToFileURL } from "node:url";
 const MAX_BODY = 32 * 1024 * 1024;
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
 const MAX_SESSIONS = 256;
+const MAX_ROUTE_CACHE_ENTRIES = 64;
+const MAX_HTML_CACHE_ENTRIES = 32;
 
 interface PanelManifest {
   id: string;
@@ -62,6 +64,36 @@ interface LoadedPanel {
   module: Record<string, unknown>;
 }
 
+type RouteHandler = (request: PanelRequest) => unknown;
+
+/**
+ * A route entry may be a plain handler or an object that declares how the
+ * runtime should cache its rendered response. Caching lives here rather than in
+ * every panel so slow reads (a database query, a system probe) get the same
+ * single-flight + stale-while-revalidate behaviour everywhere.
+ */
+interface RouteDefinition {
+  handler: RouteHandler;
+  /** How long a rendered response stays fresh, in ms. 0 or absent disables caching. */
+  cacheMs?: number;
+  /** Extra window in ms after `cacheMs` where the stale response is served while refreshing. */
+  staleMs?: number;
+  /** Cache identity; defaults to method + path + query string. */
+  cacheKey?: (request: PanelRequest) => string;
+}
+
+interface RenderedResponse {
+  status: number;
+  headers: Array<[string, string]>;
+  body: Buffer | null;
+}
+
+interface CacheEntry {
+  value: RenderedResponse;
+  at: number;
+  epoch: number;
+}
+
 function flag(name: string): string | undefined {
   const index = process.argv.indexOf(name);
   return index >= 0 ? process.argv[index + 1] : undefined;
@@ -81,6 +113,13 @@ if (!HOME || !HOST_TOKEN) {
 
 const sessions = new Map<string, Session>();
 const modules = new Map<string, LoadedPanel>();
+const manifests = new Map<string, { mtimeMs: number; manifest: PanelManifest }>();
+const panelRoots = new Map<string, string>();
+const htmlCache = new Map<string, { etag: string; body: Buffer }>();
+const ensuredDataDirs = new Set<string>();
+const routeCaches = new Map<string, Map<string, CacheEntry>>();
+const routeFlights = new Map<string, Promise<RenderedResponse>>();
+const panelEpochs = new Map<string, number>();
 
 const MIME: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -157,12 +196,27 @@ function panelIdFromPath(pathname: string): string | null {
 }
 
 async function readManifest(id: string): Promise<PanelManifest | null> {
+  const path = join(HOME, id, "panel.json");
+  let info;
   try {
-    const raw = await readFile(join(HOME, id, "panel.json"), "utf8");
+    info = await stat(path);
+  } catch {
+    manifests.delete(id);
+    return null;
+  }
+  const cached = manifests.get(id);
+  if (cached && cached.mtimeMs === info.mtimeMs) return cached.manifest;
+  try {
+    const raw = await readFile(path, "utf8");
     const value = JSON.parse(raw) as PanelManifest;
-    if (!value || typeof value.title !== "string" || !value.title.trim()) return null;
+    if (!value || typeof value.title !== "string" || !value.title.trim()) {
+      manifests.delete(id);
+      return null;
+    }
+    manifests.set(id, { mtimeMs: info.mtimeMs, manifest: value });
     return value;
   } catch {
+    manifests.delete(id);
     return null;
   }
 }
@@ -207,40 +261,162 @@ async function loadPanel(id: string, manifest: PanelManifest): Promise<Record<st
   const cached = modules.get(id);
   if (cached && cached.mtimeMs === info.mtimeMs) return cached.module;
   // The mtime query busts the module cache on edit, which is how a panel picks
-  // up a changed backend without restarting the whole service.
+  // up a changed backend without restarting the whole service. A reload also
+  // drops that panel's response cache, so a new route never answers with the
+  // old module's rendered bytes.
+  panelEpochs.set(id, (panelEpochs.get(id) ?? 0) + 1);
+  routeCaches.delete(id);
   const module = (await import(`${pathToFileURL(file).href}?v=${info.mtimeMs}`)) as Record<string, unknown>;
   modules.set(id, { mtimeMs: info.mtimeMs, module });
   return module;
 }
 
-async function sendResult(res: ServerResponse, result: unknown): Promise<void> {
+function isRouteDefinition(entry: unknown): entry is RouteDefinition {
+  return typeof entry === "object" && entry !== null && typeof (entry as RouteDefinition).handler === "function";
+}
+
+async function renderResult(result: unknown): Promise<RenderedResponse> {
   if (result instanceof Response) {
-    res.statusCode = result.status;
+    const headers: Array<[string, string]> = [];
     result.headers.forEach((value, key) => {
-      if (key.toLowerCase() !== "content-length") res.setHeader(key, value);
+      if (key.toLowerCase() !== "content-length") headers.push([key, value]);
     });
     const body = result.body ? Buffer.from(await result.arrayBuffer()) : null;
-    if (body) res.setHeader("Content-Length", body.length);
-    res.end(body ?? undefined);
-    return;
+    return { status: result.status, headers, body };
   }
   if (result === undefined || result === null) {
-    res.statusCode = 204;
-    res.end();
-    return;
+    return { status: 204, headers: [], body: null };
   }
   if (typeof result === "string") {
-    text(res, 200, result);
-    return;
+    return {
+      status: 200,
+      headers: [["Content-Type", "text/plain; charset=utf-8"]],
+      body: Buffer.from(result),
+    };
   }
   if (Buffer.isBuffer(result)) {
-    res.statusCode = 200;
-    res.setHeader("Content-Type", "application/octet-stream");
-    res.setHeader("Content-Length", result.length);
-    res.end(result);
+    return {
+      status: 200,
+      headers: [["Content-Type", "application/octet-stream"]],
+      body: result,
+    };
+  }
+  // JSON is serialized once here, so a cache hit skips stringify entirely.
+  return {
+    status: 200,
+    headers: [["Content-Type", "application/json; charset=utf-8"]],
+    body: Buffer.from(JSON.stringify(result)),
+  };
+}
+
+function writeRendered(
+  res: ServerResponse,
+  rendered: RenderedResponse,
+  cacheState?: "hit" | "stale" | "miss" | "refresh",
+): void {
+  res.statusCode = rendered.status;
+  for (const [key, value] of rendered.headers) res.setHeader(key, value);
+  securityHeaders(res, false);
+  res.setHeader("Cache-Control", "no-store");
+  if (cacheState) res.setHeader("X-Panel-Cache", cacheState);
+  if (rendered.body) {
+    res.setHeader("Content-Length", rendered.body.length);
+    res.end(rendered.body);
+  } else {
+    res.end();
+  }
+}
+
+async function sendResult(res: ServerResponse, result: unknown): Promise<void> {
+  writeRendered(res, await renderResult(result));
+}
+
+function defaultCacheKey(request: PanelRequest): string {
+  return `${request.method} ${request.path}?${request.query.toString()}`;
+}
+
+async function refreshRoute(
+  id: string,
+  cache: Map<string, CacheEntry>,
+  key: string,
+  epoch: number,
+  compute: () => unknown,
+): Promise<RenderedResponse> {
+  const flightKey = `${id}\0${epoch}\0${key}`;
+  const existing = routeFlights.get(flightKey);
+  if (existing) return existing;
+  const flight = (async () => {
+    const rendered = await renderResult(await compute());
+    if ((panelEpochs.get(id) ?? 0) === epoch) {
+      cache.set(key, { value: rendered, at: Date.now(), epoch });
+      while (cache.size > MAX_ROUTE_CACHE_ENTRIES) {
+        let oldestKey: string | null = null;
+        let oldestAt = Infinity;
+        for (const [entryKey, entry] of cache) {
+          if (entry.at < oldestAt) {
+            oldestAt = entry.at;
+            oldestKey = entryKey;
+          }
+        }
+        if (oldestKey === null) break;
+        cache.delete(oldestKey);
+      }
+    }
+    return rendered;
+  })();
+  routeFlights.set(flightKey, flight);
+  try {
+    return await flight;
+  } finally {
+    if (routeFlights.get(flightKey) === flight) routeFlights.delete(flightKey);
+  }
+}
+
+/**
+ * Serve a cached GET route:
+ *   fresh  -> hit immediately
+ *   stale  -> stale immediately, refresh in the background (deduped)
+ *   older  -> wait for one refresh, shared by every concurrent caller
+ * A refresh failure only fails the request that had to wait; a stale hit keeps
+ * serving the previous good response.
+ */
+async function serveCached(
+  res: ServerResponse,
+  id: string,
+  key: string,
+  cacheMs: number,
+  staleMs: number,
+  forceRefresh: boolean,
+  compute: () => unknown,
+): Promise<void> {
+  const epoch = panelEpochs.get(id) ?? 0;
+  let cache = routeCaches.get(id);
+  if (!cache) {
+    cache = new Map();
+    routeCaches.set(id, cache);
+  }
+  if (forceRefresh) {
+    const fresh = await refreshRoute(id, cache, key, epoch, compute);
+    writeRendered(res, fresh, "refresh");
     return;
   }
-  json(res, 200, result);
+  const entry = cache.get(key);
+  if (entry && entry.epoch === epoch) {
+    const age = Date.now() - entry.at;
+    if (age < cacheMs) {
+      writeRendered(res, entry.value, "hit");
+      return;
+    }
+    if (staleMs > 0 && age < cacheMs + staleMs) {
+      void refreshRoute(id, cache, key, epoch, compute).catch((error: Error) => {
+        process.stderr.write(`[panel:${id}] stale refresh failed: ${error.stack ?? error.message}\n`);
+      });
+      writeRendered(res, entry.value, "stale");
+      return;
+    }
+  }
+  const fresh = await refreshRoute(id, cache, key, epoch, compute);
+  writeRendered(res, fresh, "miss");
 }
 
 function injectRuntime(html: string, id: string): string {
@@ -313,8 +489,177 @@ const RUNTIME_JS = String.raw`(function () {
     theme: theme || "",
     api: function (path, init) { return original(base + path, withAuth(init)); }
   };
+
+  // Element annotation mode. The app cannot read this document (another
+  // origin), so when its panel toolbar asks for "modify", this script runs the
+  // picker inside the page, draws the highlight, and posts the picked element's
+  // selector + text to the parent window. The parent keeps the composer UI.
+  var annotateOn = false;
+  var annotateHoverNode = null;
+  var annotatePickNode = null;
+  var annotateLabelNode = null;
+  var annotateHostOrigin = "*";
+  var annotateHoverTarget = null;
+  var annotatePickTarget = null;
+  function ensureAnnotateNodes() {
+    if (!annotateHoverNode) {
+      annotateHoverNode = document.createElement("div");
+      annotateHoverNode.setAttribute("data-future-panel-overlay", "hover");
+      annotateHoverNode.style.cssText = "position:fixed;pointer-events:none;z-index:2147483646;display:none;box-sizing:border-box;border:1px solid rgba(59,130,246,.95);background:rgba(59,130,246,.12);border-radius:4px;transition:left .05s linear,top .05s linear,width .05s linear,height .05s linear;";
+      document.documentElement.appendChild(annotateHoverNode);
+    }
+    if (!annotatePickNode) {
+      annotatePickNode = document.createElement("div");
+      annotatePickNode.setAttribute("data-future-panel-overlay", "selected");
+      annotatePickNode.style.cssText = "position:fixed;pointer-events:none;z-index:2147483647;display:none;box-sizing:border-box;border:2px solid #f59e0b;background:rgba(245,158,11,.08);border-radius:4px;";
+      document.documentElement.appendChild(annotatePickNode);
+    }
+    if (!annotateLabelNode) {
+      annotateLabelNode = document.createElement("div");
+      annotateLabelNode.setAttribute("data-future-panel-overlay", "label");
+      annotateLabelNode.style.cssText = "position:fixed;pointer-events:none;z-index:2147483647;display:none;padding:2px 6px;border-radius:4px;background:#111827;color:#ffffff;font:11px/1.4 -apple-system,BlinkMacSystemFont,sans-serif;white-space:nowrap;max-width:340px;overflow:hidden;text-overflow:ellipsis;";
+      document.documentElement.appendChild(annotateLabelNode);
+    }
+  }
+  function annotateCssEscape(value) {
+    return String(value).replace(/[^a-zA-Z0-9_-]/g, "\\$&");
+  }
+  function annotateSelector(el) {
+    var parts = [];
+    var node = el;
+    var depth = 0;
+    while (node && node.nodeType === 1 && depth < 4 && node !== document.body && node !== document.documentElement) {
+      var piece = node.tagName.toLowerCase();
+      if (node.id) {
+        parts.unshift(piece + "#" + annotateCssEscape(node.id));
+        break;
+      }
+      var classes = (node.getAttribute("class") || "").trim().split(/\s+/).filter(Boolean).slice(0, 3);
+      if (classes.length) {
+        piece += "." + classes.map(annotateCssEscape).join(".");
+      }
+      var parent = node.parentElement;
+      if (parent) {
+        var sameTag = 0;
+        var index = 0;
+        for (var i = 0; i < parent.children.length; i += 1) {
+          if (parent.children[i].tagName === node.tagName) {
+            sameTag += 1;
+            if (parent.children[i] === node) index = sameTag;
+          }
+        }
+        if (sameTag > 1) piece += ":nth-of-type(" + index + ")";
+      }
+      parts.unshift(piece);
+      node = parent;
+      depth += 1;
+    }
+    return parts.join(" > ") || el.tagName.toLowerCase();
+  }
+  function annotateText(el) {
+    var text = "";
+    try { text = (el.innerText || el.textContent || "").replace(/\s+/g, " ").trim(); } catch (error) {}
+    if (!text) text = el.getAttribute("aria-label") || el.getAttribute("title") || "";
+    return text.slice(0, 80);
+  }
+  function annotatePlace(node, target) {
+    if (!node) return;
+    if (!annotateOn || !target) { node.style.display = "none"; return; }
+    var rect = target.getBoundingClientRect();
+    if (rect.width === 0 && rect.height === 0) { node.style.display = "none"; return; }
+    node.style.display = "block";
+    node.style.left = rect.left + "px";
+    node.style.top = rect.top + "px";
+    node.style.width = rect.width + "px";
+    node.style.height = rect.height + "px";
+  }
+  function annotateRefresh() {
+    if (!annotateOn) return;
+    annotatePlace(annotateHoverNode, annotateHoverTarget);
+    annotatePlace(annotatePickNode, annotatePickTarget);
+    if (annotateLabelNode && annotatePickTarget) {
+      var rect = annotatePickTarget.getBoundingClientRect();
+      annotateLabelNode.textContent = annotateSelector(annotatePickTarget);
+      annotateLabelNode.style.display = "block";
+      annotateLabelNode.style.left = Math.max(4, rect.left) + "px";
+      annotateLabelNode.style.top = Math.max(4, rect.top - 22) + "px";
+    } else if (annotateLabelNode) {
+      annotateLabelNode.style.display = "none";
+    }
+  }
+  function annotateMove(event) {
+    if (!annotateOn) return;
+    var el = event.target;
+    if (!el || el.nodeType !== 1 || el.getAttribute("data-future-panel-overlay")) return;
+    if (el === annotateHoverTarget) return;
+    annotateHoverTarget = el;
+    annotateRefresh();
+  }
+  function annotateLeave() {
+    annotateHoverTarget = null;
+    if (annotateHoverNode) annotateHoverNode.style.display = "none";
+  }
+  function annotateClick(event) {
+    if (!annotateOn) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.stopImmediatePropagation) event.stopImmediatePropagation();
+    var el = event.target;
+    if (!el || el.nodeType !== 1 || el.getAttribute("data-future-panel-overlay")) return;
+    annotatePickTarget = el;
+    annotateRefresh();
+    window.parent.postMessage({
+      type: "future-panel:element",
+      selector: annotateSelector(el),
+      text: annotateText(el)
+    }, annotateHostOrigin);
+  }
+  function annotateScroll() {
+    if (annotateOn) annotateRefresh();
+  }
+  function setAnnotate(enabled) {
+    ensureAnnotateNodes();
+    if (annotateOn === enabled) {
+      if (enabled) annotateRefresh();
+      return;
+    }
+    annotateOn = enabled;
+    if (enabled) {
+      document.addEventListener("mousemove", annotateMove, true);
+      document.addEventListener("click", annotateClick, true);
+      document.addEventListener("mouseleave", annotateLeave, true);
+      window.addEventListener("scroll", annotateScroll, true);
+      window.addEventListener("resize", annotateScroll, true);
+      document.documentElement.style.cursor = "crosshair";
+    } else {
+      document.removeEventListener("mousemove", annotateMove, true);
+      document.removeEventListener("click", annotateClick, true);
+      document.removeEventListener("mouseleave", annotateLeave, true);
+      window.removeEventListener("scroll", annotateScroll, true);
+      window.removeEventListener("resize", annotateScroll, true);
+      document.documentElement.style.cursor = "";
+      annotateHoverTarget = null;
+      annotatePickTarget = null;
+      annotateRefresh();
+      if (annotateLabelNode) annotateLabelNode.style.display = "none";
+    }
+  }
+  window.addEventListener("message", function (event) {
+    if (event.source !== window.parent) return;
+    var data = event.data || {};
+    if (data.type === "future-panel:annotate") {
+      annotateHostOrigin = event.origin && event.origin !== "null" ? event.origin : "*";
+      setAnnotate(Boolean(data.enabled));
+    } else if (data.type === "future-panel:clear-selection") {
+      annotatePickTarget = null;
+      annotateRefresh();
+    }
+  });
+
   if (!token) document.documentElement.setAttribute("data-panel-auth", "missing");
 })();`;
+
+const RUNTIME_JS_BUFFER = Buffer.from(RUNTIME_JS);
 
 async function servePanel(req: IncomingMessage, res: ServerResponse, id: string, pathname: string): Promise<void> {
   const manifest = await readManifest(id);
@@ -332,9 +677,9 @@ async function servePanel(req: IncomingMessage, res: ServerResponse, id: string,
   if (rest === "/__future_panel.js") {
     res.statusCode = 200;
     res.setHeader("Content-Type", "text/javascript; charset=utf-8");
-    res.setHeader("Content-Length", Buffer.byteLength(RUNTIME_JS));
+    res.setHeader("Content-Length", RUNTIME_JS_BUFFER.length);
     securityHeaders(res, true);
-    res.end(RUNTIME_JS);
+    res.end(RUNTIME_JS_BUFFER);
     return;
   }
   if (rest.startsWith("/api/")) {
@@ -380,7 +725,10 @@ async function handleApi(
     text: () => body.toString("utf8"),
   };
   try {
-    await mkdir(panelRequest.dataDir, { recursive: true });
+    if (!ensuredDataDirs.has(id)) {
+      await mkdir(panelRequest.dataDir, { recursive: true });
+      ensuredDataDirs.add(id);
+    }
     const module = await loadPanel(id, manifest);
     if (panelRequest.path === "/__health") {
       const health = typeof module.health === "function" ? await (module.health as () => unknown)() : null;
@@ -388,12 +736,27 @@ async function handleApi(
       json(res, 200, { ok: true, panel: id, routes, health });
       return;
     }
-    const routes = module.routes as Record<string, unknown> | undefined;
+    const routes = module.routes as Record<string, RouteHandler | RouteDefinition> | undefined;
     if (routes && typeof routes === "object") {
       const key = `${panelRequest.method} ${panelRequest.path}`;
-      const handler = (routes[key] ?? routes[panelRequest.path]) as ((request: PanelRequest) => unknown) | undefined;
-      if (typeof handler === "function") {
-        await sendResult(res, await handler(panelRequest));
+      const entry = routes[key] ?? routes[panelRequest.path];
+      if (typeof entry === "function") {
+        await sendResult(res, await entry(panelRequest));
+        return;
+      }
+      if (isRouteDefinition(entry)) {
+        const cacheMs = Math.max(0, Number(entry.cacheMs ?? 0) || 0);
+        if (cacheMs > 0) {
+          const staleMs = Math.max(0, Number(entry.staleMs ?? 0) || 0);
+          const cacheKey = entry.cacheKey ? entry.cacheKey(panelRequest) : defaultCacheKey(panelRequest);
+          if (typeof cacheKey !== "string") {
+            throw Object.assign(new Error("route cacheKey must return a string"), { status: 500 });
+          }
+          const forceRefresh = req.headers["x-panel-refresh"] === "1";
+          await serveCached(res, id, cacheKey, cacheMs, staleMs, forceRefresh, () => entry.handler(panelRequest));
+        } else {
+          await sendResult(res, await entry.handler(panelRequest));
+        }
         return;
       }
       json(res, 404, { error: `no route for ${key}` });
@@ -440,7 +803,11 @@ async function serveStatic(
   }
   const panelDir = join(HOME, id);
   const file = resolve(panelDir, relative);
-  const root = await realpath(panelDir).catch(() => panelDir);
+  let root = panelRoots.get(id);
+  if (!root) {
+    root = await realpath(panelDir).catch(() => panelDir);
+    panelRoots.set(id, root);
+  }
   const real = await realpath(file).catch(() => file);
   if (real !== root && !real.startsWith(root + sep)) {
     text(res, 404, "not found");
@@ -470,10 +837,22 @@ async function serveStatic(
   res.setHeader("ETag", etag);
   securityHeaders(res, true);
   if (type.startsWith("text/html")) {
-    const html = await readFile(real, "utf8");
-    const body = Buffer.from(injectRuntime(html, id));
+    const cached = htmlCache.get(real);
+    let body: Buffer;
+    if (cached && cached.etag === etag) {
+      body = cached.body;
+    } else {
+      const html = await readFile(real, "utf8");
+      body = Buffer.from(injectRuntime(html, id));
+      htmlCache.set(real, { etag, body });
+      while (htmlCache.size > MAX_HTML_CACHE_ENTRIES) {
+        const oldest = htmlCache.keys().next().value as string | undefined;
+        if (!oldest) break;
+        htmlCache.delete(oldest);
+      }
+    }
     res.setHeader("Content-Length", body.length);
-    res.end(body);
+    res.end(req.method === "HEAD" ? undefined : body);
     return;
   }
   if (req.method === "HEAD") {
@@ -565,6 +944,11 @@ const server = createServer((req, res) => {
     else res.end();
   });
 });
+
+// The desktop polls some panels every two seconds; a 5 s idle timeout closes
+// the keep-alive socket between polls and reconnects every time.
+server.keepAliveTimeout = 30_000;
+server.headersTimeout = 35_000;
 
 server.listen(PORT, "127.0.0.1", () => {
   const address = server.address();

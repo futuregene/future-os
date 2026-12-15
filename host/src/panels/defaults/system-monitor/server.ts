@@ -223,60 +223,78 @@ interface GpuInfo {
 }
 
 let gpuCache: { at: number; value: GpuInfo[] } = { at: 0, value: [] };
+let gpuFlight: Promise<GpuInfo[]> | null = null;
+
+function probeGpu(): Promise<GpuInfo[]> {
+  if (gpuFlight) return gpuFlight;
+  gpuFlight = (async () => {
+    let value: GpuInfo[] = [];
+    try {
+      if (process.platform === "darwin") {
+        const raw = JSON.parse(await run("system_profiler", ["SPDisplaysDataType", "-json"], 5000));
+        const entries = raw.SPDisplaysDataType ?? [];
+        const stats = await run("ioreg", ["-r", "-d", "1", "-c", "IOAccelerator", "-w0"], 2500).catch(() => "");
+        const utilMatches = [...stats.matchAll(/"Device Utilization %"=(\d+)/g)].map(match => Number(match[1]));
+        const inUse = stats.match(/"In use system memory"=(\d+)/);
+        const alloc = stats.match(/"Alloc system memory"=(\d+)/);
+        value = entries.map((entry: Record<string, unknown>, index: number) => {
+          const displays = (entry.spdisplays_ndrvs as Array<Record<string, unknown>>) ?? [];
+          const pixels = displays.map(display => String(display._spdisplays_pixels ?? "")).filter(Boolean);
+          const family = String(entry.spdisplays_mtlgpufamilysupport ?? "").replace("spdisplays_", "");
+          const cores = Number.parseInt(String(entry.sppci_cores ?? ""), 10);
+          const utilization = utilMatches.length > 0 ? Math.max(...utilMatches) / 100 : undefined;
+          return {
+            name: String(entry.sppci_model ?? entry._name ?? "GPU"),
+            cores: Number.isFinite(cores) ? cores : undefined,
+            detail: [family && family.toUpperCase(), pixels[0]].filter(Boolean).join(" · "),
+            utilization: index === 0 ? utilization : undefined,
+            memoryUsed: index === 0 && inUse ? Number(inUse[1]) : undefined,
+            memoryTotal: index === 0 && alloc ? Number(alloc[1]) : undefined,
+          };
+        });
+      } else if (process.platform === "linux") {
+        const raw = await run("nvidia-smi", [
+          "--query-gpu=name,utilization.gpu,memory.used,memory.total",
+          "--format=csv,noheader,nounits",
+        ]);
+        value = raw.trim().split("\n").filter(Boolean).map((line) => {
+          const [name, utilization, used, total] = line.split(",").map(part => part.trim());
+          return {
+            name,
+            utilization: Number.isFinite(Number(utilization)) ? Number(utilization) / 100 : undefined,
+            memoryUsed: Number(used) * 1024 * 1024,
+            memoryTotal: Number(total) * 1024 * 1024,
+          };
+        });
+      } else if (process.platform === "win32") {
+        const raw = await run("powershell", [
+          "-NoProfile",
+          "-Command",
+          "Get-CimInstance Win32_VideoController | ForEach-Object { $_.Name }",
+        ]);
+        value = raw.trim().split(/\r?\n/).filter(Boolean).map(name => ({ name }));
+      }
+    } catch {
+      value = [];
+    }
+    gpuCache = { at: Date.now(), value };
+    return value;
+  })().finally(() => {
+    gpuFlight = null;
+  });
+  return gpuFlight;
+}
 
 async function readGpu(): Promise<GpuInfo[]> {
-  if (Date.now() - gpuCache.at < 5000) return gpuCache.value;
-  let value: GpuInfo[] = [];
-  try {
-    if (process.platform === "darwin") {
-      const raw = JSON.parse(await run("system_profiler", ["SPDisplaysDataType", "-json"], 5000));
-      const entries = raw.SPDisplaysDataType ?? [];
-      const stats = await run("ioreg", ["-r", "-d", "1", "-c", "IOAccelerator", "-w0"], 2500).catch(() => "");
-      const utilMatches = [...stats.matchAll(/"Device Utilization %"=(\d+)/g)].map(match => Number(match[1]));
-      const inUse = stats.match(/"In use system memory"=(\d+)/);
-      const alloc = stats.match(/"Alloc system memory"=(\d+)/);
-      value = entries.map((entry: Record<string, unknown>, index: number) => {
-        const displays = (entry.spdisplays_ndrvs as Array<Record<string, unknown>>) ?? [];
-        const pixels = displays.map(display => String(display._spdisplays_pixels ?? "")).filter(Boolean);
-        const family = String(entry.spdisplays_mtlgpufamilysupport ?? "").replace("spdisplays_", "");
-        const cores = Number.parseInt(String(entry.sppci_cores ?? ""), 10);
-        const utilization = utilMatches.length > 0 ? Math.max(...utilMatches) / 100 : undefined;
-        return {
-          name: String(entry.sppci_model ?? entry._name ?? "GPU"),
-          cores: Number.isFinite(cores) ? cores : undefined,
-          detail: [family && family.toUpperCase(), pixels[0]].filter(Boolean).join(" · "),
-          utilization: index === 0 ? utilization : undefined,
-          memoryUsed: index === 0 && inUse ? Number(inUse[1]) : undefined,
-          memoryTotal: index === 0 && alloc ? Number(alloc[1]) : undefined,
-        };
-      });
-    } else if (process.platform === "linux") {
-      const raw = await run("nvidia-smi", [
-        "--query-gpu=name,utilization.gpu,memory.used,memory.total",
-        "--format=csv,noheader,nounits",
-      ]);
-      value = raw.trim().split("\n").filter(Boolean).map((line) => {
-        const [name, utilization, used, total] = line.split(",").map(part => part.trim());
-        return {
-          name,
-          utilization: Number.isFinite(Number(utilization)) ? Number(utilization) / 100 : undefined,
-          memoryUsed: Number(used) * 1024 * 1024,
-          memoryTotal: Number(total) * 1024 * 1024,
-        };
-      });
-    } else if (process.platform === "win32") {
-      const raw = await run("powershell", [
-        "-NoProfile",
-        "-Command",
-        "Get-CimInstance Win32_VideoController | ForEach-Object { $_.Name }",
-      ]);
-      value = raw.trim().split(/\r?\n/).filter(Boolean).map(name => ({ name }));
-    }
-  } catch {
-    value = [];
+  if (gpuCache.at > 0 && Date.now() - gpuCache.at < 5000) return gpuCache.value;
+  if (gpuCache.at > 0) {
+    // Serve the previous sample while the slow probe refreshes in the
+    // background: one system_profiler round costs hundreds of ms and must not
+    // decide the latency of the panel's two-second poll.
+    void probeGpu();
+    return gpuCache.value;
   }
-  gpuCache = { at: Date.now(), value };
-  return value;
+  return probeGpu();
 }
 
 // ── Disks ───────────────────────────────────────────────────────────────────

@@ -29,6 +29,13 @@ pub async fn panels_set_pinned(id: String, pinned: bool) -> Result<(), AppError>
 }
 
 #[tauri::command]
+pub async fn panels_move(id: String, pinned: bool, index: usize) -> Result<(), AppError> {
+    blocking(move || future_host::panels::move_panel(&id, pinned, index))
+        .await?
+        .map_err(AppError::from)
+}
+
+#[tauri::command]
 pub async fn panels_restart() -> Result<future_host::panels::server::ServerInfo, AppError> {
     blocking(future_host::panels::server::restart)
         .await?
