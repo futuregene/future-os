@@ -1338,7 +1338,7 @@ Commands:
   open <id>            Print a ready-to-open URL for a panel (starts the service)
   pin <id>             Pin a panel to the top of the desktop list
   unpin <id>           Unpin a panel
-  rm <id> --yes        Delete a panel directory, including its data
+  rm <id> --yes        Delete a panel: directory + data, workspace, conversations, tasks
   serve                Run the panel service in the foreground (debugging)
   doctor               Node/Bun discovery, runtime files, service state, log path
   logs                 Tail the panel service log
@@ -1380,6 +1380,9 @@ With no ids it checks every panel. For each one: manifest validation, the
 static entry over HTTP, the backend module import, and the route table the
 backend exposes. Entry and backend lines carry the first-response latency in
 milliseconds — treat it as a budget to hold down, not just a number to print.
+A panel created by `future panel new` starts with `"draft": true` in
+panel.json and fails the check until that is set to false, which is the step
+that marks the panel finished and replaces the desktop's "being made" state.
 Exits non-zero when any check fails, so it works as the acceptance step in an
 agent workflow."#;
 

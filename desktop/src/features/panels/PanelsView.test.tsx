@@ -832,4 +832,49 @@ describe("remembering the view", () => {
     expect(card("Trade OS")).toBeTruthy();
     expect(window.localStorage.getItem("future.panels.openId")).toBeNull();
   });
+  it("shows a panel that is still being built as building, then opens it when it is ready", async () => {
+    const base = PANELS[0]!;
+    const draft = { ...base, draft: true };
+    view(snapshot([draft, PANELS[1]!]));
+    expect(card("System monitor").textContent).toContain("Building");
+    await click(openButton("System monitor"));
+    expect(container.querySelector("[data-testid='panel-building']")).not.toBeNull();
+    expect(container.querySelector("iframe")).toBeNull();
+    expect(invokeCommand).not.toHaveBeenCalledWith("panels_open", expect.anything());
+
+    // The list snapshot refreshes once the agent clears the draft flag: the
+    // frame opens on its own, without the reader clicking again.
+    view(snapshot([{ ...draft, draft: false }, PANELS[1]!]));
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(container.querySelector("[data-testid='panel-building']")).toBeNull();
+    expect(container.querySelector("iframe[data-testid='panel-frame']")).not.toBeNull();
+    expect(invokeCommand).toHaveBeenCalledWith("panels_open", { id: "system-monitor", theme: "dark" });
+  });
+
+  it("asks before deleting a panel and removes it when confirmed", async () => {
+    const onReload = vi.fn();
+    view(snapshot(PANELS), { onReload });
+    const remove = container.querySelector<HTMLButtonElement>("[data-panel-delete='trade-os']")!;
+    await click(remove);
+    expect(container.querySelector("[role='dialog']")?.textContent).toContain("Delete the panel \"Trade OS\"");
+    expect(invokeCommand).not.toHaveBeenCalledWith("panels_remove", expect.anything());
+    await click(buttonByText(container, "Delete"));
+    expect(invokeCommand).toHaveBeenCalledWith("panels_remove", { id: "trade-os" });
+    expect(onReload).toHaveBeenCalled();
+  });
+
+  it("keeps the delete dialog open and shows the failure when removal fails", async () => {
+    invokeCommand.mockImplementation(async (command) => {
+      if (command === "panels_remove")
+        throw new Error("panel service refused");
+      return undefined;
+    });
+    view(snapshot(PANELS));
+    await click(container.querySelector<HTMLButtonElement>("[data-panel-delete='trade-os']")!);
+    await click(buttonByText(container, "Delete"));
+    expect(container.querySelector("[role='dialog']")?.textContent).toContain("panel service refused");
+  });
 });

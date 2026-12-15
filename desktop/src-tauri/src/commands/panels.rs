@@ -47,6 +47,13 @@ pub async fn panels_doctor() -> Result<future_host::panels::server::Doctor, AppE
     blocking(future_host::panels::server::doctor).await
 }
 
+/// Delete a panel thoroughly: its directory and data, its workspace row and every
+/// conversation in it, its scheduled tasks, and its UI state.
+#[tauri::command]
+pub async fn panels_remove(id: String) -> Result<future_host::panels::RemoveReport, AppError> {
+    future_host::panels::remove(&id).await.map_err(AppError::from)
+}
+
 /// The workspace behind one panel: the panel directory as a Git repository and a
 /// user workspace row keyed by its path. Creates either when missing.
 #[tauri::command]

@@ -1,17 +1,18 @@
 import type { MessageAttachment } from "@future-os/thread-projection";
 import type { ReactNode, PointerEvent as ReactPointerEvent } from "react";
 import type { PanelsSnapshot, PanelSummary } from "./panelsClient";
-import { ChevronLeft, GripVertical, Pin, PinOff, Plus, Puzzle, RefreshCw, Search, TriangleAlert } from "lucide-react";
+import { ChevronLeft, GripVertical, Pin, PinOff, Plus, Puzzle, RefreshCw, Search, Trash2, TriangleAlert } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "../../components/ui/Button";
+import { Dialog } from "../../components/ui/Dialog";
 import { TextInput } from "../../components/ui/TextInput";
 import { cn } from "../../lib/cn";
 import { useCommand } from "../keyboard/commands";
 import { useShortcutScope } from "../keyboard/scopes";
 import { PanelFrame } from "./PanelFrame";
 import { PANEL_ICONS, panelIconKey } from "./panelIcons";
-import { matchPanels, movePanel, orderPanels, setPanelPinned } from "./panelsClient";
+import { matchPanels, movePanel, orderPanels, removePanel, setPanelPinned } from "./panelsClient";
 
 /** Absent snapshot: the same empty list every render. */
 const NO_PANELS: PanelSummary[] = [];
@@ -86,6 +87,10 @@ export function PanelsView({
   const [openId, setOpenId] = useState<string | null>(() => readStoredOpenId());
   const [pinBusy, setPinBusy] = useState<string | null>(null);
   const [pinError, setPinError] = useState<string | null>(null);
+  /** The panel whose delete confirmation is open. */
+  const [deleteTarget, setDeleteTarget] = useState<PanelSummary | null>(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const [dragId, setDragId] = useState<string | null>(null);
   /** Which card the keyboard acts on while the list is on screen. */
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -226,6 +231,28 @@ export function PanelsView({
     }
   }
 
+  async function confirmDelete() {
+    if (!deleteTarget)
+      return;
+    setDeleteBusy(true);
+    setDeleteError(null);
+    try {
+      await removePanel(deleteTarget.id);
+      if (openId === deleteTarget.id) {
+        setOpenId(null);
+        writeStoredOpenId(null);
+      }
+      setDeleteTarget(null);
+      onReload();
+    }
+    catch (caught) {
+      setDeleteError(caught instanceof Error ? caught.message : String(caught));
+    }
+    finally {
+      setDeleteBusy(false);
+    }
+  }
+
   async function commitMove(id: string, pinnedTarget: boolean, index: number) {
     setPinBusy(id);
     setPinError(null);
@@ -317,7 +344,7 @@ export function PanelsView({
     if (!canDrag || event.button !== 0 || dragRef.current)
       return;
     const target = event.target as HTMLElement;
-    if (target.closest("[data-panel-pin]"))
+    if (target.closest("[data-panel-pin],[data-panel-delete]"))
       return;
     dragTeardownRef.current?.();
     const drag = { id: panel.id, startX: event.clientX, startY: event.clientY, active: false };
@@ -405,6 +432,10 @@ export function PanelsView({
       openPanel(id);
     },
     onTogglePin: (panel: PanelSummary) => void togglePin(panel),
+    onDelete: (panel: PanelSummary) => {
+      setDeleteError(null);
+      setDeleteTarget(panel);
+    },
     onDragStart: startDrag,
   };
 
@@ -498,6 +529,40 @@ export function PanelsView({
             )
           : null}
       </div>
+      <Dialog
+        description={deleteTarget ? t("delete.body", { title: deleteTarget.title }) : undefined}
+        footer={(
+          <>
+            <Button disabled={deleteBusy} size="sm" variant="secondary" onClick={() => setDeleteTarget(null)}>
+              {t("delete.cancel")}
+            </Button>
+            <Button
+              disabled={deleteBusy}
+              leftIcon={<Trash2 className="size-3.5" />}
+              size="sm"
+              variant="danger"
+              onClick={() => void confirmDelete()}
+            >
+              {deleteBusy ? t("delete.deleting") : t("delete.confirm")}
+            </Button>
+          </>
+        )}
+        onClose={() => {
+          if (!deleteBusy)
+            setDeleteTarget(null);
+        }}
+        open={deleteTarget !== null}
+        title={deleteTarget ? t("delete.title", { title: deleteTarget.title }) : ""}
+      >
+        <ul className="list-disc space-y-1 pl-4 text-xs leading-5 text-ink-soft">
+          <li>{t("delete.files")}</li>
+          <li>{t("delete.workspace")}</li>
+          <li>{t("delete.tasks")}</li>
+        </ul>
+        {deleteError
+          ? <p className="mt-3 text-xs text-danger">{deleteError}</p>
+          : null}
+      </Dialog>
     </section>
   );
 }
@@ -511,6 +576,7 @@ interface SharedSectionProps {
   onOpen: (id: string) => void;
   onSelect: (id: string) => void;
   onTogglePin: (panel: PanelSummary) => void;
+  onDelete: (panel: PanelSummary) => void;
   onDragStart: (event: ReactPointerEvent<HTMLElement>, panel: PanelSummary) => void;
 }
 
@@ -529,6 +595,7 @@ function PanelSection({
   onOpen,
   onSelect,
   onTogglePin,
+  onDelete,
   onDragStart,
 }: SharedSectionProps & {
   dropHint: string;
@@ -556,6 +623,7 @@ function PanelSection({
         {panels.map((panel) => {
           const Icon = PANEL_ICONS[panelIconKey(panel.icon)] ?? Puzzle;
           const broken = panel.status !== "ok";
+          const draft = panel.draft === true;
           const cardDrop = dropTarget?.kind === "card" && dropTarget.id === panel.id ? dropTarget : null;
           const cardDragging = dragId === panel.id;
           const selected = selectedId === panel.id;
@@ -582,7 +650,7 @@ function PanelSection({
               <span
                 aria-hidden
                 className={cn(
-                  "pointer-events-none absolute right-9 top-2 inline-flex size-6 items-center justify-center text-ink-muted opacity-50 transition-opacity group-hover:opacity-100",
+                  "pointer-events-none absolute right-14 top-2 inline-flex size-6 items-center justify-center text-ink-muted opacity-50 transition-opacity group-hover:opacity-100",
                   !canDrag && "invisible",
                 )}
                 title={t("dragHint")}
@@ -611,15 +679,18 @@ function PanelSection({
                     {panel.pinned
                       ? <Pin className="size-3 shrink-0 text-accent" />
                       : null}
+                    {draft
+                      ? <span className="shrink-0 rounded border border-accent/40 bg-accent-soft px-1 py-px text-[10px] font-medium text-accent">{t("building.badge")}</span>
+                      : null}
                   </span>
                   <span className="mt-0.5 line-clamp-2 block min-h-10 text-xs leading-5 text-ink-muted">
                     {panel.description || panel.id}
                   </span>
                   <span className="mt-1 flex items-center gap-2 text-[11px] text-ink-muted">
-                    {panel.hasBackend
+                    {panel.hasBackend && !draft
                       ? <span className="rounded border border-line-soft px-1 py-px">{t("backend")}</span>
                       : null}
-                    {broken
+                    {broken && !draft
                       ? (
                           <span className="truncate text-danger" title={panel.error ?? undefined}>
                             {t(`state.${panel.status}`)}
@@ -645,6 +716,20 @@ function PanelSection({
                 {panel.pinned
                   ? <PinOff className="size-3.5" />
                   : <Pin className="size-3.5" />}
+              </button>
+              <button
+                aria-label={t("delete.action", { title: panel.title })}
+                className={cn(
+                  "absolute right-8 top-2 inline-flex size-6 items-center justify-center rounded-md text-ink-muted opacity-0 transition-opacity",
+                  "hover:bg-surface hover:text-danger focus-visible:opacity-100 group-hover:opacity-100",
+                )}
+                data-panel-delete={panel.id}
+                disabled={busy === panel.id}
+                onClick={() => onDelete(panel)}
+                title={t("delete.action", { title: panel.title })}
+                type="button"
+              >
+                <Trash2 className="size-3.5" />
               </button>
             </div>
           );

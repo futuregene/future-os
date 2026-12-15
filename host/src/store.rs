@@ -114,8 +114,8 @@ pub use watch::{poll_catalogue_change, CatalogueFingerprint};
 pub use workspace_files::{search_workspace_files, WorkspaceFileResult, WorkspaceFileSearchInput};
 pub use workspaces::{
     archive_workspace, create_workspace, delete_summary, delete_workspace, file_session_workspace,
-    get_or_create_chat_workspace, get_workspace, list_workspaces, pin_workspace,
-    purge_soft_deleted_workspaces, rename_workspace, restore_workspace, DeleteScope,
+    find_workspace_by_path, get_or_create_chat_workspace, get_workspace, list_workspaces,
+    pin_workspace, purge_soft_deleted_workspaces, rename_workspace, restore_workspace, DeleteScope,
     WorkspaceDeleteSummary, WorkspaceRecord,
 };
 

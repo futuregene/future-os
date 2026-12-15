@@ -208,7 +208,7 @@ future panel new <id> --title "…"          scaffold (panel.json + page + serve
 future panel check [<id>…] [--json]        manifest → entry HTTP → backend import → health, with ms latencies
 future panel open <id> [--theme dark]      start/reuse the service, print a tokenised URL
 future panel pin|unpin <id>                top of the desktop list
-future panel rm <id> --yes                 delete the directory, data included
+future panel rm <id> --yes                 remove the directory + data/, workspace, conversations, panel tasks
 future panel serve [--port N]              the runtime in the foreground
 future panel doctor [--json]               interpreter, runtime files, service, log path
 future panel logs [--lines N] [--follow]   the service log
@@ -226,6 +226,16 @@ it.
   *for*. It follows the settings switch (`panelsEnabled`), not the number of
   panels, and collapses into the icon column in the same slot. Turning the
   switch off while the panels page is open returns to chat.
+- A new panel starts with `"draft": true` in `panel.json`: its card shows a
+  Building badge and opening it shows "This panel is still being built" instead
+  of the scaffold counter, without minting a session. When the agent clears the
+  flag the 5-second list poll flips the snapshot and the real panel opens by
+  itself; `future panel check` fails on a draft so the agent cannot forget.
+- Delete: each card has a delete button (visible on hover) that asks first and
+  lists what goes — the panel directory with `data/`, its workspace and the
+  conversations inside it, and any scheduled task that pointed at the panel —
+  then removes all of it (stops the panel service, deletes tasks, thread trees,
+  the workspace row, the directory, and forgets its pin/order state).
 - The list: search over id/title/description, pinned section first, then by last
   opened, then by title. Cards are a fixed width so three panels read as three
   cards; each carries the icon, title, description and a "backend" mark, and a

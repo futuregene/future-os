@@ -94,6 +94,8 @@ mod tests {
         assert!(SKILL_MD.contains("future panel check"));
         assert!(SKILL_MD.contains("## Open speed"));
         assert!(SKILL_MD.contains("primary\nmetric"));
+        assert!(SKILL_MD.contains("\"draft\": false"));
+        assert!(SKILL_MD.contains("future panel rm <id> --yes"));
     }
 
     #[test]

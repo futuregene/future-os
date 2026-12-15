@@ -1,5 +1,5 @@
 ---
-version: 1.5.0
+version: 1.6.0
 name: future-panel
 description: >
   Create or change a FutureOS panel: a small local app made of HTML/JS plus an
@@ -71,13 +71,17 @@ for a browser.
 4. **Write the panel.** `panel.json` (set `icon`), `index.html`, `app.js`,
    `style.css`, and `server.ts` when there is data to fetch. Set `"backend"` to
    `"server.ts"` only when that file exists; a pure visual panel omits the key.
+   `future panel new` marks the panel `"draft": true`: until you clear it the
+   desktop shows “面板正在制作中” instead of the page, and `future panel check`
+   refuses it. Once the panel really is ready, set `"draft": false` in
+   `panel.json` (or remove the key) — that is the last step before validating.
 5. **Validate end to end.**
    ```bash
    future panel check <id>
    ```
    It checks the manifest, fetches the entry page, imports the backend and calls
-   its `GET /api/__health`. Non-zero exit means it is not done. Read the error,
-   fix it, run it again. The entry and backend lines also print their latency in
+   its `GET /api/__health`. Non-zero exit means it is not done — including a
+   panel still marked `"draft": true`; read the error, fix it, run it again. The entry and backend lines also print their latency in
    ms — hold them to the budget in **Open speed** below before you call the
    panel done.
 6. **Commit it.** Every panel directory is a Git repository (and a FutureOS
@@ -90,6 +94,10 @@ for a browser.
    rail, under 定时任务 and above 远程 (面板 / Panels), the panel's title, and
    that editing a file and pressing reload in the panel's own toolbar picks the
    change up. Do not ask the user to restart the app.
+
+To delete a panel when the user asks, run `future panel rm <id> --yes`: it
+removes the directory and its `data/`, the panel's workspace and conversations,
+and any scheduled task that pointed at the panel.
 
 ## Backend contract (`server.ts`)
 

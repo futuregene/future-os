@@ -175,7 +175,7 @@ future panel new <id> --title "…"         生成骨架（panel.json + 页面 +
 future panel check [<id>…] [--json]       清单 → 入口 HTTP → 后端导入 → health，并显示毫秒耗时
 future panel open <id> [--theme dark]     启动/复用服务，打印带 token 的 URL
 future panel pin|unpin <id>               置顶/取消置顶
-future panel rm <id> --yes                删除目录，含数据
+future panel rm <id> --yes                彻底删除：面板目录与 data/、工作区与会话、相关定时任务
 future panel serve [--port N]             前台运行运行时
 future panel doctor [--json]              解释器、运行时文件、服务、日志路径
 future panel logs [--lines N] [--follow]  服务日志
@@ -191,6 +191,8 @@ future panel skill [--print]              安装 future-panel 技能
   回来的地方，而它通常正是为这两者之一做的。显示与否只看设置里的开关
   （`panelsEnabled`），不看面板数量；侧栏收起时它在图标列的同一个位置。关闭开关后
   若正停在面板页，会切回对话。
+- 新建的面板先带着 `panel.json` 的 `"draft": true`：卡片上标「制作中」，点开显示「面板正在制作中」而不是脚手架的计数器页面，也不发接口请求；Agent 完成后把 `"draft": false` 写回，列表下一次刷新（5 秒轮询）就自动打开真正的面板，`future panel check` 对草稿会直接失败，提醒 Agent 别漏掉这一步。
+- 删除：卡片右上角有删除按钮（悬停可见），确认框列出会删掉的东西——面板目录和 `data/`、它的工作区及其中的对话、指向它的定时任务——确认后全部清理（停面板服务、删任务、删会话树、删工作区、删目录并清掉置顶/顺序记录）。
 - 列表：按 id/标题/描述搜索；置顶区在前，其后按最近打开、再按标题。卡片是固定宽度，
   三个面板就是三张卡片；卡片带图标、标题、描述和「后端」标记，坏掉的面板会说明原因，
   而不是消失。按住卡片拖动（移动超过一点距离才进入拖拽）可以调整顺序、跨区置顶或

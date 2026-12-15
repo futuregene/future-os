@@ -22,6 +22,8 @@ export interface PanelSummary {
   error?: string | null;
   /** Epoch ms of the last open — the tie-breaker inside the unpinned group. */
   lastOpened?: number | null;
+  /** Still being built by an agent; the page shows a "being made" state. */
+  draft?: boolean;
 }
 
 export interface PanelsSnapshot {
@@ -56,6 +58,19 @@ export function setPanelPinned(id: string, pinned: boolean): Promise<void> {
 /** Move a card to `index` inside the pinned or unpinned group (flips pin on crossing). */
 export function movePanel(id: string, pinned: boolean, index: number): Promise<void> {
   return invokeCommand<void>("panels_move", { id, pinned, index });
+}
+
+export interface PanelRemoveReport {
+  id: string;
+  directory: string;
+  workspaceDeleted: boolean;
+  conversationsDeleted: number;
+  tasksDeleted: number;
+}
+
+/** Delete a panel thoroughly: directory + data, workspace, conversations, tasks. */
+export function removePanel(id: string): Promise<PanelRemoveReport> {
+  return invokeCommand<PanelRemoveReport>("panels_remove", { id });
 }
 
 export function restartPanels(): Promise<{ url: string; port: number }> {

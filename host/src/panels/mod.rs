@@ -8,6 +8,7 @@ pub mod conversation;
 pub mod defaults;
 pub mod git;
 pub mod manifest;
+pub mod remove;
 pub mod runtime;
 pub mod server;
 pub mod setup;
@@ -21,6 +22,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 pub use manifest::{valid_id, PanelManifest, PanelStatus, PanelSummary};
+pub use remove::{remove, RemoveReport};
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -152,6 +154,7 @@ pub fn create(
         "backend": "server.ts",
         "createdAt": chrono::Utc::now().to_rfc3339(),
         "version": 1,
+        "draft": true,
     });
     write(
         &dir.join("panel.json"),
@@ -172,19 +175,6 @@ pub fn create(
     Ok(dir)
 }
 
-/// Remove a panel and everything it stored under `data/`.
-pub fn remove(id: &str) -> Result<std::path::PathBuf, String> {
-    if !valid_id(id) {
-        return Err(format!("invalid panel id {id:?}"));
-    }
-    let dir = manifest::panel_dir(&manifest::root(), id);
-    if !dir.is_dir() {
-        return Err(format!("panel {id} does not exist"));
-    }
-    std::fs::remove_dir_all(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
-    Ok(dir)
-}
-
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CheckReport {
@@ -202,6 +192,9 @@ pub struct CheckReport {
     pub backend_ms: Option<u64>,
     pub routes: Vec<String>,
     pub error: Option<String>,
+    /// The panel still carries `"draft": true`; check fails until the agent
+    /// clears it after finishing the panel.
+    pub draft: bool,
 }
 
 /// End-to-end check used by the skill and by `future panel check`: manifest,
@@ -217,11 +210,16 @@ pub fn check(id: &str) -> CheckReport {
         backend_ms: None,
         routes: Vec::new(),
         error: None,
+        draft: false,
     };
-    if let Err(error) = manifest::load(&root, id) {
-        report.error = Some(error);
-        return report;
-    }
+    let manifest = match manifest::load(&root, id) {
+        Ok(manifest) => manifest,
+        Err(error) => {
+            report.error = Some(error);
+            return report;
+        }
+    };
+    report.draft = manifest.draft;
     let started = match server::ensure_started_tracked(false) {
         Ok((info, started)) => (info, started),
         Err(error) => {
@@ -239,7 +237,6 @@ pub fn check(id: &str) -> CheckReport {
         if !(200..300).contains(&entry.status) {
             return Err(format!("entry returned {}", entry.status));
         }
-        let manifest = manifest::load(&root, id)?;
         if manifest.backend.is_some() {
             let backend_started = std::time::Instant::now();
             let response = server::request(
@@ -276,6 +273,15 @@ pub fn check(id: &str) -> CheckReport {
     match result {
         Ok(()) => report.ok = true,
         Err(error) => report.error = Some(error),
+    }
+    if report.draft {
+        report.ok = false;
+        if report.error.is_none() {
+            report.error = Some(
+                "panel is still marked draft — set \"draft\": false in panel.json when it is ready"
+                    .to_string(),
+            );
+        }
     }
     report
 }

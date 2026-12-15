@@ -463,6 +463,70 @@
           "shot": "panels-shortcuts.png"
         }
       ]
+    },
+    "panels-draft": {
+      "note": "真实组件 · 桌面 · 深色。制作中的面板：列表卡片带「制作中」徽标；打开后显示「面板正在制作中」占位，不发接口请求、不显示修改/重载/全屏按钮。",
+      "url": "http://localhost:5299/shot/?lang=zh&thread=th_review&theme=dark&panels=1&panelDraft=1",
+      "width": 1440,
+      "height": 900,
+      "steps": [
+        {
+          "wait": 3500
+        },
+        {
+          "eval": "(() => { try{localStorage.removeItem('future.panels.openId')}catch(e){}; const entry=[...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '面板' || (b.textContent||'').trim() === '面板')); if (!entry) throw new Error('the panels entry is missing'); entry.click(); return 'ok'; })()"
+        },
+        {
+          "wait": 900
+        },
+        {
+          "eval": "(() => { const card=[...document.querySelectorAll('[data-panel-card-id]')].find(n=>n.textContent.includes('Trade OS')); if(!card) throw new Error('the Trade OS card is missing'); if(!card.textContent.includes('制作中')) throw new Error('the draft card has no Building badge: '+card.textContent); return 'draft card ok'; })()"
+        },
+        {
+          "shot": "panels-draft-list.png"
+        },
+        {
+          "eval": "(() => { const card=[...document.querySelectorAll('[data-panel-card-id]')].find(n=>n.textContent.includes('Trade OS')); const btn=card.querySelector('button[type=\"button\"]'); btn.click(); return 'opened'; })()"
+        },
+        {
+          "wait": 700
+        },
+        {
+          "eval": "(() => { const b=document.querySelector(\"[data-testid='panel-building']\"); if(!b) throw new Error('the building placeholder is missing'); if(!b.textContent.includes('面板正在制作中')) throw new Error('wrong building text: '+b.textContent); if(document.querySelector('iframe')) throw new Error('a draft panel rendered an iframe'); const labels=[...document.querySelectorAll('button')].map(x=>x.getAttribute('aria-label')||''); if(labels.includes('修改')||labels.includes('全屏')) throw new Error('draft panel shows frame actions'); return 'building ok'; })()"
+        },
+        {
+          "shot": "panels-draft.png"
+        }
+      ]
+    },
+    "panels-delete": {
+      "note": "真实组件 · 桌面 · 深色。删除面板的确认框：列出会一起清理的内容（目录与 data/、工作区与对话、定时任务）。",
+      "url": "http://localhost:5299/shot/?lang=zh&thread=th_review&theme=dark&panels=1",
+      "width": 1440,
+      "height": 900,
+      "steps": [
+        {
+          "wait": 3500
+        },
+        {
+          "eval": "(() => { try{localStorage.removeItem('future.panels.openId')}catch(e){}; const entry=[...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '面板' || (b.textContent||'').trim() === '面板')); if (!entry) throw new Error('the panels entry is missing'); entry.click(); return 'ok'; })()"
+        },
+        {
+          "wait": 900
+        },
+        {
+          "eval": "(() => { const del=document.querySelector('[data-panel-delete=\"trade-os\"]'); if(!del) throw new Error('the delete button is missing'); del.click(); return 'clicked'; })()"
+        },
+        {
+          "wait": 500
+        },
+        {
+          "eval": "(() => { const dialog=document.querySelector('[role=\"dialog\"]'); if(!dialog) throw new Error('the delete dialog did not open'); const text=dialog.textContent; for (const needle of ['删除面板','Trade OS 市场','data/','工作区','定时任务']) if(!text.includes(needle)) throw new Error('dialog is missing '+needle+': '+text); return 'dialog ok'; })()"
+        },
+        {
+          "shot": "panels-delete.png"
+        }
+      ]
     }
   }
 }

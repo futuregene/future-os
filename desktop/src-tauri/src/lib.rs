@@ -1310,6 +1310,7 @@ mod gui {
                 panels_open,
                 panels_set_pinned,
                 panels_move,
+                panels_remove,
                 panels_restart,
                 panels_doctor,
                 panels_setup_status,

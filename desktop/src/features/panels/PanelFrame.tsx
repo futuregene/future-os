@@ -3,7 +3,7 @@ import type { ClipboardEvent } from "react";
 import type { PanelSummary } from "./panelsClient";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { ExternalLink, Maximize2, Pencil, RefreshCw, X } from "lucide-react";
+import { ExternalLink, Loader2, Maximize2, Pencil, RefreshCw, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "../../components/ui/Button";
@@ -121,8 +121,22 @@ export function PanelFrame({ panel, onBack, onSendModify }: PanelFrameProps) {
    */
   const enteredNativeRef = useRef(false);
 
+  // A panel whose manifest still says `draft: true` is being built right now:
+  // the scaffold `future panel new` writes is not what the reader should see.
+  // Once the agent clears the flag, the list snapshot flips `panel.draft` and
+  // this effect opens the real panel without the reader doing anything.
+  const building = panel.draft === true;
+
   useEffect(() => {
     let alive = true;
+    if (building) {
+      setUrl(null);
+      setError(null);
+      setLoaded(false);
+      return () => {
+        alive = false;
+      };
+    }
     setUrl(null);
     setError(null);
     setLoaded(false);
@@ -138,7 +152,7 @@ export function PanelFrame({ panel, onBack, onSendModify }: PanelFrameProps) {
     return () => {
       alive = false;
     };
-  }, [panel.id, theme, nonce]);
+  }, [panel.id, panel.draft, building, theme, nonce]);
 
   const postToFrame = useCallback((message: unknown) => {
     const frame = iframeRef.current;
@@ -517,54 +531,74 @@ export function PanelFrame({ panel, onBack, onSendModify }: PanelFrameProps) {
                   ? <p className="truncate text-xs text-ink-muted">{panel.description}</p>
                   : null}
               </div>
-              <Button
-                aria-label={t("modify")}
-                leftIcon={<Pencil className="size-3.5" />}
-                size="xs"
-                title={t("modifyNamed", { title: panel.title })}
-                variant={modifyOpen ? "primary" : "ghost"}
-                onClick={() => {
-                  if (modifyOpen)
-                    closeModify();
-                  else
-                    openModify();
-                }}
-              >
-                {t("modify")}
-              </Button>
-              <Button
-                aria-label={t("reload")}
-                size="xs"
-                variant="ghost"
-                onClick={() => setNonce(value => value + 1)}
-              >
-                <RefreshCw className="size-3.5" />
-              </Button>
-              <Button
-                aria-label={t("fullscreen")}
-                size="xs"
-                title={t("fullscreen")}
-                variant="ghost"
-                onClick={toggleFullscreen}
-              >
-                <Maximize2 className="size-3.5" />
-              </Button>
-              <Button
-                disabled={!url}
-                leftIcon={<ExternalLink className="size-3.5" />}
-                size="xs"
-                variant="ghost"
-                onClick={() => {
-                  if (url)
-                    void openExternalUrl(url).catch(() => {});
-                }}
-              >
-                {t("openInBrowser")}
-              </Button>
+              {building
+                ? null
+                : (
+                    <>
+                      <Button
+                        aria-label={t("modify")}
+                        leftIcon={<Pencil className="size-3.5" />}
+                        size="xs"
+                        title={t("modifyNamed", { title: panel.title })}
+                        variant={modifyOpen ? "primary" : "ghost"}
+                        onClick={() => {
+                          if (modifyOpen)
+                            closeModify();
+                          else
+                            openModify();
+                        }}
+                      >
+                        {t("modify")}
+                      </Button>
+                      <Button
+                        aria-label={t("reload")}
+                        size="xs"
+                        variant="ghost"
+                        onClick={() => setNonce(value => value + 1)}
+                      >
+                        <RefreshCw className="size-3.5" />
+                      </Button>
+                      <Button
+                        aria-label={t("fullscreen")}
+                        size="xs"
+                        title={t("fullscreen")}
+                        variant="ghost"
+                        onClick={toggleFullscreen}
+                      >
+                        <Maximize2 className="size-3.5" />
+                      </Button>
+                      <Button
+                        disabled={!url}
+                        leftIcon={<ExternalLink className="size-3.5" />}
+                        size="xs"
+                        variant="ghost"
+                        onClick={() => {
+                          if (url)
+                            void openExternalUrl(url).catch(() => {});
+                        }}
+                      >
+                        {t("openInBrowser")}
+                      </Button>
+                    </>
+                  )}
             </header>
           )}
       <div className="relative min-h-0 flex-1">
-        {error
+        {building
+          ? (
+              <div
+                className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center"
+                data-testid="panel-building"
+              >
+                <span className="inline-flex size-12 items-center justify-center rounded-full border border-line-soft bg-surface-subtle text-accent">
+                  <Loader2 className="size-5 animate-spin" />
+                </span>
+                <p className="text-sm font-medium text-ink">{t("building.title")}</p>
+                <p className="max-w-sm text-xs leading-5 text-ink-muted">{t("building.body")}</p>
+              </div>
+            )
+          : null}
+        {!building && error
           ? (
               <div className="flex h-full items-center justify-center p-8">
                 <div className="max-w-md space-y-2 text-center">
@@ -577,14 +611,14 @@ export function PanelFrame({ panel, onBack, onSendModify }: PanelFrameProps) {
               </div>
             )
           : null}
-        {!error && !loaded
+        {!building && !error && !loaded
           ? (
               <div className="absolute inset-0 flex items-center justify-center">
                 <p className="text-xs text-ink-muted">{t("loading")}</p>
               </div>
             )
           : null}
-        {url && !error
+        {!building && url && !error
           ? (
               <iframe
                 allow="clipboard-read; clipboard-write"
@@ -599,7 +633,7 @@ export function PanelFrame({ panel, onBack, onSendModify }: PanelFrameProps) {
               />
             )
           : null}
-        {modifyOpen && !error
+        {modifyOpen && !building && !error
           ? (
               <div className="pointer-events-none absolute inset-x-0 bottom-0 z-20 flex justify-center p-3">
                 <div
