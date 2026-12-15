@@ -190,19 +190,20 @@ function PanelSection({
       {heading
         ? <h2 className="mb-2 text-xs font-medium uppercase tracking-wide text-ink-muted">{heading}</h2>
         : null}
-      <div className="flex flex-wrap items-stretch gap-3">
+      {/* Cards fill the row they are in, and the row fills the page: with two
+          or three panels a fixed card width left most of the window empty,
+          which read as an unfinished page rather than as a short list. */}
+      <div className="grid grid-cols-[repeat(auto-fit,minmax(17rem,1fr))] gap-3">
         {panels.map((panel) => {
           const Icon = PANEL_ICONS[panelIconKey(panel.icon)] ?? Puzzle;
           const broken = panel.status !== "ok";
           return (
             <div
               className={cn(
-                // A fixed width rather than a stretched grid track: three panels
-                // should read as three cards, not as a row that is 75% empty
-                // because the grid reserved a fourth column.
-                "group relative flex w-76 shrink-0 flex-col gap-2 rounded-lg border border-line-soft bg-surface p-3 text-left transition-colors",
+                "group relative flex w-full flex-col gap-2 rounded-lg border border-line-soft bg-surface p-3 text-left transition-colors",
                 "hover:border-line hover:bg-surface-subtle",
               )}
+              data-testid="panel-card"
               key={panel.id}
             >
               <button
@@ -225,7 +226,7 @@ function PanelSection({
                       ? <Pin className="size-3 shrink-0 text-accent" />
                       : null}
                   </span>
-                  <span className="mt-0.5 line-clamp-2 block min-h-10 text-xs leading-5 text-ink-muted">
+                  <span className="mt-0.5 line-clamp-2 block min-h-10 max-w-184 text-xs leading-5 text-ink-muted">
                     {panel.description || panel.id}
                   </span>
                   <span className="mt-1 flex items-center gap-2 text-[11px] text-ink-muted">
