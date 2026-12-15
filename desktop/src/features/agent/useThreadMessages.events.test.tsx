@@ -310,6 +310,7 @@ describe("useThreadMessages standalone compaction", () => {
     expect(compactionMessages()[0]!.segments![0]).toMatchObject({
       id: "cp-1",
       kind: "compaction",
+      checkpointId: "cp-1",
       status: "running",
       tokensBefore: 1200,
     });
