@@ -34,9 +34,10 @@
   "noMatches": "No app matches \"{{query}}\"",
   "pin": "Pin",
   "unpin": "Unpin",
-  "dragHint": "Drag to reorder; drop on the left half of a card to place before it, right half to place after",
+  "dragHint": "Drag to reorder; drop on a card to place before it, or on the gap after the last card to place last",
   "dropPin": "Drop to pin",
   "dropUnpin": "Drop to unpin",
+  "dropEnd": "Drop here to place last",
   "state": {
     "ok": "Ready",
     "invalid": "Invalid manifest",
@@ -110,7 +111,7 @@
       },
       "move": {
         "title": "Reorder apps",
-        "body": "Hold and drag a card to reorder; releasing on the left half of a card places it before that card, the right half after it."
+        "body": "Hold and drag a card to reorder; dropping on a card places it before that card, and dropping on the gap after the last card places it last."
       }
     },
     "panel": {

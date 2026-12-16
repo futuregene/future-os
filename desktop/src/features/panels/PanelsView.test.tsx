@@ -368,11 +368,11 @@ describe("pinning", () => {
 describe("drag and drop", () => {
   it("reorders unpinned cards by pressing, dragging and releasing", async () => {
     view(snapshot(PANELS));
-    const source = card("Trade OS");
-    const target = card("Nebula");
+    const source = card("Nebula");
+    const target = card("Trade OS");
     cardBox(target, 0, 100);
-    await drag(source, target, 90);
-    expect(invokeCommand).toHaveBeenCalledWith("panels_move", { id: "trade-os", pinned: false, index: 1 });
+    await drag(source, target, 10);
+    expect(invokeCommand).toHaveBeenCalledWith("panels_move", { id: "nebula", pinned: false, index: 0 });
   });
 
   it("opens a gap before the target card while dragging and closes it after release", async () => {
@@ -394,12 +394,12 @@ describe("drag and drop", () => {
     expect(container.querySelector("[data-panel-card-id=\"nebula\"]")?.getAttribute("data-dragging")).toBe("true");
 
     await fire(window, pointerEvent("pointermove", 90, 50));
-    // Dropped after it again: preview returns to the original order.
-    expect(cardIds()).toEqual(["system-monitor", "trade-os", "nebula"]);
+    // Still anywhere on Trade OS: still before it, no half-card switch.
+    expect(cardIds()).toEqual(["system-monitor", "nebula", "trade-os"]);
 
     await fire(window, pointerEvent("pointerup", 90, 50));
     hit.mockRestore();
-    expect(invokeCommand).toHaveBeenCalledWith("panels_move", { id: "nebula", pinned: false, index: 1 });
+    expect(invokeCommand).toHaveBeenCalledWith("panels_move", { id: "nebula", pinned: false, index: 0 });
   });
 
   it("closes the old slot in the original group while previewing a cross-group drop", async () => {
@@ -414,12 +414,12 @@ describe("drag and drop", () => {
     await fire(source, pointerEvent("pointerdown", 0, 50));
     await fire(window, pointerEvent("pointermove", 90, 50));
     await fire(window, pointerEvent("pointermove", 90, 50));
-    expect(idsIn("panel-section-pinned")).toEqual(["system-monitor", "nebula"]);
+    expect(idsIn("panel-section-pinned")).toEqual(["nebula", "system-monitor"]);
     expect(idsIn("panel-section-rest")).toEqual(["trade-os"]);
 
     await fire(window, pointerEvent("pointerup", 90, 50));
     hit.mockRestore();
-    expect(invokeCommand).toHaveBeenCalledWith("panels_move", { id: "nebula", pinned: true, index: 1 });
+    expect(invokeCommand).toHaveBeenCalledWith("panels_move", { id: "nebula", pinned: true, index: 0 });
   });
 
   it("lifts the dragged card into a floating ghost that follows the pointer", async () => {
@@ -472,7 +472,21 @@ describe("drag and drop", () => {
     const target = card("Trade OS");
     cardBox(target, 0, 100);
     await drag(source, target, 90);
-    expect(invokeCommand).toHaveBeenCalledWith("panels_move", { id: "system-monitor", pinned: false, index: 1 });
+    expect(invokeCommand).toHaveBeenCalledWith("panels_move", { id: "system-monitor", pinned: false, index: 0 });
+  });
+
+  it("pins a card dropped on the gap after the pinned cards", async () => {
+    view(snapshot(PANELS));
+    const source = card("Trade OS");
+    await fire(source, pointerEvent("pointerdown", 0, 50));
+    await fire(window, pointerEvent("pointermove", 10, 50));
+    const gap = container.querySelector<HTMLElement>("[data-testid='panel-pin-dropzone']");
+    expect(gap).not.toBeNull();
+    gap!.getBoundingClientRect = () => rectOf(300, 0, 100, 100);
+    await fire(window, pointerEvent("pointermove", 350, 50));
+    expect(gap!.className).toContain("border-accent");
+    await fire(window, pointerEvent("pointerup", 350, 50));
+    expect(invokeCommand).toHaveBeenCalledWith("panels_move", { id: "trade-os", pinned: true, index: 1 });
   });
 
   it("does not conjure a pinned group while dragging when nothing is pinned yet", async () => {
@@ -488,7 +502,7 @@ describe("drag and drop", () => {
     await fire(window, pointerEvent("pointercancel", 20, 50));
   });
 
-  it("picks before or after from the pointer's half of the target card, with no deadzone", async () => {
+  it("always places the hovered card before the target, whichever half the pointer is on", async () => {
     view(snapshot(PANELS));
     const source = card("Nebula");
     const target = card("Trade OS");
@@ -500,19 +514,15 @@ describe("drag and drop", () => {
     await fire(source, pointerEvent("pointerdown", 0, 50));
     await fire(window, pointerEvent("pointermove", 90, 50));
     await fire(window, pointerEvent("pointermove", 90, 50));
-    expect(cardIds()).toEqual(["system-monitor", "trade-os", "nebula"]);
-
-    // Just past the midpoint to the left: the target slots before immediately,
-    // no hysteresis band keeping the old side.
-    await fire(window, pointerEvent("pointermove", 49, 50));
+    // Near the right edge of Trade OS: still before it.
     expect(cardIds()).toEqual(["system-monitor", "nebula", "trade-os"]);
-    // And back to the right half of the same card.
-    await fire(window, pointerEvent("pointermove", 51, 50));
-    expect(cardIds()).toEqual(["system-monitor", "trade-os", "nebula"]);
 
-    await fire(window, pointerEvent("pointerup", 51, 50));
+    await fire(window, pointerEvent("pointermove", 10, 50));
+    expect(cardIds()).toEqual(["system-monitor", "nebula", "trade-os"]);
+
+    await fire(window, pointerEvent("pointerup", 10, 50));
     hit.mockRestore();
-    expect(invokeCommand).toHaveBeenCalledWith("panels_move", { id: "nebula", pinned: false, index: 1 });
+    expect(invokeCommand).toHaveBeenCalledWith("panels_move", { id: "nebula", pinned: false, index: 0 });
   });
 
   it("resolves the drop target from the layout captured at pickup, not the moving preview", async () => {
@@ -542,25 +552,24 @@ describe("drag and drop", () => {
     expect(invokeCommand).toHaveBeenCalledWith("panels_move", { id: "nebula", pinned: false, index: 0 });
   });
 
-  it("keeps the side of the target stable while the pointer rests near its midpoint", async () => {
+  it("places a card last when dropped on the gap after the last card", async () => {
     view(snapshot(PANELS));
-    const source = card("Nebula");
-    const target = card("Trade OS");
-    cardBox(target, 0, 200);
+    const source = card("Trade OS");
     const cardIds = () => [...container.querySelectorAll<HTMLElement>("[data-testid='panel-card']")]
       .map(element => element.getAttribute("data-panel-card-id"));
 
     await fire(source, pointerEvent("pointerdown", 0, 50));
-    await fire(window, pointerEvent("pointermove", 98, 50));
-    await fire(window, pointerEvent("pointermove", 98, 50));
-    expect(cardIds()).toEqual(["system-monitor", "nebula", "trade-os"]);
-    await fire(window, pointerEvent("pointermove", 102, 50));
-    await fire(window, pointerEvent("pointermove", 97, 50));
-    // Still on the left side of the centre: no bounced preview.
-    expect(cardIds()).toEqual(["system-monitor", "nebula", "trade-os"]);
-    await fire(window, pointerEvent("pointermove", 130, 50));
+    await fire(window, pointerEvent("pointermove", 10, 50));
+    const gap = container.querySelector<HTMLElement>("[data-testid='panel-unpin-dropzone']");
+    expect(gap).not.toBeNull();
+    expect(gap!.getAttribute("data-drop-end")).toBe("false");
+    gap!.getBoundingClientRect = () => rectOf(300, 0, 100, 100);
+    await fire(window, pointerEvent("pointermove", 350, 50));
+    // The preview keeps the cards where they are while the gap highlights.
     expect(cardIds()).toEqual(["system-monitor", "trade-os", "nebula"]);
-    await fire(window, pointerEvent("pointercancel", 130, 50));
+    expect(gap!.className).toContain("border-accent");
+    await fire(window, pointerEvent("pointerup", 350, 50));
+    expect(invokeCommand).toHaveBeenCalledWith("panels_move", { id: "trade-os", pinned: false, index: 1 });
   });
 
   it("does not start a drag while a search narrows the list", async () => {
