@@ -26,9 +26,10 @@ interface ToolCallArgs {
  * A fetched target per `(desktop, session, run, call)`.
  *
  * Cached because a transcript re-renders on every streaming push, and a row that
- * refetched its command each time would turn reading a conversation into a
- * request storm. The value is a *promise* so two rows asking at once make one
- * request, and so a failure is remembered rather than retried on every render.
+ * A fetched target is cached, but a failure or an empty answer is not: a lean
+ * page can be opened before its call is persisted yet, and a transient error
+ * must not leave the row permanently blank. Two rows asking at once still share
+ * one request through the cached promise.
  */
 const targets = new Map<string, Promise<string | null>>();
 
@@ -71,11 +72,14 @@ export function fetchRemoteToolTarget(input: {
     const name = typeof data?.name === "string" ? data.name : "";
     const args = normalizeArgs(data?.arguments ?? null);
     return targetFromArgs(asToolKind(name), args) ?? null;
-  }).catch(() => {
-    // A failure is remembered as "no target": the row falls back to its name,
-    // and a transcript that retried a failed read per render would be worse than
-    // one that shows less.
-    return null;
+  }).catch(() => null).then((target) => {
+    // Only a real target is worth remembering. Dropping a failed or empty read
+    // means opening the row again retries it; the next render inside an already
+    // open row still reads the same settled promise, so there is no request
+    // storm. Identity check keeps a stale settle from evicting a newer request.
+    if (!target && targets.get(key) === pending)
+      targets.delete(key);
+    return target;
   });
   targets.set(key, pending);
   return pending;

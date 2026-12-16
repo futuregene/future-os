@@ -11,8 +11,9 @@ import { useRemoteToolTarget } from "./useRemoteToolTarget";
  * A lean history page strips a shell call's arguments and keeps its identity, so
  * the target has to be fetched back. What is asserted is the *parse* — which
  * field carries the path, which the command — and that a transcript's cache
- * behaves: one request per call, a failure remembered, and nothing asked of a
- * host that cannot answer.
+ * behaves: one request per call, a real target remembered, a failure or empty
+ * answer retried on the next open, and nothing asked of a host that cannot
+ * answer.
  */
 
 const request = vi.fn<(desktopId: string, command: Record<string, unknown>, lane: string) => Promise<unknown>>();
@@ -130,18 +131,28 @@ it("keys the cache by the whole address", async () => {
 });
 
 /**
- * A failed read is remembered as "no target".
+ * A failed read is not cached, so opening the row again can recover.
  *
- * Retrying on every render would be worse than showing less: the row falls back
- * to its tool name either way, and a conversation full of failing requests is a
- * conversation the user cannot read.
+ * The row already falls back to its tool label, but a transient failure must
+ * not keep the command hidden for the rest of the conversation.
  */
-it("remembers a failure rather than retrying it", async () => {
-  request.mockRejectedValue(new Error("peer_not_connected"));
+it("retries a failed read the next time the row asks", async () => {
+  request.mockRejectedValueOnce(new Error("peer_not_connected"));
+  request.mockResolvedValueOnce({ name: "shell", arguments: { command: "ls" } });
 
   await expect(fetchRemoteToolTarget(CALL)).resolves.toBeNull();
+  await expect(fetchRemoteToolTarget(CALL)).resolves.toBe("ls");
+  expect(request).toHaveBeenCalledTimes(2);
+});
+
+/** An empty answer can mean the call is not persisted yet; it is retried too. */
+it("retries a call that had no target the first time", async () => {
+  request.mockResolvedValueOnce({ name: "todo", arguments: { todos: [] } });
+  request.mockResolvedValueOnce({ name: "shell", arguments: { command: "echo late" } });
+
   await expect(fetchRemoteToolTarget(CALL)).resolves.toBeNull();
-  expect(request).toHaveBeenCalledTimes(1);
+  await expect(fetchRemoteToolTarget(CALL)).resolves.toBe("echo late");
+  expect(request).toHaveBeenCalledTimes(2);
 });
 
 // ── the hook ────────────────────────────────────────────────────────────────
