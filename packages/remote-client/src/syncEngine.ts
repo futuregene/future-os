@@ -40,6 +40,7 @@
 import {
   createStreamEventBatch,
   applyReplayEvents,
+  mergePartialRunReplay,
   dropSupersededCompactionDividers,
   foldLiveCompactionPlaceholdersIntoHistory,
   settleInterruptedStandaloneCompactions,
@@ -901,10 +902,13 @@ export class SyncEngine {
     }
     if (events.length === 0) return { timeline: base, cursor };
     const completePrefix = result.completePrefix;
-    let next = await applyReplayEvents(since === -1 ? freshRunBase(base, runId) : base, events, {
+    const partialFirstPaint = since === -1 && result.startIdx !== undefined && result.startIdx > 0;
+    let next = await applyReplayEvents(partialFirstPaint ? emptyTimeline() : since === -1 ? freshRunBase(base, runId) : base, events, {
       isCurrent,
       onEvent: ev => advanceCursor(cursor, ev.runId ?? runId, ev.idx ?? -1, completePrefix),
     });
+    if (partialFirstPaint)
+      next = mergePartialRunReplay(base, next, runId);
     const settled = events.some((ev) => ev.type === "agent_end");
     if (result.truncated) next = { ...next, items: upsertTruncationNotice(next.items, runId) };
     // A settled replay overrides the live streaming flag; an empty replay

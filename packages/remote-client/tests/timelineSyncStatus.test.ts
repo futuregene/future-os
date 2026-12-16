@@ -176,6 +176,36 @@ test("a bounded first paint that starts inside a long active run syncs instead o
   } finally { engine.clear(); }
 });
 
+test("a bounded first paint merges with the durable reply head without duplicating overlap", async () => {
+  const onSyncStatus = jest.fn();
+  const withHead = timelineFromEntries([
+    { id: "u", kind: "user", role: "user", runId: "r", createdAtMs: 1, blocks: [{ kind: "text", text: "question" }] },
+    { id: "a", kind: "assistant", role: "assistant", runId: "r", createdAtMs: 2, blocks: [{ kind: "text", text: "数据齐了。线上 1214 仍在加载，" }] },
+  ]);
+  const bounded: ReplayResult = {
+    events: [
+      { type: "text_chunk", runId: "r", idx: 100, data: JSON.stringify({ text: "线上 1214 仍在加载，" }) },
+      { type: "text_chunk", runId: "r", idx: 101, data: JSON.stringify({ text: "等它就绪。" }) },
+    ],
+    watermark: 101,
+    startIdx: 100,
+    completePrefix: false,
+  };
+  const engine = new SyncEngine({
+    requestGetState: async () => ({ activeRun: { runId: "r" } }),
+    requestHistory: async () => withHead,
+    fetchReplay: async () => bounded,
+    onSyncStatus,
+  });
+  try {
+    await engine.open("s");
+    await jest.advanceTimersByTimeAsync(0);
+    const replies = engine.timelineFor("s")?.items.filter(item => item.kind === "message" && item.role === "assistant") ?? [];
+    expect(replies).toHaveLength(1);
+    expect(replies[0]?.kind === "message" ? replies[0].text : "").toBe("数据齐了。线上 1214 仍在加载，等它就绪。");
+  } finally { engine.clear(); }
+});
+
 test("replay failures remain visibly retrying until automatic recovery succeeds", async () => {
   const onSyncStatus = jest.fn();
   const pending = deferred<ReplayResult>();

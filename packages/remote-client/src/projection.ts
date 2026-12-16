@@ -283,6 +283,147 @@ export function stripRunItems(timeline: TimelineState, runId: string): TimelineS
 }
 
 /**
+ * Merge a bounded first-paint replay tail with the durable run copy it overlaps.
+ *
+ * A full replay replaces the run's history copy. A bounded first paint
+ * (`startIdx > 0`) only carries the run's tail: the record's row still holds the
+ * skipped head, and its text can overlap the replay's prefix. Keep the record
+ * row's identity and merge text/segments with overlap trimming instead of
+ * stripping the head or drawing the same words twice.
+ */
+export function mergePartialRunReplay(
+  base: TimelineState,
+  replayed: TimelineState,
+  runId: string,
+): TimelineState {
+  const stripped = stripRunItems(base, runId);
+  const head = base.items.find(item =>
+    item.kind === "message" && item.role === "assistant" && item.runId === runId
+    && (base.durableItemIds?.has(item.id) ?? true),
+  );
+  const replayAssistant = replayed.items.find(item =>
+    item.kind === "message" && item.role === "assistant" && item.runId === runId,
+  );
+  let items = stripped.items;
+  if (head?.kind === "message" && head.role === "assistant"
+    && replayAssistant?.kind === "message" && replayAssistant.role === "assistant") {
+    const merged = mergeAssistantItems(head, replayAssistant);
+    const insertAfter = items.findIndex(item =>
+      item.kind === "message" && item.role === "user" && item.runId === runId,
+    );
+    items = insertAfter >= 0
+      ? [...items.slice(0, insertAfter + 1), merged, ...items.slice(insertAfter + 1)]
+      : [...items, merged];
+  }
+  else if (replayAssistant) {
+    items = [...items, replayAssistant];
+  }
+  const extras = replayed.items.filter(item => item !== replayAssistant);
+  return {
+    ...stripped,
+    items: [...items, ...extras],
+    seenEvents: new Set([
+      ...[...stripped.seenEvents].filter(key => !key.startsWith(`${runId}:`)),
+      ...replayed.seenEvents,
+    ]),
+    liveRuns: new Map([...(stripped.liveRuns ?? []), ...(replayed.liveRuns ?? [])]),
+    currentRunId: replayed.currentRunId,
+    streaming: replayed.streaming,
+    ...(replayed.compacting === undefined ? {} : { compacting: replayed.compacting }),
+  };
+}
+
+function mergeAssistantItems(
+  head: Extract<TimelineItem, { kind: "message" }>,
+  live: Extract<TimelineItem, { kind: "message" }>,
+): TimelineItem {
+  const headSegments = head.segments
+    ?? (head.text ? [{ id: `${head.id}:text`, kind: "text" as const, text: head.text }] : []);
+  const segments = head.segments || live.segments
+    ? mergeTimelineSegments(headSegments, live.segments ?? [])
+    : [];
+  return {
+    ...head,
+    text: mergeReplyText(head.text, live.text),
+    ...(segments.length > 0 ? { segments } : {}),
+    ...(live.streaming ? { streaming: true } : {}),
+    ...(live.startedAt !== undefined ? { startedAt: live.startedAt } : {}),
+    ...(live.durationMs !== undefined ? { durationMs: live.durationMs } : {}),
+    ...(live.outputTokens !== undefined ? { outputTokens: live.outputTokens } : {}),
+    ...(live.inputTokens !== undefined ? { inputTokens: live.inputTokens } : {}),
+    ...(live.cacheReadTokens !== undefined ? { cacheReadTokens: live.cacheReadTokens } : {}),
+    ...(live.failed ? { failed: true } : {}),
+    ...(live.stopped ? { stopped: true } : {}),
+    ...(live.truncated ? { truncated: true } : {}),
+    ...(live.error !== undefined ? { error: live.error } : {}),
+  };
+}
+
+function mergeReplyText(head: string, live: string): string {
+  if (!head) return live;
+  if (!live) return head;
+  const overlap = overlapLength(head, live);
+  if (overlap > 0) return head + live.slice(overlap);
+  return `${head}\n\n${live}`;
+}
+
+function overlapLength(head: string, live: string): number {
+  const max = Math.min(head.length, live.length);
+  for (let length = max; length > 0; length -= 1) {
+    if (head.slice(head.length - length) === live.slice(0, length)) return length;
+  }
+  return 0;
+}
+
+function timelineSegmentIdentity(segment: TimelineSegment): string | null {
+  if (segment.kind === "tool") return `tool:${segment.tool.toolCallId ?? segment.id}`;
+  if (segment.kind === "compaction" && segment.checkpointId) return `checkpoint:${segment.checkpointId}`;
+  return null;
+}
+
+function mergeTimelineSegments(
+  head: readonly TimelineSegment[],
+  live: readonly TimelineSegment[],
+): TimelineSegment[] {
+  const merged = [...head];
+  const seen = new Set(head.flatMap(segment => {
+    const key = timelineSegmentIdentity(segment);
+    return key === null ? [] : [key];
+  }));
+  for (const segment of live) {
+    const key = timelineSegmentIdentity(segment);
+    if (key !== null) {
+      if (!seen.has(key)) {
+        seen.add(key);
+        merged.push(segment);
+      }
+      continue;
+    }
+    if (segment.kind === "text" || segment.kind === "thinking") {
+      const index = lastTextLikeIndex(merged, segment.kind);
+      const previous = index >= 0 ? merged[index] : undefined;
+      if (previous && (previous.kind === "text" || previous.kind === "thinking") && previous.kind === segment.kind) {
+        const overlap = overlapLength(previous.text, segment.text);
+        if (overlap > 0) {
+          const rest = segment.text.slice(overlap);
+          if (rest !== "") merged[index] = { ...previous, text: previous.text + rest };
+          continue;
+        }
+      }
+    }
+    merged.push(segment);
+  }
+  return merged;
+}
+
+function lastTextLikeIndex(segments: readonly TimelineSegment[], kind: "text" | "thinking"): number {
+  for (let index = segments.length - 1; index >= 0; index -= 1) {
+    if (segments[index]?.kind === kind) return index;
+  }
+  return -1;
+}
+
+/**
  * Upsert a run's live bubble, then drop the durable divider rows it supersedes.
  *
  * A checkpoint that opened the exchange is committed before that exchange has

@@ -15,6 +15,7 @@ export {
   keepLocalAttachmentPaths,
   markApprovalDecision,
   mergeHistoryAttachments,
+  mergePartialRunReplay,
   normalizeReplayEvents,
   stripRunItems,
   timelineFromEntries,
