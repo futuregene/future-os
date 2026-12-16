@@ -132,6 +132,68 @@ impl<'a> PromptText<'a> {
 /// distinct run ids never overwrite or consume each other's hook (a single
 /// shared `Option` slot would race — the last test to arm it wins and the
 /// other test's peek finds nothing).
+/// Whether this run's sandbox policy is "完全访问" (fully open, no approval
+/// sandbox): the user has authorized the agent to act on this desktop, so a
+/// per-app Computer Use consent card must not be raised for every app.
+///
+/// Requires a resolved Off policy without the model reviewer; a run without
+/// any sandbox policy (dormant legacy sandbox) and the `auto`/model-reviewed
+/// modes still go through the ordinary per-app consent gate.
+fn computer_use_full_access(
+    policy: Option<&crate::sandbox::SandboxPolicy>,
+    sandbox: &crate::sandbox::ResolvedSandbox,
+) -> bool {
+    matches!(policy, Some(policy) if !policy.model_reviewer)
+        && sandbox.tier == crate::sandbox::SandboxTier::Off
+}
+
+#[cfg(test)]
+mod computer_use_full_access_tests {
+    use super::computer_use_full_access;
+    use crate::sandbox::{ResolvedSandbox, SandboxPolicy, SandboxTier};
+
+    fn resolved(workspace: &std::path::Path, mode: &str) -> ResolvedSandbox {
+        ResolvedSandbox::resolve_with_session(
+            &SandboxPolicy::from_mode(mode),
+            &workspace.to_string_lossy(),
+            std::sync::Arc::new(parking_lot::Mutex::new(Vec::new())),
+        )
+    }
+
+    #[test]
+    fn only_the_unreviewed_off_tier_skips_the_per_app_consent() {
+        let workspace = std::env::temp_dir();
+        let off = SandboxPolicy::from_mode("off");
+        // 完全访问: no sandbox, no model review, no per-app consent card.
+        assert!(computer_use_full_access(
+            Some(&off),
+            &resolved(&workspace, "off")
+        ));
+
+        // Manual / sandbox tiers keep the explicit per-app consent card.
+        for mode in ["manual", "sandbox"] {
+            let policy = SandboxPolicy::from_mode(mode);
+            assert!(!computer_use_full_access(
+                Some(&policy),
+                &resolved(&workspace, mode)
+            ));
+        }
+        // 自动审批 never skips consent: the model reviewer decides, not the user.
+        let auto = SandboxPolicy::from_mode("auto");
+        assert!(auto.model_reviewer);
+        assert!(!computer_use_full_access(
+            Some(&auto),
+            &resolved(&workspace, "auto")
+        ));
+
+        // No policy (non-GUI clients): the legacy sandbox is dormant; keep the
+        // consent gate there too.
+        let dormant = resolved(&workspace, "off");
+        assert!(!computer_use_full_access(None, &dormant));
+        assert_eq!(dormant.tier, SandboxTier::Off);
+    }
+}
+
 #[cfg(test)]
 type ScheduledDequeueHook = Box<dyn Fn(&mut ServerSession) + Send>;
 
@@ -1562,6 +1624,12 @@ impl ServerSession {
         let approval_sandbox = sandbox.clone();
         let permission_level = run_permission_level.clone();
         let computer_use_approved_apps = self.computer_use_approved_apps.clone();
+        // "完全访问" (Off tier): the user authorized the agent to act on this
+        // desktop, so do not raise a per-app consent card for every new
+        // application. The ordinary per-app gate (`computer_use_approved_apps`)
+        // still applies in every other tier, and permission level `none` still
+        // blocks the tool.
+        let full_access = computer_use_full_access(run_sandbox_policy.as_ref(), &sandbox);
         run_loop.config.before_tool_call = Some(Arc::new(move |tool_name, tool_id, arguments| {
             if fusion_inner {
                 return (!future_fusion::INNER_TOOL_NAMES.contains(&tool_name)).then(|| {
@@ -1624,7 +1692,7 @@ impl ServerSession {
                 } else {
                     bundle_id.clone()
                 };
-                if !computer_use_approved_apps.lock().contains(&consent_key) {
+                if !full_access && !computer_use_approved_apps.lock().contains(&consent_key) {
                     if let Some(denied) = approval_gate_hook.request_computer_use(
                         &approval_broadcaster,
                         &approval_session_id,
