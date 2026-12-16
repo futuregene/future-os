@@ -306,18 +306,56 @@ async fn a_live_grant_in_the_rotation_window_is_renewed_before_the_relay_expires
         .broker
         .wait_for_sub(&format!("p.{PAIR}.evt.>"), Duration::from_secs(5))
         .await;
-    // Let the rotation pass settle, without asserting yet: on the old logic the
-    // pass succeeds by reconnecting with the same grant, and the expiry below is
-    // what exposes the missing mint on the wire.
-    let settle = tokio::time::Instant::now() + Duration::from_secs(2);
-    while host.updates.load(Ordering::SeqCst) == 0 && tokio::time::Instant::now() < settle {
+    fixture
+        .broker
+        .wait_for_sub(&format!("p.{PAIR}.state.>"), Duration::from_secs(5))
+        .await;
+    let connections_ready = fixture.broker.connections();
+    // Wait for the rotation to finish before expiring anything. On the fixed
+    // logic that means the store holds the new grant and the rebuilt connection
+    // presents it; on the old logic the rotation pass only reconnects with the
+    // old grant (a second presentation of `fixture.jwt` with no store update),
+    // which exposes the missing mint as soon as the relay expires it below.
+    let rotate_deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let renewed_store = host.updates.load(Ordering::SeqCst) >= 1;
+        let current_jwts = fixture.broker.connection_jwts();
+        let renewed_live = fixture
+            .broker
+            .presented_jwts()
+            .iter()
+            .any(|jwt| jwt == "renewed-token-fixture")
+            && current_jwts
+                .iter()
+                .any(|jwt| jwt == "renewed-token-fixture")
+            && !current_jwts.iter().any(|jwt| jwt == "fixture.jwt")
+            && client.live_count().await == 1;
+        if renewed_store && renewed_live {
+            break;
+        }
+        let old_path_reconnected = !renewed_store
+            && fixture.broker.connections() > connections_ready
+            && fixture
+                .broker
+                .presented_jwts()
+                .iter()
+                .filter(|jwt| *jwt == "fixture.jwt")
+                .count()
+                >= 2;
+        if old_path_reconnected {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < rotate_deadline,
+            "the rotation did not finish before its deadline"
+        );
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     // The relay ends the grant the original socket was opened with, as it does
     // at expiry: `-ERR 'User Authentication Expired'` and close. Any CONNECT
     // presenting that grant is refused the same way from now on.
     fixture.broker.expire("fixture.jwt");
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
     loop {
         if host.updates.load(Ordering::SeqCst) >= 1
             && fixture
