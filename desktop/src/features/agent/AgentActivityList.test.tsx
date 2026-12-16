@@ -269,17 +269,18 @@ it("renders a burst's children as selectable text when there is no run", async (
   expect(container.textContent).toContain("ls -la");
 });
 
-it("leaves a child with no target as an empty row rather than dropping it", async () => {
-  // boundary: a persisted call can lose its target; the row must still exist.
+it("labels a child with no target instead of leaving the row blank", async () => {
+  // boundary: a persisted call can lose its target; the row must still exist
+  // and read as the call it was, not as an empty button.
   render(
     <AgentActivityLine
-      item={item({ children: [item({ id: "c1", target: null as unknown as string })], count: 1, kind: "read" })}
+      item={item({ children: [item({ id: "c1", kind: "read", target: null as unknown as string })], count: 1, kind: "read" })}
       runId="R1"
     />,
   );
   await clickButton();
   expect(buttons()).toHaveLength(2);
-  expect(buttons()[1]!.textContent).toBe("");
+  expect(buttons()[1]!.textContent).toBe("Read a file");
 });
 
 it("keeps each line's expand state to itself", async () => {

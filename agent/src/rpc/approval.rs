@@ -302,7 +302,10 @@ impl ApprovalGate {
 
     /// Explicit per-application consent for Computer Use. Deliberately separate
     /// from the sandbox approval tier: even permission level `all` must ask
-    /// before an agent controls a new desktop application.
+    /// before an agent controls a new desktop application — unless the session
+    /// runs fully open ("完全访问", Off tier with no model reviewer), where the
+    /// user has already authorized desktop control and the caller skips this
+    /// request via `computer_use_full_access`.
     pub fn request_computer_use(
         &self,
         broadcaster: &SseBroadcaster,

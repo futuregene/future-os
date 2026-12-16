@@ -52,9 +52,11 @@ export function DeviceSelector({
 }) {
   const { t } = useTranslation("remotePeer");
   const [open, setOpen] = useState(false);
-  // The machine whose takeover is in flight, so only that row's button shows
-  // the wait and the rest of the list stays usable.
-  const [takingOver, setTakingOver] = useState<string | null>(null);
+  // The machines whose takeover is in flight, so only those rows' buttons show
+  // the wait and the rest of the list stays usable. A request can sit behind a
+  // slow host's catalogue read for a while; that must not grey out another
+  // machine's way back.
+  const [takingOver, setTakingOver] = useState<ReadonlySet<string>>(() => new Set());
   const menuRef = useDismissableLayer<HTMLDivElement>({
     enabled: open,
     onDismiss: () => setOpen(false),
@@ -76,9 +78,9 @@ export function DeviceSelector({
   }
 
   async function takeOver(desktopId: string) {
-    if (!onTakeControl || takingOver)
+    if (!onTakeControl || takingOver.has(desktopId))
       return;
-    setTakingOver(desktopId);
+    setTakingOver(current => new Set(current).add(desktopId));
     try {
       await onTakeControl(desktopId);
     }
@@ -88,7 +90,11 @@ export function DeviceSelector({
       // machine's own refusal is what the user sees if it keeps refusing.
     }
     finally {
-      setTakingOver(null);
+      setTakingOver((current) => {
+        const next = new Set(current);
+        next.delete(desktopId);
+        return next;
+      });
     }
   }
 
@@ -155,11 +161,11 @@ export function DeviceSelector({
                           <button
                             aria-label={`${t("takeOver")} ${peerBadgeText(peer, peer.desktopId)}`}
                             className="inline-flex h-5 shrink-0 items-center whitespace-nowrap rounded-full border border-warning-line bg-warning-soft px-1.5 text-3xs font-medium text-warning transition-colors hover:brightness-95 disabled:opacity-60"
-                            disabled={takingOver !== null}
+                            disabled={takingOver.has(peer.desktopId)}
                             onClick={() => void takeOver(peer.desktopId)}
                             type="button"
                           >
-                            {takingOver === peer.desktopId ? "…" : t("takeOver")}
+                            {takingOver.has(peer.desktopId) ? "…" : t("takeOver")}
                           </button>
                         )
                       : undefined}

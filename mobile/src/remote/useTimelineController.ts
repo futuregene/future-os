@@ -1,7 +1,7 @@
 import { eventPayload } from "@future-os/thread-projection";
 import { useOlderHistory, type OlderPageResult, type PendingOlderPage } from "./timeline/useOlderHistory";
 import { compactionTerminalOf, useCompactionOutcomes } from "./timeline/useCompactionOutcomes";
-import { HISTORY_PAGE_USER_EXCHANGES, HISTORY_TAIL_CURSOR, HistoryPageHiddenError, commitHistoryPage, readHistoryPage, latestTimelineWindow, retainOlderHistoryPrefix, diagnosticError } from "./timeline/historyPaging";
+import { HISTORY_PAGE_USER_EXCHANGES, HISTORY_TAIL_CURSOR, HistoryPageHiddenError, commitHistoryPage, pageEndsAt, readHistoryPage, latestTimelineWindow, retainOlderHistoryPrefix, diagnosticError } from "./timeline/historyPaging";
 import type { HistoryPagingState } from "./timeline/historyPaging";
 import type { Dispatch, MutableRefObject, SetStateAction } from "react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -284,6 +284,12 @@ export function useTimelineController({
       let entries = response.entries ?? [];
       let nextBefore = response.nextOffset ?? 0;
       let hasMore = response.hasMore === true && nextBefore > 0;
+      // Exclusive end of the loaded window: folded pages condensed a huge run
+      // into a few rows, so the ordinal end comes from the server rather than
+      // from the row count.
+      const windowEnd = typeof response.endOffset === "number"
+        ? response.endOffset
+        : nextBefore + entries.length;
       // A tail page can hold fewer exchanges than the window is meant to show,
       // and the rest is still durable and still paged (hasMore stays true). Two
       // bounds shorten one: the bridge sheds whole oldest exchanges to fit its
@@ -320,7 +326,7 @@ export function useTimelineController({
         const start = older.nextOffset ?? 0;
         if (
           !Number.isSafeInteger(start) || start < 0 || start >= nextBefore ||
-          start + olderEntries.length !== nextBefore
+          !pageEndsAt(older, start, olderEntries.length, nextBefore)
         ) {
           throw new Error("history_tail_backfill_cursor_invalid");
         }
@@ -344,7 +350,7 @@ export function useTimelineController({
         // guard can never be the thing that leaves a transcript blank.
       }
       markBackfillTruncated(sessionId, tailBackfillTruncated);
-      const endOffset = nextBefore + entries.length;
+      const endOffset = windowEnd;
       // A newer durable window supersedes any page still waiting to commit.
       if (olderRequestRef.current?.sessionId === sessionId)
         olderRequestRef.current.controller.abort();
@@ -363,7 +369,7 @@ export function useTimelineController({
         if (!Number.isSafeInteger(start) || start < 0 || start >= nextBefore) {
           throw new Error("history_gap_cursor_invalid");
         }
-        if (start + olderEntries.length !== nextBefore) {
+        if (!pageEndsAt(older, start, olderEntries.length, nextBefore)) {
           // A gap page must end flush with the requested `before`. The one
           // legitimate exception is the desktop bridge's byte-budget trim
           // (prepare_backward_entries_page_with_cap): it sheds whole oldest
@@ -382,7 +388,7 @@ export function useTimelineController({
           const untrimmedStart = untrimmed.nextOffset ?? 0;
           if (!Number.isSafeInteger(untrimmedStart) || untrimmedStart < 0 ||
             untrimmedStart >= nextBefore ||
-            untrimmedStart + untrimmedEntries.length !== nextBefore) {
+            !pageEndsAt(untrimmed, untrimmedStart, untrimmedEntries.length, nextBefore)) {
             throw new Error("history_gap_cursor_invalid");
           }
           entries = [...untrimmedEntries, ...entries];

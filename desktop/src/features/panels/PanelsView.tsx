@@ -21,20 +21,12 @@ import { hasSeenGuide, markGuideSeen, PANELS_LIST_GUIDE_KEY } from "./panelsGuid
 const NO_PANELS: PanelSummary[] = [];
 
 type DropTarget
-  = | { kind: "card"; id: string; position: "before" | "after"; pinned: boolean }
-    | { kind: "section"; pinned: boolean };
+  = | { kind: "card"; id: string; pinned: boolean }
+    | { kind: "end"; pinned: boolean };
 
 /** One card's box at the moment the drag began, before any preview moved it. */
 interface DragCardRect {
   id: string;
-  pinned: boolean;
-  left: number;
-  right: number;
-  top: number;
-  bottom: number;
-}
-
-interface DragSectionRect {
   pinned: boolean;
   left: number;
   right: number;
@@ -50,7 +42,6 @@ interface DragSectionRect {
  */
 interface DragLayout {
   cards: DragCardRect[];
-  sections: DragSectionRect[];
   scrollTop: number;
 }
 
@@ -67,18 +58,7 @@ function captureDragLayout(root: HTMLElement): DragLayout {
       bottom: rect.bottom,
     });
   }
-  const sections: DragSectionRect[] = [];
-  for (const el of Array.from(root.querySelectorAll<HTMLElement>("[data-pinned-section]"))) {
-    const rect = el.getBoundingClientRect();
-    sections.push({
-      pinned: el.getAttribute("data-pinned-section") === "true",
-      left: rect.left,
-      right: rect.right,
-      top: rect.top,
-      bottom: rect.bottom,
-    });
-  }
-  return { cards, sections, scrollTop: root.scrollTop };
+  return { cards, scrollTop: root.scrollTop };
 }
 
 /** Inline name/description edit of one card in the list. */
@@ -469,10 +449,10 @@ function PanelsViewInner({
       }
       if (current && next && current.kind === next.kind) {
         if (current.kind === "card" && next.kind === "card"
-          && current.id === next.id && current.position === next.position && current.pinned === next.pinned) {
+          && current.id === next.id && current.pinned === next.pinned) {
           return current;
         }
-        if (current.kind === "section" && next.kind === "section" && current.pinned === next.pinned)
+        if (current.kind === "end" && next.kind === "end" && current.pinned === next.pinned)
           return current;
       }
       return next;
@@ -484,12 +464,12 @@ function PanelsViewInner({
       const targetPanel = panels.find(panel => panel.id === target.id);
       if (!targetPanel)
         return;
+      // Dropping on a card always places the dragged card before it. Appending
+      // to the end is the trailing drop slot's job.
       const group = (targetPanel.pinned ? pinned : rest).filter(entry => entry.id !== id);
       let index = group.findIndex(entry => entry.id === targetPanel.id);
       if (index < 0)
         index = group.length;
-      else if (target.position === "after")
-        index += 1;
       void commitMove(id, targetPanel.pinned, index);
       return;
     }
@@ -517,29 +497,20 @@ function PanelsViewInner({
       && clientX >= item.left && clientX <= item.right
       && y >= item.top && y <= item.bottom,
     );
-    if (card) {
-      const center = card.left + (card.right - card.left) / 2;
-      const current = dropTargetRef.current;
-      const sameCard = current?.kind === "card"
-        && current.id === card.id
-        && current.pinned === card.pinned;
-      // A few pixels of hysteresis around the midpoint: a pointer resting on
-      // the centre must not toggle before/after (and so move the card) on
-      // every tiny movement.
-      const deadzone = Math.min(12, (card.right - card.left) / 4);
-      let position: "before" | "after";
-      if (sameCard)
-        position = clientX < center - deadzone ? "before" : clientX > center + deadzone ? "after" : current.position;
-      else
-        position = clientX < center ? "before" : "after";
-      return { target: { kind: "card", id: card.id, position, pinned: card.pinned }, overSelf: false };
+    if (card)
+      return { target: { kind: "card", id: card.id, pinned: card.pinned }, overSelf: false };
+    // The trailing slot after the last card of each group is the only way to
+    // drop at the end; it is read live because the preview can change how many
+    // cards sit in front of it, and it never changes while it is the target
+    // (the preview does not reorder for an end drop).
+    const root = listScrollRef.current;
+    if (root) {
+      for (const element of Array.from(root.querySelectorAll<HTMLElement>("[data-drop-end]"))) {
+        const rect = element.getBoundingClientRect();
+        if (clientX >= rect.left && clientX <= rect.right && clientY >= rect.top && clientY <= rect.bottom)
+          return { target: { kind: "end", pinned: element.getAttribute("data-drop-end") === "true" }, overSelf: false };
+      }
     }
-    const section = layout.sections.find(item =>
-      clientX >= item.left && clientX <= item.right
-      && y >= item.top && y <= item.bottom,
-    );
-    if (section)
-      return { target: { kind: "section", pinned: section.pinned }, overSelf: false };
     return { target: null, overSelf: false };
   }
 
@@ -650,8 +621,13 @@ function PanelsViewInner({
   // While dragging, keep both groups visible as drop zones: an empty pinned
   // group still has to accept "drop here to pin", and an all-pinned list still
   // has to accept "drop here to unpin".
-  const showPinned = pinned.length > 0 || (dragging && dragPanel !== undefined && !dragPanel.pinned);
-  const showRest = rest.length > 0 || (dragging && dragPanel !== undefined && dragPanel.pinned);
+  // No pinned group until something is actually pinned: a drag must not
+  // conjure one up. The "all" group carries the create card and stays up
+  // whenever a pinned group sits above it.
+  const showPinned = pinned.length > 0;
+  const showRest = rest.length > 0
+    || (dragging && dragPanel !== undefined && dragPanel.pinned)
+    || (pinned.length > 0 && !searching);
   const createCard = panels.length > 0 && !searching
     ? <CreatePanelCard onCreatePanel={onCreatePanel} />
     : undefined;
@@ -846,7 +822,6 @@ function PanelsViewInner({
                   {...shared}
                   dropHint={t("dropPin")}
                   heading={searching ? t("pinnedMatches") : t("pinned")}
-                  leading={createCard}
                   panels={pinned}
                   pinned
                   testId="panel-section-pinned"
@@ -858,8 +833,8 @@ function PanelsViewInner({
                 <PanelSection
                   {...shared}
                   dropHint={t("dropUnpin")}
-                  heading={pinned.length > 0 && rest.length > 0 && !searching ? t("allPanels") : undefined}
-                  leading={showPinned ? undefined : createCard}
+                  heading={pinned.length > 0 && !searching ? t("allPanels") : undefined}
+                  leading={createCard}
                   panels={rest}
                   pinned={false}
                   testId="panel-section-rest"
@@ -978,8 +953,10 @@ interface SharedSectionProps {
 /**
  * Card order shown while a drag is in flight: the dragged card previews at its
  * landing slot (so the card under the pointer slides aside to open a gap), and
- * its original group closes the gap when it crosses groups. An empty group
- * keeps its explicit drop zone instead of previewing a card-sized gap.
+ * its original group closes the gap when it crosses groups. A drop on the
+ * trailing slot at the end of a group keeps every card where it is — that slot
+ * highlights instead — so the slot cannot move out from under the pointer. An
+ * empty group keeps its drop zone instead of previewing a card-sized gap.
  */
 function previewOrder(
   panels: PanelSummary[],
@@ -992,25 +969,19 @@ function previewOrder(
     return panels;
   const base = panels.filter(panel => panel.id !== dragId);
   const inGroup = base.length !== panels.length;
-  let index: number | null = null;
   if (dropTarget?.kind === "card" && dropTarget.pinned === pinned) {
     const at = base.findIndex(panel => panel.id === dropTarget.id);
-    if (at >= 0)
-      index = dropTarget.position === "after" ? at + 1 : at;
+    if (at >= 0) {
+      if (base.length === 0 && !inGroup)
+        return panels;
+      const dragged = panels.find(panel => panel.id === dragId) ?? dragPanel;
+      return [...base.slice(0, at), dragged, ...base.slice(at)];
+    }
   }
-  else if (dropTarget?.kind === "section" && dropTarget.pinned === pinned) {
-    index = base.length;
-  }
-  if (index === null) {
-    // The dragged card is leaving this group: close its old slot.
-    if (inGroup && dropTarget !== null && dropTarget.pinned !== pinned)
-      return base;
-    return panels;
-  }
-  if (base.length === 0 && !inGroup)
-    return panels;
-  const dragged = panels.find(panel => panel.id === dragId) ?? dragPanel;
-  return [...base.slice(0, index), dragged, ...base.slice(index)];
+  // The dragged card is leaving this group: close its old slot.
+  if (inGroup && dropTarget !== null && dropTarget.pinned !== pinned)
+    return base;
+  return panels;
 }
 
 function PanelSection({
@@ -1052,7 +1023,7 @@ function PanelSection({
   const flipAnimationsRef = useRef<WeakMap<HTMLElement, Animation>>(new WeakMap());
   const preview = previewOrder(panels, dragPanel, dragId, dropTarget, pinned);
   const sectionActive = dragId !== null
-    && dropTarget?.kind === "section"
+    && dropTarget?.kind === "end"
     && dropTarget.pinned === pinned;
 
   // FLIP: after a reorder, every card that stayed on screen slides from where
@@ -1128,7 +1099,6 @@ function PanelSection({
                 editingThis && "border-accent ring-2 ring-accent/40",
               )}
               data-dragging={cardDragging ? "true" : undefined}
-              data-drop-position={cardDrop?.position}
               data-editing={editingThis ? "true" : undefined}
               data-flip-id={panel.id}
               data-panel-card-id={panel.id}
@@ -1295,16 +1265,19 @@ function PanelSection({
             </div>
           );
         })}
-        {preview.length === 0 && dragId !== null
+        {dragId !== null
           ? (
               <div
                 className={cn(
-                  "flex min-h-24 w-76 shrink-0 items-center justify-center rounded-lg border border-dashed border-line-soft text-xs text-ink-muted transition-colors",
-                  sectionActive && "border-accent bg-accent-soft text-accent",
+                  "flex min-h-24 w-76 shrink-0 items-center justify-center rounded-lg border border-dashed px-3 text-center text-xs transition-colors",
+                  sectionActive
+                    ? "border-accent bg-accent-soft text-accent"
+                    : "border-line-soft text-ink-muted",
                 )}
+                data-drop-end={pinned ? "true" : "false"}
                 data-testid={pinned ? "panel-pin-dropzone" : "panel-unpin-dropzone"}
               >
-                {dropHint}
+                {preview.length === 0 ? dropHint : t("dropEnd")}
               </div>
             )
           : null}

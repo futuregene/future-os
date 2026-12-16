@@ -99,10 +99,37 @@ pub async fn remove(id: &str) -> Result<RemoveReport, String> {
     }
 
     let _ = state::forget(&root, id);
-    std::fs::remove_dir_all(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+    remove_dir_with_retry(&dir)
+        .await
+        .map_err(|error| format!("{}: {error}", dir.display()))?;
     // Deliver queued agent-session deletions; best effort like any other delete.
     let _ = crate::agent_bridge::reconcile_delete_outbox().await;
     Ok(report)
+}
+
+/// Remove a directory, retrying briefly when a file is still held open.
+///
+/// On Windows the just-unloaded backend's SQLite handles and any file still
+/// being read by the shared service can outlive the unload request by a few
+/// milliseconds; `remove_dir_all` then fails with `os error 32`. Retrying for
+/// about a second lets those handles close instead of leaving a half-deleted
+/// panel behind.
+async fn remove_dir_with_retry(dir: &Path) -> std::io::Result<()> {
+    const ATTEMPTS: u32 = 10;
+    let mut last = None;
+    for attempt in 0..ATTEMPTS {
+        match std::fs::remove_dir_all(dir) {
+            Ok(()) => return Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => {
+                last = Some(error);
+                if attempt + 1 < ATTEMPTS {
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                }
+            }
+        }
+    }
+    Err(last.expect("a failed attempt stored its error"))
 }
 
 /// Scheduled tasks that belong to the panel: a task whose working directory is
@@ -189,10 +216,10 @@ mod tests {
         assert!(report.draft);
         assert!(report.error.unwrap_or_default().contains("draft"));
 
-        let text = std::fs::read_to_string(dir.join("panel.json"))
+        let text = std::fs::read_to_string(dir.join("app.json"))
             .unwrap()
             .replace("\"draft\": true", "\"draft\": false");
-        std::fs::write(dir.join("panel.json"), text).unwrap();
+        std::fs::write(dir.join("app.json"), text).unwrap();
         let report = crate::panels::check("demo");
         assert!(report.ok, "{report:?}");
         assert!(!report.draft);

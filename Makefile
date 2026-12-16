@@ -1,6 +1,6 @@
 .PHONY: help version \
 	build build-cli build-cli-local build-desktop build-desktop-local build-local build-desktop-headless desktop-frontend build-mobile-android build-mobile-ios desktop-sidecars \
-	build-computer-use-helper install-computer-use-helper \
+	build-computer-use-helper build-computer-use-helper-android install-computer-use-helper \
 	test test-agent test-channels test-cli test-app-settings test-config test-http test-tui test-cli-diff \
 	test-desktop test-desktop-rust test-mobile \
 	lint lint-rust lint-desktop stylelint-desktop lint-mobile check-desktop check-mobile fmt \
@@ -63,21 +63,29 @@ setup:
 	$(call npm-install-if-needed,desktop)
 	$(call npm-install-if-needed,mobile)
 
-ifeq ($(OS),darwin)
-INSTALL_COMPUTER_USE_DEPS := install-computer-use-helper
-else
-INSTALL_COMPUTER_USE_DEPS :=
-endif
+# Computer Use is hidden and disabled in this build. Its helper source stays in
+# the tree, but no install or package target builds or installs it by default;
+# the build-*/install-computer-use-helper targets below are explicit developer
+# opt-ins only. Keep the helper build in its own target directory: sharing
+# target/ with the release desktop build made `make install-local` sit on
+# Cargo's directory lock for the whole thin-LTO build even though the helper has
+# no shared artifacts.
+COMPUTER_USE_HELPER_TARGET_DIR := target/computer-use-helper
 
 build-computer-use-helper:
 ifeq ($(OS),darwin)
 	./scripts/build/build-computer-use-helper.sh
 else
-	@echo "build-computer-use-helper: skipped (macOS helper app; Windows/Linux backends use the same helper protocol)"
+	$(CARGO_PINNED) build --release -p future-computer-use-helper --target-dir $(COMPUTER_USE_HELPER_TARGET_DIR)
 endif
 
+build-computer-use-helper-android:
+	./scripts/build/build-computer-use-helper-android.sh
+
 install-computer-use-helper: build-computer-use-helper
-ifeq ($(OS),darwin)
+ifeq ($(OS),windows)
+	@node scripts/install/install-computer-use-helper.mjs
+else
 	./scripts/install/install-computer-use-helper.sh
 endif
 
@@ -109,7 +117,7 @@ define copy_win_skills
 	@node -e "const fs=require('fs'),p=require('path');const [src,dst]=process.argv.slice(1);fs.mkdirSync(dst,{recursive:true});for(const n of fs.readdirSync(src)){const s=p.join(src,n),t=p.join(dst,n);if(!fs.statSync(s).isDirectory())continue;fs.rmSync(t,{recursive:true,force:true});fs.cpSync(s,t,{recursive:true});console.log('  '+String.fromCharCode(0x2713)+' '+n)}" "$(1)" "$(2)"
 endef
 
-install-cli: build-cli $(INSTALL_COMPUTER_USE_DEPS)
+install-cli: build-cli
 ifeq ($(OS),windows)
 	$(call copy_win_binaries,release,future)
 else
@@ -119,7 +127,7 @@ else
 	$(SUDO) install -m 755 target/release/future "$(PREFIX)/future"
 endif
 
-install-desktop: build-desktop $(INSTALL_COMPUTER_USE_DEPS)
+install-desktop: build-desktop
 ifeq ($(OS),windows)
 	$(call copy_win_binaries,release,future,futureos)
 else
@@ -142,7 +150,7 @@ endif
 # cmd builtins plus backslash paths are not valid there. node is already a build
 # prerequisite (`TARGET` is probed with it) and handles the quoting and
 # directory creation in both shells.
-install-local: build-local $(INSTALL_COMPUTER_USE_DEPS)
+install-local: build-local
 ifeq ($(OS),windows)
 	@node -e "const fs=require('fs'),p=require('path'),d=process.argv[1];fs.mkdirSync(d,{recursive:true});for(const n of ['future','futureos']){const t=p.join(d,n+'.exe');fs.copyFileSync(p.join('target','local',n+'.exe'),t);console.log('  installed '+t)}" "$(PREFIX)"
 else
@@ -154,7 +162,7 @@ else
 endif
 
 # Compatibility alias for a GUI-free CLI installation, including headless.
-install-desktop-headless: build-desktop-headless $(INSTALL_COMPUTER_USE_DEPS)
+install-desktop-headless: build-desktop-headless
 ifeq ($(OS),windows)
 	$(call copy_win_binaries,release,future)
 else
@@ -179,6 +187,14 @@ endif
 ifeq ($(OS),darwin)
 	@rm -rf "$$HOME/Library/Application Support/FutureOS/Helpers/FutureOS Computer Use.app"
 	@echo "Removed Computer Use helper from ~/Library/Application Support/FutureOS/Helpers"
+endif
+ifeq ($(OS),linux)
+	@rm -f "$$HOME/.local/libexec/futureos/future-computer-use-helper"
+	@echo "Removed Computer Use helper from ~/.local/libexec/futureos"
+endif
+ifeq ($(OS),windows)
+	@node -e "const fs=require('fs'),p=require('path');const base=process.env.LOCALAPPDATA||p.join(require('os').homedir(),'AppData','Local');try{fs.rmSync(p.join(base,'FutureOS','Helpers','future-computer-use-helper.exe'))}catch(e){if(e.code!=='ENOENT')console.error(e.message)}"
+	@echo "Removed Computer Use helper from LocalAppData\\FutureOS\\Helpers"
 endif
 
 # Symlink the built-in skill bundles (skills/builtin/*, incl. future-goal)

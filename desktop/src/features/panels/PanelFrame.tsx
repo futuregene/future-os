@@ -1,5 +1,5 @@
 import type { MessageAttachment } from "@future-os/thread-projection";
-import type { ClipboardEvent } from "react";
+import type { ClipboardEvent, PointerEvent as ReactPointerEvent } from "react";
 import type { PanelSummary } from "./panelsClient";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { CircleHelp, ExternalLink, Loader2, Maximize2, Pencil, RefreshCw, X } from "lucide-react";
@@ -122,6 +122,8 @@ export function PanelFrame({ panel, active, fullscreen, onFullscreenChange, onBa
   const [nonce, setNonce] = useState(0);
   const [loaded, setLoaded] = useState(false);
   const [modifyOpen, setModifyOpen] = useState(false);
+  /** Where the reader has dragged the modify box, relative to its docked spot. */
+  const [modifyOffset, setModifyOffset] = useState({ x: 0, y: 0 });
   const [annotations, setAnnotations] = useState<PanelAnnotation[]>([]);
   const [draft, setDraft] = useState("");
   const [attachments, setAttachments] = useState<MessageAttachment[]>([]);
@@ -151,6 +153,55 @@ export function PanelFrame({ panel, active, fullscreen, onFullscreenChange, onBa
   useEffect(() => {
     modifyOpenRef.current = modifyOpen;
   }, [modifyOpen]);
+
+  // The modify box docks back to the bottom whenever it closes or the panel
+  // behind it changes.
+  useEffect(() => {
+    if (!modifyOpen)
+      setModifyOffset({ x: 0, y: 0 });
+  }, [modifyOpen, panel.id]);
+
+  /**
+   * The modify box floats over the panel, hiding whatever sits beneath it, so
+   * its body can be dragged anywhere over the frame (inputs and buttons keep
+   * their own pointer behaviour). Pointer capture keeps the move stream even
+   * when the pointer is over the panel's iframe.
+   */
+  function startModifyDrag(event: ReactPointerEvent<HTMLDivElement>) {
+    if (event.button !== 0)
+      return;
+    const target = event.target as HTMLElement;
+    if (target.closest("input,textarea,button,a,select,[contenteditable='true']"))
+      return;
+    event.preventDefault();
+    const host = event.currentTarget;
+    const startX = event.clientX;
+    const startY = event.clientY;
+    const origin = modifyOffset;
+    const pointerId = event.pointerId;
+    try {
+      host.setPointerCapture(pointerId);
+    }
+    catch {
+      // Capture is a convenience; window listeners still carry the drag.
+    }
+    const onMove = (moveEvent: PointerEvent) => {
+      setModifyOffset({
+        x: origin.x + moveEvent.clientX - startX,
+        y: origin.y + moveEvent.clientY - startY,
+      });
+    };
+    const stop = () => {
+      host.removeEventListener("pointermove", onMove);
+      host.removeEventListener("pointerup", stop);
+      host.removeEventListener("pointercancel", stop);
+      if (host.hasPointerCapture?.(pointerId))
+        host.releasePointerCapture(pointerId);
+    };
+    host.addEventListener("pointermove", onMove);
+    host.addEventListener("pointerup", stop);
+    host.addEventListener("pointercancel", stop);
+  }
 
   // First time this panel is opened: introduce the modify flow (modify button →
   // pick an element → paste a screenshot → send), then stay out of the way.
@@ -767,8 +818,14 @@ export function PanelFrame({ panel, active, fullscreen, onFullscreenChange, onBa
           ? (
               <div className="pointer-events-none absolute inset-x-0 bottom-0 z-20 flex justify-center p-3">
                 <div
-                  className="pointer-events-auto w-full max-w-3xl rounded-xl border border-line bg-surface/95 p-3 shadow-lg backdrop-blur-sm"
+                  className="pointer-events-auto w-full max-w-3xl cursor-grab touch-none rounded-xl border border-line bg-surface/95 p-3 shadow-lg backdrop-blur-sm active:cursor-grabbing"
                   data-testid="panel-modify-panel"
+                  onPointerDown={startModifyDrag}
+                  style={{
+                    transform: modifyOffset.x === 0 && modifyOffset.y === 0
+                      ? undefined
+                      : `translate(${modifyOffset.x}px, ${modifyOffset.y}px)`,
+                  }}
                 >
                   <div className="flex items-start gap-2">
                     <p className="min-w-0 flex-1 text-xs text-ink-muted">{t("annotateHint")}</p>

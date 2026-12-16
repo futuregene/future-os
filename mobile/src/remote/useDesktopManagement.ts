@@ -20,6 +20,16 @@ import type {
   ThinkingLevelProbeOutcome,
 } from "./types";
 
+/** Skill catalogues change only on install/uninstall; every draft send used to
+ * re-read both lists from the desktop. Cache them per connection and drop the
+ * cached promises when a write lands. */
+type SkillCache = {
+  identity: string | undefined;
+  available?: Promise<AvailableSkill[]>;
+  installed?: Promise<InstalledSkill[]>;
+};
+const skillCaches = new WeakMap<RemoteClient, SkillCache>();
+
 /** Commands act on one connected desktop. No local preference storage or offline
  * write queue; a result from a replaced connection is never applied to the UI. */
 export function useDesktopManagement(clientRef: RefObject<RemoteClient | null>) {
@@ -35,6 +45,25 @@ export function useDesktopManagement(clientRef: RefObject<RemoteClient | null>) 
     return result.data;
   }, [clientRef]);
 
+  const skillCache = useCallback((client: RemoteClient | null): SkillCache | null => {
+    if (!client) return null;
+    const identity = client.accessIdentity;
+    const existing = skillCaches.get(client);
+    if (existing && existing.identity === identity) return existing;
+    const fresh: SkillCache = { identity };
+    skillCaches.set(client, fresh);
+    return fresh;
+  }, []);
+
+  const invalidateSkills = useCallback((client: RemoteClient | null) => {
+    if (!client) return;
+    const cache = skillCaches.get(client);
+    if (cache) {
+      delete cache.available;
+      delete cache.installed;
+    }
+  }, []);
+
   return useMemo(() => ({
     getFusionSettings: () => request<FusionSettings>({ type: "get_fusion_settings" }),
     updateFusionSettings: (settings: FusionSettingsPatch) => request<FusionSettings>({ type: "update_fusion_settings", fusionSettings: { ...settings } }, true),
@@ -42,10 +71,44 @@ export function useDesktopManagement(clientRef: RefObject<RemoteClient | null>) 
     updateDesktopSettings: (settings: Partial<DesktopSettings>) =>
       request<DesktopSettings>({ type: "update_desktop_settings", settings }, true),
     listSettingsModels: async () => (await request<ModelsData>({ type: "list_settings_models" })).models,
-    listInstalledSkills: async () => (await request<{ skills: InstalledSkill[] }>({ type: "list_skills" })).skills,
-    listAvailableSkills: async () => (await request<{ skills: AvailableSkill[] }>({ type: "list_available_skills" })).skills,
-    installSkill: (skillId: string, version: string) => request<void>({ type: "install_skill", skillId, version }, true),
-    uninstallSkill: async (skillId: string) => (await request<{ removed: boolean }>({ type: "uninstall_skill", skillId }, true)).removed,
+    listInstalledSkills: async () => {
+      const client = clientRef.current;
+      const cache = skillCache(client);
+      if (cache?.installed) return cache.installed;
+      const pending = request<{ skills: InstalledSkill[] }>({ type: "list_skills" })
+        .then(result => result.skills)
+        .catch(error => {
+          if (cache && cache.installed === pending) delete cache.installed;
+          throw error;
+        });
+      if (cache) cache.installed = pending;
+      return pending;
+    },
+    listAvailableSkills: async () => {
+      const client = clientRef.current;
+      const cache = skillCache(client);
+      if (cache?.available) return cache.available;
+      const pending = request<{ skills: AvailableSkill[] }>({ type: "list_available_skills" })
+        .then(result => result.skills)
+        .catch(error => {
+          if (cache && cache.available === pending) delete cache.available;
+          throw error;
+        });
+      if (cache) cache.available = pending;
+      return pending;
+    },
+    installSkill: async (skillId: string, version: string) => {
+      const client = clientRef.current;
+      const result = await request<void>({ type: "install_skill", skillId, version }, true);
+      invalidateSkills(client);
+      return result;
+    },
+    uninstallSkill: async (skillId: string) => {
+      const client = clientRef.current;
+      const result = (await request<{ removed: boolean }>({ type: "uninstall_skill", skillId }, true)).removed;
+      invalidateSkills(client);
+      return result;
+    },
     /**
      * At most one skill that fits `query`, or null when the desktop's agent
      * declines, times out, has no key, or the request fails. Best-effort by
@@ -98,5 +161,5 @@ export function useDesktopManagement(clientRef: RefObject<RemoteClient | null>) 
     runTask: (taskId: string) => request<RemoteTaskDetail>({ type: "run_task", taskId }, true),
     listTaskRuns: async (taskId: string, limit = 20) =>
       (await request<{ runs: RemoteTaskRun[] }>({ type: "list_task_runs", taskId, limit })).runs,
-  }), [request]);
+  }), [clientRef, invalidateSkills, request, skillCache]);
 }

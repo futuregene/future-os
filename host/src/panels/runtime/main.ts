@@ -1,13 +1,13 @@
 //! The FutureOS panel host: one loopback HTTP service for every panel.
 //!
-//! Panels live under `~/.future/panels/<id>/`, each with a `panel.json`, static
+//! Panels live under `~/.future/panels/<id>/`, each with a `app.json`, static
 //! files and an optional `server.ts` backend. The supervisor in `future-host`
 //! starts this process once, hands it a control token, and keeps it alive for as
 //! long as the desktop needs panels. Every panel is reached through its own
 //! path prefix on the one port:
 //!
-//!   GET  /p/<id>/                 static entry, with the auth runtime injected
-//!   ANY  /p/<id>/api/<rest>       the panel's backend module
+//!   GET  /a/<id>/                 static entry, with the auth runtime injected
+//!   ANY  /a/<id>/api/<rest>       the panel's backend module
 //!   GET  /__panels/health         supervisor-only status
 //!   POST /__panels/session        supervisor-only panel session token
 //!   POST /__panels/unload         supervisor-only drop of one panel's code, caches and sessions
@@ -201,12 +201,12 @@ function text(res: ServerResponse, status: number, value: string): void {
 }
 
 function panelIdFromPath(pathname: string): string | null {
-  const match = /^\/p\/([a-z0-9][a-z0-9-]{1,47})(\/|$)/.exec(pathname);
+  const match = /^\/a\/([a-z0-9][a-z0-9-]{1,47})(\/|$)/.exec(pathname);
   return match ? match[1] : null;
 }
 
 async function readManifest(id: string): Promise<PanelManifest | null> {
-  const path = join(HOME, id, "panel.json");
+  const path = join(HOME, id, "app.json");
   let info;
   try {
     info = await stat(path);
@@ -353,6 +353,10 @@ async function openPanelDb(dataDir: string, name: string): Promise<PanelDatabase
 }
 
 const moduleFlights = new Map<string, Promise<Record<string, unknown>>>();
+// Databases opened through `req.openDb`, per panel: closed on unload so a removed
+// panel's files are not held open (on Windows an open SQLite file makes the
+// directory undeletable).
+const openDbs = new Map<string, Set<PanelDatabase>>();
 
 async function loadPanel(id: string, manifest: PanelManifest): Promise<Record<string, unknown>> {
   const backend = manifest.backend ?? "server.ts";
@@ -396,7 +400,7 @@ async function loadPanel(id: string, manifest: PanelManifest): Promise<Record<st
 function preloadPanel(id: string, manifest: PanelManifest): void {
   if (!manifest.backend) return;
   void loadPanel(id, manifest).catch((error: Error) => {
-    process.stderr.write(`[panel:${id}] preload failed: ${error.stack ?? error.message}\n`);
+    process.stderr.write(`[app:${id}] preload failed: ${error.stack ?? error.message}\n`);
   });
 }
 
@@ -416,18 +420,30 @@ function disposeModule(id: string, module: Record<string, unknown>): void {
     const result = (dispose as () => unknown)();
     if (result && typeof (result as Promise<unknown>).then === "function") {
       (result as Promise<unknown>).catch((error: Error) => {
-        process.stderr.write(`[panel:${id}] dispose failed: ${error.stack ?? error.message}\n`);
+        process.stderr.write(`[app:${id}] dispose failed: ${error.stack ?? error.message}\n`);
       });
     }
   } catch (error) {
     const err = error as Error;
-    process.stderr.write(`[panel:${id}] dispose failed: ${err.stack ?? err.message}\n`);
+    process.stderr.write(`[app:${id}] dispose failed: ${err.stack ?? err.message}\n`);
   }
 }
 
 function unloadPanel(id: string): void {
   const loaded = modules.get(id);
   if (loaded) disposeModule(id, loaded.module);
+  const dbs = openDbs.get(id);
+  if (dbs) {
+    for (const db of Array.from(dbs)) {
+      try {
+        db.close();
+      } catch (error) {
+        const err = error as Error;
+        process.stderr.write(`[app:${id}] closing db failed: ${err.stack ?? err.message}\n`);
+      }
+    }
+    openDbs.delete(id);
+  }
   modules.delete(id);
   manifests.delete(id);
   panelRoots.delete(id);
@@ -588,7 +604,7 @@ async function serveCached(
     }
     if (staleMs > 0 && age < cacheMs + staleMs) {
       void refreshRoute(id, cache, key, epoch, compute).catch((error: Error) => {
-        process.stderr.write(`[panel:${id}] stale refresh failed: ${error.stack ?? error.message}\n`);
+        process.stderr.write(`[app:${id}] stale refresh failed: ${error.stack ?? error.message}\n`);
       });
       writeRendered(res, entry.value, "stale");
       return;
@@ -599,14 +615,14 @@ async function serveCached(
 }
 
 function injectRuntime(html: string, id: string): string {
-  const tag = `<script src="/p/${id}/__future_panel.js"></script>`;
+  const tag = `<script src="/a/${id}/__future_panel.js"></script>`;
   const head = /<\/head\s*>/i;
   if (head.test(html)) return html.replace(head, `${tag}</head>`);
   return `${tag}${html}`;
 }
 
 const RUNTIME_JS = String.raw`(function () {
-  var match = location.pathname.match(/^\/p\/([a-z0-9][a-z0-9-]{1,47})\//);
+  var match = location.pathname.match(/^\/a\/([a-z0-9][a-z0-9-]{1,47})\//);
   var id = match ? match[1] : "";
   var key = "future-panel:" + id;
   var hash = new URLSearchParams(location.hash.slice(1));
@@ -1106,10 +1122,10 @@ async function servePanel(req: IncomingMessage, res: ServerResponse, id: string,
     text(res, 404, `panel ${id} not found`);
     return;
   }
-  const rest = pathname.slice(`/p/${id}`.length);
+  const rest = pathname.slice(`/a/${id}`.length);
   if (rest === "") {
     res.statusCode = 302;
-    res.setHeader("Location", `/p/${id}/`);
+    res.setHeader("Location", `/a/${id}/`);
     res.end();
     return;
   }
@@ -1153,7 +1169,7 @@ async function handleApi(
     const cache = res.getHeader("X-Panel-Cache");
     const method = (req.method ?? "GET").toUpperCase();
     process.stderr.write(
-      `[panel:${id}] ${method} ${apiPath || "/"} ${Date.now() - started}ms${cache ? ` (${String(cache)})` : ""}\n`,
+      `[app:${id}] ${method} ${apiPath || "/"} ${Date.now() - started}ms${cache ? ` (${String(cache)})` : ""}\n`,
     );
   }
 }
@@ -1187,7 +1203,26 @@ async function handleApiInner(
     body,
     panelId: id,
     dataDir,
-    openDb: (name?: string) => openPanelDb(dataDir, name ?? "panel"),
+    openDb: async (name?: string) => {
+      const db = await openPanelDb(dataDir, name ?? "panel");
+      let dbs = openDbs.get(id);
+      if (!dbs) {
+        dbs = new Set<PanelDatabase>();
+        openDbs.set(id, dbs);
+      }
+      const set = dbs;
+      set.add(db);
+      const wrapped: PanelDatabase = {
+        all: (sql, ...params) => db.all(sql, ...params),
+        get: (sql, ...params) => db.get(sql, ...params),
+        run: (sql, ...params) => db.run(sql, ...params),
+        close: () => {
+          set.delete(db);
+          db.close();
+        },
+      };
+      return wrapped;
+    },
     json: () => JSON.parse(body.toString("utf8")),
     text: () => body.toString("utf8"),
   };
@@ -1238,7 +1273,7 @@ async function handleApiInner(
   } catch (error) {
     const err = error as Error & { status?: number };
     const status = err.status && err.status >= 400 ? err.status : 500;
-    process.stderr.write(`[panel:${id}] ${err.stack ?? err.message}\n`);
+    process.stderr.write(`[app:${id}] ${err.stack ?? err.message}\n`);
     json(res, status, { error: err.message, stack: err.stack });
   }
 }
@@ -1267,7 +1302,7 @@ async function serveStatic(
     segment === "api" ||
     segment === "data" ||
     segment.startsWith(".") ||
-    segment === "panel.json" ||
+    segment === "app.json" ||
     /^server\.(ts|js|mjs|cjs)$/.test(segment),
   );
   if (blocked) {
@@ -1350,11 +1385,11 @@ async function handleControl(req: IncomingMessage, res: ServerResponse, pathname
       if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
       // A directory without a manifest is not a panel: the root also holds
       // `logs/`, and reporting that as a broken panel is a false alarm.
-      const manifestPath = join(HOME, entry.name, "panel.json");
+      const manifestPath = join(HOME, entry.name, "app.json");
       if (!(await stat(manifestPath).catch(() => null))?.isFile()) continue;
       const manifest = await readManifest(entry.name);
       if (!manifest) {
-        panels.push({ id: entry.name, title: entry.name, backend: false, ok: false, error: "invalid panel.json" });
+        panels.push({ id: entry.name, title: entry.name, backend: false, ok: false, error: "invalid app.json" });
         continue;
       }
       let backend = false;
@@ -1429,7 +1464,7 @@ const server = createServer((req, res) => {
     await servePanel(req, res, id, pathname);
   };
   run().catch((error: Error) => {
-    process.stderr.write(`[panel-host] ${error.stack ?? error.message}\n`);
+    process.stderr.write(`[app-host] ${error.stack ?? error.message}\n`);
     if (!res.headersSent) json(res, 500, { error: error.message });
     else res.end();
   });

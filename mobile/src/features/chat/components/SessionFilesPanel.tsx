@@ -21,7 +21,7 @@ export function SessionFilesPanel({
   online: boolean;
   supported: boolean;
   isWorkspace: boolean;
-  listFiles: (path?: string) => Promise<SessionFileListing>;
+  listFiles: (path?: string, cursor?: string) => Promise<SessionFileListing>;
   onOpenFile: (path: string) => Promise<void>;
   onClose: () => void;
 }) {
@@ -33,6 +33,10 @@ export function SessionFilesPanel({
   const [result, setResult] = useState<{
     request: object;
     listing: SessionFileListing | null;
+    entries: SessionFileListing["entries"];
+    nextCursor: string | null;
+    loadingMore: boolean;
+    moreFailed: boolean;
     failed: boolean;
   } | null>(null);
   const [opening, setOpening] = useState<string | null>(null);
@@ -63,22 +67,61 @@ export function SessionFilesPanel({
     let current = true;
     if (request.online && request.supported) {
       void request.listFiles(request.path).then(
-        listing => { if (current) setResult({ request, listing, failed: false }); },
-        () => { if (current) setResult({ request, listing: null, failed: true }); },
+        listing => {
+          if (current) {
+            setResult({
+              request,
+              listing,
+              entries: listing.entries,
+              nextCursor: listing.hasMore === false ? null : listing.nextCursor ?? null,
+              loadingMore: false,
+              moreFailed: false,
+              failed: false,
+            });
+          }
+        },
+        () => {
+          if (current) {
+            setResult({ request, listing: null, entries: [], nextCursor: null, loadingMore: false, moreFailed: false, failed: true });
+          }
+        },
       );
     }
     return () => { current = false; };
   }, [request]);
 
+  const loadMore = () => {
+    if (!result || !result.nextCursor || result.loadingMore) return;
+    const currentRequest = result.request;
+    const cursor = result.nextCursor;
+    setResult(previous => previous?.request === currentRequest
+      ? { ...previous, loadingMore: true, moreFailed: false } : previous);
+    void listFiles(path, cursor).then(
+      page => setResult(previous => {
+        if (!previous || previous.request !== currentRequest) return previous;
+        const seen = new Set(previous.entries.map(entry => entry.path));
+        return {
+          ...previous,
+          entries: [...previous.entries, ...page.entries.filter(entry => !seen.has(entry.path))],
+          nextCursor: page.hasMore === false ? null : page.nextCursor ?? null,
+          loadingMore: false,
+          moreFailed: false,
+        };
+      }),
+      () => setResult(previous => previous?.request === currentRequest
+        ? { ...previous, loadingMore: false, moreFailed: true } : previous),
+    );
+  };
+
   const entries = useMemo(
-    () => (listing?.entries ?? []).filter(entry => showHidden || !entry.name.startsWith(".")),
-    [listing, showHidden],
+    () => (result && settled ? result.entries : []).filter(entry => showHidden || !entry.name.startsWith(".")),
+    [result, settled, showHidden],
   );
   // The toggle only earns its place when this directory actually has dot
   // entries, so an empty or fully visible directory keeps just the refresh
   // button. Read the unfiltered listing: `entries` already drops hidden names
   // while the toggle is off.
-  const hasHidden = (listing?.entries ?? []).some(entry => entry.name.startsWith("."));
+  const hasHidden = (result && settled ? result.entries : []).some(entry => entry.name.startsWith("."));
   const refresh = () => setRevision(value => value + 1);
   const status = !online ? t("files.offline") : !supported ? t("files.updateDesktop")
     : failed ? t("files.loadFailed") : t("files.empty");
@@ -142,6 +185,17 @@ export function SessionFilesPanel({
           data={entries}
           keyExtractor={entry => entry.path}
           contentContainerStyle={entries.length === 0 ? styles.empty : styles.list}
+          onEndReached={loadMore}
+          onEndReachedThreshold={0.2}
+          ListFooterComponent={settled && result && (result.loadingMore || result.nextCursor || result.moreFailed) ? (
+            <View style={styles.footer}>
+              {result.loadingMore ? <ActivityIndicator color={colors.accent} /> : (
+                <Pressable accessibilityRole="button" onPress={loadMore} style={styles.navButton}>
+                  <Text style={styles.navLabel}>{t("files.loadMore")}</Text>
+                </Pressable>
+              )}
+            </View>
+          ) : undefined}
           ListEmptyComponent={
             <View style={styles.emptyContent}>
               <Text style={styles.status}>{status}</Text>
@@ -202,5 +256,6 @@ const useStyles = createThemedStyles(theme => StyleSheet.create({
   size: { color: theme.colors.inkMuted, fontSize: theme.font(12) },
   empty: { flexGrow: 1, alignItems: "center", justifyContent: "center", gap: spacing.md, padding: spacing.lg },
   emptyContent: { alignItems: "center", gap: spacing.md },
+  footer: { alignItems: "center", paddingVertical: spacing.md },
   status: { color: theme.colors.inkMuted, textAlign: "center", fontSize: theme.font(14) },
 }));

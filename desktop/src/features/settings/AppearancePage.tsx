@@ -1,7 +1,6 @@
 import type { RailNavEntryId } from "../../components/layout/hooks/useRailNav";
 import type { LanguagePreference } from "../../i18n";
 import type { FontSizePreference } from "../../lib/fontSize";
-import type { ReplyDetail } from "../../lib/replyDisplay";
 import type { ThemeMode } from "../../lib/theme";
 import { ChevronDown, ChevronUp, Lock } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -10,14 +9,13 @@ import { Select } from "../../components/ui/Select";
 import { getLanguagePreference, LANGUAGE_LABELS, LANGUAGE_PREFERENCES, setLanguage } from "../../i18n";
 import { cn } from "../../lib/cn";
 import { FONT_SIZES, setFontSize, useFontSize } from "../../lib/fontSize";
-import { REPLY_DETAIL_LEVELS, setReplyDetail, useReplyDetail } from "../../lib/replyDisplay";
 import { setThemeMode, THEME_MODES, useThemeMode } from "../../lib/theme";
 import { SettingsList, SettingsRow, SettingsSection, Switch } from "./SettingsPrimitives";
 import { ThemePalettePicker } from "./ThemePalettePicker";
 
 /**
  * This app's own preferences: language, light/dark, palette, text size, how a
- * finished reply is shown, and whether finishing one rings the bell.
+ * whether finishing one rings the bell.
  *
  * None of them reach the agent, and none are visible from a paired phone — the
  * bell is played by this machine, and a phone carries its own reminder switch.
@@ -31,7 +29,6 @@ export function AppearancePage({ bellOnComplete, onToggleBellOnComplete }: {
   const { t: tLayout } = useTranslation("layout");
   const themeMode = useThemeMode();
   const fontSize = useFontSize();
-  const replyDetail = useReplyDetail();
   const railNav = useRailNav();
 
   const railEntryLabel = (id: RailNavEntryId) => tLayout(`activityRail.${id}`);
@@ -93,23 +90,6 @@ export function AppearancePage({ bellOnComplete, onToggleBellOnComplete }: {
               {FONT_SIZES.map(size => (
                 <option key={size} value={size}>
                   {t(`fontSize.${size}`)}
-                </option>
-              ))}
-            </Select>
-          </SettingsRow>
-          <SettingsRow
-            title={t("replyDetail.title")}
-            description={t(`replyDetail.description.${replyDetail}`)}
-          >
-            <Select
-              size="sm"
-              value={replyDetail}
-              wrapperClassName="w-32"
-              onChange={e => setReplyDetail(e.target.value as ReplyDetail)}
-            >
-              {REPLY_DETAIL_LEVELS.map(level => (
-                <option key={level} value={level}>
-                  {t(`replyDetail.${level}`)}
                 </option>
               ))}
             </Select>

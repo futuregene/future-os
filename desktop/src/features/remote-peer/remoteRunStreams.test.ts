@@ -206,6 +206,32 @@ describe("remoteRunStreams", () => {
     expect(streams.replies()[0]!.message.content).toBe("the log");
   });
 
+  /**
+   * A bounded first paint is authoritative about its tail even though it cannot
+   * hide the record's head: replace the projection instead of ingesting it on top
+   * of pushes, and replay frames that arrived after its watermark.
+   */
+  it("replaces a bounded first-paint tail and keeps pushes that raced its read", () => {
+    const streams = new RemoteRunStreams();
+    streams.apply(event("r1", "text_chunk", { text: "后续" }, { idx: 13 }));
+    streams.restore("r1", {
+      events: [
+        { type: "text_chunk", data: JSON.stringify({ text: "开头" }), runId: "r1", idx: 10 },
+        { type: "text_chunk", data: JSON.stringify({ text: "中段" }), runId: "r1", idx: 11 },
+        { type: "text_chunk", data: JSON.stringify({ text: "结尾" }), runId: "r1", idx: 12 },
+      ],
+      watermark: 12,
+      startIdx: 10,
+      completePrefix: false,
+    });
+
+    const [reply] = streams.replies();
+    expect(reply!.fromReplay).toBe(false);
+    expect(reply!.message.content).toBe("开头中段结尾后续");
+    expect(streams.replies()).toHaveLength(1);
+    expect(streams.cursorFor("r1")?.highWater).toBe(13);
+  });
+
   /** Pushes after a rebuild continue it in place, without a second row. */
   it("continues a rebuilt reply with the frames that follow it", () => {
     const streams = new RemoteRunStreams();

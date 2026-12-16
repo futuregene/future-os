@@ -1566,7 +1566,7 @@ export function requestRemotePeer<T = unknown>(
   lane: string,
   isCurrent?: () => boolean,
 ): Promise<T> {
-  if (["get_session_entries", "get_event_content_range", "get_events_since", "get_messages", "get_tool_call_args"].includes(command.type as string))
+  if (["get_session_entries", "get_session_entries_folded", "get_session_exchange_entries", "get_event_content_range", "get_events_since", "get_messages", "get_tool_call_args"].includes(command.type as string))
     return requestNativeRead<T>("remote_peer_request", { desktopId, command, lane }, isCurrent);
   return invokeCommand<T>("remote_peer_request", { desktopId, command, lane });
 }

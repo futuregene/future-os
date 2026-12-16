@@ -676,6 +676,9 @@ describe("RemoteClient connection handoff", () => {
         // the rows it holds and names deletions explicitly — see
         // `applyCatalogDelta` and `tests/catalogDelta.test.ts`.
         "catalog_delta_v1",
+        // Windowed catalogue: the host sends the newest conversations and the
+        // rest come through `list_sessions` with a cursor.
+        "catalog_window_v1",
         // A promise, not a lane: the desktop reads a lapsed beat as a
         // departure, so it is only truthful while `startPresenceBeats` is
         // beating on this connection (see the presence tests below).

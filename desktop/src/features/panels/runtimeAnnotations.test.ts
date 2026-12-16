@@ -25,7 +25,7 @@ function runtimeScript(): string {
 function mountPanel(fetchImpl?: typeof fetch) {
   const dom = new JSDOM(
     "<!doctype html><html><head></head><body><section id=\"card\"><button id=\"go\">Go</button></section></body></html>",
-    { url: "http://127.0.0.1:4321/p/demo/", runScripts: "outside-only" },
+    { url: "http://127.0.0.1:4321/a/demo/", runScripts: "outside-only" },
   );
   // jsdom ships no fetch; the runtime binds it at startup.
   dom.window.fetch = fetchImpl ?? ((() => Promise.reject(new Error("fetch is not used in this test"))) as typeof dom.window.fetch);

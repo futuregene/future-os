@@ -2031,17 +2031,19 @@ function ReadyAppShell({
    * Ask `desktopId` to let this computer drive it, then re-read the machine.
    *
    * One command, two places that send it: the device picker's row and the notice
-   * in a conversation the machine no longer serves. The re-read is not
-   * decoration — the host's own `control` push gets there a poll later at the
-   * latest, but the button that asked sits under a list or a composer that has to
-   * come back the moment the pointer moves, not on the next tick.
+   * in a conversation the machine no longer serves. The re-read starts here so
+   * the list and composer do not wait for the next poll, but it is not awaited:
+   * it reads every connected host's catalogue, each read retried up to three
+   * command timeouts, and the takeover itself has already answered. Holding the
+   * caller's pending state on that would leave the button that asked looking
+   * stuck long after control moved.
    *
    * A refusal is the caller's to report: the host went away, or another device
    * moved first, and neither is this function's to assume.
    */
   async function takeOverRemotePeer(desktopId: string) {
     await takeoverRemotePeer(desktopId);
-    await refreshRemotePeers();
+    void refreshRemotePeers();
   }
 
   // ---- Keyboard shortcuts ---------------------------------------------

@@ -93,7 +93,7 @@
     "archiveGuideAgain": "Show the archive guide again",
     "archivedThreadsActions": "Archived conversation actions",
     "restoreSelected": "Unarchive",
-    "panels": "Panels"
+    "panels": "Apps"
   },
   "appShell": {
     "storeInitFailed": "FutureOS local storage failed to initialize: ",

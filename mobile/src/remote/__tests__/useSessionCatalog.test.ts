@@ -594,7 +594,7 @@ describe("useSessionCatalog", () => {
       await result.current.refreshSessions();
     });
     expect(result.current.sessions).toHaveLength(1);
-    expect(request).toHaveBeenCalledWith({ type: "list_sessions" }, "list");
+    expect(request).toHaveBeenCalledWith({ type: "list_sessions", limit: 50 }, "list");
   });
 
   test("refreshSessions tolerates a missing sessions array", async () => {
@@ -1012,7 +1012,7 @@ describe("useSessionCatalog", () => {
     // an active one keeps what was shelved out of it). So the delete drops its
     // heading and re-reads, rather than guessing from the catalogue's merged
     // `archived` flag.
-    expect(request).toHaveBeenCalledWith({ type: "list_sessions" }, "list");
+    expect(request).toHaveBeenCalledWith({ type: "list_sessions", limit: 50 }, "list");
     // Nothing is dropped locally until that read lands, which is why the rows
     // are still here: a guess would either strand a conversation the desktop
     // kept or keep one it deleted.
@@ -1062,7 +1062,7 @@ describe("useSessionCatalog", () => {
     await act(async () => {
       await result.current.deleteWorkspace("w1");
     });
-    expect(request).toHaveBeenCalledWith({ type: "list_sessions" }, "list");
+    expect(request).toHaveBeenCalledWith({ type: "list_sessions", limit: 50 }, "list");
     expect(result.current.sessions.map(item => item.sessionId)).toEqual(["live", "shelved"]);
   });
 
@@ -1435,7 +1435,7 @@ describe("useSessionCatalog", () => {
     await act(async () => {
       result.current.noteCatalogRevisions({ epoch: "E", sessions: 5, workspaces: 2 });
     });
-    expect(request).toHaveBeenCalledWith({ type: "list_sessions" }, "list");
+    expect(request).toHaveBeenCalledWith({ type: "list_sessions", limit: 50 }, "list");
   });
 
   test("presence revisions are ignored across epochs and drive each domain separately", async () => {
@@ -1459,7 +1459,7 @@ describe("useSessionCatalog", () => {
       result.current.noteCatalogRevisions({ epoch: "E", workspaces: 1 });
     });
     expect(request).toHaveBeenCalledWith({ type: "list_workspaces" }, "list");
-    expect(request).not.toHaveBeenCalledWith({ type: "list_sessions" }, "list");
+    expect(request).not.toHaveBeenCalledWith({ type: "list_sessions", limit: 50 }, "list");
   });
 
   test("a revision beacon with nothing to compare against is ignored", () => {
@@ -1774,7 +1774,7 @@ describe("useSessionCatalog", () => {
       { type: "restore_session", sessionId: "a", threadId: "thread-a" },
       "a",
     );
-    expect(request).toHaveBeenCalledWith({ type: "list_sessions" }, "list");
+    expect(request).toHaveBeenCalledWith({ type: "list_sessions", limit: 50 }, "list");
     expect(request).toHaveBeenCalledWith({ type: "list_workspaces" }, "list");
   });
 
@@ -1823,7 +1823,7 @@ describe("useSessionCatalog", () => {
       await expect(result.current.refreshSessions()).resolves.toBeUndefined();
       await expect(result.current.refreshWorkspaces()).resolves.toBeUndefined();
     });
-    expect(request).toHaveBeenCalledWith({ type: "list_sessions" }, "list");
+    expect(request).toHaveBeenCalledWith({ type: "list_sessions", limit: 50 }, "list");
     expect(request).toHaveBeenCalledWith({ type: "list_workspaces" }, "list");
   });
 });

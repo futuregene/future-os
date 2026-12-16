@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="zh" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>扫雷</title>
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <header class="top">
+    <div class="identity">
+      <h1>扫雷</h1>
+      <p id="subtitle">中级 · 16 × 16 · 40 颗雷</p>
+    </div>
+    <nav class="levels" id="levels" aria-label="难度">
+      <button type="button" class="level" data-level="beginner">
+        <span class="lv-name">初级</span>
+        <span class="lv-meta">9×9 · 10 雷</span>
+        <span class="lv-best" data-best="beginner">最佳 —</span>
+      </button>
+      <button type="button" class="level" data-level="intermediate">
+        <span class="lv-name">中级</span>
+        <span class="lv-meta">16×16 · 40 雷</span>
+        <span class="lv-best" data-best="intermediate">最佳 —</span>
+      </button>
+      <button type="button" class="level" data-level="expert">
+        <span class="lv-name">高级</span>
+        <span class="lv-meta">30×16 · 99 雷</span>
+        <span class="lv-best" data-best="expert">最佳 —</span>
+      </button>
+    </nav>
+  </header>
+
+  <main class="game">
+    <div class="hud">
+      <div class="counter" title="剩余雷数">
+        <svg class="hud-icon" viewBox="0 0 24 24" aria-hidden="true">
+          <g stroke="currentColor" stroke-width="2" stroke-linecap="round">
+            <path d="M12 2v4M12 18v4M2 12h4M18 12h4M5 5l2.8 2.8M16.2 16.2L19 19M19 5l-2.8 2.8M7.8 16.2L5 19"/>
+          </g>
+          <circle cx="12" cy="12" r="5" fill="currentColor"/>
+        </svg>
+        <span class="digits" id="mine-count">040</span>
+      </div>
+
+      <button type="button" class="reset" id="reset" data-face="playing" aria-label="重新开始" title="重新开始">
+        <svg class="face" viewBox="0 0 24 24" aria-hidden="true">
+          <circle cx="12" cy="12" r="9.5" class="face-head"/>
+          <circle cx="8.6" cy="10" r="1.15" class="face-eye"/>
+          <circle cx="15.4" cy="10" r="1.15" class="face-eye"/>
+          <path id="face-mouth" class="face-mouth" d="M8 14.5 Q12 18.5 16 14.5"/>
+        </svg>
+      </button>
+
+      <div class="counter" title="用时（秒）">
+        <svg class="hud-icon" viewBox="0 0 24 24" aria-hidden="true">
+          <circle cx="12" cy="13" r="8" fill="none" stroke="currentColor" stroke-width="2"/>
+          <path d="M12 9v4.5l3 2M9.5 2.5h5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+        </svg>
+        <span class="digits" id="timer">000</span>
+      </div>
+    </div>
+
+    <div class="board-wrap" id="board-wrap">
+      <div class="board" id="board" role="grid" aria-label="雷区"></div>
+    </div>
+
+    <p class="status" id="status">左键翻开 · 右键插旗 · 双击数字快速展开</p>
+  </main>
+
+  <canvas class="confetti" id="confetti" aria-hidden="true"></canvas>
+
+  <script src="./app.js"></script>
+</body>
+</html>

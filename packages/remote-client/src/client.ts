@@ -66,7 +66,7 @@ export interface RemoteClientCallbacks {
    * from the next presence packet.
    */
   onControl?(control: "active" | "standby"): void;
-  onSessions(sessions: PresenceSession[], version?: SnapshotVersion): void;
+  onSessions(sessions: PresenceSession[], version?: SnapshotVersion, window?: { nextCursor?: string | null; totalRoots?: number | null }): void;
   /**
    * A row-level catalogue packet, for a connection that declared
    * `catalog_delta_v1`.
@@ -1215,6 +1215,9 @@ export class RemoteClient {
           rows?: PresenceSession[];
           removed?: string[];
           workspaces?: CatalogWorkspace[];
+          windowed?: boolean;
+          nextCursor?: string | null;
+          totalRoots?: number | null;
         }>(message.data);
         // One subject, two shapes: a delta names `rows`, a snapshot names
         // `sessions`. Routing on the shape (never on a flag this client might
@@ -1227,9 +1230,23 @@ export class RemoteClient {
             removed: data.removed ?? [],
             ...(data.workspaces ? { workspaces: data.workspaces } : {}),
             ...(data.version ? { version: data.version } : {}),
+            ...(data.nextCursor !== undefined || data.totalRoots !== undefined
+              ? {
+                  nextCursor: data.nextCursor ?? null,
+                  totalRoots: data.totalRoots ?? null,
+                }
+              : {}),
           });
         } else {
-          this.callbacks.onSessions(data.sessions ?? [], data.version);
+          const sessionsWindow = data.windowed
+            || data.nextCursor !== undefined || data.totalRoots !== undefined
+            ? { nextCursor: data.nextCursor ?? null, totalRoots: data.totalRoots ?? null }
+            : undefined;
+          if (sessionsWindow) {
+            this.callbacks.onSessions(data.sessions ?? [], data.version, sessionsWindow);
+          } else {
+            this.callbacks.onSessions(data.sessions ?? [], data.version);
+          }
         }
       } else if (suffix === "activity") {
         // Never routed through `onSessions`: that path reads its list as the
@@ -1768,6 +1785,10 @@ export class RemoteClient {
       // old to know the capability keeps sending whole snapshots, byte for byte
       // as before — which is why the declaration is safe to make unconditionally.
       "catalog_delta_v1",
+      // Windowed catalogue: the host sends the newest conversations and the rest
+      // come through `list_sessions` with a cursor. The phone keeps the cursor,
+      // total root count and pages the reader loads beyond the window.
+      "catalog_window_v1",
       // The promise this client keeps for the rest of the connection: beats
       // while it is here, a goodbye when it leaves. A desktop that knows the
       // capability presumes it gone when the beats lapse; one too old to know

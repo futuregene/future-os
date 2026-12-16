@@ -99,7 +99,7 @@ export interface AppSettings {
    */
   choiceCards: boolean;
   /**
-   * Local panels: the left-rail entry, the `future-panel` skill and the starter
+   * Local panels: the left-rail entry, the `future-app` skill and the starter
    * panels. **Off by default** — turning it on installs the skill and the
    * starter panels, and checks for a TypeScript runtime.
    */

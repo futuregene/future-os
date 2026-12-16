@@ -1,28 +1,52 @@
 #!/usr/bin/env bash
-# Install the built macOS Computer Use helper into the stable per-user location
-# both the CLI and the desktop app launch from:
-#   ~/Library/Application Support/FutureOS/Helpers/FutureOS Computer Use.app
+# Install the built Computer Use helper into the stable per-user location the
+# CLI and desktop app launch from.
+#
+#   macOS:   ~/Library/Application Support/FutureOS/Helpers/FutureOS Computer Use.app
+#   Linux:   ~/.local/libexec/futureos/future-computer-use-helper
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-APP_NAME="FutureOS Computer Use"
-SRC="${FUTURE_COMPUTER_USE_HELPER_SRC:-$ROOT/target/computer-use/$APP_NAME.app}"
-DEST_DIR="${FUTURE_COMPUTER_USE_HELPER_DIR:-$HOME/Library/Application Support/FutureOS/Helpers}"
-DEST="$DEST_DIR/$APP_NAME.app"
+OS_NAME="$(uname -s)"
 
-if [[ "$(uname -s)" != "Darwin" ]]; then
-  echo "install-computer-use-helper: macOS only" >&2
-  exit 1
-fi
-if [[ ! -d "$SRC" ]]; then
-  echo "install-computer-use-helper: helper not built at $SRC" >&2
-  exit 1
+if [[ "$OS_NAME" == "Darwin" ]]; then
+  APP_NAME="FutureOS Computer Use"
+  SRC="${FUTURE_COMPUTER_USE_HELPER_SRC:-$ROOT/target/computer-use/$APP_NAME.app}"
+  DEST_DIR="${FUTURE_COMPUTER_USE_HELPER_DIR:-$HOME/Library/Application Support/FutureOS/Helpers}"
+  DEST="$DEST_DIR/$APP_NAME.app"
+
+  if [[ ! -d "$SRC" ]]; then
+    echo "install-computer-use-helper: helper not built at $SRC" >&2
+    exit 1
+  fi
+
+  mkdir -p "$DEST_DIR"
+  rm -rf "$DEST"
+  # `cp -R` over a fresh destination is fine; the TCC identity is the signed
+  # bundle id + team/designated requirement, not the inode.
+  cp -R "$SRC" "$DEST"
+  codesign --verify --deep --strict "$DEST"
+  echo "  installed $DEST"
+  exit 0
 fi
 
-mkdir -p "$DEST_DIR"
-rm -rf "$DEST"
-# `cp -R` over a fresh destination is fine; the TCC identity is the signed
-# bundle id + team/designated requirement, not the inode.
-cp -R "$SRC" "$DEST"
-codesign --verify --deep --strict "$DEST"
-echo "  installed $DEST"
+if [[ "$OS_NAME" == "Linux" ]]; then
+  SRC="${FUTURE_COMPUTER_USE_HELPER_SRC:-$ROOT/target/computer-use-helper/release/future-computer-use-helper}"
+  DEST_DIR="${FUTURE_COMPUTER_USE_HELPER_DIR:-$HOME/.local/libexec/futureos}"
+  DEST="$DEST_DIR/future-computer-use-helper"
+
+  if [[ ! -f "$SRC" ]]; then
+    echo "install-computer-use-helper: helper not built at $SRC" >&2
+    exit 1
+  fi
+
+  mkdir -p "$DEST_DIR"
+  rm -f "$DEST"
+  cp "$SRC" "$DEST"
+  chmod 755 "$DEST"
+  echo "  installed $DEST"
+  exit 0
+fi
+
+echo "install-computer-use-helper: unsupported host OS: $OS_NAME (use install-computer-use-helper.mjs on Windows)" >&2
+exit 1

@@ -20,7 +20,7 @@ pub const DEFAULT_PANELS: &[DefaultPanel] = &[
     DefaultPanel {
         id: "system-monitor",
         files: &[
-            ("panel.json", include_str!("system-monitor/panel.json")),
+            ("app.json", include_str!("system-monitor/app.json")),
             ("server.ts", include_str!("system-monitor/server.ts")),
             ("index.html", include_str!("system-monitor/index.html")),
             ("app.js", include_str!("system-monitor/app.js")),
@@ -30,11 +30,31 @@ pub const DEFAULT_PANELS: &[DefaultPanel] = &[
     DefaultPanel {
         id: "token-usage",
         files: &[
-            ("panel.json", include_str!("token-usage/panel.json")),
+            ("app.json", include_str!("token-usage/app.json")),
             ("server.ts", include_str!("token-usage/server.ts")),
             ("index.html", include_str!("token-usage/index.html")),
             ("app.js", include_str!("token-usage/app.js")),
             ("style.css", include_str!("token-usage/style.css")),
+        ],
+    },
+    DefaultPanel {
+        id: "minesweeper",
+        files: &[
+            ("app.json", include_str!("minesweeper/app.json")),
+            ("server.ts", include_str!("minesweeper/server.ts")),
+            ("index.html", include_str!("minesweeper/index.html")),
+            ("app.js", include_str!("minesweeper/app.js")),
+            ("style.css", include_str!("minesweeper/style.css")),
+        ],
+    },
+    DefaultPanel {
+        id: "daily-toolkit",
+        files: &[
+            ("app.json", include_str!("daily-toolkit/app.json")),
+            ("server.ts", include_str!("daily-toolkit/server.ts")),
+            ("index.html", include_str!("daily-toolkit/index.html")),
+            ("app.js", include_str!("daily-toolkit/app.js")),
+            ("style.css", include_str!("daily-toolkit/style.css")),
         ],
     },
 ];
@@ -87,7 +107,7 @@ pub fn installed(root: &Path) -> Vec<String> {
         .iter()
         .filter(|panel| {
             manifest::panel_dir(root, panel.id)
-                .join("panel.json")
+                .join("app.json")
                 .is_file()
         })
         .map(|panel| panel.id.to_string())

@@ -117,6 +117,20 @@ export interface PreviewSyncStall {
   since: number;
 }
 
+/**
+ * Server-side fold summary carried by a first-paint history page: this reply is
+ * represented by its final answer only, and the process rows in
+ * `startOrdinal..endOrdinal` are fetched when the reader opens them.
+ */
+export interface HistoryFold {
+  startOrdinal: number;
+  endOrdinal: number;
+  toolCalls: number;
+  thinking: number;
+  failed?: boolean;
+  hasProcess?: boolean;
+}
+
 export interface AgentMessage {
   id: string;
   /** Canonical persisted Agent journal identity; never replaced by optimistic UI ids. */
@@ -172,6 +186,8 @@ export interface AgentMessage {
   inputTokens?: number | null;
   /** Cache-read tokens of the run (discounted subset of inputTokens). */
   cacheReadTokens?: number | null;
+  /** Folded first-paint reply: process is lazy-loaded from this ordinal range. */
+  historyFold?: HistoryFold;
   /** The reply was interrupted by the user (its run was cancelled mid-stream). */
   stopped?: boolean;
   /**

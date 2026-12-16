@@ -6,10 +6,10 @@
 //! P2 (remote/gRPC commands).
 
 pub mod account;
+pub mod app;
 pub mod archive;
 pub mod auth;
 pub mod browser_tools;
-pub mod computer_use;
 pub mod configure;
 pub mod data;
 pub mod desktop;
@@ -23,7 +23,6 @@ pub mod mcp_http;
 pub mod mcp_servers;
 pub mod model_settings;
 pub mod models;
-pub mod panel;
 pub mod pin;
 pub mod remote;
 pub mod remote_peers;

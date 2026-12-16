@@ -1,11 +1,12 @@
 import type { AgentMessage, ContentPage, SessionEntry } from "@future-os/thread-projection";
 import type { RemotePeerEvent } from "./remotePeerClient";
 import type { RemoteLiveReply } from "./remoteRunStreams";
-import { copyEventPayload, createContentEventLane, entriesToMessages, eventPayload, HISTORY_PAGE_USER_EXCHANGES, HISTORY_TAIL_CURSOR } from "@future-os/thread-projection";
+import { copyEventPayload, createContentEventLane, entriesToMessages, eventPayload, HISTORY_TAIL_CURSOR } from "@future-os/thread-projection";
 import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { forgetRemoteLaneWarnings, warnRemoteLane } from "./remoteLaneWarnings";
 import { requestRemotePeer } from "./remotePeerClient";
+import { forgetRemoteProcesses, requestRemoteHistoryPage } from "./remoteProcess";
 import { forgetRemoteReasonings } from "./remoteReasoning";
 import { fetchRunReplay, replayTailCovers, replayUnsupported } from "./remoteRunReplay";
 import { RemoteRunStreams } from "./remoteRunStreams";
@@ -241,12 +242,6 @@ export interface RemoteSessionStateReading {
    * answer — which is what an empty object would look like.
    */
   state: RemoteSessionState | null;
-}
-
-interface EntriesPage {
-  entries?: unknown[];
-  hasMore?: boolean;
-  nextOffset?: number;
 }
 
 /**
@@ -528,13 +523,15 @@ export function useRemoteTimeline(
       // `nextOffset` for a scrolled-up one. The host counts user exchanges, so
       // a cursor it produced is the only valid one — and the tail cursor is the
       // only value that means "not a scrolled-up read" to it.
-      const before = side === "older" ? cursorRef.current : HISTORY_TAIL_CURSOR;
-      const page = await requestRemotePeer<EntriesPage>(desktop, {
-        type: "get_session_entries",
-        sessionId: session,
-        limit: HISTORY_PAGE_USER_EXCHANGES,
-        ...(before !== null && before !== undefined ? { before } : {}),
-      }, session, () => epoch === epochRef.current);
+      const before = side === "older" && cursorRef.current !== null && cursorRef.current !== undefined
+        ? cursorRef.current
+        : HISTORY_TAIL_CURSOR;
+      const page = await requestRemoteHistoryPage(
+        desktop,
+        session,
+        before,
+        () => epoch === epochRef.current,
+      );
       if (epoch !== epochRef.current)
         return [];
       const parsed = normaliseEntries(page?.entries);
@@ -775,6 +772,7 @@ export function useRemoteTimeline(
     return () => {
       forgetRemoteToolTargets(desktopId, sessionId);
       forgetRemoteReasonings(desktopId, sessionId);
+      forgetRemoteProcesses(desktopId, sessionId);
     };
   }, [enabled, desktopId, sessionId, readPage, reconcileActiveRun, applyInFlightRun]);
 

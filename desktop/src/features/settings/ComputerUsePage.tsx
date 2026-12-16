@@ -1,3 +1,5 @@
+// Dormant implementation for the hidden Computer Use page: intentionally not
+// imported, routed, or indexed in Settings while the product gate is off.
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "../../components/ui/Button";
@@ -13,6 +15,7 @@ interface ComputerUsePermissions {
 interface ComputerUseStatus {
   enabled: boolean;
   platformSupported: boolean;
+  permissionsRequired?: boolean;
   helperInstalled: boolean;
   helperPath: string;
   socketPath: string;
@@ -25,9 +28,10 @@ interface ComputerUseStatus {
 
 /**
  * The Computer Use switch: off by default, and when on reports the helper,
- * the two macOS permissions and the live frontmost app. The Agent owns the
- * setting (`computerUse.enabled`); this page only drives the sessionless RPCs
- * so every client and the CLI read the same switch.
+ * OS permission state (Screen Recording / Accessibility on macOS) and the
+ * live frontmost app. The Agent owns the setting (`computerUse.enabled`);
+ * this page only drives the sessionless RPCs so every client and the CLI read
+ * the same switch.
  */
 export function ComputerUsePage() {
   const { t } = useTranslation("settings");
@@ -66,6 +70,10 @@ export function ComputerUsePage() {
   const enabled = status?.enabled ?? false;
   const permissions = status?.permissions ?? { screenRecording: false, accessibility: false };
   const unsupported = status !== null && !status.platformSupported;
+  // Older agents did not send this field; keep the macOS-style permission
+  // section as the fallback, and hide it only when the agent says this
+  // platform needs no per-process grants.
+  const permissionsRequired = status?.permissionsRequired ?? true;
 
   return (
     <div className="space-y-6">
@@ -90,6 +98,7 @@ export function ComputerUsePage() {
                     next
                     && updated.enabled
                     && updated.platformSupported
+                    && updated.permissionsRequired
                     && updated.helperInstalled
                     && (!updated.permissions.screenRecording || !updated.permissions.accessibility)
                   ) {
@@ -133,58 +142,62 @@ export function ComputerUsePage() {
       {status !== null && status.platformSupported && enabled
         ? (
             <>
-              <SettingsSection
-                title={t("computerUse.permissionsTitle")}
-                description={t("computerUse.permissionsDescription")}
-              >
-                <SettingsList>
-                  <SettingsRow
-                    title={t("computerUse.screenRecording")}
-                    description={permissions.screenRecording ? t("computerUse.granted") : t("computerUse.notGranted")}
-                  >
-                    <Button
-                      disabled={busy}
-                      onClick={() => {
-                        void run(() => invokeCommand<ComputerUseStatus>("open_computer_use_settings", { pane: "screen_recording" }).then(() => invokeCommand<ComputerUseStatus>("get_computer_use_status")));
-                      }}
-                      size="xs"
-                      variant="secondary"
+              {permissionsRequired
+                ? (
+                    <SettingsSection
+                      title={t("computerUse.permissionsTitle")}
+                      description={t("computerUse.permissionsDescription")}
                     >
-                      {t("computerUse.openSettings")}
-                    </Button>
-                  </SettingsRow>
-                  <SettingsRow
-                    title={t("computerUse.accessibility")}
-                    description={permissions.accessibility ? t("computerUse.granted") : t("computerUse.notGranted")}
-                  >
-                    <Button
-                      disabled={busy}
-                      onClick={() => {
-                        void run(() => invokeCommand<ComputerUseStatus>("open_computer_use_settings", { pane: "accessibility" }).then(() => invokeCommand<ComputerUseStatus>("get_computer_use_status")));
-                      }}
-                      size="xs"
-                      variant="secondary"
-                    >
-                      {t("computerUse.openSettings")}
-                    </Button>
-                  </SettingsRow>
-                  <SettingsRow
-                    title={t("computerUse.requestPermissions")}
-                    description={t("computerUse.requestPermissionsDescription")}
-                  >
-                    <Button
-                      disabled={busy}
-                      onClick={() => {
-                        void run(() => invokeCommand<ComputerUseStatus>("request_computer_use_permissions"));
-                      }}
-                      size="xs"
-                      variant="secondary"
-                    >
-                      {busy ? t("computerUse.requesting") : t("computerUse.permissionRequest")}
-                    </Button>
-                  </SettingsRow>
-                </SettingsList>
-              </SettingsSection>
+                      <SettingsList>
+                        <SettingsRow
+                          title={t("computerUse.screenRecording")}
+                          description={permissions.screenRecording ? t("computerUse.granted") : t("computerUse.notGranted")}
+                        >
+                          <Button
+                            disabled={busy}
+                            onClick={() => {
+                              void run(() => invokeCommand<ComputerUseStatus>("open_computer_use_settings", { pane: "screen_recording" }).then(() => invokeCommand<ComputerUseStatus>("get_computer_use_status")));
+                            }}
+                            size="xs"
+                            variant="secondary"
+                          >
+                            {t("computerUse.openSettings")}
+                          </Button>
+                        </SettingsRow>
+                        <SettingsRow
+                          title={t("computerUse.accessibility")}
+                          description={permissions.accessibility ? t("computerUse.granted") : t("computerUse.notGranted")}
+                        >
+                          <Button
+                            disabled={busy}
+                            onClick={() => {
+                              void run(() => invokeCommand<ComputerUseStatus>("open_computer_use_settings", { pane: "accessibility" }).then(() => invokeCommand<ComputerUseStatus>("get_computer_use_status")));
+                            }}
+                            size="xs"
+                            variant="secondary"
+                          >
+                            {t("computerUse.openSettings")}
+                          </Button>
+                        </SettingsRow>
+                        <SettingsRow
+                          title={t("computerUse.requestPermissions")}
+                          description={t("computerUse.requestPermissionsDescription")}
+                        >
+                          <Button
+                            disabled={busy}
+                            onClick={() => {
+                              void run(() => invokeCommand<ComputerUseStatus>("request_computer_use_permissions"));
+                            }}
+                            size="xs"
+                            variant="secondary"
+                          >
+                            {busy ? t("computerUse.requesting") : t("computerUse.permissionRequest")}
+                          </Button>
+                        </SettingsRow>
+                      </SettingsList>
+                    </SettingsSection>
+                  )
+                : null}
 
               <SettingsSection
                 title={t("computerUse.statusTitle")}
@@ -204,12 +217,13 @@ export function ComputerUsePage() {
                     </span>
                   </SettingsRow>
                   <SettingsRow
+                    stacked
                     title={t("computerUse.running")}
                     description={status.running
                       ? `${t("computerUse.runningValue")}${status.helperVersion ? ` · v${status.helperVersion}` : ""}`
                       : t("computerUse.notRunning")}
                   >
-                    <span className="text-xs text-ink-muted">{status.socketPath}</span>
+                    <span className="min-w-0 break-all text-xs text-ink-muted">{status.socketPath}</span>
                   </SettingsRow>
                   {status.frontmost?.app
                     ? (

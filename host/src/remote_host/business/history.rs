@@ -1,3 +1,7 @@
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
 use future_remote_protocol::IncomingCmd;
 use future_remote_server::services::ReplySink;
 use serde_json::{json, Value};
@@ -11,6 +15,44 @@ use super::{
 /// conversation with `Number.MAX_SAFE_INTEGER`; anything at or above it is a
 /// first paint, and anything below it is a scrolled-up page.
 const NEWEST_PAGE_CURSOR: i64 = 9_007_199_254_740_991;
+
+/// A long active run's snapshot is unavailable (too large) for as long as it
+/// keeps growing. Remember that answer briefly so every first-paint retry does
+/// not pay for the same failed snapshot probe before reading the tail.
+const SNAPSHOT_PROBE_TTL: Duration = Duration::from_secs(60);
+const SNAPSHOT_PROBE_CAP: usize = 64;
+
+fn unavailable_snapshots() -> &'static Mutex<HashMap<String, Instant>> {
+    static UNAVAILABLE: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
+    UNAVAILABLE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn snapshot_probe_recently_failed(key: &str) -> bool {
+    let Ok(map) = unavailable_snapshots().lock() else {
+        return false;
+    };
+    map.get(key)
+        .is_some_and(|at| at.elapsed() < SNAPSHOT_PROBE_TTL)
+}
+
+fn remember_snapshot_unavailable(key: &str) {
+    let Ok(mut map) = unavailable_snapshots().lock() else {
+        return;
+    };
+    map.retain(|_, at| at.elapsed() < SNAPSHOT_PROBE_TTL);
+    if map.len() >= SNAPSHOT_PROBE_CAP && !map.contains_key(key) {
+        if let Some(oldest) = map.keys().next().cloned() {
+            map.remove(&oldest);
+        }
+    }
+    map.insert(key.to_string(), Instant::now());
+}
+
+fn clear_snapshot_unavailable(key: &str) {
+    if let Ok(mut map) = unavailable_snapshots().lock() {
+        map.remove(key);
+    }
+}
 
 fn is_newest_page(before: Option<i64>) -> bool {
     // An absent cursor is the forward-paging path, which carries its own bounds.
@@ -101,8 +143,119 @@ fn trim_replay_head(page: &mut Value, budget: usize) -> Option<i64> {
     });
     if dropped > 0 {
         page["skippedEvents"] = json!(dropped);
+        // `rawEvents` describes the feed from its first delivered event. A
+        // raw-counted page (one carrying `content_key` events) was counted
+        // before this trim; keep its count aligned with the new start or the
+        // client's `since + rawEvents == watermark` proof rejects the page.
+        if let Some(raw) = page.get("rawEvents").and_then(Value::as_i64) {
+            page["rawEvents"] = json!((raw - dropped as i64).max(0));
+        }
     }
     first
+}
+
+/// Read one exchange-expansion page, reassembling an oversized row from the
+/// Agent's UTF-8 fragments before returning it to the remote client. The
+/// ordinary history reader does this inside `future_rpc::history::read_page`;
+/// expansion returns a different page shape, so it needs the same contract
+/// locally or a >2 MB row would look like an empty page.
+async fn read_exchange_page(
+    session_id: String,
+    start: i64,
+    end: i64,
+    limit: i64,
+) -> Result<Value, String> {
+    use sha2::{Digest, Sha256};
+    let mut fragment_offset = None;
+    let first = crate::agent_bridge::get_session_exchange_entries(
+        session_id.clone(),
+        start,
+        end,
+        limit,
+        fragment_offset,
+    )
+    .await
+    .map_err(|error| error.to_string())?;
+    let Some(first_fragment) = first.get("fragment").cloned() else {
+        return Ok(first);
+    };
+    let total_bytes = first_fragment["totalBytes"]
+        .as_i64()
+        .ok_or("invalid initial history fragment")?;
+    let sha256 = first_fragment["sha256"]
+        .as_str()
+        .ok_or("invalid initial history fragment")?
+        .to_owned();
+    let entry_id = first_fragment["entryId"].clone();
+    let ordinal = first_fragment["ordinal"]
+        .as_i64()
+        .ok_or("invalid initial history fragment")?;
+    if first_fragment["offset"].as_i64() != Some(0)
+        || first["entries"]
+            .as_array()
+            .is_some_and(|entries| !entries.is_empty())
+    {
+        return Err("invalid initial history fragment".into());
+    }
+    let mut assembled = first_fragment["json"]
+        .as_str()
+        .ok_or("invalid initial history fragment")?
+        .to_owned();
+    if assembled.is_empty() || assembled.len() as i64 > total_bytes {
+        return Err("invalid history fragment size".into());
+    }
+    let mut page = first;
+    while (assembled.len() as i64) < total_bytes {
+        fragment_offset = Some(assembled.len() as i64);
+        let continuation = crate::agent_bridge::get_session_exchange_entries(
+            session_id.clone(),
+            start,
+            end,
+            limit,
+            fragment_offset,
+        )
+        .await
+        .map_err(|error| error.to_string())?;
+        let fragment = continuation
+            .get("fragment")
+            .ok_or("history changed during fragmented read")?;
+        let piece = fragment["json"]
+            .as_str()
+            .ok_or("history changed during fragmented read")?;
+        if continuation["entries"]
+            .as_array()
+            .is_some_and(|entries| !entries.is_empty())
+            || piece.is_empty()
+            || fragment["offset"].as_i64() != Some(assembled.len() as i64)
+            || fragment["ordinal"].as_i64() != Some(ordinal)
+            || fragment["entryId"] != entry_id
+            || fragment["totalBytes"].as_i64() != Some(total_bytes)
+            || fragment["sha256"].as_str() != Some(sha256.as_str())
+            || continuation["hasMore"] != page["hasMore"]
+            || continuation["nextOffset"] != page["nextOffset"]
+        {
+            return Err("history changed during fragmented read".into());
+        }
+        assembled.push_str(piece);
+        if assembled.len() as i64 > total_bytes {
+            return Err("invalid history fragment size".into());
+        }
+    }
+    if format!("{:x}", Sha256::digest(assembled.as_bytes())) != sha256 {
+        return Err("history fragment checksum mismatch".into());
+    }
+    let entry: Value = serde_json::from_str(&assembled)
+        .map_err(|error| format!("invalid assembled history entry: {error}"))?;
+    if entry.get("id") != Some(&entry_id) {
+        return Err("history fragment identity mismatch".into());
+    }
+    page["entries"] = json!([entry]);
+    // Expansion is forward paging: the reassembled row is consumed, so the
+    // cursor advances past its ordinal even though the command carries `before`
+    // as the range's exclusive end.
+    page["nextOffset"] = json!(ordinal + 1);
+    page.as_object_mut().map(|object| object.remove("fragment"));
+    Ok(page)
 }
 
 pub(super) async fn execute(cmd: &IncomingCmd, sink: &dyn ReplySink) {
@@ -205,6 +358,33 @@ pub(super) async fn execute(cmd: &IncomingCmd, sink: &dyn ReplySink) {
                 }
             }
             reply(sink, true, value, None).await;
+        }
+        "get_session_entries_folded" => {
+            let limit = if cmd.limit > 0 { cmd.limit } else { 3 };
+            let before = cmd.before.unwrap_or(NEWEST_PAGE_CURSOR);
+            match crate::agent_bridge::get_session_entries_folded(
+                cmd.session_id.clone(),
+                before,
+                limit,
+            )
+            .await
+            {
+                Ok(data) => reply(sink, true, data, None).await,
+                Err(error) => reply(sink, false, Value::Null, Some(&error.to_string())).await,
+            }
+        }
+        "get_session_exchange_entries" => {
+            if cmd.session_id.is_empty() {
+                reply(sink, false, Value::Null, Some("sessionId is required")).await;
+                return;
+            }
+            let start = cmd.offset.max(0);
+            let end = cmd.before.unwrap_or(start).max(start);
+            let limit = if cmd.limit > 0 { cmd.limit } else { 200 };
+            match read_exchange_page(cmd.session_id.clone(), start, end, limit).await {
+                Ok(data) => reply(sink, true, data, None).await,
+                Err(error) => reply(sink, false, Value::Null, Some(&error)).await,
+            }
         }
         "get_session_entries" => {
             let offset = cmd.offset.max(0) as usize;
@@ -413,19 +593,22 @@ pub(super) async fn execute(cmd: &IncomingCmd, sink: &dyn ReplySink) {
             }
         }
         "get_events_since" => {
+            let snapshot_key = format!("{}\0{}", cmd.session_id, cmd.run_id);
             if cmd.prefer_snapshot
                 && cmd.chunked_read
                 && cmd.since_idx == -1
                 && cmd.offset == 0
                 && cmd.replay_until_idx.is_none()
+                && !snapshot_probe_recently_failed(&snapshot_key)
             {
-                match crate::agent_bridge::get_run_snapshot(
+                match crate::agent_bridge::get_run_snapshot_probe(
                     cmd.session_id.clone(),
                     cmd.run_id.clone(),
                 )
                 .await
                 {
-                    Ok(Some(snapshot)) => {
+                    Ok(crate::agent_bridge::RunSnapshotProbe::Snapshot(snapshot)) => {
+                        clear_snapshot_unavailable(&snapshot_key);
                         // The snapshot's folded events are the same reasoning and
                         // tool-argument content again, in a shape both sides
                         // validate for length and ordering — so its events keep
@@ -438,7 +621,12 @@ pub(super) async fn execute(cmd: &IncomingCmd, sink: &dyn ReplySink) {
                         reply(sink, true, snapshot, None).await;
                         return;
                     }
-                    Ok(None) => {}
+                    Ok(crate::agent_bridge::RunSnapshotProbe::Unavailable) => {
+                        remember_snapshot_unavailable(&snapshot_key);
+                    }
+                    // A legacy Agent predates the command altogether: it keeps
+                    // the raw replay path without caching the unsupported probe.
+                    Ok(crate::agent_bridge::RunSnapshotProbe::Unsupported) => {}
                     Err(error) => {
                         reply(sink, false, Value::Null, Some(&error.to_string())).await;
                         return;
@@ -717,6 +905,28 @@ mod tests {
         assert_eq!(page["events"][1]["idx"], json!(10));
         assert_eq!(page["skippedEvents"], json!(2));
         assert_eq!(start, Some(9));
+    }
+
+    /// A page that already carries a raw-event count (because it has
+    /// `content_key` events) must adjust that count when the byte budget drops
+    /// its head: the client proves `startIdx - 1 + rawEvents == watermark`.
+    #[test]
+    fn trimming_head_keeps_a_preexisting_raw_event_count_aligned() {
+        let mut page = json!({
+            "events": [event(7, 200), event(8, 200), event(9, 200), event(10, 200)],
+            "rawEvents": 4,
+        });
+        let budget = event_bytes(&event(0, 200)) * 2 + event_bytes(&event(0, 200)) / 2;
+
+        let start = trim_replay_head(&mut page, budget);
+
+        assert_eq!(start, Some(9));
+        assert_eq!(page["skippedEvents"], json!(2));
+        assert_eq!(
+            page["rawEvents"],
+            json!(2),
+            "only the surviving range is counted"
+        );
     }
 
     /// A page that already fits is handed back untouched — no trimming, and no

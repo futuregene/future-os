@@ -76,7 +76,7 @@ it("keeps the completion bell with this machine's own preferences", async () => 
       "Show Models",
       "Show Skills",
       "Show Scheduled tasks",
-      "Show Panels",
+      "Show Apps",
       "Show Remote",
       "Completion bell",
     ]);

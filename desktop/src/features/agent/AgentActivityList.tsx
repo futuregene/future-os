@@ -86,8 +86,8 @@ function missingCalls(item: AgentActivityItem): { runId: string | null; toolCall
  * opens on one page rather than on one request per call it happens to contain.
  *
  * A host that cannot answer leaves the row as it is: the label is still the truth
- * about the call, and the fetch behind `resolveTarget` remembers a failure rather
- * than asking again on every render or every re-open.
+ * about the call, and the fetch behind `resolveTarget` caches only a real target,
+ * so a row opened again after a failed or empty read asks once more.
  */
 function useActivityTarget(input: {
   enabled: boolean;
@@ -288,7 +288,10 @@ function AgentActivityChildren({
     <div className="flex flex-col gap-1 pl-6">
       {items.map((child) => {
         const target = shownTarget(child, child.toolCallId ? found.get(child.toolCallId) ?? null : null);
-        const shown = target ? relativizeTarget(child.kind, target, workspacePath) : "";
+        // A child with no target still has to read as something: without the
+        // fallback the opened burst shows a blank row that looks like a failed
+        // render rather than a call whose command the host did not return.
+        const shown = target ? relativizeTarget(child.kind, target, workspacePath) : labelForActivity(child);
         return (
           <div
             className="flex min-w-0 items-baseline gap-2 text-ink-soft"

@@ -15,6 +15,13 @@ export const HISTORY_PAGE_TIMEOUT_MS = 30_000;
 // Re-exported here so this module stays the phone's one history-paging entry.
 export { HISTORY_PAGE_USER_EXCHANGES, HISTORY_TAIL_CURSOR };
 
+/** Whether a failed folded read should retry the legacy full page (an older host
+ * that does not know the folded command, or a non-canonical session). */
+export function foldedPageUnsupported(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return message.includes("Unsupported command") || message.includes("history_folding_unsupported");
+}
+
 export async function readHistoryPage(
   client: RemoteClient,
   sessionId: string,
@@ -22,6 +29,19 @@ export async function readHistoryPage(
   isCurrent: () => boolean,
   untrimmed = false,
 ): Promise<EntriesData> {
+  if (!untrimmed) {
+    try {
+      const folded = await requestReadPage<EntriesData>(client, {
+        type: "get_session_entries_folded",
+        sessionId,
+        before,
+        limit: HISTORY_PAGE_USER_EXCHANGES,
+      }, sessionId, isCurrent);
+      if (Array.isArray(folded.data?.entries)) return folded.data;
+    } catch (error) {
+      if (!foldedPageUnsupported(error)) throw error;
+    }
+  }
   const response = await requestReadPage<EntriesData>(client, {
     type: "get_session_entries", sessionId, before, limit: HISTORY_PAGE_USER_EXCHANGES,
     // The bridge's byte-budget trim sheds whole oldest exchanges from a
@@ -30,6 +50,20 @@ export async function readHistoryPage(
     ...(untrimmed ? { untrimmed: true } : {}),
   }, sessionId, isCurrent);
   return response.data;
+}
+
+/** Whether a page ends flush with the requested cursor. Server-folded pages
+ * report an explicit exclusive `endOffset` because their rows are condensed
+ * rather than contiguous display rows. */
+export function pageEndsAt(
+  page: EntriesData,
+  start: number,
+  entriesLength: number,
+  cursor: number,
+): boolean {
+  return typeof page.endOffset === "number"
+    ? page.endOffset === cursor
+    : start + entriesLength === cursor;
 }
 
 export type HistoryPagingState = NonNullable<TimelineState["historyWindow"]> & { loading: boolean; };
@@ -216,4 +250,37 @@ export function diagnosticError(error: unknown): {
     };
   }
   return { message: String(error) };
+}
+
+
+/** Fetch the complete display-row range of one exchange (the lazy expansion of
+ * a folded first-paint reply). Pages are bounded server-side; this follows
+ * `nextOffset` until `endOrdinal` is reached. */
+export async function readExchangeEntries(
+  client: RemoteClient,
+  sessionId: string,
+  startOrdinal: number,
+  endOrdinal: number,
+  isCurrent: () => boolean,
+): Promise<import("../types").HistoryEntry[]> {
+  const entries: import("../types").HistoryEntry[] = [];
+  let cursor = startOrdinal;
+  let pages = 0;
+  while (cursor < endOrdinal && pages < 128) {
+    const response = await requestReadPage<EntriesData>(client, {
+      type: "get_session_exchange_entries",
+      sessionId,
+      offset: cursor,
+      before: endOrdinal,
+      limit: 300,
+    }, sessionId, isCurrent);
+    const rows = response.data?.entries ?? [];
+    entries.push(...rows);
+    const next = response.data?.nextOffset ?? endOrdinal;
+    pages += 1;
+    if (rows.length === 0 || !Number.isSafeInteger(next) || next <= cursor) break;
+    cursor = next;
+    if (response.data?.hasMore !== true && cursor >= endOrdinal) break;
+  }
+  return entries;
 }

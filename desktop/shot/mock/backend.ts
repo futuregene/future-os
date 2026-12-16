@@ -1941,7 +1941,7 @@ const handlers: Record<string, (args: any) => unknown> = {
   panels_move: () => null,
   panels_remove: args => ({
     id: String(args?.id ?? ""),
-    directory: `~/.future/panels/${String(args?.id ?? "")}`,
+    directory: `~/.future/apps/${String(args?.id ?? "")}`,
     workspaceDeleted: true,
     conversationsDeleted: 1,
     tasksDeleted: 0,
@@ -1954,7 +1954,7 @@ const handlers: Record<string, (args: any) => unknown> = {
     interpreter: { kind: "node", program: "/opt/homebrew/bin/node", version: "v26.3.0" },
     error: null,
     server: { url: "http://127.0.0.1:4321", port: 4321 },
-    log: `${HOME}/.future/panels/logs/panel-host.log`,
+    log: `${HOME}/.future/panels/logs/app-host.log`,
   }),
   panels_setup_status: args => panelsSetupStatus(Boolean(args?.enabled)),
   panels_apply_enabled: args => panelsSetupStatus(Boolean(args?.enabled)),

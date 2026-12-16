@@ -40,6 +40,7 @@
 import {
   createStreamEventBatch,
   applyReplayEvents,
+  mergePartialRunReplay,
   dropSupersededCompactionDividers,
   foldLiveCompactionPlaceholdersIntoHistory,
   settleInterruptedStandaloneCompactions,
@@ -876,7 +877,13 @@ export class SyncEngine {
       this.invalidateBaseline(lane);
       throw new Error("replay_run_changed");
     }
-    if (since >= 0 || (result.watermark !== undefined && !result.truncated)) {
+    // A bounded first paint of an in-flight run may start inside the run and
+    // report `startIdx`. Its proven range begins one index before that start,
+    // not at 0; demanding the skipped head here is what trapped the lane in
+    // `retrying` on long runs.
+    const validationSince = result.startIdx !== undefined ? result.startIdx - 1 : since;
+    if (since >= 0 || result.startIdx !== undefined
+      || (result.watermark !== undefined && !result.truncated)) {
       // A tail (and a watermarked full reply) must be contiguous and reach the pinned watermark. Do not
       // advance over a gap or accept a reset journal as an empty successful
       // sync. Preserve the UI, invalidate the baseline, and retry from -1.
@@ -887,7 +894,7 @@ export class SyncEngine {
       // (`rawEvents`) and ordering plus that count take the place of counting
       // arrivals — see `tailCoversRange`.
       const invalid = result.truncated
-        || !tailCoversRange(events, since, result.watermark, result.rawEvents);
+        || !tailCoversRange(events, validationSince, result.watermark, result.rawEvents);
       if (invalid) {
         this.invalidateBaseline(lane);
         throw new Error("replay_prefix_invalid");
@@ -895,10 +902,13 @@ export class SyncEngine {
     }
     if (events.length === 0) return { timeline: base, cursor };
     const completePrefix = result.completePrefix;
-    let next = await applyReplayEvents(since === -1 ? freshRunBase(base, runId) : base, events, {
+    const partialFirstPaint = since === -1 && result.startIdx !== undefined && result.startIdx > 0;
+    let next = await applyReplayEvents(partialFirstPaint ? emptyTimeline() : since === -1 ? freshRunBase(base, runId) : base, events, {
       isCurrent,
       onEvent: ev => advanceCursor(cursor, ev.runId ?? runId, ev.idx ?? -1, completePrefix),
     });
+    if (partialFirstPaint)
+      next = mergePartialRunReplay(base, next, runId);
     const settled = events.some((ev) => ev.type === "agent_end");
     if (result.truncated) next = { ...next, items: upsertTruncationNotice(next.items, runId) };
     // A settled replay overrides the live streaming flag; an empty replay

@@ -26,6 +26,7 @@ import { peerHolderName } from "./peerStatus";
 import { RemoteAttachmentProvider } from "./RemoteAttachmentOrigin";
 import { foldLiveReply, markInFlightReply, stripRunCopies } from "./remoteLiveReplies";
 import { setRemotePeerVisibleSession } from "./remotePeerClient";
+import { fetchRemoteReplyProcess } from "./remoteProcess";
 import { fetchRemoteReasoning } from "./remoteReasoning";
 import { withRemoteRunNotices } from "./remoteRunNotices";
 import { RemoteStandbyNotice } from "./RemoteStandbyNotice";
@@ -314,6 +315,11 @@ export function RemoteConversationView({
   const onResolveReasoning = useCallback(
     (runId: string, index: number, settled?: boolean) =>
       fetchRemoteReasoning({ desktopId, sessionId, runId, index, settled }),
+    [desktopId, sessionId],
+  );
+  const onResolveProcess = useCallback(
+    (startOrdinal: number, endOrdinal: number) =>
+      fetchRemoteReplyProcess({ desktopId, sessionId, startOrdinal, endOrdinal }),
     [desktopId, sessionId],
   );
   const transcript = useMemo(() => withRemoteRunNotices(messages), [messages]);
@@ -644,6 +650,7 @@ The same two layers this app's own conversation uses (`AgentThread`):
                         message={message}
                         resolveActivityTarget={resolveActivityTarget}
                         onResolveReasoning={supportsReasoningFetch ? onResolveReasoning : undefined}
+                        onResolveProcess={onResolveProcess}
                       />
                     </ChoiceCardsProvider>
                   </RemoteAttachmentProvider>

@@ -2,6 +2,7 @@ import type { LucideIcon } from "lucide-react";
 import {
   Activity,
   BarChart3,
+  Bomb,
   BookOpen,
   Boxes,
   Calendar,
@@ -30,10 +31,11 @@ import {
   Timer,
   TrendingUp,
   Wallet,
+  Wrench,
 } from "lucide-react";
 
 /**
- * The icons a panel may name in `panel.json`.
+ * The icons a panel may name in `app.json`.
  *
  * A closed map rather than a dynamic lookup: bundles must stay tree-shakeable,
  * and a manifest written by an agent must never be able to pull an arbitrary
@@ -43,6 +45,7 @@ import {
 export const PANEL_ICONS: Record<string, LucideIcon> = {
   activity: Activity,
   bar: BarChart3,
+  bomb: Bomb,
   book: BookOpen,
   boxes: Boxes,
   calendar: Calendar,
@@ -70,6 +73,7 @@ export const PANEL_ICONS: Record<string, LucideIcon> = {
   timer: Timer,
   trend: TrendingUp,
   wallet: Wallet,
+  wrench: Wrench,
 };
 
 /**

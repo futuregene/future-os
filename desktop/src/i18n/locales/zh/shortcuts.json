@@ -2,20 +2,20 @@
   "categories": {
     "chat": "对话",
     "navigation": "导航",
-    "panels": "面板",
+    "panels": "应用",
     "terminal": "终端",
     "settings": "设置",
     "vibe": "Vibe 面板",
-    "panelview": "面板页面",
+    "panelview": "应用页面",
     "palette": "搜索与帮助"
   },
   "sections": {
     "conversation": "对话",
     "navigation": "导航",
-    "layout": "面板与终端",
+    "layout": "应用与终端",
     "search": "查找与设置",
     "vibe": "Vibe 面板",
-    "panelview": "面板页面"
+    "panelview": "应用页面"
   },
   "commands": {
     "chat": {
@@ -149,11 +149,11 @@
       "settings": "快捷键设置"
     },
     "panels": {
-      "next": "下一个面板",
-      "previous": "上一个面板",
-      "open": "打开选中的面板",
-      "back": "返回面板列表",
-      "fullscreen": "切换面板全屏"
+      "next": "下一个应用",
+      "previous": "上一个应用",
+      "open": "打开选中的应用",
+      "back": "返回应用列表",
+      "fullscreen": "切换应用全屏"
     }
   },
   "page": {

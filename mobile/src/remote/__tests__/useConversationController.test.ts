@@ -277,7 +277,7 @@ describe("session file browsing", () => {
     const h = await mountController({ selected: "session-a", requestRetry: jest.fn().mockResolvedValue({ data: listing }) });
     await expect(current(h).listSessionFiles("/work/sub")).resolves.toEqual(listing);
     expect(h.requestRetry).toHaveBeenCalledWith({
-      type: "list_session_files", sessionId: "session-a", filePath: "/work/sub", chunkedRead: true,
+      type: "list_session_files", sessionId: "session-a", filePath: "/work/sub", limit: 200, chunkedRead: true,
     }, "session-a");
     act(() => h.renderer.unmount());
   });

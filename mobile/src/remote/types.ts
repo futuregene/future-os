@@ -44,6 +44,7 @@ export {
   SessionFileListing,
   GitGraphRow,
   GitGraphListing,
+  GitRepoProbe,
   GitCommitDetail,
   GitCommitRefs,
   DownloadInfo,

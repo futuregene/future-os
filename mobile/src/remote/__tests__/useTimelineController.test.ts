@@ -6,6 +6,9 @@ import { applyStreamEvent, applyStreamEvents, commitAcknowledgedUserMessage, emp
 import type { HistoryEntry, StreamEvent } from "../types";
 import { useTimelineController } from "../useTimelineController";
 
+const isHistoryRead = (type: string): boolean =>
+  type === "get_session_entries" || type === "get_session_entries_folded";
+
 type Options = Parameters<typeof useTimelineController>[0];
 type Result = ReturnType<typeof useTimelineController>;
 
@@ -154,7 +157,7 @@ describe("useTimelineController", () => {
     const events = [evt("agent_start", "{}", "r", 0), evt("text_chunk", '{"text":"prefix"}', "r", 1)];
     request.mockImplementation(async (command: { type: string; sinceIdx?: number }) => ({ data:
       command.type === "get_state" ? { activeRun: { runId: "r" } }
-        : command.type === "get_session_entries" ? { entries: [] }
+        : isHistoryRead(command.type) ? { entries: [] }
           : { events: events.filter(event => event.idx! > (command.sinceIdx ?? -1)) },
     }));
     options.selectedSessionId = "s1";
@@ -282,7 +285,7 @@ describe("useTimelineController", () => {
     request.mockImplementation(async (command: { type: string }) => {
       if (command.type === "get_state")
         return { data: { activeRun: { runId: "r" } } };
-      if (command.type === "get_session_entries")
+      if (isHistoryRead(command.type))
         return { data: { entries: [userEntry("u", "readable history")] } };
       await new Promise((resolve) => setTimeout(resolve, 20_000));
       return { data: { events: [] } };
@@ -795,7 +798,7 @@ describe("useTimelineController", () => {
         before?: number;
         untrimmed?: boolean;
       }) => {
-        if (command.type !== "get_session_entries") return { data: {} };
+        if (!isHistoryRead(command.type)) return { data: {} };
         entryCall += 1;
         const before = Math.min(command.before ?? journal.length, journal.length);
         // The first two entry reads (the open tail and the explicit
@@ -876,7 +879,7 @@ describe("useTimelineController", () => {
         const PAGE_ROWS = 150;
         let entryCalls = 0;
         request.mockImplementation(async (command: { type: string; before?: number }) => {
-          if (command.type !== "get_session_entries") return { data: {} };
+          if (!isHistoryRead(command.type)) return { data: {} };
           entryCalls += 1;
           const before = Math.min(command.before ?? journal.length, journal.length);
           const start = Math.max(0, before - PAGE_ROWS);
@@ -927,7 +930,7 @@ describe("useTimelineController", () => {
         }
         let entryCalls = 0;
         request.mockImplementation(async (command: { type: string; before?: number }) => {
-          if (command.type !== "get_session_entries") return { data: {} };
+          if (!isHistoryRead(command.type)) return { data: {} };
           entryCalls += 1;
           const before = Math.min(command.before ?? journal.length, journal.length);
           const start = Math.max(0, before - (entryCalls === 1 ? 1 : 2));
@@ -975,7 +978,7 @@ describe("useTimelineController", () => {
         }
         let entryCalls = 0;
         request.mockImplementation(async (command: { type: string; before?: number }) => {
-          if (command.type !== "get_session_entries") return { data: {} };
+          if (!isHistoryRead(command.type)) return { data: {} };
           entryCalls += 1;
           const before = Math.min(command.before ?? journal.length, journal.length);
           const start = Math.max(0, before - 3);
@@ -1024,7 +1027,7 @@ describe("useTimelineController", () => {
           journal.push(assistantEntry(`a-${run}`, answer, run));
         }
         request.mockImplementation(async (command: { type: string; before?: number }) => {
-          if (command.type !== "get_session_entries") return { data: {} };
+          if (!isHistoryRead(command.type)) return { data: {} };
           const before = Math.min(command.before ?? journal.length, journal.length);
           const start = Math.max(0, before - 2);
           return {
@@ -1115,7 +1118,7 @@ describe("useTimelineController", () => {
         before?: number;
         untrimmed?: boolean;
       }) => {
-        if (command.type !== "get_session_entries") return { data: {} };
+        if (!isHistoryRead(command.type)) return { data: {} };
         const before = Math.min(command.before ?? journal.length, journal.length);
         return { data: bridgePage(before, command.untrimmed === true) };
       });
@@ -1203,7 +1206,7 @@ describe("useTimelineController", () => {
       expect(request).toHaveBeenCalledTimes(2);
       expect(request.mock.calls[1]?.[0]).toEqual(
         expect.objectContaining({
-          type: "get_session_entries",
+          type: "get_session_entries_folded",
           before: Number.MAX_SAFE_INTEGER,
           limit: 3,
         }),
@@ -1223,7 +1226,7 @@ describe("useTimelineController", () => {
       request.mockImplementation(
         async (command: { type: string; before: number; limit: number }) => {
           if (command.type === "get_state") return { data: {} };
-          expect(command.type).toBe("get_session_entries");
+          expect(command.type).toBe("get_session_entries_folded");
           expect(command.limit).toBe(3);
           const end = Math.min(command.before, entries.length);
           const start = Math.max(0, end - command.limit * 2);
@@ -1258,7 +1261,7 @@ describe("useTimelineController", () => {
       expect(result.current.canLoadOlderTimeline).toBe(false);
       expect(
         request.mock.calls
-          .filter(([command]) => command.type === "get_session_entries")
+          .filter(([command]) => isHistoryRead(command.type))
           .map(([command]) => command.before),
       ).toEqual([Number.MAX_SAFE_INTEGER, 10, 4]);
       const requests = request.mock.calls.length;
@@ -1319,7 +1322,7 @@ describe("useTimelineController", () => {
       expect(texts).toEqual(["older", "older answer", "latest", "answer"]);
       expect(request.mock.calls[2]?.[0]).toEqual(
         expect.objectContaining({
-          type: "get_session_entries",
+          type: "get_session_entries_folded",
           before: 20,
           limit: 3,
         }),
@@ -1810,7 +1813,7 @@ describe("useTimelineController", () => {
             );
           });
           const pages = request.mock.calls.filter(
-            ([command]) => command.type === "get_session_entries",
+            ([command]) => isHistoryRead(command.type),
           );
           expect(pages.map(([command]) => command.before)).toEqual([
             Number.MAX_SAFE_INTEGER,
@@ -1954,7 +1957,7 @@ describe("useTimelineController", () => {
         // the download already in hand.
         const entriesCalls = request.mock.calls
           .slice(before)
-          .filter(([command]) => (command as { type: string }).type === "get_session_entries");
+          .filter(([command]) => isHistoryRead((command as { type: string }).type));
         expect(entriesCalls).toHaveLength(0);
         expect(result.current.canLoadOlderTimeline).toBe(false);
       } finally {
@@ -2060,7 +2063,7 @@ describe("useTimelineController", () => {
         // it again: the returned ids are the parked page's own rows.
         expect(await pull).toContain("m_older");
         const entriesCalls = request.mock.calls.slice(before)
-          .filter(([command]) => (command as { type: string }).type === "get_session_entries");
+          .filter(([command]) => isHistoryRead((command as { type: string }).type));
         expect(entriesCalls).toHaveLength(0);
         expect(result.current.timeline.items.map((item) => item.id)).toContain("m_older");
         expect(result.current.olderHistoryFailed).toBe(false);
@@ -2263,7 +2266,7 @@ describe("useTimelineController", () => {
       request.mockImplementation(async (cmd: { type: string }) => {
         if (cmd.type === "get_state")
           return { success: true, data: { activeRun: { runId: "r1" } } };
-        if (cmd.type === "get_session_entries")
+        if (isHistoryRead(cmd.type))
           return {
             success: true,
             data: { entries: [userEntry("e1", "hi")], hasMore: false },
@@ -2303,7 +2306,7 @@ describe("useTimelineController", () => {
       request.mockImplementation(async (cmd: { type: string }) => {
         if (cmd.type === "get_state")
           return { success: true, data: { activeRun: { runId: "r1" } } };
-        if (cmd.type === "get_session_entries") {
+        if (isHistoryRead(cmd.type)) {
           // Replacing the client invalidates this in-flight history page.
           options.clientRef.current = null;
           return {
@@ -2363,7 +2366,7 @@ describe("useTimelineController", () => {
         request.mockImplementation(async (command: { type: string }) => {
           if (command.type === "get_state")
             return { data: { activeRun: active ? { runId: "r" } : null } };
-          if (command.type === "get_session_entries")
+          if (isHistoryRead(command.type))
             return { data: { entries: [] } };
           return {
             data: {
@@ -3012,7 +3015,7 @@ describe("useTimelineController", () => {
       // join the requested range: the durable history moved underneath the
       // read, so nothing may be installed — not even the tail that did arrive.
       request.mockImplementation(async (command: { type: string; before?: number }) => {
-        if (command.type !== "get_session_entries") return { data: {} };
+        if (!isHistoryRead(command.type)) return { data: {} };
         return command.before === Number.MAX_SAFE_INTEGER
           ? { data: { entries: [userEntry("u-tail", "tail question")], nextOffset: 4, hasMore: true, trimmed: true } }
           : { data: { entries: [userEntry("u-back", "backfill question")], nextOffset: 2, hasMore: false } };
@@ -3074,7 +3077,7 @@ describe("useTimelineController", () => {
       options.selectedSessionId = "s1";
       options.selectedRef.current = "s1";
       request.mockImplementation((command: { type: string; before?: number }) =>
-        command.type !== "get_session_entries"
+        !isHistoryRead(command.type)
           ? Promise.resolve({ data: {} })
           : command.before === 20
             // The older page the user asked for never lands on its own.
@@ -3101,7 +3104,7 @@ describe("useTimelineController", () => {
       options.selectedRef.current = "s1";
       let tails = 0;
       request.mockImplementation(async (command: { type: string; before?: number; untrimmed?: boolean }) => {
-        if (command.type !== "get_session_entries") return { data: {} };
+        if (!isHistoryRead(command.type)) return { data: {} };
         const before = command.before ?? 0;
         if (before === Number.MAX_SAFE_INTEGER) {
           tails += 1;
@@ -3135,7 +3138,7 @@ describe("useTimelineController", () => {
       options.selectedRef.current = "s1";
       let tails = 0;
       request.mockImplementation(async (command: { type: string; before?: number; untrimmed?: boolean }) => {
-        if (command.type !== "get_session_entries") return { data: {} };
+        if (!isHistoryRead(command.type)) return { data: {} };
         const before = command.before ?? 0;
         if (before === Number.MAX_SAFE_INTEGER) {
           tails += 1;
@@ -3163,7 +3166,7 @@ describe("useTimelineController", () => {
       options.selectedRef.current = "s1";
       let tails = 0;
       request.mockImplementation(async (command: { type: string; before?: number; untrimmed?: boolean }) => {
-        if (command.type !== "get_session_entries") return { data: {} };
+        if (!isHistoryRead(command.type)) return { data: {} };
         const before = command.before ?? 0;
         if (before === Number.MAX_SAFE_INTEGER) {
           tails += 1;
@@ -3219,7 +3222,7 @@ describe("useTimelineController", () => {
           commitAcknowledgedUserMessage(live, { id: "local:1", runId: "r1", text: "typed" })));
         await act(async () => { await jest.advanceTimersByTimeAsync(0); });
         expect(result.current.timeline.items.map(item => item.id)).toContain("local:1");
-        request.mockImplementation(async (cmd: { type: string }) => cmd.type === "get_session_entries"
+        request.mockImplementation(async (cmd: { type: string }) => isHistoryRead(cmd.type)
           ? { data: { entries: [userEntry("h1", "durable")], nextOffset: 5, hasMore: false } }
           : { data: {} });
         await act(async () => {
@@ -3264,7 +3267,7 @@ describe("useTimelineController", () => {
       await flush();
       // No page may be requested without a client, and the timeline must stay
       // empty rather than keeping rows from a connection that is gone.
-      expect(request.mock.calls.some(([cmd]) => cmd.type === "get_session_entries")).toBe(false);
+      expect(request.mock.calls.some(([cmd]) => isHistoryRead(cmd.type))).toBe(false);
       expect(result.current.timeline.items).toEqual([]);
     });
 
@@ -3345,11 +3348,11 @@ describe("useTimelineController", () => {
       // Ask again while the socket has just died. The run's prefix is already
       // complete, so no history read precedes the replay it needs — only the
       // replay path can notice the missing connection.
-      const historyBefore = request.mock.calls.filter(([cmd]) => cmd.type === "get_session_entries").length;
+      const historyBefore = request.mock.calls.filter(([cmd]) => isHistoryRead(cmd.type)).length;
       arm = true;
       act(() => result.current.reconcileSession("s1", "snapshot-flip", "r1"));
       await flush(60);
-      expect(request.mock.calls.filter(([cmd]) => cmd.type === "get_session_entries").length)
+      expect(request.mock.calls.filter(([cmd]) => isHistoryRead(cmd.type)).length)
         .toBe(historyBefore);
       expect(errorSpy).toHaveBeenCalledWith(
         "[remote] session timeline sync failed",

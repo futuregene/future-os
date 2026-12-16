@@ -112,6 +112,7 @@ export function GitGraphPanel({
     failed: boolean;
   } | null>(null);
   const [selected, setSelected] = useState<GitGraphRow | null>(null);
+  const [commitCache] = useState<CommitCache>(() => new Map());
   // The pages past the first. Keyed by the same identity object as the first
   // page, so a refresh (or another conversation) drops them instead of stitching
   // two different reads into one list — the derived value below simply stops
@@ -304,7 +305,7 @@ export function GitGraphPanel({
           phone screen repeating what the page already is. */}
 
       {selected ? (
-        <CommitDetailPane commit={selected} getCommit={getCommit} />
+        <CommitDetailPane commit={selected} getCommit={getCommit} cache={commitCache} />
       ) : loading ? (
         <View style={styles.empty}>
           <ActivityIndicator color={colors.accent} />
@@ -510,38 +511,75 @@ function CommitRow({
   );
 }
 
+type CommitFetcher = (gitRef: string) => Promise<GitCommitDetail>;
+type CommitCache = Map<string, GitCommitDetail>;
+const COMMIT_CACHE_LIMIT = 20;
+function rememberCommit(cache: CommitCache, gitRef: string, detail: GitCommitDetail) {
+  cache.delete(gitRef);
+  cache.set(gitRef, detail);
+  while (cache.size > COMMIT_CACHE_LIMIT) {
+    const oldest = cache.keys().next().value;
+    if (oldest === undefined) break;
+    cache.delete(oldest);
+  }
+}
+
 /** One commit's stat and patch, coloured by line role rather than by git's own
  * ANSI (which would ride along in the text the reader copies). */
 function CommitDetailPane({
   commit,
   getCommit,
+  cache,
 }: {
   commit: GitGraphRow;
-  getCommit: (gitRef: string) => Promise<GitCommitDetail>;
+  getCommit: CommitFetcher;
+  cache: CommitCache;
 }) {
   const styles = useStyles();
   const { colors } = useTheme();
   const { t } = useTranslation();
-  const [state, setState] = useState<{
+  const [fetched, setFetched] = useState<{
     key: string;
     detail: GitCommitDetail | null;
     failed: boolean;
   } | null>(null);
-  const settled = state?.key === commit.short;
+  const cached = cache.get(commit.short);
+  const settled = fetched?.key === commit.short || cached !== undefined;
+  const detail = fetched?.key === commit.short ? fetched.detail : cached ?? null;
+  const failed = fetched?.key === commit.short && fetched.failed;
 
   useEffect(() => {
+    if (cache.has(commit.short)) return;
     let current = true;
     void getCommit(commit.short).then(
-      detail => { if (current) setState({ key: commit.short, detail, failed: false }); },
-      () => { if (current) setState({ key: commit.short, detail: null, failed: true }); },
+      response => {
+        rememberCommit(cache, commit.short, response);
+        if (current) setFetched({ key: commit.short, detail: response, failed: false });
+      },
+      () => { if (current) setFetched({ key: commit.short, detail: null, failed: true }); },
     );
     return () => { current = false; };
-  }, [commit.short, getCommit]);
+  }, [cache, commit.short, getCommit]);
 
   const lines = useMemo(
-    () => (settled && state?.detail ? patchLines(state.detail.patch) : []),
-    [settled, state],
+    () => (settled && detail ? patchLines(detail.patch) : []),
+    [settled, detail],
   );
+  // Render the diff in chunks instead of handing every patch line to one
+  // ScrollView at once: a 2,000-line / 256 KB patch otherwise mounts thousands
+  // of Text nodes before the reader sees line one. More lines append as the
+  // thumb approaches the end (with a button for accessibility/tests). The count
+  // is keyed by commit so opening another commit starts back at the first chunk.
+  const detailKey = fetched?.key ?? commit.short;
+  const [visible, setVisible] = useState<{ key: string; count: number } | null>(null);
+  const visibleCount = visible?.key === detailKey ? visible.count : 120;
+  const shown = lines.slice(0, visibleCount);
+  const hasMoreLines = shown.length < lines.length;
+  const loadMoreLines = () => {
+    if (hasMoreLines) {
+      setVisible({ key: detailKey, count: Math.min(lines.length, visibleCount + 200) });
+    }
+  };
 
   if (!settled) {
     return (
@@ -551,7 +589,7 @@ function CommitDetailPane({
       </View>
     );
   }
-  if (state?.failed || !state?.detail) {
+  if (failed || !detail) {
     return (
       <View style={styles.empty}>
         <Text style={styles.status}>{t("git.commitFailed")}</Text>
@@ -559,7 +597,14 @@ function CommitDetailPane({
     );
   }
   return (
-    <ScrollView contentContainerStyle={styles.detail}>
+    <ScrollView
+      contentContainerStyle={styles.detail}
+      onScroll={({ nativeEvent }) => {
+        const { layoutMeasurement, contentOffset, contentSize } = nativeEvent;
+        if (layoutMeasurement.height + contentOffset.y >= contentSize.height - 320) loadMoreLines();
+      }}
+      scrollEventThrottle={64}
+    >
       {/* The patch page carries no header, so what the header used to say lives
           here: the commit and its line, then who wrote it and when, in the same
           order the list row uses. The short sha is selectable because it is the
@@ -570,13 +615,18 @@ function CommitDetailPane({
         <Text selectable style={styles.detailSha}>{commit.short}</Text>
         {` · ${commit.who}`}
       </Text>
-      <CommitRefs refs={state.detail.refs} />
+      <CommitRefs refs={detail.refs} />
       <View style={styles.patch}>
-        {lines.map((line, index) => (
+        {shown.map((line, index) => (
           <Text key={index} selectable style={[styles.patchLine, roleStyle(styles, line.role)]}>
             {line.text === "" ? " " : line.text}
           </Text>
         ))}
+        {hasMoreLines && (
+          <Pressable accessibilityRole="button" onPress={loadMoreLines} style={styles.retry}>
+            <Text style={styles.retryLabel}>{t("git.morePatchLines")}</Text>
+          </Pressable>
+        )}
       </View>
     </ScrollView>
   );
