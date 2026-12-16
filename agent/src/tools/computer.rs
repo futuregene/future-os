@@ -227,9 +227,7 @@ fn post_action_screenshot_request(action: &str) -> Value {
 fn computer_handler(args: Value) -> Pin<Box<dyn Future<Output = Result<String>> + Send>> {
     Box::pin(async move {
         if !computer_use::settings_enabled() {
-            return Err(anyhow!(
-                "Computer Use is turned off. Ask the user to enable Settings → Computer Use before using this tool."
-            ));
+            return Err(anyhow!("Computer Use is unavailable in this build."));
         }
         let (action, request) = parse_action(&args)?;
         let refreshes = action != "screenshot" && action != "zoom";

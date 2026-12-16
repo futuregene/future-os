@@ -1640,6 +1640,15 @@ impl ServerSession {
                 });
             }
             if tool_name == "computer" {
+                // Belt-and-suspenders for old callers or replayed tool calls:
+                // the hidden build never exposes `computer`, and even a direct
+                // call must fail before touching the helper or asking consent.
+                if !crate::computer_use::settings_enabled() {
+                    return Some(crate::types::ToolCallResult {
+                        result: "Computer Use is unavailable in this build.".to_string(),
+                        is_error: true,
+                    });
+                }
                 let action = arguments
                     .get("action")
                     .and_then(serde_json::Value::as_str)

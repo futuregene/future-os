@@ -31,7 +31,6 @@ const KEYS: &[&str] = &[
     "maxTurns",
     "defaultPermissionLevel",
     "defaultModel",
-    "computerUse.enabled",
 ];
 
 const PERMISSION_LEVELS: [&str; 3] = ["all", "workspace", "none"];
@@ -68,9 +67,7 @@ fn parse_int(key: &str, raw: &str, min: i32) -> Result<i32, String> {
 /// back. This is the only validation a `set` performs.
 fn parse_value(key: &str, raw: &str) -> Result<Value, String> {
     match key {
-        "compaction.enabled" | "retry.enabled" | "computerUse.enabled" => {
-            Ok(json!(parse_bool(raw)?))
-        }
+        "compaction.enabled" | "retry.enabled" => Ok(json!(parse_bool(raw)?)),
         // Zero turns means "unlimited", so only negatives are meaningless.
         "maxTurns" => Ok(json!(parse_int(key, raw, 0)?)),
         "compaction.reserve_tokens" | "compaction.keep_recent_tokens" => {
@@ -112,7 +109,6 @@ fn effective_value(settings: &Settings, key: &str) -> Result<Value, String> {
         "maxTurns" => json!(settings.max_turns),
         "defaultPermissionLevel" => json!(settings.default_permission_level),
         "defaultModel" => json!(settings.default_model),
-        "computerUse.enabled" => json!(settings.computer_use_enabled()),
         _ => return Err(unknown_key(key)),
     })
 }
@@ -355,7 +351,6 @@ mod tests {
             ("maxTurns", "3"),
             ("defaultPermissionLevel", "workspace"),
             ("defaultModel", "future/x"),
-            ("computerUse.enabled", "true"),
         ];
         assert_eq!(samples.len(), KEYS.len(), "KEYS and the samples drifted");
         let mut seen = std::collections::HashSet::new();
@@ -382,6 +377,7 @@ mod tests {
         assert!(parse_value("defaultPermissionLevel", "sometimes").is_err());
         assert!(parse_value("defaultModel", "two words").is_err());
         assert!(parse_value("notAKey", "1").is_err());
+        assert!(parse_value("computerUse.enabled", "true").is_err());
         // The camelCase spelling of a nested key is not the file's spelling.
         assert!(parse_value("compaction.reserveTokens", "1").is_err());
         assert_eq!(parse_value("maxTurns", "0").unwrap(), json!(0));

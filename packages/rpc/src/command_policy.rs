@@ -86,7 +86,6 @@ pub const KNOWN_COMMANDS: &[&str] = &[
     "get_agent_info",
     "get_agent_readiness",
     "get_commands",
-    "get_computer_use_status",
     "get_events_since",
     "get_event_content_range",
     "get_run_snapshot",
@@ -124,7 +123,6 @@ pub const KNOWN_COMMANDS: &[&str] = &[
     "list_sessions",
     "list_streaming_sessions",
     "new_session",
-    "open_computer_use_settings",
     "probe_sandbox",
     "probe_thinking_level",
     "probe_windows_sandbox",
@@ -137,7 +135,6 @@ pub const KNOWN_COMMANDS: &[&str] = &[
     "release_queued_run",
     "reload_auth",
     "reload_config",
-    "request_computer_use_permissions",
     "request_future_models_refresh",
     "reset_session_history",
     "reset_windows_sandbox",
@@ -146,7 +143,6 @@ pub const KNOWN_COMMANDS: &[&str] = &[
     "set_auto_compaction",
     "set_auto_retry",
     "set_choice_cards",
-    "set_computer_use_enabled",
     "set_context_files",
     "set_cwd",
     "set_default_model",
@@ -186,8 +182,7 @@ pub fn command_policy(command: &str) -> Option<CommandPolicy> {
             RetryPolicy::SameRequestId,
             ExecutionKind::AsyncAck,
         ),
-        "get_computer_use_status"
-        | "get_fusion_settings"
+        "get_fusion_settings"
         | "get_fusion_status"
         | "get_agent_info"
         | "get_agent_readiness"
@@ -325,11 +320,9 @@ pub fn command_policy(command: &str) -> Option<CommandPolicy> {
         | "export_html"
         | "new_session"
         | "prune_run_events"
-        | "open_computer_use_settings"
         | "refresh_skills"
         | "reload_auth"
         | "reload_config"
-        | "request_computer_use_permissions"
         | "recover_session"
         | "reset_session_history"
         | "reset_windows_sandbox"
@@ -338,7 +331,6 @@ pub fn command_policy(command: &str) -> Option<CommandPolicy> {
         | "set_auto_compaction"
         | "set_auto_retry"
         | "set_choice_cards"
-        | "set_computer_use_enabled"
         | "set_context_files"
         | "set_cwd"
         | "set_default_model"

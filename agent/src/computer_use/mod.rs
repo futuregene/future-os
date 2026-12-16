@@ -1,10 +1,10 @@
 //! Computer Use runtime support: helper discovery, IPC, and settings gate.
 //!
-//! The feature is strictly opt-in. Every entry point checks
-//! [`settings_enabled`] first; when it is false no helper process is launched,
-//! no socket is opened, and no OS permission is queried. That is what makes
-//! "off behaves exactly like before" true at the process level, not just in
-//! the tool list.
+//! The implementation stays in the tree, but this build hides it and ships it
+//! disabled: [`AVAILABLE`] is false, and every entry point checks
+//! [`settings_enabled`] first. When it is false no helper process is launched,
+//! no socket is opened, and no OS permission is queried. A legacy
+//! `computerUse.enabled: true` in settings.json cannot turn the feature on.
 
 use anyhow::{anyhow, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -121,9 +121,20 @@ pub struct ComputerUseStatus {
 pub const HELPER_BUNDLE_ID: &str = "com.futureos.computer-use";
 pub const HELPER_APP_NAME: &str = "FutureOS Computer Use.app";
 
+/// Product gate for Computer Use. The feature is kept in the source tree but
+/// hidden and disabled in this build: there is no settings entry, CLI command,
+/// RPC/Tauri command, tool, prompt section, or default helper packaging.
+/// Restoring the entry points is a deliberate product decision and must update
+/// this gate together with them.
+pub const AVAILABLE: bool = false;
+
 /// Whether the Computer Use setting is enabled on this machine, read fresh
 /// from settings.json every time so toggling takes effect without a restart.
+/// A legacy `true` in settings.json is ignored while [`AVAILABLE`] is false.
 pub fn settings_enabled() -> bool {
+    if !AVAILABLE {
+        return false;
+    }
     let path = PathBuf::from(crate::models::settings_path());
     crate::config::load_settings(&path)
         .map(|settings| settings.computer_use_enabled())
@@ -407,6 +418,9 @@ fn launch_helper(helper: &Path) -> Result<()> {
 /// started and waited for briefly; `status` callers that must not spawn a
 /// process pass `launch = false`.
 pub fn request_with_launch(request: &Value, launch: bool) -> Result<Value> {
+    if !AVAILABLE {
+        return Err(anyhow!("Computer Use is unavailable in this build"));
+    }
     match send_request_once(request) {
         Ok(value) => return Ok(value),
         Err(error) if !launch => {
@@ -448,6 +462,21 @@ pub fn request(request: &Value) -> Result<Value> {
 }
 
 pub fn status(launch: bool) -> ComputerUseStatus {
+    if !AVAILABLE {
+        return ComputerUseStatus {
+            enabled: false,
+            platform_supported: platform_supported(),
+            permissions_required: cfg!(target_os = "macos"),
+            helper_installed: false,
+            helper_path: String::new(),
+            socket_path: String::new(),
+            running: false,
+            permissions: ComputerUsePermissions::default(),
+            helper_version: String::new(),
+            frontmost: Value::Null,
+            error: Some("Computer Use is unavailable in this build".to_string()),
+        };
+    }
     let enabled = settings_enabled();
     let installed = helper_installed();
     let helper_path = installed.clone().unwrap_or_else(installed_helper_app_path);
@@ -561,4 +590,21 @@ pub fn status_json() -> Value {
 /// Build the passive status JSON (never launches the helper).
 pub fn passive_status_json() -> Value {
     serde_json::to_value(status(false)).unwrap_or_else(|_| json!({"ok": false}))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn computer_use_is_unavailable_in_this_build() {
+        let available = std::hint::black_box(super::AVAILABLE);
+        assert!(!available);
+        assert!(!super::settings_enabled());
+        assert!(
+            super::request_with_launch(&serde_json::json!({"command": "status"}), false).is_err()
+        );
+        let status = super::status(false);
+        assert!(!status.enabled);
+        assert!(!status.helper_installed);
+        assert!(!status.running);
+    }
 }
