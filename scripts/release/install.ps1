@@ -107,6 +107,13 @@ if ($futureExe) {
     if ($LASTEXITCODE -ne 0) {
         Write-Warning "future init did not complete. Retry with: `"$futureExe`" init"
     }
+    # Replacing the binaries leaves an Agent from the old build running. Stop
+    # that stale local Agent and start the new one so CLI calls do not fail
+    # with "Incompatible Future Agent ... local startup is forbidden".
+    & $futureExe init --restart-agent
+    if ($LASTEXITCODE -ne 0) {
+        Write-Warning "The local Future Agent was not restarted. Retry with: `"$futureExe`" init --restart-agent (or restart future host / the FutureOS app)."
+    }
     # Interactive provider setup (`future config`) is intentionally skipped
     # until just before the release ships.
 } else {

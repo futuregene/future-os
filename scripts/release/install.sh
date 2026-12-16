@@ -136,6 +136,14 @@ run_future_setup() {
   if ! "$future_bin" init; then
     warn "future init did not complete — retry with: $future_bin init"
   fi
+
+  # Replacing the binaries does not replace an Agent already running from the
+  # previous build. Stop that stale local Agent and start the new one; without
+  # this every CLI call fails with "Incompatible Future Agent ... local startup
+  # is forbidden".
+  if ! "$future_bin" init --restart-agent; then
+    warn "could not restart the local Future Agent — run: $future_bin init --restart-agent (or restart future host / the FutureOS app)"
+  fi
 }
 
 # Resolve the version to install and read its release manifest into $MANIFEST.

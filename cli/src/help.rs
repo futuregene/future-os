@@ -97,9 +97,12 @@ pub const INIT_HELP: &str = r#"future init — initialize Future OS
 
 Usage:
   future init
+  future init --restart-agent
 
 Installs all built-in skills. On macOS and Linux, also links future and, when
-available, its sibling future-agent into ~/.future/bin/ and prints a PATH setup hint."#;
+available, its sibling future-agent into ~/.future/bin/ and prints a PATH setup hint.
+With --restart-agent, replaces a running local Agent whose version does not match
+this CLI with a fresh one from this executable, so existing sessions work again."#;
 
 /// `future doctor --help` output. Doctor had none: `future doctor --help` ran a
 /// full environment diagnostic instead of printing anything.

@@ -78,34 +78,22 @@ pub fn build_prompt(opts: &PromptOptions) -> String {
     {
         let mut part = format!(
             "# Workspace Memory\n\n\
-             FUTURE.md in the working directory is your memory INDEX, loaded here. \
-             Details live in topic files under `.future/memory/` — read one when an \
-             index line looks relevant. The index is capped ({MEMORY_INDEX_MAX_ENTRIES} \
-             entries / {MEMORY_INDEX_MAX_LINES} lines / {MEMORY_INDEX_MAX_KB}KB) and \
-             linted at load time; overflow and malformed lines get truncated with a \
-             warning.\n\n\
-             Entry format — every entry ends with its last-confirmed date:\n\
+             FUTURE.md in the working directory is the memory INDEX, loaded here; \
+             details live in `.future/memory/`. Read a topic file when its index line \
+             looks relevant. The index is capped at {MEMORY_INDEX_MAX_ENTRIES} entries / \
+             {MEMORY_INDEX_MAX_LINES} lines / {MEMORY_INDEX_MAX_KB}KB and linted on load.\n\n\
+             Entry format (date = last confirmed):\n\
              - [Title](.future/memory/<topic>.md) — one-line hook, ≤100 chars (2026-08-12)\n\
              - [user] short fact the user explicitly asked remembered (2026-08-12)\n\n\
-             To save: write detail to `.future/memory/<topic>.md` (title + \
-             self-contained), then add ONE index line. A short user-requested fact \
-             may go inline as a [user] entry. Prefer updating an existing \
-             entry/topic file over adding new ones.\n\n\
-             Record only when — the user asks you to remember; the user corrects or \
-             confirms a non-obvious approach; you find a durable preference, \
-             convention, or toolchain gotcha — AND both gates pass: (1) future-me \
-             could NOT re-derive it from the repo in under a minute; (2) I can say \
-             why it still matters in 3 months. Never record in-progress work, \
-             goal/task status, PR/activity lists, or fix narratives — even if \
-             asked; save only the surprising, non-derivable part. Closing a goal \
-             or PR is NOT a memory event.\n\n\
-             Freshness: verify any entry older than ~7 days before relying on it; \
-             refresh its date if still valid. When a memory turns stale, exit it: \
-             delete BOTH the index line and its topic file (unless another entry \
-             links to it), and tell the user in one line what you removed. If the \
-             index is full, evict oldest-date first. Memory writes go only to \
-             FUTURE.md / .future/memory/ — never to CLAUDE.md, AGENTS.md, or \
-             GEMINI.md.",
+             Save only durable, non-obvious facts the user asked to remember or that \
+             future-you could not re-derive quickly; skip in-progress work, task \
+             status, activity lists and fix narratives. Write the detail to the topic \
+             file, then add ONE index line (or a [user] entry for a short fact); \
+             update existing entries first. Verify entries older than ~7 days and \
+             refresh their date; for stale entries delete both the index line and \
+             topic file and tell the user in one line. If the index is full, evict \
+             oldest-date first. Write only to FUTURE.md / .future/memory/ — never \
+             CLAUDE.md, AGENTS.md or GEMINI.md.",
         );
         if !opts.memory_content.is_empty() {
             part.push_str("\n\n");
@@ -130,32 +118,18 @@ pub fn build_prompt(opts: &PromptOptions) -> String {
         }
         if !opts.working_directory.is_empty() {
             info.push(format!(
-                "Current working directory: {}",
+                "Current working directory: {} (search here first; widen only if the file is clearly absent)",
                 opts.working_directory
             ));
-            info.push(
-                "When looking for a file, search within the current working directory \
-                 first; only widen the search to the rest of the filesystem if it is \
-                 clearly not there. Avoid scanning the entire filesystem up front."
-                    .to_string(),
-            );
         }
         if !opts.session_id.is_empty() {
-            info.push(format!("Current session ID: {}", opts.session_id));
-            info.push(
-                "You can reference this session ID when you need to identify or \
-                 report which conversation you are part of. This is your own \
-                 session — you are self-aware of this identifier."
-                    .to_string(),
-            );
+            info.push(format!(
+                "Current session ID: {} (use when identifying or reporting this conversation)",
+                opts.session_id
+            ));
         }
         if !opts.model.is_empty() {
             info.push(format!("Current model: {}", opts.model));
-            info.push(
-                "This is the model (provider/model) you are running as — \
-                 reference it when asked which model you are."
-                    .to_string(),
-            );
         }
         if !opts.thinking_level.is_empty() {
             info.push(format!("Thinking level: {}", opts.thinking_level));
@@ -756,11 +730,27 @@ fn skill_scope_and_path(
     None
 }
 
+/// Description budget per skill in the prompt. The full description stays in
+/// SKILL.md and is read on demand; the catalogue only needs enough to route.
+const SKILL_DESCRIPTION_MAX_CHARS: usize = 160;
+
+fn compact_skill_description(description: &str) -> String {
+    let one_line = description.split_whitespace().collect::<Vec<_>>().join(" ");
+    if one_line.chars().count() <= SKILL_DESCRIPTION_MAX_CHARS {
+        return one_line;
+    }
+    let cut: String = one_line
+        .chars()
+        .take(SKILL_DESCRIPTION_MAX_CHARS.saturating_sub(1))
+        .collect();
+    format!("{}…", cut.trim_end())
+}
+
 /// Formats skills with lead-in text + <available_skills> XML block.
 fn format_skills_section(skills: &[&Skill]) -> String {
     let mut sb = String::new();
     sb.push_str("# Available Skills\n\n");
-    sb.push_str("The following skills provide specialized instructions for specific tasks.\n");
+    sb.push_str("The following skills provide specialized instructions for specific tasks. Descriptions are abbreviated; read SKILL.md when a skill seems relevant.\n");
     sb.push_str(
         "Use the read tool to load a skill's file when the task matches its description.\n",
     );
@@ -783,7 +773,7 @@ fn format_skills_section(skills: &[&Skill]) -> String {
         sb.push_str(&format!("    <name>{}</name>\n", escape_xml(&s.name)));
         sb.push_str(&format!(
             "    <description>{}</description>\n",
-            escape_xml(&s.description)
+            escape_xml(&compact_skill_description(&s.description))
         ));
         match skill_scope_and_path(&s.location, &roots) {
             Some((scope, path)) => sb.push_str(&format!(
@@ -1794,6 +1784,38 @@ mod tests {
         assert!(xml.contains("<available_skills>"));
         assert!(xml.contains("my-skill"));
         assert!(xml.contains("Does things"));
+    }
+
+    #[test]
+    fn skill_descriptions_are_bounded_and_one_line() {
+        assert_eq!(compact_skill_description("  a\n b\tc  "), "a b c");
+        let long = "x".repeat(SKILL_DESCRIPTION_MAX_CHARS + 40);
+        let compact = compact_skill_description(&long);
+        assert_eq!(
+            compact,
+            format!("{}…", "x".repeat(SKILL_DESCRIPTION_MAX_CHARS - 1))
+        );
+        let skill = crate::skills::Skill {
+            name: "long-skill".to_string(),
+            description: format!("First line.\n{}", "y".repeat(500)),
+            name_zh: None,
+            description_zh: None,
+            version: None,
+            location: "/opt/long-skill/SKILL.md".to_string(),
+            disable_model_invocation: false,
+        };
+        let xml = format_skills_section(&[&skill]);
+        assert!(!xml.contains("\nFirst line.\n"));
+        let desc_line = xml
+            .lines()
+            .find(|line| line.contains("<description>"))
+            .expect("description line");
+        let inner = desc_line
+            .trim()
+            .trim_start_matches("<description>")
+            .trim_end_matches("</description>");
+        assert_eq!(inner.chars().count(), SKILL_DESCRIPTION_MAX_CHARS);
+        assert!(inner.ends_with('…'));
     }
 
     /// A skill under a known scope is named by its path *inside* that scope, and
