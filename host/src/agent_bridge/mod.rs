@@ -83,9 +83,10 @@ pub use self::queries::{
 };
 pub use self::queries::{
     get_event_content_range, get_events_since_page, get_events_since_page_until, get_reasoning,
-    get_run_snapshot, get_session_entries_at_offset, get_session_entries_before_with_client,
-    get_session_entries_with_client, get_tool_call_args, provision_agent_session, query_tools,
-    query_tools_with_client, session_has_entries,
+    get_run_snapshot, get_run_snapshot_probe, get_session_entries_at_offset,
+    get_session_entries_before_with_client, get_session_entries_with_client, get_tool_call_args,
+    provision_agent_session, query_tools, query_tools_with_client, session_has_entries,
+    RunSnapshotProbe,
 };
 pub use self::reconciliation::{
     attach_remote_stream, reconcile_interrupted_runs, reconcile_thread_workspace,

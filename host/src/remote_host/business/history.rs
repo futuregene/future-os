@@ -601,13 +601,13 @@ pub(super) async fn execute(cmd: &IncomingCmd, sink: &dyn ReplySink) {
                 && cmd.replay_until_idx.is_none()
                 && !snapshot_probe_recently_failed(&snapshot_key)
             {
-                match crate::agent_bridge::get_run_snapshot(
+                match crate::agent_bridge::get_run_snapshot_probe(
                     cmd.session_id.clone(),
                     cmd.run_id.clone(),
                 )
                 .await
                 {
-                    Ok(Some(snapshot)) => {
+                    Ok(crate::agent_bridge::RunSnapshotProbe::Snapshot(snapshot)) => {
                         clear_snapshot_unavailable(&snapshot_key);
                         // The snapshot's folded events are the same reasoning and
                         // tool-argument content again, in a shape both sides
@@ -621,9 +621,12 @@ pub(super) async fn execute(cmd: &IncomingCmd, sink: &dyn ReplySink) {
                         reply(sink, true, snapshot, None).await;
                         return;
                     }
-                    Ok(None) => {
+                    Ok(crate::agent_bridge::RunSnapshotProbe::Unavailable) => {
                         remember_snapshot_unavailable(&snapshot_key);
                     }
+                    // A legacy Agent predates the command altogether: it keeps
+                    // the raw replay path without caching the unsupported probe.
+                    Ok(crate::agent_bridge::RunSnapshotProbe::Unsupported) => {}
                     Err(error) => {
                         reply(sink, false, Value::Null, Some(&error.to_string())).await;
                         return;
