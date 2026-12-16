@@ -65,11 +65,16 @@ setup:
 
 INSTALL_COMPUTER_USE_DEPS := install-computer-use-helper
 
+# Keep the helper build in its own target directory: sharing target/ with the
+# release desktop build made `make install-local` sit on Cargo's directory lock
+# for the whole thin-LTO build even though the helper has no shared artifacts.
+COMPUTER_USE_HELPER_TARGET_DIR := target/computer-use-helper
+
 build-computer-use-helper:
 ifeq ($(OS),darwin)
 	./scripts/build/build-computer-use-helper.sh
 else
-	$(CARGO_PINNED) build --release -p future-computer-use-helper
+	$(CARGO_PINNED) build --release -p future-computer-use-helper --target-dir $(COMPUTER_USE_HELPER_TARGET_DIR)
 endif
 
 build-computer-use-helper-android:
