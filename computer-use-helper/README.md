@@ -122,9 +122,11 @@ Implemented in `native/src/backend/windows.rs`:
 - **Transport**: per-user named pipe; malformed requests or a dropped client
   do not kill the helper.
 - **Build / install**: `make build-computer-use-helper` runs
-  `cargo build --release -p future-computer-use-helper`; `make install` copies
-  the `.exe` to `%LOCALAPPDATA%\FutureOS\Helpers`. Release packaging should
-  Authenticode-sign the built executable before distribution.
+  `cargo build --release -p future-computer-use-helper --target-dir target/computer-use-helper`;
+  `make install` copies the `.exe` to `%LOCALAPPDATA%\FutureOS\Helpers`. The
+  dedicated target directory keeps helper builds off the main release build's
+  Cargo lock. Release packaging should Authenticode-sign the built executable
+  before distribution.
 
 ## Linux backend
 

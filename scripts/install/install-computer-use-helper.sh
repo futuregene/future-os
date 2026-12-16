@@ -31,7 +31,7 @@ if [[ "$OS_NAME" == "Darwin" ]]; then
 fi
 
 if [[ "$OS_NAME" == "Linux" ]]; then
-  SRC="${FUTURE_COMPUTER_USE_HELPER_SRC:-$ROOT/target/release/future-computer-use-helper}"
+  SRC="${FUTURE_COMPUTER_USE_HELPER_SRC:-$ROOT/target/computer-use-helper/release/future-computer-use-helper}"
   DEST_DIR="${FUTURE_COMPUTER_USE_HELPER_DIR:-$HOME/.local/libexec/futureos}"
   DEST="$DEST_DIR/future-computer-use-helper"
 
