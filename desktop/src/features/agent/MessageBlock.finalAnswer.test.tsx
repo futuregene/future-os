@@ -181,3 +181,39 @@ it("fetches a server-folded reply's process only when its row opens", async () =
   expect(onResolveProcess).toHaveBeenCalledWith(5, 20);
   expect(text()).toContain("I will look at the relay implementation first.");
 });
+
+it("keeps a server-folded reply's process summary reachable while it streams", async () => {
+  const historyFold = {
+    startOrdinal: 5,
+    endOrdinal: 20,
+    toolCalls: 339,
+    thinking: 309,
+    hasProcess: true,
+  };
+  const onResolveProcess = vi.fn(async () => [
+    { kind: "segment" as const, segment: note("draft", "I will look at the relay implementation first.") },
+  ]);
+  render(
+    reply([
+      note("preamble", "Working through the relay now."),
+      note("live", "Still writing the answer."),
+    ], { historyFold, status: "streaming" }),
+    { onResolveProcess },
+  );
+
+  // The live tail stays visible; the record's fold makes the earlier work
+  // reachable rather than hiding it behind the streaming status.
+  expect(text()).toContain("Working through the relay now.");
+  expect(text()).toContain("Still writing the answer.");
+  const toggle = processToggle()!;
+  expect(toggle.textContent).toContain("Tool calls 339×");
+  expect(toggle.textContent).toContain("Thought 309×");
+  expect(onResolveProcess).not.toHaveBeenCalled();
+
+  await act(async () => {
+    toggle.click();
+    await Promise.resolve();
+  });
+  expect(onResolveProcess).toHaveBeenCalledWith(5, 20);
+  expect(text()).toContain("I will look at the relay implementation first.");
+});

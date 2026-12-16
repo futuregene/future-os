@@ -900,8 +900,18 @@ export class SyncEngine {
         throw new Error("replay_prefix_invalid");
       }
     }
-    if (events.length === 0) return { timeline: base, cursor };
     const completePrefix = result.completePrefix;
+    const watermark = Number.isSafeInteger(result.watermark) && (result.watermark as number) >= 0
+      ? result.watermark as number
+      : undefined;
+    if (events.length === 0) {
+      // A bounded first paint whose lean window was trimmed away entirely still
+      // proved coverage through its watermark; moving the cursor there keeps the
+      // next pushed frame from looking like a gap.
+      if (watermark !== undefined)
+        advanceCursor(cursor, runId, watermark, completePrefix);
+      return { timeline: base, cursor };
+    }
     const partialFirstPaint = since === -1 && result.startIdx !== undefined && result.startIdx > 0;
     let next = await applyReplayEvents(partialFirstPaint ? emptyTimeline() : since === -1 ? freshRunBase(base, runId) : base, events, {
       isCurrent,
@@ -909,6 +919,10 @@ export class SyncEngine {
     });
     if (partialFirstPaint)
       next = mergePartialRunReplay(base, next, runId);
+    // A trimmed feed can drop the range's trailing events too; the read still
+    // covered through its pinned watermark.
+    if (watermark !== undefined)
+      advanceCursor(cursor, runId, watermark, completePrefix);
     const settled = events.some((ev) => ev.type === "agent_end");
     if (result.truncated) next = { ...next, items: upsertTruncationNotice(next.items, runId) };
     // A settled replay overrides the live streaming flag; an empty replay

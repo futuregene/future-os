@@ -188,6 +188,36 @@ describe("readRunReplay", () => {
     await expect(read(readPage, -1)).rejects.toThrow("replay_prefix_invalid");
   });
 
+  test("an empty bounded first paint is accepted when rawEvents proves the skipped range", async () => {
+    const { readPage } = pages([
+      { events: [], watermark: 10, rawEvents: 2, startIdx: 9 },
+    ]);
+    const result = await read(readPage, -1);
+    expect(result.events).toEqual([]);
+    expect(result.watermark).toBe(10);
+    expect(result.startIdx).toBe(9);
+    expect(result.rawEvents).toBe(2);
+    expect(result.completePrefix).toBe(false);
+  });
+
+  test("an empty legacy trimmed first paint is accepted when skippedEvents explains the raw count", async () => {
+    const { readPage } = pages([
+      { events: [], watermark: 10, rawEvents: 5, skippedEvents: 3, startIdx: 9 },
+    ]);
+    const result = await read(readPage, -1);
+    expect(result.events).toEqual([]);
+    expect(result.startIdx).toBe(9);
+    expect(result.rawEvents).toBe(2);
+    expect(result.completePrefix).toBe(false);
+  });
+
+  test("an empty bounded first paint without a raw count stays refused", async () => {
+    const { readPage } = pages([
+      { events: [], watermark: 10, startIdx: 9 },
+    ]);
+    await expect(read(readPage, -1)).rejects.toThrow("replay_prefix_invalid");
+  });
+
   test("a trimmed bounded first paint proves its range from startIdx", async () => {
     // The lean lane kept only two of the three source events in [100, 102].
     // The proof starts one before `startIdx`, not at -1.

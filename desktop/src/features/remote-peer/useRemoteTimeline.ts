@@ -454,9 +454,16 @@ export function useRemoteTimeline(
       // A read that carries no events is not evidence about the run: it is what a
       // host answers when there is nothing new, and what a reply that is not a
       // log at all looks like from here. Restoring it would replace the reply
-      // this client has already folded with an empty one.
-      if (replay.projection?.events?.length === 0 || (replay.events.length === 0 && !replay.projection))
+      // this client has already folded with an empty one. A bounded first paint
+      // whose trimmed feed kept no events is the exception: it names where its
+      // tail begins and proved the range through its watermark, so restoring it
+      // advances the cursor even though it has nothing renderable to fold.
+      const provenEmptyTail = replay.events.length === 0 && !replay.projection
+        && replay.startIdx !== undefined && replay.startIdx > 0;
+      if (replay.projection?.events?.length === 0
+        || (replay.events.length === 0 && !replay.projection && !provenEmptyTail)) {
         return;
+      }
       // A host that states a pre-trim count on its pages is a host whose pushes
       // are trimmed too (`remote_host::lean` is one switch for both lanes).
       if (replay.rawEvents !== undefined)
