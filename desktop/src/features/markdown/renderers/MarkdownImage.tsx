@@ -105,6 +105,7 @@ function ResolvedLocalImage({ alt, file, title, width, linked }: { alt: string; 
       alt={alt}
       width={width}
       linked={linked}
+      sourcePath={file.path}
       src={imageUrl}
       title={title ?? file.path}
     />

@@ -24,6 +24,9 @@ import { FilePreviewOverlay } from "../filepreview/FilePreviewOverlay";
 import { codeLanguageForPath, isTextReadablePath, previewKindForPath } from "../filepreview/previewKind";
 import { HighlightedCode } from "../markdown/HighlightedCode";
 import { MarkdownContent } from "../markdown/MarkdownContent";
+import { LinkContextMenu } from "../markdown/renderers/LinkContextMenu";
+import { useLinkContextMenu } from "../markdown/renderers/useLinkContextMenu";
+import { useSaveImage } from "../markdown/renderers/useSaveImage";
 import { MAX_HIGHLIGHTABLE_CODE_LENGTH, useCodeHighlighter } from "../markdown/useCodeHighlighter";
 
 // pdfjs-dist is ~500KB of the main bundle's eager parse cost while PDF preview
@@ -40,6 +43,9 @@ interface ArtifactDetailPanelProps {
 
 export function ArtifactDetailPanel({ artifact, onBack, onChanged }: ArtifactDetailPanelProps) {
   const { i18n, t } = useTranslation("artifacts");
+  const { t: tMarkdown } = useTranslation("markdown");
+  const imageMenu = useLinkContextMenu();
+  const saveImage = useSaveImage(artifact.path, artifact.title);
   const [error, setError] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState<"delete" | "export" | "open" | null>(null);
   const { copiedKey, copy } = useCopyState<"content" | "path">();
@@ -226,6 +232,7 @@ export function ArtifactDetailPanel({ artifact, onBack, onChanged }: ArtifactDet
                         <img
                           alt={artifact.title}
                           className="max-h-80 w-full object-contain"
+                          onContextMenu={artifact.path ? imageMenu.open : undefined}
                           onError={() => setImageFailed(true)}
                           src={imageSrc}
                         />
@@ -357,6 +364,9 @@ export function ArtifactDetailPanel({ artifact, onBack, onChanged }: ArtifactDet
               path={artifact.path}
             />
           )
+        : null}
+      {artifact.path && imageSrc
+        ? <LinkContextMenu controller={imageMenu} items={[{ label: tMarkdown("image.save"), onSelect: () => void saveImage() }]} />
         : null}
     </div>
   );

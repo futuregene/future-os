@@ -6,7 +6,10 @@
     "unavailable": "图片不可用",
     "retry": "重新加载图片",
     "preview": "放大查看{{name}}",
-    "defaultName": "图片"
+    "defaultName": "图片",
+    "save": "保存图片…",
+    "saveTitle": "保存图片",
+    "saveFailed": "保存图片失败：{{detail}}"
   },
   "embed": {
     "artifactPayloadInvalid": "artifact 数据无效",
