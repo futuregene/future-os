@@ -66,8 +66,15 @@ struct BrokerState {
     accepted: usize,
     /// JWTs presented in order, so a credential rotation is observable.
     presented: Vec<String>,
-    /// Grants the relay refuses from now on, as an expired one is.
+    /// Grants the relay refuses from now on, as a rotated away one is.
     revoked: HashSet<String>,
+    /// Grants the relay answers with `User Authentication Expired`, both on a
+    /// live socket and on any later handshake.
+    expired: HashSet<String>,
+    /// Handshakes the relay answered with an authentication error, as
+    /// `(jwt, message)` in arrival order. A recovery that renews before the
+    /// relay has to refuse anything leaves this empty.
+    auth_refusals: Vec<(String, String)>,
 }
 
 /// How many accepted publishes the record keeps; the oldest go first.
@@ -300,6 +307,51 @@ impl FakeBroker {
             .insert(jwt.to_string());
     }
 
+    /// Expire a grant from now on, the way the relay ends it at expiry: every
+    /// live connection opened with this JWT is answered with
+    /// `-ERR 'User Authentication Expired'` and closed, and any later handshake
+    /// presenting it is refused with the same error.
+    pub fn expire(&self, jwt: &str) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        state.expired.insert(jwt.to_string());
+        let ids: Vec<u64> = state
+            .connections
+            .iter()
+            .filter(|(_, connection)| connection.jwt.as_deref() == Some(jwt))
+            .map(|(id, _)| *id)
+            .collect();
+        for id in ids {
+            if let Some(connection) = state.connections.remove(&id) {
+                let _ = connection
+                    .tx
+                    .send(Out::Line("-ERR 'User Authentication Expired'\r\n".into()));
+            }
+        }
+    }
+
+    /// Every handshake refused with an authentication error, in arrival order.
+    pub fn auth_refusals(&self) -> Vec<(String, String)> {
+        self.state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .auth_refusals
+            .clone()
+    }
+
+    /// The JWTs carried by the connections currently open on the broker.
+    pub fn connection_jwts(&self) -> Vec<String> {
+        self.state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .connections
+            .values()
+            .filter_map(|connection| connection.jwt.clone())
+            .collect()
+    }
+
     /// How many live connections hold a subscription to `pattern`.
     pub fn subscriptions(&self, pattern: &str) -> usize {
         self.state
@@ -518,18 +570,29 @@ async fn serve_connection(
                 let jwt = serde_json::from_str::<Value>(payload)
                     .ok()
                     .and_then(|value| value.get("jwt").and_then(Value::as_str).map(str::to_string));
-                let refused = {
+                let refusal = {
                     let mut state = state.lock().unwrap();
-                    let refused = jwt.as_ref().is_some_and(|jwt| state.revoked.contains(jwt));
+                    let refusal = jwt.as_ref().and_then(|jwt| {
+                        if state.revoked.contains(jwt) {
+                            Some("Authorization Violation")
+                        } else if state.expired.contains(jwt) {
+                            Some("User Authentication Expired")
+                        } else {
+                            None
+                        }
+                    });
                     if let Some(jwt) = &jwt {
                         state.presented.push(jwt.clone());
+                        if let Some(message) = refusal {
+                            state.auth_refusals.push((jwt.clone(), message.to_string()));
+                        }
                     }
                     if let Some(connection) = state.connections.get_mut(&id) {
                         connection.jwt = jwt;
                     }
-                    refused
+                    refusal
                 };
-                if refused {
+                if let Some(message) = refusal {
                     // The relay's refusal of the handshake, verbatim.
                     if let Some(tx) = state
                         .lock()
@@ -538,8 +601,7 @@ async fn serve_connection(
                         .get(&id)
                         .map(|connection| connection.tx.clone())
                     {
-                        let _ =
-                            tx.send(Out::Line("-ERR 'Authorization Violation'\r\n".to_string()));
+                        let _ = tx.send(Out::Line(format!("-ERR '{message}'\r\n")));
                     }
                     break;
                 }

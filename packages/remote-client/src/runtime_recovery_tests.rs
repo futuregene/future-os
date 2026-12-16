@@ -230,6 +230,134 @@ async fn a_live_grant_inside_its_rotation_window_is_replaced() {
     client.disconnect(DESKTOP).await;
 }
 
+/// A grant the relay refuses on the first handshake is renewed once, for both
+/// verdicts the relay uses, and the replacement connects without spending the
+/// library's reconnect budget.
+#[tokio::test]
+async fn a_refused_initial_grant_is_renewed_for_both_relay_verdicts() {
+    for (verdict, expire) in [
+        ("Authorization Violation", false),
+        ("User Authentication Expired", true),
+    ] {
+        let fixture = Fixture::start().await;
+        if expire {
+            fixture.broker.expire("fixture.jwt");
+        } else {
+            fixture.broker.revoke("fixture.jwt");
+        }
+        let (client, host) = fixture.client();
+        let (emitter, _seen) = recorder();
+        client
+            .connect_with_emitter(DESKTOP, Some(emitter))
+            .await
+            .unwrap_or_else(|error| {
+                panic!("the {verdict} refusal was not renewed into a connect: {error}")
+            });
+        assert_eq!(
+            host.creds_of(DESKTOP).map(|creds| creds.user_jwt),
+            Some("renewed-token-fixture".to_string()),
+            "the {verdict} refusal renewed and persisted a fresh grant"
+        );
+        assert_eq!(
+            client.live_count().await,
+            1,
+            "the {verdict} refusal left no live connection"
+        );
+        assert_eq!(
+            fixture.broker.presented_jwts().last().map(String::as_str),
+            Some("renewed-token-fixture"),
+            "the live connection presents the renewed grant after {verdict}"
+        );
+        assert_eq!(
+            fixture.broker.auth_refusals(),
+            vec![("fixture.jwt".to_string(), verdict.to_string())],
+            "the refused bytes are presented once, then replaced"
+        );
+        client.disconnect(DESKTOP).await;
+    }
+}
+
+/// A live grant inside the rotation window is renewed before the relay has a
+/// reason to end the socket that carries it.
+///
+/// The window is [`crate::runtime`]'s 240 s rotation lead, which is wider than
+/// the 60 s margin a connect refreshes on. A grant 120 s from expiry is due for
+/// rotation but not due for a connect-time refresh: the worker has to mint the
+/// replacement itself. The relay expiring the grant that was live at connect is
+/// what makes a worker that only rebuilt the socket on the same bytes visible —
+/// async-nats then spends its one reconnect attempt on the expired JWT, logs
+/// `User Authentication Expired` / `max reconnection attempts reached`, and only
+/// afterwards does the supervisor mint and recover.
+#[tokio::test]
+async fn a_live_grant_in_the_rotation_window_is_renewed_before_the_relay_expires_it() {
+    let fixture = Fixture::start().await;
+    let (client, host) = fixture.client();
+    // Inside the 240 s rotation lead, outside the 60 s connect margin.
+    {
+        let mut book = host.book.lock().unwrap();
+        book.peers[0].creds.jwt_expires_at = crate::broker_fixture::now_secs() + 120;
+    }
+    let (emitter, _seen) = recorder();
+    client
+        .connect_with_emitter(DESKTOP, Some(emitter))
+        .await
+        .expect("the fixture host serves the phone");
+    fixture
+        .broker
+        .wait_for_sub(&format!("p.{PAIR}.evt.>"), Duration::from_secs(5))
+        .await;
+    // Let the rotation pass settle, without asserting yet: on the old logic the
+    // pass succeeds by reconnecting with the same grant, and the expiry below is
+    // what exposes the missing mint on the wire.
+    let settle = tokio::time::Instant::now() + Duration::from_secs(2);
+    while host.updates.load(Ordering::SeqCst) == 0 && tokio::time::Instant::now() < settle {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    // The relay ends the grant the original socket was opened with, as it does
+    // at expiry: `-ERR 'User Authentication Expired'` and close. Any CONNECT
+    // presenting that grant is refused the same way from now on.
+    fixture.broker.expire("fixture.jwt");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        if host.updates.load(Ordering::SeqCst) >= 1
+            && fixture
+                .broker
+                .presented_jwts()
+                .iter()
+                .any(|jwt| jwt == "renewed-token-fixture")
+            && fixture
+                .broker
+                .connection_jwts()
+                .iter()
+                .any(|jwt| jwt == "renewed-token-fixture")
+            && client.live_count().await == 1
+        {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the client did not reconnect on the renewed grant"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        host.creds_of(DESKTOP).map(|creds| creds.user_jwt),
+        Some("renewed-token-fixture".to_string()),
+        "the store holds the rotated grant, not only memory"
+    );
+    assert_eq!(
+        client.live_count().await,
+        1,
+        "the connection is rebuilt on the new grant, not dropped"
+    );
+    assert!(
+        fixture.broker.auth_refusals().is_empty(),
+        "the relay had to refuse the old grant, so async-nats spent its reconnect budget: {:?}",
+        fixture.broker.auth_refusals()
+    );
+    client.disconnect(DESKTOP).await;
+}
+
 /// A store that keeps reporting the old grant must not make the worker rotate
 /// the same expiry twice in a row.
 #[tokio::test]
