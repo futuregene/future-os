@@ -21,6 +21,7 @@ import type {
   DownloadInfo,
   GitCommitDetail,
   GitGraphListing,
+  GitRepoProbe,
   HistoryAttachment,
   TimelineSegment,
   RemoteModel,
@@ -393,14 +394,20 @@ export function useConversationController({
     }
   }, [clientRef, conversationEpochRef, selectedRef]);
 
-  const listSessionFiles = useCallback(async (path = "") => {
+  const listSessionFiles = useCallback(async (path = "", cursor = "") => {
     const client = clientRef.current;
     const sessionId = selectedRef.current;
     const epoch = conversationEpochRef.current;
     if (!client || !sessionId) throw new Error("attachment_no_session");
     const response = await requestReadPage<SessionFileListing>(
       client,
-      { type: "list_session_files", sessionId, filePath: path },
+      {
+        type: "list_session_files",
+        sessionId,
+        filePath: path,
+        limit: 200,
+        ...(cursor ? { cursor } : {}),
+      },
       sessionId,
       () => clientRef.current === client && selectedRef.current === sessionId
         && conversationEpochRef.current === epoch,
@@ -435,6 +442,32 @@ export function useConversationController({
     );
     return response.data;
   }, [clientRef, selectedRef, conversationEpochRef]);
+
+  /** Fast repository probe for the conversation menu: no log read. */
+  const probeGitRepo = useCallback(async (): Promise<GitRepoProbe> => {
+    const client = clientRef.current;
+    const sessionId = selectedRef.current;
+    const epoch = conversationEpochRef.current;
+    if (!client || !sessionId) throw new Error("git_no_session");
+    try {
+      const response = await client.requestRetry<GitRepoProbe>(
+        { type: "probe_git_repo", sessionId },
+        sessionId,
+      );
+      if (clientRef.current !== client || selectedRef.current !== sessionId
+        || conversationEpochRef.current !== epoch) {
+        throw new Error("stale_sync_lane");
+      }
+      return response.data;
+    } catch (error) {
+      // Older hosts do not know the probe; fall back to the listing they do
+      // know, once, so the menu still works while upgrading.
+      const message = error instanceof Error ? error.message : String(error);
+      if (!/unsupported|unknown command/i.test(message)) throw error;
+      const listing = await listGitCommits();
+      return { isRepo: listing.isRepo, repoName: listing.repoName, path: listing.path };
+    }
+  }, [clientRef, conversationEpochRef, listGitCommits, selectedRef]);
 
   /** One commit's stat and patch. `gitRef` is a sha, never a path. */
   const getGitCommit = useCallback(async (gitRef: string) => {
@@ -684,6 +717,7 @@ export function useConversationController({
     newConversation,
     listSessionFiles,
     listGitCommits,
+    probeGitRepo,
     getGitCommit,
     listSkills,
     resolveToolCallTarget,

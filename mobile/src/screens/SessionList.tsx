@@ -163,19 +163,26 @@ function groupByMachine(targets: SessionTarget[]): Map<string | null, SessionTar
  * because they say the same thing and a reader should not have to learn the
  * difference: how much is held back, and the way to ask for it.
  */
-function ShowMore({ count, onPress }: { count: number; onPress(): void }) {
+function ShowMore({ count, onPress, loading = false }: { count: number; onPress(): void; loading?: boolean }) {
   const styles = useStyles();
+  const { colors } = useTheme();
   const { t } = useTranslation();
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={t("sessions.showMore")}
+      accessibilityState={{ disabled: loading, busy: loading }}
+      disabled={loading}
       onPress={onPress}
-      style={({ pressed }) => [styles.showMore, pressed && styles.pressed]}
+      style={({ pressed }) => [styles.showMore, pressed && styles.pressed, loading && styles.disabled]}
     >
-      <Text style={styles.showMoreLabel}>
-        {t("sessions.showMoreCount", { count })}
-      </Text>
+      {loading ? (
+        <ActivityIndicator size="small" color={colors.accent} />
+      ) : (
+        <Text style={styles.showMoreLabel}>
+          {t("sessions.showMoreCount", { count })}
+        </Text>
+      )}
     </Pressable>
   );
 }
@@ -1691,6 +1698,12 @@ export function SessionList({
               <ShowMore
                 count={recent.more}
                 onPress={() => setRecentLimit(current => current + RECENT_PAGE_SIZE)}
+              />
+            ) : !archived && remote.hasMoreSessions ? (
+              <ShowMore
+                count={remote.remainingSessionRoots || 1}
+                loading={remote.loadingMoreSessions}
+                onPress={() => { void remote.loadMoreSessions(); }}
               />
             ) : undefined
           }

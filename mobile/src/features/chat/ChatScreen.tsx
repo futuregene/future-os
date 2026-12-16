@@ -135,8 +135,11 @@ export function ChatScreen() {
     // keep the row away for the rest of the session. The previous answer stays on
     // screen until this one lands, so the row does not blink out and back.
     const key = conversationKey;
-    void remote.listGitCommits().then(
-      (listing) => setGitProbe({ key, isRepo: listing.isRepo }),
+    const probe = remote.probeGitRepo
+      ? remote.probeGitRepo()
+      : remote.listGitCommits().then(listing => ({ isRepo: listing.isRepo }));
+    void probe.then(
+      (result) => setGitProbe({ key, isRepo: result.isRepo }),
       () => setGitProbe({ key, isRepo: false }),
     );
   }, [conversationKey, gitSupported, remote]);

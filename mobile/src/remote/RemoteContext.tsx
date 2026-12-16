@@ -158,6 +158,10 @@ interface RemoteContextValue extends ReturnType<typeof useDesktopManagement> {
   unpair(): Promise<void>;
   refreshSessions(): Promise<void>;
   refreshWorkspaces(): Promise<void>;
+  hasMoreSessions: boolean;
+  loadingMoreSessions: boolean;
+  remainingSessionRoots: number;
+  loadMoreSessions(): Promise<void>;
   /**
    * Re-read the connected desktop's model list.
    *
@@ -277,7 +281,7 @@ interface RemoteContextValue extends ReturnType<typeof useDesktopManagement> {
     timeoutMs?: number,
     signal?: AbortSignal,
   ): Promise<import("./types").CompactionOutcome>;
-  listSessionFiles(path?: string): Promise<SessionFileListing>;
+  listSessionFiles(path?: string, cursor?: string): Promise<SessionFileListing>;
   /**
    * The conversation's workspace history, drawn as a lane graph. `isRepo: false`
    * means the workspace is not a Git repository — the sheet offers no Git entry
@@ -288,6 +292,8 @@ interface RemoteContextValue extends ReturnType<typeof useDesktopManagement> {
    * one page, then the next, each read from where the last one ended.
    */
   listGitCommits(cursor?: string): Promise<GitGraphListing>;
+  /** Fast repository probe (no log read) for the conversation menu. */
+  probeGitRepo?(): Promise<import("./types").GitRepoProbe>;
   /** One commit's stat and patch, by abbreviated id. */
   getGitCommit(gitRef: string): Promise<GitCommitDetail>;
   listSkills(): Promise<RemoteSkill[]>;
@@ -666,6 +672,10 @@ function machineSurface(
     capabilities: connection?.capabilities ?? new Set<string>(),
     refreshSessions: runtime?.catalog.refreshSessions ?? noop,
     refreshWorkspaces: runtime?.catalog.refreshWorkspaces ?? noop,
+    hasMoreSessions: runtime?.catalog.hasMoreSessions ?? false,
+    loadingMoreSessions: runtime?.catalog.loadingMoreSessions ?? false,
+    remainingSessionRoots: runtime?.catalog.remainingSessionRoots ?? 0,
+    loadMoreSessions: runtime?.catalog.loadMoreSessions ?? (async () => undefined),
     refreshModels: runtime?.catalog.refreshModels ?? noop,
     selectSession: runtime
       ? runtime.conversation.selectSession
@@ -697,6 +707,9 @@ function machineSurface(
       throw new Error("not_connected");
     }),
     listGitCommits: runtime?.conversation.listGitCommits ?? (async () => {
+      throw new Error("not_connected");
+    }),
+    probeGitRepo: runtime?.conversation.probeGitRepo ?? (async () => {
       throw new Error("not_connected");
     }),
     getGitCommit: runtime?.conversation.getGitCommit ?? (async () => {
@@ -1307,6 +1320,7 @@ export function RemoteProvider({ children }: PropsWithChildren) {
     activeRuntime?.conversation.forkConversation,
     activeRuntime?.conversation.listSessionFiles,
     activeRuntime?.conversation.listGitCommits,
+    activeRuntime?.conversation.probeGitRepo,
     activeRuntime?.conversation.getGitCommit,
     activeRuntime?.conversation.listSkills,
     activeRuntime?.conversation.modelId,

@@ -64,6 +64,7 @@ export const resources = {
         hideHidden: "Hide hidden files",
         openFolder: "Open folder {{name}}",
         openFile: "Open file {{name}}",
+        loadMore: "Load more files",
       },
       git: {
         title: "Git history",
@@ -77,6 +78,7 @@ export const resources = {
         loadingMore: "Reading older commits…",
         loadMoreFailed: "Could not read older commits. Tap to try again.",
         historyEnd: "This is the oldest commit.",
+        morePatchLines: "Show more diff lines",
         /** The paired desktop is too old to read past the first page. */
         truncated: "The oldest commits are not shown.",
         back: "Back to commits",
@@ -1460,6 +1462,7 @@ export const resources = {
         hideHidden: "不显示隐藏文件",
         openFolder: "打开文件夹 {{name}}",
         openFile: "打开文件 {{name}}",
+        loadMore: "加载更多文件",
       },
       git: {
         title: "Git 历史",
@@ -1473,6 +1476,7 @@ export const resources = {
         loadingMore: "正在读取更早的提交…",
         loadMoreFailed: "无法读取更早的提交，点击重试。",
         historyEnd: "已经是最早的提交。",
+        morePatchLines: "显示更多差异行",
         /** 配对的桌面端版本过旧，只读得到第一页。 */
         truncated: "更早的提交未显示。",
         back: "返回提交列表",

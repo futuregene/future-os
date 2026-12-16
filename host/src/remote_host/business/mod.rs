@@ -134,7 +134,7 @@ pub(crate) fn route(cmd_type: &str) -> Option<Route> {
         // offered only when the desktop says the workspace is a repository, which
         // `list_git_commits` itself answers (`isRepo`) — one read instead of a
         // probe command that exists only to gate another one.
-        "list_git_commits" | "get_git_commit" => Route::Git,
+        "probe_git_repo" | "list_git_commits" | "get_git_commit" => Route::Git,
         _ => return None,
     })
 }
@@ -376,6 +376,7 @@ mod tests {
         "install_skill",
         "list_available_skills",
         "list_git_commits",
+        "probe_git_repo",
         "list_models",
         "list_providers",
         "probe_thinking_level",

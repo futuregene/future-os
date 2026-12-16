@@ -1,3 +1,7 @@
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
 use future_remote_protocol::IncomingCmd;
 use future_remote_server::services::ReplySink;
 use serde_json::{json, Value};
@@ -11,6 +15,44 @@ use super::{
 /// conversation with `Number.MAX_SAFE_INTEGER`; anything at or above it is a
 /// first paint, and anything below it is a scrolled-up page.
 const NEWEST_PAGE_CURSOR: i64 = 9_007_199_254_740_991;
+
+/// A long active run's snapshot is unavailable (too large) for as long as it
+/// keeps growing. Remember that answer briefly so every first-paint retry does
+/// not pay for the same failed snapshot probe before reading the tail.
+const SNAPSHOT_PROBE_TTL: Duration = Duration::from_secs(60);
+const SNAPSHOT_PROBE_CAP: usize = 64;
+
+fn unavailable_snapshots() -> &'static Mutex<HashMap<String, Instant>> {
+    static UNAVAILABLE: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
+    UNAVAILABLE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn snapshot_probe_recently_failed(key: &str) -> bool {
+    let Ok(map) = unavailable_snapshots().lock() else {
+        return false;
+    };
+    map.get(key)
+        .is_some_and(|at| at.elapsed() < SNAPSHOT_PROBE_TTL)
+}
+
+fn remember_snapshot_unavailable(key: &str) {
+    let Ok(mut map) = unavailable_snapshots().lock() else {
+        return;
+    };
+    map.retain(|_, at| at.elapsed() < SNAPSHOT_PROBE_TTL);
+    if map.len() >= SNAPSHOT_PROBE_CAP && !map.contains_key(key) {
+        if let Some(oldest) = map.keys().next().cloned() {
+            map.remove(&oldest);
+        }
+    }
+    map.insert(key.to_string(), Instant::now());
+}
+
+fn clear_snapshot_unavailable(key: &str) {
+    if let Ok(mut map) = unavailable_snapshots().lock() {
+        map.remove(key);
+    }
+}
 
 fn is_newest_page(before: Option<i64>) -> bool {
     // An absent cursor is the forward-paging path, which carries its own bounds.
@@ -551,11 +593,13 @@ pub(super) async fn execute(cmd: &IncomingCmd, sink: &dyn ReplySink) {
             }
         }
         "get_events_since" => {
+            let snapshot_key = format!("{}\0{}", cmd.session_id, cmd.run_id);
             if cmd.prefer_snapshot
                 && cmd.chunked_read
                 && cmd.since_idx == -1
                 && cmd.offset == 0
                 && cmd.replay_until_idx.is_none()
+                && !snapshot_probe_recently_failed(&snapshot_key)
             {
                 match crate::agent_bridge::get_run_snapshot(
                     cmd.session_id.clone(),
@@ -564,6 +608,7 @@ pub(super) async fn execute(cmd: &IncomingCmd, sink: &dyn ReplySink) {
                 .await
                 {
                     Ok(Some(snapshot)) => {
+                        clear_snapshot_unavailable(&snapshot_key);
                         // The snapshot's folded events are the same reasoning and
                         // tool-argument content again, in a shape both sides
                         // validate for length and ordering — so its events keep
@@ -576,7 +621,9 @@ pub(super) async fn execute(cmd: &IncomingCmd, sink: &dyn ReplySink) {
                         reply(sink, true, snapshot, None).await;
                         return;
                     }
-                    Ok(None) => {}
+                    Ok(None) => {
+                        remember_snapshot_unavailable(&snapshot_key);
+                    }
                     Err(error) => {
                         reply(sink, false, Value::Null, Some(&error.to_string())).await;
                         return;

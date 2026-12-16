@@ -49,8 +49,19 @@ pub(super) async fn execute(cmd: &IncomingCmd, sink: &dyn ReplySink) {
         "list_session_files" => {
             let session_id = cmd.session_id.clone();
             let file_path = cmd.file_path.clone();
+            let cursor = cmd.cursor.clone();
+            let limit = cmd.limit.max(0) as usize;
             let result = crate::runtime::run_blocking(move || {
-                crate::remote_host::session_files::list(&session_id, &file_path)
+                if limit > 0 || !cursor.trim().is_empty() {
+                    crate::remote_host::session_files::list_page(
+                        &session_id,
+                        &file_path,
+                        (!cursor.trim().is_empty()).then_some(cursor.trim()),
+                        limit,
+                    )
+                } else {
+                    crate::remote_host::session_files::list(&session_id, &file_path)
+                }
             })
             .await;
             match result {
