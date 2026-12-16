@@ -544,7 +544,10 @@ export function useDesktopConnection({
           const list: RemoteSession[] = sessionList.map((session) => ({
             ...session,
           }));
-          if (applySessionSnapshot(list, version, undefined, window) === false) return;
+          const applied = window === undefined
+            ? applySessionSnapshot(list, version)
+            : applySessionSnapshot(list, version, undefined, window);
+          if (applied === false) return;
           const currentId = selectedRef.current;
           if (currentId && list.length > 0 && !list.some((item) => item.sessionId === currentId)) {
             closeConversation();
