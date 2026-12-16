@@ -1337,6 +1337,39 @@ mod tests {
         t
     }
 
+    /// How long the executor waited for a command, read back from the report's
+    /// status line (`killed after 1s · 1.2s`).
+    ///
+    /// Timing `execute` from outside also charges the ledger writes that settle
+    /// the run to the command's deadline: on a contended Windows runner those
+    /// SQLite writes have taken seconds of their own while the command itself
+    /// was killed on time. The recorded duration is the executor's own reading
+    /// of the wait, so the deadline bound stays about the command.
+    fn recorded_command_wait(summary: &str) -> Duration {
+        let status = summary
+            .lines()
+            .nth(1)
+            .unwrap_or_else(|| panic!("no status line in command report: {summary:?}"));
+        let elapsed = status
+            .rsplit_once(" · ")
+            .map(|(_, elapsed)| elapsed)
+            .unwrap_or_else(|| panic!("no elapsed time in command status: {status:?}"));
+        if let Some(ms) = elapsed.strip_suffix("ms") {
+            Duration::from_millis(ms.parse().expect("elapsed milliseconds"))
+        } else if let Some(rest) = elapsed.strip_suffix('s') {
+            if let Some((minutes, seconds)) = rest.split_once('m') {
+                Duration::from_secs(
+                    minutes.parse::<u64>().expect("elapsed minutes") * 60
+                        + seconds.parse::<u64>().expect("elapsed seconds"),
+                )
+            } else {
+                Duration::from_secs_f64(rest.parse().expect("elapsed seconds"))
+            }
+        } else {
+            panic!("unrecognised elapsed time in command status: {status:?}");
+        }
+    }
+
     /// A schedule claim advances the schedule forward and leaves no pending
     /// request behind, so the next tick does not run it again.
     #[test]
@@ -1719,7 +1752,10 @@ mod tests {
     /// The bound is well under the command's own 5 s: a settle that merely
     /// waits the command out (the grandchild-held-pipes shape this test caught
     /// in CI: 5.01 s on Linux, 5.37 s on Windows) has to fail here, not land
-    /// just inside a 5 s ceiling.
+    /// just inside a 5 s ceiling. It is read from the duration the executor
+    /// recorded (`recorded_command_wait`), not from the wall time of `execute`,
+    /// because settling the run writes to SQLite and a contended Windows runner
+    /// can spend seconds there after the command was already killed.
     #[tokio::test]
     async fn a_command_past_its_deadline_is_killed_and_reported_as_a_timeout() {
         let _home = crate::agent_bridge::test_support::TestHome::new("tasks-command-timeout");
@@ -1735,16 +1771,10 @@ mod tests {
         store.insert_task(&t).unwrap();
         let run = claim(&store, &t, ClaimReason::Explicit).unwrap();
 
-        let started = std::time::Instant::now();
         let notified: Notifier = std::sync::Arc::new(|_: Option<&str>| {});
         execute(&notified, store, t.clone(), run.clone())
             .await
             .expect("execute");
-        assert!(
-            started.elapsed() < Duration::from_secs(3),
-            "the run waited for the command: {:?}",
-            started.elapsed()
-        );
 
         let store = Store::open(dir.path()).unwrap();
         let finished = store.get_run(&run.id).unwrap().unwrap();
@@ -1760,6 +1790,13 @@ mod tests {
                 .unwrap_or_default()
                 .contains("killed after 1s"),
             "{finished:?}"
+        );
+        let summary = finished.result_summary.as_deref().unwrap();
+        assert!(summary.contains("killed after 1s · "), "{summary}");
+        let waited = recorded_command_wait(summary);
+        assert!(
+            waited < Duration::from_secs(3),
+            "the run waited for the command: {waited:?} ({summary})"
         );
     }
 
@@ -1790,15 +1827,19 @@ mod tests {
         store.insert_task(&t).unwrap();
         let run = claim(&store, &t, ClaimReason::Explicit).unwrap();
 
-        let started = std::time::Instant::now();
         let notified: Notifier = std::sync::Arc::new(|_: Option<&str>| {});
         execute(&notified, store, t.clone(), run.clone())
             .await
             .expect("execute");
+        let finished = Store::open(dir.path())
+            .unwrap()
+            .get_run(&run.id)
+            .unwrap()
+            .unwrap();
+        let waited = recorded_command_wait(finished.result_summary.as_deref().unwrap());
         assert!(
-            started.elapsed() < Duration::from_secs(3),
-            "the run waited for the command: {:?}",
-            started.elapsed()
+            waited < Duration::from_secs(3),
+            "the run waited for the command: {waited:?}"
         );
         let recorded = std::fs::read_to_string(&pid_file)
             .expect("the shell exited before it recorded the child it forked");
