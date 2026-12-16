@@ -18,6 +18,7 @@ function status(overrides: Record<string, unknown> = {}) {
   return {
     enabled: false,
     platformSupported: true,
+    permissionsRequired: true,
     helperInstalled: true,
     helperPath: "/Users/me/Library/Application Support/FutureOS/Helpers/FutureOS Computer Use.app",
     socketPath: "/Users/me/.future/run/computer-use.sock",
@@ -84,6 +85,20 @@ describe("computerUsePage", () => {
     await flush();
     expect(invokeCommand).toHaveBeenCalledWith("open_computer_use_settings", { pane: "accessibility" });
     expect(invokeCommand).toHaveBeenLastCalledWith("get_computer_use_status");
+  });
+
+  it("hides the system permission prompts on platforms that need no extra grant", async () => {
+    invokeCommand.mockResolvedValueOnce(status({
+      enabled: true,
+      platformSupported: true,
+      permissionsRequired: false,
+      permissions: { screenRecording: true, accessibility: true, secureInput: false },
+    }));
+    act(() => root.render(<ComputerUsePage />));
+    await flush();
+    expect(container.textContent).not.toContain("System permissions");
+    expect(container.textContent).not.toContain("Request permissions");
+    expect(container.textContent).toContain("Helper status");
   });
 
   it("shows the unsupported notice on platforms without a helper backend", async () => {

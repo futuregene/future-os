@@ -102,6 +102,10 @@ impl Default for ComputerUseHelperStatus {
 pub struct ComputerUseStatus {
     pub enabled: bool,
     pub platform_supported: bool,
+    /// Whether OS permission grants are per-process and must be prompted for
+    /// (macOS Screen Recording / Accessibility). Windows, Linux X11 and
+    /// Android need no extra grants.
+    pub permissions_required: bool,
     pub helper_installed: bool,
     pub helper_path: String,
     pub socket_path: String,
@@ -451,6 +455,7 @@ pub fn status(launch: bool) -> ComputerUseStatus {
     let mut status = ComputerUseStatus {
         enabled,
         platform_supported: platform_supported(),
+        permissions_required: cfg!(target_os = "macos"),
         helper_installed: installed.is_some(),
         helper_path: helper_path.display().to_string(),
         socket_path: socket,
