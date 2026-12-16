@@ -48,6 +48,7 @@ fn failure_message(state: &LocalAgentState) -> String {
         LocalAgentState::Unresponsive(detail) => {
             format!("the Agent endpoint exists but did not answer: {detail}")
         }
+        LocalAgentState::Incompatible(reason) => reason.clone(),
         LocalAgentState::Blocked(reason) => reason.clone(),
     };
     format!("{situation}.\n{ATTACH_ONLY_HINT}")
@@ -65,6 +66,9 @@ mod tests {
             LocalAgentState::Startable,
             LocalAgentState::Busy("held by pid 42".into()),
             LocalAgentState::Unresponsive("handshake timed out".into()),
+            LocalAgentState::Incompatible(
+                "Incompatible Future Agent: protocol 2; run `future init --restart-agent`".into(),
+            ),
             LocalAgentState::Blocked("Incompatible Future Agent: protocol 2".into()),
         ] {
             let message = failure_message(&state);

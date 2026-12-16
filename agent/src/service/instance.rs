@@ -115,6 +115,7 @@ fn write_metadata(lock_path: &Path, future_home: &Path) -> Result<InstanceMetada
         "pid": std::process::id(),
         "executable": executable.to_string_lossy(),
         "futureHome": future_home.to_string_lossy(),
+        "version": crate::utils::VERSION,
     });
     if let Some(host) = host_name() {
         metadata["host"] = serde_json::json!(host);
@@ -196,6 +197,7 @@ mod tests {
         // present and non-empty.
         let host = value["host"].as_str().expect("host field");
         assert!(!host.trim().is_empty());
+        assert_eq!(value["version"], crate::utils::VERSION);
     }
 
     #[test]

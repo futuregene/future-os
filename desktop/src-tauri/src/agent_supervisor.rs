@@ -92,6 +92,7 @@ fn probe_state_kind(observed: &LocalAgentState) -> &'static str {
         LocalAgentState::Startable => "startable",
         LocalAgentState::Busy(_) => "busy",
         LocalAgentState::Unresponsive(_) => "unresponsive",
+        LocalAgentState::Incompatible(_) => "incompatible",
         LocalAgentState::Blocked(_) => "blocked",
     }
 }
@@ -106,6 +107,7 @@ fn probe_state_detail(observed: &LocalAgentState) -> &str {
     match observed {
         LocalAgentState::Busy(detail)
         | LocalAgentState::Unresponsive(detail)
+        | LocalAgentState::Incompatible(detail)
         | LocalAgentState::Blocked(detail) => detail,
         LocalAgentState::Attached | LocalAgentState::Startable => "-",
     }
@@ -408,7 +410,9 @@ fn spawn_agent_watchdog<R: tauri::Runtime>(app: tauri::AppHandle<R>) {
                 continue;
             }
             reachable_since = None;
-            if let LocalAgentState::Blocked(reason) = &observed {
+            if let LocalAgentState::Blocked(reason) | LocalAgentState::Incompatible(reason) =
+                &observed
+            {
                 loss.reset();
                 busy.clear();
                 if last_notice.is_none_or(|at| now.duration_since(at) >= Duration::from_secs(30)) {
@@ -1223,6 +1227,10 @@ mod tests {
         assert_eq!(
             probe_state_kind(&LocalAgentState::Blocked("protocol mismatch".into())),
             "blocked"
+        );
+        assert_eq!(
+            probe_state_kind(&LocalAgentState::Incompatible("version mismatch".into())),
+            "incompatible"
         );
         assert_eq!(probe_state_kind(&LocalAgentState::Attached), "attached");
         assert_eq!(probe_state_kind(&LocalAgentState::Startable), "startable");

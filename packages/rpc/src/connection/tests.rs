@@ -11,6 +11,26 @@ fn ready(home: &Path) -> AgentReadinessPayload {
 }
 
 #[test]
+fn incompatible_error_names_the_recovery_command_and_local_endpoint_scope() {
+    let error = ConnectionError::Incompatible {
+        agent_version: Some("2.1.2".into()),
+        reason: "Agent version 2.1.2 does not match client 0.0.2".into(),
+    }
+    .to_string();
+    assert!(error.contains("local startup is forbidden"), "{error}");
+    assert!(error.contains("future init --restart-agent"), "{error}");
+    assert!(error.contains("future host"), "{error}");
+
+    assert!(is_local_endpoint("auto"));
+    assert!(is_local_endpoint(""));
+    assert!(is_local_endpoint("127.0.0.1:50051"));
+    assert!(is_local_endpoint("http://127.0.0.1:50051"));
+    assert!(is_local_endpoint("[::1]:50051"));
+    assert!(!is_local_endpoint("10.0.0.5:50051"));
+    assert!(!is_local_endpoint("agent.example.com:50051"));
+}
+
+#[test]
 fn compatibility_checks_release_protocol_schema_and_canonical_data_root() {
     let home = tempfile::tempdir().unwrap();
     let other = tempfile::tempdir().unwrap();
