@@ -1881,8 +1881,23 @@ impl Client {
         emitter: Option<Emitter>,
         replace_supervisor: bool,
     ) -> Result<PeerSummary, crate::Error> {
+        self.connect_attempt_with(desktop_id, emitter, replace_supervisor, None)
+            .await
+    }
+    /// [`Self::connect_attempt`] with a grant already minted for this connect.
+    ///
+    /// The rotation worker owns its mint and hands the result here so the handshake
+    /// presents that grant without a second `needs_refresh` decision: the live
+    /// rotation window is wider than the connect-time refresh margin.
+    async fn connect_attempt_with(
+        &self,
+        desktop_id: &str,
+        emitter: Option<Emitter>,
+        replace_supervisor: bool,
+        preloaded: Option<PeerCreds>,
+    ) -> Result<PeerSummary, crate::Error> {
         match self
-            .connect_once(desktop_id, emitter.clone(), replace_supervisor)
+            .connect_once_with(desktop_id, emitter.clone(), replace_supervisor, preloaded)
             .await
         {
             Err(refusal) if should_renew_on_refusal(&refusal) => {
@@ -1903,6 +1918,41 @@ impl Client {
             }
             other => other,
         }
+    }
+    /// Mint the replacement grant for a live generation whose rotation is due,
+    /// persist it, and rebuild the connection on it.
+    ///
+    /// Deliberately *not* gated on [`PeerCreds::needs_refresh`]: the rotation
+    /// window ([`ROTATION_LEAD_SECS`]) opens before the connect-time refresh
+    /// margin ([`creds::REFRESH_LEAD_SECS`]), so waiting for `connect_attempt` to
+    /// refresh inside that margin only rebuilt the socket on the same grant. The
+    /// relay then expired it under the live socket and `async-nats` spent its
+    /// reconnect budget on the same JWT (`User Authentication Expired` /
+    /// `max reconnection attempts reached`) before the supervisor minted.
+    ///
+    /// A store another writer already moved on answers `false` from
+    /// `update_credentials`: the newer grant on disk is what the connection
+    /// presents. A store that refused the write but still holds the old grant
+    /// fails the rotation, so the worker retries it on its backoff.
+    async fn rotate_live_grant(&self, desktop_id: &str) -> Result<PeerSummary, crate::Error> {
+        let creds = self.stored_creds(desktop_id)?;
+        let fresh = self.while_running(self.inner.host.refresh(&creds)).await?;
+        let renewed = if self.inner.host.update_credentials(&creds, &fresh)? {
+            let mut renewed = creds.clone();
+            renewed.user_jwt = fresh.user_jwt;
+            renewed.nats_url = fresh.nats_url;
+            renewed.nats_ws_url = fresh.nats_ws_url;
+            renewed.jwt_expires_at = fresh.jwt_expires_at;
+            renewed
+        } else {
+            let stored = self.stored_creds(desktop_id)?;
+            if stored.user_jwt == creds.user_jwt && stored.jwt_expires_at == creds.jwt_expires_at {
+                return Err(crate::Error::Message("peer_not_connected".into()));
+            }
+            stored
+        };
+        self.connect_attempt_with(desktop_id, None, false, Some(renewed))
+            .await
     }
     /// Mint a new grant after the relay refused the one on disk, and persist it.
     ///
@@ -1927,11 +1977,24 @@ impl Client {
         emitter: Option<Emitter>,
         replace_supervisor: bool,
     ) -> Result<PeerSummary, crate::Error> {
+        self.connect_once_with(desktop_id, emitter, replace_supervisor, None)
+            .await
+    }
+    async fn connect_once_with(
+        &self,
+        desktop_id: &str,
+        emitter: Option<Emitter>,
+        replace_supervisor: bool,
+        preloaded: Option<PeerCreds>,
+    ) -> Result<PeerSummary, crate::Error> {
         self.ensure_running()?;
         let epoch = self
             .begin_connect_attempt(desktop_id, replace_supervisor)
             .await?;
-        let mut creds = self.stored_creds(desktop_id)?;
+        let mut creds = match preloaded {
+            Some(creds) => creds,
+            None => self.stored_creds(desktop_id)?,
+        };
         // Renew before connecting: a token that expires mid-handshake fails it in a
         // way that looks like a protocol fault.
         if creds.needs_refresh(self.now_secs()) {
@@ -2181,7 +2244,7 @@ impl Client {
                     // Not fatal: the serving connection still works until its own
                     // expiry, and the bounded reconnect is the fallback if the
                     // grant lapses.
-                    if let Err(error) = client.connect_attempt(&desktop_id, None, false).await {
+                    if let Err(error) = client.rotate_live_grant(&desktop_id).await {
                         // Retried inside the window rather than written off: one
                         // failed rotation must not cost the grant its renewal.
                         let delay = client.defer_rotation(&desktop_id);

@@ -809,9 +809,10 @@ every two seconds (324 lines in one day's log). Four rules now hold, and each ha
 explicit trigger rather than a guessed one:
 
 - **The grant is rotated before it is due.** A worker reads the grant the credential
-  book holds and rotates when `PeerCreds::needs_refresh` says so (the declared expiry
-  minus the shared 60 s lead); it rebuilds the connection and the new generation
-  presents the renewed grant. Nothing decides on elapsed time.
+  book holds and wakes on the declared expiry minus the 240 s live rotation lead (wider
+  than the 60 s connect-time refresh margin). It mints and persists the replacement
+  itself, then rebuilds the connection — the new generation presents the renewed
+  grant, never the old bytes. Nothing decides on elapsed time.
 - **The library's retries are bounded.** One reconnect attempt, then the socket closes
   for good; the runtime's own bounded supervisor — which renews the grant first — owns
   recovery. `max_reconnects(0)` means "no limit" in `async-nats`, so one is the least
