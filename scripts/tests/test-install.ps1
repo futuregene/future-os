@@ -26,8 +26,18 @@ function Write-Warning {
 # The real thing would find an installed future.exe and run `future init`.
 function Get-Command {
     param($Name, $ErrorAction)
-    if ($Name -eq 'future.exe') { return $null }
+    if ($Name -eq 'future.exe') {
+        if ($script:futureStub) { return [pscustomobject]@{ Source = 'future-stub' } }
+        return $null
+    }
     return Microsoft.PowerShell.Core\Get-Command -Name $Name -ErrorAction SilentlyContinue
+}
+$script:futureStub = $false
+$script:futureCalls = New-Object System.Collections.ArrayList
+function future-stub {
+    param([Parameter(ValueFromRemainingArguments = $true)]$FutureArgs)
+    [void]$script:futureCalls.Add(($FutureArgs -join ' '))
+    $global:LASTEXITCODE = 0
 }
 # What the mocked download writes; its hash is what the manifest publishes.
 $payload = [Text.Encoding]::UTF8.GetBytes('futureos-test-installer')
@@ -136,6 +146,21 @@ try {
         }
     }
     Write-Host 'Installer failure guidance regressions passed.'
+
+    # After replacing binaries, setup must also run `init --restart-agent` so a
+    # stale local Agent from the previous build is replaced.
+    $script:futureStub = $true
+    $script:futureCalls.Clear()
+    $script:installerExitCode = 0
+    . "$PSScriptRoot/../release/install.ps1"
+    if (($script:futureCalls -join "`n") -notmatch '(?m)^init$') {
+        throw "Installer setup did not run future init: $($script:futureCalls -join ', ')"
+    }
+    if (($script:futureCalls -join "`n") -notmatch '(?m)^init --restart-agent$') {
+        throw "Installer setup did not restart the stale local Agent: $($script:futureCalls -join ', ')"
+    }
+    $script:futureStub = $false
+    Write-Host 'Installer stale-Agent restart regression passed.'
 } finally {
     $env:FUTUREOS_VERSION = $oldVersion
     $env:FUTUREOS_BASE = $oldBase

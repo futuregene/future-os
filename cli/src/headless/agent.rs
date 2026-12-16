@@ -137,9 +137,39 @@ impl Agent {
                 // first, or `start` reports the stale `Ready` and does nothing.
                 self.repair(address).await
             }
+            LocalAgentState::Incompatible(detail) => {
+                // A stale local Agent from the previous build: waiting cannot
+                // repair a version mismatch, so stop that owner (safely) and
+                // start the replacement this process carries.
+                self.reachable_since = None;
+                self.unseen_since = None;
+                let now = Instant::now();
+                if !self.budget.allow(now) {
+                    return Ok(());
+                }
+                self.waiting_for = None;
+                console::eprintln!(
+                    "FutureOS: the local Agent is incompatible with this build; restarting it. {detail}"
+                );
+                let home = future_rpc::home::future_home();
+                let stopped = tokio::task::spawn_blocking(move || {
+                    future_rpc::instance_lock::stop_local_owner(&home)
+                })
+                .await
+                .map_err(|error| error.to_string())?;
+                match stopped {
+                    Ok(Some(_)) => self.repair(address).await,
+                    Ok(None) => Err(format!(
+                        "{detail}. No local Agent owner metadata was found to stop; \
+                         run `future init --restart-agent` or restart `future host`"
+                    )
+                    .into()),
+                    Err(error) => Err(format!("{detail}. {error}").into()),
+                }
+            }
             LocalAgentState::Blocked(reason) => {
-                // Waiting cannot repair this (version/protocol mismatch, an
-                // explicit endpoint that is unreachable, a stop in progress).
+                // Waiting cannot repair this (an explicit endpoint that is
+                // unreachable, a stop in progress).
                 Err(reason.into())
             }
         }

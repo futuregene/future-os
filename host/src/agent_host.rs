@@ -552,34 +552,87 @@ impl AgentHost {
             )
         };
         let result = if starting {
-            // Retried, not a single attempt: this decision is what turns a
-            // momentarily stalled Agent into a permanent "local startup is
-            // forbidden" refusal, and the same transient answer that made one
-            // probe miss (a descheduled process, a socket stalled behind a
-            // storage write) is gone on the next fresh deadline.
-            let probe = async {
-                if serving {
-                    future_rpc::supervision::select_agent_serving_with_retries(
-                        configured,
-                        crate::build_info::VERSION,
-                        Duration::from_secs(2),
-                        Duration::from_secs(2),
-                    )
-                    .await
-                } else {
-                    future_rpc::supervision::select_agent_with_retries(
-                        configured,
-                        crate::build_info::VERSION,
-                        Duration::from_secs(2),
-                        Duration::from_secs(2),
-                    )
-                    .await
+            let mut replaced_local_owner = false;
+            loop {
+                // Retried, not a single attempt: this decision is what turns a
+                // momentarily stalled Agent into a permanent "local startup is
+                // forbidden" refusal, and the same transient answer that made one
+                // probe miss (a descheduled process, a socket stalled behind a
+                // storage write) is gone on the next fresh deadline.
+                let probe = async {
+                    if serving {
+                        future_rpc::supervision::select_agent_serving_with_retries(
+                            configured,
+                            crate::build_info::VERSION,
+                            Duration::from_secs(2),
+                            Duration::from_secs(2),
+                        )
+                        .await
+                    } else {
+                        future_rpc::supervision::select_agent_with_retries(
+                            configured,
+                            crate::build_info::VERSION,
+                            Duration::from_secs(2),
+                            Duration::from_secs(2),
+                        )
+                        .await
+                    }
+                };
+                let outcome = tokio::select! {
+                    biased;
+                    _ = probe_cancel.notified() => Ok(None),
+                    result = probe => result.map(Some),
+                };
+                let retry_after_replace = matches!(
+                    &outcome,
+                    Err(future_rpc::connection::ConnectionError::Incompatible { .. })
+                ) && !replaced_local_owner
+                    && mode != "external"
+                    && future_rpc::connection::is_local_endpoint(configured);
+                if !retry_after_replace {
+                    break outcome;
                 }
-            };
-            tokio::select! {
-                biased;
-                _ = probe_cancel.notified() => Ok(None),
-                result = probe => result.map(Some),
+                let Err(future_rpc::connection::ConnectionError::Incompatible {
+                    agent_version,
+                    reason,
+                }) = outcome
+                else {
+                    unreachable!("matched Incompatible above")
+                };
+                let home = future_rpc::home::future_home();
+                let stopped = tokio::task::spawn_blocking(move || {
+                    future_rpc::instance_lock::stop_local_owner(&home)
+                })
+                .await;
+                match stopped {
+                    // A local stale owner was stopped: probe again and start the
+                    // new embedded Agent this process is carrying.
+                    Ok(Ok(Some(_))) => {
+                        replaced_local_owner = true;
+                        continue;
+                    }
+                    // No owner metadata to act on: preserve the original refusal.
+                    Ok(Ok(None)) => {
+                        break Err(future_rpc::connection::ConnectionError::Incompatible {
+                            agent_version,
+                            reason,
+                        });
+                    }
+                    Ok(Err(stop_error)) => {
+                        break Err(future_rpc::connection::ConnectionError::Incompatible {
+                            agent_version,
+                            reason: format!(
+                                "{reason}; could not restart the stale local Agent: {stop_error}"
+                            ),
+                        });
+                    }
+                    Err(join_error) => {
+                        break Err(future_rpc::connection::ConnectionError::Incompatible {
+                            agent_version,
+                            reason: format!("{reason}; restart task failed: {join_error}"),
+                        });
+                    }
+                }
             }
         } else {
             Ok(None)

@@ -32,6 +32,47 @@ pub async fn init_command(out: &Output) -> Result<(), String> {
     init(InitOptions::default(), out).await
 }
 
+/// `future init --restart-agent` — replace a running local Agent whose version
+/// does not match this CLI (the state left behind when the binaries are
+/// replaced while the old Agent keeps running). Works offline: unlike `init`,
+/// it installs no skills and touches no network.
+pub async fn restart_agent_command(out: &Output) -> Result<(), String> {
+    use future_rpc::connection::{
+        connect_verified, is_local_endpoint, ConnectionError, EXPECTED_AGENT_VERSION,
+    };
+    use std::time::Duration;
+
+    let addr = crate::rpc::grpc_addr();
+    if !is_local_endpoint(&addr) {
+        return Err(format!(
+            "The Future Agent at {addr} is remote; restart it on that host and retry."
+        ));
+    }
+    match connect_verified(
+        &addr,
+        EXPECTED_AGENT_VERSION,
+        Duration::from_secs(2),
+        Duration::from_secs(2),
+    )
+    .await
+    {
+        Ok(_) => {
+            out.log("The local Future Agent is already running and compatible.");
+            return Ok(());
+        }
+        Err(ConnectionError::Incompatible { .. }) => {}
+        Err(ConnectionError::Transport(_)) => {
+            out.log("No local Future Agent is running; nothing to restart.");
+            return Ok(());
+        }
+        Err(error) => return Err(error.to_string()),
+    }
+    future_host::agent_recovery::recover_local_agent(&future_rpc::home::future_home(), &addr)
+        .await?;
+    out.log("Restarted the local Future Agent.");
+    Ok(())
+}
+
 /// Node `os.platform()` string for the current target.
 #[cfg(target_os = "macos")]
 const DEFAULT_PLATFORM: &str = "darwin";
@@ -714,6 +755,31 @@ mod tests {
         tokio::fs::set_permissions(&sub, std::fs::Permissions::from_mode(0o755))
             .await
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn restart_agent_command_accepts_a_compatible_local_agent_and_refuses_remote() {
+        let _guard = crate::test_env::lock_env().await;
+        let addr = crate::test_server::spawn_mock(crate::test_server::MockAgent::default()).await;
+        let _env = crate::test_env::EnvGuard::set(&[(
+            "FUTURE_AGENT_GRPC_ADDR",
+            std::ffi::OsString::from(addr),
+        )]);
+        let (out, cap) = Output::memory();
+        restart_agent_command(&out).await.unwrap();
+        let stdout = String::from_utf8(cap.out.lock().unwrap().clone()).unwrap();
+        assert!(
+            stdout.contains("already running and compatible"),
+            "{stdout}"
+        );
+
+        let _remote = crate::test_env::EnvGuard::set(&[(
+            "FUTURE_AGENT_GRPC_ADDR",
+            std::ffi::OsString::from("10.0.0.5:50051"),
+        )]);
+        let error = restart_agent_command(&out).await.unwrap_err();
+        assert!(error.contains("remote"), "{error}");
+        assert!(error.contains("restart it on that host"), "{error}");
     }
 
     #[tokio::test]
