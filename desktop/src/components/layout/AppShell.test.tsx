@@ -3055,6 +3055,41 @@ describe("app shell collapsed-panel affordances", () => {
     });
 
     /**
+     * A slow catalogue re-read must not keep the takeover itself pending.
+     *
+     * The command has already answered and control has moved; waiting on the
+     * per-host reads (each retried up to three command timeouts) left the
+     * caller's button stuck on its waiting state, and in the picker disabled
+     * every other held machine's takeover with it.
+     */
+    it("settles a takeover once the host answers, even while the re-read is pending", async () => {
+      mocks.remotePeers = {
+        catalogs: [],
+        peers: [{
+          connected: true,
+          control: "standby",
+          desktopId: "desktop_a",
+          holder: { name: "Hui's phone" },
+          name: "Studio iMac",
+        }],
+      };
+      mocks.hooks.refreshRemotePeers.mockReturnValue(new Promise(() => {}));
+      const view = mount(<AppShell />);
+      act(() => rail().onOpenRemoteConversation?.(remoteConversation()));
+
+      const takeOver = (children.remoteConversationView as { onTakeControl?: () => Promise<unknown> }).onTakeControl;
+      expect(takeOver).toBeTypeOf("function");
+      const winner = await Promise.race([
+        Promise.resolve(takeOver!()).then(() => "settled"),
+        new Promise(resolve => setTimeout(resolve, 100, "stuck")),
+      ]);
+
+      expect(winner).toBe("settled");
+      expect(mocks.hooks.refreshRemotePeers).toHaveBeenCalled();
+      view.unmount();
+    });
+
+    /**
      * Opening a conversation costs the phone's commands, and nothing else.
      *
      * Everything a remote conversation needs from the *host* — its newest page,
