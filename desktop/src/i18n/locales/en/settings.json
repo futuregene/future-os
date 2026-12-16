@@ -83,15 +83,6 @@
     "large": "Large",
     "xlarge": "Extra large"
   },
-  "replyDetail": {
-    "title": "Model output",
-    "default": "Default",
-    "detailed": "Detailed",
-    "description": {
-      "default": "A finished reply shows its final answer, with the reasoning, tool calls and notes that produced it folded into one row you can open. Work is still shown while it streams.",
-      "detailed": "A finished reply keeps everything: its reasoning, tool calls and notes stay in place, interleaved with the answer in the order they happened."
-    }
-  },
   "approvalTier": {
     "title": "Approval mode",
     "manual": "Manual",

@@ -903,6 +903,10 @@ export interface EntriesData {
   total?: number;
   hasMore?: boolean;
   nextOffset?: number;
+  /** Exclusive end ordinal of a folded page (server-reported, for gap integrity). */
+  endOffset?: number;
+  /** This page is folded: only prompts and final answers, process on demand. */
+  folded?: boolean;
   /**
    * The page holds fewer user exchanges than the client asked for, so it is a
    * slice of the window rather than the window itself. Two bounds shorten one:

@@ -571,7 +571,6 @@ test("the appearance level is reachable from the phone's own screen", async () =
   expect(radioLabels).toEqual([
     "appearance.themeMode.system", "appearance.themeMode.light", "appearance.themeMode.dark",
     "appearance.fontSizeName.small", "appearance.fontSizeName.medium", "appearance.fontSizeName.large", "appearance.fontSizeName.xlarge",
-    "appearance.replyDetail.default", "appearance.replyDetail.detailed",
   ]);
   expect(radioLabels).not.toContain("desktopSettings.boundDesktop: Work computer");
 });

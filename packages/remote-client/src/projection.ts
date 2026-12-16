@@ -141,6 +141,7 @@ export function messageToItems(message: AgentMessage): TimelineItem[] {
       : {}),
     ...(message.stopped ? { stopped: true } : {}),
     ...(message.truncated ? { truncated: true } : {}),
+    ...(message.historyFold ? { historyFold: message.historyFold } : {}),
   };
   if (message.status === "failed") {
     item.failed = true;

@@ -6,7 +6,6 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { onFutureEvent } from "../../lib/futureEvents";
-import { setReplyDetail } from "../../lib/replyDisplay";
 import { MessageBlock } from "./MessageBlock";
 
 /**
@@ -44,10 +43,6 @@ let container: HTMLDivElement;
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.previews.length = 0;
-  // This suite covers the row's own wiring against the whole reply: one text
-  // slice per segment, no fold. The fold has its own suite
-  // (`MessageBlock.finalAnswer.test.tsx`), which turns the setting on.
-  setReplyDetail("detailed");
   Object.defineProperty(navigator, "clipboard", {
     configurable: true,
     value: { writeText: vi.fn(async () => {}) },
@@ -179,7 +174,7 @@ it("offers recovery for a reply the user stopped, or one a restart cut off", () 
   expect(buttons().some(button => button.textContent?.includes("Continue"))).toBe(true);
 });
 
-it("copies the reply's text, joining segments and skipping activity lines", async () => {
+it("copies the answer the folded reply shows", async () => {
   const segments: MessageSegment[] = [
     { id: "s1", kind: "text", text: "first part" },
     { id: "s2", kind: "activity", item: { id: "call", kind: "shell", status: "completed" } },
@@ -187,7 +182,8 @@ it("copies the reply's text, joining segments and skipping activity lines", asyn
     { id: "s4", kind: "thinking", text: "hidden reasoning" },
   ] as MessageSegment[];
   render(message({ segments }));
-  expect(container.textContent).toContain("first part");
+  expect(container.textContent).not.toContain("first part");
+  expect(container.textContent).toContain("second part");
 
   const copy = byTitle("Copy")!;
   await act(async () => {
@@ -195,7 +191,7 @@ it("copies the reply's text, joining segments and skipping activity lines", asyn
     await Promise.resolve();
   });
 
-  expect(mocks.copyText).toHaveBeenCalledWith("first part\n\nsecond part");
+  expect(mocks.copyText).toHaveBeenCalledWith("second part");
 });
 
 it("copies the raw content, trimmed, when the reply is not segmented", async () => {

@@ -174,6 +174,7 @@ impl PageCache {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct DisplayPageRow {
     ordinal: i64,
     index_payload: String,
@@ -511,6 +512,391 @@ fn materialize_display_page(
     ))
 }
 
+/// One exchange on a folded first paint: the user prompt plus the assistant's
+/// final answer — nothing that produced it travels until the reader opens the
+/// process row.
+struct FoldedExchangeRows {
+    user: DisplayPageRow,
+    tail: Option<DisplayPageRow>,
+    answer_text: Option<DisplayPageRow>,
+    fold: Value,
+}
+
+struct FoldedHistorySelection {
+    start: i64,
+    end: i64,
+    total: i64,
+    has_more: bool,
+    exchanges: Vec<FoldedExchangeRows>,
+    snapshot: Option<reader::Snapshot>,
+}
+
+fn display_run_overlay_sql() -> &'static str {
+    "json_patch(json_patch(json_object('status',CASE \
+      WHEN r.status='cancelled_before_start' THEN 'withdrawn' \
+      WHEN r.status='cancelled' AND COALESCE(r.duration_ms,0)=0 AND COALESCE(r.output_tokens,0)=0 \
+        AND r.error='Queued run cancelled before execution.' THEN 'withdrawn' \
+      WHEN r.status='error' THEN 'failed' \
+      WHEN r.status='incomplete' THEN 'interrupted' \
+      WHEN r.status='interrupted_by_restart' THEN 'interrupted' \
+      ELSE r.status END,'error',r.error,'durationMs',r.duration_ms),CASE WHEN r.error IS NULL OR r.error='' THEN '{\"error\":null}' ELSE '{}' END),CASE WHEN r.duration_ms IS NULL THEN '{\"durationMs\":null}' ELSE '{}' END)"
+}
+
+fn load_display_entry_row(
+    db: &Connection,
+    stored_session: &crate::session::identity::StoredIdentity,
+    ordinal: i64,
+) -> Result<Option<DisplayPageRow>> {
+    let outcome = display_run_overlay_sql();
+    let sql = format!(
+        "SELECT CASE WHEN r.run_id IS NOT NULL THEN \
+         CASE WHEN e.entry_type='assistant' AND e.position=(SELECT max(a.position) FROM entries a WHERE a.session_id=e.session_id AND a.run_id=e.run_id AND a.entry_type='assistant') \
+         THEN json_set(d.payload,'$.run',{outcome},'$.usage',json((SELECT json_group_object(key,value) FROM json_each(json_object('inputTokens',r.input_tokens,'outputTokens',r.output_tokens,'cacheReadTokens',r.cache_read_tokens,'cacheWriteTokens',r.cache_write_tokens)) WHERE type<>'null'))) \
+         ELSE json_set(d.payload,'$.run',{outcome}) END \
+         ELSE d.payload END, e.position, e.entry_id \
+         FROM history_display d JOIN entries e ON e.session_id=d.session_id AND e.position=d.source_position \
+         LEFT JOIN runs r ON r.session_id=e.session_id AND r.run_id=e.run_id \
+           AND EXISTS(SELECT 1 FROM entries terminal WHERE terminal.session_id=e.session_id AND terminal.run_id=e.run_id AND terminal.entry_type='run_terminal') \
+         WHERE d.session_id=?1 AND d.ordinal=?2"
+    );
+    db.query_row(&sql, params![stored_session, ordinal], |row| {
+        Ok(DisplayPageRow {
+            ordinal,
+            index_payload: row.get(0)?,
+            entry_payload: None,
+            canonical_entry: Some(reader::Entry {
+                position: row.get(1)?,
+                id: row.get(2)?,
+            }),
+        })
+    })
+    .optional()
+    .map_err(Into::into)
+}
+
+fn read_folded_history_page(
+    db: &Connection,
+    session: &str,
+    before: Option<i64>,
+    limit: Option<i64>,
+) -> Result<FoldedHistorySelection> {
+    let stored_session = crate::session::identity::session_key(db, session)?;
+    let canonical =
+        crate::session::content::format(db, session)? == crate::session::content::FORMAT_VERSION;
+    anyhow::ensure!(canonical, "history_folding_unsupported");
+    let snapshot = reader::Snapshot::capture_from(db, session)?;
+    let total: i64 = db.query_row(
+        "SELECT COALESCE(MAX(ordinal)+1,0) FROM history_display WHERE session_id=?1",
+        [&stored_session],
+        |r| r.get(0),
+    )?;
+    let end = before.unwrap_or(i64::MAX).clamp(0, total);
+    let count = limit.unwrap_or(3).clamp(1, 100);
+    let mut stmt = db.prepare_cached(
+        "SELECT ordinal FROM history_display WHERE session_id=?1 AND is_user=1 AND ordinal<?2 ORDER BY ordinal DESC LIMIT ?3",
+    )?;
+    let mut user_ordinals: Vec<i64> = stmt
+        .query_map(params![&stored_session, end, count], |row| row.get(0))?
+        .collect::<std::result::Result<_, _>>()?;
+    user_ordinals.reverse();
+    if user_ordinals.is_empty() {
+        return Ok(FoldedHistorySelection {
+            start: 0,
+            end,
+            total,
+            has_more: false,
+            exchanges: Vec::new(),
+            snapshot: Some(snapshot),
+        });
+    }
+    let start = user_ordinals[0];
+    let mut exchanges = Vec::new();
+    for (index, &user_ordinal) in user_ordinals.iter().enumerate() {
+        let exchange_end = user_ordinals
+            .get(index + 1)
+            .copied()
+            .unwrap_or(end)
+            .min(total);
+        let user = load_display_entry_row(db, &stored_session, user_ordinal)?
+            .ok_or_else(|| anyhow::anyhow!("folded history prompt row is missing"))?;
+        let tail_row: Option<i64> = db
+            .query_row(
+                "SELECT d.ordinal FROM history_display d \
+                 JOIN entries e ON e.session_id=d.session_id AND e.position=d.source_position \
+                 WHERE d.session_id=?1 AND d.ordinal>=?2 AND d.ordinal<?3 AND e.entry_type='assistant' \
+                 ORDER BY d.ordinal DESC LIMIT 1",
+                params![&stored_session, user_ordinal, exchange_end],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let text_row: Option<i64> = db
+            .query_row(
+                "SELECT d.ordinal FROM history_display d \
+                 JOIN entries e ON e.session_id=d.session_id AND e.position=d.source_position \
+                 JOIN message_blocks b ON b.session_id=e.session_id AND b.entry_position=e.position \
+                 WHERE d.session_id=?1 AND d.ordinal>=?2 AND d.ordinal<?3 AND e.entry_type='assistant' AND b.kind='text' \
+                   AND (length(COALESCE(b.text,''))>0 OR EXISTS(SELECT 1 FROM content_references r \
+                     WHERE r.session_id=e.session_id AND r.owner_kind='entry' AND r.owner_id=e.entry_id \
+                       AND r.field='/content/'||b.ordinal||'/text' AND r.byte_length>0)) \
+                 ORDER BY d.ordinal DESC, b.ordinal DESC LIMIT 1",
+                params![&stored_session, user_ordinal, exchange_end],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let (tool_calls, thinking, failed): (i64, i64, i64) = db.query_row(
+            "SELECT COALESCE(SUM(CASE WHEN b.kind='tool_call' THEN 1 ELSE 0 END),0), \
+                    COALESCE(SUM(CASE WHEN b.kind='reasoning' THEN 1 ELSE 0 END),0), \
+                    COALESCE(SUM(CASE WHEN b.kind='tool_result' AND b.is_error=1 THEN 1 ELSE 0 END),0) \
+             FROM history_display d \
+             JOIN entries e ON e.session_id=d.session_id AND e.position=d.source_position \
+             JOIN message_blocks b ON b.session_id=e.session_id AND b.entry_position=e.position \
+             WHERE d.session_id=?1 AND d.ordinal>=?2 AND d.ordinal<?3 AND e.entry_type IN ('assistant','tool')",
+            params![&stored_session, user_ordinal, exchange_end],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?;
+        let tail = match tail_row {
+            Some(ordinal) => load_display_entry_row(db, &stored_session, ordinal)?,
+            None => None,
+        };
+        let answer_text = match text_row {
+            Some(ordinal) if Some(ordinal) != tail.as_ref().map(|row| row.ordinal) => {
+                load_display_entry_row(db, &stored_session, ordinal)?
+            }
+            Some(_) => tail.clone(),
+            None => None,
+        };
+        let has_process = tool_calls > 0 || thinking > 0 || (exchange_end - user_ordinal) > 2;
+        exchanges.push(FoldedExchangeRows {
+            user,
+            tail,
+            answer_text,
+            fold: json!({
+                "startOrdinal": user_ordinal,
+                "endOrdinal": exchange_end,
+                "toolCalls": tool_calls,
+                "thinking": thinking,
+                "failed": failed > 0,
+                "hasProcess": has_process,
+            }),
+        });
+    }
+    Ok(FoldedHistorySelection {
+        start,
+        end,
+        total,
+        has_more: start > 0,
+        exchanges,
+        snapshot: Some(snapshot),
+    })
+}
+
+fn project_materialized_entry(entry: &SessionEntry, overlay: &str) -> Result<Value> {
+    let mut value = project_entries(std::slice::from_ref(entry))
+        .pop()
+        .ok_or_else(|| anyhow::anyhow!("folded row is not a display entry"))?;
+    let overlay: Value = serde_json::from_str(overlay)?;
+    for key in ["usage", "run"] {
+        if let Some(annotation) = overlay.get(key) {
+            value[key] = annotation.clone();
+        }
+    }
+    Ok(value)
+}
+
+fn materialize_folded_page(
+    selection: FoldedHistorySelection,
+    store: Option<&SqliteStore>,
+) -> Result<Value> {
+    let mut selected: Vec<reader::Entry> = Vec::new();
+    for exchange in &selection.exchanges {
+        for row in [
+            Some(&exchange.user),
+            exchange.tail.as_ref(),
+            exchange.answer_text.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if let Some(entry) = &row.canonical_entry {
+                if !selected
+                    .iter()
+                    .any(|existing| existing.position == entry.position)
+                {
+                    selected.push(entry.clone());
+                }
+            }
+        }
+    }
+    let mut materialised = std::collections::HashMap::new();
+    if !selected.is_empty() {
+        let snapshot = selection
+            .snapshot
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("folded page has no reader"))?;
+        let values = snapshot.display_page(
+            store.ok_or_else(|| anyhow::anyhow!("folded page has no reader"))?,
+            &selected,
+        )?;
+        for (entry, value) in selected.iter().zip(values) {
+            let projected: SessionEntry = serde_json::from_value(value)?;
+            materialised.insert(entry.position, projected);
+        }
+    }
+    let mut entries = Vec::new();
+    for exchange in selection.exchanges {
+        let user_entry = exchange
+            .user
+            .canonical_entry
+            .as_ref()
+            .and_then(|entry| materialised.get(&entry.position))
+            .ok_or_else(|| anyhow::anyhow!("folded prompt was not materialised"))?;
+        let user_value = project_materialized_entry(user_entry, &exchange.user.index_payload)?;
+        entries.push(user_value);
+        let Some(tail_row) = exchange.tail.as_ref() else {
+            continue;
+        };
+        let tail_entry = tail_row
+            .canonical_entry
+            .as_ref()
+            .and_then(|entry| materialised.get(&entry.position))
+            .ok_or_else(|| anyhow::anyhow!("folded answer was not materialised"))?;
+        let mut answer = project_materialized_entry(tail_entry, &tail_row.index_payload)?;
+        let final_block = exchange.answer_text.as_ref().and_then(|text_row| {
+            let entry = text_row
+                .canonical_entry
+                .as_ref()
+                .and_then(|entry| materialised.get(&entry.position))?;
+            let value = project_materialized_entry(entry, &text_row.index_payload).ok()?;
+            value["blocks"].as_array()?.iter().rev().find_map(|block| {
+                (block["kind"].as_str() == Some("text")
+                    && block["text"]
+                        .as_str()
+                        .is_some_and(|text| !text.trim().is_empty()))
+                .then(|| block.clone())
+            })
+        });
+        let blocks = match final_block {
+            Some(block) => vec![block],
+            None => Vec::new(),
+        };
+        if let Some(object) = answer.as_object_mut() {
+            object.insert("blocks".to_owned(), json!(blocks));
+            let metadata = object.entry("metadata").or_insert_with(|| json!({}));
+            if !metadata.is_object() {
+                *metadata = json!({});
+            }
+            if let Some(meta) = metadata.as_object_mut() {
+                meta.insert("historyFold".to_owned(), exchange.fold.clone());
+            }
+        }
+        entries.push(answer);
+    }
+    let start = selection.start;
+    let end = selection.end;
+    let has_more = selection.has_more;
+    let total = selection.total;
+    if let Some(scope) = &selection.snapshot {
+        scope.verify(store.ok_or_else(|| anyhow::anyhow!("folded page has no reader"))?)?;
+    }
+    Ok(json!({
+        "entries": entries,
+        "hasMore": has_more,
+        "nextOffset": start,
+        "endOffset": end,
+        "total": total,
+        "folded": true,
+    }))
+}
+
+fn read_display_range_page(
+    db: &Connection,
+    session: &str,
+    start: i64,
+    end: i64,
+    limit: i64,
+) -> Result<DisplayHistoryPage> {
+    let stored_session = crate::session::identity::session_key(db, session)?;
+    let canonical =
+        crate::session::content::format(db, session)? == crate::session::content::FORMAT_VERSION;
+    anyhow::ensure!(canonical, "history_folding_unsupported");
+    let snapshot = Some(reader::Snapshot::capture_from(db, session)?);
+    let total: i64 = db.query_row(
+        "SELECT COALESCE(MAX(ordinal)+1,0) FROM history_display WHERE session_id=?1",
+        [&stored_session],
+        |r| r.get(0),
+    )?;
+    let start = start.clamp(0, total);
+    let end = end.clamp(start, total);
+    let limit = limit.clamp(1, 300);
+    let outcome = display_run_overlay_sql();
+    let sql = format!(
+        "SELECT d.ordinal,
+        CASE WHEN r.run_id IS NOT NULL THEN
+          CASE WHEN e.entry_type='assistant' AND e.position=(SELECT max(a.position) FROM entries a WHERE a.session_id=e.session_id AND a.run_id=e.run_id AND a.entry_type='assistant')
+          THEN json_set(d.payload,'$.run',{outcome},'$.usage',json((SELECT json_group_object(key,value) FROM json_each(json_object('inputTokens',r.input_tokens,'outputTokens',r.output_tokens,'cacheReadTokens',r.cache_read_tokens,'cacheWriteTokens',r.cache_write_tokens)) WHERE type<>'null')))
+          ELSE json_set(d.payload,'$.run',{outcome}) END
+        ELSE d.payload END,NULL,e.position,e.entry_id
+        FROM history_display d
+        JOIN entries e ON e.session_id=d.session_id AND e.position=d.source_position
+        LEFT JOIN runs r ON r.session_id=e.session_id AND r.run_id=e.run_id
+          AND EXISTS(SELECT 1 FROM entries terminal WHERE terminal.session_id=e.session_id AND terminal.run_id=e.run_id AND terminal.entry_type='run_terminal')
+        WHERE d.session_id=?1 AND d.ordinal>=?2 AND d.ordinal<?3 ORDER BY d.ordinal ASC LIMIT ?4"
+    );
+    let mut stmt = db.prepare_cached(&sql)?;
+    let mut cursor = stmt.query(params![&stored_session, start, end, limit])?;
+    let mut rows = Vec::new();
+    let mut next = start;
+    let mut body_bytes = 0usize;
+    let mut cut_by_budget = false;
+    let read_budget = HISTORY_PAGE_READ_BUDGET;
+    while let Some(row) = cursor.next()? {
+        let ordinal: i64 = row.get(0)?;
+        let overlay: String = row.get(1)?;
+        let body: Option<String> = row.get(2)?;
+        let position: Option<i64> = row.get(3)?;
+        let canonical_entry = if let Some(position) = position {
+            Some(reader::Entry {
+                position,
+                id: row.get(4)?,
+            })
+        } else {
+            None
+        };
+        let size = overlay
+            .len()
+            .saturating_add(body.as_ref().map_or(0, String::len))
+            .saturating_add(
+                canonical_entry
+                    .as_ref()
+                    .map_or(0, |entry| entry.id.len() + 32),
+            );
+        if !rows.is_empty() && body_bytes.saturating_add(size) > read_budget {
+            cut_by_budget = true;
+            break;
+        }
+        body_bytes = body_bytes.saturating_add(size);
+        next = ordinal + 1;
+        rows.push(DisplayPageRow {
+            ordinal,
+            index_payload: overlay,
+            entry_payload: body,
+            canonical_entry,
+        });
+        if body_bytes >= read_budget {
+            cut_by_budget = true;
+            break;
+        }
+    }
+    let has_more = (cut_by_budget || rows.len() as i64 >= limit) && next < end;
+    Ok(DisplayHistoryPage {
+        rows,
+        has_more,
+        next_offset: next,
+        total: end,
+        snapshot,
+    })
+}
+
 impl Manager {
     #[cfg(test)]
     pub(crate) fn history_page(
@@ -676,6 +1062,60 @@ impl Manager {
             }
         }
         result
+    }
+
+    /// First-paint folded history: only the user prompt and the final answer of
+    /// each requested exchange, with process counts for the lazy expand row.
+    pub(crate) fn read_folded_history_page(
+        &self,
+        id: &str,
+        before: Option<i64>,
+        limit: Option<i64>,
+    ) -> Result<serde_json::Value> {
+        self.prepare_session(id)?;
+        let store = self.storage()?;
+        let snapshot = store.db.read_snapshot()?;
+        let selection = snapshot.read(|db| {
+            let skipped: bool = db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM legacy_imports WHERE session_id=?1 AND status='skipped')",
+                [id],
+                |row| row.get(0),
+            )?;
+            anyhow::ensure!(!skipped, "session migration was skipped");
+            read_folded_history_page(db, id, before, limit)
+        })?;
+        materialize_folded_page(selection, Some(store))
+    }
+
+    /// Contiguous display rows inside one exchange's ordinal range — the lazy
+    /// expansion behind a folded first paint.
+    pub(crate) fn read_exchange_entries_page(
+        &self,
+        id: &str,
+        start: i64,
+        end: i64,
+        limit: Option<i64>,
+        fragment_offset: Option<i64>,
+    ) -> Result<serde_json::Value> {
+        self.prepare_session(id)?;
+        let store = self.storage()?;
+        let snapshot = store.db.read_snapshot()?;
+        let mut page = snapshot
+            .read(|db| read_display_range_page(db, id, start, end, limit.unwrap_or(200)))?;
+        if let Some(scope) = &mut page.snapshot {
+            scope.use_read_snapshot(snapshot);
+        }
+        let (mut value, _) = materialize_display_page(
+            page,
+            None,
+            fragment_offset,
+            Some(store),
+            Some(&self.history_fragments),
+        )?;
+        if let Some(object) = value.as_object_mut() {
+            object.insert("endOffset".to_owned(), json!(end));
+        }
+        Ok(value)
     }
 }
 

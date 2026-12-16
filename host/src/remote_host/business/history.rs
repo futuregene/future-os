@@ -105,6 +105,110 @@ fn trim_replay_head(page: &mut Value, budget: usize) -> Option<i64> {
     first
 }
 
+/// Read one exchange-expansion page, reassembling an oversized row from the
+/// Agent's UTF-8 fragments before returning it to the remote client. The
+/// ordinary history reader does this inside `future_rpc::history::read_page`;
+/// expansion returns a different page shape, so it needs the same contract
+/// locally or a >2 MB row would look like an empty page.
+async fn read_exchange_page(
+    session_id: String,
+    start: i64,
+    end: i64,
+    limit: i64,
+) -> Result<Value, String> {
+    use sha2::{Digest, Sha256};
+    let mut fragment_offset = None;
+    let first = crate::agent_bridge::get_session_exchange_entries(
+        session_id.clone(),
+        start,
+        end,
+        limit,
+        fragment_offset,
+    )
+    .await
+    .map_err(|error| error.to_string())?;
+    let Some(first_fragment) = first.get("fragment").cloned() else {
+        return Ok(first);
+    };
+    let total_bytes = first_fragment["totalBytes"]
+        .as_i64()
+        .ok_or("invalid initial history fragment")?;
+    let sha256 = first_fragment["sha256"]
+        .as_str()
+        .ok_or("invalid initial history fragment")?
+        .to_owned();
+    let entry_id = first_fragment["entryId"].clone();
+    let ordinal = first_fragment["ordinal"]
+        .as_i64()
+        .ok_or("invalid initial history fragment")?;
+    if first_fragment["offset"].as_i64() != Some(0)
+        || first["entries"]
+            .as_array()
+            .is_some_and(|entries| !entries.is_empty())
+    {
+        return Err("invalid initial history fragment".into());
+    }
+    let mut assembled = first_fragment["json"]
+        .as_str()
+        .ok_or("invalid initial history fragment")?
+        .to_owned();
+    if assembled.is_empty() || assembled.len() as i64 > total_bytes {
+        return Err("invalid history fragment size".into());
+    }
+    let mut page = first;
+    while (assembled.len() as i64) < total_bytes {
+        fragment_offset = Some(assembled.len() as i64);
+        let continuation = crate::agent_bridge::get_session_exchange_entries(
+            session_id.clone(),
+            start,
+            end,
+            limit,
+            fragment_offset,
+        )
+        .await
+        .map_err(|error| error.to_string())?;
+        let fragment = continuation
+            .get("fragment")
+            .ok_or("history changed during fragmented read")?;
+        let piece = fragment["json"]
+            .as_str()
+            .ok_or("history changed during fragmented read")?;
+        if continuation["entries"]
+            .as_array()
+            .is_some_and(|entries| !entries.is_empty())
+            || piece.is_empty()
+            || fragment["offset"].as_i64() != Some(assembled.len() as i64)
+            || fragment["ordinal"].as_i64() != Some(ordinal)
+            || fragment["entryId"] != entry_id
+            || fragment["totalBytes"].as_i64() != Some(total_bytes)
+            || fragment["sha256"].as_str() != Some(sha256.as_str())
+            || continuation["hasMore"] != page["hasMore"]
+            || continuation["nextOffset"] != page["nextOffset"]
+        {
+            return Err("history changed during fragmented read".into());
+        }
+        assembled.push_str(piece);
+        if assembled.len() as i64 > total_bytes {
+            return Err("invalid history fragment size".into());
+        }
+    }
+    if format!("{:x}", Sha256::digest(assembled.as_bytes())) != sha256 {
+        return Err("history fragment checksum mismatch".into());
+    }
+    let entry: Value = serde_json::from_str(&assembled)
+        .map_err(|error| format!("invalid assembled history entry: {error}"))?;
+    if entry.get("id") != Some(&entry_id) {
+        return Err("history fragment identity mismatch".into());
+    }
+    page["entries"] = json!([entry]);
+    // Expansion is forward paging: the reassembled row is consumed, so the
+    // cursor advances past its ordinal even though the command carries `before`
+    // as the range's exclusive end.
+    page["nextOffset"] = json!(ordinal + 1);
+    page.as_object_mut().map(|object| object.remove("fragment"));
+    Ok(page)
+}
+
 pub(super) async fn execute(cmd: &IncomingCmd, sink: &dyn ReplySink) {
     // A remote history/event request means this conversation is actively open
     // on a client. Arm exactly its observer; discovery-only paths deliberately
@@ -205,6 +309,33 @@ pub(super) async fn execute(cmd: &IncomingCmd, sink: &dyn ReplySink) {
                 }
             }
             reply(sink, true, value, None).await;
+        }
+        "get_session_entries_folded" => {
+            let limit = if cmd.limit > 0 { cmd.limit } else { 3 };
+            let before = cmd.before.unwrap_or(NEWEST_PAGE_CURSOR);
+            match crate::agent_bridge::get_session_entries_folded(
+                cmd.session_id.clone(),
+                before,
+                limit,
+            )
+            .await
+            {
+                Ok(data) => reply(sink, true, data, None).await,
+                Err(error) => reply(sink, false, Value::Null, Some(&error.to_string())).await,
+            }
+        }
+        "get_session_exchange_entries" => {
+            if cmd.session_id.is_empty() {
+                reply(sink, false, Value::Null, Some("sessionId is required")).await;
+                return;
+            }
+            let start = cmd.offset.max(0);
+            let end = cmd.before.unwrap_or(start).max(start);
+            let limit = if cmd.limit > 0 { cmd.limit } else { 200 };
+            match read_exchange_page(cmd.session_id.clone(), start, end, limit).await {
+                Ok(data) => reply(sink, true, data, None).await,
+                Err(error) => reply(sink, false, Value::Null, Some(&error)).await,
+            }
         }
         "get_session_entries" => {
             let offset = cmd.offset.max(0) as usize;

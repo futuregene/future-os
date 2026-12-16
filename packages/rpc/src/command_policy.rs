@@ -97,6 +97,8 @@ pub const KNOWN_COMMANDS: &[&str] = &[
     "get_messages",
     "get_runtime_metrics",
     "get_session_entries",
+    "get_session_entries_folded",
+    "get_session_exchange_entries",
     "get_session_storage_format",
     "get_session_history_entry",
     "search_all_session_history",
@@ -263,6 +265,8 @@ pub fn command_policy(command: &str) -> Option<CommandPolicy> {
         | "get_fork_entries"
         | "get_messages"
         | "get_session_entries"
+        | "get_session_entries_folded"
+        | "get_session_exchange_entries"
         | "get_session_history_entry"
         | "search_session_history"
         | "search_all_session_history"

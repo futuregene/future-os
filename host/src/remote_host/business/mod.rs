@@ -58,7 +58,7 @@ pub(crate) enum Route {
 pub(crate) fn route(cmd_type: &str) -> Option<Route> {
     Some(match cmd_type {
         "list_sessions" | "list_workspaces" => Route::Catalog,
-        "get_fusion" | "get_messages" | "get_session_entries" | "get_events_since" | "get_tool_call_args" | "get_reasoning" | "get_event_content_range" => {
+        "get_fusion" | "get_messages" | "get_session_entries" | "get_session_entries_folded" | "get_session_exchange_entries" | "get_events_since" | "get_tool_call_args" | "get_reasoning" | "get_event_content_range" => {
             Route::History
         }
         "upload_init" | "upload_complete" | "upload_cancel" | "list_session_files"
@@ -147,6 +147,8 @@ fn needs_content_capability(cmd: &str) -> bool {
         "get_fusion"
             | "get_messages"
             | "get_session_entries"
+            | "get_session_entries_folded"
+            | "get_session_exchange_entries"
             | "get_events_since"
             | "get_tool_call_args"
             | "get_reasoning"
@@ -252,6 +254,13 @@ mod tests {
             &json!({"exists":true,"format":1,"new_session_format":2})
         )
         .unwrap());
+        for command in ["get_session_entries_folded", "get_session_exchange_entries"] {
+            assert!(!unsupported_format(
+                command,
+                &json!({"exists":true,"format":1,"new_session_format":2})
+            )
+            .unwrap());
+        }
         assert!(unsupported_format(
             "get_session_entries",
             &json!({"exists":true,"format":2,"new_session_format":2})
@@ -356,6 +365,8 @@ mod tests {
         "get_events_since",
         "get_prompt_receipt",
         "get_session_entries",
+        "get_session_entries_folded",
+        "get_session_exchange_entries",
         "get_settings",
         "get_state",
         "get_task",

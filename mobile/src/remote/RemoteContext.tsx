@@ -306,6 +306,8 @@ interface RemoteContextValue extends ReturnType<typeof useDesktopManagement> {
    * the row shows as "couldn't read this".
    */
   resolveReasoning(runId: string, index: number, settled?: boolean): Promise<string | null>;
+  /** Expand a server-folded reply's process segments by ordinal range. */
+  resolveReplyProcess(startOrdinal: number, endOrdinal: number): Promise<import("./types").TimelineSegment[]>;
   prepareAttachment(
     attachment: HistoryAttachment,
     variant?: "preview" | "original",
@@ -702,6 +704,7 @@ function machineSurface(
     }),
     resolveToolCallTarget: runtime?.conversation.resolveToolCallTarget ?? (async () => null),
     resolveReasoning: runtime?.conversation.resolveReasoning ?? (async () => null),
+    resolveReplyProcess: runtime?.conversation.resolveReplyProcess ?? (async () => []),
     prepareAttachment: runtime?.conversation.prepareAttachment ?? (async () => {
       throw new Error("not_connected");
     }),
@@ -1311,6 +1314,7 @@ export function RemoteProvider({ children }: PropsWithChildren) {
     activeRuntime?.conversation.prepareAttachment,
     activeRuntime?.conversation.refreshSessionUsage,
     activeRuntime?.conversation.resolveReasoning,
+    activeRuntime?.conversation.resolveReplyProcess,
     activeRuntime?.conversation.resolveToolCallTarget,
     activeRuntime?.conversation.selectSession,
     activeRuntime?.conversation.sessionUsage,

@@ -951,6 +951,7 @@ export function ChatScreen() {
     fork: forkMessage,
     resolveToolTarget: remote.resolveToolCallTarget,
     resolveReasoning: remote.resolveReasoning,
+    resolveProcess: remote.resolveReplyProcess,
   });
   useEffect(() => {
     timelineActionsRef.current = {
@@ -961,6 +962,7 @@ export function ChatScreen() {
       fork: forkMessage,
       resolveToolTarget: remote.resolveToolCallTarget,
       resolveReasoning: remote.resolveReasoning,
+      resolveProcess: remote.resolveReplyProcess,
     };
   }, [
     continueMessage,
@@ -968,6 +970,7 @@ export function ChatScreen() {
     openTimelineAttachment,
     openTimelineFile,
     remote.resolveReasoning,
+    remote.resolveReplyProcess,
     remote.resolveToolCallTarget,
     retryMessage,
   ]);
@@ -1011,6 +1014,12 @@ export function ChatScreen() {
     [],
   );
 
+  const handleResolveProcess = useCallback(
+    (startOrdinal: number, endOrdinal: number) =>
+      timelineActionsRef.current.resolveProcess(startOrdinal, endOrdinal),
+    [],
+  );
+
   const renderTimelineItem = useCallback(
     ({ item }: { item: TimelineItem; }) => (
       <ChoiceCardsEnabledProvider value={choiceCardsEnabled}>
@@ -1027,6 +1036,7 @@ export function ChatScreen() {
             onFork={forkSupported ? handleTimelineFork : undefined}
             onResolveToolTarget={handleResolveToolTarget}
             onResolveReasoning={reasoningFetchSupported ? handleResolveReasoning : undefined}
+            onResolveProcess={handleResolveProcess}
           />
         </View>
       </ChoiceCardsEnabledProvider>
@@ -1036,6 +1046,7 @@ export function ChatScreen() {
       choiceCardsEnabled,
       forkSupported,
       handleResolveReasoning,
+      handleResolveProcess,
       reasoningFetchSupported,
       handleResolveToolTarget,
       handleTimelineAttachment,

@@ -504,6 +504,56 @@ pub async fn get_session_entries_before_with_client(
     }))
 }
 
+/// First-paint folded history: each requested user exchange as its prompt plus
+/// final answer only, with process counts for lazy expansion. Unlike the full
+/// page it carries no tool inputs/outputs, so opening a long conversation does
+/// not pay for its entire run history.
+pub async fn get_session_entries_folded(
+    session_id: String,
+    before: i64,
+    user_exchange_limit: i64,
+) -> Result<serde_json::Value, crate::Error> {
+    let mut client = connect_agent().await?;
+    super::verify_session_database(&mut client, &session_id).await?;
+    let response = client
+        .execute_command(super::get_session_entries_folded_command(
+            session_id,
+            before,
+            user_exchange_limit,
+        ))
+        .await
+        .map_err(|error| format!("folded history read failed: {error}"))?
+        .into_inner()
+        .ok_or_rpc_error("folded history read rejected")?;
+    Ok(future_rpc::decode::response_data(&response))
+}
+
+/// Lazy expansion behind a folded reply: the contiguous display entries in one
+/// exchange's ordinal range (`startOrdinal..endOrdinal`), one bounded page at a
+/// time. The client asks only when the reader opens the process row.
+pub async fn get_session_exchange_entries(
+    session_id: String,
+    start_ordinal: i64,
+    end_ordinal: i64,
+    limit: i64,
+    fragment_offset: Option<i64>,
+) -> Result<serde_json::Value, crate::Error> {
+    let mut client = connect_agent().await?;
+    let response = client
+        .execute_command(super::get_session_exchange_entries_command(
+            session_id,
+            start_ordinal,
+            end_ordinal,
+            limit,
+            fragment_offset,
+        ))
+        .await
+        .map_err(|error| format!("exchange expansion read failed: {error}"))?
+        .into_inner()
+        .ok_or_rpc_error("exchange expansion read rejected")?;
+    Ok(future_rpc::decode::response_data(&response))
+}
+
 /// Whether a session holds any record a reader can open.
 ///
 /// A task run reads this when it settles: a conversation the run opened and
