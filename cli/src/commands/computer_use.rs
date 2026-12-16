@@ -3,7 +3,9 @@
 
 use crate::output::Output;
 use base64::Engine;
-use std::path::{Path, PathBuf};
+#[cfg(target_os = "macos")]
+use std::path::Path;
+use std::path::PathBuf;
 
 pub const HELP: &str = r#"future computer-use — screen and mouse/keyboard control helper
 
