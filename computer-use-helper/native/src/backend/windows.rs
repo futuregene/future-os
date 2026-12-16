@@ -7,8 +7,8 @@ use image::RgbaImage;
 use serde_json::{json, Value};
 use std::mem::{size_of, zeroed};
 use std::os::windows::ffi::OsStringExt;
-use std::time::Duration;
-use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, HANDLE, HWND};
+use std::time::{Duration, Instant};
+use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, HANDLE, HWND, POINT, RECT};
 use windows_sys::Win32::Graphics::Gdi::{
     BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC,
     SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ,
@@ -29,9 +29,16 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     VK_LWIN, VK_MENU, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, GetSystemMetrics, GetWindowThreadProcessId, SetCursorPos, SM_CXSCREEN,
-    SM_CYSCREEN,
+    GetAncestor, GetForegroundWindow, GetSystemMetrics, GetWindowRect, GetWindowThreadProcessId,
+    SetCursorPos, WindowFromPoint, GA_ROOT, SM_CXSCREEN, SM_CYSCREEN,
 };
+
+/// Minimum number of changed grid samples required for a presented frame to
+/// count as the post-action repaint. A pointer/focus or small background
+/// animation changes far fewer samples than a typical control/window repaint;
+/// tiny UI changes fall back to the wait cap instead of returning early on
+/// pre-repaint composition frames.
+const MIN_POST_ACTION_CHANGED_SAMPLES: usize = 512;
 
 /// Windows helper backend using GDI BitBlt for capture and SendInput for
 /// mouse/keyboard injection. The helper process is per-monitor DPI aware so
@@ -44,6 +51,16 @@ pub struct WindowsBackend {
     /// Preferred DXGI Desktop Duplication path; `None` means either not
     /// initialized yet or unavailable (falls back to GDI).
     dxgi: Option<DxgiCapture>,
+    /// Monotonic id of the currently mapped desktop frame, for the
+    /// screenshot cache. Only set while DXGI can observe frame changes.
+    next_generation: u64,
+    current_generation: Option<u64>,
+    /// Sampled pixel fingerprint of the frame the current generation refers to.
+    generation_signature: Option<u64>,
+    /// Screen-space bounds of the top-level window targeted by the latest
+    /// input action. Post-action waits watch this window's pixels for the
+    /// repaint instead of unrelated windows/animations on the desktop.
+    action_target_rect: Option<(i32, i32, i32, i32)>,
 }
 
 /// Borrowed mapped DXGI frame data for one capture operation.
@@ -69,26 +86,236 @@ impl WindowsBackend {
         Self {
             capture_surface: None,
             dxgi: None,
+            next_generation: 0,
+            current_generation: None,
+            generation_signature: None,
+            action_target_rect: None,
         }
+    }
+
+    fn remember_window_rect(&mut self, hwnd: HWND) {
+        if hwnd.is_null() {
+            self.action_target_rect = None;
+            return;
+        }
+        let mut rect = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        if unsafe { GetWindowRect(hwnd, &mut rect) } != 0
+            && rect.right > rect.left
+            && rect.bottom > rect.top
+        {
+            self.action_target_rect = Some((rect.left, rect.top, rect.right, rect.bottom));
+        } else {
+            self.action_target_rect = None;
+        }
+    }
+
+    fn remember_foreground_target(&mut self) {
+        let hwnd = unsafe { GetForegroundWindow() };
+        self.remember_window_rect(hwnd);
+    }
+
+    fn remember_target_at_point(&mut self, px: i32, py: i32) {
+        unsafe {
+            let mut hwnd = WindowFromPoint(POINT { x: px, y: py });
+            if !hwnd.is_null() {
+                let root = GetAncestor(hwnd, GA_ROOT);
+                if !root.is_null() {
+                    hwnd = root;
+                }
+            }
+            self.remember_window_rect(hwnd);
+        }
+    }
+
+    fn mark_new_frame(&mut self) {
+        self.next_generation = self.next_generation.wrapping_add(1);
+        self.current_generation = Some(self.next_generation);
+    }
+
+    fn current_frame_signature(&self) -> Option<u64> {
+        let capture = self.dxgi.as_ref()?;
+        let (ptr, pitch) = capture.pixels()?;
+        Some(dxgi::frame_signature(
+            ptr,
+            pitch,
+            capture.width(),
+            capture.height(),
+        ))
+    }
+
+    fn current_frame_samples(&self) -> Option<Vec<u32>> {
+        let capture = self.dxgi.as_ref()?;
+        let (ptr, pitch) = capture.pixels()?;
+        let width = capture.width() as usize;
+        let height = capture.height() as usize;
+        let pitch = pitch as usize;
+        let mut samples = Vec::with_capacity(width.div_ceil(4) * height.div_ceil(4));
+        for y in (0..height).step_by(4) {
+            let row = unsafe { ptr.add(y * pitch) };
+            for x in (0..width).step_by(4) {
+                samples.push(unsafe { (row.add(x * 4) as *const u32).read_unaligned() });
+            }
+        }
+        Some(samples)
+    }
+
+    /// Count sampled pixels in the current mapped frame inside the foreground
+    /// window that differ from `baseline`, stopping once `limit` changes were
+    /// seen. Restricting the comparison to the foreground window ignores
+    /// animations in other windows (streaming text, clocks, video) that are
+    /// unrelated to the action that triggered the wait.
+    fn changed_sample_count(&self, baseline: &[u32], limit: usize) -> Option<usize> {
+        let capture = self.dxgi.as_ref()?;
+        let (ptr, pitch) = capture.pixels()?;
+        let width = capture.width() as usize;
+        let height = capture.height() as usize;
+        let pitch = pitch as usize;
+        let cols = width.div_ceil(4);
+        let rows = height.div_ceil(4);
+        let (mut sx0, mut sx1, mut sy0, mut sy1) = (0usize, cols, 0usize, rows);
+        let target_rect = self.action_target_rect.or_else(|| {
+            let hwnd = unsafe { GetForegroundWindow() };
+            if hwnd.is_null() {
+                return None;
+            }
+            let mut rect = RECT {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            };
+            if unsafe { GetWindowRect(hwnd, &mut rect) } != 0
+                && rect.right > rect.left
+                && rect.bottom > rect.top
+            {
+                Some((rect.left, rect.top, rect.right, rect.bottom))
+            } else {
+                None
+            }
+        });
+        if let Some((left, top, right, bottom)) = target_rect {
+            let left = left.max(0) as usize;
+            let top = top.max(0) as usize;
+            let right = (right.max(0) as usize).min(width);
+            let bottom = (bottom.max(0) as usize).min(height);
+            if right > left && bottom > top {
+                sx0 = (left / 4).min(cols);
+                sx1 = right.div_ceil(4).min(cols);
+                sy0 = (top / 4).min(rows);
+                sy1 = bottom.div_ceil(4).min(rows);
+            }
+        }
+        let mut changed = 0usize;
+        for sy in sy0..sy1 {
+            let row = unsafe { ptr.add(sy * 4 * pitch) };
+            let base_index = sy * cols;
+            for sx in sx0..sx1 {
+                let value = unsafe { (row.add(sx * 4 * 4) as *const u32).read_unaligned() };
+                if baseline
+                    .get(base_index + sx)
+                    .is_some_and(|&old| old != value)
+                {
+                    changed += 1;
+                    if changed >= limit {
+                        return Some(changed);
+                    }
+                }
+            }
+        }
+        Some(changed)
+    }
+
+    fn drop_dxgi(&mut self) {
+        self.dxgi = None;
+        self.current_generation = None;
+        self.generation_signature = None;
+    }
+
+    fn apply_refresh(&mut self, refresh: Refresh) -> bool {
+        match refresh {
+            Refresh::NewFrame => {
+                let signature = self.current_frame_signature();
+                if signature.is_some() && signature == self.generation_signature {
+                    return false;
+                }
+                self.generation_signature = signature;
+                self.mark_new_frame();
+                true
+            }
+            Refresh::Unchanged => false,
+            Refresh::Empty => {
+                self.current_generation = None;
+                self.generation_signature = None;
+                false
+            }
+            Refresh::Lost => {
+                self.drop_dxgi();
+                false
+            }
+        }
+    }
+
+    /// Poll DXGI for a new frame without waiting and update the generation.
+    fn poll_dxgi(&mut self) -> bool {
+        if !self.ensure_dxgi() {
+            return false;
+        }
+        let refresh = match self.dxgi.as_mut() {
+            Some(capture) => capture.refresh(),
+            None => {
+                self.current_generation = None;
+                return false;
+            }
+        };
+        self.apply_refresh(refresh)
+    }
+
+    /// Lazily create DXGI Desktop Duplication for the current screen size.
+    fn ensure_dxgi(&mut self) -> bool {
+        if self.dxgi.is_some() {
+            return true;
+        }
+        let Ok((width, height)) = Self::screen_size() else {
+            self.current_generation = None;
+            return false;
+        };
+        let Some(capture) = DxgiCapture::new(width, height) else {
+            self.current_generation = None;
+            return false;
+        };
+        let has_frame = capture.has_frame();
+        self.dxgi = Some(capture);
+        if has_frame {
+            self.generation_signature = self.current_frame_signature();
+            self.mark_new_frame();
+        } else {
+            self.current_generation = None;
+            self.generation_signature = None;
+        }
+        true
     }
 
     /// Refresh the DXGI duplication state and borrow the mapped BGRA frame.
     /// `None` means the caller should use the GDI fallback for this capture.
     fn dxgi_frame(&mut self) -> Option<DxgiFrame> {
-        let (width, height) = Self::screen_size().ok()?;
-        if self.dxgi.is_none() {
-            self.dxgi = DxgiCapture::new(width, height);
+        if !self.ensure_dxgi() {
+            return None;
         }
-        let capture = self.dxgi.as_mut()?;
-        match capture.refresh() {
-            Refresh::Ready => {}
-            Refresh::Empty => return None,
-            Refresh::Lost => {
-                // Secure desktop, mode switch, session change: recreate next time.
-                self.dxgi = None;
-                return None;
-            }
+        let refresh = {
+            let capture = self.dxgi.as_mut()?;
+            capture.refresh()
+        };
+        if matches!(refresh, Refresh::Empty | Refresh::Lost) {
+            let _ = self.apply_refresh(refresh);
+            return None;
         }
+        let _ = self.apply_refresh(refresh);
+        let capture = self.dxgi.as_ref()?;
         let (ptr, pitch) = capture.pixels()?;
         Some(DxgiFrame {
             ptr,
@@ -96,6 +323,71 @@ impl WindowsBackend {
             width: capture.width(),
             height: capture.height(),
         })
+    }
+
+    /// Event-driven post-action wait: return as soon as a presented DXGI
+    /// frame actually changes the desktop image relative to the pre-action
+    /// snapshot, up to `timeout_ms`. A small minimum change threshold ignores
+    /// cursor/focus/background noise so the wait does not finish on a frame
+    /// presented before the application repaint; changes smaller than the
+    /// threshold fall back to waiting out the cap. Falls back to a plain sleep
+    /// when DXGI is unavailable so GDI-only sessions keep their settle.
+    fn wait_for_frame(&mut self, timeout_ms: u32) -> bool {
+        if !self.ensure_dxgi() {
+            if timeout_ms > 0 {
+                std::thread::sleep(Duration::from_millis(timeout_ms as u64));
+            }
+            self.current_generation = None;
+            self.generation_signature = None;
+            return false;
+        }
+        let baseline_samples = self.current_frame_samples();
+        let deadline = Instant::now() + Duration::from_millis(timeout_ms as u64);
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            let wait_slice = if remaining.is_zero() {
+                0
+            } else {
+                remaining.as_micros().div_ceil(1000).min(u32::MAX as u128) as u32
+            };
+            let refresh = match self.dxgi.as_mut() {
+                Some(capture) => capture.refresh_with_wait(wait_slice),
+                None => {
+                    self.current_generation = None;
+                    self.generation_signature = None;
+                    return false;
+                }
+            };
+            match refresh {
+                Refresh::NewFrame => {
+                    let signature = self.current_frame_signature();
+                    if signature.is_some() && signature != self.generation_signature {
+                        self.generation_signature = signature;
+                        self.mark_new_frame();
+                    }
+                    let changed = baseline_samples.as_ref().map_or(usize::MAX, |baseline| {
+                        self.changed_sample_count(baseline, MIN_POST_ACTION_CHANGED_SAMPLES)
+                            .unwrap_or(usize::MAX)
+                    });
+                    if changed >= MIN_POST_ACTION_CHANGED_SAMPLES {
+                        return true;
+                    }
+                    if Instant::now() >= deadline {
+                        return false;
+                    }
+                }
+                Refresh::Unchanged => return false,
+                Refresh::Empty => {
+                    self.current_generation = None;
+                    self.generation_signature = None;
+                    return false;
+                }
+                Refresh::Lost => {
+                    self.drop_dxgi();
+                    return false;
+                }
+            }
+        }
     }
 
     fn screen_size() -> Result<(i32, i32), HelperError> {
@@ -438,6 +730,7 @@ impl Backend for WindowsBackend {
                 },
             });
         }
+        self.current_generation = None;
         let (width, height) = Self::screen_size()?;
         let screen_dc = unsafe { GetDC(std::ptr::null_mut()) };
         if screen_dc.is_null() {
@@ -539,6 +832,18 @@ impl Backend for WindowsBackend {
         }))
     }
 
+    fn wait_for_new_frame(&mut self, timeout_ms: u32) -> bool {
+        self.wait_for_frame(timeout_ms)
+    }
+
+    fn poll_frame(&mut self) {
+        let _ = self.poll_dxgi();
+    }
+
+    fn frame_generation(&self) -> Option<u64> {
+        self.current_generation
+    }
+
     fn click(
         &mut self,
         x: f64,
@@ -549,6 +854,7 @@ impl Backend for WindowsBackend {
         let (screen_w, screen_h) = Self::screen_size()?;
         let px = x.round().clamp(0.0, (screen_w - 1).max(0) as f64) as i32;
         let py = y.round().clamp(0.0, (screen_h - 1).max(0) as f64) as i32;
+        self.remember_target_at_point(px, py);
         if unsafe { SetCursorPos(px, py) } == 0 {
             return Err(HelperError::new(
                 "input_failed",
@@ -557,7 +863,10 @@ impl Backend for WindowsBackend {
                 }),
             ));
         }
-        std::thread::sleep(Duration::from_millis(35));
+        // SetCursorPos is synchronous; SendInput's button events are queued
+        // after the cursor move and target the new cursor position. Avoid
+        // the legacy 35ms sleep here: clicking previously paid 35ms on every
+        // single click just to wait for a move that Windows already applied.
         let (down, up) = match button {
             MouseButton::Left => (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
             MouseButton::Right => (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
@@ -579,6 +888,7 @@ impl Backend for WindowsBackend {
         let start_y = clamp_y(y1);
         let end_x = clamp_x(x2);
         let end_y = clamp_y(y2);
+        self.remember_target_at_point(start_x, start_y);
         unsafe {
             SetCursorPos(start_x, start_y);
         }
@@ -604,10 +914,13 @@ impl Backend for WindowsBackend {
             let (screen_w, screen_h) = Self::screen_size()?;
             let px = x.round().clamp(0.0, (screen_w - 1).max(0) as f64) as i32;
             let py = y.round().clamp(0.0, (screen_h - 1).max(0) as f64) as i32;
+            self.remember_target_at_point(px, py);
             unsafe {
                 SetCursorPos(px, py);
             }
             std::thread::sleep(Duration::from_millis(25));
+        } else {
+            self.remember_foreground_target();
         }
         let wheel_delta = |delta: i32| -> i32 {
             if delta == 0 {
@@ -629,6 +942,7 @@ impl Backend for WindowsBackend {
     }
 
     fn type_text(&mut self, text: &str) -> Result<(), HelperError> {
+        self.remember_foreground_target();
         for ch in text.chars() {
             match ch {
                 '\n' | '\r' => {
@@ -658,6 +972,7 @@ impl Backend for WindowsBackend {
     }
 
     fn key(&mut self, combo: &str) -> Result<(), HelperError> {
+        self.remember_foreground_target();
         let (modifier_names, key) = parse_combo(combo).ok_or_else(|| {
             HelperError::new("bad_request", format!("Unknown key combo: {combo}"))
         })?;

@@ -139,6 +139,23 @@ fn parse_action(args: &Value) -> Result<(String, Value)> {
     Ok((action, Value::Object(request)))
 }
 
+/// Maximum time the helper waits for the action's target window to
+/// visibly repaint after an action. The wait is event-driven: fast UI
+/// repaints return as soon as the changed frame is present, and only a
+/// no-op/slow action pays the cap.
+const POST_ACTION_NEW_FRAME_WAIT_MS: u64 = 50;
+
+fn post_action_screenshot_request(action: &str) -> Value {
+    if action == "wait" {
+        json!({"command": "screenshot"})
+    } else {
+        json!({
+            "command": "screenshot",
+            "waitForNewFrameMs": POST_ACTION_NEW_FRAME_WAIT_MS
+        })
+    }
+}
+
 fn computer_handler(args: Value) -> Pin<Box<dyn Future<Output = Result<String>> + Send>> {
     Box::pin(async move {
         if !computer_use::settings_enabled() {
@@ -148,9 +165,6 @@ fn computer_handler(args: Value) -> Pin<Box<dyn Future<Output = Result<String>> 
         }
         let (action, request) = parse_action(&args)?;
         let refreshes = action != "screenshot" && action != "zoom";
-        // `wait` already slept for the requested time; adding the generic
-        // post-action settle delay on top only makes explicit waits slower.
-        let settle = refreshes && action != "wait";
         // Helper IPC and image capture are blocking; keep them off the async
         // worker threads so one action does not stall unrelated tasks.
         let (action, response) = tokio::task::spawn_blocking(move || -> Result<(String, Value)> {
@@ -159,20 +173,13 @@ fn computer_handler(args: Value) -> Pin<Box<dyn Future<Output = Result<String>> 
             // model request sees what changed. screenshot/zoom already
             // return an image.
             if refreshes {
-                if settle {
-                    // Give the target UI one or two frames to react to the
-                    // input before capturing. 50ms is enough for normal
-                    // click/key/scroll repaints while keeping action latency
-                    // low; apps with slower transitions still show up on the
-                    // next model screenshot.
-                    const POST_ACTION_SETTLE_MS: u64 = 50;
-                    let _ = computer_use::call(&serde_json::json!({
-                        "command": "wait",
-                        "ms": POST_ACTION_SETTLE_MS
-                    }));
-                }
-                if let Ok(shot) = computer_use::call(&serde_json::json!({"command": "screenshot"}))
-                {
+                // Event-driven post-action refresh: the helper waits for the
+                // action's target window to visibly repaint in DXGI frames,
+                // returning as soon as that happens and capping the wait at
+                // 50ms. Explicit wait already slept for its requested time
+                // and refreshes immediately.
+                let shot_request = post_action_screenshot_request(&action);
+                if let Ok(shot) = computer_use::call(&shot_request) {
                     response = shot;
                 }
             }
@@ -243,5 +250,19 @@ mod tests {
         assert!(parse_action(&json!({"action": "click", "x": 1})).is_err());
         assert!(parse_action(&json!({"action": "scroll"})).is_err());
         assert!(parse_action(&json!({"action": "dance"})).is_err());
+    }
+
+    #[test]
+    fn post_action_refresh_waits_for_new_frame_except_explicit_wait() {
+        let click = post_action_screenshot_request("click");
+        assert_eq!(click["command"], "screenshot");
+        assert_eq!(click["waitForNewFrameMs"], POST_ACTION_NEW_FRAME_WAIT_MS);
+
+        let typed = post_action_screenshot_request("type");
+        assert_eq!(typed["waitForNewFrameMs"], POST_ACTION_NEW_FRAME_WAIT_MS);
+
+        let waited = post_action_screenshot_request("wait");
+        assert_eq!(waited["command"], "screenshot");
+        assert!(waited.get("waitForNewFrameMs").is_none());
     }
 }
