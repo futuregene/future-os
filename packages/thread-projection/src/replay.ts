@@ -187,6 +187,8 @@ export interface ReplayPage {
   watermark?: number;
   /** How many source events the pages covered *before* a trim removed any. */
   rawEvents?: number;
+  /** How many oldest events the host dropped from this page to fit its budget. */
+  skippedEvents?: number;
   /**
    * Where this feed starts when the host skipped the run's head for a first
    * paint. Present only on a whole-run read's first page; `> 0` means the reply
@@ -304,6 +306,7 @@ export async function readRunReplay(options: {
   // states it: a partial total would be a wrong total.
   let rawEvents = 0;
   let rawEventsComplete = true;
+  let skippedEvents = 0;
 
   for (;;) {
     // An in-flight request may finish, but a hidden or replaced lane must not
@@ -329,6 +332,8 @@ export async function readRunReplay(options: {
       throw new Error("stale_sync_lane");
     if (!page)
       throw new Error("replay_page_missing");
+    if (Number.isSafeInteger(page.skippedEvents) && (page.skippedEvents as number) > 0)
+      skippedEvents += page.skippedEvents as number;
 
     // A whole-run first paint may begin inside the run when the host bounded it
     // (an in-flight run's tail window). The host states where the feed starts;
@@ -447,15 +452,25 @@ export async function readRunReplay(options: {
   }
 
   if (startIdx !== undefined && startIdx > 0) {
+    const coverage = watermark === undefined ? undefined : watermark - (startIdx - 1);
+    let provenRaw = rawEventsComplete ? rawEvents : undefined;
+    // Older hosts counted `rawEvents` before their first-paint trim and did not
+    // subtract the dropped head. They do report how many events were skipped;
+    // accept that count only when it exactly explains the overcount, so a truly
+    // gapped reply is still refused.
+    if (provenRaw !== undefined && coverage !== undefined && provenRaw > coverage
+      && provenRaw - skippedEvents === coverage) {
+      provenRaw = coverage;
+    }
     if (truncated || watermark === undefined || events.length === 0
-      || !tailCoversRange(events, startIdx - 1, watermark, rawEventsComplete ? rawEvents : undefined)) {
+      || !tailCoversRange(events, startIdx - 1, watermark, provenRaw)) {
       throw new Error("replay_prefix_invalid");
     }
     return {
       events,
       watermark,
       startIdx,
-      ...(rawEventsComplete && rawEvents > 0 ? { rawEvents } : {}),
+      ...(provenRaw !== undefined && provenRaw > 0 ? { rawEvents: provenRaw } : {}),
       completePrefix: false,
     };
   }

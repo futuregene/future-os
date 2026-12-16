@@ -158,6 +158,36 @@ describe("readRunReplay", () => {
     }
   });
 
+  test("a legacy trimmed first paint with a pre-trim raw count is accepted when skippedEvents explains it", async () => {
+    const { readPage } = pages([
+      {
+        events: [wire("a", 9), wire("b", 10)],
+        watermark: 10,
+        rawEvents: 5,
+        skippedEvents: 3,
+        startIdx: 9,
+      },
+    ]);
+    const result = await read(readPage, -1);
+    expect(result.events.map(event => event.idx)).toEqual([9, 10]);
+    expect(result.startIdx).toBe(9);
+    expect(result.rawEvents).toBe(2);
+    expect(result.completePrefix).toBe(false);
+  });
+
+  test("a legacy raw count that skippedEvents does not exactly explain stays refused", async () => {
+    const { readPage } = pages([
+      {
+        events: [wire("a", 9), wire("b", 10)],
+        watermark: 10,
+        rawEvents: 5,
+        skippedEvents: 2,
+        startIdx: 9,
+      },
+    ]);
+    await expect(read(readPage, -1)).rejects.toThrow("replay_prefix_invalid");
+  });
+
   test("a trimmed bounded first paint proves its range from startIdx", async () => {
     // The lean lane kept only two of the three source events in [100, 102].
     // The proof starts one before `startIdx`, not at -1.
