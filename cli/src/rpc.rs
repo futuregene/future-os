@@ -172,15 +172,17 @@ impl RunClient {
         connect_timeout: Duration,
         handshake_timeout: Duration,
     ) -> Result<future_rpc::connection::VerifiedAgentClient, String> {
-        let connect = || async {
-            future_rpc::connection::connect_verified_with(
-                &self.addr,
-                future_rpc::connection::EXPECTED_AGENT_VERSION,
-                connect_timeout,
-                handshake_timeout,
-                crate::dns::tcp_resolver(),
-            )
-            .await
+        let connect = || {
+            Box::pin(async {
+                future_rpc::connection::connect_verified_with(
+                    &self.addr,
+                    future_rpc::connection::EXPECTED_AGENT_VERSION,
+                    connect_timeout,
+                    handshake_timeout,
+                    crate::dns::tcp_resolver(),
+                )
+                .await
+            })
         };
         match connect().await {
             Ok(client) => Ok(client),
@@ -233,18 +235,22 @@ impl RunClient {
                 Duration::from_secs(5),
             )
             .await?;
-        let response = client
-            .execute_command(future_rpc::command_policy::request_with_timeout(cmd))
-            .await
-            .map_err(|status| {
-                let msg = status.message();
-                if msg.is_empty() {
-                    status.to_string()
-                } else {
-                    msg.to_string()
-                }
-            })?
-            .into_inner();
+        // Box the readiness-check + command future: left inline it inflates
+        // every `RunClient` method future, and debug-build poll frames in the
+        // large command dispatchers await dozens of those by value — enough
+        // stack to overflow a Windows test thread.
+        let response =
+            Box::pin(client.execute_command(future_rpc::command_policy::request_with_timeout(cmd)))
+                .await
+                .map_err(|status| {
+                    let msg = status.message();
+                    if msg.is_empty() {
+                        status.to_string()
+                    } else {
+                        msg.to_string()
+                    }
+                })?
+                .into_inner();
 
         if !response.success {
             return Err(if response.error.is_empty() {
@@ -1148,8 +1154,7 @@ impl RunClient {
             session_id: session_id.to_string(),
             ..Default::default()
         };
-        let mut stream = client
-            .stream_events(request)
+        let mut stream = Box::pin(client.stream_events(request))
             .await
             .map_err(|status| {
                 let msg = status.message();
