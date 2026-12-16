@@ -2068,6 +2068,7 @@ dependencies = [
  "image",
  "serde",
  "serde_json",
+ "windows",
  "windows-sys 0.61.2",
  "x11rb",
 ]

@@ -160,7 +160,16 @@ fn computer_handler(args: Value) -> Pin<Box<dyn Future<Output = Result<String>> 
             // return an image.
             if refreshes {
                 if settle {
-                    let _ = computer_use::call(&serde_json::json!({"command": "wait", "ms": 120}));
+                    // Give the target UI one or two frames to react to the
+                    // input before capturing. 50ms is enough for normal
+                    // click/key/scroll repaints while keeping action latency
+                    // low; apps with slower transitions still show up on the
+                    // next model screenshot.
+                    const POST_ACTION_SETTLE_MS: u64 = 50;
+                    let _ = computer_use::call(&serde_json::json!({
+                        "command": "wait",
+                        "ms": POST_ACTION_SETTLE_MS
+                    }));
                 }
                 if let Ok(shot) = computer_use::call(&serde_json::json!({"command": "screenshot"}))
                 {

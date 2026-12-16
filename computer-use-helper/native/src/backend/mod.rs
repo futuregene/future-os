@@ -3,6 +3,8 @@ use image::RgbaImage;
 
 #[cfg(target_os = "android")]
 pub mod android;
+#[cfg(target_os = "windows")]
+pub mod dxgi;
 #[cfg(target_os = "linux")]
 pub mod linux;
 #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "android")))]
@@ -22,6 +24,37 @@ pub struct ScreenBounds {
 pub struct CapturedFrame {
     pub image: RgbaImage,
     pub bounds: ScreenBounds,
+}
+
+/// A screenshot already scaled to the requested maximum edge. Backends that
+/// can scale straight from their native surface return this through
+/// [`Backend::capture_scaled`] to avoid building a full-resolution RGBA image
+/// only to downsample it.
+pub struct ScaledCapture {
+    pub image: RgbaImage,
+    pub bounds: ScreenBounds,
+}
+
+/// Output dimensions used by screenshot scaling. Shared by the generic
+/// `scale_to_max_edge` path and platform fast paths so they agree exactly.
+pub fn scaled_dimensions(
+    width: u32,
+    height: u32,
+    max_edge: u32,
+    allow_upscale: bool,
+) -> (u32, u32) {
+    if width == 0 || height == 0 {
+        return (width, height);
+    }
+    let longest = width.max(height) as f64;
+    let scale = if allow_upscale {
+        max_edge as f64 / longest
+    } else {
+        (max_edge as f64 / longest).min(1.0)
+    };
+    let nw = ((width as f64 * scale).round() as u32).max(1);
+    let nh = ((height as f64 * scale).round() as u32).max(1);
+    (nw, nh)
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -65,6 +98,15 @@ pub trait Backend {
 
     /// Capture the full screen at native pixel resolution.
     fn capture(&mut self) -> Result<CapturedFrame, HelperError>;
+
+    /// Optional fast path for a full-screen screenshot at `max_edge`.
+    ///
+    /// Return `None` (the default) to use `capture` followed by the generic
+    /// scaler. A backend that can scale straight from its native surface
+    /// returns `Some(Ok(...))` to skip the full-resolution RGBA copy.
+    fn capture_scaled(&mut self, _max_edge: u32) -> Option<Result<ScaledCapture, HelperError>> {
+        None
+    }
 
     fn click(&mut self, x: f64, y: f64, button: MouseButton, count: u32)
         -> Result<(), HelperError>;

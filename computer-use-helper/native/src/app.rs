@@ -1,4 +1,4 @@
-use crate::backend::{Backend, MouseButton, ScreenBounds};
+use crate::backend::{scaled_dimensions, Backend, MouseButton, ScaledCapture, ScreenBounds};
 use crate::protocol::{HelperError, HELPER_VERSION, PROTOCOL_VERSION};
 use base64::Engine;
 use image::codecs::jpeg::JpegEncoder;
@@ -245,15 +245,24 @@ impl<B: Backend> App<B> {
                 frame,
             )
         } else {
-            let fresh = self.backend.capture()?;
-            let scaled = scale_to_max_edge(fresh.image, max_edge, false);
+            let scaled = match self.backend.capture_scaled(max_edge) {
+                Some(result) => result?,
+                None => {
+                    let fresh = self.backend.capture()?;
+                    let image = scale_to_max_edge(fresh.image, max_edge, false);
+                    ScaledCapture {
+                        image,
+                        bounds: fresh.bounds,
+                    }
+                }
+            };
             let frame = Frame {
-                image_width: scaled.width() as f64,
-                image_height: scaled.height() as f64,
-                bounds: fresh.bounds,
+                image_width: scaled.image.width() as f64,
+                image_height: scaled.image.height() as f64,
+                bounds: scaled.bounds,
             };
             (
-                scaled,
+                scaled.image,
                 frame.image_width as u32,
                 frame.image_height as u32,
                 frame,
@@ -337,14 +346,7 @@ fn scale_to_max_edge(image: RgbaImage, max_edge: u32, allow_upscale: bool) -> Rg
     if w == 0 || h == 0 {
         return image;
     }
-    let longest = w.max(h) as f64;
-    let scale = if allow_upscale {
-        max_edge as f64 / longest
-    } else {
-        (max_edge as f64 / longest).min(1.0)
-    };
-    let nw = ((w as f64 * scale).round() as u32).max(1);
-    let nh = ((h as f64 * scale).round() as u32).max(1);
+    let (nw, nh) = scaled_dimensions(w, h, max_edge, allow_upscale);
     if nw == w && nh == h {
         image
     } else if nw <= w && nh <= h {

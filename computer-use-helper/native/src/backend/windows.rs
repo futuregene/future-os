@@ -1,4 +1,7 @@
-use crate::backend::{Backend, CapturedFrame, MouseButton, ScreenBounds, StatusInfo};
+use crate::backend::dxgi::{self, DxgiCapture, Refresh};
+use crate::backend::{
+    scaled_dimensions, Backend, CapturedFrame, MouseButton, ScaledCapture, ScreenBounds, StatusInfo,
+};
 use crate::protocol::{HelperError, Permissions};
 use image::RgbaImage;
 use serde_json::{json, Value};
@@ -38,6 +41,17 @@ pub struct WindowsBackend {
     /// ~20ms on Windows, so keep it across captures and only rebuild it when
     /// the screen dimensions change.
     capture_surface: Option<CaptureSurface>,
+    /// Preferred DXGI Desktop Duplication path; `None` means either not
+    /// initialized yet or unavailable (falls back to GDI).
+    dxgi: Option<DxgiCapture>,
+}
+
+/// Borrowed mapped DXGI frame data for one capture operation.
+struct DxgiFrame {
+    ptr: *const u8,
+    pitch: u32,
+    width: u32,
+    height: u32,
 }
 
 impl Default for WindowsBackend {
@@ -54,7 +68,34 @@ impl WindowsBackend {
         }
         Self {
             capture_surface: None,
+            dxgi: None,
         }
+    }
+
+    /// Refresh the DXGI duplication state and borrow the mapped BGRA frame.
+    /// `None` means the caller should use the GDI fallback for this capture.
+    fn dxgi_frame(&mut self) -> Option<DxgiFrame> {
+        let (width, height) = Self::screen_size().ok()?;
+        if self.dxgi.is_none() {
+            self.dxgi = DxgiCapture::new(width, height);
+        }
+        let capture = self.dxgi.as_mut()?;
+        match capture.refresh() {
+            Refresh::Ready => {}
+            Refresh::Empty => return None,
+            Refresh::Lost => {
+                // Secure desktop, mode switch, session change: recreate next time.
+                self.dxgi = None;
+                return None;
+            }
+        }
+        let (ptr, pitch) = capture.pixels()?;
+        Some(DxgiFrame {
+            ptr,
+            pitch,
+            width: capture.width(),
+            height: capture.height(),
+        })
     }
 
     fn screen_size() -> Result<(i32, i32), HelperError> {
@@ -382,6 +423,21 @@ impl Backend for WindowsBackend {
     }
 
     fn capture(&mut self) -> Result<CapturedFrame, HelperError> {
+        if let Some(frame) = self.dxgi_frame() {
+            // Safety: the mapped staging texture is not refreshed or unmapped
+            // until the next call to `dxgi_frame` / drop, and this conversion
+            // finishes inside this call.
+            let image = dxgi::bgra_to_rgba(frame.ptr, frame.pitch, frame.width, frame.height);
+            return Ok(CapturedFrame {
+                image,
+                bounds: ScreenBounds {
+                    x: 0.0,
+                    y: 0.0,
+                    width: frame.width as f64,
+                    height: frame.height as f64,
+                },
+            });
+        }
         let (width, height) = Self::screen_size()?;
         let screen_dc = unsafe { GetDC(std::ptr::null_mut()) };
         if screen_dc.is_null() {
@@ -453,6 +509,34 @@ impl Backend for WindowsBackend {
                 height: height as f64,
             },
         })
+    }
+
+    fn capture_scaled(&mut self, max_edge: u32) -> Option<Result<ScaledCapture, HelperError>> {
+        let frame = self.dxgi_frame()?;
+        let (target_w, target_h) = scaled_dimensions(frame.width, frame.height, max_edge, false);
+        // Safety: same lifetime argument as `capture` above — the converted
+        // image is fully owned before any further DXGI call.
+        let image = if target_w == frame.width && target_h == frame.height {
+            dxgi::bgra_to_rgba(frame.ptr, frame.pitch, frame.width, frame.height)
+        } else {
+            dxgi::downscale_bgra_to_rgba(
+                frame.ptr,
+                frame.pitch,
+                frame.width,
+                frame.height,
+                target_w,
+                target_h,
+            )
+        };
+        Some(Ok(ScaledCapture {
+            image,
+            bounds: ScreenBounds {
+                x: 0.0,
+                y: 0.0,
+                width: frame.width as f64,
+                height: frame.height as f64,
+            },
+        }))
     }
 
     fn click(
