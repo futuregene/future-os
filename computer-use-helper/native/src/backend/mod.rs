@@ -1,5 +1,6 @@
 use crate::protocol::{HelperError, Permissions};
 use image::RgbaImage;
+use std::time::Duration;
 
 #[cfg(target_os = "android")]
 pub mod android;
@@ -105,6 +106,31 @@ pub trait Backend {
     /// scaler. A backend that can scale straight from its native surface
     /// returns `Some(Ok(...))` to skip the full-resolution RGBA copy.
     fn capture_scaled(&mut self, _max_edge: u32) -> Option<Result<ScaledCapture, HelperError>> {
+        None
+    }
+
+    /// Wait up to `timeout_ms` for the desktop to present a new frame.
+    ///
+    /// Backends that can observe frame presentation return as soon as a new
+    /// frame is available. The default has no way to detect repaints and
+    /// sleeps for the requested timeout, preserving the previous fixed
+    /// post-action settle behaviour.
+    fn wait_for_new_frame(&mut self, timeout_ms: u32) -> bool {
+        if timeout_ms > 0 {
+            std::thread::sleep(Duration::from_millis(timeout_ms as u64));
+        }
+        false
+    }
+
+    /// Observe whether the desktop changed since the last capture without
+    /// waiting, updating [`Backend::frame_generation`] when a new frame is
+    /// available. Called before serving the screenshot cache so a cached
+    /// image is never returned after the screen changed.
+    fn poll_frame(&mut self) {}
+
+    /// Current frame generation after the last capture, wait, or poll, when
+    /// the backend can distinguish unchanged desktop frames.
+    fn frame_generation(&self) -> Option<u64> {
         None
     }
 

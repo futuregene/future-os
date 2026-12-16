@@ -1,11 +1,16 @@
 use crate::backend::{scaled_dimensions, Backend, MouseButton, ScaledCapture, ScreenBounds};
 use crate::protocol::{HelperError, HELPER_VERSION, PROTOCOL_VERSION};
 use base64::Engine;
-use image::codecs::jpeg::JpegEncoder;
 use image::imageops::{crop_imm, resize, FilterType};
 use image::RgbaImage;
+use jpeg_encoder::{ColorType, Encoder as JpegEncoder};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::time::Duration;
+
+const JPEG_QUALITY: u8 = 85;
+const MAX_SCREENSHOT_CACHE_ENTRIES: usize = 4;
+const MAX_WAIT_FOR_NEW_FRAME_MS: u32 = 1_000;
 
 #[derive(Debug, Clone, Copy)]
 struct Frame {
@@ -14,9 +19,18 @@ struct Frame {
     bounds: ScreenBounds,
 }
 
+struct CachedScreenshot {
+    generation: u64,
+    image_b64: String,
+    frame: Frame,
+}
+
 pub struct App<B: Backend> {
     backend: B,
     frame: Option<Frame>,
+    /// Last encoded screenshot per `maxWidth` for the current desktop frame.
+    /// Unchanged screens reuse it instead of rescaling and re-encoding.
+    screenshot_cache: HashMap<u32, CachedScreenshot>,
     pub exit_requested: bool,
 }
 
@@ -25,6 +39,7 @@ impl<B: Backend> App<B> {
         Self {
             backend,
             frame: None,
+            screenshot_cache: HashMap::new(),
             exit_requested: false,
         }
     }
@@ -168,7 +183,7 @@ impl<B: Backend> App<B> {
             .unwrap_or(1280.0)
             .clamp(64.0, 1920.0)
             .round() as u32;
-        let (image, width, height, frame) = if zoom {
+        if zoom {
             let base = self.frame.ok_or_else(|| {
                 HelperError::new(
                     "no_screenshot",
@@ -238,39 +253,76 @@ impl<B: Backend> App<B> {
                 image_height: zoomed.height() as f64,
                 bounds: screen_bounds,
             };
-            (
-                zoomed,
-                frame.image_width as u32,
-                frame.image_height as u32,
-                frame,
-            )
-        } else {
-            let scaled = match self.backend.capture_scaled(max_edge) {
-                Some(result) => result?,
-                None => {
-                    let fresh = self.backend.capture()?;
-                    let image = scale_to_max_edge(fresh.image, max_edge, false);
-                    ScaledCapture {
-                        image,
-                        bounds: fresh.bounds,
-                    }
+            let jpeg = encode_jpeg(&zoomed)?;
+            let image_b64 = base64::engine::general_purpose::STANDARD.encode(jpeg);
+            return Ok(self.capture_response(true, frame, image_b64));
+        }
+
+        let wait_ms = number_value(req, "waitForNewFrameMs")
+            .unwrap_or(0.0)
+            .clamp(0.0, MAX_WAIT_FOR_NEW_FRAME_MS as f64) as u32;
+        if wait_ms > 0 {
+            let _ = self.backend.wait_for_new_frame(wait_ms);
+        }
+        // Poll for a frame that arrived after the optional wait before
+        // consulting the cache: a cached image must never mask a UI change
+        // when the caller did not ask to wait for a new frame.
+        self.backend.poll_frame();
+
+        if let Some(generation) = self.backend.frame_generation() {
+            if let Some(entry) = self.screenshot_cache.get(&max_edge) {
+                if entry.generation == generation {
+                    let frame = entry.frame;
+                    let image_b64 = entry.image_b64.clone();
+                    return Ok(self.capture_response(false, frame, image_b64));
                 }
-            };
-            let frame = Frame {
-                image_width: scaled.image.width() as f64,
-                image_height: scaled.image.height() as f64,
-                bounds: scaled.bounds,
-            };
-            (
-                scaled.image,
-                frame.image_width as u32,
-                frame.image_height as u32,
-                frame,
-            )
+            }
+        }
+
+        let scaled = match self.backend.capture_scaled(max_edge) {
+            Some(result) => result?,
+            None => {
+                let fresh = self.backend.capture()?;
+                let image = scale_to_max_edge(fresh.image, max_edge, false);
+                ScaledCapture {
+                    image,
+                    bounds: fresh.bounds,
+                }
+            }
         };
-        let jpeg = encode_jpeg(&image)?;
-        self.frame = Some(frame);
+        let frame = Frame {
+            image_width: scaled.image.width() as f64,
+            image_height: scaled.image.height() as f64,
+            bounds: scaled.bounds,
+        };
+        let jpeg = encode_jpeg(&scaled.image)?;
         let image_b64 = base64::engine::general_purpose::STANDARD.encode(jpeg);
+        if let Some(generation) = self.backend.frame_generation() {
+            self.screenshot_cache
+                .retain(|_, entry| entry.generation == generation);
+            if !self.screenshot_cache.contains_key(&max_edge)
+                && self.screenshot_cache.len() >= MAX_SCREENSHOT_CACHE_ENTRIES
+            {
+                if let Some(key) = self.screenshot_cache.keys().next().copied() {
+                    self.screenshot_cache.remove(&key);
+                }
+            }
+            self.screenshot_cache.insert(
+                max_edge,
+                CachedScreenshot {
+                    generation,
+                    image_b64: image_b64.clone(),
+                    frame,
+                },
+            );
+        }
+        Ok(self.capture_response(false, frame, image_b64))
+    }
+
+    fn capture_response(&mut self, zoom: bool, frame: Frame, image_b64: String) -> Value {
+        self.frame = Some(frame);
+        let width = frame.image_width as u32;
+        let height = frame.image_height as u32;
         let text = if zoom {
             format!(
                 "Zoomed screenshot attached: {width}x{height} pixels. Coordinates for the next action are integer pixels in THIS zoomed image, origin (0,0) at the top-left. Action=screenshot returns the full-screen frame."
@@ -280,7 +332,7 @@ impl<B: Backend> App<B> {
                 "Screenshot attached: {width}x{height} pixels. Coordinates for the next action are integer pixels in THIS image, origin (0,0) at the top-left."
             )
         };
-        Ok(json!({
+        json!({
             "ok": true,
             "text": text,
             "image": image_b64,
@@ -291,7 +343,7 @@ impl<B: Backend> App<B> {
                 "width": frame.bounds.width.round() as i64,
                 "height": frame.bounds.height.round() as i64,
             },
-        }))
+        })
     }
 
     fn ensure_controllable(&mut self) -> Result<(), HelperError> {
@@ -361,16 +413,25 @@ fn scale_to_max_edge(image: RgbaImage, max_edge: u32, allow_upscale: bool) -> Rg
 }
 
 fn encode_jpeg(image: &RgbaImage) -> Result<Vec<u8>, HelperError> {
-    let mut out = Vec::new();
-    let mut encoder = JpegEncoder::new_with_quality(&mut out, 85);
-    // JPEG ignores alpha. encode_image accepts Rgba8 directly and skips the
-    // extra full-frame clone and RGBA -> RGB conversion.
-    encoder.encode_image(image).map_err(|e| {
-        HelperError::new(
-            "capture_failed",
-            format!("could not encode screenshot as JPEG: {e}"),
-        )
+    let width = u16::try_from(image.width()).map_err(|_| {
+        HelperError::new("capture_failed", "screenshot is too wide to encode as JPEG")
     })?;
+    let height = u16::try_from(image.height()).map_err(|_| {
+        HelperError::new("capture_failed", "screenshot is too tall to encode as JPEG")
+    })?;
+    let mut out = Vec::new();
+    let encoder = JpegEncoder::new(&mut out, JPEG_QUALITY);
+    // jpeg-encoder uses SIMD AVX2 when available and defaults to 4:2:0 at
+    // this quality; it encodes RGBA directly roughly 2.5-3x faster than the
+    // scalar image crate encoder that used to dominate screenshot latency.
+    encoder
+        .encode(image.as_raw(), width, height, ColorType::Rgba)
+        .map_err(|e| {
+            HelperError::new(
+                "capture_failed",
+                format!("could not encode screenshot as JPEG: {e}"),
+            )
+        })?;
     Ok(out)
 }
 
@@ -435,6 +496,9 @@ mod tests {
         clicks: Vec<(f64, f64, MouseButton, u32)>,
         typed: String,
         fail_front: bool,
+        generation: u64,
+        captures: usize,
+        waits: Vec<u32>,
     }
 
     impl FakeBackend {
@@ -447,6 +511,9 @@ mod tests {
                 clicks: Vec::new(),
                 typed: String::new(),
                 fail_front: false,
+                generation: 1,
+                captures: 0,
+                waits: Vec::new(),
             }
         }
     }
@@ -477,6 +544,7 @@ mod tests {
         }
 
         fn capture(&mut self) -> Result<CapturedFrame, HelperError> {
+            self.captures += 1;
             let image = RgbaImage::from_pixel(self.width, self.height, image::Rgba(self.color));
             Ok(CapturedFrame {
                 image,
@@ -487,6 +555,15 @@ mod tests {
                     height: self.height as f64,
                 },
             })
+        }
+
+        fn wait_for_new_frame(&mut self, timeout_ms: u32) -> bool {
+            self.waits.push(timeout_ms);
+            false
+        }
+
+        fn frame_generation(&self) -> Option<u64> {
+            Some(self.generation)
         }
 
         fn click(
@@ -615,5 +692,64 @@ mod tests {
         let shutdown = app.handle_request(&json!({"command": "shutdown"}));
         assert_eq!(shutdown["ok"], true);
         assert!(app.exit_requested);
+    }
+
+    #[test]
+    fn screenshot_waits_for_new_frame_and_reuses_cached_jpeg() {
+        let mut app = App::new(FakeBackend::new());
+        let first = app.handle_request(&json!({
+            "command": "screenshot", "maxWidth": 200, "waitForNewFrameMs": 50
+        }));
+        assert_eq!(first["ok"], true);
+        assert_eq!(app.backend.waits, vec![50]);
+        assert_eq!(app.backend.captures, 1);
+
+        let second = app.handle_request(&json!({
+            "command": "screenshot", "maxWidth": 200, "waitForNewFrameMs": 50
+        }));
+        assert_eq!(second["ok"], true);
+        assert_eq!(second["image"], first["image"]);
+        assert_eq!(app.backend.waits, vec![50, 50]);
+        // Same generation and size: returned from cache, no capture/encode.
+        assert_eq!(app.backend.captures, 1);
+
+        // Different maxWidth needs its own scaled capture and cache entry.
+        let small = app.handle_request(&json!({"command": "screenshot", "maxWidth": 100}));
+        assert_eq!(small["ok"], true);
+        assert_eq!(small["imageWidth"], 100);
+        assert_eq!(app.backend.captures, 2);
+
+        let again = app.handle_request(&json!({"command": "screenshot", "maxWidth": 200}));
+        assert_eq!(again["ok"], true);
+        assert_eq!(again["image"], first["image"]);
+        assert_eq!(app.backend.captures, 2);
+
+        // A new desktop frame invalidates the cached bytes.
+        app.backend.generation += 1;
+        app.backend.color = [0, 255, 0, 255];
+        let changed = app.handle_request(&json!({"command": "screenshot", "maxWidth": 200}));
+        assert_eq!(changed["ok"], true);
+        assert_ne!(changed["image"], first["image"]);
+        assert_eq!(app.backend.captures, 3);
+    }
+
+    #[test]
+    fn cached_screenshot_restores_full_frame_after_zoom() {
+        let mut app = App::new(FakeBackend::new());
+        let _ = app.handle_request(&json!({"command": "screenshot", "maxWidth": 200}));
+        let zoom = app.handle_request(&json!({
+            "command": "zoom", "x": 0, "y": 0, "w": 100, "h": 50, "maxWidth": 200
+        }));
+        assert_eq!(zoom["ok"], true);
+        assert_eq!(zoom["imageWidth"], 200);
+
+        let cached = app.handle_request(&json!({"command": "screenshot", "maxWidth": 200}));
+        assert_eq!(cached["ok"], true);
+        assert_eq!(cached["imageWidth"], 200);
+        assert_eq!(cached["imageHeight"], 100);
+
+        let _ = app.handle_request(&json!({"command": "click", "x": 100, "y": 50}));
+        let (x, y, _, _) = app.backend.clicks[0];
+        assert_eq!((x, y), (200.0, 100.0));
     }
 }
