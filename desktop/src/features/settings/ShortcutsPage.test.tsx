@@ -186,10 +186,10 @@ describe("keyboard shortcut settings", () => {
     expect(headings).toEqual([
       "Conversation",
       "Navigation",
-      "Panels and terminal",
+      "Apps and terminal",
       "Search and settings",
       "Vibe panel",
-      "Panels page",
+      "Apps page",
       "Fixed keys",
     ]);
   });

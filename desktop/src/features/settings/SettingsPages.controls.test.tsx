@@ -4,7 +4,6 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import i18n, { setLanguage } from "../../i18n";
 import { setFontSize } from "../../lib/fontSize";
-import { DEFAULT_REPLY_DETAIL, getReplyDetail, setReplyDetail } from "../../lib/replyDisplay";
 import { setThemeMode, setThemePalette } from "../../lib/theme";
 import { AppearancePage } from "./AppearancePage";
 import { PermissionPage } from "./PermissionPage";
@@ -48,8 +47,6 @@ beforeEach(() => {
   setThemeMode("system");
   setThemePalette("futureos");
   setFontSize("medium");
-  // Back to the shipped level rather than whatever the last case left.
-  setReplyDetail(DEFAULT_REPLY_DETAIL);
   setLanguage("system");
 });
 
@@ -372,35 +369,11 @@ describe("appearancePage font size picker", () => {
   });
 });
 
-describe("appearancePage model output level", () => {
-  it("offers default and detailed, opens on default, and remembers the choice", () => {
-    const { container } = mount();
-    // The fifth picker: language, theme, text size, model output, approval.
-    const level = select(container, 3);
-
-    expect(level.value).toBe("default");
-    expect([...level.options].map(option => option.value)).toEqual(["default", "detailed"]);
-    expect([...level.options].map(option => option.textContent)).toEqual(["Default", "Detailed"]);
-    expect(container.textContent).toContain("shows its final answer");
-
-    choose(level, "detailed");
-
-    expect(getReplyDetail()).toBe("detailed");
-    expect(localStorage.getItem("future.reply.detail")).toBe("detailed");
-    // The row's own words follow the level it is on.
-    expect(container.textContent).toContain("keeps everything");
-
-    choose(level, "default");
-    expect(getReplyDetail()).toBe("default");
-    expect(localStorage.getItem("future.reply.detail")).toBe("default");
-  });
-});
-
 describe("permissionPage approval tier picker", () => {
   it("reports every tier change to the settings owner", () => {
     const onChangeApprovalTier = vi.fn();
     const { container } = mount({ approvalTier: "off", onChangeApprovalTier });
-    const tier = select(container, 4);
+    const tier = select(container, 3);
 
     expect(tier.value).toBe("off");
     expect([...tier.options].map(option => option.value)).toEqual(["manual", "sandbox", "auto", "off"]);
@@ -413,7 +386,7 @@ describe("permissionPage approval tier picker", () => {
 
   it.each(["signed_out", "invalid", "checking"])("gates automatic review for %s without changing a pending preference", (futureSessionStatus) => {
     const { container } = mount({ approvalTier: "auto", futureSessionStatus });
-    const tier = select(container, 4);
+    const tier = select(container, 3);
     expect(tier.value).toBe(futureSessionStatus === "checking" ? "auto" : "sandbox");
     expect([...tier.options].find(option => option.value === "auto")!.disabled).toBe(true);
     expect([...tier.options].find(option => option.value === "sandbox")!.disabled).toBe(false);
@@ -421,7 +394,7 @@ describe("permissionPage approval tier picker", () => {
 
   it("enables the sandbox option when the sandbox is available", () => {
     const { container } = mount({ approvalTier: "sandbox" });
-    const sandbox = [...select(container, 4).options].find(option => option.value === "sandbox")!;
+    const sandbox = [...select(container, 3).options].find(option => option.value === "sandbox")!;
 
     expect(sandbox.disabled).toBe(false);
     expect(sandbox.textContent).toBe("Sandboxed");
@@ -431,7 +404,7 @@ describe("permissionPage approval tier picker", () => {
     mocks.availability = { available: false, code: null, resolved: false };
     const { container } = mount();
 
-    const sandbox = [...select(container, 4).options].find(option => option.value === "sandbox")!;
+    const sandbox = [...select(container, 3).options].find(option => option.value === "sandbox")!;
     expect(sandbox.disabled).toBe(true);
     expect(sandbox.textContent).toBe("Sandboxed (checking)");
   });
@@ -440,7 +413,7 @@ describe("permissionPage approval tier picker", () => {
     mocks.availability = { available: false, code: "probe_failed", resolved: true };
     const { container } = mount();
 
-    const sandbox = [...select(container, 4).options].find(option => option.value === "sandbox")!;
+    const sandbox = [...select(container, 3).options].find(option => option.value === "sandbox")!;
     expect(sandbox.disabled).toBe(true);
     expect(sandbox.textContent).toBe("Sandboxed (unavailable)");
   });
@@ -541,7 +514,7 @@ describe("settings page switches", () => {
       "Show Models",
       "Show Skills",
       "Show Scheduled tasks",
-      "Show Panels",
+      "Show Apps",
       "Show Remote",
       "Completion bell",
       "Choice cards",

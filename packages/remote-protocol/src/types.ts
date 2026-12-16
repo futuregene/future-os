@@ -143,6 +143,9 @@ export interface CatalogDeltaPacket {
   removed: string[];
   workspaces?: CatalogWorkspace[];
   version?: SnapshotVersion;
+  /** Windowed catalogue: the cursor for the next page, when the host sends a window. */
+  nextCursor?: string | null;
+  totalRoots?: number | null;
 }
 
 export interface SnapshotVersion {
@@ -733,6 +736,8 @@ export interface SessionFileListing {
   rootPath: string;
   path: string;
   entries: SessionFileEntry[];
+  hasMore?: boolean;
+  nextCursor?: string | null;
 }
 
 /**
@@ -791,6 +796,12 @@ export interface GitGraphListing {
    * that predates paging, which then answers every request with its first page.
    */
   cursor?: string;
+}
+
+export interface GitRepoProbe {
+  isRepo: boolean;
+  repoName: string;
+  path: string;
 }
 
 /** One commit's `git show --stat --patch`, already bounded by the host. */
@@ -876,6 +887,10 @@ export interface RpcResponse<T = unknown> {
 export interface SessionsData {
   version?: SnapshotVersion;
   sessions: RemoteSession[];
+  /** Windowed catalogue: true when the host sent one page and a next cursor. */
+  windowed?: boolean;
+  nextCursor?: string | null;
+  totalRoots?: number | null;
 }
 
 export interface ModelsData {
@@ -903,6 +918,10 @@ export interface EntriesData {
   total?: number;
   hasMore?: boolean;
   nextOffset?: number;
+  /** Exclusive end ordinal of a folded page (server-reported, for gap integrity). */
+  endOffset?: number;
+  /** This page is folded: only prompts and final answers, process on demand. */
+  folded?: boolean;
   /**
    * The page holds fewer user exchanges than the client asked for, so it is a
    * slice of the window rather than the window itself. Two bounds shorten one:

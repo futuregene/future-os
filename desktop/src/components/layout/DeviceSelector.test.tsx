@@ -196,6 +196,55 @@ it("draws no takeover when the caller has none to send", async () => {
   }
 });
 
+/**
+ * One machine's takeover in flight must not close the way back for another.
+ *
+ * The request can wait behind a slow host's catalogue read for tens of seconds;
+ * while it does, every other held row's button used to be disabled too, so a
+ * machine that was still answering looked impossible to take over.
+ */
+it("keeps other held machines' takeover buttons usable while one is in flight", async () => {
+  let settle!: () => void;
+  const onTakeControl = vi.fn<(desktopId: string) => Promise<void>>()
+    .mockImplementationOnce(() => new Promise<void>((resolve) => {
+      settle = resolve;
+    }))
+    .mockResolvedValue(undefined);
+  const view = await openPicker([
+    { ...peer, desktopId: "desktop_a", name: "HeldA", control: "standby", holder: { name: "PJZ110" } },
+    { ...peer, desktopId: "desktop_b", name: "HeldB", control: "standby", holder: { name: "PJZ110" } },
+  ], onTakeControl);
+  try {
+    const takeA = view.container.querySelector<HTMLButtonElement>("button[aria-label='Take over HeldA']")!;
+    const takeB = view.container.querySelector<HTMLButtonElement>("button[aria-label='Take over HeldB']")!;
+
+    await act(async () => takeA.click());
+    expect(onTakeControl).toHaveBeenCalledWith("desktop_a");
+    expect(takeA.disabled).toBe(true);
+    expect(takeA.textContent).toBe("…");
+    expect(takeB.disabled).toBe(false);
+    expect(takeB.textContent).toBe("Take over");
+
+    // The other machine can be asked while the first is still waiting, and its
+    // own button settles independently.
+    await act(async () => takeB.click());
+    expect(onTakeControl).toHaveBeenLastCalledWith("desktop_b");
+    expect(takeB.disabled).toBe(false);
+    expect(takeB.textContent).toBe("Take over");
+    expect(takeA.disabled).toBe(true);
+
+    await act(async () => {
+      settle();
+      await Promise.resolve();
+    });
+    expect(takeA.disabled).toBe(false);
+    expect(takeA.textContent).toBe("Take over");
+  }
+  finally {
+    await act(async () => view.root.unmount());
+  }
+});
+
 /** Open the picker on a mutable view, so each case can click an entry. */
 async function openPicker(
   peers: RemotePeer[] = [peer],

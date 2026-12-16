@@ -153,15 +153,6 @@ pub async fn dispatch(args: &[String], out: &Output) -> i32 {
         }
     }
 
-    // `future computer-use` — helper install, permissions and diagnostics.
-    if group == Some("computer-use") {
-        return catch(
-            out,
-            commands::computer_use::computer_use(command, rest, out),
-        )
-        .await;
-    }
-
     // if (group === "desktop") — the desktop app's own settings document.
     if group == Some("desktop") {
         return catch(out, async {
@@ -183,9 +174,10 @@ pub async fn dispatch(args: &[String], out: &Output) -> i32 {
         return catch(out, commands::task::task(command, rest, out)).await;
     }
 
-    // `future panel` — local panels (HTML/JS + a TypeScript backend).
-    if group == Some("panel") {
-        return catch(out, commands::panel::panel(command, rest, out)).await;
+    // `future app` — local apps (HTML/JS + a TypeScript backend); `panel`
+    // stays a hidden alias for scripts written before the rename.
+    if group == Some("app") || group == Some("panel") {
+        return catch(out, commands::app::app(command, rest, out)).await;
     }
 
     // `future workspace` — the desktop app's workspaces, from the terminal.
@@ -503,7 +495,6 @@ fn help_page(group: &str, command: Option<&str>) -> Option<&'static str> {
         ("task", _) => Some(help::TASK_HELP),
         ("mcp", _) => Some(help::MCP_GROUP_HELP),
         ("workspace", _) => Some(help::WORKSPACE_HELP),
-        ("computer-use", _) => Some(commands::computer_use::HELP),
         ("data", _) => Some(commands::data::HELP),
         ("fusion", _) => Some(commands::fusion::HELP),
         ("logs", _) => Some(commands::logs::HELP),

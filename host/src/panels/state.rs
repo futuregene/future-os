@@ -46,7 +46,7 @@ fn default_version() -> u32 {
 }
 
 fn state_path(root: &Path) -> PathBuf {
-    root.join("panels.json")
+    root.join("apps.json")
 }
 
 pub fn read(root: &Path) -> PanelState {
@@ -233,7 +233,7 @@ mod tests {
             let dir = root.join(id);
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(
-                dir.join("panel.json"),
+                dir.join("app.json"),
                 format!(r#"{{"id":"{id}","title":"{id}","entry":"index.html","version":1}}"#),
             )
             .unwrap();
@@ -273,7 +273,7 @@ mod tests {
             std::env::temp_dir().join(format!("futureos-state-corrupt-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
-        std::fs::write(root.join("panels.json"), "{ not json").unwrap();
+        std::fs::write(root.join("apps.json"), "{ not json").unwrap();
         let state = read(&root);
         assert!(state.pinned.is_empty());
         assert!(state.order.is_empty());
@@ -315,7 +315,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(
-            root.join("panels.json"),
+            root.join("apps.json"),
             r#"{"version":1,"pinned":["bb"],"lastOpened":{"aa":9}}"#,
         )
         .unwrap();

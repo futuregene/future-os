@@ -69,7 +69,12 @@ export interface DesktopConnectionOptions {
   handleEvent(event: StreamEvent, sessionId: string): void;
   reconcileSession(sessionId: string | undefined, reason: ReconcileReason, runId?: string): void;
   setCatalogEpoch?(epoch: string | undefined): void;
-  applySessionSnapshot(sessions: RemoteSession[], version?: SnapshotVersion): boolean | void;
+  applySessionSnapshot(
+    sessions: RemoteSession[],
+    version?: SnapshotVersion,
+    overridesAtRead?: Record<string, string>,
+    window?: { nextCursor?: string | null; totalRoots?: number | null },
+  ): boolean | void;
   /**
    * Merge a row-level catalogue packet into the list this runtime holds.
    *
@@ -528,7 +533,7 @@ export function useDesktopConnection({
             setDesktopOnline(false);
           }
         },
-        onSessions: (sessionList, version) => {
+        onSessions: (sessionList, version, window) => {
           if (access !== accessRef.current) return;
           // A snapshot published just before control moved can still be in
           // flight when the other device's takeover lands. The machine has no
@@ -539,7 +544,10 @@ export function useDesktopConnection({
           const list: RemoteSession[] = sessionList.map((session) => ({
             ...session,
           }));
-          if (applySessionSnapshot(list, version) === false) return;
+          const applied = window === undefined
+            ? applySessionSnapshot(list, version)
+            : applySessionSnapshot(list, version, undefined, window);
+          if (applied === false) return;
           const currentId = selectedRef.current;
           if (currentId && list.length > 0 && !list.some((item) => item.sessionId === currentId)) {
             closeConversation();

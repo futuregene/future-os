@@ -23,7 +23,6 @@ const TABS = [
   "models",
   "skills",
   "panels",
-  "computerUse",
   "account",
   "update",
   "about",
@@ -73,6 +72,15 @@ describe("settingsIndex", () => {
     const translate = (key: string) => String(lookup(LOCALES.zh!, key));
     expect(searchSettings(translate, "   ")).toEqual([]);
     expect(searchSettings(translate, "没有这一项")).toEqual([]);
+  });
+
+  it("does not expose the hidden Computer Use page through search", () => {
+    for (const locale of Object.values(LOCALES)) {
+      const translate = (key: string) => String(lookup(locale, key));
+      const label = translate("computerUse.title");
+      expect(label.length).toBeGreaterThan(0);
+      expect(searchSettings(translate, label)).toEqual([]);
+    }
   });
 
   it("caps the list at what the rail can show", () => {

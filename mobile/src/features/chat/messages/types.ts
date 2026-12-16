@@ -1,4 +1,4 @@
-import type { HistoryAttachment, TimelineItem } from "../../../remote/types";
+import type { HistoryAttachment, TimelineItem, TimelineSegment } from "../../../remote/types";
 import type { ChoiceCardAnswer } from "../../../components/ChoiceCard";
 
 /**
@@ -26,6 +26,9 @@ export type ReasoningResolver = (runId: string, index: number, settled?: boolean
  */
 export type ReasoningLoader = (segmentId: string) => Promise<string | null>;
 
+/** Fetch a folded reply's process segments by its ordinal range (lazy expand). */
+export type ProcessResolver = (startOrdinal: number, endOrdinal: number) => Promise<TimelineSegment[]>;
+
 export interface TimelineCardProps {
   item: TimelineItem;
   isLatestAssistant?: boolean;
@@ -47,4 +50,6 @@ export interface TimelineCardProps {
   onResolveToolTarget?: ToolTargetResolver;
   /** Fetches a reasoning row's withheld body when the reader opens it. */
   onResolveReasoning?: ReasoningResolver;
+  /** Fetches a folded first-paint reply's process when the reader opens it. */
+  onResolveProcess?: ProcessResolver;
 }

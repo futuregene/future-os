@@ -28,13 +28,13 @@
           "wait": 3500
         },
         {
-          "eval": "(() => { try{localStorage.removeItem('future.panels.openId'); localStorage.setItem('future.panels.guide.list','1'); localStorage.setItem('future.panels.guide.panel','1')}catch(e){}; const entry=[...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '面板' || (b.textContent||'').trim() === '面板')); if (!entry) throw new Error('the panels entry is missing'); entry.click(); return 'opened the panels page'; })()"
+          "eval": "(() => { try{localStorage.removeItem('future.panels.openId'); localStorage.setItem('future.panels.guide.list','1'); localStorage.setItem('future.panels.guide.panel','1')}catch(e){}; const entry=[...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '应用' || (b.textContent||'').trim() === '应用')); if (!entry) throw new Error('the apps entry is missing'); entry.click(); return 'opened the panels page'; })()"
         },
         {
           "wait": 900
         },
         {
-          "eval": "(() => { const t=document.body.innerText; for (const needle of ['面板','置顶','系统资源','Trade OS 市场','星云'])  if (!t.includes(needle)) throw new Error('the list is missing ' + needle); const create=document.querySelector(\"[data-testid='panel-create']\"); if(!create) throw new Error('the create panel card is missing'); if(create.closest('header')) throw new Error('the create card is still in the header'); if(!create.closest('[data-pinned-section]')) throw new Error('the create card is not in a card grid'); const cards=[...document.querySelectorAll('[data-testid=\"panel-card\"]')]; if(cards.length < 3) throw new Error('expected at least 3 panel cards, got ' + cards.length); const widths=cards.map(c=>Math.round(c.getBoundingClientRect().width)); if(widths.some(w=>w<280||w>320)) throw new Error('cards are not the fixed 19rem width: ' + JSON.stringify(widths)); const selected=document.querySelector('[data-panel-card-id][data-selected=\"true\"]'); if(!selected || selected.getAttribute('data-panel-card-id')!=='system-monitor') throw new Error('the first card is not selected by default'); return JSON.stringify({cards:cards.length, widths, createWidth:Math.round(create.getBoundingClientRect().width), selected:selected.getAttribute('data-panel-card-id')}); })()"
+          "eval": "(() => { const t=document.body.innerText; for (const needle of ['应用','置顶','系统资源','Trade OS 市场','星云'])  if (!t.includes(needle)) throw new Error('the list is missing ' + needle); const create=document.querySelector(\"[data-testid='panel-create']\"); if(!create) throw new Error('the create panel card is missing'); if(create.closest('header')) throw new Error('the create card is still in the header'); if(!create.closest('[data-pinned-section]')) throw new Error('the create card is not in a card grid'); const cards=[...document.querySelectorAll('[data-testid=\"panel-card\"]')]; if(cards.length < 3) throw new Error('expected at least 3 panel cards, got ' + cards.length); const widths=cards.map(c=>Math.round(c.getBoundingClientRect().width)); if(widths.some(w=>w<280||w>320)) throw new Error('cards are not the fixed 19rem width: ' + JSON.stringify(widths)); const selected=document.querySelector('[data-panel-card-id][data-selected=\"true\"]'); if(!selected || selected.getAttribute('data-panel-card-id')!=='system-monitor') throw new Error('the first card is not selected by default'); return JSON.stringify({cards:cards.length, widths, createWidth:Math.round(create.getBoundingClientRect().width), selected:selected.getAttribute('data-panel-card-id')}); })()"
         },
         {
           "shot": "panels-list.png"
@@ -51,7 +51,7 @@
           "wait": 3500
         },
         {
-          "eval": "(() => { try{localStorage.removeItem('future.panels.openId'); localStorage.setItem('future.panels.guide.list','1'); localStorage.setItem('future.panels.guide.panel','1')}catch(e){}; [...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '面板' || (b.textContent||'').trim() === '面板')).click(); return 'opened'; })()"
+          "eval": "(() => { try{localStorage.removeItem('future.panels.openId'); localStorage.setItem('future.panels.guide.list','1'); localStorage.setItem('future.panels.guide.panel','1')}catch(e){}; [...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '应用' || (b.textContent||'').trim() === '应用')).click(); return 'opened'; })()"
         },
         {
           "wait": 900
@@ -63,7 +63,7 @@
           "wait": 4200
         },
         {
-          "eval": "(() => { const frame=document.querySelector('iframe[data-testid=\"panel-frame\"]'); const main=document.querySelector('main'); if(!main) throw new Error('no main'); const fr=frame.getBoundingClientRect(); const mr=main.getBoundingClientRect(); if(fr.width < mr.width - 2 || fr.height < mr.height - 60) throw new Error('panel frame does not fill main: frame '+Math.round(fr.width)+'x'+Math.round(fr.height)+' main '+Math.round(mr.width)+'x'+Math.round(mr.height)); if (!frame) throw new Error('the panel iframe did not mount'); const src=frame.getAttribute('src')||''; if (!src.includes('/p/system-monitor/')) throw new Error('the iframe points at ' + src); return src; })()"
+          "eval": "(() => { const frame=document.querySelector('iframe[data-testid=\"panel-frame\"]'); const main=document.querySelector('main'); if(!main) throw new Error('no main'); const fr=frame.getBoundingClientRect(); const mr=main.getBoundingClientRect(); if(fr.width < mr.width - 2 || fr.height < mr.height - 60) throw new Error('panel frame does not fill main: frame '+Math.round(fr.width)+'x'+Math.round(fr.height)+' main '+Math.round(mr.width)+'x'+Math.round(mr.height)); if (!frame) throw new Error('the panel iframe did not mount'); const src=frame.getAttribute('src')||''; if (!src.includes('/a/system-monitor/')) throw new Error('the iframe points at ' + src); return src; })()"
         },
         {
           "shot": "panels-system-monitor.png"
@@ -80,7 +80,7 @@
           "wait": 3500
         },
         {
-          "eval": "(() => { try{localStorage.removeItem('future.panels.openId'); localStorage.setItem('future.panels.guide.list','1'); localStorage.setItem('future.panels.guide.panel','1')}catch(e){}; [...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '面板' || (b.textContent||'').trim() === '面板')).click(); return 'opened'; })()"
+          "eval": "(() => { try{localStorage.removeItem('future.panels.openId'); localStorage.setItem('future.panels.guide.list','1'); localStorage.setItem('future.panels.guide.panel','1')}catch(e){}; [...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '应用' || (b.textContent||'').trim() === '应用')).click(); return 'opened'; })()"
         },
         {
           "wait": 900
@@ -92,7 +92,7 @@
           "wait": 6000
         },
         {
-          "eval": "(() => { const frame=document.querySelector('iframe[data-testid=\"panel-frame\"]'); const main=document.querySelector('main'); if(!main) throw new Error('no main'); const fr=frame.getBoundingClientRect(); const mr=main.getBoundingClientRect(); if(fr.width < mr.width - 2 || fr.height < mr.height - 60) throw new Error('panel frame does not fill main: frame '+Math.round(fr.width)+'x'+Math.round(fr.height)+' main '+Math.round(mr.width)+'x'+Math.round(mr.height)); if (!frame) throw new Error('the panel iframe did not mount'); const src=frame.getAttribute('src')||''; if (!src.includes('/p/trade-os/')) throw new Error('the iframe points at ' + src); return src; })()"
+          "eval": "(() => { const frame=document.querySelector('iframe[data-testid=\"panel-frame\"]'); const main=document.querySelector('main'); if(!main) throw new Error('no main'); const fr=frame.getBoundingClientRect(); const mr=main.getBoundingClientRect(); if(fr.width < mr.width - 2 || fr.height < mr.height - 60) throw new Error('panel frame does not fill main: frame '+Math.round(fr.width)+'x'+Math.round(fr.height)+' main '+Math.round(mr.width)+'x'+Math.round(mr.height)); if (!frame) throw new Error('the panel iframe did not mount'); const src=frame.getAttribute('src')||''; if (!src.includes('/a/trade-os/')) throw new Error('the iframe points at ' + src); return src; })()"
         },
         {
           "shot": "panels-trade-os.png"
@@ -109,7 +109,7 @@
           "wait": 3500
         },
         {
-          "eval": "(() => { try{localStorage.removeItem('future.panels.openId'); localStorage.setItem('future.panels.guide.list','1'); localStorage.setItem('future.panels.guide.panel','1')}catch(e){}; [...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '面板' || (b.textContent||'').trim() === '面板')).click(); return 'opened'; })()"
+          "eval": "(() => { try{localStorage.removeItem('future.panels.openId'); localStorage.setItem('future.panels.guide.list','1'); localStorage.setItem('future.panels.guide.panel','1')}catch(e){}; [...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '应用' || (b.textContent||'').trim() === '应用')).click(); return 'opened'; })()"
         },
         {
           "wait": 900
@@ -138,13 +138,13 @@
           "wait": 3500
         },
         {
-          "eval": "(() => { try{localStorage.removeItem('future.panels.openId'); localStorage.setItem('future.panels.guide.list','1'); localStorage.setItem('future.panels.guide.panel','1')}catch(e){}; const entry=[...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '面板' || (b.textContent||'').trim() === '面板')); if (!entry) throw new Error('the panels entry is missing'); entry.click(); return 'opened the panels page'; })()"
+          "eval": "(() => { try{localStorage.removeItem('future.panels.openId'); localStorage.setItem('future.panels.guide.list','1'); localStorage.setItem('future.panels.guide.panel','1')}catch(e){}; const entry=[...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '应用' || (b.textContent||'').trim() === '应用')); if (!entry) throw new Error('the apps entry is missing'); entry.click(); return 'opened the panels page'; })()"
         },
         {
           "wait": 900
         },
         {
-          "eval": "(() => { const t=document.body.innerText; for (const needle of ['面板','置顶','系统资源','Trade OS 市场','星云'])  if (!t.includes(needle)) throw new Error('the list is missing ' + needle); const cards=[...document.querySelectorAll('[data-testid=\"panel-card\"]')]; if(cards.length < 3) throw new Error('expected at least 3 panel cards, got ' + cards.length); const widths=cards.map(c=>Math.round(c.getBoundingClientRect().width)); if(widths.some(w=>w<280||w>320)) throw new Error('cards are not the fixed 19rem width: ' + JSON.stringify(widths)); return JSON.stringify({cards:cards.length, widths}); })()"
+          "eval": "(() => { const t=document.body.innerText; for (const needle of ['应用','置顶','系统资源','Trade OS 市场','星云'])  if (!t.includes(needle)) throw new Error('the list is missing ' + needle); const cards=[...document.querySelectorAll('[data-testid=\"panel-card\"]')]; if(cards.length < 3) throw new Error('expected at least 3 panel cards, got ' + cards.length); const widths=cards.map(c=>Math.round(c.getBoundingClientRect().width)); if(widths.some(w=>w<280||w>320)) throw new Error('cards are not the fixed 19rem width: ' + JSON.stringify(widths)); return JSON.stringify({cards:cards.length, widths}); })()"
         },
         {
           "shot": "panels-list-light.png"
@@ -161,7 +161,7 @@
           "wait": 3500
         },
         {
-          "eval": "(() => { try{localStorage.removeItem('future.panels.openId'); localStorage.setItem('future.panels.guide.list','1'); localStorage.setItem('future.panels.guide.panel','1')}catch(e){}; [...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '面板' || (b.textContent||'').trim() === '面板')).click(); return 'opened'; })()"
+          "eval": "(() => { try{localStorage.removeItem('future.panels.openId'); localStorage.setItem('future.panels.guide.list','1'); localStorage.setItem('future.panels.guide.panel','1')}catch(e){}; [...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '应用' || (b.textContent||'').trim() === '应用')).click(); return 'opened'; })()"
         },
         {
           "wait": 900
@@ -173,7 +173,7 @@
           "wait": 4200
         },
         {
-          "eval": "(() => { const frame=document.querySelector('iframe[data-testid=\"panel-frame\"]'); const main=document.querySelector('main'); if(!main) throw new Error('no main'); const fr=frame.getBoundingClientRect(); const mr=main.getBoundingClientRect(); if(fr.width < mr.width - 2 || fr.height < mr.height - 60) throw new Error('panel frame does not fill main: frame '+Math.round(fr.width)+'x'+Math.round(fr.height)+' main '+Math.round(mr.width)+'x'+Math.round(mr.height)); if (!frame) throw new Error('the panel iframe did not mount'); const src=frame.getAttribute('src')||''; if (!src.includes('/p/system-monitor/')) throw new Error('the iframe points at ' + src); return src; })()"
+          "eval": "(() => { const frame=document.querySelector('iframe[data-testid=\"panel-frame\"]'); const main=document.querySelector('main'); if(!main) throw new Error('no main'); const fr=frame.getBoundingClientRect(); const mr=main.getBoundingClientRect(); if(fr.width < mr.width - 2 || fr.height < mr.height - 60) throw new Error('panel frame does not fill main: frame '+Math.round(fr.width)+'x'+Math.round(fr.height)+' main '+Math.round(mr.width)+'x'+Math.round(mr.height)); if (!frame) throw new Error('the panel iframe did not mount'); const src=frame.getAttribute('src')||''; if (!src.includes('/a/system-monitor/')) throw new Error('the iframe points at ' + src); return src; })()"
         },
         {
           "shot": "panels-system-monitor-light.png"
@@ -202,13 +202,13 @@
           "wait": 900
         },
         {
-          "eval": "(() => { const dlg=document.querySelector('[role=\"dialog\"]'); const tab=dlg && [...dlg.querySelectorAll('button')].find(b => (b.textContent||'').trim() === '面板'); if(!tab) throw new Error('the panels settings tab is missing'); tab.click(); return 'panels tab opened'; })()"
+          "eval": "(() => { const dlg=document.querySelector('[role=\"dialog\"]'); const tab=dlg && [...dlg.querySelectorAll('button')].find(b => (b.textContent||'').trim() === '应用'); if(!tab) throw new Error('the panels settings tab is missing'); tab.click(); return 'panels tab opened'; })()"
         },
         {
           "wait": 900
         },
         {
-          "eval": "(() => { const dlg=document.querySelector('[role=\"dialog\"]'); const sw=dlg && dlg.querySelector('button[role=\"switch\"][aria-label=\"本地面板\"]'); if(!sw) throw new Error('the panels switch is missing'); if(sw.getAttribute('aria-checked') !== 'false') throw new Error('panels must be off by default'); const text=document.body.innerText; if(!text.includes('本地面板')) throw new Error('the panels page title is missing'); if(text.includes('面板状态')) throw new Error('status rows must stay hidden while panels are off'); const rail=[...document.querySelectorAll('[data-testid=\"rail-nav\"] button')].map(b=>(b.getAttribute('aria-label')||b.textContent||'').trim()); if(rail.includes('面板')) throw new Error('the rail entry must not exist while panels are off'); return JSON.stringify({checked: sw.getAttribute('aria-checked'), rail}); })()"
+          "eval": "(() => { const dlg=document.querySelector('[role=\"dialog\"]'); const sw=dlg && dlg.querySelector('button[role=\"switch\"][aria-label=\"本地面板\"]'); if(!sw) throw new Error('the panels switch is missing'); if(sw.getAttribute('aria-checked') !== 'false') throw new Error('panels must be off by default'); const text=document.body.innerText; if(!text.includes('本地应用')) throw new Error('the panels page title is missing'); if(text.includes('应用状态')) throw new Error('status rows must stay hidden while panels are off'); const rail=[...document.querySelectorAll('[data-testid=\"rail-nav\"] button')].map(b=>(b.getAttribute('aria-label')||b.textContent||'').trim()); if(rail.includes('应用')) throw new Error('the rail entry must not exist while panels are off'); return JSON.stringify({checked: sw.getAttribute('aria-checked'), rail}); })()"
         },
         {
           "shot": "panels-settings-off.png"
@@ -237,7 +237,7 @@
           "wait": 900
         },
         {
-          "eval": "(() => { const dlg=document.querySelector('[role=\"dialog\"]'); const tab=dlg && [...dlg.querySelectorAll('button')].find(b => (b.textContent||'').trim() === '面板'); if(!tab) throw new Error('the panels settings tab is missing'); tab.click(); return 'panels tab opened'; })()"
+          "eval": "(() => { const dlg=document.querySelector('[role=\"dialog\"]'); const tab=dlg && [...dlg.querySelectorAll('button')].find(b => (b.textContent||'').trim() === '应用'); if(!tab) throw new Error('the panels settings tab is missing'); tab.click(); return 'panels tab opened'; })()"
         },
         {
           "wait": 900
@@ -246,7 +246,7 @@
           "wait": 300
         },
         {
-          "eval": "(() => { const dlg=document.querySelector('[role=\"dialog\"]'); const sw=dlg && dlg.querySelector('button[role=\"switch\"][aria-label=\"本地面板\"]'); if(!sw) throw new Error('the panels switch is missing'); if(sw.getAttribute('aria-checked') !== 'true') throw new Error('panels must be on with ?panels=1'); const text=document.body.innerText; for (const needle of ['面板状态','Node.js v26.3.0','/opt/homebrew/bin/node','future-panel 技能','已安装：Agent 可以创建和修改面板','2 / 2 个默认面板']) { if(!text.includes(needle)) throw new Error('the status is missing '+needle); } return 'status rows ok'; })()"
+          "eval": "(() => { const dlg=document.querySelector('[role=\"dialog\"]'); const sw=dlg && dlg.querySelector('button[role=\"switch\"][aria-label=\"本地面板\"]'); if(!sw) throw new Error('the panels switch is missing'); if(sw.getAttribute('aria-checked') !== 'true') throw new Error('panels must be on with ?panels=1'); const text=document.body.innerText; for (const needle of ['应用状态','Node.js v26.3.0','/opt/homebrew/bin/node','future-panel 技能','已安装：Agent 可以创建和修改面板','2 / 2 个默认面板']) { if(!text.includes(needle)) throw new Error('the status is missing '+needle); } return 'status rows ok'; })()"
         },
         {
           "shot": "panels-settings-on.png"
@@ -263,7 +263,7 @@
           "wait": 3500
         },
         {
-          "eval": "(() => { try{localStorage.removeItem('future.panels.openId'); localStorage.setItem('future.panels.guide.list','1'); localStorage.setItem('future.panels.guide.panel','1')}catch(e){}; [...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '面板' || (b.textContent||'').trim() === '面板')).click(); return 'opened'; })()"
+          "eval": "(() => { try{localStorage.removeItem('future.panels.openId'); localStorage.setItem('future.panels.guide.list','1'); localStorage.setItem('future.panels.guide.panel','1')}catch(e){}; [...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '应用' || (b.textContent||'').trim() === '应用')).click(); return 'opened'; })()"
         },
         {
           "wait": 900
@@ -292,7 +292,7 @@
           "wait": 3500
         },
         {
-          "eval": "(() => { try{localStorage.removeItem('future.panels.openId'); localStorage.setItem('future.panels.guide.list','1'); localStorage.setItem('future.panels.guide.panel','1')}catch(e){}; const entry=[...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '面板' || (b.textContent||'').trim() === '面板')); if (!entry) throw new Error('the panels entry is missing'); entry.click(); return 'opened'; })()"
+          "eval": "(() => { try{localStorage.removeItem('future.panels.openId'); localStorage.setItem('future.panels.guide.list','1'); localStorage.setItem('future.panels.guide.panel','1')}catch(e){}; const entry=[...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '应用' || (b.textContent||'').trim() === '应用')); if (!entry) throw new Error('the apps entry is missing'); entry.click(); return 'opened'; })()"
         },
         {
           "wait": 900
@@ -336,7 +336,7 @@
           "wait": 3500
         },
         {
-          "eval": "(() => { try{localStorage.removeItem('future.panels.openId'); localStorage.setItem('future.panels.guide.list','1'); localStorage.setItem('future.panels.guide.panel','1')}catch(e){}; const entry=[...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '面板' || (b.textContent||'').trim() === '面板')); if (!entry) throw new Error('the panels entry is missing'); entry.click(); return 'opened'; })()"
+          "eval": "(() => { try{localStorage.removeItem('future.panels.openId'); localStorage.setItem('future.panels.guide.list','1'); localStorage.setItem('future.panels.guide.panel','1')}catch(e){}; const entry=[...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '应用' || (b.textContent||'').trim() === '应用')); if (!entry) throw new Error('the apps entry is missing'); entry.click(); return 'opened'; })()"
         },
         {
           "wait": 900
@@ -383,7 +383,7 @@
           "wait": 3500
         },
         {
-          "eval": "(() => { try{localStorage.removeItem('future.panels.openId'); localStorage.setItem('future.panels.guide.list','1'); localStorage.setItem('future.panels.guide.panel','1')}catch(e){}; const entry=[...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '面板' || (b.textContent||'').trim() === '面板')); if (!entry) throw new Error('the panels entry is missing'); entry.click(); return 'opened'; })()"
+          "eval": "(() => { try{localStorage.removeItem('future.panels.openId'); localStorage.setItem('future.panels.guide.list','1'); localStorage.setItem('future.panels.guide.panel','1')}catch(e){}; const entry=[...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '应用' || (b.textContent||'').trim() === '应用')); if (!entry) throw new Error('the apps entry is missing'); entry.click(); return 'opened'; })()"
         },
         {
           "wait": 900
@@ -474,7 +474,7 @@
           "wait": 3500
         },
         {
-          "eval": "(() => { try{localStorage.removeItem('future.panels.openId'); localStorage.setItem('future.panels.guide.list','1'); localStorage.setItem('future.panels.guide.panel','1')}catch(e){}; const entry=[...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '面板' || (b.textContent||'').trim() === '面板')); if (!entry) throw new Error('the panels entry is missing'); entry.click(); return 'ok'; })()"
+          "eval": "(() => { try{localStorage.removeItem('future.panels.openId'); localStorage.setItem('future.panels.guide.list','1'); localStorage.setItem('future.panels.guide.panel','1')}catch(e){}; const entry=[...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '应用' || (b.textContent||'').trim() === '应用')); if (!entry) throw new Error('the apps entry is missing'); entry.click(); return 'ok'; })()"
         },
         {
           "wait": 900
@@ -509,7 +509,7 @@
           "wait": 3500
         },
         {
-          "eval": "(() => { try{localStorage.removeItem('future.panels.openId'); localStorage.setItem('future.panels.guide.list','1'); localStorage.setItem('future.panels.guide.panel','1')}catch(e){}; const entry=[...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '面板' || (b.textContent||'').trim() === '面板')); if (!entry) throw new Error('the panels entry is missing'); entry.click(); return 'ok'; })()"
+          "eval": "(() => { try{localStorage.removeItem('future.panels.openId'); localStorage.setItem('future.panels.guide.list','1'); localStorage.setItem('future.panels.guide.panel','1')}catch(e){}; const entry=[...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '应用' || (b.textContent||'').trim() === '应用')); if (!entry) throw new Error('the apps entry is missing'); entry.click(); return 'ok'; })()"
         },
         {
           "wait": 900
@@ -538,7 +538,7 @@
           "wait": 3500
         },
         {
-          "eval": "(() => { try{localStorage.removeItem('future.panels.openId'); localStorage.setItem('future.panels.guide.list','1'); localStorage.setItem('future.panels.guide.panel','1')}catch(e){}; const entry=[...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '面板' || (b.textContent||'').trim() === '面板')); if (!entry) throw new Error('the panels entry is missing'); entry.click(); return 'opened'; })()"
+          "eval": "(() => { try{localStorage.removeItem('future.panels.openId'); localStorage.setItem('future.panels.guide.list','1'); localStorage.setItem('future.panels.guide.panel','1')}catch(e){}; const entry=[...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '应用' || (b.textContent||'').trim() === '应用')); if (!entry) throw new Error('the apps entry is missing'); entry.click(); return 'opened'; })()"
         },
         {
           "wait": 900
@@ -592,7 +592,7 @@
           "wait": 700
         },
         {
-          "eval": "(() => { if(window.__panelFrame.getBoundingClientRect().width > 0) throw new Error('a panel frame is visible outside the panels section'); const entry=[...document.querySelectorAll('[data-testid=\"rail-nav\"] button')].find(b => ((b.getAttribute('aria-label')||b.textContent||'').trim() === '面板')); if(!entry) throw new Error('the panels rail entry is missing'); entry.click(); return 'came back to the section'; })()"
+          "eval": "(() => { if(window.__panelFrame.getBoundingClientRect().width > 0) throw new Error('a panel frame is visible outside the panels section'); const entry=[...document.querySelectorAll('[data-testid=\"rail-nav\"] button')].find(b => ((b.getAttribute('aria-label')||b.textContent||'').trim() === '应用')); if(!entry) throw new Error('the panels rail entry is missing'); entry.click(); return 'came back to the section'; })()"
         },
         {
           "wait": 700
@@ -618,7 +618,7 @@
           "wait": 3500
         },
         {
-          "eval": "(() => { localStorage.removeItem('future.panels.guide.list'); localStorage.removeItem('future.panels.guide.panel'); localStorage.removeItem('future.panels.openId'); const entry=[...document.querySelectorAll('button')].find(b=>((b.getAttribute('aria-label')||'').trim()==='面板'||(b.textContent||'').trim()==='面板')); if(!entry) throw new Error('the panels entry is missing'); entry.click(); return 'opened'; })()"
+          "eval": "(() => { localStorage.removeItem('future.panels.guide.list'); localStorage.removeItem('future.panels.guide.panel'); localStorage.removeItem('future.panels.openId'); const entry=[...document.querySelectorAll('button')].find(b=>((b.getAttribute('aria-label')||'').trim()==='面板'||(b.textContent||'').trim()==='面板')); if(!entry) throw new Error('the apps entry is missing'); entry.click(); return 'opened'; })()"
         },
         {
           "wait": 900
@@ -653,7 +653,7 @@
           "wait": 3500
         },
         {
-          "eval": "(() => { localStorage.setItem('future.panels.guide.list','1'); localStorage.removeItem('future.panels.guide.panel'); localStorage.removeItem('future.panels.openId'); const entry=[...document.querySelectorAll('button')].find(b=>((b.getAttribute('aria-label')||'').trim()==='面板'||(b.textContent||'').trim()==='面板')); if(!entry) throw new Error('the panels entry is missing'); entry.click(); return 'opened'; })()"
+          "eval": "(() => { localStorage.setItem('future.panels.guide.list','1'); localStorage.removeItem('future.panels.guide.panel'); localStorage.removeItem('future.panels.openId'); const entry=[...document.querySelectorAll('button')].find(b=>((b.getAttribute('aria-label')||'').trim()==='面板'||(b.textContent||'').trim()==='面板')); if(!entry) throw new Error('the apps entry is missing'); entry.click(); return 'opened'; })()"
         },
         {
           "wait": 900

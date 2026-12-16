@@ -35,7 +35,7 @@ pub async fn panels_move(id: String, pinned: bool, index: usize) -> Result<(), A
         .map_err(AppError::from)
 }
 
-/// Edit a panel's display name and description in its `panel.json`.
+/// Edit a panel's display name and description in its `app.json`.
 #[tauri::command]
 pub async fn panels_update_meta(
     id: String,

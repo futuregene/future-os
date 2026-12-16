@@ -33,7 +33,8 @@ pub use self::approval::{decide_approval, inject_session_rule, reconcile_pending
 pub use self::client::get_agent_readiness;
 pub use self::client::{
     connect_agent, get_available_models_command, get_run_state_command,
-    get_session_entries_before_command, get_session_entries_page_command, get_state_command,
+    get_session_entries_before_command, get_session_entries_folded_command,
+    get_session_entries_page_command, get_session_exchange_entries_command, get_state_command,
     is_session_not_found, list_streaming_sessions_command, map_rpc_error,
     set_default_model_command, set_model_command, set_session_name_command,
     set_thinking_level_command, RpcResponseExt,
@@ -72,7 +73,8 @@ use self::queries::reload_agent_credentials;
 pub use self::queries::{
     generate_session_title, get_available_models, get_computer_use_status, get_events_since,
     get_events_since_payload, get_session_entries, get_session_entries_before,
-    get_session_messages, get_session_messages_page, get_session_state, get_session_storage_format,
+    get_session_entries_folded, get_session_exchange_entries, get_session_messages,
+    get_session_messages_page, get_session_state, get_session_storage_format,
     open_computer_use_settings, organize_agent_database, probe_sandbox, probe_windows_sandbox,
     rename_session, request_computer_use_permissions, request_future_models_refresh,
     reset_windows_sandbox, set_computer_use_enabled, set_default_model, set_session_model,
@@ -81,9 +83,10 @@ pub use self::queries::{
 };
 pub use self::queries::{
     get_event_content_range, get_events_since_page, get_events_since_page_until, get_reasoning,
-    get_run_snapshot, get_session_entries_at_offset, get_session_entries_before_with_client,
-    get_session_entries_with_client, get_tool_call_args, provision_agent_session, query_tools,
-    query_tools_with_client, session_has_entries,
+    get_run_snapshot, get_run_snapshot_probe, get_session_entries_at_offset,
+    get_session_entries_before_with_client, get_session_entries_with_client, get_tool_call_args,
+    provision_agent_session, query_tools, query_tools_with_client, session_has_entries,
+    RunSnapshotProbe,
 };
 pub use self::reconciliation::{
     attach_remote_stream, reconcile_interrupted_runs, reconcile_thread_workspace,

@@ -44,7 +44,7 @@ describe("panelsPage", () => {
     const onToggle = vi.fn();
     render({ enabled: false, onToggle, setup: { status: null, busy: false, error: null, onRecheck: vi.fn(), onStartRuntimeSetup: vi.fn() } });
     expect(switchButton().getAttribute("aria-checked")).toBe("false");
-    expect(container.textContent).not.toContain("Panels status");
+    expect(container.textContent).not.toContain("Apps status");
     act(() => switchButton().click());
     expect(onToggle).toHaveBeenCalledWith(true);
   });
@@ -71,8 +71,8 @@ describe("panelsPage", () => {
     const text = container.textContent ?? "";
     expect(text).toContain("Node.js v26.3.0");
     expect(text).toContain("/opt/homebrew/bin/node");
-    expect(text).toContain("Installed: the agent can create and edit panels");
-    expect(text).toContain("2 / 2 starter panels · 2 panels in total");
+    expect(text).toContain("Installed: the agent can create and edit apps");
+    expect(text).toContain("2 / 2 starter apps · 2 apps in total");
     // No install button: there is nothing to install.
     expect(text).not.toContain("Install in a new chat");
   });
@@ -97,7 +97,7 @@ describe("panelsPage", () => {
         onStartRuntimeSetup,
       },
     });
-    expect(container.textContent).toContain("The helper that runs panels is not installed yet");
+    expect(container.textContent).toContain("The helper that runs apps is not installed yet");
     const install = [...container.querySelectorAll("button")].find(button => button.textContent === "Install in a new chat");
     expect(install).toBeDefined();
     act(() => install!.click());
@@ -110,6 +110,6 @@ describe("panelsPage", () => {
       onToggle: vi.fn(),
       setup: { status: null, busy: false, error: "disk is read-only", onRecheck: vi.fn(), onStartRuntimeSetup: vi.fn() },
     });
-    expect(container.textContent).toContain("The panels setting did not take effect: disk is read-only");
+    expect(container.textContent).toContain("The apps setting did not take effect: disk is read-only");
   });
 });

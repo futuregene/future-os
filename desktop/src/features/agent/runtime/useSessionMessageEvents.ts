@@ -134,6 +134,10 @@ export function useSessionMessageEvents({ threadId, agentSessionId, isRunActive,
           const segment = {
             id: checkpointId,
             kind: "compaction" as const,
+            // The checkpoint is the divider's identity across the live and
+            // persisted paths; without it superseded-divider dedupe misses and
+            // the same checkpoint draws twice.
+            checkpointId,
             ...(tokensBefore != null && tokensBefore > 0
               ? { tokensBefore }
               : {}),

@@ -211,16 +211,30 @@ function renderCores(perCore) {
       cell.className = "core";
       return cell;
     }));
-    if (ui.coresCount) ui.coresCount.textContent = `${perCore.length} 核`;
   }
   const cells = ui.cores.children;
+  let unavailable = 0;
   perCore.forEach((value, index) => {
     const cell = cells[index];
     if (!cell) return;
+    const missing = value == null || !Number.isFinite(value);
+    cell.classList.toggle("core-na", missing);
+    if (missing) {
+      unavailable += 1;
+      cell.style.setProperty("--fill", "0%");
+      cell.style.setProperty("--tone", "var(--line)");
+      cell.title = `核心 ${index}：系统未报告占用（能效核计数器不提供空闲时间）`;
+      return;
+    }
     cell.style.setProperty("--fill", `${Math.max(4, Math.min(100, value))}%`);
     cell.style.setProperty("--tone", tone(value));
     cell.title = `核心 ${index}：${value}%`;
   });
+  if (ui.coresCount) {
+    ui.coresCount.textContent = unavailable > 0
+      ? `${perCore.length} 核 · ${unavailable} 核未报告`
+      : `${perCore.length} 核`;
+  }
 }
 
 function renderMemory(memory) {
@@ -353,7 +367,7 @@ function renderNetwork(network, samples) {
   ui.netDownArea.setAttribute("d", down ? down.area : "");
   ui.netUpLine.setAttribute("d", up ? up.line : "");
 
-  const interfaces = (network.interfaces ?? []).filter(entry => entry.rxRate > 0 || entry.txRate > 0 || entry.rx > 0 || entry.tx > 0);
+  const interfaces = network.interfaces ?? [];
   ui.netDetail.textContent = `${interfaces.length} 个接口`;
   if (!interfaces.length) {
     ui.netList.replaceChildren(el("p", "placeholder", "没有活动的网络接口。"));

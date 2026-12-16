@@ -546,6 +546,19 @@ pub(crate) fn trim_projection(events: &mut [SseEvent]) {
                 if let Some(text) = fields.get_mut("text") {
                     if text.as_str().is_some_and(|text| !text.is_empty()) {
                         *text = Value::String(String::new());
+                        // A canonical delta describes its body's UTF-8 byte range.
+                        // Blanking the body but keeping that range makes the client's
+                        // range check reject the event (length mismatch), breaking
+                        // the whole projection. The body is intentionally gone here,
+                        // so the range metadata has nothing left to describe.
+                        for key in [
+                            "content_key",
+                            "content_offset",
+                            "content_bytes",
+                            "content_first_idx",
+                        ] {
+                            fields.remove(key);
+                        }
                         event.data = Value::Object(fields).to_string();
                     }
                 }

@@ -3055,6 +3055,41 @@ describe("app shell collapsed-panel affordances", () => {
     });
 
     /**
+     * A slow catalogue re-read must not keep the takeover itself pending.
+     *
+     * The command has already answered and control has moved; waiting on the
+     * per-host reads (each retried up to three command timeouts) left the
+     * caller's button stuck on its waiting state, and in the picker disabled
+     * every other held machine's takeover with it.
+     */
+    it("settles a takeover once the host answers, even while the re-read is pending", async () => {
+      mocks.remotePeers = {
+        catalogs: [],
+        peers: [{
+          connected: true,
+          control: "standby",
+          desktopId: "desktop_a",
+          holder: { name: "Hui's phone" },
+          name: "Studio iMac",
+        }],
+      };
+      mocks.hooks.refreshRemotePeers.mockReturnValue(new Promise(() => {}));
+      const view = mount(<AppShell />);
+      act(() => rail().onOpenRemoteConversation?.(remoteConversation()));
+
+      const takeOver = (children.remoteConversationView as { onTakeControl?: () => Promise<unknown> }).onTakeControl;
+      expect(takeOver).toBeTypeOf("function");
+      const winner = await Promise.race([
+        Promise.resolve(takeOver!()).then(() => "settled"),
+        new Promise(resolve => setTimeout(resolve, 100, "stuck")),
+      ]);
+
+      expect(winner).toBe("settled");
+      expect(mocks.hooks.refreshRemotePeers).toHaveBeenCalled();
+      view.unmount();
+    });
+
+    /**
      * Opening a conversation costs the phone's commands, and nothing else.
      *
      * Everything a remote conversation needs from the *host* — its newest page,
@@ -3077,7 +3112,7 @@ describe("app shell collapsed-panel affordances", () => {
         const body = (args as { command?: { type?: string } })?.command ?? {};
         const type = body.type ?? "";
         types.push(type);
-        if (type === "get_session_entries") {
+        if (type === "get_session_entries_folded") {
           // A lean page: the calls are there, their arguments are not.
           return {
             entries: [
@@ -3114,7 +3149,7 @@ describe("app shell collapsed-panel affordances", () => {
         for (let i = 0; i < 8; i += 1) await Promise.resolve();
       });
 
-      expect(types).toEqual(["get_session_entries", "get_state", "get_events_since"]);
+      expect(types).toEqual(["get_session_entries_folded", "get_state", "get_events_since"]);
       view.unmount();
     });
 
@@ -3604,7 +3639,7 @@ describe("app shell collapsed-panel affordances", () => {
     it("passes the host's persisted ids through to the transcript", async () => {
       mocks.invoke.mockImplementation(async (_command: string, args?: unknown) => {
         const type = (args as { command?: { type?: string } } | undefined)?.command?.type;
-        if (type === "get_session_entries") {
+        if (type === "get_session_entries_folded") {
           return {
             entries: [{ id: "entry_u1", kind: "message", role: "user", createdAtMs: 1, blocks: [] }],
             hasMore: false,
@@ -3643,7 +3678,7 @@ describe("app shell collapsed-panel affordances", () => {
         (args as { command?: { type?: string } } | undefined)?.command?.type);
       expect(commands).toContain("compact_context");
       // The re-read is the second history read: one on open, one after the ack.
-      expect(commands.filter(type => type === "get_session_entries").length).toBeGreaterThan(1);
+      expect(commands.filter(type => type === "get_session_entries_folded").length).toBeGreaterThan(1);
       view.unmount();
     });
 
@@ -3903,7 +3938,7 @@ describe("app shell collapsed-panel affordances", () => {
       const commands = mocks.invoke.mock.calls.slice(before).map(([, args]) =>
         (args as { command?: { type?: string; runId?: string } } | undefined)?.command);
       expect(commands).toContainEqual(expect.objectContaining({ type: "continue_run", runId: "run_7" }));
-      expect(commands.filter(command => command?.type === "get_session_entries").length)
+      expect(commands.filter(command => command?.type === "get_session_entries_folded").length)
         .toBeGreaterThan(0);
       view.unmount();
     });
@@ -3945,7 +3980,7 @@ describe("app shell collapsed-panel affordances", () => {
 
       const types = mocks.invoke.mock.calls.slice(before).map(([, args]) =>
         (args as { command?: { type?: string } } | undefined)?.command?.type);
-      expect(types).toContain("get_session_entries");
+      expect(types).toContain("get_session_entries_folded");
       expect(mocks.hooks.refreshRemotePeers).not.toHaveBeenCalled();
       view.unmount();
     });
@@ -3979,7 +4014,7 @@ describe("app shell collapsed-panel affordances", () => {
       // The decision goes to the approvals, which build its command.
       expect(types).toContain("approval_decision");
       // And the rest ask the host for the conversation again.
-      expect(types.filter(type => type === "get_session_entries").length).toBeGreaterThan(0);
+      expect(types.filter(type => type === "get_session_entries_folded").length).toBeGreaterThan(0);
       view.unmount();
     });
   });

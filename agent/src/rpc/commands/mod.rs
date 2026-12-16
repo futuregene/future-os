@@ -187,14 +187,6 @@ pub fn handle_command_internal(state: &AppState, cmd: RpcCommand) -> String {
         "probe_sandbox" => return settings::handle_probe_sandbox(id),
         "probe_windows_sandbox" => return settings::handle_probe_windows_sandbox(id),
         "reset_windows_sandbox" => return settings::handle_reset_windows_sandbox(id),
-        "get_computer_use_status" => return settings::handle_get_computer_use_status(id),
-        "set_computer_use_enabled" => return settings::handle_set_computer_use_enabled(&cmd, id),
-        "request_computer_use_permissions" => {
-            return settings::handle_request_computer_use_permissions(id)
-        }
-        "open_computer_use_settings" => {
-            return settings::handle_open_computer_use_settings(&cmd, id)
-        }
         "set_enabled_models" => {
             // Scoped models are managed entirely by the TUI/client; the agent
             // returns all available models. Kept as a no-op for compatibility.
@@ -307,7 +299,10 @@ pub fn handle_command_internal(state: &AppState, cmd: RpcCommand) -> String {
         };
     }
     // Browsing does not instantiate a model runtime or restore LLM context.
-    if cmd_type == "get_session_entries" {
+    if matches!(
+        cmd_type.as_str(),
+        "get_session_entries" | "get_session_entries_folded" | "get_session_exchange_entries"
+    ) {
         let known = if cmd.session_id.is_empty() {
             false
         } else if state.sessions.read().contains_key(&cmd.session_id) {
@@ -339,12 +334,26 @@ pub fn handle_command_internal(state: &AppState, cmd: RpcCommand) -> String {
                 serde_json::json!({}),
             );
         }
-        return session_lifecycle::cmd_read_session_entries(
-            &state.session_manager,
-            &cmd.session_id,
-            &cmd,
-            id,
-        );
+        return match cmd_type.as_str() {
+            "get_session_entries_folded" => session_lifecycle::cmd_read_session_entries_folded(
+                &state.session_manager,
+                &cmd.session_id,
+                &cmd,
+                id,
+            ),
+            "get_session_exchange_entries" => session_lifecycle::cmd_read_session_exchange_entries(
+                &state.session_manager,
+                &cmd.session_id,
+                &cmd,
+                id,
+            ),
+            _ => session_lifecycle::cmd_read_session_entries(
+                &state.session_manager,
+                &cmd.session_id,
+                &cmd,
+                id,
+            ),
+        };
     }
     // Suggestions are read-only and must not hydrate (or reconcile) a cold runtime.
     if cmd_type == "generate_session_title" {

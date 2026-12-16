@@ -12,15 +12,18 @@ import {
 } from "./files";
 import type { SyncEngine } from "@future-os/remote-client/syncEngine";
 import { requestReadPage } from "@future-os/remote-client/readPages";
+import { readExchangeEntries } from "./timeline/historyPaging";
 import { loadLastModel, loadLastThinking, saveLastModel, saveLastThinking } from "./storage";
-import { markApprovalDecision } from "@future-os/remote-client/timeline";
+import { markApprovalDecision, timelineFromEntries } from "@future-os/remote-client/timeline";
 import { DEFAULT_THINKING_LEVEL, modelProviderFromReference, modelReference, resolveModelReference, resolveModelThinkingLevel } from "./types";
 import type {
   AvailableSkill,
   DownloadInfo,
   GitCommitDetail,
   GitGraphListing,
+  GitRepoProbe,
   HistoryAttachment,
+  TimelineSegment,
   RemoteModel,
   RemoteSessionState,
   RemoteSessionUsage,
@@ -110,6 +113,8 @@ export function useConversationController({
    * conversation's worth of rows the reader actually opened.
    */
   const reasoningBodiesRef = useRef(new Map<string, string | null>());
+  /** Process segments already expanded from folded history, keyed by session + ordinal range. */
+  const processBodiesRef = useRef(new Map<string, TimelineSegment[]>());
   /**
    * One idempotency key belongs to one fork intent (a parent session + source
    * entry), not permanently to that point: it survives failed retries so a
@@ -352,14 +357,57 @@ export function useConversationController({
     return text;
   }, [clientRef, selectedRef]);
 
-  const listSessionFiles = useCallback(async (path = "") => {
+  /**
+   * Expand one folded reply: fetch its exchange's display rows on demand and
+   * project them into the same assistant segments the full page would carry.
+   * Cached per conversation/range because a virtualized row may remount.
+   */
+  const resolveReplyProcess = useCallback(async (startOrdinal: number, endOrdinal: number) => {
+    const client = clientRef.current;
+    const sessionId = selectedRef.current;
+    if (!client || !sessionId) return [];
+    const key = `${sessionId}\u0000${startOrdinal}\u0000${endOrdinal}`;
+    const cached = processBodiesRef.current.get(key);
+    if (cached) return cached;
+    const epoch = conversationEpochRef.current;
+    try {
+      const entries = await readExchangeEntries(
+        client,
+        sessionId,
+        startOrdinal,
+        endOrdinal,
+        () => clientRef.current === client && selectedRef.current === sessionId
+          && conversationEpochRef.current === epoch,
+      );
+      if (clientRef.current !== client || conversationEpochRef.current !== epoch) return [];
+      const timeline = timelineFromEntries(entries);
+      const assistant = timeline.items.find(item => item.kind === "message" && item.role === "assistant");
+      const segments = assistant && assistant.kind === "message" ? assistant.segments ?? [] : [];
+      if (processBodiesRef.current.size >= 32) processBodiesRef.current.clear();
+      processBodiesRef.current.set(key, segments);
+      return segments;
+    } catch (error) {
+      if (clientRef.current === client && selectedRef.current === sessionId) {
+        console.error("[remote] expand folded reply failed", { sessionId, startOrdinal, endOrdinal, error });
+      }
+      return [];
+    }
+  }, [clientRef, conversationEpochRef, selectedRef]);
+
+  const listSessionFiles = useCallback(async (path = "", cursor = "") => {
     const client = clientRef.current;
     const sessionId = selectedRef.current;
     const epoch = conversationEpochRef.current;
     if (!client || !sessionId) throw new Error("attachment_no_session");
     const response = await requestReadPage<SessionFileListing>(
       client,
-      { type: "list_session_files", sessionId, filePath: path },
+      {
+        type: "list_session_files",
+        sessionId,
+        filePath: path,
+        limit: 200,
+        ...(cursor ? { cursor } : {}),
+      },
       sessionId,
       () => clientRef.current === client && selectedRef.current === sessionId
         && conversationEpochRef.current === epoch,
@@ -394,6 +442,32 @@ export function useConversationController({
     );
     return response.data;
   }, [clientRef, selectedRef, conversationEpochRef]);
+
+  /** Fast repository probe for the conversation menu: no log read. */
+  const probeGitRepo = useCallback(async (): Promise<GitRepoProbe> => {
+    const client = clientRef.current;
+    const sessionId = selectedRef.current;
+    const epoch = conversationEpochRef.current;
+    if (!client || !sessionId) throw new Error("git_no_session");
+    try {
+      const response = await client.requestRetry<GitRepoProbe>(
+        { type: "probe_git_repo", sessionId },
+        sessionId,
+      );
+      if (clientRef.current !== client || selectedRef.current !== sessionId
+        || conversationEpochRef.current !== epoch) {
+        throw new Error("stale_sync_lane");
+      }
+      return response.data;
+    } catch (error) {
+      // Older hosts do not know the probe; fall back to the listing they do
+      // know, once, so the menu still works while upgrading.
+      const message = error instanceof Error ? error.message : String(error);
+      if (!/unsupported|unknown command/i.test(message)) throw error;
+      const listing = await listGitCommits();
+      return { isRepo: listing.isRepo, repoName: listing.repoName, path: listing.path };
+    }
+  }, [clientRef, conversationEpochRef, listGitCommits, selectedRef]);
 
   /** One commit's stat and patch. `gitRef` is a sha, never a path. */
   const getGitCommit = useCallback(async (gitRef: string) => {
@@ -643,10 +717,12 @@ export function useConversationController({
     newConversation,
     listSessionFiles,
     listGitCommits,
+    probeGitRepo,
     getGitCommit,
     listSkills,
     resolveToolCallTarget,
     resolveReasoning,
+    resolveReplyProcess,
     prepareAttachment,
     cachedAttachment,
     downloadAttachment,

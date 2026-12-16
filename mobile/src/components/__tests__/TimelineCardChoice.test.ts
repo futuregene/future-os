@@ -4,7 +4,6 @@ import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import { TimelineCard } from "../TimelineCard";
 import type { TimelineCardProps } from "../TimelineCard";
 import type { TimelineItem } from "../../remote/types";
-import { setAppearance } from "../../theme/preferences";
 
 /**
  * §2's "only the thread's last card is interactive" is decided by the reply, not
@@ -15,7 +14,7 @@ import { setAppearance } from "../../theme/preferences";
  */
 jest.mock("lucide-react-native", () => Object.fromEntries([
   "AlertTriangle", "Brain", "Check", "ChevronDown", "ChevronUp", "CircleAlert", "Copy", "FileText",
-  "GitBranch", "ListChecks", "Paperclip", "Pencil", "TerminalSquare", "TriangleAlert", "Wrench", "X",
+  "GitBranch", "ListChecks", "ListTree", "Paperclip", "Pencil", "TerminalSquare", "TriangleAlert", "Wrench", "X",
 ].map(name => [name, name])));
 jest.mock("react-i18next", () => ({
   useTranslation: () => ({ t: (key: string) => key, i18n: { language: "zh-CN" } }),
@@ -34,8 +33,7 @@ const reply = (fields: Partial<Extract<TimelineItem, { kind: "message" }>> = {})
 
 describe("the answer surface a reply offers its closing card", () => {
   let tree: ReactTestRenderer;
-  beforeEach(async () => {
-    await setAppearance({ replyDetail: "detailed" });
+  beforeEach(() => {
     (AppState.addEventListener as jest.Mock).mockReturnValue({ remove: jest.fn() });
   });
   afterEach(() => { if (tree) act(() => tree.unmount()); });

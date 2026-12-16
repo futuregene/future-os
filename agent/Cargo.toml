@@ -24,6 +24,7 @@ future-http = { path = "../packages/http" }
 # The process descriptor budget and the fields a failed store open reports
 # (`rpc/broadcaster/journal_writer.rs`): the same copy the Desktop host uses.
 future-fd = { path = "../packages/fd" }
+future-computer-use-helper = { path = "../computer-use-helper/native" }
 tokio.workspace = true
 parking_lot.workspace = true
 crossbeam-channel = "0.5"

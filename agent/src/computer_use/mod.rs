@@ -1,21 +1,16 @@
 //! Computer Use runtime support: helper discovery, IPC, and settings gate.
 //!
-//! The feature is strictly opt-in. Every entry point checks
-//! [`settings_enabled`] first; when it is false no helper process is launched,
-//! no socket is opened, and no OS permission is queried. That is what makes
-//! "off behaves exactly like before" true at the process level, not just in
-//! the tool list.
+//! The implementation stays in the tree, but this build hides it and ships it
+//! disabled: [`AVAILABLE`] is false, and every entry point checks
+//! [`settings_enabled`] first. When it is false no helper process is launched,
+//! no socket is opened, and no OS permission is queried. A legacy
+//! `computerUse.enabled: true` in settings.json cannot turn the feature on.
 
 use anyhow::{anyhow, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
-
-#[cfg(unix)]
-use std::io::{BufRead, BufReader, Write};
-#[cfg(unix)]
-use std::os::unix::net::UnixStream;
 
 /// A screenshot observation attached to the next model request only. It is
 /// deliberately not persisted in the session journal: screen contents are
@@ -107,6 +102,10 @@ impl Default for ComputerUseHelperStatus {
 pub struct ComputerUseStatus {
     pub enabled: bool,
     pub platform_supported: bool,
+    /// Whether OS permission grants are per-process and must be prompted for
+    /// (macOS Screen Recording / Accessibility). Windows, Linux X11 and
+    /// Android need no extra grants.
+    pub permissions_required: bool,
     pub helper_installed: bool,
     pub helper_path: String,
     pub socket_path: String,
@@ -122,34 +121,106 @@ pub struct ComputerUseStatus {
 pub const HELPER_BUNDLE_ID: &str = "com.futureos.computer-use";
 pub const HELPER_APP_NAME: &str = "FutureOS Computer Use.app";
 
+/// Product gate for Computer Use. The feature is kept in the source tree but
+/// hidden and disabled in this build: there is no settings entry, CLI command,
+/// RPC/Tauri command, tool, prompt section, or default helper packaging.
+/// Restoring the entry points is a deliberate product decision and must update
+/// this gate together with them.
+pub const AVAILABLE: bool = false;
+
 /// Whether the Computer Use setting is enabled on this machine, read fresh
 /// from settings.json every time so toggling takes effect without a restart.
+/// A legacy `true` in settings.json is ignored while [`AVAILABLE`] is false.
 pub fn settings_enabled() -> bool {
+    if !AVAILABLE {
+        return false;
+    }
     let path = PathBuf::from(crate::models::settings_path());
     crate::config::load_settings(&path)
         .map(|settings| settings.computer_use_enabled())
         .unwrap_or(false)
 }
 
-/// Stable, user-owned install location for the helper app. Both the desktop
-/// app and the CLI bootstrap to this same directory, so one TCC grant covers
-/// both entry points.
+#[cfg(not(target_os = "macos"))]
+fn helper_binary_name() -> &'static str {
+    #[cfg(target_os = "windows")]
+    {
+        "future-computer-use-helper.exe"
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        "future-computer-use-helper"
+    }
+}
+
+/// Stable, user-owned install location for the helper. Both the desktop app
+/// and the CLI bootstrap to this same path so the Agent finds one helper.
+///
+/// macOS keeps the signed app bundle (its TCC identity); Windows uses a
+/// per-user exe under LocalAppData; Linux/Android (Termux) use the per-user
+/// libexec directory.
 pub fn installed_helper_app_path() -> PathBuf {
-    let home = crate::utils::home_dir_opt().unwrap_or_else(|| PathBuf::from("."));
-    home.join("Library")
-        .join("Application Support")
-        .join("FutureOS")
-        .join("Helpers")
-        .join(HELPER_APP_NAME)
+    #[cfg(target_os = "macos")]
+    {
+        let home = crate::utils::home_dir_opt().unwrap_or_else(|| PathBuf::from("."));
+        home.join("Library")
+            .join("Application Support")
+            .join("FutureOS")
+            .join("Helpers")
+            .join(HELPER_APP_NAME)
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let base = std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .or_else(|| crate::utils::home_dir_opt().map(|home| home.join("AppData").join("Local")))
+            .unwrap_or_else(|| PathBuf::from("."));
+        base.join("FutureOS")
+            .join("Helpers")
+            .join(helper_binary_name())
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        crate::utils::home_dir_opt()
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join(".local")
+            .join("libexec")
+            .join("futureos")
+            .join(helper_binary_name())
+    }
 }
 
 pub fn helper_executable_in(app: &Path) -> PathBuf {
-    app.join("Contents")
-        .join("MacOS")
-        .join("FutureOSComputerUse")
+    if app.is_file() {
+        return app.to_path_buf();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        app.join("Contents")
+            .join("MacOS")
+            .join("FutureOSComputerUse")
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        if app
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("app"))
+        {
+            return app
+                .join("Contents")
+                .join("MacOS")
+                .join("FutureOSComputerUse");
+        }
+        let candidate = app.join(helper_binary_name());
+        if candidate.is_file() {
+            return candidate;
+        }
+        app.to_path_buf()
+    }
 }
 
-/// Candidate source locations for the helper app, in preference order.
+/// Candidate source locations for the helper, in preference order.
 pub fn helper_app_candidates() -> Vec<PathBuf> {
     let mut candidates = Vec::new();
     if let Ok(explicit) = std::env::var("FUTURE_COMPUTER_USE_HELPER") {
@@ -158,20 +229,67 @@ pub fn helper_app_candidates() -> Vec<PathBuf> {
         }
     }
     candidates.push(installed_helper_app_path());
-    // Desktop bundle installed in the standard location.
-    candidates.push(
-        PathBuf::from("/Applications/FutureOS.app")
-            .join("Contents")
-            .join("Helpers")
-            .join(HELPER_APP_NAME),
-    );
-    // CLI release layout: helper sits beside the `future` binary, or under
-    // ../Helpers for an installed prefix.
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            candidates.push(dir.join(HELPER_APP_NAME));
-            candidates.push(dir.join("Helpers").join(HELPER_APP_NAME));
-            candidates.push(dir.join("..").join("Helpers").join(HELPER_APP_NAME));
+    #[cfg(target_os = "macos")]
+    {
+        // Desktop bundle installed in the standard location.
+        candidates.push(
+            PathBuf::from("/Applications/FutureOS.app")
+                .join("Contents")
+                .join("Helpers")
+                .join(HELPER_APP_NAME),
+        );
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                candidates.push(dir.join(HELPER_APP_NAME));
+                candidates.push(dir.join("Helpers").join(HELPER_APP_NAME));
+                candidates.push(dir.join("..").join("Helpers").join(HELPER_APP_NAME));
+                if let Some(parent) = dir.parent() {
+                    candidates.push(parent.join("computer-use").join(HELPER_APP_NAME));
+                }
+            }
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        #[cfg(target_os = "windows")]
+        {
+            if let Some(base) = std::env::var_os("LOCALAPPDATA") {
+                candidates.push(
+                    PathBuf::from(base)
+                        .join("Programs")
+                        .join("FutureOS")
+                        .join(helper_binary_name()),
+                );
+            }
+            if let Some(base) = std::env::var_os("ProgramFiles") {
+                candidates.push(
+                    PathBuf::from(base)
+                        .join("FutureOS")
+                        .join(helper_binary_name()),
+                );
+            }
+        }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            candidates
+                .push(PathBuf::from("/usr/local/libexec/futureos").join(helper_binary_name()));
+            candidates.push(PathBuf::from("/usr/libexec/futureos").join(helper_binary_name()));
+        }
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                candidates.push(dir.join(helper_binary_name()));
+                candidates.push(dir.join("Helpers").join(helper_binary_name()));
+                if let Some(parent) = dir.parent() {
+                    candidates.push(parent.join("computer-use").join(helper_binary_name()));
+                    candidates.push(parent.join("Helpers").join(helper_binary_name()));
+                    candidates.push(
+                        parent
+                            .join("libexec")
+                            .join("futureos")
+                            .join(helper_binary_name()),
+                    );
+                }
+            }
         }
     }
     candidates
@@ -183,73 +301,67 @@ pub fn helper_installed() -> Option<PathBuf> {
         .find(|candidate| helper_executable_in(candidate).is_file() || candidate.is_file())
 }
 
-/// Unix socket for helper IPC. `FUTURE_HOME` moves it with the rest of the
-/// agent state so tests and isolated instances never share a helper.
+/// Helper endpoint: a Unix socket on macOS/Linux/Android (moved by
+/// `FUTURE_HOME` so isolated instances never share a helper) or a per-user
+/// named pipe on Windows.
 pub fn socket_path() -> PathBuf {
-    if let Ok(explicit) = std::env::var("FUTURE_COMPUTER_USE_SOCKET") {
-        if !explicit.trim().is_empty() {
-            return PathBuf::from(explicit);
+    #[cfg(unix)]
+    {
+        if let Ok(explicit) = std::env::var("FUTURE_COMPUTER_USE_SOCKET") {
+            if !explicit.trim().is_empty() {
+                return PathBuf::from(explicit);
+            }
         }
+        crate::utils::future_home()
+            .join("run")
+            .join("computer-use.sock")
     }
-    crate::utils::future_home()
-        .join("run")
-        .join("computer-use.sock")
+    #[cfg(not(unix))]
+    {
+        PathBuf::from(future_computer_use_helper::transport::endpoint_display())
+    }
+}
+
+pub fn endpoint_display() -> String {
+    #[cfg(unix)]
+    {
+        socket_path().display().to_string()
+    }
+    #[cfg(not(unix))]
+    {
+        future_computer_use_helper::transport::endpoint_display()
+    }
 }
 
 pub fn platform_supported() -> bool {
-    cfg!(target_os = "macos")
-}
-
-#[cfg(unix)]
-fn connect_socket(path: &Path) -> std::io::Result<UnixStream> {
-    let stream = UnixStream::connect(path)?;
-    stream.set_read_timeout(Some(Duration::from_secs(45)))?;
-    stream.set_write_timeout(Some(Duration::from_secs(10)))?;
-    Ok(stream)
-}
-
-#[cfg(unix)]
-fn send_request_on(stream: UnixStream, request: &Value) -> Result<Value> {
-    let mut writer = stream.try_clone().context("clone helper socket")?;
-    let line = format!("{}\n", serde_json::to_string(request)?);
-    writer
-        .write_all(line.as_bytes())
-        .context("write helper request")?;
-    writer.flush().ok();
-    let mut reader = BufReader::new(stream);
-    let mut response = String::new();
-    let read = reader
-        .read_line(&mut response)
-        .context("read helper response")?;
-    if read == 0 {
-        return Err(anyhow!(
-            "Computer Use helper closed the connection without a response"
-        ));
-    }
-    let value: Value = serde_json::from_str(response.trim())
-        .with_context(|| format!("invalid Computer Use helper response: {}", response.trim()))?;
-    Ok(value)
-}
-
-#[cfg(not(unix))]
-fn send_request_on(_stream: (), _request: &Value) -> Result<Value> {
-    Err(anyhow!(
-        "Computer Use helper is not implemented on this platform"
+    cfg!(any(
+        target_os = "macos",
+        target_os = "windows",
+        target_os = "linux",
+        target_os = "android"
     ))
 }
 
-fn launch_helper(app: &Path) -> Result<()> {
+fn send_request_once(request: &Value) -> Result<Value> {
+    let payload = serde_json::to_string(request)?;
+    let response = future_computer_use_helper::transport::request_once_timeout(&payload, 100)
+        .map_err(|error| anyhow!(error))?;
+    serde_json::from_str(response.trim())
+        .with_context(|| format!("invalid Computer Use helper response: {}", response.trim()))
+}
+
+fn launch_helper(helper: &Path) -> Result<()> {
     #[cfg(target_os = "macos")]
     {
-        if app.is_file() {
+        if helper.is_file() {
             // A direct executable path (tests / development) can be spawned
             // with the current environment, including FUTURE_HOME overrides.
-            std::process::Command::new(app)
+            std::process::Command::new(helper)
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
                 .spawn()
-                .with_context(|| format!("start Computer Use helper {}", app.display()))?;
+                .with_context(|| format!("start Computer Use helper {}", helper.display()))?;
             return Ok(());
         }
         // Launch through LaunchServices so the helper keeps its own TCC
@@ -269,13 +381,13 @@ fn launch_helper(app: &Path) -> Result<()> {
             }
         }
         let status = command
-            .arg(app)
+            .arg(helper)
             .status()
-            .with_context(|| format!("launch Computer Use helper {}", app.display()))?;
+            .with_context(|| format!("launch Computer Use helper {}", helper.display()))?;
         if !status.success() {
             return Err(anyhow!(
                 "could not launch Computer Use helper at {} (open exited with {})",
-                app.display(),
+                helper.display(),
                 status
             ));
         }
@@ -283,10 +395,22 @@ fn launch_helper(app: &Path) -> Result<()> {
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = app;
-        Err(anyhow!(
-            "Computer Use helper is currently implemented for macOS"
-        ))
+        let executable = helper_executable_in(helper);
+        let mut command = std::process::Command::new(&executable);
+        command
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            command.creation_flags(CREATE_NO_WINDOW);
+        }
+        command
+            .spawn()
+            .with_context(|| format!("start Computer Use helper {}", executable.display()))?;
+        Ok(())
     }
 }
 
@@ -294,47 +418,42 @@ fn launch_helper(app: &Path) -> Result<()> {
 /// started and waited for briefly; `status` callers that must not spawn a
 /// process pass `launch = false`.
 pub fn request_with_launch(request: &Value, launch: bool) -> Result<Value> {
-    #[cfg(not(unix))]
-    {
-        let _ = (request, launch);
-        return Err(anyhow!(
-            "Computer Use is not implemented on this platform yet"
-        ));
+    if !AVAILABLE {
+        return Err(anyhow!("Computer Use is unavailable in this build"));
     }
-    #[cfg(unix)]
-    {
-        let path = socket_path();
-        if let Ok(stream) = connect_socket(&path) {
-            return send_request_on(stream, request);
+    match send_request_once(request) {
+        Ok(value) => return Ok(value),
+        Err(error) if !launch => {
+            return Err(anyhow!("Computer Use helper is not running ({error})"));
         }
-        if !launch {
-            return Err(anyhow!("Computer Use helper is not running"));
-        }
-        let app = helper_installed().ok_or_else(|| {
-            anyhow!(
-                "Computer Use helper is not installed. Run `make install` on macOS, or `future computer-use install`."
-            )
-        })?;
-        launch_helper(&app)?;
-        let deadline = Instant::now() + Duration::from_secs(5);
-        let mut last_err = None;
-        while Instant::now() < deadline {
-            match connect_socket(&path) {
-                Ok(stream) => return send_request_on(stream, request),
-                Err(error) => {
-                    last_err = Some(error);
-                    std::thread::sleep(Duration::from_millis(100));
+        Err(_) => {}
+    }
+    let helper = helper_installed().ok_or_else(|| {
+        anyhow!(
+            "Computer Use helper is not installed. Run `future computer-use install` or `make install`."
+        )
+    })?;
+    launch_helper(&helper)?;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        std::thread::sleep(Duration::from_millis(120));
+        match send_request_once(request) {
+            Ok(value) => return Ok(value),
+            Err(error) => {
+                if Instant::now() >= deadline {
+                    let detail = error.to_string();
+                    let hint = if cfg!(target_os = "macos") {
+                        " On macOS the helper must be granted Screen Recording and Accessibility in System Settings."
+                    } else {
+                        " Check `future computer-use status` for backend diagnostics."
+                    };
+                    return Err(anyhow!(
+                        "Computer Use helper did not start listening on {} ({detail}).{hint}",
+                        endpoint_display()
+                    ));
                 }
             }
         }
-        let detail = last_err
-            .map(|e| e.to_string())
-            .unwrap_or_else(|| "timeout".into());
-        Err(anyhow!(
-            "Computer Use helper did not start listening on {} ({detail}). \
-             On macOS the helper must be granted Screen Recording and Accessibility in System Settings.",
-            path.display()
-        ))
     }
 }
 
@@ -343,16 +462,32 @@ pub fn request(request: &Value) -> Result<Value> {
 }
 
 pub fn status(launch: bool) -> ComputerUseStatus {
+    if !AVAILABLE {
+        return ComputerUseStatus {
+            enabled: false,
+            platform_supported: platform_supported(),
+            permissions_required: cfg!(target_os = "macos"),
+            helper_installed: false,
+            helper_path: String::new(),
+            socket_path: String::new(),
+            running: false,
+            permissions: ComputerUsePermissions::default(),
+            helper_version: String::new(),
+            frontmost: Value::Null,
+            error: Some("Computer Use is unavailable in this build".to_string()),
+        };
+    }
     let enabled = settings_enabled();
     let installed = helper_installed();
     let helper_path = installed.clone().unwrap_or_else(installed_helper_app_path);
-    let socket = socket_path();
+    let socket = endpoint_display();
     let mut status = ComputerUseStatus {
         enabled,
         platform_supported: platform_supported(),
+        permissions_required: cfg!(target_os = "macos"),
         helper_installed: installed.is_some(),
         helper_path: helper_path.display().to_string(),
-        socket_path: socket.display().to_string(),
+        socket_path: socket,
         running: false,
         permissions: ComputerUsePermissions::default(),
         helper_version: String::new(),
@@ -360,7 +495,7 @@ pub fn status(launch: bool) -> ComputerUseStatus {
         error: None,
     };
     if !platform_supported() {
-        status.error = Some("Computer Use is currently implemented for macOS. Windows and Linux use their own helper backends planned for this protocol.".to_string());
+        status.error = Some("Computer Use is not implemented on this platform.".to_string());
         return status;
     }
     match request_with_launch(&json!({"command": "status"}), launch) {
@@ -455,4 +590,21 @@ pub fn status_json() -> Value {
 /// Build the passive status JSON (never launches the helper).
 pub fn passive_status_json() -> Value {
     serde_json::to_value(status(false)).unwrap_or_else(|_| json!({"ok": false}))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn computer_use_is_unavailable_in_this_build() {
+        let available = std::hint::black_box(super::AVAILABLE);
+        assert!(!available);
+        assert!(!super::settings_enabled());
+        assert!(
+            super::request_with_launch(&serde_json::json!({"command": "status"}), false).is_err()
+        );
+        let status = super::status(false);
+        assert!(!status.enabled);
+        assert!(!status.helper_installed);
+        assert!(!status.running);
+    }
 }

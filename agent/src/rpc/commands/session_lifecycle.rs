@@ -1076,6 +1076,50 @@ pub(crate) fn cmd_new_session(state: &AppState, cmd: &RpcCommand, id: &str) -> S
     RpcResponse::ok(id, "new_session", serde_json::json!({"sessionId": new_id}))
 }
 
+pub(crate) fn cmd_read_session_entries_folded(
+    session_manager: &crate::session::Manager,
+    session_id: &str,
+    cmd: &RpcCommand,
+    id: &str,
+) -> String {
+    match session_manager.read_folded_history_page(session_id, cmd.before, cmd.limit) {
+        Ok(page) => RpcResponse::ok(id, "get_session_entries_folded", page),
+        Err(error) => RpcResponse::build_fail_code(
+            id,
+            "get_session_entries_folded",
+            "session_history_unreadable",
+            &format!("Unable to load folded session history: {error}"),
+            serde_json::json!({"sessionId": session_id}),
+        ),
+    }
+}
+
+pub(crate) fn cmd_read_session_exchange_entries(
+    session_manager: &crate::session::Manager,
+    session_id: &str,
+    cmd: &RpcCommand,
+    id: &str,
+) -> String {
+    let start = cmd.offset.unwrap_or(0).max(0);
+    let end = cmd.before.unwrap_or(start).max(start);
+    match session_manager.read_exchange_entries_page(
+        session_id,
+        start,
+        end,
+        cmd.limit,
+        cmd.fragment_offset,
+    ) {
+        Ok(page) => RpcResponse::ok(id, "get_session_exchange_entries", page),
+        Err(error) => RpcResponse::build_fail_code(
+            id,
+            "get_session_exchange_entries",
+            "session_history_unreadable",
+            &format!("Unable to load session exchange entries: {error}"),
+            serde_json::json!({"sessionId": session_id}),
+        ),
+    }
+}
+
 pub(crate) fn cmd_read_session_entries(
     session_manager: &crate::session::Manager,
     session_id: &str,

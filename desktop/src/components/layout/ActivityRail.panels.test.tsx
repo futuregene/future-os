@@ -80,7 +80,7 @@ function labelOf(button: HTMLButtonElement): string {
 
 function entries() {
   return [...container.querySelectorAll<HTMLButtonElement>("button")]
-    .filter(button => labelOf(button) === "Panels");
+    .filter(button => labelOf(button) === "Apps");
 }
 
 /** The rail's nav rows in DOM order. */
@@ -124,8 +124,8 @@ describe("panels entry", () => {
     const order = navOrder();
     const at = (label: string) => order.indexOf(label);
     // A standing place, ordered with the other ones you keep coming back to.
-    expect(at("Panels")).toBeGreaterThan(at("Scheduled tasks"));
-    expect(at("Panels")).toBeLessThan(at("Remote"));
+    expect(at("Apps")).toBeGreaterThan(at("Scheduled tasks"));
+    expect(at("Apps")).toBeLessThan(at("Remote"));
     // In the nav column: the titlebar row holds only the sidebar toggle.
     const entry = entries()[0]!;
     expect(entry.closest("[data-testid='rail-nav']")).not.toBeNull();

@@ -105,6 +105,7 @@ WHITELIST = {
     "agent/src/prompt/approval.md",
     "agent/src/prompt/communication.md",
     "agent/src/prompt/choice.md",
+    "agent/src/prompt/computer_use.md",
     "agent/src/prompt/execution.md",
     # The panels skill ships inside the binary (include_str!) and is written to
     # ~/.future/agent/skills/future-panel/SKILL.md by `future panel skill`; it is
@@ -144,6 +145,9 @@ WHITELIST = {
     # UI harness guide: it sits beside the case library it documents, so a
     # reader editing a case has the schema and the fidelity boundary at hand.
     "harness/README.md",
+    # Computer Use helper layout, protocol and per-platform packaging guide;
+    # it sits beside the helper sources and scripts it describes.
+    "computer-use-helper/README.md",
     # The harness's own coverage matrix: same reason, it has to sit where a case
     # author looks before adding one.
     "harness/COVERAGE.md",

@@ -280,6 +280,13 @@ html[data-theme="light"] .card { box-shadow: 0 12px 28px -24px rgba(15, 30, 60, 
   opacity: 0.92;
   box-shadow: 0 0 10px color-mix(in srgb, var(--tone, var(--accent)) 60%, transparent);
 }
+.core-na {
+  background: repeating-linear-gradient(135deg,
+    color-mix(in srgb, var(--line) 55%, transparent) 0 3px,
+    transparent 3px 6px);
+  opacity: 0.75;
+}
+.core-na::after { display: none; }
 
 /* ── Memory ───────────────────────────────────────────────────────────── */
 

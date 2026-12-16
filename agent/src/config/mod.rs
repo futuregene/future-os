@@ -65,8 +65,8 @@ fn default_max_retry_delay_ms() -> Option<i32> {
 
 // ─── Computer Use ──────────────────────────────────────────────────────────
 
-/// Default-off Computer Use capability gate. Absent means disabled; the
-/// feature must be explicitly switched on in settings.
+/// Legacy Computer Use settings shape, retained only so old settings.json files
+/// still deserialize. The runtime gate ignores it in this build.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ComputerUseSettings {
@@ -116,10 +116,11 @@ pub struct Settings {
     /// change takes effect without restarting the agent.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub default_model: String,
-    /// Computer Use (screen + mouse/keyboard). Absent = disabled; when absent
-    /// the settings document is serialized without this key, keeping the
-    /// feature invisible to every off-path consumer.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Legacy Computer Use setting (screen + mouse/keyboard). Parsed for
+    /// backward compatibility, but never serialized: this build hides the
+    /// feature and ignores `enabled: true` at runtime (see
+    /// `computer_use::AVAILABLE`). Saving settings therefore drops the key.
+    #[serde(default, skip_serializing)]
     pub computer_use: Option<ComputerUseSettings>,
 }
 
@@ -259,21 +260,21 @@ mod tests {
     }
 
     #[test]
-    fn computer_use_setting_is_opt_in_and_round_trips() {
-        let s = Settings {
-            computer_use: Some(ComputerUseSettings { enabled: true }),
-            ..Default::default()
-        };
-        let saved = serde_json::to_string(&s).unwrap();
-        let parsed: Settings = serde_json::from_str(&saved).unwrap();
-        assert!(parsed.computer_use_enabled());
+    fn computer_use_legacy_setting_is_parsed_but_never_serialized() {
+        let legacy: Settings = serde_json::from_str(r#"{"computerUse":{"enabled":true}}"#).unwrap();
+        assert!(legacy.computer_use_enabled());
+        let serialized = serde_json::to_string(&legacy).unwrap();
+        assert!(!serialized.contains("computerUse"));
 
-        let mut explicit_off: Settings =
+        let saved: Settings = serde_json::from_str(&serialized).unwrap();
+        assert!(!saved.computer_use_enabled());
+
+        let explicit_off: Settings =
             serde_json::from_str(r#"{"computerUse":{"enabled":false}}"#).unwrap();
         assert!(!explicit_off.computer_use_enabled());
-        explicit_off.computer_use = None;
-        let cleared = serde_json::to_string(&explicit_off).unwrap();
-        assert!(!cleared.contains("computerUse"));
+        assert!(!serde_json::to_string(&explicit_off)
+            .unwrap()
+            .contains("computerUse"));
     }
 
     #[test]

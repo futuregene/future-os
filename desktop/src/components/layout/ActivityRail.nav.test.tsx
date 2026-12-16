@@ -279,7 +279,7 @@ describe("activity rail nav configuration", () => {
     const labels = [...nav.querySelectorAll<HTMLButtonElement>("button")]
       .map(button => (button.textContent ?? "").trim())
       .filter(Boolean);
-    expect(labels).toEqual(["New Chat", "Remote", "Panels", "Models"]);
+    expect(labels).toEqual(["New Chat", "Remote", "Apps", "Models"]);
     expect(buttonByText(view.container, "Skills")).toBeUndefined();
     expect(buttonByText(view.container, "Scheduled tasks")).toBeUndefined();
     view.unmount();
@@ -288,7 +288,7 @@ describe("activity rail nav configuration", () => {
   it("keeps the stored order and visibility on the collapsed rail too", () => {
     localStorage.setItem("future.activityRail.nav", JSON.stringify(configured));
     const view = mount(<ActivityRail {...props([thread("root")], { expanded: false })} panelsEnabled />);
-    const labelOrders = ["New chat", "Remote", "Panels", "Models", "Workspace", "Chat"];
+    const labelOrders = ["New chat", "Remote", "Apps", "Models", "Workspace", "Chat"];
     const buttons = labelOrders.map(label => view.container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`));
     expect(buttons.every(Boolean)).toBe(true);
     for (let index = 0; index < buttons.length - 1; index += 1) {

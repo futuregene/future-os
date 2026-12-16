@@ -672,3 +672,84 @@ fn pinned_page_still_rejects_deletion_and_releases_snapshot_on_error() {
     // Errors return the lease; normal history workers and all snapshot slots
     // remain available, and the deleted history is not served as success.
 }
+
+#[test]
+fn folded_first_paint_keeps_only_prompts_and_final_answers_then_expands_the_exchange() {
+    let dir = tempfile::tempdir().unwrap();
+    let manager = Manager::new(dir.path().join("sessions"));
+    let store = manager.storage().unwrap();
+    store.reserve_segmented("s").unwrap();
+    store
+        .replace(
+            "s",
+            vec![
+                json!({"id":"u1","type":"user","role":"user","timestamp":"2026-01-01T00:00:00Z",
+                    "content":[{"type":"text","text":"first question"}]}),
+                json!({"id":"a1","type":"assistant","role":"assistant","timestamp":"2026-01-01T00:00:01Z",
+                    "content":[{"type":"reasoning","text":"thinking hard"},
+                        {"type":"text","text":"draft answer"},
+                        {"type":"tool_call","id":"call-1","name":"read","args":{"path":"/synthetic"}}]}),
+                json!({"id":"t1","type":"tool","role":"tool","timestamp":"2026-01-01T00:00:02Z",
+                    "content":[{"type":"tool_result","tool_call_id":"call-1","content":"tool output"}]}),
+                json!({"id":"a1b","type":"assistant","role":"assistant","timestamp":"2026-01-01T00:00:03Z",
+                    "content":[{"type":"reasoning","text":"one more thought"},{"type":"text","text":"first final answer"}]}),
+                json!({"id":"a1c","type":"assistant","role":"assistant","timestamp":"2026-01-01T00:00:04Z",
+                    "content":[{"type":"tool_call","id":"call-2","name":"edit","args":{"path":"/synthetic"}}]}),
+                json!({"id":"u2","type":"user","role":"user","timestamp":"2026-01-01T00:00:05Z",
+                    "content":[{"type":"text","text":"second question"}]}),
+                json!({"id":"a2","type":"assistant","role":"assistant","timestamp":"2026-01-01T00:00:06Z",
+                    "content":[{"type":"text","text":"second answer"}]}),
+            ],
+        )
+        .unwrap();
+    let page = manager
+        .read_folded_history_page("s", None, Some(3))
+        .unwrap();
+    assert_eq!(page["folded"], json!(true));
+    assert_eq!(page["entries"].as_array().unwrap().len(), 4);
+    assert_eq!(
+        page["entries"][0]["blocks"][0]["text"],
+        json!("first question")
+    );
+    let answer = &page["entries"][1];
+    assert_eq!(answer["blocks"].as_array().unwrap().len(), 1);
+    assert_eq!(answer["blocks"][0]["text"], json!("first final answer"));
+    let fold = &answer["metadata"]["historyFold"];
+    let start = fold["startOrdinal"].as_i64().unwrap();
+    let end = fold["endOrdinal"].as_i64().unwrap();
+    assert_eq!(start, 0);
+    assert!(
+        end > start + 5,
+        "exchange spans its prompt, work, answer and trailing call"
+    );
+    assert_eq!(fold["toolCalls"], json!(2));
+    assert_eq!(fold["thinking"], json!(2));
+    assert_eq!(fold["hasProcess"], json!(true));
+    assert_eq!(
+        page["entries"][2]["blocks"][0]["text"],
+        json!("second question")
+    );
+    assert_eq!(
+        page["entries"][3]["blocks"][0]["text"],
+        json!("second answer")
+    );
+    assert_eq!(
+        page["entries"][3]["metadata"]["historyFold"]["hasProcess"],
+        json!(false)
+    );
+    assert_eq!(page["endOffset"], json!(page["total"]));
+    assert_eq!(page["hasMore"], json!(false));
+
+    let expanded = manager
+        .read_exchange_entries_page("s", start, end, Some(100), None)
+        .unwrap();
+    let expanded_entries = expanded["entries"].as_array().unwrap();
+    assert_eq!(expanded_entries.len(), 5);
+    assert_eq!(expanded["hasMore"], json!(false));
+    assert_eq!(expanded_entries[1]["blocks"][0]["kind"], json!("reasoning"));
+    assert_eq!(
+        expanded_entries[2]["blocks"][0]["kind"],
+        json!("tool_result")
+    );
+    assert_eq!(expanded_entries[4]["blocks"][0]["kind"], json!("tool_call"));
+}

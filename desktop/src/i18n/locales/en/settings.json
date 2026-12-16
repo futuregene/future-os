@@ -83,15 +83,6 @@
     "large": "Large",
     "xlarge": "Extra large"
   },
-  "replyDetail": {
-    "title": "Model output",
-    "default": "Default",
-    "detailed": "Detailed",
-    "description": {
-      "default": "A finished reply shows its final answer, with the reasoning, tool calls and notes that produced it folded into one row you can open. Work is still shown while it streams.",
-      "detailed": "A finished reply keeps everything: its reasoning, tool calls and notes stay in place, interleaved with the answer in the order they happened."
-    }
-  },
   "approvalTier": {
     "title": "Approval mode",
     "manual": "Manual",
@@ -241,7 +232,7 @@
       "reply": "Replies",
       "storage": "Storage",
       "skills": "Skills",
-      "panels": "Panels",
+      "panels": "Apps",
       "computerUse": "Computer Use"
     },
     "search": "Search settings",
@@ -300,7 +291,7 @@
     "pickerHint": "Turn a model on and it appears in the picker.",
     "defaultModel": {
       "title": "Default model",
-      "hint": "New conversations and panel conversations start on this model.",
+      "hint": "New conversations and app conversations start on this model.",
       "placeholder": "Choose a default model"
     },
     "noModels": "No models loaded from the Agent. Make sure it's running and signed in.",
@@ -537,7 +528,7 @@
     "description": "Choose which feature entries appear in the top-left navigation and in what order. New Chat always stays visible in the first position.",
     "fixed": "Fixed",
     "fixedDescription": "Always visible and kept in the first position",
-    "panelsRequires": "Shown only while Local panels are enabled in Settings",
+    "panelsRequires": "Shown only while Local apps are enabled in Settings",
     "visible": "Show {{name}}",
     "moveUp": "Move {{name}} up",
     "moveDown": "Move {{name}} down"
@@ -546,30 +537,30 @@
     "section": "Alerts"
   },
   "panels": {
-    "title": "Local panels",
-    "description": "Panels are little dashboards for FutureOS: put the things you keep checking — how busy the computer is, how much you have used — on one page and open it from the left rail. You can also ask the agent to build new ones. Turning this on includes two ready-made panels: System resources and Token usage.",
-    "statusTitle": "Panels status",
+    "title": "Local apps",
+    "description": "Apps are local tools in FutureOS: keep the information you check often on one page and open it from the left rail, or ask the agent to build a new one. Turning this on includes four ready-made apps: System resources, Token usage, Minesweeper and Daily toolkit.",
+    "statusTitle": "Apps status",
     "loading": "Reading status…",
-    "error": "The panels setting did not take effect: {{message}}",
+    "error": "The apps setting did not take effect: {{message}}",
     "runtime": {
       "present": "{{kind}} {{version}}",
-      "missing": "The helper that runs panels is not installed yet",
+      "missing": "The helper that runs apps is not installed yet",
       "missingDescription": "Node.js 22.6+ or Bun is missing; use the button on the right and the agent will install it and check the setup.",
       "install": "Install in a new chat",
       "program": "Location: {{program}}"
     },
     "skill": {
-      "title": "future-panel skill",
-      "installed": "Installed: the agent can create and edit panels",
+      "title": "future-app skill",
+      "installed": "Installed: the agent can create and edit apps",
       "missing": "Not installed"
     },
     "starters": {
-      "title": "Starter panels",
-      "installed": "{{installed}} / {{total}} starter panels · {{count}} panels in total"
+      "title": "Starter apps",
+      "installed": "{{installed}} / {{total}} starter apps · {{count}} apps in total"
     },
     "recheck": {
       "title": "Recheck",
-      "description": "Check again that the helper, the skill and the panels are all ready",
+      "description": "Check again that the helper, the skill and the apps are all ready",
       "action": "Recheck",
       "busy": "Working…"
     }
@@ -582,10 +573,10 @@
     "error": "The Computer Use setting did not take effect: {{message}}",
     "platformUnsupported": {
       "title": "Not available on this platform yet",
-      "description": "The helper protocol is defined; this platform's backend is planned."
+      "description": "No Computer Use helper backend is available on this platform."
     },
     "permissionsTitle": "System permissions",
-    "permissionsDescription": "The helper grants these to its own app identity (FutureOS Computer Use), never to Terminal or the future command.",
+    "permissionsDescription": "On macOS these are granted to the helper’s own app identity (FutureOS Computer Use), never to Terminal or the future command. Windows and Linux X11 need no per-process grant; Wayland-native sessions use the desktop portal.",
     "screenRecording": "Screen Recording",
     "accessibility": "Accessibility",
     "granted": "Granted",
@@ -594,12 +585,12 @@
     "permissionRequest": "Request permissions",
     "requesting": "Requesting…",
     "requestPermissions": "Permission prompts",
-    "requestPermissionsDescription": "Trigger the macOS prompts for Screen Recording and Accessibility.",
+    "requestPermissionsDescription": "Trigger the OS permission prompts (Screen Recording and Accessibility on macOS; not required on Windows or Linux X11).",
     "statusTitle": "Helper status",
     "helper": "Computer Use helper",
     "installed": "Installed",
     "notInstalled": "Not installed",
-    "helperMissing": "Helper not installed. On macOS run make install or future computer-use install.",
+    "helperMissing": "Helper not installed. Run make install or future computer-use install.",
     "running": "Running",
     "runningValue": "Running",
     "notRunning": "Not running",

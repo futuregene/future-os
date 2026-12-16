@@ -4,7 +4,6 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import i18n from "../../i18n";
-import { setReplyDetail } from "../../lib/replyDisplay";
 import { MessageBlock } from "./MessageBlock";
 
 /**
@@ -22,10 +21,6 @@ const container = document.createElement("div");
 let root: ReturnType<typeof createRoot> | undefined;
 
 beforeEach(() => {
-  // These cases describe the reasoning row itself. The reading setting's
-  // `default` level would fold it behind the reply's "process" row first, which
-  // is a separate behaviour with its own suite.
-  setReplyDetail("detailed");
   if (!root) {
     document.body.append(container);
     root = createRoot(container);
@@ -89,6 +84,12 @@ function thoughtRow() {
  * consecutive steps: the rows below it are what these cases are about.
  */
 async function expandSteps() {
+  // A settled reply folds its process behind one row first; open that.
+  const process = Array.from(container.querySelectorAll("button[aria-expanded]")).find(
+    button => button.textContent?.includes(i18n.t("process.show", { ns: "agent" })),
+  );
+  if (process && process.getAttribute("aria-expanded") === "false")
+    await click(process);
   const fold = Array.from(container.querySelectorAll("button[aria-label]")).find(
     button => button.querySelector(".lucide-brain, .lucide-wrench"),
   );
@@ -210,6 +211,7 @@ it("reads a block again once it settles, because what it read was a prefix", asy
 
   // The reply settles under the still-open row: its body stays as it was read.
   await render([prose, bodyless], resolve, { streaming: false });
+  await expandSteps();
   expect(container.textContent).toContain("a thought so far");
 
   await click(thoughtRow()!);

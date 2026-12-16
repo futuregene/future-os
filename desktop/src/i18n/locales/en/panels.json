@@ -1,22 +1,22 @@
 {
-  "title": "Panels",
-  "count_one": "{{count}} panel",
-  "count_other": "{{count}} panels",
-  "search": "Search panels",
+  "title": "Apps",
+  "count_one": "{{count}} app",
+  "count_other": "{{count}} apps",
+  "search": "Search apps",
   "refresh": "Refresh",
   "showSidebar": "Show sidebar",
   "pinned": "Pinned",
-  "create": "Create panel",
+  "create": "Create app",
   "createHint": "Describe what you want and the agent builds it in a new conversation",
   "modify": "Modify",
-  "modifyNamed": "Modify panel {{title}}",
-  "createPrompt": "Create a panel that: ",
-  "modifyPromptTitle": "Modify the panel \"{{title}}\" ({{id}}):",
+  "modifyNamed": "Modify app {{title}}",
+  "createPrompt": "Create an app that: ",
+  "modifyPromptTitle": "Modify the app \"{{title}}\" ({{id}}):",
   "modifyElementLine": "Element `{{selector}}`{{hint}}:",
   "modifyElementText": " (text: {{text}})",
   "modifyGeneralLine": "General:",
   "modifyImageOnly": "Apply the change shown in the attached image(s).",
-  "annotateHint": "Click an element in the panel to write a comment beside it, or write an overall request or paste an image below",
+  "annotateHint": "Click an element in the app to write a comment beside it, or write an overall request or paste an image below. Drag this box to move it",
   "annotatePlaceholderSelected": "Describe the change for this element…",
   "annotatePlaceholderGeneral": "Describe an overall change, or paste an image…",
   "annotateAdd": "Add",
@@ -28,15 +28,16 @@
   "annotateAttachTooLarge": "Image is too large",
   "annotateAttachFailed": "Could not read the image",
   "annotateGeneralLabel": "General request",
-  "annotateClose": "Close the modify panel",
+  "annotateClose": "Close the modify box",
   "pinnedMatches": "Pinned matches",
-  "allPanels": "All panels",
-  "noMatches": "No panel matches \"{{query}}\"",
+  "allPanels": "All apps",
+  "noMatches": "No app matches \"{{query}}\"",
   "pin": "Pin",
   "unpin": "Unpin",
-  "dragHint": "Drag to reorder; drop on Pinned to pin, or back to the rest to unpin",
+  "dragHint": "Drag to reorder; drop on a card to place before it, or on the gap after the last card to place last",
   "dropPin": "Drop to pin",
   "dropUnpin": "Drop to unpin",
+  "dropEnd": "Drop here to place last",
   "state": {
     "ok": "Ready",
     "invalid": "Invalid manifest",
@@ -45,21 +46,21 @@
   "back": "Back to the list",
   "reload": "Reload",
   "openInBrowser": "Open in browser",
-  "loading": "Starting the panel service…",
-  "frameError": "The panel did not open",
+  "loading": "Starting the app service…",
+  "frameError": "The app did not open",
   "retry": "Retry",
   "empty": {
-    "title": "No panels yet",
-    "body": "Panels are small tools inside FutureOS: a single page for the things you check often, one click away. Ask the agent to make one and it will show up here.",
-    "example": "Create a watchlist panel"
+    "title": "No apps yet",
+    "body": "Apps are small tools inside FutureOS: a single page for the things you check often, one click away. Ask the agent to make one and it will show up here.",
+    "example": "Create a watchlist app"
   },
   "fullscreen": "Fullscreen",
   "exitFullscreen": "Exit fullscreen",
   "modifyFailed": "Could not start the modification: {{error}}",
   "building": {
     "badge": "Building",
-    "title": "This panel is still being built",
-    "body": "The agent is building this panel. It opens by itself when it is ready — nothing for you to do."
+    "title": "This app is still being built",
+    "body": "The agent is building this app. It opens by itself when it is ready — nothing for you to do."
   },
   "edit": {
     "action": "Edit name and description of \"{{title}}\"",
@@ -71,10 +72,10 @@
     "titleRequired": "Name cannot be empty"
   },
   "delete": {
-    "action": "Delete panel {{title}}",
-    "title": "Delete the panel \"{{title}}\"?",
-    "body": "This removes the panel from this computer completely and cannot be undone.",
-    "files": "The panel's page, backend and data files (including data/)",
+    "action": "Delete app {{title}}",
+    "title": "Delete the app \"{{title}}\"?",
+    "body": "This removes the app from this computer completely and cannot be undone.",
+    "files": "The app's page, backend and data files (including data/)",
     "workspace": "The workspace it was edited in, and the conversations inside it",
     "tasks": "The scheduled tasks it created",
     "confirm": "Delete",
@@ -82,7 +83,7 @@
     "deleting": "Deleting…"
   },
   "runtime": {
-    "setupPrompt": "Install the TypeScript runtime the panels feature needs (Node.js 22.6 or newer, or Bun) and finish setting up panels.\n\nSteps:\n1. Run `future panel doctor` first to see the current state.\n2. If no usable Node.js 22.6+ / Bun is found, install one (Homebrew on macOS, the official installer or the platform package manager elsewhere); tell me the command before running it.\n3. Run `future panel doctor` again and confirm the runtime is detected.\n4. Run `future panel list` and confirm the starter panels (System resources, Token usage) are installed and healthy.\n5. Report the result briefly.\n\nDo not create or edit any panel; only install the runtime and check the setup."
+    "setupPrompt": "Install the TypeScript runtime the apps feature needs (Node.js 22.6 or newer, or Bun) and finish setting up apps.\n\nSteps:\n1. Run `future app doctor` first to see the current state.\n2. If no usable Node.js 22.6+ / Bun is found, install one (Homebrew on macOS, the official installer or the platform package manager elsewhere); tell me the command before running it.\n3. Run `future app doctor` again and confirm the runtime is detected.\n4. Run `future app list` and confirm the starter apps (System resources, Token usage, Minesweeper, Daily toolkit) are installed and healthy.\n5. Report the result briefly.\n\nDo not create or edit any app; only install the runtime and check the setup."
   },
   "guide": {
     "open": "Show the guide",
@@ -93,34 +94,34 @@
     "done": "Done",
     "list": {
       "create": {
-        "title": "Add a panel",
-        "body": "Click this card and tell the agent in a new conversation what you want; the finished panel appears in this list. You can also just ask the agent to create a panel."
+        "title": "Add an app",
+        "body": "Click this card and tell the agent in a new conversation what you want; the finished app appears in this list. You can also just ask the agent to create an app."
       },
       "pin": {
-        "title": "Pin a panel",
+        "title": "Pin an app",
         "body": "Click the pin at the top-right of a card to keep it at the top; click it again to unpin."
       },
       "edit": {
         "title": "Rename or describe",
-        "body": "Click the pencil to edit a panel's name and description in place; the list updates right away."
+        "body": "Click the pencil to edit an app's name and description in place; the list updates right away."
       },
       "delete": {
-        "title": "Delete a panel",
-        "body": "Click the trash button to remove a panel completely — its data, workspace conversations and scheduled tasks — after a confirmation."
+        "title": "Delete an app",
+        "body": "Click the trash button to remove an app completely — its data, workspace conversations and scheduled tasks — after a confirmation."
       },
       "move": {
-        "title": "Reorder panels",
-        "body": "Hold and drag a card to reorder; drop it into the Pinned group to pin it, or back into the main group to unpin it."
+        "title": "Reorder apps",
+        "body": "Hold and drag a card to reorder; dropping on a card places it before that card, and dropping on the gap after the last card places it last."
       }
     },
     "panel": {
       "modify": {
-        "title": "Change this panel",
-        "body": "Click Modify in the top-right to tell the agent what to change, right here without leaving the panel."
+        "title": "Change this app",
+        "body": "Click Modify in the top-right to tell the agent what to change, right here without leaving the app; drag the modify box to move it."
       },
       "element": {
         "title": "Pick an element",
-        "body": "In modify mode, click any element on the panel (a heading, chart, button…). A small box appears beside it: write your change and click Add."
+        "body": "In modify mode, click any element on the app (a heading, chart, button…). A small box appears beside it: write your change and click Add."
       },
       "paste": {
         "title": "Paste a screenshot",
@@ -128,7 +129,7 @@
       },
       "send": {
         "title": "Send the changes",
-        "body": "When your notes are ready, click Send to agent: it changes the panel in the panel's conversation following your notes."
+        "body": "When your notes are ready, click Send to agent: it changes the app in the app's conversation following your notes."
       }
     }
   }

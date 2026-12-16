@@ -1,12 +1,10 @@
-import { HISTORY_PAGE_TIMEOUT_MS, HISTORY_PAGE_USER_EXCHANGES, HistoryPageHiddenError, commitHistoryPage, diagnosticError } from "./historyPaging";
+import { HISTORY_PAGE_TIMEOUT_MS, HistoryPageHiddenError, commitHistoryPage, diagnosticError, pageEndsAt, readHistoryPage } from "./historyPaging";
 import type { HistoryPagingState } from "./historyPaging";
 import type { Dispatch, MutableRefObject, SetStateAction } from "react";
 import { useCallback } from "react";
 import type { RemoteClient } from "../client";
-import { requestReadPage } from "@future-os/remote-client/readPages";
 import { SyncEngine } from "@future-os/remote-client/syncEngine";
 import { timelineFromEntries } from "@future-os/remote-client/timeline";
-import type { EntriesData } from "../types";
 
 /**
  * A downloaded page whose commit could not even start because the lane went
@@ -79,30 +77,27 @@ export function useOlderHistory({ clientRef, selectedRef, syncEngineRef, history
       controller.signal.addEventListener("abort", onAbort);
     });
     try {
-      const response = await Promise.race([
-        requestReadPage<EntriesData>(
-          client,
-          {
-            type: "get_session_entries",
-            sessionId,
-            before: current.nextBefore,
-            limit: HISTORY_PAGE_USER_EXCHANGES,
-          },
-          sessionId,
-          isCurrent,
-        ),
+      const page = await Promise.race([
+        readHistoryPage(client, sessionId, current.nextBefore, isCurrent),
         cancelled,
       ]);
       // Reopening/reconciling may have replaced this cursor while the request
       // was in flight. Never install an old page into that new paging window.
       if (!isCurrent()) return false;
-      const entries = response.data.entries ?? [];
-      const nextBefore = response.data.nextOffset ?? 0;
+      const entries = page.entries ?? [];
+      const nextBefore = page.nextOffset ?? 0;
       if (
-        response.data.hasMore &&
+        page.hasMore &&
         (nextBefore <= 0 || nextBefore >= current.nextBefore)
       ) {
         throw new Error("history_backward_cursor_not_advancing");
+      }
+      // Server-folded pages condense rows, so their explicit exclusive end is
+      // the only adjacency proof. Legacy pages keep their row-count contract
+      // (checked by callers that assemble a window from several pages).
+      if (typeof page.endOffset === "number"
+        && !pageEndsAt(page, nextBefore, entries.length, current.nextBefore)) {
+        throw new Error("history_backward_page_not_adjacent");
       }
       const older = timelineFromEntries(entries);
       try {
@@ -129,7 +124,7 @@ export function useOlderHistory({ clientRef, selectedRef, syncEngineRef, history
             before: current.nextBefore,
             nextBefore,
             endOffset: current.endOffset,
-            hasMore: response.data.hasMore === true && nextBefore > 0,
+            hasMore: page.hasMore === true && nextBefore > 0,
             older,
           };
           return { kind: "hidden", pending };
@@ -140,7 +135,7 @@ export function useOlderHistory({ clientRef, selectedRef, syncEngineRef, history
       const next: HistoryPagingState = {
         nextBefore,
         endOffset: current.endOffset,
-        hasMore: response.data.hasMore === true && nextBefore > 0,
+        hasMore: page.hasMore === true && nextBefore > 0,
         loading: false,
       };
       historyPagingRef.current[sessionId] = next;

@@ -1,10 +1,10 @@
-//! `future panel` behaviour that only the real binary can show.
+//! `future app` behaviour that only the real binary can show.
 //!
-//! Two things a panel command owes its caller: a URL it printed must still
-//! answer once the command has returned (`future panel open` starts a shared
+//! Two things an app command owes its caller: a URL it printed must still
+//! answer once the command has returned (`future app open` starts a shared
 //! service that outlives it), and `check` must look at every id it was given.
 //! Both cases spawn `future` against an isolated home, because the panel
-//! service is a real child process and its `~/.future/panels/.state/` record is
+//! service is a real child process and its `~/.future/apps/.state/` record is
 //! the last thing a test should be able to write into a developer's own home.
 
 use std::io::{Read, Write};
@@ -28,7 +28,7 @@ impl Home {
             "future-panel-{name}-{}-{stamp}",
             std::process::id()
         ));
-        std::fs::create_dir_all(dir.join(".future").join("panels"))
+        std::fs::create_dir_all(dir.join(".future").join("apps"))
             .expect("create isolated FutureOS home");
         Self { dir }
     }
@@ -37,11 +37,11 @@ impl Home {
         &self.dir
     }
 
-    /// `~/.future/panels/.state/server.json` for this home.
+    /// `~/.future/apps/.state/server.json` for this home.
     fn state(&self) -> PathBuf {
         self.dir
             .join(".future")
-            .join("panels")
+            .join("apps")
             .join(".state")
             .join("server.json")
     }
@@ -112,7 +112,7 @@ fn terminate(pid: u32) {
         .status();
 }
 
-/// The panel service `future panel open` started, stopped when the case ends.
+/// The panel service `future app open` started, stopped when the case ends.
 struct Service {
     pid: u32,
     state: PathBuf,
@@ -134,7 +134,7 @@ impl Drop for Service {
     }
 }
 
-/// The address `future panel open` printed: `/p/<id>/` on a loopback port.
+/// The address `future app open` printed: `/a/<id>/` on a loopback port.
 struct PanelUrl {
     port: u16,
     path: String,
@@ -191,33 +191,33 @@ impl PanelUrl {
 #[test]
 fn a_printed_url_answers_after_the_command_that_printed_it_is_gone() {
     let home = Home::new("open-url");
-    let (_, doctor, _) = future(home.path(), &["panel", "doctor", "--json"]);
+    let (_, doctor, _) = future(home.path(), &["app", "doctor", "--json"]);
     if doctor.contains("\"interpreter\": null") {
         eprintln!("skipping: no Node.js 22.6+ or Bun found, so no panel host can start");
         return;
     }
 
-    let (code, _, stderr) = future(home.path(), &["panel", "new", "demo", "--title", "Demo"]);
-    assert_eq!(code, Some(0), "panel new failed: {stderr}");
+    let (code, _, stderr) = future(home.path(), &["app", "new", "demo", "--title", "Demo"]);
+    assert_eq!(code, Some(0), "app new failed: {stderr}");
 
-    let (code, url, stderr) = future(home.path(), &["panel", "open", "demo"]);
-    assert_eq!(code, Some(0), "panel open failed: {stderr}");
+    let (code, url, stderr) = future(home.path(), &["app", "open", "demo"]);
+    assert_eq!(code, Some(0), "app open failed: {stderr}");
     let url = url.trim().to_string();
     let panel = PanelUrl::parse(&url);
 
-    // `future panel open` has returned: this is what the browser it pointed at
+    // `future app open` has returned: this is what the browser it pointed at
     // finds.
     assert!(
         panel.reachable(),
-        "the URL {url:?} does not answer once `future panel open` exited"
+        "the URL {url:?} does not answer once `future app open` exited"
     );
 
     // A second CLI process must agree with it, which is what the stale state
     // file used to prevent.
-    let (code, list, stderr) = future(home.path(), &["panel", "list"]);
-    assert_eq!(code, Some(0), "panel list failed: {stderr}");
+    let (code, list, stderr) = future(home.path(), &["app", "list"]);
+    assert_eq!(code, Some(0), "app list failed: {stderr}");
     assert!(
-        list.contains("Panel service: running"),
+        list.contains("App service: running"),
         "a fresh CLI process does not see the service:\n{list}{stderr}"
     );
 
@@ -237,11 +237,11 @@ fn a_printed_url_answers_after_the_command_that_printed_it_is_gone() {
     // the next command that reads it.
     service.close();
     if !wait_until(Duration::from_secs(10), || !home.state().exists()) {
-        let (code, list, stderr) = future(home.path(), &["panel", "list"]);
-        assert_eq!(code, Some(0), "panel list after close failed: {stderr}");
+        let (code, list, stderr) = future(home.path(), &["app", "list"]);
+        assert_eq!(code, Some(0), "app list after close failed: {stderr}");
         assert!(
-            list.contains("Panel service: not running"),
-            "panel list still reports a closed service:\n{list}{stderr}"
+            list.contains("App service: not running"),
+            "app list still reports a closed service:\n{list}{stderr}"
         );
     }
     assert!(
@@ -253,21 +253,19 @@ fn a_printed_url_answers_after_the_command_that_printed_it_is_gone() {
 
 /// `check [<id>...]` is documented, and the exit code answers for all of them.
 /// Taking only the first id made `check a b` validate `a` and silently ignore
-/// `b`, so a broken second panel passed the step that exists to catch it.
+/// `b`, so a broken second app passed the step that exists to catch it.
 #[test]
 fn check_reports_every_id_it_was_given() {
     let home = Home::new("check-ids");
-    let (code, stdout, stderr) = future(
-        home.path(),
-        &["panel", "check", "ghost-alpha", "ghost-beta"],
-    );
+    let (code, stdout, stderr) =
+        future(home.path(), &["app", "check", "ghost-alpha", "ghost-beta"]);
 
-    // Neither panel exists, so both are failures — and neither needs a running
+    // Neither app exists, so both are failures — and neither needs a running
     // service, which keeps this case independent of the panel runtime.
     assert_eq!(
         code,
         Some(1),
-        "check must exit non-zero when a panel it checked failed:\n{stdout}{stderr}"
+        "check must exit non-zero when an app it checked failed:\n{stdout}{stderr}"
     );
     for id in ["ghost-alpha", "ghost-beta"] {
         assert!(

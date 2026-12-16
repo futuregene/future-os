@@ -29,6 +29,36 @@ const INITIAL_SYNC: CatalogSyncState = {
   settings: "idle",
 };
 const MODEL_RECOVERY_DELAYS_MS = [1_000, 5_000, 15_000, 30_000] as const;
+/** Must match `CATALOG_WINDOW_ROOTS` in remote-protocol: one window of the newest roots. */
+const CATALOG_WINDOW_ROOTS = 50;
+
+type SessionsWindow = { nextCursor?: string | null; totalRoots?: number | null };
+type SessionWindowState = {
+  pageCursor: string | null;
+  totalRoots: number | null;
+  loadingMore: boolean;
+};
+
+function rootCount(list: RemoteSession[]): number {
+  const ids = new Set(list.map(row => row.sessionId));
+  return list.filter(row => !row.parentSessionId || !ids.has(row.parentSessionId)).length;
+}
+
+/** Merge a windowed snapshot over rows the reader paged in beyond it. */
+function mergeWindowRows(
+  incoming: RemoteSession[],
+  current: RemoteSession[],
+  pagedIds: string[],
+): { rows: RemoteSession[]; pagedIds: string[] } {
+  const answered = new Set(incoming.map(row => row.sessionId));
+  const held = new Map(current.map(row => [row.sessionId, row] as const));
+  const carried: RemoteSession[] = [];
+  for (const id of pagedIds) {
+    const row = held.get(id);
+    if (row && !answered.has(id)) carried.push(row);
+  }
+  return { rows: [...incoming, ...carried], pagedIds: carried.map(row => row.sessionId) };
+}
 
 /**
  * `root` plus every session below it in the local lineage. Cycle-safe: a
@@ -75,6 +105,23 @@ export function useSessionCatalog(
     [],
   );
   const [sessions, setSessions] = useState<RemoteSession[]>([]);
+  const [sessionWindow, setSessionWindowState] = useState<SessionWindowState>({
+    pageCursor: null,
+    totalRoots: null,
+    loadingMore: false,
+  });
+  const sessionWindowRef = useRef<SessionWindowState>(sessionWindow);
+  const updateSessionWindow = useCallback((patch: Partial<SessionWindowState>) => {
+    const next = { ...sessionWindowRef.current, ...patch };
+    sessionWindowRef.current = next;
+    setSessionWindowState(next);
+  }, []);
+  const pagedIdsRef = useRef<string[]>([]);
+  const workspacesFlightRef = useRef<{
+    client: RemoteClient;
+    epoch: number;
+    promise: Promise<void>;
+  } | null>(null);
   const [unreadSessions, setUnreadSessions] = useState<Set<string>>(() => new Set());
   const [workspaces, setWorkspacesLocal] = useState<RemoteWorkspace[]>([]);
   const [models, setModels] = useState<RemoteModel[]>([]);
@@ -228,7 +275,12 @@ export function useSessionCatalog(
   }, []);
 
   const applySessionSnapshot = useCallback(
-    (list: RemoteSession[], version?: SnapshotVersion, overridesAtRead?: Record<string, string>) => {
+    (
+      list: RemoteSession[],
+      version?: SnapshotVersion,
+      overridesAtRead?: Record<string, string>,
+      window?: SessionsWindow,
+    ) => {
       // A fresh read may repeat the current version yet still confirm that an
       // optimistic title should be retired. Pushes retain strict deduplication.
       if (!versionGate.current.accept("sessions", version, overridesAtRead !== undefined)) return false;
@@ -243,10 +295,31 @@ export function useSessionCatalog(
           setTitleOverrides(next);
         }
       }
-      commitSessions(decorateSessions(list));
+      const windowed = window !== undefined
+        && (window.nextCursor !== undefined || window.totalRoots !== undefined);
+      let merged = list;
+      if (windowed) {
+        const previousPaged = pagedIdsRef.current;
+        const hadPaged = previousPaged.length > 0;
+        const result = mergeWindowRows(list, sessionsRef.current, previousPaged);
+        merged = result.rows;
+        pagedIdsRef.current = result.pagedIds;
+        updateSessionWindow({
+          pageCursor: hadPaged
+            ? (sessionWindowRef.current.pageCursor ?? null)
+            : (window?.nextCursor ?? null),
+          totalRoots: window?.totalRoots !== undefined
+            ? window.totalRoots
+            : sessionWindowRef.current.totalRoots,
+        });
+      } else {
+        pagedIdsRef.current = [];
+        updateSessionWindow({ pageCursor: null, totalRoots: null, loadingMore: false });
+      }
+      commitSessions(decorateSessions(merged));
       return true;
     },
-    [commitSessions, decorateSessions, setTitleOverrides],
+    [commitSessions, decorateSessions, setTitleOverrides, updateSessionWindow],
   );
 
   /**
@@ -263,11 +336,45 @@ export function useSessionCatalog(
   const applySessionDelta = useCallback(
     (packet: CatalogDeltaPacket): boolean => {
       if (!versionGate.current.accept("sessions", packet.version)) return false;
-      const merged = applyCatalogDelta(sessionsRef.current, packet);
+      const windowed = packet.nextCursor !== undefined || packet.totalRoots !== undefined;
+      let merged = applyCatalogDelta(sessionsRef.current, packet);
+      if (packet.full) {
+        if (windowed) {
+          const previousPaged = pagedIdsRef.current;
+          const hadPaged = previousPaged.length > 0;
+          const removed = new Set(packet.removed ?? []);
+          const held = new Map(sessionsRef.current.map(row => [row.sessionId, row] as const));
+          const answered = new Set(merged.map(row => row.sessionId));
+          const carried = previousPaged
+            .filter(id => !removed.has(id) && !answered.has(id))
+            .map(id => held.get(id))
+            .filter((row): row is RemoteSession => row !== undefined);
+          merged = [...merged, ...carried];
+          pagedIdsRef.current = carried.map(row => row.sessionId);
+          updateSessionWindow({
+            pageCursor: hadPaged
+              ? (sessionWindowRef.current.pageCursor ?? null)
+              : (packet.nextCursor ?? null),
+            totalRoots: packet.totalRoots !== undefined
+              ? packet.totalRoots
+              : sessionWindowRef.current.totalRoots,
+          });
+        } else {
+          pagedIdsRef.current = [];
+          updateSessionWindow({ pageCursor: null, totalRoots: null, loadingMore: false });
+        }
+      } else if (windowed) {
+        updateSessionWindow({
+          ...(packet.totalRoots !== undefined ? { totalRoots: packet.totalRoots } : {}),
+          ...(packet.nextCursor !== undefined && pagedIdsRef.current.length === 0
+            ? { pageCursor: packet.nextCursor ?? null }
+            : {}),
+        });
+      }
       commitSessions(decorateSessions(merged));
       return true;
     },
-    [commitSessions, decorateSessions],
+    [commitSessions, decorateSessions, updateSessionWindow],
   );
 
   /**
@@ -330,14 +437,28 @@ export function useSessionCatalog(
     const overridesAtRead = keepOptimistic ? undefined : titleOverridesRef.current;
     markSync("sessions", "syncing");
     try {
-      const response = await client.requestRetry<SessionsData>({ type: "list_sessions" }, "list");
+      const response = await client.requestRetry<SessionsData>(
+        { type: "list_sessions", limit: CATALOG_WINDOW_ROOTS },
+        "list",
+      );
       if (
         clientRef.current !== client ||
         catalogEpoch.current !== epoch ||
         (!response.data.version && revisions.current.sessions !== revision)
       )
         return;
-      applySessionSnapshot(response.data.sessions ?? [], response.data.version, overridesAtRead);
+      const data = response.data;
+      const windowed = data.windowed === true
+        || data.nextCursor !== undefined
+        || data.totalRoots !== undefined;
+      applySessionSnapshot(
+        data.sessions ?? [],
+        data.version,
+        overridesAtRead,
+        windowed
+          ? { nextCursor: data.nextCursor ?? null, totalRoots: data.totalRoots ?? null }
+          : undefined,
+      );
       markSync("sessions", "ready");
     } catch {
       if (
@@ -387,6 +508,47 @@ export function useSessionCatalog(
     },
     [clientRef, readSessions],
   );
+
+  /**
+   * Walk the windowed catalogue one more page. The first page is the newest
+   * 50 conversation roots; older rows arrive only when the reader asks for
+   * them, and keep their place across later window snapshots (see
+   * `pagedIdsRef`).
+   */
+  const loadMoreSessions = useCallback(async (): Promise<void> => {
+    const client = clientRef.current;
+    const state = sessionWindowRef.current;
+    if (!client || state.loadingMore) return;
+    const cursor = state.pageCursor;
+    if (!cursor) return;
+    const epoch = catalogEpoch.current;
+    updateSessionWindow({ loadingMore: true });
+    try {
+      const response = await client.requestRetry<SessionsData>(
+        { type: "list_sessions", limit: CATALOG_WINDOW_ROOTS, cursor },
+        "list",
+      );
+      if (clientRef.current !== client || catalogEpoch.current !== epoch) return;
+      const page = response.data;
+      const current = sessionsRef.current;
+      const held = new Set(current.map(session => session.sessionId));
+      const added = (page.sessions ?? []).filter(session => !held.has(session.sessionId));
+      if (added.length > 0) {
+        pagedIdsRef.current = [...pagedIdsRef.current, ...added.map(session => session.sessionId)];
+        commitSessions(decorateSessions([...current, ...added]));
+      }
+      updateSessionWindow({
+        pageCursor: page.nextCursor ?? null,
+        totalRoots: page.totalRoots !== undefined
+          ? page.totalRoots
+          : sessionWindowRef.current.totalRoots,
+        loadingMore: false,
+      });
+    } catch {
+      if (clientRef.current === client && catalogEpoch.current === epoch)
+        updateSessionWindow({ loadingMore: false });
+    }
+  }, [clientRef, commitSessions, decorateSessions, updateSessionWindow]);
 
   const refreshModels = useCallback(async () => {
     markSync("models", "syncing");
@@ -472,34 +634,47 @@ export function useSessionCatalog(
     const client = clientRef.current;
     if (!client) return;
     const epoch = catalogEpoch.current;
+    const pending = workspacesFlightRef.current;
+    if (pending?.client === client && pending.epoch === epoch) return pending.promise;
     const revision = ++revisions.current.workspaces;
-    markSync("workspaces", "syncing");
-    try {
-      const response = await client.requestRetry<WorkspacesData>(
-        { type: "list_workspaces" },
-        "list",
-      );
-      if (
-        clientRef.current !== client ||
-        catalogEpoch.current !== epoch ||
-        (!response.data.version && revisions.current.workspaces !== revision)
-      )
-        return;
-      if (versionGate.current.accept("workspaces", response.data.version))
-        setWorkspacesLocal(response.data.workspaces ?? []);
-      markSync("workspaces", "ready");
-    } catch {
-      if (
-        clientRef.current === client &&
-        catalogEpoch.current === epoch &&
-        revisions.current.workspaces === revision
-      )
-        markSync("workspaces", "failed");
-      // Keep the last snapshot on a failed read. Not flashing the catalogue
-      // empty is the point: the desktop no longer re-sends a baseline on a timer,
-      // so the recovery path is the next presence heartbeat's revision asking for
-      // a fresh pull — not a retry loop that would blank the list in the meantime.
-    }
+    const flight = {
+      client,
+      epoch,
+      promise: Promise.resolve(),
+    };
+    workspacesFlightRef.current = flight;
+    flight.promise = (async () => {
+      markSync("workspaces", "syncing");
+      try {
+        const response = await client.requestRetry<WorkspacesData>(
+          { type: "list_workspaces" },
+          "list",
+        );
+        if (
+          clientRef.current !== client ||
+          catalogEpoch.current !== epoch ||
+          (!response.data.version && revisions.current.workspaces !== revision)
+        )
+          return;
+        if (versionGate.current.accept("workspaces", response.data.version))
+          setWorkspacesLocal(response.data.workspaces ?? []);
+        markSync("workspaces", "ready");
+      } catch {
+        if (
+          clientRef.current === client &&
+          catalogEpoch.current === epoch &&
+          revisions.current.workspaces === revision
+        )
+          markSync("workspaces", "failed");
+        // Keep the last snapshot on a failed read. Not flashing the catalogue
+        // empty is the point: the desktop no longer re-sends a baseline on a timer,
+        // so the recovery path is the next presence heartbeat's revision asking for
+        // a fresh pull — not a retry loop that would blank the list in the meantime.
+      } finally {
+        if (workspacesFlightRef.current === flight) workspacesFlightRef.current = null;
+      }
+    })();
+    return flight.promise;
   }, [clientRef, markSync]);
 
   /**
@@ -570,6 +745,9 @@ export function useSessionCatalog(
     markSync("workspaces", "idle");
     setSessions([]);
     sessionsRef.current = [];
+    pagedIdsRef.current = [];
+    workspacesFlightRef.current = null;
+    updateSessionWindow({ pageCursor: null, totalRoots: null, loadingMore: false });
     setWorkspacesLocal([]);
     setUnreadSessions(new Set());
     setTitleOverrides({});
@@ -578,7 +756,7 @@ export function useSessionCatalog(
     // whatever this machine says about that session when control comes back.
     lastStatusRef.current = {};
     liveRuns.current.clear();
-  }, [markSync, setTitleOverrides]);
+  }, [markSync, setTitleOverrides, updateSessionWindow]);
 
   /** Drop catalogue state (unpair / credentials cleared). */
   const applyWorkspaces = useCallback(
@@ -605,6 +783,9 @@ export function useSessionCatalog(
     modelRecoveryRef.current.timer = null;
     setSessions([]);
     sessionsRef.current = [];
+    pagedIdsRef.current = [];
+    workspacesFlightRef.current = null;
+    updateSessionWindow({ pageCursor: null, totalRoots: null, loadingMore: false });
     setWorkspacesLocal([]);
     setModels([]);
     setTitleOverrides({});
@@ -614,7 +795,7 @@ export function useSessionCatalog(
     lastStatusRef.current = {};
     liveRuns.current.clear();
     notifiedRuns.current.clear();
-  }, [setTitleOverrides]);
+  }, [setTitleOverrides, updateSessionWindow]);
 
   const generateTitle = useCallback(async (sessionId: string, language: string): Promise<string> => {
     const client = clientRef.current;
@@ -941,10 +1122,19 @@ export function useSessionCatalog(
     [applyWorkspaces, clientRef],
   );
 
+  const remainingSessionRoots = sessionWindow.totalRoots === null
+    ? 0
+    : Math.max(0, sessionWindow.totalRoots - rootCount(sessions));
+  const hasMoreSessions = sessionWindow.pageCursor !== null || remainingSessionRoots > 0;
+
   return {
     catalogSync,
     setCatalogEpoch,
     sessions,
+    hasMoreSessions,
+    remainingSessionRoots,
+    loadingMoreSessions: sessionWindow.loadingMore,
+    loadMoreSessions,
     unreadSessions,
     setUnreadSessions,
     workspaces,

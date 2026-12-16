@@ -1,11 +1,11 @@
 // Token usage as a panel backend: how many tokens this machine's agent sessions
 // have spent, read straight from the agent's own SQLite store.
 //
-// Two tables hold usage records, and a session's history can sit in either:
-// `stream_changes` event_kind 16 (`usage`) for the current canonical format, and
-// `run_pricing` for runs written before the compressed event store. Unioning
-// them per event (a run is in one or the other, never both) is what makes the
-// numbers whole; the legacy table alone stops at the migration date.
+// The durable record is `runs`: one row per settled run with its input, cached
+// read and output token totals and its start time — that is what remains after
+// an older stream gets compacted. Per-request `usage` events in `stream_changes`
+// only survive for the live stream window, so they are used for per-request
+// credit pricing when still present, not as the source of the history.
 //
 // Nothing here is a dependency: `node:sqlite` (Node >= 22.5, stable in 24),
 // `bun:sqlite`, or the `sqlite3` CLI as a last resort.
@@ -37,7 +37,7 @@ function sqlitePaths(dataDir: string): string[] {
   if (process.env.FUTURE_AGENT_DB) paths.push(process.env.FUTURE_AGENT_DB);
   const home = process.env.FUTURE_HOME || join(homedir(), ".future");
   paths.push(join(home, "agent", "agent.db"));
-  // `<home>/panels/<id>/data` → the home three levels up, whichever home the
+  // `<home>/apps/<id>/data` → the home three levels up, whichever home the
   // supervisor picked.
   paths.push(resolve(dataDir, "../../../agent/agent.db"));
   return [...new Set(paths)];
@@ -153,27 +153,12 @@ function localDay(ms: number, tzMinutes: number): string {
 
 // ── Queries ─────────────────────────────────────────────────────────────────
 
-const USAGE = `WITH u AS (
-  SELECT r.session_id AS sid, r.run_id AS rid,
-         json_extract(c.metadata_json, '$.timestamp') AS ts,
-         CAST(json_extract(c.metadata_json, '$.data.usage.prompt_tokens') AS INTEGER) AS prompt,
-         CAST(json_extract(c.metadata_json, '$.data.usage.cache_read_tokens') AS INTEGER) AS cache_read,
-         CAST(json_extract(c.metadata_json, '$.data.usage.completion_tokens') AS INTEGER) AS completion,
-         CAST(json_extract(c.metadata_json, '$.data.usage.credit_cost') AS REAL) AS credits
-  FROM stream_changes c JOIN stream_runs r ON r.id = c.stream_id
-  WHERE c.event_type IN ('usage', 'model_changed') AND c.event_type = 'usage'
-    AND substr(json_extract(c.metadata_json, '$.timestamp'), 1, 19) >= ?
-  UNION ALL
-  SELECT p.session_id, p.run_id,
-         json_extract(p.payload, '$.timestamp'),
-         CAST(json_extract(json_extract(p.payload, '$.data'), '$.usage.prompt_tokens') AS INTEGER),
-         CAST(json_extract(json_extract(p.payload, '$.data'), '$.usage.cache_read_tokens') AS INTEGER),
-         CAST(json_extract(json_extract(p.payload, '$.data'), '$.usage.completion_tokens') AS INTEGER),
-         CAST(json_extract(json_extract(p.payload, '$.data'), '$.usage.credit_cost') AS REAL)
-  FROM run_pricing p
-  WHERE json_extract(p.payload, '$.event_type') = 'usage'
-    AND substr(json_extract(p.payload, '$.timestamp'), 1, 19) >= ?
-)`;
+// Token totals live in `runs` (one row per run, written when the run settles).
+// `stream_changes` / `run_pricing` only retain per-request events for the live
+// stream window, so older history is compacted away; the runs row is what
+// stays. Requests come from the assistant entries recorded for each run, and
+// credits are the billed cost: per-request events when still present, else the
+// session's own cost_split unit rates applied to the run's token mix.
 
 function num(value: unknown): number {
   const parsed = Number(value);
@@ -236,6 +221,7 @@ interface Overview {
   daily: DailyRow[];
   models: ModelRow[];
   sessions: SessionRow[];
+  db?: { path: string };
 }
 
 interface UsageRow {
@@ -255,8 +241,8 @@ interface UsageRow {
 interface UsageBundle {
   at: number;
   dbPath: string;
-  /** The UTC start of the 30-day window the rows were filtered to. */
-  from: string;
+  /** The UTC start of the 30-day window the rows were filtered to (epoch ms). */
+  from: number;
   /** SQLite `PRAGMA data_version` of the connection that scanned, plus its identity. */
   dataVersion: number;
   dbGeneration: number;
@@ -277,7 +263,7 @@ const selfDataDir = join(dirname(fileURLToPath(import.meta.url)), "data");
 async function ensureBundle(
   dbPath: string,
   tz: number,
-  from: string,
+  from: number,
   now: number,
   refresh: boolean,
 ): Promise<UsageBundle> {
@@ -342,57 +328,133 @@ async function getDb(path: string): Promise<SqliteDb> {
   return dbHandle;
 }
 
+interface SessionMeta {
+  model: string;
+  title: string;
+  rates: { input: number; output: number; cacheRead: number; cacheWrite: number } | null;
+}
+
+/** Unit prices derived from a session's own cost_split (cost per token). */
+function costRates(metaJson: unknown): SessionMeta["rates"] {
+  if (typeof metaJson !== "string" || !metaJson) return null;
+  let meta: Record<string, unknown>;
+  try {
+    meta = JSON.parse(metaJson) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+  const split = meta.cost_split as Record<string, unknown> | undefined;
+  if (!split) return null;
+  const tokensIn = num(meta.tokens_in);
+  const tokensOut = num(meta.tokens_out);
+  const cacheRead = num(meta.tokens_cache_r);
+  const cacheWrite = num(meta.tokens_cache_w);
+  const uncached = Math.max(0, tokensIn - cacheRead);
+  const rates = {
+    input: uncached > 0 ? num(split.input) / uncached : 0,
+    output: tokensOut > 0 ? num(split.output) / tokensOut : 0,
+    cacheRead: cacheRead > 0 ? num(split.cache_read) / cacheRead : 0,
+    cacheWrite: cacheWrite > 0 ? num(split.cache_write) / cacheWrite : 0,
+  };
+  if (!rates.input && !rates.output && !rates.cacheRead && !rates.cacheWrite) return null;
+  return rates;
+}
+
 /**
- * One grouped read of the last 30 days, whatever range was asked for. One
- * range can then be derived in memory, so switching 今天 / 7 天 / 30 天 costs no
- * further database pass.
+ * One read of the last 30 days, whatever range was asked for. One range can
+ * then be derived in memory, so switching 今天 / 7 天 / 30 天 costs no further
+ * database pass.
  */
-async function loadUsageRows(db: SqliteDb, tz: number, from: string): Promise<UsageRow[]> {
-  const modifier = `${tz >= 0 ? "+" : ""}${tz} minutes`;
-  // Group the usage rows alone (no sessions join inside the aggregate; the
-  // join was the costliest part of the scan), then attach each session's model
-  // and title from one cheap read. `date(ts, modifier)` is also measurably
-  // faster than `strftime('%Y-%m-%d', ts, modifier)` on the same rows.
-  const rows = await db.all(
-    `${USAGE}
-     SELECT date(u.ts, ?) AS day,
-            CASE typeof(u.sid) WHEN 'blob' THEN hex(u.sid) ELSE u.sid END AS id,
-            u.rid AS rid,
-            COUNT(*) AS requests,
-            SUM(u.prompt) AS prompt, SUM(u.cache_read) AS cache_read,
-            SUM(u.completion) AS completion, SUM(u.credits) AS credits,
-            MAX(u.ts) AS last_at
-     FROM u
-     GROUP BY u.sid, u.rid, day`,
-    [from, from, modifier],
+async function loadUsageRows(db: SqliteDb, tz: number, fromMs: number): Promise<UsageRow[]> {
+  const fromIso = isoUtc(fromMs);
+  // One row per settled run: the durable token totals the event store drops
+  // once its stream window compacts.
+  const runs = await db.all(
+    `SELECT lower(hex(r.session_id)) AS id,
+            lower(hex(r.run_id)) AS rid,
+            r.started_at_ms AS started,
+            r.duration_ms AS duration,
+            CAST(r.input_tokens AS INTEGER) AS prompt,
+            CAST(r.cache_read_tokens AS INTEGER) AS cache_read,
+            CAST(r.output_tokens AS INTEGER) AS completion,
+            CAST(r.cache_write_tokens AS INTEGER) AS cache_write
+     FROM runs r
+     WHERE r.input_tokens IS NOT NULL
+       AND r.started_at_ms >= ?
+       AND (COALESCE(r.input_tokens, 0) + COALESCE(r.output_tokens, 0)) > 0`,
+    [fromMs],
   );
-  const meta = new Map<string, { model: string; title: string }>();
+  const meta = new Map<string, SessionMeta>();
   for (const session of await db.all(
-    `SELECT CASE typeof(id) WHEN 'blob' THEN hex(id) ELSE id END AS id,
+    `SELECT lower(hex(id)) AS id,
             COALESCE(NULLIF(model, ''), '未知') AS model,
-            COALESCE(title, '') AS title
+            COALESCE(title, '') AS title,
+            current_metadata_json AS meta
      FROM sessions`,
   )) {
     meta.set(String(session.id ?? ""), {
       model: String(session.model ?? "未知"),
       title: String(session.title ?? ""),
+      rates: costRates(session.meta),
     });
   }
-  return rows.map((row) => {
+  // One assistant entry is written per model request, so counting them gives
+  // request counts for every run, including compacted history.
+  const requests = new Map<string, number>();
+  for (const entry of await db.all(
+    `SELECT lower(hex(session_id)) AS id, lower(hex(run_id)) AS rid, COUNT(*) AS n
+     FROM entries
+     WHERE entry_type = 'assistant' AND timestamp_ms >= ?
+     GROUP BY hex(session_id), hex(run_id)`,
+    [fromMs],
+  )) {
+    requests.set(`${String(entry.id ?? "")}/${String(entry.rid ?? "")}`, num(entry.n));
+  }
+  // Per-request credit_cost survives only while the stream events are live;
+  // use it when present and fall back to the session's unit rates otherwise.
+  const priced = new Map<string, number>();
+  for (const row of await db.all(
+    `SELECT lower(hex(sr.session_id)) AS id, lower(hex(sr.run_id)) AS rid,
+            SUM(CAST(json_extract(c.metadata_json, '$.data.usage.credit_cost') AS REAL)) AS credits
+     FROM stream_changes c JOIN stream_runs sr ON sr.id = c.stream_id
+     WHERE c.event_type = 'usage'
+       AND json_extract(c.metadata_json, '$.data.usage.cache_read_tokens') IS NOT NULL
+       AND substr(json_extract(c.metadata_json, '$.timestamp'), 1, 19) >= ?
+     GROUP BY hex(sr.session_id), hex(sr.run_id)`,
+    [fromIso],
+  )) {
+    priced.set(`${String(row.id ?? "")}/${String(row.rid ?? "")}`, num(row.credits));
+  }
+  return runs.map((row) => {
     const id = String(row.id ?? "");
+    const rid = String(row.rid ?? "");
+    const key = `${id}/${rid}`;
     const session = meta.get(id);
+    const prompt = num(row.prompt);
+    const cacheRead = num(row.cache_read);
+    const completion = num(row.completion);
+    const cacheWrite = num(row.cache_write);
+    const started = num(row.started);
+    let credits = priced.get(key);
+    if (credits == null && session?.rates) {
+      const rates = session.rates;
+      credits = Math.max(0, prompt - cacheRead) * rates.input
+        + completion * rates.output
+        + cacheRead * rates.cacheRead
+        + cacheWrite * rates.cacheWrite;
+    }
     return {
-      day: String(row.day ?? ""),
+      day: localDay(started, tz),
       id,
-      rid: String(row.rid ?? ""),
+      rid,
       model: session?.model ?? "未知",
       title: session?.title ?? "",
-      requests: num(row.requests),
-      prompt: num(row.prompt),
-      cacheRead: num(row.cache_read),
-      completion: num(row.completion),
-      credits: num(row.credits),
-      lastAt: String(row.last_at ?? ""),
+      requests: requests.get(key) ?? 0,
+      prompt,
+      cacheRead,
+      completion,
+      credits: credits ?? 0,
+      lastAt: new Date(started + Math.max(0, num(row.duration))).toISOString(),
     };
   });
 }
@@ -563,9 +625,12 @@ async function overview(request: Request): Promise<unknown> {
   try {
     const now = Date.now();
     const startToday = localMidnightUtc(now, tz);
-    const from = isoUtc(startToday - (MAX_DAYS - 1) * DAY_MS);
+    const from = startToday - (MAX_DAYS - 1) * DAY_MS;
     const bundle = await ensureBundle(dbPath, tz, from, now, refresh);
-    const value = summarizeRange(bundle.rows, range, tz, days, startToday, now);
+    const value: Overview = {
+      ...summarizeRange(bundle.rows, range, tz, days, startToday, now),
+      db: { path: dbPath },
+    };
     overviewCache.set(key, { at: now, value });
     return value;
   } catch (error) {
@@ -609,7 +674,7 @@ setTimeout(() => {
     const now = Date.now();
     const tz = -new Date().getTimezoneOffset();
     const startToday = localMidnightUtc(now, tz);
-    const from = isoUtc(startToday - (MAX_DAYS - 1) * DAY_MS);
+    const from = startToday - (MAX_DAYS - 1) * DAY_MS;
     await ensureBundle(dbPath, tz, from, now, false);
   })().catch(() => {});
 }, 25);

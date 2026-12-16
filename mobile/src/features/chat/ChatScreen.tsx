@@ -135,8 +135,11 @@ export function ChatScreen() {
     // keep the row away for the rest of the session. The previous answer stays on
     // screen until this one lands, so the row does not blink out and back.
     const key = conversationKey;
-    void remote.listGitCommits().then(
-      (listing) => setGitProbe({ key, isRepo: listing.isRepo }),
+    const probe = remote.probeGitRepo
+      ? remote.probeGitRepo()
+      : remote.listGitCommits().then(listing => ({ isRepo: listing.isRepo }));
+    void probe.then(
+      (result) => setGitProbe({ key, isRepo: result.isRepo }),
       () => setGitProbe({ key, isRepo: false }),
     );
   }, [conversationKey, gitSupported, remote]);
@@ -951,6 +954,7 @@ export function ChatScreen() {
     fork: forkMessage,
     resolveToolTarget: remote.resolveToolCallTarget,
     resolveReasoning: remote.resolveReasoning,
+    resolveProcess: remote.resolveReplyProcess,
   });
   useEffect(() => {
     timelineActionsRef.current = {
@@ -961,6 +965,7 @@ export function ChatScreen() {
       fork: forkMessage,
       resolveToolTarget: remote.resolveToolCallTarget,
       resolveReasoning: remote.resolveReasoning,
+      resolveProcess: remote.resolveReplyProcess,
     };
   }, [
     continueMessage,
@@ -968,6 +973,7 @@ export function ChatScreen() {
     openTimelineAttachment,
     openTimelineFile,
     remote.resolveReasoning,
+    remote.resolveReplyProcess,
     remote.resolveToolCallTarget,
     retryMessage,
   ]);
@@ -1011,6 +1017,12 @@ export function ChatScreen() {
     [],
   );
 
+  const handleResolveProcess = useCallback(
+    (startOrdinal: number, endOrdinal: number) =>
+      timelineActionsRef.current.resolveProcess(startOrdinal, endOrdinal),
+    [],
+  );
+
   const renderTimelineItem = useCallback(
     ({ item }: { item: TimelineItem; }) => (
       <ChoiceCardsEnabledProvider value={choiceCardsEnabled}>
@@ -1027,6 +1039,7 @@ export function ChatScreen() {
             onFork={forkSupported ? handleTimelineFork : undefined}
             onResolveToolTarget={handleResolveToolTarget}
             onResolveReasoning={reasoningFetchSupported ? handleResolveReasoning : undefined}
+            onResolveProcess={handleResolveProcess}
           />
         </View>
       </ChoiceCardsEnabledProvider>
@@ -1036,6 +1049,7 @@ export function ChatScreen() {
       choiceCardsEnabled,
       forkSupported,
       handleResolveReasoning,
+      handleResolveProcess,
       reasoningFetchSupported,
       handleResolveToolTarget,
       handleTimelineAttachment,

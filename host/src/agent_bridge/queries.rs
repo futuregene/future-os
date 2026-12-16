@@ -199,12 +199,41 @@ pub async fn get_events_since(
         .map_err(|error| format!("Could not serialize get_events_since response: {error}").into())
 }
 
+/// What a `get_run_snapshot` probe settled on.
+///
+/// The distinct arms keep a caller from caching an answer that only says the
+/// Agent predates the command: a legacy Agent keeps falling back to raw replay
+/// without a probe cache entry, while an unavailable snapshot is safe to
+/// remember briefly.
+pub enum RunSnapshotProbe {
+    /// The Agent served a validated snapshot projection.
+    Snapshot(serde_json::Value),
+    /// The Agent answered that the projection cannot be served right now
+    /// (`run_snapshot_too_large` / `run_snapshot_unavailable`).
+    Unavailable,
+    /// The Agent does not implement `get_run_snapshot` (legacy).
+    Unsupported,
+}
+
 /// Optional semantic bootstrap. Only explicit legacy/size responses fall back
 /// to raw replay; transport errors and corrupt snapshots must remain failures.
 pub async fn get_run_snapshot(
     session_id: String,
     run_id: String,
 ) -> Result<Option<serde_json::Value>, crate::Error> {
+    Ok(match get_run_snapshot_probe(session_id, run_id).await? {
+        RunSnapshotProbe::Snapshot(snapshot) => Some(snapshot),
+        RunSnapshotProbe::Unavailable | RunSnapshotProbe::Unsupported => None,
+    })
+}
+
+/// [`get_run_snapshot`] with the fallback reason kept apart, so a caller can
+/// cache a genuinely unavailable snapshot without pinning a legacy Agent's
+/// unsupported answer.
+pub async fn get_run_snapshot_probe(
+    session_id: String,
+    run_id: String,
+) -> Result<RunSnapshotProbe, crate::Error> {
     let mut client = connect_agent().await?;
     let response = client
         .execute_command(future_rpc::proto::RpcCommand {
@@ -214,14 +243,16 @@ pub async fn get_run_snapshot(
         .await
         .map_err(|status| format!("get_run_snapshot failed: {status}"))?
         .into_inner();
-    if !response.success
-        && (response.error == "unknown command: get_run_snapshot"
-            || matches!(
-                response.error_code.as_str(),
-                "run_snapshot_too_large" | "run_snapshot_unavailable"
-            ))
-    {
-        return Ok(None);
+    if !response.success {
+        if response.error == "unknown command: get_run_snapshot" {
+            return Ok(RunSnapshotProbe::Unsupported);
+        }
+        if matches!(
+            response.error_code.as_str(),
+            "run_snapshot_too_large" | "run_snapshot_unavailable"
+        ) {
+            return Ok(RunSnapshotProbe::Unavailable);
+        }
     }
     let response = response.ok_or_rpc_error("get_run_snapshot returned an error")?;
     let data = future_rpc::decode::response_data(&response);
@@ -237,7 +268,7 @@ pub async fn get_run_snapshot(
     {
         return Err("get_run_snapshot returned an invalid projection".into());
     }
-    Ok(Some(data))
+    Ok(RunSnapshotProbe::Snapshot(data))
 }
 
 /// One bounded Agent page for a remote continuation with a pinned watermark.
@@ -502,6 +533,56 @@ pub async fn get_session_entries_before_with_client(
         // page states rather than one the client infers from a missing prompt.
         "truncated": page.truncated,
     }))
+}
+
+/// First-paint folded history: each requested user exchange as its prompt plus
+/// final answer only, with process counts for lazy expansion. Unlike the full
+/// page it carries no tool inputs/outputs, so opening a long conversation does
+/// not pay for its entire run history.
+pub async fn get_session_entries_folded(
+    session_id: String,
+    before: i64,
+    user_exchange_limit: i64,
+) -> Result<serde_json::Value, crate::Error> {
+    let mut client = connect_agent().await?;
+    super::verify_session_database(&mut client, &session_id).await?;
+    let response = client
+        .execute_command(super::get_session_entries_folded_command(
+            session_id,
+            before,
+            user_exchange_limit,
+        ))
+        .await
+        .map_err(|error| format!("folded history read failed: {error}"))?
+        .into_inner()
+        .ok_or_rpc_error("folded history read rejected")?;
+    Ok(future_rpc::decode::response_data(&response))
+}
+
+/// Lazy expansion behind a folded reply: the contiguous display entries in one
+/// exchange's ordinal range (`startOrdinal..endOrdinal`), one bounded page at a
+/// time. The client asks only when the reader opens the process row.
+pub async fn get_session_exchange_entries(
+    session_id: String,
+    start_ordinal: i64,
+    end_ordinal: i64,
+    limit: i64,
+    fragment_offset: Option<i64>,
+) -> Result<serde_json::Value, crate::Error> {
+    let mut client = connect_agent().await?;
+    let response = client
+        .execute_command(super::get_session_exchange_entries_command(
+            session_id,
+            start_ordinal,
+            end_ordinal,
+            limit,
+            fragment_offset,
+        ))
+        .await
+        .map_err(|error| format!("exchange expansion read failed: {error}"))?
+        .into_inner()
+        .ok_or_rpc_error("exchange expansion read rejected")?;
+    Ok(future_rpc::decode::response_data(&response))
 }
 
 /// Whether a session holds any record a reader can open.
