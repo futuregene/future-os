@@ -484,6 +484,47 @@ describe("remoteRunStreams", () => {
   });
 
   /**
+   * An empty bounded first paint still moves the cursor to its watermark.
+   *
+   * A lean host can drop every event of a bounded first paint and still prove
+   * coverage through its watermark and raw count. The cursor has to say so:
+   * stopping at the last surviving event (or at nothing at all) leaves the next
+   * pushed frame looking like a gap forever.
+   */
+  it("advances the cursor to the watermark when a bounded first paint carries no events", () => {
+    const streams = new RemoteRunStreams();
+    streams.restore("r1", {
+      events: [],
+      watermark: 100,
+      startIdx: 90,
+      rawEvents: 11,
+      completePrefix: false,
+    });
+
+    expect(streams.cursorFor("r1")).toEqual({ highWater: 100, prefixComplete: false });
+    expect(streams.replies()).toEqual([]);
+    expect(streams.apply(event("r1", "text_chunk", { text: "tail" }, { idx: 101 }))).toBe("applied");
+    expect(streams.replies()[0]!.message.content).toBe("tail");
+  });
+
+  it("advances the cursor to the watermark when a trimmed tail drops trailing events", () => {
+    const streams = new RemoteRunStreams();
+    streams.restore("r1", {
+      events: [
+        { type: "text_chunk", data: JSON.stringify({ text: "kept" }), runId: "r1", idx: 100 },
+      ],
+      watermark: 105,
+      startIdx: 100,
+      rawEvents: 6,
+      completePrefix: false,
+    });
+
+    expect(streams.cursorFor("r1")).toEqual({ highWater: 105, prefixComplete: false });
+    expect(streams.apply(event("r1", "text_chunk", { text: " next" }, { idx: 106 }))).toBe("applied");
+    expect(streams.replies()[0]!.message.content).toBe("kept next");
+  });
+
+  /**
    * A settled run whose log holds nothing to show draws no bubble.
    *
    * `agent_start` is a frame, not a word: an empty bubble with an author line is

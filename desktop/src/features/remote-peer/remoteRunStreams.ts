@@ -347,8 +347,15 @@ export class RemoteRunStreams {
   /** Move the run's cursor to what a log read covered. */
   private advance(runId: string, replay: RunReplay, indices: number[]): void {
     const last = indices.reduce((max, idx) => Math.max(max, idx), -1);
-    if (last >= 0)
-      advanceCursor(this.cursor, runId, last, replay.completePrefix);
+    // A trimmed feed may drop the range's trailing events as well as its head,
+    // and a bounded first paint whose whole lean window was dropped carries no
+    // indices at all. Its proven coverage still reaches the pinned watermark, and
+    // the cursor must say so — stopping at the last surviving event would leave
+    // the frames between it and the watermark looking like a gap forever.
+    const watermark = Number.isSafeInteger(replay.watermark) ? replay.watermark as number : -1;
+    const covered = Math.max(last, watermark);
+    if (covered >= 0)
+      advanceCursor(this.cursor, runId, covered, replay.completePrefix);
     else if (replay.completePrefix)
       advanceCursor(this.cursor, runId, this.cursorFor(runId)?.highWater ?? -1, true);
   }
