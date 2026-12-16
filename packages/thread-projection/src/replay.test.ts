@@ -120,6 +120,57 @@ describe("readRunReplay", () => {
     expect(result.truncated).toBe(true);
   });
 
+  test("a bounded first paint may start inside the run and proves its own tail", async () => {
+    const { readPage } = pages([
+      { events: [wire("text_chunk", 100), wire("text_chunk", 101)], watermark: 101, startIdx: 100 },
+    ]);
+    const result = await read(readPage, -1);
+    expect(result.events.map(event => event.idx)).toEqual([100, 101]);
+    expect(result.startIdx).toBe(100);
+    // The head was skipped by the host's first-paint window: this is a proven
+    // tail, never a claimed whole-run prefix.
+    expect(result.completePrefix).toBe(false);
+  });
+
+  test("a bounded first paint continues through later pages from its reported start", async () => {
+    const { readPage, calls } = pages([
+      { events: [wire("a", 100), wire("b", 101)], hasMore: true, nextSinceIdx: 101, watermark: 102, startIdx: 100 },
+      { events: [wire("c", 102)], hasMore: false, watermark: 102 },
+    ]);
+    const result = await read(readPage, -1);
+    expect(result.events.map(event => event.idx)).toEqual([100, 101, 102]);
+    expect(result.startIdx).toBe(100);
+    expect(result.completePrefix).toBe(false);
+    expect(calls[1]).toMatchObject({ sinceIdx: 101, replayUntilIdx: 102 });
+  });
+
+  test("a clipped or gapped bounded first paint is refused instead of applied", async () => {
+    for (const page of [
+      // The first delivered index is after the start the host named: a hole.
+      { events: [wire("a", 101), wire("b", 102)], watermark: 102, startIdx: 100 },
+      // The feed starts where it claims but never reaches the pinned watermark.
+      { events: [wire("a", 100)], watermark: 102, startIdx: 100 },
+      // A start this read cannot interpret.
+      { events: [wire("a", 100)], watermark: 100, startIdx: -1 },
+    ]) {
+      const { readPage } = pages([page]);
+      await expect(read(readPage, -1)).rejects.toThrow("replay_prefix_invalid");
+    }
+  });
+
+  test("a trimmed bounded first paint proves its range from startIdx", async () => {
+    // The lean lane kept only two of the three source events in [100, 102].
+    // The proof starts one before `startIdx`, not at -1.
+    const { readPage } = pages([
+      { events: [wire("a", 100), wire("c", 102)], watermark: 102, rawEvents: 3, startIdx: 100 },
+    ]);
+    const result = await read(readPage, -1);
+    expect(result.events.map(event => event.idx)).toEqual([100, 102]);
+    expect(result.startIdx).toBe(100);
+    expect(result.rawEvents).toBe(3);
+    expect(result.completePrefix).toBe(false);
+  });
+
   test("a whole-run read whose events are contiguous establishes the prefix", async () => {
     const { readPage } = pages([{ events: [wire("agent_start", 0), wire("agent_end", 1)], watermark: 1 }]);
     const result = await read(readPage, -1);

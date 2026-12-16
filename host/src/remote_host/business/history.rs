@@ -101,6 +101,13 @@ fn trim_replay_head(page: &mut Value, budget: usize) -> Option<i64> {
     });
     if dropped > 0 {
         page["skippedEvents"] = json!(dropped);
+        // `rawEvents` describes the feed from its first delivered event. A
+        // raw-counted page (one carrying `content_key` events) was counted
+        // before this trim; keep its count aligned with the new start or the
+        // client's `since + rawEvents == watermark` proof rejects the page.
+        if let Some(raw) = page.get("rawEvents").and_then(Value::as_i64) {
+            page["rawEvents"] = json!((raw - dropped as i64).max(0));
+        }
     }
     first
 }
@@ -848,6 +855,28 @@ mod tests {
         assert_eq!(page["events"][1]["idx"], json!(10));
         assert_eq!(page["skippedEvents"], json!(2));
         assert_eq!(start, Some(9));
+    }
+
+    /// A page that already carries a raw-event count (because it has
+    /// `content_key` events) must adjust that count when the byte budget drops
+    /// its head: the client proves `startIdx - 1 + rawEvents == watermark`.
+    #[test]
+    fn trimming_head_keeps_a_preexisting_raw_event_count_aligned() {
+        let mut page = json!({
+            "events": [event(7, 200), event(8, 200), event(9, 200), event(10, 200)],
+            "rawEvents": 4,
+        });
+        let budget = event_bytes(&event(0, 200)) * 2 + event_bytes(&event(0, 200)) / 2;
+
+        let start = trim_replay_head(&mut page, budget);
+
+        assert_eq!(start, Some(9));
+        assert_eq!(page["skippedEvents"], json!(2));
+        assert_eq!(
+            page["rawEvents"],
+            json!(2),
+            "only the surviving range is counted"
+        );
     }
 
     /// A page that already fits is handed back untouched — no trimming, and no

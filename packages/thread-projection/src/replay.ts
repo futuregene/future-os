@@ -187,6 +187,13 @@ export interface ReplayPage {
   watermark?: number;
   /** How many source events the pages covered *before* a trim removed any. */
   rawEvents?: number;
+  /**
+   * Where this feed starts when the host skipped the run's head for a first
+   * paint. Present only on a whole-run read's first page; `> 0` means the reply
+   * is a tail of the run rather than a prefix from index 0. The client's cursor
+   * starts at `startIdx - 1`.
+   */
+  startIdx?: number;
   /** A whole-run projection, when the host answered with a snapshot. */
   projection?: { run_id?: unknown; runId?: unknown; cursor?: unknown; events?: unknown } | null;
   /** The host answered with a snapshot the client should bootstrap from. */
@@ -210,6 +217,14 @@ export interface RunReplay {
   watermark?: number;
   /** How many source events the range held before a trim; see `tailCoversRange`. */
   rawEvents?: number;
+  /**
+   * First source index this read's feed carries when the host started the
+   * whole-run first paint inside the run. Absent for a read that began at the
+   * requested cursor (normally the beginning). `startIdx > 0` means the run's
+   * head was skipped by design: `events` is a proven contiguous tail from here
+   * through `watermark`, and `completePrefix` is false.
+   */
+  startIdx?: number;
   /** The host reported a trimmed or dropped feed. */
   truncated?: boolean;
   /**
@@ -282,6 +297,7 @@ export async function readRunReplay(options: {
   let truncated = false;
   let offset = 0;
   let cursor = sinceIdx;
+  let startIdx: number | undefined;
   let watermark: number | undefined;
   // Totals across the pages, so the completeness check at the end speaks for the
   // whole tail rather than one page. `rawEvents` only counts when every page
@@ -313,6 +329,22 @@ export async function readRunReplay(options: {
       throw new Error("stale_sync_lane");
     if (!page)
       throw new Error("replay_page_missing");
+
+    // A whole-run first paint may begin inside the run when the host bounded it
+    // (an in-flight run's tail window). The host states where the feed starts;
+    // this read still has to prove that what arrived covers from there through
+    // the pinned watermark, but it must not demand an index-0 prefix the host
+    // deliberately skipped. Only the first page of a `sinceIdx = -1` read may
+    // name a start.
+    if (page.startIdx !== undefined) {
+      if (sinceIdx !== -1 || cursor !== sinceIdx || offset !== 0 || startIdx !== undefined
+        || watermark !== undefined || events.length > 0
+        || typeof page.startIdx !== "number" || !Number.isSafeInteger(page.startIdx)
+        || page.startIdx < 0) {
+        throw new Error("replay_prefix_invalid");
+      }
+      startIdx = page.startIdx;
+    }
 
     if (page.runSnapshot) {
       const raw = page.projection;
@@ -414,6 +446,20 @@ export async function readRunReplay(options: {
     };
   }
 
+  if (startIdx !== undefined && startIdx > 0) {
+    if (truncated || watermark === undefined || events.length === 0
+      || !tailCoversRange(events, startIdx - 1, watermark, rawEventsComplete ? rawEvents : undefined)) {
+      throw new Error("replay_prefix_invalid");
+    }
+    return {
+      events,
+      watermark,
+      startIdx,
+      ...(rawEventsComplete && rawEvents > 0 ? { rawEvents } : {}),
+      completePrefix: false,
+    };
+  }
+
   const last = events.length - 1;
   const contiguous = events.every((event, index) => event.idx === index);
   const completePrefix = sinceIdx === -1 && !truncated && contiguous
@@ -422,6 +468,7 @@ export async function readRunReplay(options: {
     events,
     ...(watermark === undefined ? {} : { watermark }),
     ...(rawEventsComplete && rawEvents > 0 ? { rawEvents } : {}),
+    ...(startIdx === undefined ? {} : { startIdx }),
     ...(truncated ? { truncated } : {}),
     ...(legacyProjection ? { projection: legacyProjection } : {}),
     // A projection *is* the whole run: whatever this read's raw events said, the

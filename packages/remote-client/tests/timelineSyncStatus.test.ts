@@ -147,6 +147,35 @@ test("warm opens retain content and stale replay cannot clear a newer sync indic
   } finally { engine.clear(); }
 });
 
+test("a bounded first paint that starts inside a long active run syncs instead of retrying", async () => {
+  const onSyncStatus = jest.fn();
+  const bounded: ReplayResult = {
+    events: [
+      { type: "text_chunk", runId: "r", idx: 100, data: JSON.stringify({ text: "latest " }) },
+      { type: "text_chunk", runId: "r", idx: 101, data: JSON.stringify({ text: "reply" }) },
+    ],
+    watermark: 101,
+    startIdx: 100,
+    completePrefix: false,
+  };
+  const engine = new SyncEngine({
+    requestGetState: async () => ({ activeRun: { runId: "r" } }),
+    requestHistory: async () => history,
+    fetchReplay: async () => bounded,
+    onSyncStatus,
+  });
+  try {
+    await engine.open("s");
+    await jest.advanceTimersByTimeAsync(0);
+    // The skipped head is by design, not a corrupt feed: the lane must establish
+    // from the proven tail and stop reporting `retrying`.
+    expect(onSyncStatus).toHaveBeenLastCalledWith("s", "idle");
+    expect(engine.cursorFor("s").get("r")).toEqual({ highWater: 101, prefixComplete: false });
+    expect(engine.timelineFor("s")?.streaming).toBe(true);
+    expect(engine.timelineFor("s")?.items.some(item => item.kind === "message" && item.text === "latest reply")).toBe(true);
+  } finally { engine.clear(); }
+});
+
 test("replay failures remain visibly retrying until automatic recovery succeeds", async () => {
   const onSyncStatus = jest.fn();
   const pending = deferred<ReplayResult>();

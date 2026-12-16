@@ -876,7 +876,13 @@ export class SyncEngine {
       this.invalidateBaseline(lane);
       throw new Error("replay_run_changed");
     }
-    if (since >= 0 || (result.watermark !== undefined && !result.truncated)) {
+    // A bounded first paint of an in-flight run may start inside the run and
+    // report `startIdx`. Its proven range begins one index before that start,
+    // not at 0; demanding the skipped head here is what trapped the lane in
+    // `retrying` on long runs.
+    const validationSince = result.startIdx !== undefined ? result.startIdx - 1 : since;
+    if (since >= 0 || result.startIdx !== undefined
+      || (result.watermark !== undefined && !result.truncated)) {
       // A tail (and a watermarked full reply) must be contiguous and reach the pinned watermark. Do not
       // advance over a gap or accept a reset journal as an empty successful
       // sync. Preserve the UI, invalidate the baseline, and retry from -1.
@@ -887,7 +893,7 @@ export class SyncEngine {
       // (`rawEvents`) and ordering plus that count take the place of counting
       // arrivals — see `tailCoversRange`.
       const invalid = result.truncated
-        || !tailCoversRange(events, since, result.watermark, result.rawEvents);
+        || !tailCoversRange(events, validationSince, result.watermark, result.rawEvents);
       if (invalid) {
         this.invalidateBaseline(lane);
         throw new Error("replay_prefix_invalid");

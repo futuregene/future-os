@@ -99,6 +99,31 @@ describe("fetchRunReplay", () => {
     expect(replay.events[1]!.data).toContain("\"content_refs\"");
   });
 
+  it("accepts a bounded first paint that starts inside an in-flight run", async () => {
+    request.mockResolvedValue({
+      events: [
+        wireEvent("text_chunk", { text: "latest " }, 100),
+        wireEvent("text_chunk", { text: "reply" }, 101),
+      ],
+      watermark: 101,
+      startIdx: 100,
+    });
+
+    const replay = await fetchRunReplay({
+      desktopId: "desktop_a",
+      runId: "run_1",
+      sessionId: "sess_1",
+      sinceIdx: -1,
+    });
+
+    // The host skipped the run's head by design: the client keeps the proven
+    // tail and does not claim an index-0 prefix it never received.
+    expect(replay.events.map(event => event.idx)).toEqual([100, 101]);
+    expect(replay.startIdx).toBe(100);
+    expect(replay.completePrefix).toBe(false);
+    expect(replay.watermark).toBe(101);
+  });
+
   it("asks for nothing when a page has no oversized or referenced body", async () => {
     request.mockResolvedValue(replayPage([
       wireEvent("agent_start", { started_at_ms: 1_700_000_000_000 }, 0),
