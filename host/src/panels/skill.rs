@@ -101,6 +101,16 @@ mod tests {
         assert!(SKILL_MD.contains("futurepanel:visibilitychange"));
         assert!(SKILL_MD.contains("One event loop"));
         assert!(SKILL_MD.contains("openDb: (name?: string)"));
+        assert!(SKILL_MD.contains("## Saving state between runs"));
+        assert!(SKILL_MD.contains("## Changing an existing panel"));
+        assert!(SKILL_MD.contains("export `dispose()`"));
+        assert!(SKILL_MD.contains("git log --oneline -10"));
+        assert!(SKILL_MD.contains("never amend, squash or rebase"));
+        assert!(SKILL_MD.contains("data-theme=\"dark\"` and `\"light\""));
+        // The scheduled-job feature this used to point at does not exist.
+        assert!(!SKILL_MD.contains("scheduled job"));
+        assert!(SKILL_MD.contains("future panel api <id> /overview"));
+        assert!(SKILL_MD.contains("## Reading a panel's data from another conversation"));
     }
 
     #[test]

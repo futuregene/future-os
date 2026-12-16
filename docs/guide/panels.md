@@ -152,6 +152,10 @@ are served by one Node event loop, so synchronous work inside a request (a big
 parse, a synchronous SQLite scan) stalls every other panel's requests too; keep
 it under ~50 ms and move heavier work to warm-up, a subprocess, or a worker.
 
+A backend may export `dispose()` to release module-level resources (timers,
+watchers). The runtime calls it when `server.ts` is rewritten and re-imported
+or when the panel is unloaded (deleted).
+
 Limits: 32 MiB request body, standard library only, one process.
 
 **Unloading.** `POST /__panels/unload {panel}` (control plane) drops one
@@ -181,6 +185,12 @@ answers in ~20 ms by reading GPU details from `ioreg` and letting the slow
 `system_profiler` refresh in the background; `token-usage` runs one 30-day
 SQLite scan at import (single-flight, shared with the first `/overview`) and
 derives every range from it, cached in the route and in `localStorage`.
+
+**Page state does not survive a restart.** The panel page's origin is
+`http://127.0.0.1:<port>` and the port is ephemeral, so `localStorage` is a
+fresh store on every service start (and shared by every panel while the service
+runs). Keep durable user data in the panel's `data/` directory through the
+backend; `localStorage` is only a short-lived cache keyed with the panel id.
 
 ## The settings switch
 
@@ -216,6 +226,8 @@ future panel list [--json]                 every panel, state, whether the servi
 future panel new <id> --title "…"          scaffold (panel.json + page + server.ts stub)
 future panel check [<id>…] [--json]        manifest → entry HTTP → backend import → health, with ms latencies
 future panel open <id> [--theme dark]      start/reuse the service, print a tokenised URL
+future panel api <id> [<path>] [--method M] [--data JSON] [--raw]
+                                           read a panel backend's data (empty path = routes)
 future panel pin|unpin <id>                top of the desktop list
 future panel rm <id> --yes                 remove the directory + data/, workspace, conversations, panel tasks
 future panel serve [--port N]              the runtime in the foreground
@@ -247,13 +259,26 @@ it.
   stopping it — every other open panel keeps its session — deletes tasks,
   thread trees, the workspace row, the directory, and forgets its pin/order
   state).
-- The list: search over id/title/description, pinned section first, then by last
+- First-run guides: the first visit to the panel list shows a five-step tour
+  (add a panel, pin, rename and describe, delete, reorder); the first time a
+  panel is opened a four-step tour shows clicking Modify, picking an element,
+  pasting a screenshot and sending — the element step opens the modify box
+  automatically. The overlay only intercepts its own buttons, so the page stays
+  usable, and Esc or Skip closes it. Each tour is remembered in `localStorage`
+  (`future.panels.guide.list` / `future.panels.guide.panel`) and can be
+  reopened from the `?` button on the list header and the panel toolbar.
   opened, then by title. Cards are a fixed width so three panels read as three
-  cards; each carries the icon, title, description and a "backend" mark, and a
-  broken panel says why instead of disappearing. Pressing and holding a card
-  (past a small movement threshold) drags it: drop within a section to reorder,
-  across the boundary to pin or unpin; dragging is disabled while a search
-  narrows the list. Cards have no Modify button.
+  cards; each carries the icon, title and description, and a broken panel says
+  why instead of disappearing. Pressing and holding a card (past a small
+  movement threshold) drags it: drop within a section to reorder, across the
+  boundary to pin or unpin; dragging is disabled while a search narrows the
+  list. Cards have no Modify button.
+- Rename / description: hovering a card shows a pencil beside the pin and delete
+  buttons; clicking it opens a name and description form in place (Escape or
+  Cancel leaves, an empty name is rejected). Saving rewrites `title` and
+  `description` in `panel.json` (other fields kept verbatim, the manifest
+  re-validated) and commits `Update panel name and description` in the panel
+  repository; the list updates on refresh.
 - The list starts with a **Create panel** card (dashed border, first in the
   card area), which opens a new chat with the request prefilled
   (`Create a panel that: ` / `请创建面板实现功能：`). Searching narrows the list to
@@ -350,6 +375,26 @@ The one thing this does not do is isolate panels **from each other** at the OS
 level: they share a process, so a panel that calls `process.exit()` takes the
 service down for everyone until the supervisor restarts it. That restart is
 automatic; a panel that keeps crashing is visible in the list and the log.
+
+## Reading a panel's data from another conversation
+
+A panel's data is also useful outside the panel page: a panel exposing a
+production problem can be inspected from any conversation. `future panel api`
+reaches the same API the page uses — it starts or reuses the service, mints
+its own session and prints the body (JSON pretty-printed):
+
+```bash
+future panel api future-server            # health: lists the routes the backend exposes
+future panel api future-server /overview  # GET /p/future-server/api/overview
+future panel api token-usage '/overview?range=7d'
+future panel api <id> /refresh --method POST --data '{"force":true}'
+```
+
+`--raw` keeps the response body verbatim; a non-2xx status exits non-zero with
+the status and body. `future panel api` is read-only in spirit — it hands an
+agent the numbers, not a reason to edit the panel. Panels without a backend
+(no `server.ts`) have no API; their data files live under
+`~/.future/panels/<id>/data/` and can be read directly.
 
 ## Debugging
 

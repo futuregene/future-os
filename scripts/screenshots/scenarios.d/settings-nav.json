@@ -158,7 +158,7 @@
       ]
     },
     "settings-nav-debug": {
-      "note": "调试组：重置、Fusion、环境。后两项 devOnly，正式构建里整组只剩「重置」；这里用测试构建让三项同时出现，证明分组与顺序。",
+      "note": "调试组：重置、环境（devOnly，正式构建里整组只剩「重置」）；这里用测试构建让两项同时出现，证明分组与顺序。Fusion 属于模型与技能组，排在账号之前。",
       "query": "?fusionSettings=1",
       "lang": "zh-CN",
       "steps": [
@@ -168,7 +168,7 @@
         { "tapText": "设置" },
         { "wait": 2000 },
         {
-          "eval": "(() => { const list = document.querySelector('[role=dialog] nav').firstElementChild; if (list.scrollHeight > list.clientHeight + 1) throw new Error('the nav scrolls: ' + list.scrollHeight + ' of ' + list.clientHeight + ' — a group is below the fold'); const tabs = [...document.querySelectorAll('[role=dialog] nav button')].map(b => (b.textContent || '').trim()).filter(Boolean); const tail = tabs.slice(-3); if (JSON.stringify(tail) !== JSON.stringify(['重置', 'Fusion', '环境'])) throw new Error('debug group is ' + tail.join(' | ')); return JSON.stringify({ tabCount: tabs.length, navClient: list.clientHeight, navScroll: list.scrollHeight }); })()"
+          "eval": "(() => { const list = document.querySelector('[role=dialog] nav').firstElementChild; if (list.scrollHeight > list.clientHeight + 1) throw new Error('the nav scrolls: ' + list.scrollHeight + ' of ' + list.clientHeight + ' — a group is below the fold'); const tabs = [...document.querySelectorAll('[role=dialog] nav button')].map(b => (b.textContent || '').trim()).filter(Boolean); const tail = tabs.slice(-2); if (JSON.stringify(tail) !== JSON.stringify(['重置', '环境'])) throw new Error('debug group is ' + tail.join(' | ')); const fusionAt = tabs.indexOf('Fusion'); const accountAt = tabs.indexOf('账号'); if (fusionAt < 0 || accountAt < 0 || fusionAt > accountAt) throw new Error('Fusion is not in the models group: ' + tabs.join(' | ')); return JSON.stringify({ tabCount: tabs.length, navClient: list.clientHeight, navScroll: list.scrollHeight }); })()"
         },
         {
           "eval": "(() => { const b = [...document.querySelectorAll('[role=dialog] nav button')].find(x => (x.textContent || '').trim() === '重置'); b.click(); })()"

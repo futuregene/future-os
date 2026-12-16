@@ -1540,11 +1540,13 @@ async fn a_panel_past_its_configured_deadline_stops_the_participants_it_waits_fo
     fx.capture_snapshot(&run);
     fx.script_handshake(&run, "db-1");
     fx.script_whole_run();
-    // The panel clock starts before its workers create their child sessions.
-    // Keep a slow setup in the fixture: with the old one-second budget this
-    // reproduces the Windows failure on every host, before any prompt is sent.
-    fx.agent
-        .delay_command("new_session", Duration::from_millis(1200));
+    // The panel clock starts before its workers create their child sessions,
+    // and a slow runner (Windows CI handshakes per RPC) can spend a fixed
+    // budget entirely on that setup, stopping every participant before it is
+    // asked anything — the failure mode `HeldBudget` exists for. Hold the
+    // configured budget and release it once every participant's analysis prompt
+    // is in flight, so the deadline arrives mid-prompt whatever the runner.
+    let budget = super::resilience::hold_panel_budget(&run.id);
     // Only the analysis prompts need to outlive the deadline. Delaying the
     // preflight and synthesis prompts adds suite time without changing the arm.
     fx.agent.delay_prompt_containing(
@@ -1555,7 +1557,17 @@ async fn a_panel_past_its_configured_deadline_stops_the_participants_it_waits_fo
 
     let deadline = Instant::now() + Duration::from_secs(120);
     let mut last = String::new();
+    let mut released = false;
     while Instant::now() < deadline {
+        if !released
+            && fx
+                .agent
+                .delayed_prompts_containing(super::fixture::FusionFixture::ANALYSIS_PROMPT)
+                >= 3
+        {
+            budget.release();
+            released = true;
+        }
         let row = fx.store.get(&run.id).expect("the run row");
         last = format!(
             "status={} phase={} error={:?}",
@@ -1567,6 +1579,10 @@ async fn a_panel_past_its_configured_deadline_stops_the_participants_it_waits_fo
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     let row = fx.store.get(&run.id).expect("the run row");
+    assert!(
+        released,
+        "every participant's analysis prompt must reach the Agent before the deadline: {last}"
+    );
 
     stop.store(true, Ordering::Release);
     handle

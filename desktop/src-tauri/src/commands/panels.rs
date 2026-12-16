@@ -35,6 +35,20 @@ pub async fn panels_move(id: String, pinned: bool, index: usize) -> Result<(), A
         .map_err(AppError::from)
 }
 
+/// Edit a panel's display name and description in its `panel.json`.
+#[tauri::command]
+pub async fn panels_update_meta(
+    id: String,
+    title: String,
+    description: Option<String>,
+) -> Result<(), AppError> {
+    blocking(move || {
+        future_host::panels::update_meta(&id, &title, description.as_deref()).map(|_| ())
+    })
+    .await?
+    .map_err(AppError::from)
+}
+
 #[tauri::command]
 pub async fn panels_restart() -> Result<future_host::panels::server::ServerInfo, AppError> {
     blocking(future_host::panels::server::restart)

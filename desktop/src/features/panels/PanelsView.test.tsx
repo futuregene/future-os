@@ -6,6 +6,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import i18n from "../../i18n";
 import { ShortcutHost } from "../keyboard/ShortcutHost";
+import { PANEL_MODIFY_GUIDE_KEY, PANELS_LIST_GUIDE_KEY } from "./panelsGuideState";
 import { PanelsView } from "./PanelsView";
 
 /**
@@ -60,6 +61,10 @@ beforeEach(async () => {
   deleteTempAttachment.mockClear();
   readNativeClipboardImage.mockReset().mockResolvedValue(null);
   window.localStorage.clear();
+  // The first-run tours have their own describe block; every other test starts
+  // with them already seen so they do not appear over the UI under test.
+  window.localStorage.setItem(PANELS_LIST_GUIDE_KEY, "1");
+  window.localStorage.setItem(PANEL_MODIFY_GUIDE_KEY, "1");
   document.elementFromPoint = vi.fn(() => null);
   windowApi.isFullscreen.mockReset().mockResolvedValue(false);
   windowApi.setFullscreen.mockReset().mockResolvedValue(undefined);
@@ -185,18 +190,22 @@ function buttonByText(root: HTMLElement, label: string): HTMLButtonElement {
 }
 
 /** jsdom has no layout: give a card a 100px wide box so before/after can be asked. */
-function cardBox(element: HTMLElement, left = 0, width = 100) {
-  element.getBoundingClientRect = () => ({
+function rectOf(left: number, top: number, width: number, height: number): DOMRect {
+  return {
     x: left,
-    y: 0,
-    top: 0,
+    y: top,
+    top,
     left,
     right: left + width,
-    bottom: 100,
-    height: 100,
+    bottom: top + height,
+    height,
     width,
     toJSON: () => ({}),
-  }) as DOMRect;
+  } as DOMRect;
+}
+
+function cardBox(element: HTMLElement, left = 0, width = 100) {
+  element.getBoundingClientRect = () => rectOf(left, 0, width, 100);
 }
 
 function pointerEvent(type: string, x = 0, y = 0) {
@@ -218,20 +227,23 @@ async function fire(element: EventTarget, event: Event) {
 async function drag(source: HTMLElement, over: HTMLElement, x: number, y = 50) {
   const hit = vi.spyOn(document, "elementFromPoint").mockReturnValue(over);
   await fire(source, pointerEvent("pointerdown", 0, 50));
+  // The first move lifts the card and freezes the layout; the second resolves
+  // the drop target against it.
+  await fire(window, pointerEvent("pointermove", x, y));
   await fire(window, pointerEvent("pointermove", x, y));
   await fire(window, pointerEvent("pointerup", x, y));
   hit.mockRestore();
 }
 
 describe("panel list", () => {
-  it("renders every panel with its description and backend mark", () => {
+  it("renders every panel with its description and no backend badge", () => {
     view(snapshot(PANELS));
     const text = container.textContent ?? "";
     expect(text).toContain("System monitor");
     expect(text).toContain("Quotes, macro and a watchlist");
     expect(text).toContain("3 panels");
-    // Only the two panels with a `server.ts` carry the badge.
-    expect(text.split("Backend").length - 1).toBe(2);
+    // Whether a panel has a server.ts is not shown on the card.
+    expect(text).not.toContain("Backend");
   });
 
   it("names the reason a broken panel is broken instead of dropping it", () => {
@@ -342,6 +354,88 @@ describe("drag and drop", () => {
     expect(invokeCommand).toHaveBeenCalledWith("panels_move", { id: "trade-os", pinned: false, index: 1 });
   });
 
+  it("opens a gap before the target card while dragging and closes it after release", async () => {
+    view(snapshot(PANELS));
+    const source = card("Nebula");
+    const target = card("Trade OS");
+    cardBox(target, 0, 100);
+    const hit = vi.spyOn(document, "elementFromPoint").mockReturnValue(target);
+    const cardIds = () => [...container.querySelectorAll<HTMLElement>("[data-testid='panel-card']")]
+      .map(element => element.getAttribute("data-panel-card-id"));
+    expect(cardIds()).toEqual(["system-monitor", "trade-os", "nebula"]);
+
+    await fire(source, pointerEvent("pointerdown", 0, 50));
+    await fire(window, pointerEvent("pointermove", 10, 50));
+    await fire(window, pointerEvent("pointermove", 10, 50));
+    // Dragged before Trade OS: the dragged card previews in the gap and Trade OS
+    // moves back to make room.
+    expect(cardIds()).toEqual(["system-monitor", "nebula", "trade-os"]);
+    expect(container.querySelector("[data-panel-card-id=\"nebula\"]")?.getAttribute("data-dragging")).toBe("true");
+
+    await fire(window, pointerEvent("pointermove", 90, 50));
+    // Dropped after it again: preview returns to the original order.
+    expect(cardIds()).toEqual(["system-monitor", "trade-os", "nebula"]);
+
+    await fire(window, pointerEvent("pointerup", 90, 50));
+    hit.mockRestore();
+    expect(invokeCommand).toHaveBeenCalledWith("panels_move", { id: "nebula", pinned: false, index: 1 });
+  });
+
+  it("closes the old slot in the original group while previewing a cross-group drop", async () => {
+    view(snapshot(PANELS));
+    const source = card("Nebula");
+    const target = card("System monitor");
+    cardBox(target, 0, 100);
+    const hit = vi.spyOn(document, "elementFromPoint").mockReturnValue(target);
+    const idsIn = (testId: string) => [...container.querySelectorAll<HTMLElement>(`[data-testid='${testId}'] [data-testid='panel-card']`)]
+      .map(element => element.getAttribute("data-panel-card-id"));
+
+    await fire(source, pointerEvent("pointerdown", 0, 50));
+    await fire(window, pointerEvent("pointermove", 90, 50));
+    await fire(window, pointerEvent("pointermove", 90, 50));
+    expect(idsIn("panel-section-pinned")).toEqual(["system-monitor", "nebula"]);
+    expect(idsIn("panel-section-rest")).toEqual(["trade-os"]);
+
+    await fire(window, pointerEvent("pointerup", 90, 50));
+    hit.mockRestore();
+    expect(invokeCommand).toHaveBeenCalledWith("panels_move", { id: "nebula", pinned: true, index: 1 });
+  });
+
+  it("lifts the dragged card into a floating ghost that follows the pointer", async () => {
+    view(snapshot(PANELS));
+    const source = card("Trade OS");
+    const target = card("Nebula");
+    cardBox(target, 0, 100);
+    const hit = vi.spyOn(document, "elementFromPoint").mockReturnValue(target);
+    await fire(source, pointerEvent("pointerdown", 0, 50));
+    await fire(window, pointerEvent("pointermove", 90, 50));
+    await fire(window, pointerEvent("pointermove", 90, 50));
+    const ghost = container.querySelector<HTMLElement>("[data-testid='panel-drag-ghost']");
+    expect(ghost).not.toBeNull();
+    expect(ghost?.textContent).toContain("Trade OS");
+    expect(ghost?.className).toContain("shadow-2xl");
+    expect(source.getAttribute("data-dragging")).toBe("true");
+    expect(source.className).toContain("opacity-40");
+    await fire(window, pointerEvent("pointermove", 120, 70));
+    expect(ghost?.style.transform).toContain("120px");
+    expect(ghost?.style.transform).toContain("70px");
+    expect(ghost?.style.transform).toContain("rotate(");
+    await fire(window, pointerEvent("pointerup", 120, 70));
+    expect(container.querySelector("[data-testid='panel-drag-ghost']")).toBeNull();
+    expect(source.getAttribute("data-dragging")).toBeNull();
+    hit.mockRestore();
+  });
+
+  it("does not lift a card before the drag threshold is crossed", async () => {
+    view(snapshot(PANELS));
+    const source = card("Trade OS");
+    await fire(source, pointerEvent("pointerdown", 0, 50));
+    await fire(window, pointerEvent("pointermove", 2, 50));
+    expect(container.querySelector("[data-testid='panel-drag-ghost']")).toBeNull();
+    expect(source.getAttribute("data-dragging")).toBeNull();
+    await fire(window, pointerEvent("pointercancel", 2, 50));
+  });
+
   it("pins a card dragged onto the pinned section", async () => {
     view(snapshot(PANELS));
     const source = card("Trade OS");
@@ -363,16 +457,70 @@ describe("drag and drop", () => {
   it("offers a drop zone to pin when nothing is pinned yet", async () => {
     view(snapshot(PANELS.slice(1)));
     const source = card("Trade OS");
-    // The zone only exists while a drag is active, so discover it after the press.
-    const hit = vi.spyOn(document, "elementFromPoint").mockImplementation(() => container.querySelector("[data-testid='panel-pin-dropzone']"));
+    // The zone only exists while a drag is active; its section gets a box so
+    // the drag layout captured at pickup can resolve the pointer over it.
+    const stub = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      if (this.getAttribute("data-pinned-section") === "true")
+        return rectOf(0, 0, 400, 100);
+      return rectOf(0, 0, 0, 0);
+    });
     await fire(source, pointerEvent("pointerdown", 0, 50));
+    await fire(window, pointerEvent("pointermove", 20, 50));
     await fire(window, pointerEvent("pointermove", 20, 50));
     const zone = container.querySelector<HTMLElement>("[data-testid='panel-pin-dropzone']");
     expect(zone).not.toBeNull();
     await fire(window, pointerEvent("pointermove", 30, 50));
     await fire(window, pointerEvent("pointerup", 30, 50));
-    hit.mockRestore();
+    stub.mockRestore();
     expect(invokeCommand).toHaveBeenCalledWith("panels_move", { id: "trade-os", pinned: true, index: 0 });
+  });
+
+  it("resolves the drop target from the layout captured at pickup, not the moving preview", async () => {
+    view(snapshot(PANELS));
+    const source = card("Nebula");
+    const target = card("Trade OS");
+    cardBox(target, 0, 100);
+    const hit = vi.spyOn(document, "elementFromPoint");
+    const cardIds = () => [...container.querySelectorAll<HTMLElement>("[data-testid='panel-card']")]
+      .map(element => element.getAttribute("data-panel-card-id"));
+
+    await fire(source, pointerEvent("pointerdown", 0, 50));
+    await fire(window, pointerEvent("pointermove", 10, 50));
+    await fire(window, pointerEvent("pointermove", 10, 50));
+    expect(cardIds()).toEqual(["system-monitor", "nebula", "trade-os"]);
+
+    // The preview now puts Nebula under the pointer; a live hit-test would
+    // report Nebula and flip the target back and forth on every move.
+    hit.mockReturnValue(card("Nebula"));
+    await fire(window, pointerEvent("pointermove", 10, 50));
+    await fire(window, pointerEvent("pointermove", 12, 50));
+    expect(cardIds()).toEqual(["system-monitor", "nebula", "trade-os"]);
+    expect(hit).not.toHaveBeenCalled();
+
+    await fire(window, pointerEvent("pointerup", 12, 50));
+    hit.mockRestore();
+    expect(invokeCommand).toHaveBeenCalledWith("panels_move", { id: "nebula", pinned: false, index: 0 });
+  });
+
+  it("keeps the side of the target stable while the pointer rests near its midpoint", async () => {
+    view(snapshot(PANELS));
+    const source = card("Nebula");
+    const target = card("Trade OS");
+    cardBox(target, 0, 200);
+    const cardIds = () => [...container.querySelectorAll<HTMLElement>("[data-testid='panel-card']")]
+      .map(element => element.getAttribute("data-panel-card-id"));
+
+    await fire(source, pointerEvent("pointerdown", 0, 50));
+    await fire(window, pointerEvent("pointermove", 98, 50));
+    await fire(window, pointerEvent("pointermove", 98, 50));
+    expect(cardIds()).toEqual(["system-monitor", "nebula", "trade-os"]);
+    await fire(window, pointerEvent("pointermove", 102, 50));
+    await fire(window, pointerEvent("pointermove", 97, 50));
+    // Still on the left side of the centre: no bounced preview.
+    expect(cardIds()).toEqual(["system-monitor", "nebula", "trade-os"]);
+    await fire(window, pointerEvent("pointermove", 130, 50));
+    expect(cardIds()).toEqual(["system-monitor", "trade-os", "nebula"]);
+    await fire(window, pointerEvent("pointercancel", 130, 50));
   });
 
   it("does not start a drag while a search narrows the list", async () => {
@@ -468,6 +616,26 @@ describe("opening a panel", () => {
     expect(panelFrame()).toBe(first);
     expect(panelFrame().closest("section")!.getAttribute("aria-label")).toBe("System monitor");
     expect(invokeCommand.mock.calls.filter(([command]) => command === "panels_open")).toHaveLength(2);
+  });
+
+  it("drops a removed panel's kept-alive frame so its slot is free again", async () => {
+    view(snapshot(PANELS));
+    await click(openButton("System monitor"));
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const kept = panelFrame();
+    await press("ArrowRight");
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(container.contains(kept)).toBe(true);
+
+    view(snapshot(PANELS.filter(entry => entry.id !== "system-monitor")));
+    expect(container.contains(kept)).toBe(false);
+    expect(container.textContent).not.toContain("System monitor");
   });
 
   it("goes fullscreen over the window, keeping the same document", async () => {
@@ -924,6 +1092,89 @@ describe("remembering the view", () => {
     expect(invokeCommand).toHaveBeenCalledWith("panels_open", { id: "system-monitor", theme: "dark" });
   });
 
+  it("edits a panel's name and description inline from the card", async () => {
+    const onReload = vi.fn();
+    view(snapshot(PANELS), { onReload });
+    await click(container.querySelector<HTMLButtonElement>("[data-panel-edit='trade-os']")!);
+    const form = container.querySelector<HTMLFormElement>("[data-panel-edit-form]")!;
+    expect(form.getAttribute("data-panel-edit-form")).toBe("trade-os");
+    expect(container.querySelector("[data-panel-card-id='trade-os']")?.getAttribute("data-editing")).toBe("true");
+    const name = form.querySelector<HTMLInputElement>("input")!;
+    const description = form.querySelector<HTMLTextAreaElement>("textarea")!;
+    expect(name.value).toBe("Trade OS");
+    expect(description.value).toBe("Quotes, macro and a watchlist");
+    act(() => {
+      const setInput = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+      setInput.call(name, "  Market board  ");
+      name.dispatchEvent(new Event("input", { bubbles: true }));
+      const setArea = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
+      setArea.call(description, "  New description ");
+      description.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await click(buttonByText(form, "Save"));
+    expect(invokeCommand).toHaveBeenCalledWith("panels_update_meta", {
+      id: "trade-os",
+      title: "Market board",
+      description: "New description",
+    });
+    expect(onReload).toHaveBeenCalled();
+    expect(container.querySelector("[data-panel-edit-form]")).toBeNull();
+  });
+
+  it("clears the description when it is emptied and rejects an empty name", async () => {
+    view(snapshot(PANELS));
+    await click(container.querySelector<HTMLButtonElement>("[data-panel-edit='trade-os']")!);
+    const form = () => container.querySelector<HTMLFormElement>("[data-panel-edit-form]")!;
+    const setInput = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    const setArea = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
+    act(() => {
+      const name = form().querySelector<HTMLInputElement>("input")!;
+      setInput.call(name, "   ");
+      name.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await click(buttonByText(form(), "Save"));
+    expect(form().textContent).toContain("Name cannot be empty");
+    expect(invokeCommand).not.toHaveBeenCalledWith("panels_update_meta", expect.anything());
+
+    act(() => {
+      const name = form().querySelector<HTMLInputElement>("input")!;
+      const description = form().querySelector<HTMLTextAreaElement>("textarea")!;
+      setInput.call(name, "Trade OS");
+      name.dispatchEvent(new Event("input", { bubbles: true }));
+      setArea.call(description, "");
+      description.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await click(buttonByText(form(), "Save"));
+    expect(invokeCommand).toHaveBeenCalledWith("panels_update_meta", {
+      id: "trade-os",
+      title: "Trade OS",
+      description: null,
+    });
+  });
+
+  it("keeps the edit form open with the failure when saving fails", async () => {
+    invokeCommand.mockImplementation(async (command) => {
+      if (command === "panels_update_meta")
+        throw new Error("panel.json is read-only");
+      return undefined;
+    });
+    view(snapshot(PANELS));
+    await click(container.querySelector<HTMLButtonElement>("[data-panel-edit='trade-os']")!);
+    await click(buttonByText(container.querySelector<HTMLFormElement>("[data-panel-edit-form]")!, "Save"));
+    expect(container.querySelector("[data-panel-edit-form]")?.textContent).toContain("panel.json is read-only");
+  });
+
+  it("cancels an inline edit with Escape and never opens the panel from the form", async () => {
+    view(snapshot(PANELS));
+    await click(container.querySelector<HTMLButtonElement>("[data-panel-edit='trade-os']")!);
+    const form = container.querySelector<HTMLFormElement>("[data-panel-edit-form]")!;
+    act(() => {
+      form.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    expect(container.querySelector("[data-panel-edit-form]")).toBeNull();
+    expect(invokeCommand).not.toHaveBeenCalledWith("panels_open", expect.anything());
+  });
+
   it("asks before deleting a panel and removes it when confirmed", async () => {
     const onReload = vi.fn();
     view(snapshot(PANELS), { onReload });
@@ -1033,5 +1284,105 @@ describe("live panel updates", () => {
     });
     expect(frame).toBeTruthy();
     expect(invokeCommand.mock.calls.filter(([command]) => command === "panels_open")).toHaveLength(1);
+  });
+});
+
+describe("first-run guides", () => {
+  function guide() {
+    return document.querySelector<HTMLElement>("[data-testid='panels-guide']");
+  }
+
+  async function waitForGuide() {
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    return guide();
+  }
+
+  async function next() {
+    await click(document.querySelector<HTMLElement>("[data-testid='panels-guide-next']")!);
+  }
+
+  it("walks through the list once: add, pin, rename, delete and reorder", async () => {
+    window.localStorage.removeItem(PANELS_LIST_GUIDE_KEY);
+    view(snapshot(PANELS));
+    const first = await waitForGuide();
+    expect(first).not.toBeNull();
+    expect(first!.textContent).toContain("1 / 5");
+    expect(first!.textContent).toContain("Add a panel");
+    // The hover-only action buttons stay visible while the tour points at them.
+    expect(card("Trade OS").querySelector("[data-panel-pin]")!.className).toContain("opacity-100");
+
+    await next();
+    expect(guide()!.getAttribute("data-guide-step")).toBe("1");
+    expect(guide()!.textContent).toContain("Pin a panel");
+    await next();
+    expect(guide()!.textContent).toContain("Rename or describe");
+    await next();
+    expect(guide()!.textContent).toContain("Delete a panel");
+    await next();
+    expect(guide()!.textContent).toContain("Reorder panels");
+    expect(guide()!.textContent).toContain("5 / 5");
+
+    await next();
+    expect(guide()).toBeNull();
+    expect(window.localStorage.getItem(PANELS_LIST_GUIDE_KEY)).toBe("1");
+
+    // Reopened from the header button; Skip closes it again.
+    await click(container.querySelector<HTMLElement>("[data-testid='panels-guide-open']")!);
+    expect(guide()!.getAttribute("data-guide-step")).toBe("0");
+    await click(document.querySelector<HTMLElement>("[data-testid='panels-guide-skip']")!);
+    expect(guide()).toBeNull();
+  });
+
+  it("shows only the add step when there are no panels yet", async () => {
+    window.localStorage.removeItem(PANELS_LIST_GUIDE_KEY);
+    view(snapshot([]));
+    const first = await waitForGuide();
+    expect(first).not.toBeNull();
+    expect(first!.textContent).toContain("1 / 1");
+    expect(first!.textContent).toContain("Add a panel");
+    await next();
+    expect(guide()).toBeNull();
+  });
+
+  it("walks through changing a panel and opens the modify box for the element step", async () => {
+    window.localStorage.removeItem(PANEL_MODIFY_GUIDE_KEY);
+    view(snapshot(PANELS));
+    await click(openButton("System monitor"));
+    const first = await waitForGuide();
+    expect(first).not.toBeNull();
+    expect(first!.textContent).toContain("1 / 4");
+    expect(first!.textContent).toContain("Change this panel");
+    expect(container.querySelector("[data-testid='panel-modify-panel']")).toBeNull();
+
+    await next();
+    expect(guide()!.getAttribute("data-guide-step")).toBe("1");
+    expect(guide()!.textContent).toContain("Pick an element");
+    expect(container.querySelector("[data-testid='panel-modify-panel']")).not.toBeNull();
+
+    await next();
+    expect(guide()!.textContent).toContain("Paste a screenshot");
+    await next();
+    expect(guide()!.textContent).toContain("Send the changes");
+    await next();
+    expect(guide()).toBeNull();
+    expect(window.localStorage.getItem(PANEL_MODIFY_GUIDE_KEY)).toBe("1");
+    // Finishing leaves the modify box open so the reader can try it.
+    expect(container.querySelector("[data-testid='panel-modify-panel']")).not.toBeNull();
+  });
+
+  it("closes the modify box it opened when the panel tour is skipped", async () => {
+    window.localStorage.removeItem(PANEL_MODIFY_GUIDE_KEY);
+    view(snapshot(PANELS));
+    await click(openButton("System monitor"));
+    await waitForGuide();
+    await next();
+    expect(container.querySelector("[data-testid='panel-modify-panel']")).not.toBeNull();
+    await click(document.querySelector<HTMLElement>("[data-testid='panels-guide-skip']")!);
+    expect(guide()).toBeNull();
+    expect(container.querySelector("[data-testid='panel-modify-panel']")).toBeNull();
+    expect(window.localStorage.getItem(PANEL_MODIFY_GUIDE_KEY)).toBe("1");
   });
 });

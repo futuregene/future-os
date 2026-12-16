@@ -1,5 +1,5 @@
 ---
-version: 1.7.0
+version: 1.9.1
 name: future-panel
 description: >
   Create or change a FutureOS panel: a small local app made of HTML/JS plus an
@@ -28,6 +28,14 @@ TypeScript runtime. If the feature is off (the entry is missing and
 `future panel list` shows no panels), tell the user to enable it there — do not
 write panel files the desktop will not show.
 
+**Discover the CLI instead of memorising it.** The `future panel` command is the
+single source of truth for what you can do: run `future panel --help` to see
+every command and `future panel <command> --help` for its options before using
+one you are unsure about. This file only spells out the commands that are part
+of the workflow below; it is not a full command reference. If `future panel` is
+unknown to the shell, the installed `future` CLI predates panels — say so rather
+than falling back to editing files by hand.
+
 **Check the runtime before writing a backend.**
 
 ```bash
@@ -54,7 +62,10 @@ for a browser.
 
 0. **If this conversation is already inside a panel's workspace** (`~/.future/panels/<id>`),
    you are modifying that panel: change the files in place, validate, and commit.
-   Do not scaffold a new panel or touch another panel's directory.
+   Do not scaffold a new panel or touch another panel's directory. Start with
+   `git log --oneline -10` in the panel directory: it shows how the panel was
+   built and what was already asked for. Build on that history instead of
+   rewriting what earlier requests settled.
 1. **Understand the panel before writing it.** What data, from where, how often
    refreshed, which language, does it need a backend at all? A panel that only
    draws something needs no `server.ts`.
@@ -89,7 +100,9 @@ for a browser.
    you created or changed with a short message such as
    `panel(<id>): add <what it shows>`. Leave `data/` and `.gitignore` staged as
    they are — `data/` is already ignored. Do not rewrite earlier commits, do not
-   push anywhere, and never commit from outside the panel directory.
+   push anywhere, and never commit from outside the panel directory. Keep the
+   initial `Create panel` commit and every earlier `panel(<id>):` commit as
+   they are — never amend, squash or rebase them; one request, one small commit.
 7. **Hand it over** in one or two sentences: the desktop entry is in the left
    rail, under 定时任务 and above 远程 (面板 / Panels), the panel's title, and
    that editing a file and pressing reload in the panel's own toolbar picks the
@@ -160,6 +173,10 @@ export function health() {
   removed with `future panel rm <id>`. Never write anywhere else.
 - `server.ts` is reloaded when its modification time changes, so a fix needs no
   restart.
+- A backend may export `dispose()` to release module-level resources (timers,
+  watchers). The runtime calls it when `server.ts` is replaced by a newer
+  version or when the panel is deleted/unloaded; an interval that keeps running
+  after the panel is gone is a leak.
 - Only standard library modules. If a job needs a package, do it another way or
   tell the user why that panel is not possible.
 
@@ -187,8 +204,11 @@ Make it fast, in this order:
    the runtime preloads `server.ts` as soon as the panel is opened, before the
    page's first `/api/` call, so import-time work overlaps the page loading.
    For data that is remote, expensive or slow-changing (a database somewhere
-   else, an SSH command, a big query), store it in `data/<name>.db` with a
-   scheduled job and have requests read SQLite only — see **Data sources**.
+   else, an SSH command, a big query), keep the last successful snapshot on
+   disk under `data/` (JSON or SQLite), serve the cached copy immediately and
+   refresh it in the background with single-flight — the starter
+   `future-server` panel does this for SSH + psql, the starter `token-usage`
+   for a large SQLite scan. Requests only read the cache or the local file.
 2. **Warm at import and single-flight.** Start the one expensive read during
    module load and keep its promise; the first request awaits that promise
    instead of starting a second one. If the warm-up is synchronous SQLite work,
@@ -240,10 +260,67 @@ immediately.
   panel is on screen), so `document.hidden` stays false. `window.futurePanel.active`
   is false while the panel is off screen, and the runtime dispatches
   `futurepanel:visibilitychange` (with `detail.active`) when that changes. Pause
-  timers and polling while inactive and refresh once when it becomes active
-  again; a hidden panel that keeps polling wastes work and battery.
+  timers, polling, animation loops and audio (Web Audio / `<audio>`) while
+  inactive, and resume (with one refresh) when it becomes active again; a
+  hidden panel that keeps polling or playing sound wastes work and battery.
+  `requestAnimationFrame` already stops while hidden, `setInterval`,
+  `setTimeout` loops and audio do not.
 - `prefers-reduced-motion` is honoured by the app's own chrome — respect it in
   animation too (drop particle counts or stop the animation).
+
+## Reading a panel's data from another conversation
+
+When the user asks you to look at a panel's data (for example to diagnose a
+problem the panel is surfacing in another system — not to change the panel),
+read it through the panel's own API instead of guessing from files:
+
+```bash
+future panel api <id>              # health + the list of routes the backend exposes
+future panel api <id> /overview    # GET /p/<id>/api/overview (JSON pretty-printed)
+future panel api <id> '/x?range=7d'
+future panel api <id> /refresh --method POST --data '{"force":true}'
+```
+
+`future panel api` starts or reuses the shared service, mints its own session
+and prints the body; it never needs the desktop or a token. Check the panel's
+`server.ts` when you want to know what a route returns or which query
+parameters it takes. A panel without a backend has no API: read its files under
+`~/.future/panels/<id>/data/` directly (SQLite via the `sqlite3` CLI if
+needed). Keep this read-only: do not edit panel files when the task is only to
+inspect its data, and report the numbers with their timestamps (many panels
+cache or snapshot, so say how fresh the data is).
+
+## Saving state between runs
+
+The panel page lives at `http://127.0.0.1:<ephemeral>/p/<id>/` and the port
+changes every time the service starts, so `localStorage` is keyed by a
+different origin on every launch: it survives navigation, not a restart — and
+while the app is running every panel shares that origin. Never keep user data
+there. A high score, a saved board, a chosen setting belongs in the panel's
+own `data/` directory through the backend (temporary file + rename, like the
+`minesweeper` starter's `data/scores.json`); `localStorage` is only for a
+short-lived cache of the current run, with keys prefixed by the panel id.
+
+## Changing an existing panel (visual work included)
+
+Visual requests are the most common ones and the easiest to overdo. History of
+real panels shows the usual waste: a whole-theme rewrite that had to be
+reverted commit by commit, the same card moved three times, one gauge value
+resized twice.
+
+- Put the palette, radii, spacing and type scale in `:root` custom properties
+  at the top of `style.css`, and the card grid in one place. A theme change is
+  then a small block that can be removed in one revert; never swap the whole
+  stylesheet for a "style pass".
+- Do exactly what the comment asks, on the element it names. Do not restyle or
+  move unrelated cards in the same commit; a one-line request is a one-line
+  change.
+- Check both `data-theme="dark"` and `"light"` after any visual change, and keep
+  numbers, units and labels readable — a prettier card that hides the data is
+  a regression.
+- After every change (visual or not) run `future panel check <id>` and keep the
+  latency it prints within the **Open speed** budget; a CSS-only edit should
+  not slow the backend down, and a visual rewrite often silently does.
 
 ## Requests from the Modify composer
 
@@ -302,6 +379,12 @@ disk/network cards) and `token-usage` (reads a local SQLite file through
   hammer the database.
 - **The network**: only from the backend (`fetch`), never from the panel page,
   and say in the panel where the data comes from. Cache it.
+- **Remote systems** (SSH, a production database, `psql` / an API with a slow
+  query): run it only during a warm-up or a background refresh, never in a
+  request. Write the snapshot to `data/` so a restart still opens with data,
+  return the stale snapshot with its timestamp while refreshing, and show the
+  time of the data on the page. The starter `future-server` panel is the
+  reference.
 
 ## Debugging a panel that does not open
 

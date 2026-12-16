@@ -669,6 +669,10 @@ struct MockAgentState {
     delays: HashMap<String, std::time::Duration>,
     /// Prompt-specific holds, selected by a stable phrase in the message.
     prompt_delays: std::collections::BTreeMap<String, std::time::Duration>,
+    /// Prompts currently held inside a [`MockAgent::delay_prompt_containing`]
+    /// sleep, keyed by the matching needle. A test releases a held panel budget
+    /// once every participant's prompt is in flight, whatever the runner's speed.
+    delayed_prompts: std::collections::BTreeMap<String, usize>,
     /// `get_session_entries` payloads keyed by session id.
     session_entries: HashMap<String, Value>,
     /// Session id → cwd recorded at `new_session` (so `get_state` answers
@@ -885,6 +889,7 @@ impl MockAgent {
         state.scripts.clear();
         state.delays.clear();
         state.prompt_delays.clear();
+        state.delayed_prompts.clear();
     }
 
     /// Hold `command`'s answer for `delay`, so a test can act while the request
@@ -912,6 +917,20 @@ impl MockAgent {
             .unwrap()
             .prompt_delays
             .insert(needle.to_string(), delay);
+    }
+
+    /// How many prompts matching `needle` are currently held inside their
+    /// [`Self::delay_prompt_containing`] sleep. This is the seam for a held
+    /// panel budget: the deadline is released only once the participants it is
+    /// meant to interrupt have their prompts in flight.
+    pub fn delayed_prompts_containing(&self, needle: &str) -> usize {
+        self.state
+            .lock()
+            .unwrap()
+            .delayed_prompts
+            .get(needle)
+            .copied()
+            .unwrap_or(0)
     }
 
     /// Forget the prompt-keyed phase bindings — the answers a role-bound session
@@ -955,6 +974,22 @@ impl MockAgent {
             .rev()
             .find(|request| request.r#type == command)
             .cloned()
+    }
+}
+
+/// Decrements the in-flight counter when a delayed prompt finishes or the
+/// handler is dropped, so a cancelled request cannot leave the count stuck.
+struct DelayedPromptGuard {
+    state: Arc<Mutex<MockAgentState>>,
+    needle: String,
+}
+
+impl Drop for DelayedPromptGuard {
+    fn drop(&mut self) {
+        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        if let Some(count) = state.delayed_prompts.get_mut(&self.needle) {
+            *count = count.saturating_sub(1);
+        }
     }
 }
 
@@ -1348,18 +1383,28 @@ impl future_rpc::proto::future_agent_server::FutureAgent for AgentService {
         // Held *before* the request is served and logged, so the caller is
         // suspended inside the round trip exactly as it would be on a slow
         // Agent — the window a cancellation has to be seen in.
-        let delay = {
-            let state = self.state.lock().unwrap();
-            let prompt_delay = if cmd.r#type == "prompt" {
+        let (delay, _in_flight) = {
+            let mut state = self.state.lock().unwrap();
+            let matched_prompt = if cmd.r#type == "prompt" {
                 state
                     .prompt_delays
                     .iter()
                     .find(|(needle, _)| cmd.message.contains(needle.as_str()))
-                    .map(|(_, delay)| *delay)
+                    .map(|(needle, delay)| (needle.clone(), *delay))
             } else {
                 None
             };
-            prompt_delay.or_else(|| state.delays.get(&cmd.r#type).copied())
+            let in_flight = matched_prompt.as_ref().map(|(needle, _)| {
+                *state.delayed_prompts.entry(needle.clone()).or_default() += 1;
+                DelayedPromptGuard {
+                    state: self.state.clone(),
+                    needle: needle.clone(),
+                }
+            });
+            let delay = matched_prompt
+                .map(|(_, delay)| delay)
+                .or_else(|| state.delays.get(&cmd.r#type).copied());
+            (delay, in_flight)
         };
         if let Some(delay) = delay {
             tokio::time::sleep(delay).await;

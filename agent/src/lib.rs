@@ -5,6 +5,7 @@ pub mod approval_review;
 pub mod auth;
 pub mod cli;
 pub mod compaction;
+pub mod computer_use;
 pub mod config;
 pub mod console;
 pub mod engine;

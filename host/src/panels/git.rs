@@ -75,6 +75,28 @@ pub fn ensure_repo(dir: &Path) -> Result<bool, String> {
     Ok(true)
 }
 
+/// Commit one path in an existing panel repository. Returns `true` when a commit
+/// was created, `false` when the directory is not a repository or the path has
+/// no changes. Callers treat a Git failure as non-fatal.
+pub fn commit_path(dir: &Path, path: &str, message: &str) -> Result<bool, String> {
+    if !is_repo(dir) {
+        return Ok(false);
+    }
+    let add = git(dir, &["add", "--", path])?;
+    if !add.status.success() {
+        return Err(failure("add", &add));
+    }
+    let diff = git(dir, &["diff", "--cached", "--quiet", "--", path])?;
+    if diff.status.success() {
+        return Ok(false);
+    }
+    let commit = git(dir, &["commit", "-q", "-m", message, "--", path])?;
+    if !commit.status.success() {
+        return Err(failure("commit", &commit));
+    }
+    Ok(true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -108,6 +130,14 @@ mod tests {
             !tracked.contains("data/"),
             "panel data is ignored: {tracked}"
         );
+
+        // A later metadata edit commits the changed file only when it changed.
+        std::fs::write(dir.join("index.html"), "<h1>changed</h1>").expect("edit panel");
+        assert!(commit_path(&dir, "index.html", "Update panel").expect("commit"));
+        assert!(!commit_path(&dir, "index.html", "Update panel").expect("no-op"));
+        let log = git(&dir, &["log", "--format=%s"]).expect("git log");
+        let log = String::from_utf8_lossy(&log.stdout);
+        assert!(log.lines().any(|line| line == "Update panel"), "{log}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -9,6 +9,7 @@ pub mod account;
 pub mod archive;
 pub mod auth;
 pub mod browser_tools;
+pub mod computer_use;
 pub mod configure;
 pub mod data;
 pub mod desktop;

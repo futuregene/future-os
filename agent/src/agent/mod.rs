@@ -90,6 +90,10 @@ pub struct StreamContext {
     /// journal entry was fsync'd and a committed event may be emitted.
     pub on_checkpoint: Option<CheckpointCallback>,
     pub compaction_journal: Option<crate::compaction::CompactionJournal>,
+    /// Latest Computer Use screenshot for this run. Screenshots are ephemeral:
+    /// they are attached to the next model request as a synthetic multimodal
+    /// user message and never written into the session journal.
+    pub cua_observation: Arc<crate::computer_use::ObservationSlot>,
 }
 
 impl StreamContext {
@@ -108,6 +112,161 @@ impl StreamContext {
     }
 }
 
+/// Upper bound on how many tool calls in one conflict-free wave run at once.
+/// A model batch larger than this is split into chunks, preserving result order.
+const MAX_PARALLEL_TOOL_CALLS: usize = 8;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ToolResourceAccess {
+    ReadPath(String),
+    WritePath(String),
+}
+
+struct ToolExecutionOutcome {
+    result: String,
+    err_str: Option<String>,
+    tool_name: String,
+    shell_result: Option<future_rpc::shell_result::ShellResult>,
+    duration_ms: u64,
+}
+
+enum ToolSlotOutcome {
+    Finished(ToolExecutionOutcome),
+    Skipped,
+}
+
+type PrepareToolCall = dyn Fn(&str, &serde_json::Value) -> serde_json::Value + Send + Sync;
+
+fn tool_call_resources(
+    tc: &ToolCall,
+    prepare: Option<&PrepareToolCall>,
+) -> Vec<ToolResourceAccess> {
+    let name = tc.function.name.as_str();
+    if !matches!(name, "read" | "write" | "edit") {
+        return Vec::new();
+    }
+    let normalized = match &tc.function.arguments {
+        serde_json::Value::String(raw) => {
+            serde_json::from_str(raw).unwrap_or(serde_json::Value::Null)
+        }
+        other => other.clone(),
+    };
+    let args = match prepare {
+        Some(hook) => hook(name, &normalized),
+        None => normalized,
+    };
+    let Some(path) = args.get("path").and_then(|value| value.as_str()) else {
+        return Vec::new();
+    };
+    if path.is_empty() {
+        return Vec::new();
+    }
+    let cwd = crate::tools::active_tool_workspace();
+    let absolute = crate::sandbox::paths::resolve_against(&cwd, path);
+    // canonicalize_lenient resolves existing symlinks and the nearest existing
+    // ancestor for new files. Lowercasing matches case-insensitive macOS/Windows
+    // filesystems; on Linux it only errs toward serializing names differing in
+    // case, never toward a missed conflict.
+    let key = crate::sandbox::paths::canonicalize_lenient(&absolute)
+        .to_string_lossy()
+        .to_lowercase();
+    if name == "read" {
+        vec![ToolResourceAccess::ReadPath(key)]
+    } else {
+        vec![ToolResourceAccess::WritePath(key)]
+    }
+}
+
+fn resources_conflict(a: &ToolResourceAccess, b: &ToolResourceAccess) -> bool {
+    match (a, b) {
+        (ToolResourceAccess::ReadPath(_), ToolResourceAccess::ReadPath(_)) => false,
+        (
+            ToolResourceAccess::ReadPath(left) | ToolResourceAccess::WritePath(left),
+            ToolResourceAccess::ReadPath(right) | ToolResourceAccess::WritePath(right),
+        ) => left == right,
+    }
+}
+
+/// Plan sequential waves for a model batch. Calls in the same wave never touch
+/// the same resolved path when at least one side is a write; conflicting calls
+/// stay in separate waves in original call order. Non-path tools (notably shell)
+/// have no declared path scope and stay in the latest wave; the model chooses
+/// whether independent shell commands are safe to issue in one batch.
+fn plan_tool_waves(tool_calls: &[ToolCall], prepare: Option<&PrepareToolCall>) -> Vec<Vec<usize>> {
+    let resources: Vec<Vec<ToolResourceAccess>> = tool_calls
+        .iter()
+        .map(|tc| tool_call_resources(tc, prepare))
+        .collect();
+    let mut waves: Vec<(Vec<usize>, Vec<ToolResourceAccess>)> = Vec::new();
+    for (index, access) in resources.into_iter().enumerate() {
+        if access.is_empty() {
+            if let Some((indices, _)) = waves.last_mut() {
+                indices.push(index);
+            } else {
+                waves.push((vec![index], Vec::new()));
+            }
+            continue;
+        }
+        if let Some((indices, wave_resources)) = waves.iter_mut().find(|(_, existing)| {
+            !existing
+                .iter()
+                .any(|left| access.iter().any(|right| resources_conflict(left, right)))
+        }) {
+            indices.push(index);
+            wave_resources.extend(access);
+        } else {
+            waves.push((vec![index], access));
+        }
+    }
+    waves.into_iter().map(|(indices, _)| indices).collect()
+}
+
+fn merge_finalization_error_into_shell_result(
+    shell_result: &mut Option<future_rpc::shell_result::ShellResult>,
+    err_str: Option<&str>,
+) {
+    // Finalization hooks can fail after a successful process. Preserve that
+    // process's exit code while keeping live/history verdicts equal.
+    if let (Some(facts), Some(error)) = (shell_result.as_mut(), err_str) {
+        if !facts.is_error {
+            facts.note = Some(error.chars().take(512).collect());
+        }
+        facts.is_error = true;
+    }
+}
+
+async fn flush_parallel_tool_slots<F>(
+    slots: &mut [Option<ToolSlotOutcome>],
+    next_flush: &mut usize,
+    tool_calls: &[ToolCall],
+    agent: &Loop,
+    messages: &mut Vec<AgentMessage>,
+    on_event: &F,
+    ctx: &StreamContext,
+) -> Result<()>
+where
+    F: Fn(RunEvent) + Send + Sync,
+{
+    while *next_flush < slots.len() {
+        let Some(outcome) = slots[*next_flush].take() else {
+            break;
+        };
+        let index = *next_flush;
+        *next_flush += 1;
+        match outcome {
+            ToolSlotOutcome::Finished(outcome) => {
+                agent
+                    .record_tool_call_outcome(&tool_calls[index], outcome, messages, on_event, ctx)
+                    .await?;
+            }
+            ToolSlotOutcome::Skipped => {
+                agent.push_cancelled_tool_result(&tool_calls[index], messages, ctx);
+            }
+        }
+    }
+    Ok(())
+}
+
 pub struct Loop {
     pub(crate) fusion_context: Option<crate::fusion::ContextScope>,
     pub provider: Arc<dyn LLMProvider>,
@@ -121,7 +280,8 @@ pub struct Loop {
     pub config: crate::types::AgentConfig,
     pub verbose: bool,
     pub session_id: String,
-    /// Enabled explicitly on the run snapshot when shell access is permitted.
+    /// Enables the conflict-aware concurrent executor for batches with
+    /// multiple tool calls. Fusion modes explicitly turn this off.
     pub parallel_tools: bool,
     pub(crate) interrupt_flag: Arc<AtomicBool>,
     pub(crate) tool_review_annotations:
@@ -198,7 +358,7 @@ impl Loop {
             config: crate::types::AgentConfig::default(),
             verbose: false,
             session_id: String::new(),
-            parallel_tools: false,
+            parallel_tools: true,
             interrupt_flag: Arc::new(AtomicBool::new(false)),
             tool_review_annotations: Arc::new(Mutex::new(std::collections::HashMap::new())),
             context_manager: None,
@@ -316,13 +476,25 @@ impl Loop {
     where
         F: Fn(RunEvent) + Send + Sync,
     {
-        // `parallel_tools` and `tools_execution_mode` remain readable only for
-        // historical config compatibility. They never provided real parallel
-        // execution, so the runtime exposes one honest deterministic behavior.
-        // A future parallel executor must return as a new capability together
-        // with explicit same-workspace write-conflict semantics.
-        self.execute_tools_sequential(turn, tool_calls, messages, on_event, ctx)
-            .await
+        // `parallel_tools` enables the conflict-aware concurrent executor. Fusion
+        // modes explicitly disable it because their tool loop owns staged,
+        // single-call delivery semantics. Computer Use calls also force the
+        // sequential path: desktop actions share one mouse/keyboard and one
+        // latest-screenshot coordinate frame, so a batch must execute in order.
+        let has_computer_call = tool_calls.iter().any(|tc| tc.function.name == "computer");
+        if has_computer_call {
+            // Drop the previous frame before this batch runs. If every action
+            // is denied or fails before capturing, the model must not receive
+            // a stale screenshot that looks like the action succeeded.
+            ctx.cua_observation.clear();
+        }
+        if self.parallel_tools && tool_calls.len() > 1 && !has_computer_call {
+            self.execute_tools_parallel(turn, tool_calls, messages, on_event, ctx)
+                .await
+        } else {
+            self.execute_tools_sequential(turn, tool_calls, messages, on_event, ctx)
+                .await
+        }
     }
 
     async fn execute_tools_sequential<F>(
@@ -362,7 +534,7 @@ impl Loop {
                 interrupted = true;
                 break;
             }
-            let ((result, err_str, tool_name), mut shell_result) =
+            let ((result, err_str, tool_name), shell_result) =
                 crate::tools::shell::capture(Self::execute_one_tool_with_context(
                     tc,
                     tools,
@@ -371,137 +543,281 @@ impl Loop {
                     Some(&self.interrupt_flag),
                 ))
                 .await;
-            let duration = start.elapsed().as_millis() as u64;
-            // Finalization hooks can fail after a successful process. Preserve
-            // that process's exit code while keeping live/history verdicts equal.
-            if let (Some(facts), Some(error)) = (&mut shell_result, &err_str) {
-                if !facts.is_error {
-                    facts.note = Some(error.chars().take(512).collect());
-                }
-                facts.is_error = true;
-            }
-
-            if self.verbose {
-                let tag = if tool_name == "read" && result.contains("SKILL.md") {
-                    "[skill]"
-                } else {
-                    "[tool]"
-                };
-                // No manual ANSI colors here: tracing escapes ESC bytes in
-                // message args to literal "\x1b" text, and the file layer must
-                // stay plain. The level label (INFO/ERROR) already colors the
-                // console output.
-                if let Some(ref err) = err_str {
-                    tracing::error!("{} ✗ {:-12} {:6}ms  {}", tag, tool_name, duration, err);
-                } else {
-                    tracing::info!("{} ✓ {:-12} {:6}ms", tag, tool_name, duration);
-                }
-            }
-
-            // Broadcast tool_end — with structured semantics (exit code,
-            // soft-fail, target path) so consumers don't re-parse the output
-            // prose.
-            let mut semantics = if shell_result.is_some() {
-                crate::tools::ToolEndSemantics::default()
-            } else {
-                crate::tools::tool_end_semantics(&tool_name, &tc.function.arguments, &result)
+            let outcome = ToolExecutionOutcome {
+                result,
+                err_str,
+                tool_name,
+                shell_result,
+                duration_ms: start.elapsed().as_millis() as u64,
             };
-            if let Some(facts) = &shell_result {
-                semantics.exit_code = facts.exit_code;
-                semantics.is_soft_fail = facts.is_soft_fail.then_some(true);
-            }
-            semantics.shell_result = shell_result.clone();
-            // Record the real outcome: failed calls carry `is_error: true` so
-            // the phone can render the failure and the model is told the
-            // truth. See `tools::outcome_is_error` for the single verdict.
-            let is_error = crate::tools::outcome_is_error(err_str.as_deref(), &semantics);
-            on_event(RunEvent::ToolExecutionFinished {
-                id: tc.id.clone(),
-                name: tool_name.clone(),
-                output: result.clone(),
-                error: err_str.clone(),
-                exit_code: semantics.exit_code,
-                is_soft_fail: semantics.is_soft_fail,
-                target_path: semantics.target_path,
-                shell_result: shell_result.clone(),
-            });
-
-            ctx.await_durability().await?;
-
-            let tool_args_str = match &tc.function.arguments {
-                serde_json::Value::String(s) => s.clone(),
-                other => serde_json::to_string(other).unwrap_or_default(),
-            };
-            let mut tool_msg = self.new_tool_result(
-                &tc.id,
-                &tc.function.name,
-                &tool_args_str,
-                &result,
-                err_str.as_deref(),
-                is_error,
-            );
-            if let Some(shell_result) = shell_result {
-                tool_msg
-                    .metadata
-                    .get_or_insert_with(serde_json::Map::new)
-                    .insert(
-                        "shell_result".into(),
-                        serde_json::to_value(shell_result).unwrap_or_default(),
-                    );
-            }
-            if let Some(annotation) = self.tool_review_annotations.lock().remove(&tc.id) {
-                tool_msg
-                    .metadata
-                    .get_or_insert_with(serde_json::Map::new)
-                    .insert(
-                        "context_annotations".into(),
-                        serde_json::json!([annotation]),
-                    );
-            }
-            messages.push(tool_msg);
-            if let Some(ref cb) = ctx.on_tool_result {
-                cb(messages.last_mut().unwrap());
-            }
-            if tool_name == "fusion" && err_str.is_none() {
-                ctx.await_durability().await?;
-                crate::fusion::record_delivery(&result)?;
-            }
+            self.record_tool_call_outcome(tc, outcome, messages, on_event, ctx)
+                .await?;
             executed += 1;
         }
 
         // Inject placeholder results for tools that were skipped due to interrupt
         if interrupted {
             for tc in tool_calls.iter().skip(executed) {
-                let cancelled = format!(
-                    "[Tool execution cancelled — {} was skipped due to user interrupt]",
-                    tc.function.name
-                );
-                let tool_args_str = match &tc.function.arguments {
-                    serde_json::Value::String(s) => s.clone(),
-                    other => serde_json::to_string(other).unwrap_or_default(),
-                };
-                // A skipped call is a cancellation, not a tool failure: keep
-                // the synthesized result out of the error verdict (`false`),
-                // exactly as before this recorded real outcomes.
-                messages.push(self.new_tool_result(
-                    &tc.id,
-                    &tc.function.name,
-                    &tool_args_str,
-                    &cancelled,
-                    Some(&cancelled),
-                    false,
-                ));
-                // Persist it like an executed call. The assistant entry holding
-                // these tool calls is already on disk, so an unpersisted result
-                // leaves a call with no result at all: on the next load that
-                // reads as "the process died mid-call", which fences the whole
-                // session for a stop the user asked for.
-                if let Some(ref cb) = ctx.on_tool_result {
-                    cb(messages.last_mut().unwrap());
-                }
+                self.push_cancelled_tool_result(tc, messages, ctx);
             }
         }
         Ok(())
+    }
+
+    async fn execute_tools_parallel<F>(
+        &self,
+        _turn: usize,
+        tool_calls: &[ToolCall],
+        messages: &mut Vec<AgentMessage>,
+        on_event: &F,
+        ctx: &StreamContext,
+    ) -> Result<()>
+    where
+        F: Fn(RunEvent) + Send + Sync,
+    {
+        let n = tool_calls.len();
+        let mut slots: Vec<Option<ToolSlotOutcome>> = (0..n).map(|_| None).collect();
+        let mut next_flush = 0usize;
+        let waves = plan_tool_waves(tool_calls, self.config.prepare_tool_call.as_deref());
+
+        'waves: for wave in waves {
+            if self.is_interrupted() {
+                break;
+            }
+            for chunk in wave.chunks(MAX_PARALLEL_TOOL_CALLS) {
+                if self.is_interrupted() {
+                    break 'waves;
+                }
+                for &index in chunk {
+                    let tc = &tool_calls[index];
+                    on_event(RunEvent::ToolExecutionStarted {
+                        id: tc.id.clone(),
+                        name: tc.function.name.clone(),
+                        arguments: tc.function.arguments.clone(),
+                    });
+                }
+                // Fence the visible intents before any tool in this chunk can
+                // create an external effect, then recheck cancellation.
+                ctx.await_durability().await?;
+                if self.is_interrupted() {
+                    break 'waves;
+                }
+
+                let mut pending = futures::stream::FuturesUnordered::new();
+                for &index in chunk {
+                    let tc = &tool_calls[index];
+                    let start = Instant::now();
+                    pending.push(async move {
+                        let ((result, err_str, tool_name), shell_result) =
+                            crate::tools::shell::capture(Self::execute_one_tool_with_context(
+                                tc,
+                                &self.tools,
+                                &self.config,
+                                Some(ctx),
+                                Some(&self.interrupt_flag),
+                            ))
+                            .await;
+                        let outcome = ToolSlotOutcome::Finished(ToolExecutionOutcome {
+                            result,
+                            err_str,
+                            tool_name,
+                            shell_result,
+                            duration_ms: start.elapsed().as_millis() as u64,
+                        });
+                        (index, outcome)
+                    });
+                }
+                let mut interrupted_during_chunk = false;
+                while let Some((index, outcome)) = futures::StreamExt::next(&mut pending).await {
+                    slots[index] = Some(outcome);
+                    // Flush the completed prefix in original call order as soon
+                    // as possible, so a fast tool persists/finishes visibly
+                    // while a slower peer in the same wave is still running.
+                    flush_parallel_tool_slots(
+                        &mut slots,
+                        &mut next_flush,
+                        tool_calls,
+                        self,
+                        messages,
+                        on_event,
+                        ctx,
+                    )
+                    .await?;
+                    if self.is_interrupted() {
+                        interrupted_during_chunk = true;
+                    }
+                }
+                if interrupted_during_chunk {
+                    break 'waves;
+                }
+            }
+        }
+
+        // Any call that never started is a cancellation placeholder. Slots
+        // already flushed are below `next_flush`; slots still holding a
+        // completed result keep that result and are emitted in original order.
+        for slot in slots.iter_mut().skip(next_flush) {
+            if slot.is_none() {
+                *slot = Some(ToolSlotOutcome::Skipped);
+            }
+        }
+        flush_parallel_tool_slots(
+            &mut slots,
+            &mut next_flush,
+            tool_calls,
+            self,
+            messages,
+            on_event,
+            ctx,
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn record_tool_call_outcome<F>(
+        &self,
+        tc: &ToolCall,
+        mut outcome: ToolExecutionOutcome,
+        messages: &mut Vec<AgentMessage>,
+        on_event: &F,
+        ctx: &StreamContext,
+    ) -> Result<()>
+    where
+        F: Fn(RunEvent) + Send + Sync,
+    {
+        merge_finalization_error_into_shell_result(
+            &mut outcome.shell_result,
+            outcome.err_str.as_deref(),
+        );
+        let ToolExecutionOutcome {
+            result,
+            err_str,
+            tool_name,
+            shell_result,
+            duration_ms: duration,
+        } = outcome;
+
+        if self.verbose {
+            let tag = if tool_name == "read" && result.contains("SKILL.md") {
+                "[skill]"
+            } else {
+                "[tool]"
+            };
+            // No manual ANSI colors here: tracing escapes ESC bytes in
+            // message args to literal "\x1b" text, and the file layer must
+            // stay plain. The level label (INFO/ERROR) already colors the
+            // console output.
+            if let Some(ref err) = err_str {
+                tracing::error!("{} ✗ {:-12} {:6}ms  {}", tag, tool_name, duration, err);
+            } else {
+                tracing::info!("{} ✓ {:-12} {:6}ms", tag, tool_name, duration);
+            }
+        }
+
+        // Broadcast tool_end — with structured semantics (exit code,
+        // soft-fail, target path) so consumers don't re-parse the output
+        // prose.
+        let mut semantics = if shell_result.is_some() {
+            crate::tools::ToolEndSemantics::default()
+        } else {
+            crate::tools::tool_end_semantics(&tool_name, &tc.function.arguments, &result)
+        };
+        if let Some(facts) = &shell_result {
+            semantics.exit_code = facts.exit_code;
+            semantics.is_soft_fail = facts.is_soft_fail.then_some(true);
+        }
+        semantics.shell_result = shell_result.clone();
+        // Record the real outcome: failed calls carry `is_error: true` so
+        // the phone can render the failure and the model is told the
+        // truth. See `tools::outcome_is_error` for the single verdict.
+        let is_error = crate::tools::outcome_is_error(err_str.as_deref(), &semantics);
+        on_event(RunEvent::ToolExecutionFinished {
+            id: tc.id.clone(),
+            name: tool_name.clone(),
+            output: result.clone(),
+            error: err_str.clone(),
+            exit_code: semantics.exit_code,
+            is_soft_fail: semantics.is_soft_fail,
+            target_path: semantics.target_path,
+            shell_result: shell_result.clone(),
+        });
+
+        ctx.await_durability().await?;
+
+        let tool_args_str = match &tc.function.arguments {
+            serde_json::Value::String(s) => s.clone(),
+            other => serde_json::to_string(other).unwrap_or_default(),
+        };
+        let mut tool_msg = self.new_tool_result(
+            &tc.id,
+            &tc.function.name,
+            &tool_args_str,
+            &result,
+            err_str.as_deref(),
+            is_error,
+        );
+        if let Some(shell_result) = shell_result {
+            tool_msg
+                .metadata
+                .get_or_insert_with(serde_json::Map::new)
+                .insert(
+                    "shell_result".into(),
+                    serde_json::to_value(shell_result).unwrap_or_default(),
+                );
+        }
+        if let Some(annotation) = self.tool_review_annotations.lock().remove(&tc.id) {
+            tool_msg
+                .metadata
+                .get_or_insert_with(serde_json::Map::new)
+                .insert(
+                    "context_annotations".into(),
+                    serde_json::json!([annotation]),
+                );
+        }
+        messages.push(tool_msg);
+        if let Some(ref cb) = ctx.on_tool_result {
+            cb(messages.last_mut().unwrap());
+        }
+        if tool_name == "fusion" && err_str.is_none() {
+            ctx.await_durability().await?;
+            crate::fusion::record_delivery(&result)?;
+        }
+        Ok(())
+    }
+
+    fn push_cancelled_tool_result(
+        &self,
+        tc: &ToolCall,
+        messages: &mut Vec<AgentMessage>,
+        ctx: &StreamContext,
+    ) {
+        let cancelled = format!(
+            "[Tool execution cancelled — {} was skipped due to user interrupt]",
+            tc.function.name
+        );
+        let tool_args_str = match &tc.function.arguments {
+            serde_json::Value::String(s) => s.clone(),
+            other => serde_json::to_string(other).unwrap_or_default(),
+        };
+        // A skipped call is a cancellation, not a tool failure: keep
+        // the synthesized result out of the error verdict (`false`),
+        // exactly as before this recorded real outcomes.
+        messages.push(self.new_tool_result(
+            &tc.id,
+            &tc.function.name,
+            &tool_args_str,
+            &cancelled,
+            Some(&cancelled),
+            false,
+        ));
+        // Persist it like an executed call. The assistant entry holding
+        // these tool calls is already on disk, so an unpersisted result
+        // leaves a call with no result at all: on the next load that
+        // reads as "the process died mid-call", which fences the whole
+        // session for a stop the user asked for.
+        if let Some(ref cb) = ctx.on_tool_result {
+            cb(messages.last_mut().unwrap());
+        }
     }
     #[cfg(test)]
     async fn execute_one_tool_impl_static(
@@ -591,13 +907,22 @@ impl Loop {
              This may happen if the model is not compatible with the tool set.",
             tool_name
         ));
+        let cua_slot = ctx.map(|c| c.cua_observation.clone());
         for tool in tools {
             if tool.def.function.name == tool_name {
-                result = crate::tools::with_tool_call_id(
-                    tool_id.clone(),
-                    (tool.handler)(effective_args.clone()),
-                )
-                .await;
+                let handler_call = (tool.handler)(effective_args.clone());
+                let call = async {
+                    if tool_name == "computer" {
+                        crate::tools::computer::with_observation_slot(
+                            cua_slot.unwrap_or_default(),
+                            handler_call,
+                        )
+                        .await
+                    } else {
+                        handler_call.await
+                    }
+                };
+                result = crate::tools::with_tool_call_id(tool_id.clone(), call).await;
                 break;
             }
         }
@@ -1291,6 +1616,73 @@ mod tests {
         }
     }
 
+    fn test_events() -> &'static Mutex<std::collections::HashMap<String, Vec<String>>> {
+        static EVENTS: std::sync::OnceLock<Mutex<std::collections::HashMap<String, Vec<String>>>> =
+            std::sync::OnceLock::new();
+        EVENTS.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+    }
+
+    fn record_test_event(test: &str, event: impl Into<String>) {
+        test_events()
+            .lock()
+            .entry(test.to_string())
+            .or_default()
+            .push(event.into());
+    }
+
+    fn events_for(test: &str) -> Vec<String> {
+        test_events().lock().get(test).cloned().unwrap_or_default()
+    }
+
+    fn test_barrier(test: &str, participants: usize) -> Arc<tokio::sync::Barrier> {
+        static BARRIERS: std::sync::OnceLock<
+            Mutex<std::collections::HashMap<String, Arc<tokio::sync::Barrier>>>,
+        > = std::sync::OnceLock::new();
+        let barriers = BARRIERS.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
+        let mut guard = barriers.lock();
+        guard
+            .entry(test.to_string())
+            .or_insert_with(|| Arc::new(tokio::sync::Barrier::new(participants)))
+            .clone()
+    }
+
+    /// Async fixture that records start/finish so tests can distinguish
+    /// concurrent execution (second starts before first finishes) from
+    /// serialized execution without relying on wall-clock thresholds.
+    fn ordered_async_fixture(
+        args: serde_json::Value,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = anyhow::Result<String>> + Send>> {
+        Box::pin(async move {
+            let test = args["test"].as_str().unwrap_or("default").to_string();
+            let label = args["label"].as_str().unwrap_or("call").to_string();
+            record_test_event(&test, format!("start:{label}"));
+            let delay_ms = args["delay_ms"].as_u64().unwrap_or(0);
+            if delay_ms > 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+            }
+            record_test_event(&test, format!("finish:{label}"));
+            Ok(format!("result:{label}"))
+        })
+    }
+
+    /// Fixture whose handler blocks until all participants in the batch reach
+    /// the barrier. It only completes when the scheduler actually polls the
+    /// handler futures concurrently.
+    fn barrier_fixture(
+        args: serde_json::Value,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = anyhow::Result<String>> + Send>> {
+        Box::pin(async move {
+            let test = args["test"].as_str().unwrap_or("default").to_string();
+            let label = args["label"].as_str().unwrap_or("call").to_string();
+            let participants = args["participants"].as_u64().unwrap_or(2) as usize;
+            let barrier = test_barrier(&test, participants);
+            record_test_event(&test, format!("start:{label}"));
+            barrier.wait().await;
+            record_test_event(&test, format!("barrier:{label}"));
+            Ok(format!("result:{label}"))
+        })
+    }
+
     #[tokio::test]
     async fn failed_run_transfers_its_owned_context_without_cloning_message_bodies() {
         let agent = make_loop();
@@ -1531,6 +1923,450 @@ mod tests {
         assert!(messages[0].text().contains("cancelled"));
         assert!(messages[1].text().contains("cancelled"));
     }
+    #[test]
+    fn parallel_wave_plan_serializes_only_conflicting_path_accesses() {
+        let a = "/tmp/futureos-parallel-plan-a";
+        let b = "/tmp/futureos-parallel-plan-b";
+        let calls = vec![
+            cov_tool_call("0", "read", serde_json::json!({"path": a})),
+            cov_tool_call("1", "read", serde_json::json!({"path": a})),
+            cov_tool_call("2", "write", serde_json::json!({"path": a})),
+            cov_tool_call("3", "write", serde_json::json!({"path": b})),
+            cov_tool_call("4", "read", serde_json::json!({"path": b})),
+            cov_tool_call("5", "shell", serde_json::json!({"command": "ls"})),
+        ];
+        assert_eq!(
+            plan_tool_waves(&calls, None),
+            vec![vec![0, 1, 3], vec![2, 4, 5]],
+            "read-read and distinct paths share a wave; same-path read/write and write/write serialize"
+        );
+
+        // String-encoded arguments (the form streaming models often emit) are
+        // resolved the same way as structured arguments.
+        let calls = vec![
+            cov_tool_call("w1", "write", serde_json::json!({"path": a})),
+            cov_tool_call(
+                "e1",
+                "edit",
+                serde_json::Value::String(serde_json::json!({"path": a}).to_string()),
+            ),
+        ];
+        assert_eq!(plan_tool_waves(&calls, None), vec![vec![0], vec![1]]);
+
+        // A read after two writes on the same path waits for both writes.
+        let calls = vec![
+            cov_tool_call("w1", "write", serde_json::json!({"path": a})),
+            cov_tool_call("e1", "edit", serde_json::json!({"path": a})),
+            cov_tool_call("r1", "read", serde_json::json!({"path": a})),
+        ];
+        assert_eq!(
+            plan_tool_waves(&calls, None),
+            vec![vec![0], vec![1], vec![2]]
+        );
+    }
+
+    #[test]
+    fn parallel_wave_plan_resolves_paths_through_prepare_hook() {
+        let root = tempfile::tempdir().unwrap();
+        let workspace = root.path().join("ws");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let shared_absolute = workspace.join("shared.txt").to_string_lossy().into_owned();
+        let calls = vec![
+            cov_tool_call("r1", "read", serde_json::json!({"path": "shared.txt"})),
+            cov_tool_call("w1", "write", serde_json::json!({"path": shared_absolute})),
+        ];
+        let prepare: Box<PrepareToolCall> = Box::new(move |_name, args| {
+            let mut normalized = args.clone();
+            if let Some(path) = normalized.get("path").and_then(|value| value.as_str()) {
+                let path = std::path::Path::new(path);
+                let resolved = if path.is_absolute() {
+                    path.to_path_buf()
+                } else {
+                    workspace.join(path)
+                };
+                normalized["path"] =
+                    serde_json::Value::String(resolved.to_string_lossy().into_owned());
+            }
+            normalized
+        });
+        assert_eq!(
+            plan_tool_waves(&calls, Some(prepare.as_ref())),
+            vec![vec![0], vec![1]],
+            "the session prepare hook must resolve relative and absolute spellings to one path"
+        );
+    }
+
+    #[tokio::test]
+    async fn parallel_distinct_path_writes_run_concurrently_and_preserve_order() {
+        let test = "parallel-distinct-path-writes";
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("a.txt").to_string_lossy().into_owned();
+        let b = dir.path().join("b.txt").to_string_lossy().into_owned();
+        let mut agent = make_loop();
+        assert!(agent.parallel_tools, "parallel execution is on by default");
+        let mut tool = cov_tool("write", true);
+        tool.handler = barrier_fixture;
+        agent.tools = vec![tool];
+        let calls = vec![
+            cov_tool_call(
+                "w1",
+                "write",
+                serde_json::json!({"path": a, "test": test, "label": "w1", "participants": 2}),
+            ),
+            cov_tool_call(
+                "w2",
+                "write",
+                serde_json::json!({"path": b, "test": test, "label": "w2", "participants": 2}),
+            ),
+        ];
+        let events = Mutex::new(Vec::new());
+        let mut messages = Vec::new();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            agent.execute_tools(
+                0,
+                &calls,
+                &mut messages,
+                &|event| events.lock().push(event),
+                &StreamContext::default(),
+            ),
+        )
+        .await
+        .expect("distinct-path writes must reach the barrier concurrently")
+        .unwrap();
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0].tool_call_id(), "w1");
+        assert_eq!(messages[1].tool_call_id(), "w2");
+        assert!(messages[0].text().contains("w1"));
+        assert!(messages[1].text().contains("w2"));
+
+        let log = events_for(test);
+        assert!(log.contains(&"barrier:w1".to_string()));
+        assert!(log.contains(&"barrier:w2".to_string()));
+        let events = events.lock();
+        let started: Vec<&str> = events
+            .iter()
+            .filter_map(|event| match event {
+                RunEvent::ToolExecutionStarted { id, .. } => Some(id.as_str()),
+                _ => None,
+            })
+            .collect();
+        let finished: Vec<&str> = events
+            .iter()
+            .filter_map(|event| match event {
+                RunEvent::ToolExecutionFinished { id, .. } => Some(id.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(started, vec!["w1", "w2"]);
+        assert_eq!(finished, vec!["w1", "w2"]);
+    }
+
+    #[tokio::test]
+    async fn parallel_fast_result_flushes_before_slow_peer_finishes() {
+        let test = "parallel-incremental-flush";
+        let mut agent = make_loop();
+        let mut tool = cov_tool("read", true);
+        tool.handler = ordered_async_fixture;
+        agent.tools = vec![tool];
+        let calls = vec![
+            cov_tool_call(
+                "fast",
+                "read",
+                serde_json::json!({"test": test, "label": "fast", "delay_ms": 0}),
+            ),
+            cov_tool_call(
+                "slow",
+                "read",
+                serde_json::json!({"test": test, "label": "slow", "delay_ms": 100}),
+            ),
+        ];
+        let mut messages = Vec::new();
+        agent
+            .execute_tools_parallel(
+                0,
+                &calls,
+                &mut messages,
+                &|event| {
+                    if let RunEvent::ToolExecutionFinished { id, .. } = event {
+                        record_test_event(test, format!("finish_event:{id}"));
+                    }
+                },
+                &StreamContext::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0].tool_call_id(), "fast");
+        assert_eq!(messages[1].tool_call_id(), "slow");
+        let events = events_for(test);
+        let fast_finish = events
+            .iter()
+            .position(|event| event == "finish_event:fast")
+            .expect("fast call must emit its finish event");
+        let slow_finish = events
+            .iter()
+            .position(|event| event == "finish:slow")
+            .expect("slow call must finish");
+        assert!(
+            fast_finish < slow_finish,
+            "fast result should flush while the slow peer is still running: {events:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn parallel_same_path_writes_serialize_in_model_order() {
+        let test = "parallel-same-path-writes";
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("shared.txt").to_string_lossy().into_owned();
+        let mut agent = make_loop();
+        let mut tool = cov_tool("write", true);
+        tool.handler = ordered_async_fixture;
+        agent.tools = vec![tool];
+        let calls = vec![
+            cov_tool_call(
+                "w1",
+                "write",
+                serde_json::json!({"path": path, "test": test, "label": "w1", "delay_ms": 30}),
+            ),
+            cov_tool_call(
+                "w2",
+                "write",
+                serde_json::json!({"path": path, "test": test, "label": "w2", "delay_ms": 0}),
+            ),
+        ];
+        let mut messages = Vec::new();
+        let events = Mutex::new(Vec::new());
+        agent
+            .execute_tools_parallel(
+                0,
+                &calls,
+                &mut messages,
+                &|event| events.lock().push(event),
+                &StreamContext::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0].tool_call_id(), "w1");
+        assert_eq!(messages[1].tool_call_id(), "w2");
+        assert_eq!(
+            events_for(test),
+            vec!["start:w1", "finish:w1", "start:w2", "finish:w2"],
+            "the second same-path write must not start before the first finishes"
+        );
+    }
+
+    #[tokio::test]
+    async fn parallel_tools_disabled_uses_sequential_execution() {
+        let test = "parallel-disabled-sequential";
+        let mut agent = make_loop();
+        agent.parallel_tools = false;
+        let mut tool = cov_tool("read", true);
+        tool.handler = ordered_async_fixture;
+        agent.tools = vec![tool];
+        let calls = vec![
+            cov_tool_call(
+                "c1",
+                "read",
+                serde_json::json!({"test": test, "label": "c1", "delay_ms": 10}),
+            ),
+            cov_tool_call(
+                "c2",
+                "read",
+                serde_json::json!({"test": test, "label": "c2", "delay_ms": 0}),
+            ),
+        ];
+        let mut messages = Vec::new();
+        agent
+            .execute_tools(0, &calls, &mut messages, &|_| {}, &StreamContext::default())
+            .await
+            .unwrap();
+        assert_eq!(messages.len(), 2);
+        assert_eq!(
+            events_for(test),
+            vec!["start:c1", "finish:c1", "start:c2", "finish:c2"]
+        );
+    }
+
+    #[tokio::test]
+    async fn parallel_shell_calls_keep_distinct_task_local_results() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut agent = make_loop();
+        agent.tools = vec![crate::tools::shell_tool()];
+        let calls = vec![
+            cov_tool_call("s1", "shell", serde_json::json!({"command": "printf one"})),
+            cov_tool_call("s2", "shell", serde_json::json!({"command": "printf two"})),
+        ];
+        let events = Mutex::new(Vec::new());
+        let mut messages = Vec::new();
+        crate::tools::with_workspace_scope(
+            dir.path().to_string_lossy().into_owned(),
+            "all".into(),
+            agent.execute_tools_parallel(
+                0,
+                &calls,
+                &mut messages,
+                &|event| events.lock().push(event),
+                &StreamContext::default(),
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0].tool_call_id(), "s1");
+        assert_eq!(messages[1].tool_call_id(), "s2");
+        assert!(messages[0].text().contains("one"));
+        assert!(messages[1].text().contains("two"));
+        for message in &messages {
+            let facts = message
+                .metadata
+                .as_ref()
+                .and_then(|metadata| metadata.get("shell_result"))
+                .expect("each parallel shell result must keep its own facts");
+            assert_eq!(facts["exit_code"], 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn parallel_tools_pre_interrupt_appends_cancelled_placeholders() {
+        let agent = make_loop();
+        agent.abort();
+        let calls = vec![
+            cov_tool_call("c1", "read", serde_json::json!({"path": "a.rs"})),
+            cov_tool_call("c2", "shell", serde_json::json!({"command": "ls"})),
+        ];
+        let events = Mutex::new(Vec::new());
+        let mut messages = Vec::new();
+        agent
+            .execute_tools_parallel(
+                0,
+                &calls,
+                &mut messages,
+                &|event| events.lock().push(event),
+                &StreamContext::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(messages.len(), 2);
+        assert!(messages[0].text().contains("cancelled"));
+        assert!(messages[1].text().contains("cancelled"));
+        assert!(
+            events.lock().is_empty(),
+            "pre-interrupted tools never start"
+        );
+    }
+
+    #[tokio::test]
+    async fn parallel_tools_interrupt_after_first_result_skips_next_wave() {
+        let test = "parallel-mid-interrupt";
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("shared.txt").to_string_lossy().into_owned();
+        let mut agent = make_loop();
+        let mut tool = cov_tool("write", true);
+        tool.handler = ordered_async_fixture;
+        agent.tools = vec![tool];
+        let flag = Arc::new(AtomicBool::new(false));
+        let after_flag = flag.clone();
+        agent.config.after_tool_call = Some(Arc::new(move |_, _, _, _, _| {
+            after_flag.store(true, Ordering::SeqCst);
+            None
+        }));
+        agent.interrupt_flag = flag;
+        let calls = vec![
+            cov_tool_call(
+                "w1",
+                "write",
+                serde_json::json!({"path": path, "test": test, "label": "w1"}),
+            ),
+            cov_tool_call(
+                "w2",
+                "write",
+                serde_json::json!({"path": path, "test": test, "label": "w2"}),
+            ),
+        ];
+        let mut messages = Vec::new();
+        agent
+            .execute_tools_parallel(0, &calls, &mut messages, &|_| {}, &StreamContext::default())
+            .await
+            .unwrap();
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0].tool_call_id(), "w1");
+        assert!(messages[0].text().contains("result:w1"));
+        assert_eq!(messages[1].tool_call_id(), "w2");
+        assert!(messages[1]
+            .text()
+            .contains("was skipped due to user interrupt"));
+        assert_eq!(
+            events_for(test),
+            vec!["start:w1", "finish:w1"],
+            "the next conflicting wave must not start after the interrupt"
+        );
+    }
+
+    #[tokio::test]
+    async fn parallel_tools_intent_fence_prevents_effects_after_interrupt() {
+        let root = tempfile::tempdir().unwrap();
+        let p1 = root.path().join("effect1");
+        let p2 = root.path().join("effect2");
+        let mut agent = make_loop();
+        let mut tool = cov_tool("effect", true);
+        tool.handler = effect_fixture;
+        agent.tools = vec![tool];
+        let interrupt = agent.interrupt_flag();
+        let ctx = StreamContext {
+            durability_barrier: Some(Arc::new(move || {
+                interrupt.store(true, Ordering::SeqCst);
+                Box::pin(async { Ok(()) })
+            })),
+            ..Default::default()
+        };
+        let calls = vec![
+            cov_tool_call("c1", "effect", serde_json::json!({"path": p1})),
+            cov_tool_call("c2", "effect", serde_json::json!({"path": p2})),
+        ];
+        let mut messages = Vec::new();
+        agent
+            .execute_tools_parallel(0, &calls, &mut messages, &|_| {}, &ctx)
+            .await
+            .unwrap();
+        assert!(!p1.exists());
+        assert!(!p2.exists());
+        assert_eq!(messages.len(), 2);
+        assert!(messages
+            .iter()
+            .all(|message| message.text().contains("cancelled")));
+    }
+
+    #[tokio::test]
+    async fn parallel_tools_durability_fence_prevents_effects_when_failing() {
+        let root = tempfile::tempdir().unwrap();
+        let p1 = root.path().join("effect1");
+        let p2 = root.path().join("effect2");
+        let mut agent = make_loop();
+        let mut tool = cov_tool("effect", true);
+        tool.handler = effect_fixture;
+        agent.tools = vec![tool];
+        let ctx = StreamContext {
+            durability_barrier: Some(Arc::new(|| {
+                Box::pin(async { anyhow::bail!("injected durable boundary failure") })
+            })),
+            ..Default::default()
+        };
+        let calls = vec![
+            cov_tool_call("c1", "effect", serde_json::json!({"path": p1})),
+            cov_tool_call("c2", "effect", serde_json::json!({"path": p2})),
+        ];
+        let mut messages = Vec::new();
+        let result = agent
+            .execute_tools_parallel(0, &calls, &mut messages, &|_| {}, &ctx)
+            .await;
+        assert!(result.is_err());
+        assert!(!p1.exists());
+        assert!(!p2.exists());
+        assert!(messages.is_empty());
+    }
+
     #[tokio::test]
     async fn finalization_error_keeps_process_facts_and_live_persisted_verdicts_equal() {
         let mut loop_ = make_loop();

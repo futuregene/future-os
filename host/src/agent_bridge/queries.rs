@@ -735,6 +735,68 @@ pub async fn probe_windows_sandbox() -> Result<WindowsSandboxProbeResult, crate:
         .map_err(|error| format!("Invalid Windows sandbox probe response: {error}").into())
 }
 
+/// Read the Computer Use setting, helper installation, and OS permission status
+/// from the Agent. A disabled setting is answered passively without launching
+/// the helper.
+pub async fn get_computer_use_status() -> Result<serde_json::Value, crate::Error> {
+    let mut client = connect_agent().await?;
+    let response = client
+        .execute_command(base_command("get_computer_use_status", String::new()))
+        .await
+        .map_err(|status| format!("get_computer_use_status failed: {status}"))?
+        .into_inner()
+        .ok_or_rpc_error("Future Agent could not read Computer Use status.")?;
+    Ok(future_rpc::decode::response_data(&response))
+}
+
+/// Persist `computerUse.enabled` in the Agent's settings and return the fresh
+/// status document.
+pub async fn set_computer_use_enabled(enabled: bool) -> Result<serde_json::Value, crate::Error> {
+    let mut client = connect_agent().await?;
+    let command = future_rpc::proto::RpcCommand {
+        enabled,
+        ..base_command("set_computer_use_enabled", String::new())
+    };
+    let response = client
+        .execute_command(command)
+        .await
+        .map_err(|status| format!("set_computer_use_enabled failed: {status}"))?
+        .into_inner()
+        .ok_or_rpc_error("Future Agent could not update the Computer Use setting.")?;
+    Ok(future_rpc::decode::response_data(&response))
+}
+
+/// Trigger the helper's macOS Screen Recording + Accessibility prompts.
+pub async fn request_computer_use_permissions() -> Result<serde_json::Value, crate::Error> {
+    let mut client = connect_agent().await?;
+    let response = client
+        .execute_command(base_command(
+            "request_computer_use_permissions",
+            String::new(),
+        ))
+        .await
+        .map_err(|status| format!("request_computer_use_permissions failed: {status}"))?
+        .into_inner()
+        .ok_or_rpc_error("Future Agent could not request Computer Use permissions.")?;
+    Ok(future_rpc::decode::response_data(&response))
+}
+
+/// Open the macOS System Settings pane for a Computer Use permission.
+pub async fn open_computer_use_settings(pane: String) -> Result<serde_json::Value, crate::Error> {
+    let mut client = connect_agent().await?;
+    let command = future_rpc::proto::RpcCommand {
+        mode: pane,
+        ..base_command("open_computer_use_settings", String::new())
+    };
+    let response = client
+        .execute_command(command)
+        .await
+        .map_err(|status| format!("open_computer_use_settings failed: {status}"))?
+        .into_inner()
+        .ok_or_rpc_error("Future Agent could not open Computer Use permission settings.")?;
+    Ok(future_rpc::decode::response_data(&response))
+}
+
 pub async fn reset_windows_sandbox() -> Result<usize, crate::Error> {
     let mut client = connect_agent().await?;
     let response = client

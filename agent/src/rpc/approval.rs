@@ -300,6 +300,71 @@ impl ApprovalGate {
         }
     }
 
+    /// Explicit per-application consent for Computer Use. Deliberately separate
+    /// from the sandbox approval tier: even permission level `all` must ask
+    /// before an agent controls a new desktop application.
+    pub fn request_computer_use(
+        &self,
+        broadcaster: &SseBroadcaster,
+        session_id: &str,
+        tool_id: &str,
+        app_name: &str,
+        bundle_id: &str,
+        arguments: &serde_json::Value,
+    ) -> Option<crate::types::ToolCallResult> {
+        let action = normalize_requested_action(arguments);
+        let title = format!("Allow FutureOS to control {app_name}?");
+        let summary = format!(
+            "Computer Use wants to send mouse or keyboard input to {app_name}. FutureOS can see the screen and control this app until you turn Computer Use off."
+        );
+        let shape = ApprovalShape {
+            kind: "computer_use",
+            risk_level: "high",
+            title,
+            summary,
+            action: serde_json::json!({
+                "tool": "computer",
+                "category": "computer_use",
+                "summary": format!("Control {app_name}"),
+                "app": { "name": app_name, "bundleId": bundle_id },
+                "computer_action": action,
+            }),
+            sandbox_boundary: serde_json::json!({
+                "cwd": "",
+                "inside_workspace": true,
+                "estimated_blast_radius": "high",
+            }),
+            save_suggestion: None,
+        };
+        match self.resolve_approval(
+            broadcaster,
+            session_id,
+            tool_id,
+            "computer",
+            &shape,
+            action,
+        ) {
+            ApprovalOutcome::Approved(_) => None,
+            ApprovalOutcome::Cancelled(_) => Some(crate::types::ToolCallResult {
+                result: "Computer Use was cancelled because the approval request ended."
+                    .to_string(),
+                is_error: true,
+            }),
+            ApprovalOutcome::Rejected(note) => Some(crate::types::ToolCallResult {
+                result: format!(
+                    "Computer Use of {app_name} was rejected by {}{}. Ask the user before trying another app or action.",
+                    self.rejection_actor(),
+                    if note.is_empty() {
+                        String::new()
+                    } else {
+                        format!(": {note}")
+                    }
+                ),
+                is_error: true,
+            }),
+        }
+    }
+
     #[cfg(not(windows))]
     fn request_file_permissions(
         &self,

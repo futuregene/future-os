@@ -41,6 +41,13 @@ pub fn build_prompt(opts: &PromptOptions) -> String {
         sections.push(build_sessions_section(opts.is_subsession));
     }
 
+    // Computer Use — loaded only when the tool is actually offered. With the
+    // setting off the section is never read, so the prompt is byte-identical
+    // to the pre-feature prompt.
+    if has_tool(&opts.tools, "computer") {
+        sections.push(include_str!("computer_use.md").trim().to_owned());
+    }
+
     // 3. Skills XML — capabilities before project-specific rules, so the model
     //    knows what it can do before reading constraints.
     if !opts.skills.is_empty() && has_tool(&opts.tools, "read") {
@@ -938,6 +945,25 @@ mod tests {
             .contains("$env:USERPROFILE\\.future\\agent\\skills\\my-skill\\SKILL.md"));
         assert!(os_hint_for("linux", "bash", false, true)
             .contains("Example: ~/.future/agent/skills/my-skill/SKILL.md"));
+    }
+
+    #[test]
+    fn computer_use_prompt_is_gated_by_tool_presence() {
+        let without = build_prompt(&PromptOptions {
+            session_id: "s1".into(),
+            tools: crate::tools::coding_tools_with(false),
+            ..Default::default()
+        });
+        assert!(!without.contains("# Computer Use"));
+        assert!(!without.contains("integer pixels"));
+
+        let with = build_prompt(&PromptOptions {
+            session_id: "s1".into(),
+            tools: crate::tools::coding_tools_with(true),
+            ..Default::default()
+        });
+        assert!(with.contains("# Computer Use"));
+        assert!(with.contains("integer pixels"));
     }
 
     #[test]

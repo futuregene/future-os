@@ -23,3 +23,10 @@ read().catch(error => {
   status.classList.add("bad");
   count.textContent = error.message;
 });
+
+// Opened panels stay mounted when another page is on screen. Stop timers,
+// animation loops and audio while the panel is hidden, and refresh once when
+// it comes back.
+window.addEventListener("futurepanel:visibilitychange", (event) => {
+  if (event.detail?.active) read().catch(() => {});
+});

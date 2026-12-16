@@ -28,7 +28,7 @@
           "wait": 3500
         },
         {
-          "eval": "(() => { try{localStorage.removeItem('future.panels.openId')}catch(e){}; const entry=[...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '面板' || (b.textContent||'').trim() === '面板')); if (!entry) throw new Error('the panels entry is missing'); entry.click(); return 'opened the panels page'; })()"
+          "eval": "(() => { try{localStorage.removeItem('future.panels.openId'); localStorage.setItem('future.panels.guide.list','1'); localStorage.setItem('future.panels.guide.panel','1')}catch(e){}; const entry=[...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '面板' || (b.textContent||'').trim() === '面板')); if (!entry) throw new Error('the panels entry is missing'); entry.click(); return 'opened the panels page'; })()"
         },
         {
           "wait": 900
@@ -51,7 +51,7 @@
           "wait": 3500
         },
         {
-          "eval": "(() => { try{localStorage.removeItem('future.panels.openId')}catch(e){}; [...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '面板' || (b.textContent||'').trim() === '面板')).click(); return 'opened'; })()"
+          "eval": "(() => { try{localStorage.removeItem('future.panels.openId'); localStorage.setItem('future.panels.guide.list','1'); localStorage.setItem('future.panels.guide.panel','1')}catch(e){}; [...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '面板' || (b.textContent||'').trim() === '面板')).click(); return 'opened'; })()"
         },
         {
           "wait": 900
@@ -80,7 +80,7 @@
           "wait": 3500
         },
         {
-          "eval": "(() => { try{localStorage.removeItem('future.panels.openId')}catch(e){}; [...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '面板' || (b.textContent||'').trim() === '面板')).click(); return 'opened'; })()"
+          "eval": "(() => { try{localStorage.removeItem('future.panels.openId'); localStorage.setItem('future.panels.guide.list','1'); localStorage.setItem('future.panels.guide.panel','1')}catch(e){}; [...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '面板' || (b.textContent||'').trim() === '面板')).click(); return 'opened'; })()"
         },
         {
           "wait": 900
@@ -109,7 +109,7 @@
           "wait": 3500
         },
         {
-          "eval": "(() => { try{localStorage.removeItem('future.panels.openId')}catch(e){}; [...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '面板' || (b.textContent||'').trim() === '面板')).click(); return 'opened'; })()"
+          "eval": "(() => { try{localStorage.removeItem('future.panels.openId'); localStorage.setItem('future.panels.guide.list','1'); localStorage.setItem('future.panels.guide.panel','1')}catch(e){}; [...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '面板' || (b.textContent||'').trim() === '面板')).click(); return 'opened'; })()"
         },
         {
           "wait": 900
@@ -129,7 +129,7 @@
       ]
     },
     "panels-list-light": {
-      "note": "真实组件 · 桌面 · 浅色。同一张列表的浅色版本：卡片改用浅色语义 token，置顶标记与后端标记在浅色下仍可读。",
+      "note": "真实组件 · 桌面 · 浅色。同一张列表的浅色版本：卡片改用浅色语义 token，置顶标记在浅色下仍可读，卡片上没有多余的标签。",
       "url": "http://localhost:5299/shot/?lang=zh&thread=th_review&theme=light&panels=1",
       "width": 1440,
       "height": 900,
@@ -138,7 +138,7 @@
           "wait": 3500
         },
         {
-          "eval": "(() => { try{localStorage.removeItem('future.panels.openId')}catch(e){}; const entry=[...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '面板' || (b.textContent||'').trim() === '面板')); if (!entry) throw new Error('the panels entry is missing'); entry.click(); return 'opened the panels page'; })()"
+          "eval": "(() => { try{localStorage.removeItem('future.panels.openId'); localStorage.setItem('future.panels.guide.list','1'); localStorage.setItem('future.panels.guide.panel','1')}catch(e){}; const entry=[...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '面板' || (b.textContent||'').trim() === '面板')); if (!entry) throw new Error('the panels entry is missing'); entry.click(); return 'opened the panels page'; })()"
         },
         {
           "wait": 900
@@ -161,7 +161,7 @@
           "wait": 3500
         },
         {
-          "eval": "(() => { try{localStorage.removeItem('future.panels.openId')}catch(e){}; [...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '面板' || (b.textContent||'').trim() === '面板')).click(); return 'opened'; })()"
+          "eval": "(() => { try{localStorage.removeItem('future.panels.openId'); localStorage.setItem('future.panels.guide.list','1'); localStorage.setItem('future.panels.guide.panel','1')}catch(e){}; [...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '面板' || (b.textContent||'').trim() === '面板')).click(); return 'opened'; })()"
         },
         {
           "wait": 900
@@ -263,7 +263,7 @@
           "wait": 3500
         },
         {
-          "eval": "(() => { try{localStorage.removeItem('future.panels.openId')}catch(e){}; [...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '面板' || (b.textContent||'').trim() === '面板')).click(); return 'opened'; })()"
+          "eval": "(() => { try{localStorage.removeItem('future.panels.openId'); localStorage.setItem('future.panels.guide.list','1'); localStorage.setItem('future.panels.guide.panel','1')}catch(e){}; [...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '面板' || (b.textContent||'').trim() === '面板')).click(); return 'opened'; })()"
         },
         {
           "wait": 900
@@ -292,7 +292,7 @@
           "wait": 3500
         },
         {
-          "eval": "(() => { try{localStorage.removeItem('future.panels.openId')}catch(e){}; const entry=[...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '面板' || (b.textContent||'').trim() === '面板')); if (!entry) throw new Error('the panels entry is missing'); entry.click(); return 'opened'; })()"
+          "eval": "(() => { try{localStorage.removeItem('future.panels.openId'); localStorage.setItem('future.panels.guide.list','1'); localStorage.setItem('future.panels.guide.panel','1')}catch(e){}; const entry=[...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '面板' || (b.textContent||'').trim() === '面板')); if (!entry) throw new Error('the panels entry is missing'); entry.click(); return 'opened'; })()"
         },
         {
           "wait": 900
@@ -336,7 +336,7 @@
           "wait": 3500
         },
         {
-          "eval": "(() => { try{localStorage.removeItem('future.panels.openId')}catch(e){}; const entry=[...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '面板' || (b.textContent||'').trim() === '面板')); if (!entry) throw new Error('the panels entry is missing'); entry.click(); return 'opened'; })()"
+          "eval": "(() => { try{localStorage.removeItem('future.panels.openId'); localStorage.setItem('future.panels.guide.list','1'); localStorage.setItem('future.panels.guide.panel','1')}catch(e){}; const entry=[...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '面板' || (b.textContent||'').trim() === '面板')); if (!entry) throw new Error('the panels entry is missing'); entry.click(); return 'opened'; })()"
         },
         {
           "wait": 900
@@ -383,7 +383,7 @@
           "wait": 3500
         },
         {
-          "eval": "(() => { try{localStorage.removeItem('future.panels.openId')}catch(e){}; const entry=[...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '面板' || (b.textContent||'').trim() === '面板')); if (!entry) throw new Error('the panels entry is missing'); entry.click(); return 'opened'; })()"
+          "eval": "(() => { try{localStorage.removeItem('future.panels.openId'); localStorage.setItem('future.panels.guide.list','1'); localStorage.setItem('future.panels.guide.panel','1')}catch(e){}; const entry=[...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '面板' || (b.textContent||'').trim() === '面板')); if (!entry) throw new Error('the panels entry is missing'); entry.click(); return 'opened'; })()"
         },
         {
           "wait": 900
@@ -474,7 +474,7 @@
           "wait": 3500
         },
         {
-          "eval": "(() => { try{localStorage.removeItem('future.panels.openId')}catch(e){}; const entry=[...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '面板' || (b.textContent||'').trim() === '面板')); if (!entry) throw new Error('the panels entry is missing'); entry.click(); return 'ok'; })()"
+          "eval": "(() => { try{localStorage.removeItem('future.panels.openId'); localStorage.setItem('future.panels.guide.list','1'); localStorage.setItem('future.panels.guide.panel','1')}catch(e){}; const entry=[...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '面板' || (b.textContent||'').trim() === '面板')); if (!entry) throw new Error('the panels entry is missing'); entry.click(); return 'ok'; })()"
         },
         {
           "wait": 900
@@ -509,7 +509,7 @@
           "wait": 3500
         },
         {
-          "eval": "(() => { try{localStorage.removeItem('future.panels.openId')}catch(e){}; const entry=[...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '面板' || (b.textContent||'').trim() === '面板')); if (!entry) throw new Error('the panels entry is missing'); entry.click(); return 'ok'; })()"
+          "eval": "(() => { try{localStorage.removeItem('future.panels.openId'); localStorage.setItem('future.panels.guide.list','1'); localStorage.setItem('future.panels.guide.panel','1')}catch(e){}; const entry=[...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '面板' || (b.textContent||'').trim() === '面板')); if (!entry) throw new Error('the panels entry is missing'); entry.click(); return 'ok'; })()"
         },
         {
           "wait": 900
@@ -538,7 +538,7 @@
           "wait": 3500
         },
         {
-          "eval": "(() => { try{localStorage.removeItem('future.panels.openId')}catch(e){}; const entry=[...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '面板' || (b.textContent||'').trim() === '面板')); if (!entry) throw new Error('the panels entry is missing'); entry.click(); return 'opened'; })()"
+          "eval": "(() => { try{localStorage.removeItem('future.panels.openId'); localStorage.setItem('future.panels.guide.list','1'); localStorage.setItem('future.panels.guide.panel','1')}catch(e){}; const entry=[...document.querySelectorAll('button')].find(b => ((b.getAttribute('aria-label')||'').trim() === '面板' || (b.textContent||'').trim() === '面板')); if (!entry) throw new Error('the panels entry is missing'); entry.click(); return 'opened'; })()"
         },
         {
           "wait": 900
@@ -605,6 +605,79 @@
         },
         {
           "shot": "panels-state.png"
+        }
+      ]
+    },
+    "panels-guide-list": {
+      "note": "真实组件 · 桌面 · 深色。第一次打开面板列表时的引导：创建面板、置顶、改名、删除、拖动排序五步，聚光灯指向当前步骤的元素。",
+      "url": "http://localhost:5299/shot/?lang=zh&thread=th_review&theme=dark&panels=1",
+      "width": 1440,
+      "height": 900,
+      "steps": [
+        {
+          "wait": 3500
+        },
+        {
+          "eval": "(() => { localStorage.removeItem('future.panels.guide.list'); localStorage.removeItem('future.panels.guide.panel'); localStorage.removeItem('future.panels.openId'); const entry=[...document.querySelectorAll('button')].find(b=>((b.getAttribute('aria-label')||'').trim()==='面板'||(b.textContent||'').trim()==='面板')); if(!entry) throw new Error('the panels entry is missing'); entry.click(); return 'opened'; })()"
+        },
+        {
+          "wait": 900
+        },
+        {
+          "eval": "(() => { const root=document.querySelector('[data-testid=\"panels-guide\"]'); if(!root) throw new Error('the list guide did not open'); const text=root.innerText; if(!text.includes('1 / 5')||!text.includes('添加面板')) throw new Error('first step copy wrong: '+text); const create=document.querySelector('[data-testid=\"panel-create\"]'); if(!create) throw new Error('create card missing'); const r=create.getBoundingClientRect(); return JSON.stringify({step:root.getAttribute('data-guide-step'), create:[Math.round(r.left),Math.round(r.top),Math.round(r.width),Math.round(r.height)]}); })()"
+        },
+        {
+          "eval": "(() => { document.querySelector('[data-testid=\"panels-guide-next\"]').click(); return 'next'; })()"
+        },
+        {
+          "wait": 350
+        },
+        {
+          "eval": "(() => { const root=document.querySelector('[data-testid=\"panels-guide\"]'); if(!root.innerText.includes('置顶面板')||root.getAttribute('data-guide-step')!=='1') throw new Error('second step copy wrong: '+root.innerText); document.querySelector('[data-testid=\"panels-guide-prev\"]').click(); return 'back to the first step for the shot'; })()"
+        },
+        {
+          "wait": 350
+        },
+        {
+          "shot": "panels-guide-list.png"
+        }
+      ]
+    },
+    "panels-guide-panel": {
+      "note": "真实组件 · 桌面 · 深色。第一次打开单个面板时的引导：点「修改」→ 选元素 → 粘贴截图 → 发送；走到第 2 步时修改框自动打开，聚光灯指向面板区域。",
+      "url": "http://localhost:5299/shot/?lang=zh&thread=th_review&theme=dark&panels=1",
+      "width": 1440,
+      "height": 900,
+      "steps": [
+        {
+          "wait": 3500
+        },
+        {
+          "eval": "(() => { localStorage.setItem('future.panels.guide.list','1'); localStorage.removeItem('future.panels.guide.panel'); localStorage.removeItem('future.panels.openId'); const entry=[...document.querySelectorAll('button')].find(b=>((b.getAttribute('aria-label')||'').trim()==='面板'||(b.textContent||'').trim()==='面板')); if(!entry) throw new Error('the panels entry is missing'); entry.click(); return 'opened'; })()"
+        },
+        {
+          "wait": 900
+        },
+        {
+          "eval": "(() => { const card=document.querySelector('[data-panel-card-id=\"system-monitor\"]'); if(!card) throw new Error('system-monitor card missing'); const open=card.querySelector('button[type=\"button\"]'); open.click(); return 'opened panel'; })()"
+        },
+        {
+          "wait": 2500
+        },
+        {
+          "eval": "(() => { const root=document.querySelector('[data-testid=\"panels-guide\"]'); if(!root) throw new Error('the panel guide did not open'); if(root.getAttribute('data-guide-step')!=='0') throw new Error('wrong initial step '+root.getAttribute('data-guide-step')); const next=document.querySelector('[data-testid=\"panels-guide-next\"]'); next.click(); return 'next'; })()"
+        },
+        {
+          "wait": 700
+        },
+        {
+          "eval": "(() => { const root=document.querySelector('[data-testid=\"panels-guide\"]'); if(!root) throw new Error('guide vanished'); if(root.getAttribute('data-guide-step')!=='1') throw new Error('did not reach the element step: '+root.getAttribute('data-guide-step')); if(!document.querySelector('[data-testid=\"panel-modify-panel\"]')) throw new Error('the modify box did not open for the element step'); const frame=document.querySelector('iframe[data-testid=\"panel-frame\"]'); if(!frame) throw new Error('the panel frame is missing'); return JSON.stringify({step:root.getAttribute('data-guide-step'), element:document.body.innerText.includes('点选元素')}); })()"
+        },
+        {
+          "wait": 700
+        },
+        {
+          "shot": "panels-guide-panel.png"
         }
       ]
     }

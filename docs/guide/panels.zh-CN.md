@@ -133,12 +133,20 @@ export function health() {
 （大的解析、同步 SQLite 扫描）也会拖住其他所有面板的请求；把它压在约 50 ms 内，
 更重的移到预热、子进程或 worker 里。
 
+后端可以导出 `dispose()` 释放模块级资源（定时器、监听器）。运行时在 `server.ts`
+被改写并重新导入时、以及面板被卸载（删除）时调用它。
+
 限制：请求体 32 MiB、只用标准库、一个进程。
 
 **卸载。** 控制面 `POST /__panels/unload {panel}` 会丢掉一个面板的已导入模块、路由
 缓存、清单缓存与会话，而不停掉整个服务——删除面板就用它，所以其他已打开面板的页面
 继续可用。面板 API 返回 401 时，注入的运行时会向应用发 `future-panel:unauthorized`，
 应用重新换取 session 再把新 token 通过 `future-panel:token` 交给同一个页面。
+
+**页面状态不跨重启保存。** 面板页面的来源是 `http://127.0.0.1:<端口>`，端口每次启动都
+会变，所以 `localStorage` 每次服务启动都是空的（服务运行期间所有面板还共享这一个
+来源）。需要保留的用户数据（成绩、设置、进度）放在面板的 `data/` 目录里、由后端读写；
+`localStorage` 只做当前这次运行的短期缓存，并用面板 id 给键加前缀。
 
 **慢读在路由上缓存。** 路由项可以是对象而不是函数：`{ handler, cacheMs, staleMs,
 cacheKey }`。`cacheMs` 内直接返回渲染好的字节、不运行 handler；接下来的 `staleMs`
@@ -182,6 +190,8 @@ future panel list [--json]                全部面板、状态、服务是否�
 future panel new <id> --title "…"         生成骨架（panel.json + 页面 + server.ts 存根）
 future panel check [<id>…] [--json]       清单 → 入口 HTTP → 后端导入 → health，并显示毫秒耗时
 future panel open <id> [--theme dark]     启动/复用服务，打印带 token 的 URL
+future panel api <id> [<path>] [--method M] [--data JSON] [--raw]
+                                           读取面板后端的数据（空路径 = 路由列表）
 future panel pin|unpin <id>               置顶/取消置顶
 future panel rm <id> --yes                彻底删除：面板目录与 data/、工作区与会话、相关定时任务
 future panel serve [--port N]             前台运行运行时
@@ -202,9 +212,13 @@ future panel skill [--print]              安装 future-panel 技能
 - 新建的面板先带着 `panel.json` 的 `"draft": true`：卡片上标「制作中」，点开显示「面板正在制作中」而不是脚手架的计数器页面，也不发接口请求；Agent 完成后把 `"draft": false` 写回，列表下一次刷新（5 秒轮询）就自动打开真正的面板，`future panel check` 对草稿会直接失败，提醒 Agent 别漏掉这一步。
 - 删除：卡片右上角有删除按钮（悬停可见），确认框列出会删掉的东西——面板目录和 `data/`、它的工作区及其中的对话、指向它的定时任务——确认后全部清理（把该面板从共享服务里卸载而不停掉服务，其他已打开面板的会话照常；删任务、删会话树、删工作区、删目录并清掉置顶/顺序记录）。
 - 列表：按 id/标题/描述搜索；置顶区在前，其后按最近打开、再按标题。卡片是固定宽度，
-  三个面板就是三张卡片；卡片带图标、标题、描述和「后端」标记，坏掉的面板会说明原因，
+  三个面板就是三张卡片；卡片带图标、标题和描述，坏掉的面板会说明原因，
   而不是消失。按住卡片拖动（移动超过一点距离才进入拖拽）可以调整顺序、跨区置顶或
   取消置顶；搜索收窄列表时禁用拖拽。卡片本身没有「修改」按钮。
+- 改名 / 改描述：悬停卡片出现铅笔按钮（在置顶、删除旁边），点击后在卡片内就地修改
+  名称和描述（Esc 或「取消」退出，名称不能为空）。保存后写回 `panel.json` 的
+  `title`/`description`（其余字段原样保留，整份清单重新校验），并在面板仓库里提交
+  一条 `Update panel name and description`；列表随刷新更新。
 - 列表里有一张「创建面板」卡片（虚线边框，排在卡片区最前），点击后新建对话并预填
   「请创建面板实现功能：」；搜索收窄列表时它让位给匹配的卡片，没有面板时的空态页
   也有同样的入口。
@@ -242,6 +256,12 @@ future panel skill [--print]              安装 future-panel 技能
   出来的——没有事件可听，而扫描很便宜。轮询只在「面板」栏目可见且窗口未隐藏时运行，
   快照内容没变时不替换状态（不触发重渲染）。首次进入「面板」栏目时会在后台预热面板
   宿主（`panels_warm`），第一次点开卡片不用等解释器启动。
+- **首次打开引导。** 第一次进入面板列表会弹出五步引导：添加面板、置顶、修改名称和
+  描述、删除、拖动排序；第一次打开某个面板会弹出四步引导：点「修改」→ 点选元素 →
+  粘贴截图 → 发送，走到「点选元素」这一步时会自动打开修改框。引导层只拦截自身按钮，
+  不挡页面操作，可随时「跳过」；按 `Esc` 退出。每个引导只看一次（记录在
+  `localStorage` 的 `future.panels.guide.list` / `future.panels.guide.panel`），
+  之后可以用列表页和面板顶栏的「?」按钮重新查看。
 
 ## 面板工作区与默认模型
 
@@ -271,6 +291,23 @@ future panel skill [--print]              安装 future-panel 技能
 这套模型**没有**做到的是在操作系统层面把面板彼此隔离：它们共享一个进程，所以调用
 `process.exit()` 的面板会把服务对所有面板带下去，直到监督器把它拉起来。重启是自动
 的；反复崩溃的面板会体现在列表和日志里。
+
+## 从别的会话读取面板数据
+
+面板里的数据在面板页面之外也有用：某个面板暴露了其他系统的问题时，可以在任意对话里
+查看它。`future panel api` 访问的就是面板页面用的那套 API——自动启动或复用服务、自己
+换一个 session，然后把响应体打印出来（JSON 会格式化）：
+
+```bash
+future panel api future-server            # health：列出后端暴露的路由
+future panel api future-server /overview  # GET /p/future-server/api/overview
+future panel api token-usage '/overview?range=7d'
+future panel api <id> /refresh --method POST --data '{"force":true}'
+```
+
+`--raw` 原样输出响应体；非 2xx 状态会以非零退出并输出状态码和响应体。`future panel
+api` 是只读用途——它把数字交给 Agent，不是让 Agent 去改面板。没有后端（没有
+`server.ts`）的面板没有 API，数据文件在 `~/.future/panels/<id>/data/` 下，可直接读取。
 
 ## 排障
 

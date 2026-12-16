@@ -80,7 +80,13 @@ export function reconcileThreadHistory(
       };
     }
   }
-  const prefix = anchor > 0 ? current.slice(0, anchor) : [];
+  // A row before the anchor that the page's tail also carries (same run key,
+  // e.g. a streaming bubble the page's divider-first fragment repeats) must not
+  // stay in the prefix: `tail` resolves that key to the row already on screen,
+  // and keeping both renders the same reply twice around the divider.
+  const prefix = anchor > 0
+    ? current.slice(0, anchor).filter(message => !incomingKeys.has(historyMessageKey(message)))
+    : [];
   const prefixKeys = new Set(prefix.map(historyMessageKey));
   const placed = [...prefix, ...tail];
   const messages = placeLocalWrites(placed, pendingWrites(current, incomingKeys, prefixKeys, baseline));

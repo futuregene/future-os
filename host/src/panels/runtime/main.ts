@@ -360,6 +360,8 @@ async function loadPanel(id: string, manifest: PanelManifest): Promise<Record<st
   const info = await stat(file);
   const cached = modules.get(id);
   if (cached && cached.mtimeMs === info.mtimeMs) return cached.module;
+  // A rewritten backend replaces the old module: let it release its timers.
+  if (cached) disposeModule(id, cached.module);
   // One import per (panel, mtime), shared by the preload and by the first
   // request that arrives while it is still loading. Without this, opening a
   // panel would import the backend twice and run its warm-up twice.
@@ -406,7 +408,26 @@ function preloadPanel(id: string, manifest: PanelManifest): void {
  * would invalidate all their sessions) while a removed or rewritten panel
  * starts clean.
  */
+/** Ask a backend to release module-level resources (timers, watchers) before it is dropped. */
+function disposeModule(id: string, module: Record<string, unknown>): void {
+  const dispose = module.dispose;
+  if (typeof dispose !== "function") return;
+  try {
+    const result = (dispose as () => unknown)();
+    if (result && typeof (result as Promise<unknown>).then === "function") {
+      (result as Promise<unknown>).catch((error: Error) => {
+        process.stderr.write(`[panel:${id}] dispose failed: ${error.stack ?? error.message}\n`);
+      });
+    }
+  } catch (error) {
+    const err = error as Error;
+    process.stderr.write(`[panel:${id}] dispose failed: ${err.stack ?? err.message}\n`);
+  }
+}
+
 function unloadPanel(id: string): void {
+  const loaded = modules.get(id);
+  if (loaded) disposeModule(id, loaded.module);
   modules.delete(id);
   manifests.delete(id);
   panelRoots.delete(id);
@@ -830,16 +851,14 @@ const RUNTIME_JS = String.raw`(function () {
       annotatePopSubmit.disabled = !annotatePopInput.value.trim();
     });
     annotatePopInput.addEventListener("keydown", function (event) {
+      // Only the Add button submits a comment: Enter stays a newline in the
+      // textarea, so a half-written note is never sent by accident.
       if (event.key === "Escape" || event.key === "Esc") {
         event.preventDefault();
         event.stopPropagation();
         if (event.stopImmediatePropagation) event.stopImmediatePropagation();
         annotateClosePopover();
         return;
-      }
-      if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
-        event.preventDefault();
-        annotateSubmit();
       }
     });
     annotatePopSubmit.addEventListener("click", annotateSubmit);
@@ -1231,7 +1250,13 @@ async function serveStatic(
   manifest: PanelManifest,
   rest: string,
 ): Promise<void> {
-  let relative = decodeURIComponent(rest);
+  let relative: string;
+  try {
+    relative = decodeURIComponent(rest);
+  } catch {
+    text(res, 400, "bad path");
+    return;
+  }
   if (relative.endsWith("/")) relative += manifest.entry ?? "index.html";
   relative = relative.replace(/^\/+/, "");
   const segments = relative.split("/");
