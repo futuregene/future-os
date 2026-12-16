@@ -128,7 +128,11 @@ function MessageBlockImpl({
     };
   }, [message.runId, message.status, onResolveReasoning, reasoningIndex]);
   const isUser = message.role === "user";
-  const historyFold = !isUser && message.historyFold?.hasProcess && message.status !== "streaming"
+  // A server-folded reply carries the work behind it as counts and an ordinal
+  // range, and that summary stays available while the run is still streaming:
+  // the bounded first paint only carries the run's tail, so the record's fold is
+  // the only place the earlier calls and reasoning are still reachable.
+  const historyFold = !isUser && message.historyFold?.hasProcess
     ? message.historyFold
     : undefined;
   const loadProcess = () => {

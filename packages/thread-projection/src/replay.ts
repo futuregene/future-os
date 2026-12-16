@@ -462,7 +462,7 @@ export async function readRunReplay(options: {
       && provenRaw - skippedEvents === coverage) {
       provenRaw = coverage;
     }
-    if (truncated || watermark === undefined || events.length === 0
+    if (truncated || watermark === undefined
       || !tailCoversRange(events, startIdx - 1, watermark, provenRaw)) {
       throw new Error("replay_prefix_invalid");
     }

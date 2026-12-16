@@ -110,6 +110,39 @@ it("keeps a streaming reply whole, and folds it once it settles", () => {
   expect(prose()).toEqual(["The plaintext relay works end to end."]);
 });
 
+it("keeps a server-folded process summary reachable while the reply streams", async () => {
+  const historyFold = {
+    startOrdinal: 5,
+    endOrdinal: 20,
+    toolCalls: 339,
+    thinking: 309,
+    hasProcess: true,
+  };
+  const onResolveProcess = jest.fn(async () => [
+    note("draft", "I will read the relay implementation first."),
+  ] satisfies TimelineSegment[]);
+  render(
+    message([
+      note("preamble", "Working through the relay now."),
+      note("live", "Still writing the answer."),
+    ], { historyFold, streaming: true }),
+    { onResolveProcess } satisfies Partial<TimelineCardProps>,
+  );
+
+  expect(prose()).toEqual(["Working through the relay now.", "Still writing the answer."]);
+  const toggle = pressable("Show process")!;
+  expect(toggle.props.accessibilityLabel).toBe("Show process · Tool calls 339× · Thought 309×");
+  expect(onResolveProcess).not.toHaveBeenCalled();
+
+  await act(async () => { toggle.props.onPress(); await Promise.resolve(); });
+  expect(onResolveProcess).toHaveBeenCalledWith(5, 20);
+  expect(prose()).toEqual([
+    "I will read the relay implementation first.",
+    "Working through the relay now.",
+    "Still writing the answer.",
+  ]);
+});
+
 it("never folds a reply with no answer to isolate", () => {
   const worked: TimelineSegment[] = [thought("thought"), call("call")];
   render(message(worked));
