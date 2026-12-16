@@ -33,7 +33,12 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 /// Windows helper backend using GDI BitBlt for capture and SendInput for
 /// mouse/keyboard injection. The helper process is per-monitor DPI aware so
 /// screenshot pixels and screen coordinates stay in physical pixels.
-pub struct WindowsBackend;
+pub struct WindowsBackend {
+    /// Reused screen-sized DIB: recreating a 4K DIB for every screenshot costs
+    /// ~20ms on Windows, so keep it across captures and only rebuild it when
+    /// the screen dimensions change.
+    capture_surface: Option<CaptureSurface>,
+}
 
 impl Default for WindowsBackend {
     fn default() -> Self {
@@ -47,7 +52,9 @@ impl WindowsBackend {
             // Already-set awareness returns FALSE; that is fine.
             SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         }
-        Self
+        Self {
+            capture_surface: None,
+        }
     }
 
     fn screen_size() -> Result<(i32, i32), HelperError> {
@@ -99,6 +106,84 @@ impl Drop for SelectedObject {
         unsafe {
             SelectObject(self.dc, self.old);
         }
+    }
+}
+
+/// A screen-sized memory DC + DIB with its bitmap selected. Fields are
+/// declared in drop order: restore the previous bitmap before deleting the
+/// bitmap and DC.
+struct CaptureSurface {
+    _selected: SelectedObject,
+    _bitmap: Bitmap,
+    mem_dc: MemDc,
+    bits: *mut u8,
+    width: i32,
+    height: i32,
+}
+
+impl CaptureSurface {
+    fn create(screen_dc: HDC, width: i32, height: i32) -> Result<Self, HelperError> {
+        let mem_dc = unsafe { CreateCompatibleDC(screen_dc) };
+        if mem_dc.is_null() {
+            return Err(HelperError::new(
+                "capture_failed",
+                "CreateCompatibleDC failed while capturing the screen",
+            ));
+        }
+        let mem_dc = MemDc(mem_dc);
+
+        let mut bmi: BITMAPINFO = unsafe { zeroed() };
+        bmi.bmiHeader = BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: width,
+            // Negative height requests a top-down DIB.
+            biHeight: -height,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB,
+            biSizeImage: 0,
+            biXPelsPerMeter: 0,
+            biYPelsPerMeter: 0,
+            biClrUsed: 0,
+            biClrImportant: 0,
+        };
+        let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+        let bitmap = unsafe {
+            CreateDIBSection(
+                mem_dc.0,
+                &bmi,
+                DIB_RGB_COLORS,
+                &mut bits,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        if bitmap.is_null() || bits.is_null() {
+            return Err(HelperError::new(
+                "capture_failed",
+                format!("CreateDIBSection failed (Win32 error {})", unsafe {
+                    GetLastError()
+                }),
+            ));
+        }
+        let bitmap = Bitmap(bitmap);
+        let old = unsafe { SelectObject(mem_dc.0, bitmap.0 as HGDIOBJ) };
+        if old.is_null() {
+            return Err(HelperError::new(
+                "capture_failed",
+                format!("SelectObject failed (Win32 error {})", unsafe {
+                    GetLastError()
+                }),
+            ));
+        }
+        Ok(Self {
+            _selected: SelectedObject { dc: mem_dc.0, old },
+            _bitmap: bitmap,
+            mem_dc,
+            bits: bits as *mut u8,
+            width,
+            height,
+        })
     }
 }
 
@@ -306,53 +391,32 @@ impl Backend for WindowsBackend {
             ));
         }
         let screen_dc = ScreenDc(screen_dc);
-        let mem_dc = unsafe { CreateCompatibleDC(screen_dc.0) };
-        if mem_dc.is_null() {
-            return Err(HelperError::new(
-                "capture_failed",
-                "CreateCompatibleDC failed while capturing the screen",
-            ));
-        }
-        let mem_dc = MemDc(mem_dc);
 
-        let mut bmi: BITMAPINFO = unsafe { zeroed() };
-        bmi.bmiHeader = BITMAPINFOHEADER {
-            biSize: size_of::<BITMAPINFOHEADER>() as u32,
-            biWidth: width,
-            // Negative height requests a top-down DIB.
-            biHeight: -height,
-            biPlanes: 1,
-            biBitCount: 32,
-            biCompression: BI_RGB,
-            biSizeImage: 0,
-            biXPelsPerMeter: 0,
-            biYPelsPerMeter: 0,
-            biClrUsed: 0,
-            biClrImportant: 0,
-        };
-        let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
-        let bitmap = unsafe {
-            CreateDIBSection(
-                mem_dc.0,
-                &bmi,
-                DIB_RGB_COLORS,
-                &mut bits,
-                std::ptr::null_mut(),
+        let needs_surface = !matches!(
+            self.capture_surface.as_ref(),
+            Some(surface) if surface.width == width && surface.height == height
+        );
+        if needs_surface {
+            self.capture_surface = None;
+            self.capture_surface = Some(CaptureSurface::create(screen_dc.0, width, height)?);
+        }
+        let surface = self
+            .capture_surface
+            .as_mut()
+            .expect("capture surface was just created");
+        let blt = unsafe {
+            BitBlt(
+                surface.mem_dc.0,
                 0,
+                0,
+                width,
+                height,
+                screen_dc.0,
+                0,
+                0,
+                SRCCOPY,
             )
         };
-        if bitmap.is_null() || bits.is_null() {
-            return Err(HelperError::new(
-                "capture_failed",
-                format!("CreateDIBSection failed (Win32 error {})", unsafe {
-                    GetLastError()
-                }),
-            ));
-        }
-        let bitmap = Bitmap(bitmap);
-        let old = unsafe { SelectObject(mem_dc.0, bitmap.0 as HGDIOBJ) };
-        let _selected = SelectedObject { dc: mem_dc.0, old };
-        let blt = unsafe { BitBlt(mem_dc.0, 0, 0, width, height, screen_dc.0, 0, 0, SRCCOPY) };
         if blt == 0 {
             return Err(HelperError::new(
                 "capture_failed",
@@ -363,16 +427,19 @@ impl Backend for WindowsBackend {
             .checked_mul(height as usize)
             .and_then(|p| p.checked_mul(4))
             .ok_or_else(|| HelperError::new("capture_failed", "screen dimensions overflow"))?;
-        let pixels = unsafe { std::slice::from_raw_parts(bits as *const u8, len) };
+        let pixels = unsafe { std::slice::from_raw_parts(surface.bits, len) };
         let mut rgba = vec![0u8; len];
-        for i in 0..(width as usize * height as usize) {
-            let src = i * 4;
-            let dst = i * 4;
+        for (src, dst) in pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(rgba.as_chunks_mut::<4>().0.iter_mut())
+        {
             // DIB is BGRX; alpha is ignored and set opaque.
-            rgba[dst] = pixels[src + 2];
-            rgba[dst + 1] = pixels[src + 1];
-            rgba[dst + 2] = pixels[src];
-            rgba[dst + 3] = 255;
+            dst[0] = src[2];
+            dst[1] = src[1];
+            dst[2] = src[0];
+            dst[3] = 255;
         }
         let image = RgbaImage::from_raw(width as u32, height as u32, rgba).ok_or_else(|| {
             HelperError::new("capture_failed", "could not construct screenshot image")

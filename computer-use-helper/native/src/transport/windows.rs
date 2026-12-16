@@ -342,7 +342,7 @@ fn read_response_handle(handle: HANDLE, deadline: Instant) -> Result<Vec<u8>, St
             if Instant::now() >= deadline {
                 return Err("timed out waiting for Computer Use helper response".into());
             }
-            std::thread::sleep(Duration::from_millis(10));
+            std::thread::sleep(Duration::from_millis(1));
         }
     }
 }

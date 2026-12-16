@@ -147,15 +147,30 @@ fn computer_handler(args: Value) -> Pin<Box<dyn Future<Output = Result<String>> 
             ));
         }
         let (action, request) = parse_action(&args)?;
-        let mut response = computer_use::call(&request)?;
-        // After a mutating action, capture a fresh frame so the next model
-        // request sees what changed. screenshot/zoom already return an image.
-        if action != "screenshot" && action != "zoom" {
-            let _ = computer_use::call(&serde_json::json!({"command": "wait", "ms": 120}));
-            if let Ok(shot) = computer_use::call(&serde_json::json!({"command": "screenshot"})) {
-                response = shot;
+        let refreshes = action != "screenshot" && action != "zoom";
+        // `wait` already slept for the requested time; adding the generic
+        // post-action settle delay on top only makes explicit waits slower.
+        let settle = refreshes && action != "wait";
+        // Helper IPC and image capture are blocking; keep them off the async
+        // worker threads so one action does not stall unrelated tasks.
+        let (action, response) = tokio::task::spawn_blocking(move || -> Result<(String, Value)> {
+            let mut response = computer_use::call(&request)?;
+            // After a mutating action, capture a fresh frame so the next
+            // model request sees what changed. screenshot/zoom already
+            // return an image.
+            if refreshes {
+                if settle {
+                    let _ = computer_use::call(&serde_json::json!({"command": "wait", "ms": 120}));
+                }
+                if let Ok(shot) = computer_use::call(&serde_json::json!({"command": "screenshot"}))
+                {
+                    response = shot;
+                }
             }
-        }
+            Ok((action, response))
+        })
+        .await
+        .map_err(|error| anyhow!("computer tool task failed: {error}"))??;
         let text = response
             .get("text")
             .and_then(Value::as_str)

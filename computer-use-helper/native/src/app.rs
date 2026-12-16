@@ -3,7 +3,7 @@ use crate::protocol::{HelperError, HELPER_VERSION, PROTOCOL_VERSION};
 use base64::Engine;
 use image::codecs::jpeg::JpegEncoder;
 use image::imageops::{crop_imm, resize, FilterType};
-use image::{DynamicImage, RgbaImage};
+use image::RgbaImage;
 use serde_json::{json, Value};
 use std::time::Duration;
 
@@ -347,23 +347,28 @@ fn scale_to_max_edge(image: RgbaImage, max_edge: u32, allow_upscale: bool) -> Rg
     let nh = ((h as f64 * scale).round() as u32).max(1);
     if nw == w && nh == h {
         image
+    } else if nw <= w && nh <= h {
+        // Screenshots are downscaled by an integer-ish factor. Area averaging
+        // (thumbnail) is both faster than a Lanczos kernel and avoids aliasing
+        // thin UI strokes; it is the common path for full-screen captures.
+        image::imageops::thumbnail(&image, nw, nh)
     } else {
-        resize(&image, nw, nh, FilterType::Lanczos3)
+        // Zoom can upscale a small crop; use a smooth filter for that path.
+        resize(&image, nw, nh, FilterType::CatmullRom)
     }
 }
 
 fn encode_jpeg(image: &RgbaImage) -> Result<Vec<u8>, HelperError> {
-    let rgb = DynamicImage::ImageRgba8(image.clone()).to_rgb8();
     let mut out = Vec::new();
     let mut encoder = JpegEncoder::new_with_quality(&mut out, 85);
-    encoder
-        .encode_image(&DynamicImage::ImageRgb8(rgb))
-        .map_err(|e| {
-            HelperError::new(
-                "capture_failed",
-                format!("could not encode screenshot as JPEG: {e}"),
-            )
-        })?;
+    // JPEG ignores alpha. encode_image accepts Rgba8 directly and skips the
+    // extra full-frame clone and RGBA -> RGB conversion.
+    encoder.encode_image(image).map_err(|e| {
+        HelperError::new(
+            "capture_failed",
+            format!("could not encode screenshot as JPEG: {e}"),
+        )
+    })?;
     Ok(out)
 }
 
