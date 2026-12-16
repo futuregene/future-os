@@ -52,6 +52,12 @@ export type { RemoteRunEvent };
 /** How many runs' projections are kept. One per run, dropped oldest-first. */
 const MAX_LIVE_RUNS = 4;
 
+/**
+ * Recent pushed frames kept beside a projection so a replay replace can put
+ * back frames that arrived while its read was in flight.
+ */
+const MAX_RECENT_EVENTS = 2_000;
+
 /** One live run of this conversation. */
 interface LiveRun {
   runId: string;
@@ -85,6 +91,8 @@ interface LiveRun {
    * the log its timer can only count from its own arrival.
    */
   startedAt: number | null;
+  /** The most recent pushed frames, for replay watermark overlap. */
+  recent: RemoteRunEvent[];
 }
 
 export interface RemoteLiveReply {
@@ -130,6 +138,9 @@ export class RemoteRunStreams {
     }
     const run = this.runFor(event.runId);
     run.projector.append(toRunEvent(event));
+    run.recent.push(event);
+    if (run.recent.length > MAX_RECENT_EVENTS)
+      run.recent.splice(0, run.recent.length - MAX_RECENT_EVENTS);
     return "applied";
   }
 
@@ -154,6 +165,12 @@ export class RemoteRunStreams {
   restore(runId: string, replay: RunReplay): void {
     const events = replay.projection?.events ?? replay.events;
     const wholeRun = replay.completePrefix || (replay.projection?.events?.length ?? 0) > 0;
+    // A first paint whose host skipped the run's head is a verified tail from
+    // `startIdx` through `watermark`. It cannot hide the record's copy (the
+    // history rows still hold the skipped head), but it must replace the live
+    // projection: ingesting it into a projection built from newer pushes would
+    // skip its earlier frames on `lastSequence` and leave a hole in the reply.
+    const partialFirstPaint = !wholeRun && replay.startIdx !== undefined && replay.startIdx > 0;
     const runEvents = replayEventsToRunEvents(runId, events);
     const previous = this.runs.get(runId);
 
@@ -161,12 +178,16 @@ export class RemoteRunStreams {
       const projector = createRunProjector();
       if (runEvents.length > 0)
         projector.ingest(runEvents);
+      const newer = previous?.recent.filter(event => replay.watermark === undefined || event.idx > replay.watermark) ?? [];
+      if (newer.length > 0)
+        projector.ingest(newer.map(toRunEvent));
       const projection = projector.snapshot();
       this.runs.delete(runId);
       this.runs.set(runId, {
         runId,
         projector,
         fromReplay: true,
+        recent: newer,
         // A rebuilt run keeps the marks it already had: a replay that lands just
         // as the run ends — or after its record was read — is the same reply, not
         // a new one.
@@ -174,6 +195,27 @@ export class RemoteRunStreams {
         recorded: previous?.recorded ?? false,
         // The run's own start when the log carries it; otherwise whatever this
         // window had already been counting from.
+        startedAt: projection.startedAtMs ?? previous?.startedAt ?? Date.now(),
+      });
+    }
+    else if (partialFirstPaint) {
+      const projector = createRunProjector();
+      if (runEvents.length > 0)
+        projector.ingest(runEvents);
+      const newer = previous?.recent.filter(event => replay.watermark === undefined || event.idx > replay.watermark) ?? [];
+      if (newer.length > 0)
+        projector.ingest(newer.map(toRunEvent));
+      const projection = projector.snapshot();
+      this.runs.delete(runId);
+      this.runs.set(runId, {
+        runId,
+        projector,
+        // The skipped head is still drawn from the transcript's record copy, so
+        // this reply is not authoritative for `stripRunCopies`.
+        fromReplay: false,
+        recent: newer,
+        settled: previous?.settled ?? false,
+        recorded: previous?.recorded ?? false,
         startedAt: projection.startedAtMs ?? previous?.startedAt ?? Date.now(),
       });
     }
@@ -330,6 +372,7 @@ export class RemoteRunStreams {
       // its reply began, as far as pushes can tell. A replay replaces this with
       // the run's own start.
       startedAt: Date.now(),
+      recent: [],
     };
     this.runs.set(runId, run);
     this.evict();
