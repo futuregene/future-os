@@ -70,6 +70,7 @@ One JSON object per line; requests are `{"command": ...}`.
 | `key` (`key`, e.g. `cmd+s`) | key combination |
 | `scroll` (`dy`, `dx`, optional `x`, `y`) | wheel scroll |
 | `wait` (`ms`, max 10000) | sleep |
+| `batch` (`actions: [...]`) | run 1–32 sequential single actions (click/double_click/right_click/drag/type/key/scroll/wait) in one request; validation is upfront, total wait capped at 15000 ms; returns `actionsRun` |
 | `shutdown` | stop the helper |
 
 Responses are `{ "ok": true, ... }` or `{ "ok": false, "code": "...", "error": "..." }`.

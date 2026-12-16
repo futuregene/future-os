@@ -11,6 +11,13 @@ use std::time::Duration;
 const JPEG_QUALITY: u8 = 85;
 const MAX_SCREENSHOT_CACHE_ENTRIES: usize = 4;
 const MAX_WAIT_FOR_NEW_FRAME_MS: u32 = 1_000;
+/// Upper bound on the actions in one `batch` request. Each action is a full
+/// helper command; keeping the list short bounds the wall time of the single
+/// blocking request (and the coordinate staleness a caller can accumulate).
+const MAX_BATCH_ACTIONS: usize = 32;
+/// Cumulative `wait` time allowed inside one batch, so a batch can never
+/// outlive the transport's response deadline.
+const MAX_BATCH_WAIT_MS: u64 = 15_000;
 
 #[derive(Debug, Clone, Copy)]
 struct Frame {
@@ -144,6 +151,7 @@ impl<B: Backend> App<B> {
                 self.backend.scroll(point, dy, dx)?;
                 Ok(json!({"ok": true, "text": "ok"}))
             }
+            "batch" => self.batch_command(req),
             "shutdown" => {
                 self.exit_requested = true;
                 Ok(json!({"ok": true, "text": "shutting down"}))
@@ -153,6 +161,93 @@ impl<B: Backend> App<B> {
                 format!("Unknown command: {other}"),
             )),
         }
+    }
+
+    /// Run an ordered list of input commands against the current coordinate
+    /// frame in one request. `screenshot`/`zoom` would replace that frame and
+    /// nesting a batch is pointless, so both are refused. The caller captures
+    /// one fresh screenshot after the whole batch returns; on the first failure
+    /// the error names the failing step, and earlier steps have already run.
+    fn batch_command(&mut self, req: &Value) -> Result<Value, HelperError> {
+        let actions = req
+            .get("actions")
+            .and_then(Value::as_array)
+            .ok_or_else(|| {
+                HelperError::new("bad_request", "Action=batch requires an `actions` array")
+            })?;
+        if actions.is_empty() {
+            return Err(HelperError::new(
+                "bad_request",
+                "Action=batch requires at least one action",
+            ));
+        }
+        if actions.len() > MAX_BATCH_ACTIONS {
+            return Err(HelperError::new(
+                "bad_request",
+                format!("Action=batch accepts at most {MAX_BATCH_ACTIONS} actions"),
+            ));
+        }
+        // Validate the whole list before running anything: a malformed later
+        // item must not leave earlier actions already applied. `screenshot`,
+        // `zoom`, `batch` and unknown commands are refused here.
+        let mut total_wait_ms: u64 = 0;
+        for (index, action) in actions.iter().enumerate() {
+            let step = index + 1;
+            if !action.is_object() {
+                return Err(HelperError::new(
+                    "bad_request",
+                    format!("Action=batch item {step} must be an object"),
+                ));
+            }
+            let command = string_value(action, "command")
+                .unwrap_or_default()
+                .to_lowercase();
+            if !matches!(
+                command.as_str(),
+                "click"
+                    | "double_click"
+                    | "right_click"
+                    | "drag"
+                    | "type"
+                    | "key"
+                    | "scroll"
+                    | "wait"
+            ) {
+                return Err(HelperError::new(
+                    "bad_request",
+                    format!(
+                        "Action=batch item {step}: `{}` is not allowed inside a batch",
+                        if command.is_empty() {
+                            "unknown"
+                        } else {
+                            command.as_str()
+                        }
+                    ),
+                ));
+            }
+            if command == "wait" {
+                let ms = number_value(action, "ms")
+                    .unwrap_or(500.0)
+                    .clamp(0.0, 10_000.0) as u64;
+                total_wait_ms = total_wait_ms.saturating_add(ms);
+                if total_wait_ms > MAX_BATCH_WAIT_MS {
+                    return Err(HelperError::new(
+                        "bad_request",
+                        format!("Action=batch waits may total at most {MAX_BATCH_WAIT_MS} ms"),
+                    ));
+                }
+            }
+        }
+        for (index, action) in actions.iter().enumerate() {
+            let step = index + 1;
+            if let Err(error) = self.dispatch(action) {
+                return Err(HelperError::new(
+                    error.code,
+                    format!("Action=batch item {step}: {}", error.message),
+                ));
+            }
+        }
+        Ok(json!({"ok": true, "text": "ok", "actionsRun": actions.len()}))
     }
 
     fn status_payload(&mut self) -> Result<Value, HelperError> {
@@ -751,5 +846,122 @@ mod tests {
         let _ = app.handle_request(&json!({"command": "click", "x": 100, "y": 50}));
         let (x, y, _, _) = app.backend.clicks[0];
         assert_eq!((x, y), (200.0, 100.0));
+    }
+
+    #[test]
+    fn batch_runs_actions_in_order_against_one_frame() {
+        let mut app = App::new(FakeBackend::new());
+        let _ = app.handle_request(&json!({"command": "screenshot", "maxWidth": 200}));
+        let out = app.handle_request(&json!({
+            "command": "batch",
+            "actions": [
+                {"command": "click", "x": 100, "y": 50},
+                {"command": "type", "text": "hi"},
+                {"command": "wait", "ms": 1},
+                {"command": "key", "key": "pageup"}
+            ]
+        }));
+        assert_eq!(out["ok"], true, "{out}");
+        assert_eq!(out["actionsRun"], 4);
+        assert_eq!(app.backend.clicks.len(), 1);
+        let (x, y, button, count) = app.backend.clicks[0];
+        assert_eq!((x, y), (200.0, 100.0));
+        assert_eq!(button, MouseButton::Left);
+        assert_eq!(count, 1);
+        assert_eq!(app.backend.typed, "hi");
+        // No screenshot is captured per sub-action.
+        assert_eq!(app.backend.captures, 1);
+    }
+
+    #[test]
+    fn batch_requires_frame_and_names_the_failing_step() {
+        let mut app = App::new(FakeBackend::new());
+        let out = app.handle_request(&json!({
+            "command": "batch",
+            "actions": [{"command": "click", "x": 10, "y": 10}]
+        }));
+        assert_eq!(out["ok"], false);
+        assert_eq!(out["code"], "no_screenshot");
+        assert!(
+            out["error"]
+                .as_str()
+                .unwrap()
+                .contains("Action=batch item 1"),
+            "{out}"
+        );
+
+        let _ = app.handle_request(&json!({"command": "screenshot", "maxWidth": 200}));
+        let out = app.handle_request(&json!({
+            "command": "batch",
+            "actions": [
+                {"command": "click", "x": 10, "y": 10},
+                {"command": "click", "x": 999, "y": 10}
+            ]
+        }));
+        assert_eq!(out["ok"], false);
+        assert_eq!(out["code"], "coords_out_of_bounds");
+        assert!(
+            out["error"]
+                .as_str()
+                .unwrap()
+                .contains("Action=batch item 2"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn batch_refuses_bad_shape_nested_capture_and_wait_overflow_before_running() {
+        let mut app = App::new(FakeBackend::new());
+        let _ = app.handle_request(&json!({"command": "screenshot", "maxWidth": 200}));
+
+        for bad in [
+            json!({"command": "batch"}),
+            json!({"command": "batch", "actions": []}),
+            json!({"command": "batch", "actions": ["click"]}),
+        ] {
+            let out = app.handle_request(&bad);
+            assert_eq!(out["ok"], false, "{bad} -> {out}");
+            assert_eq!(out["code"], "bad_request");
+        }
+
+        let too_many: Vec<Value> = (0..33)
+            .map(|_| json!({"command": "click", "x": 10, "y": 10}))
+            .collect();
+        let out = app.handle_request(&json!({"command": "batch", "actions": too_many}));
+        assert_eq!(out["code"], "bad_request");
+        assert!(
+            out["error"].as_str().unwrap().contains("at most 32"),
+            "{out}"
+        );
+
+        for forbidden in ["screenshot", "zoom", "batch", "nope"] {
+            let out = app.handle_request(&json!({
+                "command": "batch",
+                "actions": [
+                    {"command": "click", "x": 10, "y": 10},
+                    {"command": forbidden}
+                ]
+            }));
+            assert_eq!(out["ok"], false, "{forbidden}");
+            assert_eq!(out["code"], "bad_request");
+            let error = out["error"].as_str().unwrap();
+            assert!(error.contains("Action=batch item 2"), "{error}");
+            assert!(error.contains("not allowed inside a batch"), "{error}");
+        }
+        // Validation is upfront: the valid first item must not have run.
+        assert!(app.backend.clicks.is_empty());
+        assert!(app.backend.typed.is_empty());
+
+        let started = std::time::Instant::now();
+        let out = app.handle_request(&json!({
+            "command": "batch",
+            "actions": [
+                {"command": "wait", "ms": 9000},
+                {"command": "wait", "ms": 9000}
+            ]
+        }));
+        assert_eq!(out["code"], "bad_request");
+        assert!(out["error"].as_str().unwrap().contains("15000"), "{out}");
+        assert!(started.elapsed().as_millis() < 1000);
     }
 }
