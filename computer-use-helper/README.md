@@ -1,10 +1,12 @@
 # FutureOS Computer Use helper
 
-Computer Use is an opt-in FutureOS capability (`computerUse.enabled`, default
-`false`) that gives vision-capable models a single `computer` tool: screenshot
-observation plus mouse/keyboard actions using integer pixels in the latest
-screenshot. When the switch is off, no helper is launched, no OS permission is
-queried, and the tool list and system prompt are unchanged.
+Computer Use is currently **hidden and disabled by default** in FutureOS. The
+implementation remains in the source tree for development, but the product gate
+(`computer_use::AVAILABLE`) is off: there is no settings page, CLI command,
+RPC/Tauri command, `computer` tool, or prompt section, and a legacy
+`computerUse.enabled: true` in settings.json is ignored. When unavailable, no
+helper is launched, no OS permission is queried, and the tool list and system
+prompt are unchanged.
 
 The helper is a **separate process with its own OS identity** on macOS, and a
 separate native binary on Windows, Linux and Android. It is never compiled into
@@ -38,8 +40,8 @@ scripts/install/install-computer-use-helper.sh      macOS / Linux install
 scripts/install/install-computer-use-helper.mjs     Windows install
 ```
 
-Canonical per-user install locations, shared by the Desktop app and CLI
-(`future computer-use install` installs to the same path):
+Canonical per-user install locations, used only when a developer explicitly
+builds and installs the helper with the opt-in Make targets:
 
 | Platform | Installed helper |
 |---|---|
@@ -47,10 +49,11 @@ Canonical per-user install locations, shared by the Desktop app and CLI
 | Windows | `%LOCALAPPDATA%\FutureOS\Helpers\future-computer-use-helper.exe` |
 | Linux / Android Termux | `~/.local/libexec/futureos/future-computer-use-helper` |
 
-On macOS `make install`, `make install-cli`, `make install-desktop`,
-`make install-local` and `make install-desktop-headless` build and install the
-helper; on Windows and Linux the same targets install the native helper into
-the paths above; `make uninstall` removes it.
+`make install`, `make install-cli`, `make install-desktop`, `make install-local`
+and `make install-desktop-headless` do **not** build or install the helper.
+For local development only, run `make build-computer-use-helper` and then
+`make install-computer-use-helper` explicitly; `make uninstall` still removes
+an already installed helper.
 
 ## Protocol (v1)
 
@@ -124,7 +127,9 @@ Implemented in `native/src/backend/windows.rs`:
   do not kill the helper.
 - **Build / install**: `make build-computer-use-helper` runs
   `cargo build --release -p future-computer-use-helper --target-dir target/computer-use-helper`;
-  `make install` copies the `.exe` to `%LOCALAPPDATA%\FutureOS\Helpers`. The
+  `make install-computer-use-helper` (explicit developer opt-in) copies the
+  `.exe` to `%LOCALAPPDATA%\FutureOS\Helpers`. Standard `make install*` targets
+  do not build or install it. The
   dedicated target directory keeps helper builds off the main release build's
   Cargo lock. Release packaging should Authenticode-sign the built executable
   before distribution.
@@ -147,8 +152,8 @@ Implemented in `native/src/backend/linux.rs` for **X11 and XWayland**:
 - **Permissions**: none required on X11; the desktop must be reachable by the
   helper process (same user/session as the display).
 - **Build / install**: `make build-computer-use-helper` (native release
-  binary); `make install` copies it to
-  `~/.local/libexec/futureos/future-computer-use-helper`.
+  binary); `make install-computer-use-helper` (explicit developer opt-in)
+  copies it to `~/.local/libexec/futureos/future-computer-use-helper`.
 
 ## Android backend
 

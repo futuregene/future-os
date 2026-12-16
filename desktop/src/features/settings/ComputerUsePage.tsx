@@ -1,3 +1,5 @@
+// Dormant implementation for the hidden Computer Use page: intentionally not
+// imported, routed, or indexed in Settings while the product gate is off.
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "../../components/ui/Button";
