@@ -38,8 +38,35 @@ pub fn computer_schema() -> Value {
         "properties": {
             "action": {
                 "type": "string",
-                "enum": ["screenshot", "zoom", "click", "double_click", "right_click", "drag", "type", "key", "scroll", "wait"],
-                "description": "Action to perform. Start with `screenshot`; coordinates below always refer to the latest screenshot image."
+                "enum": ["screenshot", "zoom", "click", "double_click", "right_click", "drag", "type", "key", "scroll", "wait", "batch"],
+                "description": "Action to perform. Start with `screenshot`; coordinates below always refer to the latest screenshot image. Use `batch` to run several deterministic actions in one call."
+            },
+            "actions": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": MAX_BATCH_ACTIONS,
+                "description": "For action=batch only: ordered actions executed in one call against the same coordinate frame. Each item has the shape of a single action (action plus its fields). Only click, double_click, right_click, drag, type, key, scroll and wait are allowed inside; screenshot, zoom and batch are not. Total wait may not exceed 15000 ms. One fresh screenshot is returned after the whole batch.",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "action": {
+                            "type": "string",
+                            "enum": ["click", "double_click", "right_click", "drag", "type", "key", "scroll", "wait"]
+                        },
+                        "x": { "type": "integer" },
+                        "y": { "type": "integer" },
+                        "x1": { "type": "integer" },
+                        "y1": { "type": "integer" },
+                        "x2": { "type": "integer" },
+                        "y2": { "type": "integer" },
+                        "text": { "type": "string" },
+                        "key": { "type": "string" },
+                        "dy": { "type": "integer" },
+                        "dx": { "type": "integer" },
+                        "ms": { "type": "integer" }
+                    },
+                    "required": ["action"]
+                }
             },
             "x": { "type": "integer", "description": "Pointer x in pixels of the latest screenshot (0 = left edge)." },
             "y": { "type": "integer", "description": "Pointer y in pixels of the latest screenshot (0 = top edge)." },
@@ -134,6 +161,44 @@ fn parse_action(args: &Value) -> Result<(String, Value)> {
                 request.insert("ms".into(), v.clone());
             }
         }
+        "batch" => {
+            let items = args
+                .get("actions")
+                .and_then(Value::as_array)
+                .ok_or_else(|| anyhow!("`actions` array is required for action=batch"))?;
+            if items.is_empty() {
+                return Err(anyhow!("`actions` must contain at least one action"));
+            }
+            if items.len() > MAX_BATCH_ACTIONS {
+                return Err(anyhow!(
+                    "action=batch accepts at most {MAX_BATCH_ACTIONS} actions"
+                ));
+            }
+            let mut requests = Vec::with_capacity(items.len());
+            for (index, item) in items.iter().enumerate() {
+                let single = Value::Object(
+                    item.as_object()
+                        .ok_or_else(|| {
+                            anyhow!(
+                                "actions[{}] must be an object with an `action` field",
+                                index + 1
+                            )
+                        })?
+                        .clone(),
+                );
+                let (sub_action, sub_request) = parse_action(&single)
+                    .map_err(|error| anyhow!("actions[{}]: {error}", index + 1))?;
+                if matches!(sub_action.as_str(), "screenshot" | "zoom" | "batch") {
+                    return Err(anyhow!(
+                        "actions[{}]: `{sub_action}` is not allowed inside action=batch",
+                        index + 1
+                    ));
+                }
+                requests.push(sub_request);
+            }
+            request.insert("command".into(), json!("batch"));
+            request.insert("actions".into(), Value::Array(requests));
+        }
         other => return Err(anyhow!("unknown computer action: {other}")),
     }
     Ok((action, Value::Object(request)))
@@ -144,6 +209,9 @@ fn parse_action(args: &Value) -> Result<(String, Value)> {
 /// repaints return as soon as the changed frame is present, and only a
 /// no-op/slow action pays the cap.
 const POST_ACTION_NEW_FRAME_WAIT_MS: u64 = 50;
+
+/// Maximum actions in one `action=batch` call (mirrors the helper's cap).
+const MAX_BATCH_ACTIONS: usize = 32;
 
 fn post_action_screenshot_request(action: &str) -> Value {
     if action == "wait" {
@@ -217,12 +285,13 @@ fn computer_handler(args: Value) -> Pin<Box<dyn Future<Output = Result<String>> 
 pub fn computer_tool() -> AgentTool {
     make_tool(
         "computer",
-        "See the screen and control the mouse and keyboard on this computer. Call action=screenshot to get a fresh screen image; x/y coordinates are always integer pixels in the latest screenshot (origin top-left), never normalized and never screen points. Use zoom for small targets. Verify the result with a fresh screenshot before deciding the next step.",
+        "See the screen and control the mouse and keyboard on this computer. Call action=screenshot to get a fresh screen image; x/y coordinates are always integer pixels in the latest screenshot (origin top-left), never normalized and never screen points. Use zoom for small targets. Use action=batch with an `actions` array to run several deterministic actions (clicks, typing, keys, scrolls, waits) in ONE call and one model turn; it returns one fresh screenshot after the whole batch. Verify the result with a fresh screenshot before deciding the next step.",
         computer_schema(),
         computer_handler,
         vec![
             "All coordinates for the computer tool are integer pixels in the latest screenshot it returned; never normalize to 0–1 or convert to screen points yourself.",
             "Before acting on a new screen, call action=screenshot. After an action, inspect the fresh screenshot the tool returns; use action=zoom when a target is small.",
+            "For a deterministic chain with no observation between steps (click a field, type, press return), send ONE computer call with action=\"batch\" and actions=[...] (1–32 items, same fields as a single action, coordinates from the latest screenshot). Never send several computer calls in one turn for that chain; the batch runs sequentially and returns one fresh screenshot at the end.",
             "For action=zoom pass the region in the latest full screenshot pixels as x, y, w, h; coordinates in the returned zoomed image then refer to that zoomed image, and action=screenshot returns the full screen again.",
             "If the user denies access to an app, or a sensitive prompt (password, payment, 2FA, system permission dialog) appears, stop and ask the user instead of trying to bypass it.",
         ],
@@ -250,6 +319,62 @@ mod tests {
         assert!(parse_action(&json!({"action": "click", "x": 1})).is_err());
         assert!(parse_action(&json!({"action": "scroll"})).is_err());
         assert!(parse_action(&json!({"action": "dance"})).is_err());
+
+        let actions = schema["properties"]["actions"].as_object().unwrap();
+        assert_eq!(actions["maxItems"], MAX_BATCH_ACTIONS);
+        let enum_values = schema["properties"]["action"]["enum"].as_array().unwrap();
+        assert!(enum_values.iter().any(|v| v == "batch"));
+    }
+
+    #[test]
+    fn batch_parses_to_helper_command_and_rejects_bad_items() {
+        let (action, request) = parse_action(&json!({
+            "action": "batch",
+            "actions": [
+                {"action": "click", "x": 10, "y": 20},
+                {"action": "type", "text": "hi"},
+                {"action": "key", "key": "pageup"},
+                {"action": "wait", "ms": 100}
+            ]
+        }))
+        .unwrap();
+        assert_eq!(action, "batch");
+        assert_eq!(request["command"], "batch");
+        let items = request["actions"].as_array().unwrap();
+        assert_eq!(items.len(), 4);
+        assert_eq!(items[0], json!({"command": "click", "x": 10, "y": 20}));
+        assert_eq!(items[1], json!({"command": "type", "text": "hi"}));
+        assert_eq!(items[2], json!({"command": "key", "key": "pageup"}));
+        assert_eq!(items[3], json!({"command": "wait", "ms": 100}));
+
+        assert!(parse_action(&json!({"action": "batch"})).is_err());
+        assert!(parse_action(&json!({"action": "batch", "actions": []})).is_err());
+        assert!(parse_action(&json!({"action": "batch", "actions": ["click"]})).is_err());
+        let too_many: Vec<Value> = (0..=MAX_BATCH_ACTIONS)
+            .map(|_| json!({"action": "click", "x": 1, "y": 2}))
+            .collect();
+        let error = parse_action(&json!({"action": "batch", "actions": too_many})).unwrap_err();
+        assert!(error.to_string().contains("at most 32"), "{error}");
+
+        for forbidden in ["screenshot", "zoom", "batch", "dance"] {
+            let error = parse_action(&json!({
+                "action": "batch",
+                "actions": [
+                    {"action": "wait", "ms": 1},
+                    {"action": forbidden}
+                ]
+            }))
+            .unwrap_err()
+            .to_string();
+            assert!(error.contains("actions[2]"), "{error}");
+        }
+        let error = parse_action(&json!({
+            "action": "batch",
+            "actions": [{"action": "click", "x": 1, "y": 2}, {"action": "click", "x": 3}]
+        }))
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("actions[2]"), "{error}");
     }
 
     #[test]
