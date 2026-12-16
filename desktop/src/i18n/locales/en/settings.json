@@ -547,7 +547,7 @@
   },
   "panels": {
     "title": "Local apps",
-    "description": "Apps are little tools for FutureOS: put the things you keep checking — how busy the computer is, how much you have used — on one page and open it from the left rail. You can also ask the agent to build new ones. Turning this on includes four ready-made apps: System resources, Token usage, Minesweeper and Daily toolkit.",
+    "description": "Apps are local tools in FutureOS: keep the information you check often on one page and open it from the left rail, or ask the agent to build a new one. Turning this on includes four ready-made apps: System resources, Token usage, Minesweeper and Daily toolkit.",
     "statusTitle": "Apps status",
     "loading": "Reading status…",
     "error": "The apps setting did not take effect: {{message}}",
