@@ -1099,6 +1099,9 @@ mod recall;
 #[path = "reader_summary.rs"]
 mod summary;
 
+#[cfg(test)]
+pub(crate) use summary::BATCH_SUMMARY_SQL;
+
 #[path = "reader_intent.rs"]
 mod intent;
 

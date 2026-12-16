@@ -24,6 +24,20 @@ type SummaryRow = (
     Option<String>,
 );
 
+/// List rows plus their first-message reference. Every lookup is an index
+/// probe: the title reference resolves the first user entry's `owner_id` first
+/// so `content_references` uses its primary-key prefix instead of scanning
+/// every reference a session owns.
+pub(crate) const BATCH_SUMMARY_SQL: &str = "SELECT s.current_metadata_json,s.updated_at_ms,s.created_at_ms,
+    (SELECT json_extract(content_json,'$.model') FROM entries WHERE session_id=s.id AND entry_type='model_change' AND json_type(content_json,'$.model')='text' AND json_extract(content_json,'$.model')<>'' ORDER BY position DESC LIMIT 1),
+    (SELECT count(*) FROM entries WHERE session_id=s.id AND entry_type='user'),
+    (SELECT content_json FROM entries WHERE session_id=s.id AND entry_type='user' ORDER BY position LIMIT 1),
+    (SELECT role FROM entries WHERE session_id=s.id AND entry_type='user' ORDER BY position LIMIT 1),
+    (SELECT coalesce(b.text,(SELECT future_gunzip(x.body) FROM message_block_bodies x WHERE x.session_id=b.session_id AND x.entry_position=b.entry_position AND x.ordinal=b.ordinal AND x.field='text')) FROM entries e JOIN message_blocks b ON b.session_id=e.session_id AND b.entry_position=e.position WHERE e.session_id=s.id AND e.entry_type='user' AND coalesce(b.text,(SELECT future_gunzip(x.body) FROM message_block_bodies x WHERE x.session_id=b.session_id AND x.entry_position=b.entry_position AND x.ordinal=b.ordinal AND x.field='text')) IS NOT NULL AND e.position=(SELECT min(position) FROM entries WHERE session_id=s.id AND entry_type='user') ORDER BY e.position,b.ordinal LIMIT 1),
+    (SELECT printf('%d|%d|%d|%s|%s',r.content_id,r.byte_offset,r.byte_length,r.encoding,r.field) FROM content_references r WHERE r.session_id=s.id AND r.owner_kind='entry' AND r.owner_id=(SELECT entry_id FROM entries WHERE session_id=s.id AND entry_type='user' ORDER BY position LIMIT 1) AND r.field LIKE '/content/%/text' ORDER BY length(r.field),r.field LIMIT 1)
+ FROM sessions s WHERE s.id=?1 AND s.revision>=0
+   AND NOT EXISTS(SELECT 1 FROM session_tombstones t WHERE t.session_id=s.id)";
+
 impl Snapshot {
     /// List every live session from one read job. Canonical-format sessions use
     /// one indexed query per id **inside the same snapshot**, which removes the
@@ -38,17 +52,7 @@ impl Snapshot {
             let tx = db.transaction()?;
             let mut canonical = Vec::new();
             let mut legacy = Vec::new();
-            let mut summary = tx.prepare_cached(
-                "SELECT s.current_metadata_json,s.updated_at_ms,s.created_at_ms,
-                    (SELECT json_extract(content_json,'$.model') FROM entries WHERE session_id=s.id AND entry_type='model_change' AND json_type(content_json,'$.model')='text' AND json_extract(content_json,'$.model')<>'' ORDER BY position DESC LIMIT 1),
-                    (SELECT count(*) FROM entries WHERE session_id=s.id AND entry_type='user'),
-                    (SELECT content_json FROM entries WHERE session_id=s.id AND entry_type='user' ORDER BY position LIMIT 1),
-                    (SELECT role FROM entries WHERE session_id=s.id AND entry_type='user' ORDER BY position LIMIT 1),
-                    (SELECT coalesce(b.text,(SELECT future_gunzip(x.body) FROM message_block_bodies x WHERE x.session_id=b.session_id AND x.entry_position=b.entry_position AND x.ordinal=b.ordinal AND x.field='text')) FROM entries e JOIN message_blocks b ON b.session_id=e.session_id AND b.entry_position=e.position WHERE e.session_id=s.id AND e.entry_type='user' AND coalesce(b.text,(SELECT future_gunzip(x.body) FROM message_block_bodies x WHERE x.session_id=b.session_id AND x.entry_position=b.entry_position AND x.ordinal=b.ordinal AND x.field='text')) IS NOT NULL AND e.position=(SELECT min(position) FROM entries WHERE session_id=s.id AND entry_type='user') ORDER BY e.position,b.ordinal LIMIT 1),
-                    (SELECT printf('%d|%d|%d|%s|%s',r.content_id,r.byte_offset,r.byte_length,r.encoding,r.field) FROM entries e JOIN content_references r ON r.session_id=e.session_id AND r.owner_id=e.entry_id WHERE e.session_id=s.id AND e.entry_type='user' AND r.owner_kind='entry' AND r.field LIKE '/content/%/text' AND e.position=(SELECT min(position) FROM entries WHERE session_id=s.id AND entry_type='user') ORDER BY length(r.field),r.field LIMIT 1)
-                 FROM sessions s WHERE s.id=?1 AND s.revision>=0
-                   AND NOT EXISTS(SELECT 1 FROM session_tombstones t WHERE t.session_id=s.id)",
-            )?;
+            let mut summary = tx.prepare_cached(BATCH_SUMMARY_SQL)?;
             for id in sessions {
                 let bound = BoundIdentity::session(&tx, &id)?;
                 if super::super::format_bound(&tx, &bound)? != super::super::FORMAT_VERSION {
@@ -65,11 +69,24 @@ impl Snapshot {
                     first_role,
                     first_block,
                     first_reference,
-                ): SummaryRow = summary.query_row(
-                    [&bound],
-                    |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?,row.get(5)?,row.get(6)?,row.get(7)?,row.get(8)?)),
-                )?;
-                ensure!(raw.as_ref().is_none_or(|raw|raw.len()<=super::super::WRITE_BYTES),"session summary metadata exceeds its thin budget");
+                ): SummaryRow = summary.query_row([&bound], |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                        row.get(6)?,
+                        row.get(7)?,
+                        row.get(8)?,
+                    ))
+                })?;
+                ensure!(
+                    raw.as_ref()
+                        .is_none_or(|raw| raw.len() <= super::super::WRITE_BYTES),
+                    "session summary metadata exceeds its thin budget"
+                );
                 let info: Value = raw
                     .map(|raw| serde_json::from_str(&raw))
                     .transpose()?
@@ -117,15 +134,13 @@ impl Snapshot {
                             let title = crate::session::title_preview::paged(
                                 usize::try_from(*length)?,
                                 |start, budget| {
-                                    Ok(
-                                        super::super::read(
-                                            &tx,
-                                            *content_id,
-                                            offset + i64::try_from(start)?,
-                                            budget,
-                                        )?
-                                        .text,
-                                    )
+                                    Ok(super::super::read(
+                                        &tx,
+                                        *content_id,
+                                        offset + i64::try_from(start)?,
+                                        budget,
+                                    )?
+                                    .text)
                                 },
                             )?;
                             preview = (!title.is_empty()).then_some(title);
