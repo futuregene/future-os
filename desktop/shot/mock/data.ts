@@ -1487,8 +1487,8 @@ export const appSettings = {
   skillRecommend: true,
   // Captures show the card, so the demo settings leave the switch on.
   choiceCards: true,
-  // Off unless the capture asks for panels (`?panels=1`, see ./panels.ts).
-  panelsEnabled: false,
+  // Off unless the capture asks for apps (`?apps=1`, see ./apps.ts).
+  appsEnabled: false,
 };
 
 export const buildInfo = {

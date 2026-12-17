@@ -6,11 +6,11 @@ import { useCallback, useSyncExternalStore } from "react";
  *
  * New Chat is deliberately not one of them: it is the one entry the rail always
  * offers, so it stays pinned above this list and the settings page shows it as
- * fixed. `panels` is listed even while the Panels switch is off — the rail hides
+ * fixed. `apps` is listed even while the Apps switch is off — the rail hides
  * it in that case anyway, and keeping the row here means a reader who reorders
- * it does not lose their arrangement when panels are turned on later.
+ * it does not lose their arrangement when apps are turned on later.
  */
-export type RailNavEntryId = "models" | "skills" | "tasks" | "panels" | "remote";
+export type RailNavEntryId = "models" | "skills" | "tasks" | "apps" | "remote";
 
 export interface RailNavEntry {
   id: RailNavEntryId;
@@ -22,7 +22,7 @@ export const DEFAULT_RAIL_NAV: readonly RailNavEntry[] = [
   { id: "models", visible: true },
   { id: "skills", visible: true },
   { id: "tasks", visible: true },
-  { id: "panels", visible: true },
+  { id: "apps", visible: true },
   { id: "remote", visible: true },
 ];
 

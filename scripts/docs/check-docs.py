@@ -107,10 +107,10 @@ WHITELIST = {
     "agent/src/prompt/choice.md",
     "agent/src/prompt/computer_use.md",
     "agent/src/prompt/execution.md",
-    # The panels skill ships inside the binary (include_str!) and is written to
-    # ~/.future/agent/skills/future-panel/SKILL.md by `future panel skill`; it is
-    # a runtime asset of the panel module, not user documentation.
-    "host/src/panels/skill.md",
+    # The apps skill ships inside the binary (include_str!) and is written to
+    # ~/.future/agent/skills/future-app/SKILL.md by `future app skill`; it is
+    # a runtime asset of the app module, not user documentation.
+    "host/src/apps/skill.md",
     # Release-pipeline dependency: build-macos-signed.yml, build-windows-signed.yml
     # and build-linux.yaml copy this provenance notice into the shipped
     # licenses/goal/ directory. It cannot move under docs/ without editing those

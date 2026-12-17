@@ -25,8 +25,8 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { APPS_GLYPH } from "../../features/apps/appIcons";
 import { useCommand } from "../../features/keyboard/commands";
-import { PANELS_GLYPH } from "../../features/panels/panelIcons";
 import { archivedRemoteShelves, filterArchivedRemoteShelves, groupMergedRows, mergeConversations, rowKey } from "../../features/remote-peer/mergeConversations";
 import { PeerIconGlyph } from "../../features/remote-peer/PeerIconGlyph";
 import { peerCanArchive, peersDotState } from "../../features/remote-peer/peerStatus";
@@ -67,7 +67,7 @@ import { RemoteConversationRow } from "./RemoteConversationRow";
 import { ThreadListItem } from "./ThreadListItem";
 import { buildThreadTree, buildTree, threadParentIds, visibleArchivedThreadRows, visibleThreadRows, visibleTreeRows } from "./threadTree";
 
-export type ActivitySection = "chat" | "workspace" | "skill" | "tasks" | "remote" | "panels" | "settings";
+export type ActivitySection = "chat" | "workspace" | "skill" | "tasks" | "remote" | "apps" | "settings";
 
 /** Development builds only: a packaged app strips the controls gated on this. */
 const DEV = import.meta.env.DEV;
@@ -83,11 +83,11 @@ interface ActivityRailProps {
   active: ActivitySection;
   expanded: boolean;
   /**
-   * Whether panels are switched on in Settings. The entry follows the switch,
-   * not the number of panels on disk: once enabled, the list page (with its
+   * Whether apps are switched on in Settings. The entry follows the switch,
+   * not the number of apps on disk: once enabled, the list page (with its
    * empty state) is a place the user can always go to.
    */
-  panelsEnabled?: boolean;
+  appsEnabled?: boolean;
   floating?: boolean;
   activeThreadId: string | null;
   hasUpdate?: boolean;
@@ -290,7 +290,7 @@ export function ActivityRail({
   active,
   activeThreadId,
   expanded,
-  panelsEnabled = false,
+  appsEnabled = false,
   floating,
   hasUpdate,
   threads,
@@ -2095,18 +2095,18 @@ export function ActivityRail({
                         );
                       case "tasks":
                         return <NavButton key="tasks" icon={ListChecks} label={t("activityRail.tasks")} active={active === "tasks"} onClick={() => onChange("tasks")} />;
-                      case "panels":
-                        // Panels stay gated on their own switch as well as on
-                        // this entry's visibility: a hidden Panels switch means
+                      case "apps":
+                        // Apps stay gated on their own switch as well as on
+                        // this entry's visibility: a hidden Apps switch means
                         // the section does not exist at all.
-                        return panelsEnabled
+                        return appsEnabled
                           ? (
                               <NavButton
-                                key="panels"
-                                active={active === "panels"}
-                                icon={PANELS_GLYPH}
-                                label={t("activityRail.panels")}
-                                onClick={() => onChange("panels")}
+                                key="apps"
+                                active={active === "apps"}
+                                icon={APPS_GLYPH}
+                                label={t("activityRail.apps")}
+                                onClick={() => onChange("apps")}
                               />
                             )
                           : null;
@@ -2812,15 +2812,15 @@ export function ActivityRail({
                           onClick={() => onChange("tasks")}
                         />
                       );
-                    case "panels":
-                      return panelsEnabled
+                    case "apps":
+                      return appsEnabled
                         ? (
                             <IconButton
-                              key="panels"
-                              icon={<PANELS_GLYPH className="size-4" />}
-                              label={t("activityRail.panels")}
-                              active={active === "panels"}
-                              onClick={() => onChange("panels")}
+                              key="apps"
+                              icon={<APPS_GLYPH className="size-4" />}
+                              label={t("activityRail.apps")}
+                              active={active === "apps"}
+                              onClick={() => onChange("apps")}
                             />
                           )
                         : null;
