@@ -67,15 +67,16 @@ One JSON object per line; requests are `{"command": ...}`.
 | `frontmost` | `{app, bundleId, pid}` for the frontmost application / foreground package |
 | `screenshot` (`maxWidth` default 1280, optional `app`, internal `followApp`) | JPEG, image width/height, transform back to screen coordinates; with `app` (name, bundle id, PID or .app path on macOS) captures that app's main window at native resolution instead of the whole display; `followApp` keeps a post-action refresh on the active window frame |
 | `zoom` (`x`, `y`, `w`, `h`, `maxWidth`) | enlarged crop of the latest screenshot frame (full screen or per-window); coordinates then refer to the zoomed image |
-| `tree` (`app` optional, `maxElements`, `maxDepth`) | macOS: accessibility tree of the app (frontmost when `app` omitted). Node attributes are read in one AX round trip per node; only actionable controls get `[id] role ...`, pure layout groups are flattened, and the payload reports `actionableCount`; replaces the current element-id map |
-| `invoke` (`id`) | macOS: perform the element's default AX action (AXPress/AXPick) in the background; standalone calls refresh and return the tree |
-| `click` / `double_click` / `right_click` (`x`, `y`) | pointer click in latest screenshot pixels |
-| `drag` (`x1`, `y1`, `x2`, `y2`) | left-button drag |
-| `type` (`text`) | Unicode keyboard text (platform limits below) |
-| `key` (`key`, e.g. `cmd+s`) | key combination |
-| `scroll` (`dy`, `dx`, optional `x`, `y`) | wheel scroll |
+| `tree` (`app` optional, `maxElements`, `maxDepth`) | macOS: accessibility tree of the app (frontmost when `app` omitted). Node attributes are read in one AX round trip per node; actionable (AXPress/AXPick/AXOpen/AXConfirm) and selectable rows get `[id] role ...`, pure layout groups are flattened, and the payload reports `actionableCount`; replaces the current element-id map |
+| `invoke` (`id`) | macOS: perform the element's default AX action (AXPress/AXPick/AXOpen/AXConfirm) in the background; standalone calls refresh and return the tree |
+| `select` (`id`, optional `refresh`) | macOS: set AXSelected on a selectable row/cell/list item (walks up to 4 parents if needed), refreshing the tree by default |
+| `click` / `double_click` / `right_click` (`x`, `y`, optional `app`, `input`) | pointer click in latest screenshot pixels; app/window-directed by default (works in the background without moving the system pointer), `input: "system"` forces real HID events |
+| `drag` (`x1`, `y1`, `x2`, `y2`, optional `app`, `input`) | left-button drag, app/window-directed by default |
+| `type` (`text`, optional `app`, `input`, `refreshTree`) | Unicode keyboard text, directed to the target app even when another app is frontmost; `refreshTree` returns the refreshed AX tree |
+| `key` (`key`, e.g. `cmd+s`, optional `app`, `input`, `refreshTree`) | key combination, directed to the target app; `refreshTree` returns the refreshed AX tree |
+| `scroll` (`dy`, `dx`, optional `x`, `y`, `app`, `input`) | wheel scroll, app/window-directed by default |
 | `wait` (`ms`, max 10000) | sleep |
-| `batch` (`actions: [...]`, optional `refreshTree`) | run 1–32 sequential single actions (click/double_click/right_click/drag/type/key/scroll/wait, and `invoke` on macOS) in one request; validation is upfront, total wait capped at 15000 ms; returns `actionsRun`; with `refreshTree: true` (default for invoke-only batches) it also returns the refreshed accessibility tree |
+| `batch` (`actions: [...]`, optional `refreshTree`) | run 1–32 sequential single actions (click/double_click/right_click/drag/type/key/scroll/wait, and `invoke`/`select` on macOS) in one request; validation is upfront, total wait capped at 15000 ms; returns `actionsRun`; with `refreshTree: true` (default for AX-like batches: invoke/select/type/key/wait) it also returns the refreshed accessibility tree |
 | `shutdown` | stop the helper |
 
 Responses are `{ "ok": true, ... }` or `{ "ok": false, "code": "...", "error": "..." }`.
@@ -85,8 +86,9 @@ request so the model never mixes up screenshot pixels and screen coordinates.
 
 The Agent captures a fresh screenshot after a mutating pixel action (after a
 short settle wait) and attaches it as an ephemeral multimodal user message to
-the next request; a per-window frame stays on that same window. An invoke-only
-`batch` refreshes the accessibility tree instead of taking a screenshot. The
+the next request; a per-window frame stays on that same window. An AX-like
+batch, a standalone `invoke`/`select`, and `type`/`key` (with `refreshTree`)
+return the refreshed accessibility tree instead of taking a screenshot. The
 agent tool drops an older screenshot when the current result is AX-only, and
 screenshots are never written to the session journal.
 
@@ -115,29 +117,41 @@ capture:
 
 - **Accessibility tree**: `tree` walks the app's focused/main window with
   `AXUIElement` (bounded by `maxElements`/`maxDepth`, 1.5 s per AX call), reads
-  a node's role/subrole/title/description/value/placeholder/enabled/focused in one
-  `AXUIElementCopyMultipleAttributeValues` round trip (falling back to single
-  reads when unsupported), enables manual accessibility for background apps,
-  and returns compact `[id] role "title" desc "..." = "value"` lines, numbering
-  only controls that advertise AXPress/AXPick (text, structural wrappers and
-  disabled status stay readable but unnumbered; pure layout groups are
-  flattened, and menu bars are skipped when no app window is available). `invoke`
-  performs the advertised AXPress/AXPick action on an element without moving
-  the pointer or requiring the app to be frontmost; a standalone `invoke`
-  refreshes the tree, while invokes inside `batch` reuse the caller's element
-  ids and rebuild the tree once at the end. `app` can be a localized name,
-  bundle id, running PID or `.app` path; a stopped app matching a bundle
-  id/path is launched in the background without activation.
+  a node's role/subrole/title/description/value/placeholder/enabled/focused/selected
+  in one `AXUIElementCopyMultipleAttributeValues` round trip (falling back to
+  single reads when unsupported), enables manual accessibility for background
+  apps, and returns compact `[id] role "title" desc "..." = "value"` lines,
+  numbering actionable controls (AXPress/AXPick/AXOpen/AXConfirm) and
+  selectable rows/cells/list items; text, structural wrappers and disabled
+  status stay readable but unnumbered, pure layout groups are flattened, and
+  menu bars are skipped when no app window is available. `invoke` performs the
+  advertised action (Press/Pick/Open/Confirm) without moving the pointer or
+  requiring the app to be frontmost; `select` sets AXSelected on a selectable
+  row (walking up to 4 parents) so Finder file rows and outlines are operable.
+  Standalone `invoke`/`select` refreshes the tree, while calls inside `batch`
+  reuse the caller's element ids and rebuild the tree once at the end. `app`
+  can be a localized name, bundle id, running PID or `.app` path; a stopped
+  app matching a bundle id/path is launched in the background without
+  activation.
+- **App/window-directed input**: on macOS, click/drag/scroll/key/text use
+  SkyLight `SLEventPostToPid` + `CGEventSetWindowLocation` and stamp the target
+  window id/pid on the event, so pointer and keyboard input reach the observed
+  window even when another app is frontmost and the system pointer does not
+  move. `app` selects the target explicitly; `input: "system"` falls back to
+  real `cghidEventTap` events. Keyboard chords press modifiers in order and
+  release in reverse; text posts Unicode scalars (Return/Tab use their key
+  codes).
 - **Per-window capture**: `screenshot` with `app` finds the app's largest
   on-screen normal window through the window server and captures it with
   `screencapture -l <windowID>` at native pixel resolution; the returned
   coordinate frame maps those pixels back to global points, so it stays sharp
   even when another window covers it.
 - **`batch`** mirrors the native helper's sequential action list (1–32 items,
-  15000 ms wait cap, upfront validation) and also accepts `invoke` items. An
-  invoke-only batch refreshes the AX tree by default; `refreshTree` lets the
-  agent force a tree or a screenshot observation. When a `tree` result has
-  `actionableCount: 0` the agent attaches a window screenshot as a visual
+  15000 ms wait cap, upfront validation) and also accepts `invoke`/`select`
+  items and directed `app`/`input` targets. An AX-like batch
+  (invoke/select/type/key/wait) refreshes the AX tree by default; `refreshTree`
+  lets the agent force a tree or a screenshot observation. When a `tree` result
+  has `actionableCount: 0` the agent attaches a window screenshot as a visual
   fallback in the same tool call; `includeScreenshot: true` on `action=tree`
   always attaches that app's window screenshot alongside the tree (AX + visual
   in one call).

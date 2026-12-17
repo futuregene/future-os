@@ -12,7 +12,7 @@ import Darwin
 // newline-delimited JSON. It deliberately does not depend on AppleScript /
 // Automation permissions: screenshot + AX + CGEvent cover the contract.
 
-let helperVersion = "1.2.0"
+let helperVersion = "1.3.0"
 let protocolVersion = 1
 
 struct HelperError: Error {
@@ -94,6 +94,9 @@ var currentFrame: ScreenFrame?
 /// The app whose main window is the active frame. Post-action refreshes use
 /// it to stay window-scoped instead of falling back to a full-screen capture.
 var currentFrameApp: NSRunningApplication?
+/// Most recently observed target application (tree or screenshot), used as the
+/// default recipient for app-directed keyboard input even if focus changes.
+var lastObservedApp: NSRunningApplication?
 /// Pixels of the frame the model is working against. `zoom` crops these
 /// directly so a per-window frame stays window-scoped even when another window
 /// covers it.
@@ -189,6 +192,7 @@ func captureJpeg(maxEdge: CGFloat) throws -> (Data, Int, Int, ScreenFrame) {
     currentFrame = frame
     currentFrameApp = nil
     currentImage = scaled
+    if let front = NSWorkspace.shared.frontmostApplication { lastObservedApp = front }
     return (jpeg, scaled.width, scaled.height, frame)
 }
 
@@ -375,6 +379,7 @@ func axRawString(_ raw: AnyObject?) -> String {
 let axNodeAttributeNames = [
     kAXRoleAttribute, "AXSubrole", kAXTitleAttribute, kAXDescriptionAttribute,
     kAXValueAttribute, "AXPlaceholderValue", kAXEnabledAttribute, kAXFocusedAttribute,
+    "AXSelected",
 ]
 
 func axChildren(_ element: AXUIElement) -> [AXUIElement] {
@@ -387,6 +392,12 @@ func axActionNames(_ element: AXUIElement) -> [String] {
     let error = AXUIElementCopyActionNames(element, &names)
     guard error == .success, let names else { return [] }
     return (names as? [String]) ?? []
+}
+
+func axIsSettable(_ element: AXUIElement, _ name: String) -> Bool {
+    var settable: DarwinBoolean = false
+    let error = AXUIElementIsAttributeSettable(element, name as CFString, &settable)
+    return error == .success && settable.boolValue
 }
 
 func axRoleName(_ raw: String) -> String {
@@ -458,20 +469,25 @@ func buildAXTree(appElement: AXUIElement, maxElements: Int, maxDepth: Int) -> AX
         let placeholder = axRawString(attr("AXPlaceholderValue"))
         let disabled = (attr(kAXEnabledAttribute) as? NSNumber)?.boolValue == false
         let focused = (attr(kAXFocusedAttribute) as? NSNumber)?.boolValue == true
+        let selected = (attr("AXSelected") as? NSNumber)?.boolValue == true
         let actions = axActionNames(element)
         let pressable = actions.contains(kAXPressAction) || actions.contains("AXPick")
+            || actions.contains("AXOpen") || actions.contains("AXConfirm")
+        let selectable = !pressable && (role == "row" || role == "cell" || role == "listitem")
+            && axIsSettable(element, kAXSelectedAttribute)
+        let addressable = pressable || selectable
         let hasMeaning = !title.isEmpty || !description.isEmpty || !value.isEmpty
-            || !placeholder.isEmpty || disabled || focused
+            || !placeholder.isEmpty || disabled || focused || selected
         // Pure layout wrappers (the group/splitgroup stacks AppKit puts around
         // every view) carry no information for the model; flatten them so only
         // real controls and their labelled containers remain. Menu bars are
         // skipped when the root was the application element because no window
         // was available.
-        let transparent = (role == "group" || role == "scrollarea") && !hasMeaning && !pressable
+        let transparent = (role == "group" || role == "scrollarea") && !hasMeaning && !addressable
 
         if !transparent {
             var parts: [String] = []
-            if pressable {
+            if addressable {
                 let id = String(nextId)
                 nextId += 1
                 elements[id] = element
@@ -489,7 +505,8 @@ func buildAXTree(appElement: AXUIElement, maxElements: Int, maxDepth: Int) -> AX
                 parts.append("placeholder \"\(axEscape(placeholder))\"")
             }
             if disabled { parts.append("(disabled)") }
-            if focused { parts.append("(focused)") }
+            if selected { parts.append("(selected)") }
+            if focused && role != "cell" { parts.append("(focused)") }
             let indent = String(repeating: "  ", count: min(depth, 32))
             lines.append(indent + parts.joined(separator: " "))
         }
@@ -537,6 +554,7 @@ func captureAXTree(app: NSRunningApplication, maxElements: Int, maxDepth: Int) -
     axElements = built.elements
     axTargetPid = app.processIdentifier
     axTargetInfo = appInfo(app)
+    lastObservedApp = app
     axLastMaxElements = maxElements
     axLastMaxDepth = maxDepth
     let name = app.localizedName ?? app.bundleIdentifier ?? "Application"
@@ -585,8 +603,12 @@ func invokeElement(_ req: [String: Any]) throws -> [String: Any] {
         action = kAXPressAction
     } else if actions.contains("AXPick") {
         action = "AXPick"
+    } else if actions.contains("AXOpen") {
+        action = "AXOpen"
+    } else if actions.contains("AXConfirm") {
+        action = "AXConfirm"
     } else {
-        throw HelperError(code: "no_action", message: "Element \(id) (\(role.isEmpty ? "element" : role) \"\(title)\") advertises no AXPress/AXPick action. Actions: \(actions.joined(separator: ", "))")
+        throw HelperError(code: "no_action", message: "Element \(id) (\(role.isEmpty ? "element" : role) \"\(title)\") advertises no supported action (AXPress/AXPick/AXOpen/AXConfirm). Actions: \(actions.joined(separator: ", "))")
     }
     let error = AXUIElementPerformAction(element, action as CFString)
     guard error == .success else {
@@ -603,6 +625,54 @@ func invokeElement(_ req: [String: Any]) throws -> [String: Any] {
             payload["text"] = text
         }
         payload["elementCount"] = fresh["elementCount"]
+        payload["truncated"] = fresh["truncated"]
+        payload["app"] = axTargetInfo
+    }
+    payload["frontmost"] = frontmostInfo()
+    return payload
+}
+
+func selectElement(_ req: [String: Any]) throws -> [String: Any] {
+    if !AXIsProcessTrusted() {
+        throw HelperError(code: "permission_accessibility", message: "Accessibility permission is not granted to FutureOS Computer Use. Enable it in System Settings → Privacy & Security → Accessibility and retry.")
+    }
+    guard let id = string(req, "id"), !id.isEmpty else {
+        throw HelperError(code: "bad_request", message: "Action=select requires `id` from the latest action=tree result.")
+    }
+    guard let element = axElements[id] else {
+        throw HelperError(code: "stale_element", message: "No element id \(id) in the latest accessibility tree. Call action=tree again.")
+    }
+    var target = element
+    if !axIsSettable(target, kAXSelectedAttribute) {
+        var current = element
+        for _ in 0..<4 {
+            guard let parent = asAXElement(axAttribute(current, kAXParentAttribute)) else { break }
+            if axIsSettable(parent, kAXSelectedAttribute) { target = parent; break }
+            current = parent
+        }
+    }
+    guard axIsSettable(target, kAXSelectedAttribute) else {
+        let role = axRoleName(axString(element, kAXRoleAttribute))
+        throw HelperError(code: "no_action", message: "Element \(id) (\(role.isEmpty ? "element" : role)) is not selectable (AXSelected is not settable).")
+    }
+    let error = AXUIElementSetAttributeValue(target, kAXSelectedAttribute as CFString, kCFBooleanTrue)
+    guard error == .success else {
+        throw HelperError(code: "ax_action_failed", message: "AXSelected failed on element \(id) (AXError \(error.rawValue)).")
+    }
+    let role = axRoleName(axString(element, kAXRoleAttribute))
+    let title = axString(element, kAXTitleAttribute)
+    let label = title.isEmpty ? (role.isEmpty ? "element" : role) : "\(role.isEmpty ? "element" : role) \"\(title)\""
+    var text = "Selected \(label) [\(id)]."
+    var payload: [String: Any] = ["ok": true, "dispatched": true, "elementId": id, "text": text]
+    let shouldRefresh = (req["refresh"] as? Bool) ?? true
+    if shouldRefresh, axTargetPid > 0, let app = NSRunningApplication(processIdentifier: axTargetPid) {
+        let fresh = captureAXTree(app: app, maxElements: axLastMaxElements, maxDepth: axLastMaxDepth)
+        if let freshText = fresh["text"] as? String {
+            text += "\n" + freshText
+            payload["text"] = text
+        }
+        payload["elementCount"] = fresh["elementCount"]
+        payload["actionableCount"] = fresh["actionableCount"]
         payload["truncated"] = fresh["truncated"]
         payload["app"] = axTargetInfo
     }
@@ -676,6 +746,7 @@ func captureAppWindowJpeg(app: NSRunningApplication, maxEdge: CGFloat) throws ->
     let frame = ScreenFrame(imageWidth: CGFloat(scaled.width), imageHeight: CGFloat(scaled.height), screenBounds: info.bounds)
     currentFrame = frame
     currentFrameApp = app
+    lastObservedApp = app
     currentImage = scaled
     return (jpeg, scaled.width, scaled.height, frame, info.title)
 }
@@ -750,6 +821,299 @@ func clickAt(_ point: CGPoint, button: CGMouseButton, count: Int) {
         up.post(tap: .cghidEventTap)
         usleep(60000)
     }
+}
+
+
+// ─── App / window-directed input (SkyLight) ────────────────────────────────
+// Mirrors DSH's background input path: events are posted to the target PID
+// and stamped with the destination window + window-local point, so clicks and
+// keystrokes go to the observed app without stealing focus or moving the
+// system pointer. Falls back to global HID events when unavailable.
+
+typealias PostToPIDFn = @convention(c) (pid_t, CGEvent) -> Void
+typealias SetWindowLocationFn = @convention(c) (CGEvent, CGFloat, CGFloat) -> Void
+typealias SetIntegerFieldFn = @convention(c) (CGEvent, UInt32, Int64) -> Void
+
+let skyLightHandle: UnsafeMutableRawPointer? = dlopen(
+    "/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight",
+    RTLD_LAZY | RTLD_LOCAL
+)
+func skySymbol<T>(_ name: String, _ type: T.Type) -> T? {
+    guard let handle = skyLightHandle, let symbol = dlsym(handle, name) else { return nil }
+    return unsafeBitCast(symbol, to: T.self)
+}
+let skyPostToPid: PostToPIDFn? = skySymbol("SLEventPostToPid", PostToPIDFn.self)
+let skySetWindowLocation: SetWindowLocationFn? = skySymbol("CGEventSetWindowLocation", SetWindowLocationFn.self)
+let skySetIntegerField: SetIntegerFieldFn? = skySymbol("SLEventSetIntegerValueField", SetIntegerFieldFn.self)
+
+func directedInputAvailable() -> Bool {
+    skyPostToPid != nil && skySetWindowLocation != nil && skySetIntegerField != nil
+}
+
+func postEventToPid(_ event: CGEvent, _ pid: pid_t) {
+    event.timestamp = DispatchTime.now().uptimeNanoseconds
+    event.setIntegerValueField(.eventTargetUnixProcessID, value: Int64(pid))
+    if let post = skyPostToPid {
+        post(pid, event)
+    } else {
+        event.postToPid(pid)
+    }
+}
+
+func stampWindow(_ event: CGEvent, pid: pid_t, windowID: UInt32, local: CGPoint) -> Bool {
+    guard let setLocation = skySetWindowLocation, let setInt = skySetIntegerField else { return false }
+    setLocation(event, local.x, local.y)
+    setInt(event, 40, Int64(pid))
+    for field: UInt32 in [51, 91, 92] {
+        setInt(event, field, Int64(windowID))
+    }
+    return true
+}
+
+struct DirectedWindow {
+    let app: NSRunningApplication
+    let windowID: UInt32
+    let bounds: CGRect
+}
+
+func isBlockedControlApp(_ app: NSRunningApplication) -> Bool {
+    if app.processIdentifier == getpid() { return true }
+    let bundle = (app.bundleIdentifier ?? "").lowercased()
+    let name = (app.localizedName ?? "").lowercased()
+    return bundle.hasPrefix("com.futureos.") || name == "futureos"
+}
+
+func inputMode(_ req: [String: Any]) -> String {
+    (string(req, "input") ?? "auto").lowercased()
+}
+
+/// Most recently observed application is the default keyboard recipient, so a
+/// later focus change (notification, user click) does not misroute typing.
+func keyboardTargetApp(_ req: [String: Any]) throws -> NSRunningApplication? {
+    if let selector = string(req, "app")?.trimmingCharacters(in: .whitespacesAndNewlines), !selector.isEmpty {
+        return try resolveRunningApp(selector)
+    }
+    if let app = currentFrameApp, !app.isTerminated { return app }
+    if let app = lastObservedApp, !app.isTerminated { return app }
+    if axTargetPid > 0, let app = NSRunningApplication(processIdentifier: axTargetPid), !app.isTerminated { return app }
+    return NSWorkspace.shared.frontmostApplication
+}
+
+/// Resolve the destination window for a pointer action. A window-scoped
+/// screenshot targets that app's window even when covered; a full-screen frame
+/// resolves the topmost layer-0 window under the click point.
+func directedWindowForPoint(_ req: [String: Any], screenPoint: CGPoint) -> DirectedWindow? {
+    if let selector = string(req, "app")?.trimmingCharacters(in: .whitespacesAndNewlines), !selector.isEmpty {
+        guard let app = try? resolveRunningApp(selector), let info = mainWindowInfo(for: app) else { return nil }
+        return DirectedWindow(app: app, windowID: info.windowID, bounds: info.bounds)
+    }
+    if let app = currentFrameApp, !app.isTerminated, let info = mainWindowInfo(for: app) {
+        return DirectedWindow(app: app, windowID: info.windowID, bounds: info.bounds)
+    }
+    guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
+        return nil
+    }
+    for window in list {
+        guard let pid = window[kCGWindowOwnerPID as String] as? Int, pid != Int(getpid()) else { continue }
+        let layer = (window[kCGWindowLayer as String] as? Int) ?? 0
+        if layer != 0 { continue }
+        if let alpha = window[kCGWindowAlpha as String] as? Double, alpha <= 0 { continue }
+        guard let boundsDict = window[kCGWindowBounds as String] as? NSDictionary,
+              let rect = CGRect(dictionaryRepresentation: boundsDict), rect.width >= 40, rect.height >= 40,
+              rect.contains(screenPoint) else { continue }
+        guard let number = window[kCGWindowNumber as String] as? Int, number > 0,
+              let app = NSRunningApplication(processIdentifier: pid_t(pid)), !app.isTerminated else { continue }
+        return DirectedWindow(app: app, windowID: UInt32(number), bounds: rect)
+    }
+    return nil
+}
+
+func directedMouseEvent(_ type: CGEventType, screen: CGPoint, local: CGPoint, button: CGMouseButton, window: DirectedWindow,
+                        clickState: Int64, group: Int64, number: Int64?) -> Bool {
+    let src = CGEventSource(stateID: .combinedSessionState) ?? CGEventSource(stateID: .hidSystemState)
+    guard let event = CGEvent(mouseEventSource: src, mouseType: type, mouseCursorPosition: screen, mouseButton: button) else { return false }
+    event.flags = []
+    guard let setInt = skySetIntegerField,
+          stampWindow(event, pid: window.app.processIdentifier, windowID: window.windowID, local: local) else { return false }
+    let fields: [(UInt32, Int64)] = [(1, clickState), (3, Int64(button.rawValue)), (7, 3), (58, group)]
+    for (field, value) in fields { setInt(event, field, value) }
+    if let number { setInt(event, 0, number) }
+    postEventToPid(event, window.app.processIdentifier)
+    return true
+}
+
+func mouseDownType(_ button: CGMouseButton) -> CGEventType {
+    switch button {
+    case .right: return .rightMouseDown
+    case .center: return .otherMouseDown
+    default: return .leftMouseDown
+    }
+}
+func mouseUpType(_ button: CGMouseButton) -> CGEventType {
+    switch button {
+    case .right: return .rightMouseUp
+    case .center: return .otherMouseUp
+    default: return .leftMouseUp
+    }
+}
+func mouseDragType(_ button: CGMouseButton) -> CGEventType {
+    switch button {
+    case .right: return .rightMouseDragged
+    case .center: return .otherMouseDragged
+    default: return .leftMouseDragged
+    }
+}
+
+func postDirectedClick(screen: CGPoint, window: DirectedWindow, button: CGMouseButton, count: Int) -> Bool {
+    let local = CGPoint(x: screen.x - window.bounds.origin.x, y: screen.y - window.bounds.origin.y)
+    let group = Int64(bitPattern: DispatchTime.now().uptimeNanoseconds)
+    guard directedMouseEvent(.mouseMoved, screen: screen, local: local, button: .left, window: window,
+                             clickState: 0, group: group, number: button == .left ? 2 : nil) else { return false }
+    usleep(15_000)
+    for index in 1...max(1, count) {
+        guard directedMouseEvent(mouseDownType(button), screen: screen, local: local, button: button, window: window,
+                                 clickState: Int64(index), group: group, number: button == .left ? 3 : nil) else { return false }
+        usleep(20_000)
+        guard directedMouseEvent(mouseUpType(button), screen: screen, local: local, button: button, window: window,
+                                 clickState: Int64(index), group: group, number: button == .left ? 3 : nil) else { return false }
+        usleep(70_000)
+    }
+    return true
+}
+
+func postDirectedDrag(from: CGPoint, to: CGPoint, window: DirectedWindow, steps: Int) -> Bool {
+    let group = Int64(bitPattern: DispatchTime.now().uptimeNanoseconds)
+    func local(_ p: CGPoint) -> CGPoint { CGPoint(x: p.x - window.bounds.origin.x, y: p.y - window.bounds.origin.y) }
+    guard directedMouseEvent(.mouseMoved, screen: from, local: local(from), button: .left, window: window,
+                             clickState: 1, group: group, number: 2) else { return false }
+    usleep(30_000)
+    guard directedMouseEvent(.leftMouseDown, screen: from, local: local(from), button: .left, window: window,
+                             clickState: 1, group: group, number: 3) else { return false }
+    usleep(30_000)
+    for i in 1...steps {
+        let t = CGFloat(i) / CGFloat(steps)
+        let p = CGPoint(x: from.x + (to.x - from.x) * t, y: from.y + (to.y - from.y) * t)
+        guard directedMouseEvent(.leftMouseDragged, screen: p, local: local(p), button: .left, window: window,
+                                 clickState: 1, group: group, number: 3) else { return false }
+        usleep(20_000)
+    }
+    usleep(30_000)
+    return directedMouseEvent(.leftMouseUp, screen: to, local: local(to), button: .left, window: window,
+                              clickState: 1, group: group, number: 3)
+}
+
+func postDirectedScroll(point: CGPoint?, dy: Int32, dx: Int32, window: DirectedWindow) -> Bool {
+    let screen: CGPoint
+    if let point { screen = point } else {
+        screen = CGPoint(x: window.bounds.midX, y: window.bounds.midY)
+    }
+    let local = CGPoint(x: screen.x - window.bounds.origin.x, y: screen.y - window.bounds.origin.y)
+    let src = CGEventSource(stateID: .combinedSessionState) ?? CGEventSource(stateID: .hidSystemState)
+    let group = Int64(bitPattern: DispatchTime.now().uptimeNanoseconds)
+    guard directedMouseEvent(.mouseMoved, screen: screen, local: local, button: .left, window: window,
+                             clickState: 0, group: group, number: 2) else { return false }
+    usleep(15_000)
+    guard let wheel = CGEvent(scrollWheelEvent2Source: src, units: .pixel, wheelCount: 2, wheel1: dy, wheel2: dx, wheel3: 0) else { return false }
+    wheel.location = screen
+    wheel.flags = []
+    guard stampWindow(wheel, pid: window.app.processIdentifier, windowID: window.windowID, local: local) else { return false }
+    postEventToPid(wheel, window.app.processIdentifier)
+    usleep(30_000)
+    return true
+}
+
+func parseDirectedChord(_ combo: String) -> (keyCode: CGKeyCode, mods: [(CGKeyCode, CGEventFlags)])? {
+    if combo == "+" {
+        return (24, [(56, .maskShift)])
+    }
+    var parts = combo.lowercased().split(separator: "+").map(String.init)
+    guard let key = parts.popLast(), let code = keyMap[key] else { return nil }
+    var mods: [(CGKeyCode, CGEventFlags)] = []
+    for name in parts {
+        switch name {
+        case "cmd", "command", "super": mods.append((55, .maskCommand))
+        case "shift": mods.append((56, .maskShift))
+        case "alt", "option": mods.append((58, .maskAlternate))
+        case "ctrl", "control": mods.append((59, .maskControl))
+        case "fn": mods.append((63, .maskSecondaryFn))
+        default: break
+        }
+    }
+    return (code, mods)
+}
+
+func postDirectedKey(_ combo: String, pid: pid_t) -> Bool {
+    guard let chord = parseDirectedChord(combo) else { return false }
+    let src = CGEventSource(stateID: .combinedSessionState) ?? CGEventSource(stateID: .hidSystemState)
+    var flags: CGEventFlags = []
+    var events: [(down: CGEvent, up: CGEvent)] = []
+    for (modCode, modFlag) in chord.mods {
+        let releasedFlags = flags
+        flags.insert(modFlag)
+        guard let down = CGEvent(keyboardEventSource: src, virtualKey: modCode, keyDown: true),
+              let up = CGEvent(keyboardEventSource: src, virtualKey: modCode, keyDown: false) else { return false }
+        down.flags = flags
+        up.flags = releasedFlags
+        events.append((down, up))
+    }
+    let releasedFlags = flags
+    guard let down = CGEvent(keyboardEventSource: src, virtualKey: chord.keyCode, keyDown: true),
+          let up = CGEvent(keyboardEventSource: src, virtualKey: chord.keyCode, keyDown: false) else { return false }
+    down.flags = flags
+    up.flags = releasedFlags
+    events.append((down, up))
+    for event in events {
+        postEventToPid(event.down, pid)
+        usleep(8_000)
+    }
+    for event in events.reversed() {
+        postEventToPid(event.up, pid)
+        usleep(8_000)
+    }
+    return true
+}
+
+func postDirectedText(_ text: String, pid: pid_t) -> Bool {
+    if text.isEmpty { return true }
+    let src = CGEventSource(stateID: .combinedSessionState) ?? CGEventSource(stateID: .hidSystemState)
+    let scalars = text.replacingOccurrences(of: "\r\n", with: "\n").unicodeScalars
+    for scalar in scalars {
+        let code: CGKeyCode = scalar == "\n" ? 36 : (scalar == "\t" ? 48 : 0)
+        guard let down = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: true),
+              let up = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: false) else { return false }
+        down.flags = []
+        up.flags = []
+        if code == 0 {
+            let units = Array(String(scalar).utf16)
+            units.withUnsafeBufferPointer { buffer in
+                down.keyboardSetUnicodeString(stringLength: buffer.count, unicodeString: buffer.baseAddress!)
+                up.keyboardSetUnicodeString(stringLength: buffer.count, unicodeString: buffer.baseAddress!)
+            }
+        }
+        postEventToPid(down, pid)
+        usleep(700)
+        postEventToPid(up, pid)
+        usleep(700)
+    }
+    return true
+}
+
+/// Capture a refreshed AX tree for the app that received keyboard input so the
+/// tool can return text confirmation instead of an expensive full screenshot.
+func keyboardTreeReply(prefix: String, app: NSRunningApplication?, refresh: Bool) -> [String: Any] {
+    var payload: [String: Any] = ["ok": true, "text": prefix]
+    guard refresh, let app, !app.isTerminated, !isBlockedControlApp(app) else { return payload }
+    let fresh = captureAXTree(app: app, maxElements: axLastMaxElements, maxDepth: axLastMaxDepth)
+    if let freshText = fresh["text"] as? String {
+        payload["text"] = prefix + "\n" + freshText
+        payload["mode"] = "ax"
+        payload["elementCount"] = fresh["elementCount"]
+        payload["actionableCount"] = fresh["actionableCount"]
+        payload["truncated"] = fresh["truncated"]
+        payload["app"] = fresh["app"]
+        payload["windowTitle"] = fresh["windowTitle"]
+    }
+    return payload
 }
 
 let keyMap: [String: CGKeyCode] = [
@@ -866,7 +1230,7 @@ func handleBatch(_ req: [String: Any]) throws -> [String: Any] {
     if rawActions.count > maxBatchActions {
         throw HelperError(code: "bad_request", message: "Action=batch accepts at most \(maxBatchActions) actions")
     }
-    let allowed: Set<String> = ["click", "double_click", "right_click", "drag", "type", "key", "scroll", "wait", "invoke"]
+    let allowed: Set<String> = ["click", "double_click", "right_click", "drag", "type", "key", "scroll", "wait", "invoke", "select"]
     var totalWaitMs = 0.0
     for (index, raw) in rawActions.enumerated() {
         let step = index + 1
@@ -884,13 +1248,13 @@ func handleBatch(_ req: [String: Any]) throws -> [String: Any] {
                 throw HelperError(code: "bad_request", message: "Action=batch waits may total at most \(Int(maxBatchWaitMs)) ms")
             }
         }
-        if sub == "invoke", (string(action, "id") ?? "").isEmpty {
-            throw HelperError(code: "bad_request", message: "Action=batch item \(step): invoke requires `id`")
+        if (sub == "invoke" || sub == "select"), (string(action, "id") ?? "").isEmpty {
+            throw HelperError(code: "bad_request", message: "Action=batch item \(step): \(sub) requires `id`")
         }
     }
     let allInvoke = rawActions.allSatisfy { raw in
         let command = ((raw as? [String: Any])?["command"] as? String ?? "").lowercased()
-        return command == "invoke"
+        return command == "invoke" || command == "select"
     }
     for (index, raw) in rawActions.enumerated() {
         let step = index + 1
@@ -898,7 +1262,7 @@ func handleBatch(_ req: [String: Any]) throws -> [String: Any] {
         let sub = (action["command"] as? String ?? "").lowercased()
         // Element ids refer to the tree the caller already read; do not
         // rebuild it between invokes in the same batch.
-        if sub == "invoke" { action["refresh"] = false }
+        if sub == "invoke" || sub == "select" { action["refresh"] = false }
         let response = handleRequest(action)
         if response["ok"] as? Bool != true {
             let code = response["code"] as? String ?? "helper_error"
@@ -912,15 +1276,17 @@ func handleBatch(_ req: [String: Any]) throws -> [String: Any] {
     let refreshTree = (req["refreshTree"] as? Bool) ?? allInvoke
     var payload: [String: Any] = ["ok": true, "text": "ok", "actionsRun": rawActions.count]
     if refreshTree {
-        let target: NSRunningApplication? = axTargetPid > 0
-            ? NSRunningApplication(processIdentifier: axTargetPid)
-            : NSWorkspace.shared.frontmostApplication
-        if let app = target, app.processIdentifier != getpid() {
+        let target: NSRunningApplication? = lastObservedApp
+            ?? currentFrameApp
+            ?? (axTargetPid > 0 ? NSRunningApplication(processIdentifier: axTargetPid) : nil)
+            ?? NSWorkspace.shared.frontmostApplication
+        if let app = target, !app.isTerminated, !isBlockedControlApp(app) {
             let fresh = captureAXTree(app: app, maxElements: axLastMaxElements, maxDepth: axLastMaxDepth)
             if let freshText = fresh["text"] as? String {
                 payload["text"] = "ok (\(rawActions.count) actions)\n" + freshText
                 payload["mode"] = "ax"
                 payload["elementCount"] = fresh["elementCount"]
+                payload["actionableCount"] = fresh["actionableCount"]
                 payload["truncated"] = fresh["truncated"]
                 payload["app"] = fresh["app"]
                 payload["windowTitle"] = fresh["windowTitle"]
@@ -950,6 +1316,8 @@ func handleRequest(_ req: [String: Any]) -> [String: Any] {
             return try buildAXTreePayload(req: req)
         case "invoke":
             return try invokeElement(req)
+        case "select":
+            return try selectElement(req)
         case "batch":
             return try handleBatch(req)
         case "screenshot", "zoom":
@@ -995,22 +1363,38 @@ func handleRequest(_ req: [String: Any]) -> [String: Any] {
             }
             return payload
         case "click", "double_click", "right_click":
-            if let reason = blockedFrontmostReason() {
-                throw HelperError(code: "blocked_app", message: reason)
-            }
             let point = try pointForLatestFrame(req)
             let button: CGMouseButton = command == "right_click" ? .right : .left
             let count = command == "double_click" ? 2 : 1
-            clickAt(point, button: button, count: count)
-            return ["ok": true, "text": "ok"]
-        case "drag":
+            let mode = inputMode(req)
+            if mode != "system", directedInputAvailable(),
+               let window = directedWindowForPoint(req, screenPoint: point),
+               !isBlockedControlApp(window.app), window.bounds.contains(point),
+               postDirectedClick(screen: point, window: window, button: button, count: count) {
+                lastObservedApp = window.app
+                return ["ok": true, "text": "ok", "input": "directed", "app": appInfo(window.app)]
+            }
             if let reason = blockedFrontmostReason() {
                 throw HelperError(code: "blocked_app", message: reason)
             }
+            clickAt(point, button: button, count: count)
+            return ["ok": true, "text": "ok", "input": "system"]
+        case "drag":
             let from = try pointForLatestFrame(req, xKey: "x1", yKey: "y1")
             let to = try pointForLatestFrame(req, xKey: "x2", yKey: "y2")
-            let src = CGEventSource(stateID: .hidSystemState)
+            let mode = inputMode(req)
             let steps = 15
+            if mode != "system", directedInputAvailable(),
+               let window = directedWindowForPoint(req, screenPoint: from),
+               !isBlockedControlApp(window.app), window.bounds.contains(from),
+               postDirectedDrag(from: from, to: to, window: window, steps: steps) {
+                lastObservedApp = window.app
+                return ["ok": true, "text": "ok", "input": "directed", "app": appInfo(window.app)]
+            }
+            if let reason = blockedFrontmostReason() {
+                throw HelperError(code: "blocked_app", message: reason)
+            }
+            let src = CGEventSource(stateID: .hidSystemState)
             if let move = CGEvent(mouseEventSource: src, mouseType: .mouseMoved, mouseCursorPosition: from, mouseButton: .left) {
                 move.post(tap: .cghidEventTap)
                 usleep(80000)
@@ -1030,39 +1414,73 @@ func handleRequest(_ req: [String: Any]) -> [String: Any] {
             if let up = CGEvent(mouseEventSource: src, mouseType: .leftMouseUp, mouseCursorPosition: to, mouseButton: .left) {
                 up.post(tap: .cghidEventTap)
             }
-            return ["ok": true, "text": "ok"]
+            return ["ok": true, "text": "ok", "input": "system"]
         case "type":
-            if let reason = blockedFrontmostReason() {
-                throw HelperError(code: "blocked_app", message: reason)
-            }
             if IsSecureEventInputEnabled() {
                 throw HelperError(code: "secure_input", message: "Secure keyboard input is active (for example, a password field). Computer Use will not type into a secure field; ask the user to type it.")
             }
             let text = string(req, "text") ?? ""
-            postText(text)
-            return ["ok": true, "text": "ok"]
-        case "key":
-            if let reason = blockedFrontmostReason() {
-                throw HelperError(code: "blocked_app", message: reason)
+            let target = try keyboardTargetApp(req)
+            let mode = inputMode(req)
+            let refreshTree = (req["refreshTree"] as? Bool) ?? false
+            var directed = false
+            if mode != "system", directedInputAvailable(), let app = target, !app.isTerminated,
+               !isBlockedControlApp(app), postDirectedText(text, pid: app.processIdentifier) {
+                lastObservedApp = app
+                directed = true
             }
+            if !directed {
+                if let reason = blockedFrontmostReason() {
+                    throw HelperError(code: "blocked_app", message: reason)
+                }
+                postText(text)
+            }
+            return keyboardTreeReply(prefix: "Typed \(text.count) characters.", app: target, refresh: refreshTree)
+        case "key":
             let combo = string(req, "key") ?? ""
             guard let (code, flags) = parseCombo(combo) else {
                 throw HelperError(code: "bad_request", message: "Unknown key combo: \(combo)")
             }
-            postKeyCode(code, flags: flags)
-            return ["ok": true, "text": "ok"]
-        case "scroll":
-            if let reason = blockedFrontmostReason() {
-                throw HelperError(code: "blocked_app", message: reason)
+            let target = try keyboardTargetApp(req)
+            let mode = inputMode(req)
+            let refreshTree = (req["refreshTree"] as? Bool) ?? false
+            var directed = false
+            if mode != "system", directedInputAvailable(), let app = target, !app.isTerminated,
+               !isBlockedControlApp(app), postDirectedKey(combo, pid: app.processIdentifier) {
+                lastObservedApp = app
+                directed = true
             }
+            if !directed {
+                if let reason = blockedFrontmostReason() {
+                    throw HelperError(code: "blocked_app", message: reason)
+                }
+                postKeyCode(code, flags: flags)
+            }
+            return keyboardTreeReply(prefix: "Pressed \(combo).", app: target, refresh: refreshTree)
+        case "scroll":
             let dy = Int32(max(-20000.0, min(20000.0, number(req, "dy") ?? 0)))
             let dx = Int32(max(-20000.0, min(20000.0, number(req, "dx") ?? 0)))
             var point: CGPoint? = nil
             if number(req, "x") != nil && number(req, "y") != nil {
                 point = try pointForLatestFrame(req)
             }
+            let mode = inputMode(req)
+            var window: DirectedWindow? = nil
+            if let point {
+                window = directedWindowForPoint(req, screenPoint: point)
+            } else if let app = try keyboardTargetApp(req), let info = mainWindowInfo(for: app) {
+                window = DirectedWindow(app: app, windowID: info.windowID, bounds: info.bounds)
+            }
+            if mode != "system", directedInputAvailable(), let window, !isBlockedControlApp(window.app),
+               postDirectedScroll(point: point, dy: dy, dx: dx, window: window) {
+                lastObservedApp = window.app
+                return ["ok": true, "text": "ok", "input": "directed", "app": appInfo(window.app)]
+            }
+            if let reason = blockedFrontmostReason() {
+                throw HelperError(code: "blocked_app", message: reason)
+            }
             scrollAt(point, dy: dy, dx: dx)
-            return ["ok": true, "text": "ok"]
+            return ["ok": true, "text": "ok", "input": "system"]
         case "shutdown":
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { exit(0) }
             return ["ok": true, "text": "shutting down"]
