@@ -65,15 +65,17 @@ One JSON object per line; requests are `{"command": ...}`.
 | `request_permissions` | trigger OS permission prompts where they exist (macOS) |
 | `open_settings` (`pane`: `screen_recording` \| `accessibility`) | open the macOS System Settings pane; other platforms return `opened: "none"` |
 | `frontmost` | `{app, bundleId, pid}` for the frontmost application / foreground package |
-| `screenshot` (`maxWidth` default 1280) | JPEG, image width/height, transform back to screen coordinates |
-| `zoom` (`x`, `y`, `w`, `h`, `maxWidth`) | enlarged crop; coordinates then refer to the zoomed image |
+| `screenshot` (`maxWidth` default 1280, optional `app`) | JPEG, image width/height, transform back to screen coordinates; with `app` (name, bundle id, PID or .app path on macOS) captures that app's main window at native resolution instead of the whole display |
+| `zoom` (`x`, `y`, `w`, `h`, `maxWidth`) | enlarged crop of the latest screenshot frame (full screen or per-window); coordinates then refer to the zoomed image |
+| `tree` (`app` optional, `maxElements`, `maxDepth`) | macOS: accessibility tree of the app (frontmost when `app` omitted), one `[id] role ...` line per element; replaces the current element-id map |
+| `invoke` (`id`) | macOS: perform the element's default AX action (AXPress/AXPick) in the background; standalone calls refresh and return the tree |
 | `click` / `double_click` / `right_click` (`x`, `y`) | pointer click in latest screenshot pixels |
 | `drag` (`x1`, `y1`, `x2`, `y2`) | left-button drag |
 | `type` (`text`) | Unicode keyboard text (platform limits below) |
 | `key` (`key`, e.g. `cmd+s`) | key combination |
 | `scroll` (`dy`, `dx`, optional `x`, `y`) | wheel scroll |
 | `wait` (`ms`, max 10000) | sleep |
-| `batch` (`actions: [...]`) | run 1–32 sequential single actions (click/double_click/right_click/drag/type/key/scroll/wait) in one request; validation is upfront, total wait capped at 15000 ms; returns `actionsRun` |
+| `batch` (`actions: [...]`) | run 1–32 sequential single actions (click/double_click/right_click/drag/type/key/scroll/wait, and `invoke` on macOS) in one request; validation is upfront, total wait capped at 15000 ms; returns `actionsRun` |
 | `shutdown` | stop the helper |
 
 Responses are `{ "ok": true, ... }` or `{ "ok": false, "code": "...", "error": "..." }`.
@@ -81,9 +83,10 @@ Screenshot responses always carry `imageWidth`/`imageHeight`; the Agent writes
 those dimensions into the caption of the image attached to the next model
 request so the model never mixes up screenshot pixels and screen coordinates.
 
-The Agent captures a fresh screenshot after every mutating action (after a
-short settle wait) and attaches it as an ephemeral multimodal user message to
-the next request. It is never written to the session journal.
+The Agent captures a fresh screenshot after every mutating pixel action (after
+a short settle wait) and attaches it as an ephemeral multimodal user message
+to the next request. It is never written to the session journal. Accessibility
+reads (`tree`/`invoke`) return text only, so they do not trigger a screenshot.
 
 Safety enforced by the helper/Agent across platforms:
 
@@ -104,6 +107,26 @@ development (`FUTURE_CODESIGN_IDENTITY=-`). TCC tracks the code signing
 designated requirement, so rebuilding with ad-hoc signing can reset the grant;
 use a stable local signing identity for day-to-day development and
 `Developer ID Application: ...` plus notarization in release builds.
+
+The macOS helper supports two observation paths besides full-screen pixel
+capture:
+
+- **Accessibility tree**: `tree` walks the app's focused/main window with
+  `AXUIElement` (bounded by `maxElements`/`maxDepth`, 1.5 s per AX call) and
+  returns compact `[id] role "title" desc "..." = "value"` lines. `invoke`
+  performs the advertised AXPress/AXPick action on an element without moving
+  the pointer or requiring the app to be frontmost; a standalone `invoke`
+  refreshes the tree, while invokes inside `batch` reuse the caller's element
+  ids and do not rebuild it. `app` can be a localized name, bundle id, running
+  PID or `.app` path; a stopped app matching a bundle id/path is launched in
+  the background without activation.
+- **Per-window capture**: `screenshot` with `app` finds the app's largest
+  on-screen normal window through the window server and captures it with
+  `screencapture -l <windowID>` at native pixel resolution; the returned
+  coordinate frame maps those pixels back to global points, so it stays sharp
+  even when another window covers it.
+- **`batch`** mirrors the native helper's sequential action list (1–32 items,
+  15000 ms wait cap, upfront validation) and also accepts `invoke` items.
 
 ## Windows backend
 
