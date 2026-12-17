@@ -65,9 +65,7 @@ pub async fn apps_doctor() -> Result<future_host::apps::server::Doctor, AppError
 /// conversation in it, its scheduled tasks, and its UI state.
 #[tauri::command]
 pub async fn apps_remove(id: String) -> Result<future_host::apps::RemoveReport, AppError> {
-    future_host::apps::remove(&id)
-        .await
-        .map_err(AppError::from)
+    future_host::apps::remove(&id).await.map_err(AppError::from)
 }
 
 /// The workspace behind one app: the app directory as a Git repository and a
