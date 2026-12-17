@@ -83,6 +83,9 @@ pub fn advertised_features(terminal: bool) -> Vec<&'static str> {
         // what tells the phone the entry can be offered at all; whether *this*
         // workspace has history is answered by the read itself.
         crate::GIT_GRAPH_FEATURE,
+        // The paired client can open this host's apps: list them, fetch a
+        // self-contained page, and proxy its `/api` calls over the command lane.
+        crate::APPS_FEATURE,
     ];
     if terminal {
         features.push(crate::TERMINAL_FEATURE);

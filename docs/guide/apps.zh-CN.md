@@ -278,6 +278,26 @@ future app skill [--print]              安装 future-app 技能
 可用模型。应用对话
 跑完后，应用目录的修改就是一次可以 `git diff` / `git log` 查看的提交。
 
+## 远程使用
+
+已配对桌面的远程客户端也能使用应用（能力 `apps_v1`）。应用运行时只监听回环地址，
+所以由远程宿主机来做桥接：
+
+- `list_apps` 返回宿主机的应用目录（`apps::list()`）。
+- `open_app` 返回单个应用的自包含 HTML 包：本地 CSS、JS 与资源都内联进去，并装上一小段
+  远程桥，接管页面的 `fetch`/`XMLHttpRequest` 并暴露应用接口。
+- `app_http` 把页面发来的一次请求代理到宿主机的回环运行时（`{method, path, headers?, body}`，
+  body 为 base64url），返回 `{status, headers, body}`，单次回复的 body 上限为 512 KiB。
+
+**桌面端**：只要有已配对桌面声明了 `apps_v1`，应用页顶部就会出现桌面选择器，在本机与
+已配对桌面之间切换；打开远程应用时，以 sandbox iframe 渲染这个包，并把桥请求经
+`app_http` 转发。远程列表里可以打开、刷新应用；新建、修改与删除仍在宿主机自己的
+桌面上进行。
+
+**手机端**：每个已配对桌面的设置页里有一行「应用」（由 `apps_v1` 门控），列出该桌面的
+应用；点开后在 WebView 里渲染这个包，桥消息经 `app_http` 转发，收到
+`future-app:unauthorized` 时自动续 token，并跟随手机主题切换。
+
 ## 安全一览
 
 | 面 | 信任级别 |

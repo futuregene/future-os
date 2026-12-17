@@ -389,6 +389,131 @@ pub fn check(id: &str) -> CheckReport {
     report
 }
 
+/// One app packaged for a remote client: its page with local CSS/JS/assets
+/// inlined and the remote bridge installed, so a client without access to the
+/// host's loopback port can render it.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteAppBundle {
+    pub app_id: String,
+    pub title: String,
+    /// The app session token the page's proxied `/api` calls must present.
+    pub token: String,
+    pub html: String,
+}
+
+/// Build the self-contained page for one app over the remote command lane.
+///
+/// The token is minted by the app host (the same call the desktop's own open
+/// uses) and embedded in the page's bridge, so the remote client never learns
+/// the loopback port.
+pub fn remote_bundle(id: &str, theme: Option<&str>) -> Result<RemoteAppBundle, String> {
+    if !valid_id(id) {
+        return Err(format!("invalid app id {id:?}"));
+    }
+    let root = manifest::root();
+    let manifest = manifest::load(&root, id).map_err(|error| format!("{id}: {error}"))?;
+    let (base, token) = server::session(id)?;
+    let theme = match theme {
+        Some("dark") => "dark",
+        Some("light") => "light",
+        _ => "",
+    };
+    let url = format!("{base}/a/{id}/__future_remote?token={token}&theme={theme}");
+    let response = server::request("GET", &url, &[], None)?;
+    if !(200..300).contains(&response.status) {
+        let detail = response.json().ok().and_then(|value| {
+            value
+                .get("error")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        });
+        return Err(format!(
+            "app bundle for {id} returned {}{}",
+            response.status,
+            detail
+                .map(|message| format!(": {message}"))
+                .unwrap_or_default()
+        ));
+    }
+    let value = response
+        .json()
+        .map_err(|error| format!("app bundle for {id}: {error}"))?;
+    let html = value
+        .get("html")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "app bundle had no html".to_string())?
+        .to_string();
+    let touch_root = root.clone();
+    let touch_id = id.to_string();
+    let _ = std::thread::Builder::new()
+        .name("apps-touch".to_string())
+        .spawn(move || {
+            let _ = state::touch(&touch_root, &touch_id);
+        });
+    Ok(RemoteAppBundle {
+        app_id: id.to_string(),
+        title: manifest.title,
+        token,
+        html,
+    })
+}
+
+/// One proxied app reply: status, headers and raw body.
+pub type RemoteHttpReply = (u16, Vec<(String, String)>, Vec<u8>);
+
+/// Proxy one HTTP request from a remote app page to the host's loopback app
+/// runtime. `path` is relative to `/a/<id>` (`/api/...` or a static asset).
+pub fn remote_http(
+    id: &str,
+    token: &str,
+    method: &str,
+    path: &str,
+    headers: &[(String, String)],
+    body: Option<&[u8]>,
+) -> Result<RemoteHttpReply, String> {
+    if !valid_id(id) {
+        return Err(format!("invalid app id {id:?}"));
+    }
+    if token.trim().is_empty() {
+        return Err("app session token is required".to_string());
+    }
+    let method = api_method(method)?;
+    let raw = path.trim();
+    if !raw.starts_with('/') || raw.starts_with("//") {
+        return Err(format!("invalid app path {path:?}"));
+    }
+    let path_only = raw.split('?').next().unwrap_or("");
+    if path_only.split('/').any(|segment| segment == "..") {
+        return Err(format!("invalid app path {path:?}"));
+    }
+    let base = server::ensure_started(true)?.url;
+    let url = format!("{base}/a/{id}{raw}");
+    let mut owned: Vec<(String, String)> = vec![(
+        "authorization".to_string(),
+        format!("Bearer {}", token.trim()),
+    )];
+    for (name, value) in headers {
+        let lower = name.trim().to_ascii_lowercase();
+        if !matches!(
+            lower.as_str(),
+            "content-type" | "accept" | "x-app-refresh" | "if-none-match"
+        ) {
+            continue;
+        }
+        if value.contains('\r') || value.contains('\n') {
+            continue;
+        }
+        owned.push((lower, value.clone()));
+    }
+    let refs: Vec<(&str, &str)> = owned
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.as_str()))
+        .collect();
+    let response = server::request(&method, &url, &refs, body)?;
+    Ok((response.status, response.headers, response.body))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

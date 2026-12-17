@@ -399,6 +399,8 @@ fn interpreter_from(program: PathBuf, version: String) -> Option<Interpreter> {
 /// loopback call never needs.
 pub(crate) struct LoopbackResponse {
     pub status: u16,
+    /// Response headers in the order the runtime sent them, names lowercased.
+    pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
 }
 
@@ -487,15 +489,25 @@ fn decode_response(raw: &[u8]) -> Result<LoopbackResponse, String> {
         .ok_or_else(|| "app host sent no HTTP status".to_string())?;
     let mut chunked = false;
     let mut length: Option<usize> = None;
+    let mut headers: Vec<(String, String)> = Vec::new();
     for line in lines {
         let Some((name, value)) = line.split_once(':') else {
             continue;
         };
         let value = value.trim();
-        match name.to_ascii_lowercase().as_str() {
+        let name = name.to_ascii_lowercase();
+        match name.as_str() {
             "transfer-encoding" => chunked = value.eq_ignore_ascii_case("chunked"),
             "content-length" => length = value.parse().ok(),
             _ => {}
+        }
+        // Hop-by-hop framing headers describe this loopback leg, not the
+        // response the remote app page should see.
+        if !matches!(
+            name.as_str(),
+            "transfer-encoding" | "content-length" | "connection"
+        ) {
+            headers.push((name, value.to_string()));
         }
     }
     let body = if chunked {
@@ -505,7 +517,11 @@ fn decode_response(raw: &[u8]) -> Result<LoopbackResponse, String> {
     } else {
         body.to_vec()
     };
-    Ok(LoopbackResponse { status, body })
+    Ok(LoopbackResponse {
+        status,
+        headers,
+        body,
+    })
 }
 
 fn decode_chunked(mut body: &[u8]) -> Result<Vec<u8>, String> {

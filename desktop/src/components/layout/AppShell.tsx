@@ -2774,6 +2774,7 @@ function ReadyAppShell({
                                   onSendModify={handleSendAppModifyAction}
                                   onReload={apps.reload}
                                   onToggleLeftPanel={handleToggleLeftPanelAction}
+                                  remotePeers={remotePeers}
                                   snapshot={apps.snapshot}
                                 />
                               </Suspense>

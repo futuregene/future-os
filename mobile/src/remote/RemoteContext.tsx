@@ -602,6 +602,9 @@ const NO_MANAGEMENT = {
   setTaskEnabled: noop as never,
   runTask: noop as never,
   listTaskRuns: noop as never,
+  listApps: noop as never,
+  openApp: noop as never,
+  requestAppHttp: noop as never,
 };
 
 /**

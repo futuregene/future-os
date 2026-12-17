@@ -361,6 +361,32 @@ fall back to the platform-declared default and then the first available model.
 Changes an agent makes to an app are therefore
 reviewable commits in that repository (`git diff` / `git log`).
 
+## Remote access
+
+Apps can be used from a remote client of a paired desktop (capability
+`apps_v1`). The app runtime is loopback-only, so the remote host bridges it:
+
+- `list_apps` returns the host's app catalogue (`apps::list()`).
+- `open_app` returns one app as a self-contained HTML bundle: local CSS, JS
+  and assets are inlined, and a small remote bridge overrides the page's
+  `fetch`/`XMLHttpRequest` and announces the app surface.
+- `app_http` proxies one request from the page to the host's loopback runtime
+  (`{method, path, headers?, body}`; body base64url) and answers
+  `{status, headers, body}` with the body capped at 512 KiB per reply.
+
+On the **desktop**, the Apps page header has a desktop selector once any
+paired desktop advertises `apps_v1`; it switches the list between this
+computer and a paired desktop, and opening a remote app renders the bundle in
+a sandboxed iframe that relays bridge requests through `app_http`. Remote apps
+are openable and reloadable from there; creating, editing and deleting stay
+on the host's own desktop.
+
+On the **mobile**, each paired desktop's settings page has an **Apps** entry
+(gated on `apps_v1`) listing that desktop's apps; tapping one opens the bundle
+in a WebView whose bridge messages go through `app_http`, with the token
+renewed on `future-app:unauthorized` and the theme kept in step with the
+phone.
+
 ## Security summary
 
 | Surface | Trust |

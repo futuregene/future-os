@@ -1,0 +1,274 @@
+import type { RemoteAppBundle } from "../remote-peer/remotePeerClient";
+import type { AppSummary } from "./appsClient";
+import { Loader2, Maximize2, RefreshCw, X } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
+import { Button } from "../../components/ui/Button";
+import { cn } from "../../lib/cn";
+import { useResolvedTheme } from "../../lib/theme";
+import { useCommand } from "../keyboard/commands";
+import { openRemoteApp, requestRemoteAppHttp } from "../remote-peer/remotePeerClient";
+
+interface RemoteAppFrameProps {
+  /** The paired host that owns this app. */
+  desktopId: string;
+  app: AppSummary;
+  active: boolean;
+  fullscreen: boolean;
+  onFullscreenChange: (fullscreen: boolean) => void;
+  onBack: () => void;
+}
+
+/**
+ * One app running on a paired desktop.
+ *
+ * The host sends the page as a self-contained HTML bundle (local CSS/JS/assets
+ * inlined, plus the remote bridge) because its app runtime listens on its own
+ * loopback port. The bridge turns every `/api` call into a `postMessage` up to
+ * this component, which proxies it through `requestRemoteAppHttp` on the
+ * ordinary remote command lane and posts the response back.
+ */
+export function RemoteAppFrame({
+  desktopId,
+  app,
+  active,
+  fullscreen,
+  onFullscreenChange,
+  onBack,
+}: RemoteAppFrameProps) {
+  const { t } = useTranslation("apps");
+  const theme = useResolvedTheme();
+  const [bundle, setBundle] = useState<RemoteAppBundle | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [nonce, setNonce] = useState(0);
+  const [loaded, setLoaded] = useState(false);
+  const iframeRef = useRef<HTMLIFrameElement>(null);
+  const themeRef = useRef(theme);
+  themeRef.current = theme;
+  const tokenRef = useRef("");
+  tokenRef.current = bundle?.token ?? "";
+  const renewingRef = useRef(false);
+  const lastRenewRef = useRef(0);
+
+  useEffect(() => {
+    let alive = true;
+    setBundle(null);
+    setError(null);
+    setLoaded(false);
+    openRemoteApp(desktopId, app.id, themeRef.current)
+      .then((next) => {
+        if (alive)
+          setBundle(next);
+      })
+      .catch((caught) => {
+        if (alive)
+          setError(caught instanceof Error ? caught.message : String(caught));
+      });
+    return () => {
+      alive = false;
+    };
+  }, [desktopId, app.id, app.draft, nonce]);
+
+  const postToFrame = useCallback((message: unknown) => {
+    const frame = iframeRef.current;
+    if (!frame?.contentWindow || !bundle)
+      return;
+    frame.contentWindow.postMessage(message, "*");
+  }, [bundle]);
+
+  const isFrameMessage = useCallback((event: MessageEvent) => {
+    const frame = iframeRef.current;
+    return Boolean(frame?.contentWindow && event.source === frame.contentWindow);
+  }, []);
+
+  // The bridge asks this component to perform one app HTTP request. The
+  // response carries base64url bytes; the bridge turns it back into a Response.
+  useEffect(() => {
+    if (!bundle)
+      return;
+    const onMessage = (event: MessageEvent) => {
+      if (!isFrameMessage(event))
+        return;
+      const data = event.data as {
+        type?: unknown;
+        requestId?: unknown;
+        request?: { method?: unknown; path?: unknown; headers?: unknown; body?: unknown } | null;
+        key?: unknown;
+        code?: unknown;
+        altKey?: unknown;
+        ctrlKey?: unknown;
+        metaKey?: unknown;
+        shiftKey?: unknown;
+        repeat?: unknown;
+      } | null;
+      if (!data || typeof data !== "object")
+        return;
+      if (data.type === "future-app:key" && typeof data.key === "string") {
+        window.dispatchEvent(new KeyboardEvent("keydown", {
+          key: data.key,
+          code: typeof data.code === "string" ? data.code : "",
+          altKey: data.altKey === true,
+          ctrlKey: data.ctrlKey === true,
+          metaKey: data.metaKey === true,
+          shiftKey: data.shiftKey === true,
+          repeat: data.repeat === true,
+          bubbles: true,
+          cancelable: true,
+        }));
+        return;
+      }
+      if (data.type === "future-app:unauthorized") {
+        const now = Date.now();
+        if (renewingRef.current || now - lastRenewRef.current < 5000)
+          return;
+        renewingRef.current = true;
+        lastRenewRef.current = now;
+        openRemoteApp(desktopId, app.id, themeRef.current)
+          .then((next) => {
+            tokenRef.current = next.token;
+            setBundle(current => (current ? { ...current, token: next.token } : current));
+            const frame = iframeRef.current;
+            frame?.contentWindow?.postMessage({ type: "future-app:token", token: next.token }, "*");
+          })
+          .catch(() => {})
+          .finally(() => {
+            renewingRef.current = false;
+          });
+        return;
+      }
+      if (data.type !== "future-remote-app:request" || typeof data.requestId !== "string")
+        return;
+      const requestId = data.requestId;
+      const request = data.request ?? {};
+      const headers: Record<string, string> = {};
+      if (request.headers && typeof request.headers === "object") {
+        for (const [name, value] of Object.entries(request.headers as Record<string, unknown>)) {
+          if (typeof value === "string")
+            headers[name] = value;
+        }
+      }
+      requestRemoteAppHttp(desktopId, app.id, tokenRef.current, {
+        method: typeof request.method === "string" ? request.method : "GET",
+        path: typeof request.path === "string" ? request.path : "/",
+        headers,
+        ...(typeof request.body === "string" ? { body: request.body } : {}),
+      })
+        .then((response) => {
+          const frame = iframeRef.current;
+          frame?.contentWindow?.postMessage({ type: "future-remote-app:response", requestId, response }, "*");
+        })
+        .catch((caught) => {
+          const frame = iframeRef.current;
+          const message = caught instanceof Error ? caught.message : String(caught);
+          frame?.contentWindow?.postMessage({ type: "future-remote-app:reject", requestId, error: message }, "*");
+        });
+    };
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, [app.id, bundle, desktopId, isFrameMessage]);
+
+  useEffect(() => {
+    if (!loaded || !bundle)
+      return;
+    postToFrame({ type: "future-app:theme", theme });
+  }, [theme, loaded, bundle, postToFrame]);
+
+  useEffect(() => {
+    if (!loaded || !bundle)
+      return;
+    postToFrame({ type: "future-app:visibility", active });
+  }, [active, loaded, bundle, postToFrame]);
+
+  const leaveFullscreen = useCallback(() => onFullscreenChange(false), [onFullscreenChange]);
+  const toggleFullscreen = useCallback(() => onFullscreenChange(!fullscreen), [fullscreen, onFullscreenChange]);
+
+  useCommand("apps.fullscreen", toggleFullscreen, active);
+  useCommand("apps.back", () => {
+    if (fullscreen) {
+      leaveFullscreen();
+      return;
+    }
+    onBack();
+  }, active);
+
+  return (
+    <section
+      aria-label={app.title}
+      className={cn(
+        "flex flex-col bg-surface",
+        fullscreen ? "fixed inset-0 z-50" : "h-full min-h-0",
+      )}
+      data-fullscreen={fullscreen ? "true" : undefined}
+    >
+      {fullscreen
+        ? null
+        : (
+            <header className="flex h-14 shrink-0 items-center gap-2 border-b border-line-soft px-3">
+              <Button aria-label={t("back")} size="xs" variant="ghost" onClick={onBack}>
+                <X className="size-4" />
+              </Button>
+              <div className="min-w-0 flex-1">
+                <h1 className="truncate text-sm font-semibold text-ink">{app.title}</h1>
+                {app.description
+                  ? <p className="truncate text-xs text-ink-muted">{app.description}</p>
+                  : null}
+              </div>
+              <Button
+                aria-label={t("reload")}
+                size="xs"
+                variant="ghost"
+                onClick={() => setNonce(value => value + 1)}
+              >
+                <RefreshCw className="size-3.5" />
+              </Button>
+              <Button
+                aria-label={t("fullscreen")}
+                size="xs"
+                title={t("fullscreen")}
+                variant="ghost"
+                onClick={toggleFullscreen}
+              >
+                <Maximize2 className="size-3.5" />
+              </Button>
+            </header>
+          )}
+      <div className="relative min-h-0 flex-1" data-testid="remote-app-frame-area">
+        {error
+          ? (
+              <div className="flex h-full items-center justify-center p-8">
+                <div className="max-w-md space-y-2 text-center">
+                  <p className="text-sm font-medium text-ink">{t("frameError")}</p>
+                  <p className="text-xs text-ink-muted">{error}</p>
+                  <Button size="sm" variant="secondary" onClick={() => setNonce(value => value + 1)}>
+                    {t("retry")}
+                  </Button>
+                </div>
+              </div>
+            )
+          : null}
+        {!error && !bundle
+          ? (
+              <div className="absolute inset-0 flex items-center justify-center gap-2 text-xs text-ink-muted">
+                <Loader2 className="size-3.5 animate-spin" />
+                <span>{t("loading")}</span>
+              </div>
+            )
+          : null}
+        {!error && bundle
+          ? (
+              <iframe
+                className="size-full border-0 bg-surface"
+                data-testid="remote-app-frame"
+                key={`${desktopId}:${app.id}:${nonce}:${bundle.token}`}
+                onLoad={() => setLoaded(true)}
+                ref={iframeRef}
+                sandbox="allow-scripts allow-forms allow-modals allow-downloads allow-popups"
+                srcDoc={bundle.html}
+                title={app.title}
+              />
+            )
+          : null}
+      </div>
+    </section>
+  );
+}

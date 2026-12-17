@@ -122,6 +122,14 @@ export interface RemoteCommand {
   rows?: number;
   /** The commit a `get_git_commit` read is about: a sha (abbreviated or full), never a path. */
   gitRef?: string;
+  /** Remote apps: the app a command addresses (`open_app` / `app_http`). */
+  appId?: string;
+  /** Remote apps: the app session token minted by `open_app`, forwarded as a bearer token by `app_http`. */
+  appToken?: string;
+  /** Remote apps: the theme (`light` | `dark`) the remote bundle should start in. */
+  appTheme?: string;
+  /** Remote apps: one HTTP request from the app page, proxied to the host's loopback runtime (`{method, path, headers?, body?}`; the body is base64url). */
+  appRequest?: Record<string, unknown>;
 }
 
 export interface UploadReference {

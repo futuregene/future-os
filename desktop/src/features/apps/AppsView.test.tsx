@@ -129,6 +129,7 @@ function view(data: AppsSnapshot | null, over: Partial<Parameters<typeof AppsVie
         onReload={vi.fn()}
         onSendModify={vi.fn()}
         onToggleLeftPanel={vi.fn()}
+        remotePeers={[]}
         snapshot={data}
         {...over}
       />

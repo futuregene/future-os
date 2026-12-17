@@ -4,6 +4,15 @@
   "count_other": "{{count}} 个应用",
   "search": "搜索应用",
   "refresh": "刷新",
+  "desktopSwitcher": {
+    "label": "桌面",
+    "local": "本机",
+    "offline": "离线"
+  },
+  "remoteEmpty": {
+    "title": "这台桌面还没有应用",
+    "body": "让 {{desktop}} 上的 Agent 创建一个应用，它会出现在这里。"
+  },
   "showSidebar": "展开侧边栏",
   "pinned": "置顶",
   "create": "创建应用",
