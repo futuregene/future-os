@@ -26,6 +26,7 @@
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// PEM bundle beside the desktop's other own data (`~/.future/app/`).
 const BUNDLE_FILE: &str = "relay-root-certs.pem";
@@ -114,8 +115,21 @@ fn bundle_path() -> Option<PathBuf> {
 /// there when the load fails. `load` is a parameter so the fallback is testable
 /// without a real (and intermittently failing) platform store.
 fn bundle_at(path: &Path, load: &dyn Fn() -> Result<Vec<Vec<u8>>, String>) -> Option<PathBuf> {
+    bundle_at_with(path, load, &write_bundle)
+}
+
+type BundleWriter = dyn Fn(&Path, &[Vec<u8>]) -> std::io::Result<()>;
+
+/// Same as [`bundle_at`], with the snapshot write replaceable so a failed
+/// write's fallback can be exercised without depending on a staging file
+/// name that is private to each write.
+fn bundle_at_with(
+    path: &Path,
+    load: &dyn Fn() -> Result<Vec<Vec<u8>>, String>,
+    write: &BundleWriter,
+) -> Option<PathBuf> {
     match load() {
-        Ok(certs) if !certs.is_empty() => match write_bundle(path, &certs) {
+        Ok(certs) if !certs.is_empty() => match write(path, &certs) {
             Ok(()) => Some(path.to_path_buf()),
             Err(error) => {
                 tracing::warn!(event = "bundle_at", error = %error,"remote: writing the relay trust bundle failed: {error}");
@@ -149,10 +163,23 @@ fn write_bundle(path: &Path, certs: &[Vec<u8>]) -> std::io::Result<()> {
         push_pem(&mut text, cert);
     }
     // Write beside the target and rename onto it, so a concurrent connect never
-    // reads a half-written bundle.
-    let staging = path.with_extension("pem.tmp");
-    std::fs::write(&staging, text)?;
-    std::fs::rename(&staging, path)
+    // reads a half-written bundle. Each write owns its staging file: callers
+    // race to snapshot the same path from several threads, and a shared staging
+    // name lets one rename move another's file away (os error 2).
+    let staging = staging_path(path);
+    if let Err(error) =
+        std::fs::write(&staging, text).and_then(|()| std::fs::rename(&staging, path))
+    {
+        let _ = std::fs::remove_file(&staging);
+        return Err(error);
+    }
+    Ok(())
+}
+
+fn staging_path(path: &Path) -> PathBuf {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
+    path.with_extension(format!("pem.tmp.{}.{sequence}", std::process::id()))
 }
 
 fn push_pem(text: &mut String, cert: &[u8]) {
@@ -214,7 +241,11 @@ mod tests {
         assert_eq!(pem_body(bodies[0]), certs[0]);
         assert_eq!(pem_body(bodies[1]), certs[1]);
         // The staging file must not survive a successful write.
-        assert!(!path.with_extension("pem.tmp").exists());
+        let leftovers: Vec<_> = std::fs::read_dir(path.parent().unwrap())
+            .expect("bundle directory")
+            .map(|entry| entry.expect("entry").file_name())
+            .collect();
+        assert_eq!(leftovers, vec![std::ffi::OsString::from(BUNDLE_FILE)]);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
@@ -260,9 +291,8 @@ mod tests {
 
     /// A failed snapshot write keeps the bundle that is already there.
     ///
-    /// The write is made to fail deterministically by occupying the staging
-    /// path with a directory: `std::fs::write` refuses it, which is the `Err`
-    /// arm `bundle_at` has to answer with the previous bundle rather than with
+    /// The write is handed a deterministic failure, which is the `Err` arm
+    /// `bundle_at` has to answer with the previous bundle rather than with
     /// `None` (a `None` would send async-nats back to the platform store the
     /// snapshot exists to avoid).
     #[test]
@@ -270,17 +300,92 @@ mod tests {
         let path = temp_bundle("relay-bundle-writefail");
         assert!(bundle_at(&path, &|| Ok::<_, String>(vec![vec![5u8; 24]])).is_some());
         let previous = std::fs::read_to_string(&path).expect("bundle written");
-        let staging = path.with_extension("pem.tmp");
-        std::fs::create_dir(&staging).expect("occupy the staging path");
 
-        let chosen = bundle_at(&path, &|| Ok::<_, String>(vec![vec![9u8; 24]]));
+        let chosen = bundle_at_with(&path, &|| Ok::<_, String>(vec![vec![9u8; 24]]), &|_, _| {
+            Err(std::io::Error::from(std::io::ErrorKind::NotFound))
+        });
         assert_eq!(chosen.as_deref(), Some(path.as_path()));
         assert_eq!(
             std::fs::read_to_string(&path).expect("bundle kept"),
             previous,
             "the failed write must not replace the usable bundle"
         );
-        assert!(staging.is_dir(), "the failing staging path is left alone");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[derive(Clone, Default)]
+    struct Capture(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Capture {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Capture {
+        type Writer = Capture;
+        fn make_writer(&'a self) -> Self::Writer {
+            self.clone()
+        }
+    }
+
+    impl Capture {
+        fn text(&self) -> String {
+            String::from_utf8_lossy(&self.0.lock().unwrap_or_else(|error| error.into_inner()))
+                .into_owned()
+        }
+    }
+
+    /// Two threads snapshotting the same path must both succeed and log no
+    /// warning: the staging file is private to the write that made it.
+    #[test]
+    fn concurrent_writes_to_the_same_bundle_both_succeed_without_warning() {
+        let path = temp_bundle("relay-bundle-concurrent");
+        let certs = vec![vec![3u8; 64 * 1024]];
+        let capture = Capture::default();
+        let failures = std::sync::Mutex::new(Vec::new());
+        let barrier = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            for _ in 0..2 {
+                let path = &path;
+                let certs = &certs;
+                let capture = capture.clone();
+                let barrier = &barrier;
+                let failures = &failures;
+                scope.spawn(move || {
+                    let _subscriber = tracing::subscriber::set_default(
+                        tracing_subscriber::fmt()
+                            .with_writer(capture)
+                            .with_ansi(false)
+                            .finish(),
+                    );
+                    for _ in 0..20 {
+                        barrier.wait();
+                        let chosen = bundle_at(path, &|| Ok::<_, String>(certs.clone()));
+                        if chosen.as_deref() != Some(path.as_path()) {
+                            failures.lock().unwrap().push(format!("{chosen:?}"));
+                        }
+                    }
+                });
+            }
+        });
+        let failures = failures.into_inner().unwrap();
+        assert!(failures.is_empty(), "writes failed: {failures:?}");
+        let logged = capture.text();
+        assert!(
+            !logged.contains("WARN"),
+            "concurrent writes warned: {logged}"
+        );
+        let text = std::fs::read_to_string(&path).expect("bundle written");
+        assert!(text.contains("-----BEGIN CERTIFICATE-----"));
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
