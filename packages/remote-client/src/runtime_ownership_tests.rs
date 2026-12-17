@@ -478,6 +478,40 @@ fn offline_creds(desktop: &str) -> PeerCreds {
     peer
 }
 
+/// A loopback NATS endpoint that accepts the connection and closes it at once.
+///
+/// An offline-host fixture needs every connect attempt to fail, and to fail
+/// *quickly*. A refused port (`nats://127.0.0.1:1`) is not quick enough
+/// everywhere: Windows reports the refused loopback SYN only after ~2 s, so a
+/// retry window of 18 attempts took ~36 s and outran the wait for its folded
+/// summary (CI 2026-12-17, Rust Windows test / remote, where the 10 s deadline
+/// expired with the window still open). Closing the socket right after accept
+/// makes the NATS handshake fail in milliseconds on every platform ("expected
+/// INFO, got nothing"), so the whole window still fits inside the wait.
+struct ClosingRelay {
+    url: String,
+    accept: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for ClosingRelay {
+    fn drop(&mut self) {
+        self.accept.abort();
+    }
+}
+
+async fn closing_relay() -> ClosingRelay {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind loopback relay");
+    let url = format!("nats://{}", listener.local_addr().expect("relay address"));
+    let accept = tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            drop(stream);
+        }
+    });
+    ClosingRelay { url, accept }
+}
+
 fn captured_logs() -> &'static Arc<StdMutex<Vec<String>>> {
     static LOGS: std::sync::OnceLock<Arc<StdMutex<Vec<String>>>> = std::sync::OnceLock::new();
     LOGS.get_or_init(|| {
@@ -522,8 +556,16 @@ async fn wait_for_logs(desktop: &str, why: &str, mut done: impl FnMut(&[String])
 #[tokio::test]
 async fn repeated_ensure_connected_keeps_one_supervisor_and_folds_attempts() {
     let desktop = "desktop_poll_reuse";
+    // Capture every diagnostic line: the sink is process-wide and installed
+    // lazily by the first `captured_logs()` call, so installing it only in
+    // `wait_for_logs` let the first failure line go to stderr and left the
+    // captured list empty when the repeats folded.
+    captured_logs();
+    let relay = closing_relay().await;
     let host = Arc::new(MemoryHost::default());
-    host.upsert(offline_creds(desktop)).unwrap();
+    let mut peer = offline_creds(desktop);
+    peer.nats_url = relay.url.clone();
+    host.upsert(peer).unwrap();
     let client = Client::new(host);
     let error = client
         .connect(desktop)
@@ -601,6 +643,9 @@ async fn repeated_ensure_connected_keeps_one_supervisor_and_folds_attempts() {
 #[tokio::test]
 async fn a_replacement_supervisor_inherits_the_attempt_and_folded_log() {
     let desktop = "desktop_progress_reuse";
+    // Install the diagnostics sink before the supervisor can print its first
+    // failure, so the captured list is complete rather than racing the task.
+    captured_logs();
     let host = Arc::new(MemoryHost::default());
     host.upsert(offline_creds(desktop)).unwrap();
     let client = Client::new(host);
