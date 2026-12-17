@@ -695,7 +695,10 @@ mod bridge_tests {
                 // Git history entry on a host that can answer it. Whether *this*
                 // workspace is a repository is answered by the read itself
                 // (`isRepo`), not by this flag.
-                "git_graph_v1"
+                "git_graph_v1",
+                // Apps over the remote command lane: list, open a bundle, proxy
+                // its loopback API calls.
+                "apps_v1"
             ]
         );
         assert!(bridge.handshake.active_flag().load(Ordering::Acquire));

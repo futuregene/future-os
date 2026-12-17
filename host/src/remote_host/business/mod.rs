@@ -3,6 +3,7 @@ use future_remote_protocol::IncomingCmd;
 use future_remote_server::services::ReplySink;
 use serde_json::{json, Value};
 
+mod apps;
 mod catalog;
 mod compaction;
 mod git;
@@ -51,6 +52,7 @@ pub(crate) enum Route {
     Providers,
     Terminal,
     Git,
+    Apps,
 }
 
 /// `None` means no handler owns the command: the bridge answers it with the
@@ -135,6 +137,9 @@ pub(crate) fn route(cmd_type: &str) -> Option<Route> {
         // `list_git_commits` itself answers (`isRepo`) — one read instead of a
         // probe command that exists only to gate another one.
         "probe_git_repo" | "list_git_commits" | "get_git_commit" => Route::Git,
+        // Apps: the catalogue, one app's self-contained remote bundle and the
+        // proxy for its loopback API calls.
+        "list_apps" | "open_app" | "app_http" => Route::Apps,
         _ => return None,
     })
 }
@@ -220,6 +225,7 @@ pub(crate) async fn execute(cmd: IncomingCmd, sink: &dyn ReplySink) {
         Route::Providers => providers::execute(&cmd, sink).await,
         Route::Terminal => terminal::execute(&cmd, sink).await,
         Route::Git => git::execute(&cmd, sink).await,
+        Route::Apps => apps::execute(&cmd, sink).await,
     }
 }
 
@@ -342,6 +348,7 @@ mod tests {
     /// desktop-side half of that contract.
     const PHONE_COMMANDS: &[&str] = &[
         "abort",
+        "app_http",
         "apply_task_revision",
         "approval_decision",
         "cancel_queued_run",
@@ -374,6 +381,7 @@ mod tests {
         "get_tool_call_args",
         "get_reasoning",
         "install_skill",
+        "list_apps",
         "list_available_skills",
         "list_git_commits",
         "probe_git_repo",
@@ -389,6 +397,7 @@ mod tests {
         "list_task_runs",
         "list_tasks",
         "list_workspaces",
+        "open_app",
         "prompt",
         "record_skill_reco",
         "release_queued_run",

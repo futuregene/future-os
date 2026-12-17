@@ -24,7 +24,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { createReadStream, readFileSync, unlinkSync } from "node:fs";
 import { mkdir, readdir, readFile, realpath, stat } from "node:fs/promises";
 import { createHash, randomBytes } from "node:crypto";
-import { extname, join, resolve, sep } from "node:path";
+import { dirname, extname, join, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const MAX_BODY = 32 * 1024 * 1024;
@@ -1123,6 +1123,378 @@ const RUNTIME_JS = String.raw`(function () {
 const RUNTIME_JS_BUFFER = Buffer.from(RUNTIME_JS);
 const RUNTIME_JS_ETAG = `W/"${createHash("sha1").update(RUNTIME_JS_BUFFER).digest("base64url").slice(0, 16)}"`;
 
+
+async function replaceAsync(text: string, pattern: RegExp, replacer: (...match: string[]) => Promise<string>): Promise<string> {
+  const matches = Array.from(text.matchAll(pattern));
+  if (matches.length === 0) return text;
+  const replacements = await Promise.all(matches.map(match => replacer(...(match as unknown as string[]))));
+  let out = "";
+  let last = 0;
+  matches.forEach((match, index) => {
+    const start = match.index ?? 0;
+    out += text.slice(last, start) + replacements[index];
+    last = start + match[0].length;
+  });
+  return out + text.slice(last);
+}
+
+function assetFile(appDir: string, raw: string, baseDir?: string): string | null {
+  const value = raw.trim();
+  if (!value || /^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/i.test(value)) return null;
+  let clean = value.split("#")[0].split("?")[0];
+  try { clean = decodeURIComponent(clean); } catch { return null; }
+  if (!clean) return null;
+  const base = baseDir ? resolve(appDir, baseDir) : resolve(appDir);
+  const abs = resolve(base, clean.startsWith("/") ? clean.replace(/^\/+/, "") : clean);
+  const root = resolve(appDir);
+  if (abs !== root && !abs.startsWith(root + sep)) return null;
+  return abs;
+}
+
+async function assetDataUrl(file: string): Promise<string | null> {
+  try {
+    const info = await stat(file);
+    if (!info.isFile() || info.size > 8 * 1024 * 1024) return null;
+    const bytes = await readFile(file);
+    const type = MIME[extname(file).toLowerCase()] ?? "application/octet-stream";
+    return `data:${type};base64,${bytes.toString("base64")}`;
+  } catch {
+    return null;
+  }
+}
+
+async function inlineCss(css: string, cssDir: string, appDir: string): Promise<string> {
+  return replaceAsync(css, /url\(\s*(['"]?)([^)'"]+)\1\s*\)/gi, async (_full, _quote, raw) => {
+    const file = assetFile(appDir, raw, cssDir);
+    if (!file) return `url(${raw})`;
+    const data = await assetDataUrl(file);
+    return data ? `url("${data}")` : `url(${raw})`;
+  });
+}
+
+function remoteBridgeScript(appId: string, token: string, theme: string): string {
+  const config = JSON.stringify({ appId, token, theme }).replace(/</g, "\\u003c");
+  return String.raw`(function () {
+  var config = ` + config + String.raw`;
+  var appId = config.appId;
+  var token = config.token || "";
+  var theme = config.theme || "";
+  var virtualBase = "http://future-app.local/a/" + appId + "/";
+  var nativeFetch = window.fetch.bind(window);
+  var pending = {};
+  var nextId = 0;
+  var lastUnauthorizedAt = 0;
+  function bytesToBase64(bytes) {
+    var bin = "";
+    for (var i = 0; i < bytes.length; i += 1) bin += String.fromCharCode(bytes[i]);
+    return btoa(bin);
+  }
+  function base64ToBytes(value) {
+    var bin = atob(value || "");
+    var out = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i += 1) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+  function postToHost(message) {
+    if (window.ReactNativeWebView && window.ReactNativeWebView.postMessage) {
+      window.ReactNativeWebView.postMessage(JSON.stringify(message));
+    } else {
+      window.parent.postMessage(message, "*");
+    }
+  }
+  function notifyUnauthorized() {
+    var now = Date.now();
+    if (now - lastUnauthorizedAt < 5000) return;
+    lastUnauthorizedAt = now;
+    postToHost({ type: "future-app:unauthorized", id: appId });
+  }
+  function settle(id, response) {
+    var entry = pending[id];
+    if (!entry) return;
+    delete pending[id];
+    entry.resolve(response);
+  }
+  function reject(id, message) {
+    var entry = pending[id];
+    if (!entry) return;
+    delete pending[id];
+    entry.reject(new Error(message || "app request failed"));
+  }
+  function remoteRequest(request) {
+    return new Promise(function (resolve, rejectFn) {
+      nextId += 1;
+      var id = String(nextId);
+      pending[id] = { resolve: resolve, reject: rejectFn };
+      postToHost({ type: "future-remote-app:request", requestId: id, request: request });
+    });
+  }
+  function localPath(url) {
+    if (!url) return null;
+    var value = String(url);
+    if (value.indexOf("blob:") === 0 || value.indexOf("data:") === 0) return null;
+    var pathname = null;
+    var search = "";
+    if (value.indexOf("http://") === 0 || value.indexOf("https://") === 0) {
+      var parsed = new URL(value);
+      if (parsed.origin !== "http://future-app.local" && parsed.pathname.indexOf("/a/" + appId + "/") !== 0) return null;
+      pathname = parsed.pathname;
+      search = parsed.search;
+    } else {
+      try {
+        var target = new URL(value, virtualBase);
+        if (target.origin !== "http://future-app.local") return null;
+        pathname = target.pathname;
+        search = target.search;
+      } catch (error) {
+        return null;
+      }
+    }
+    var prefix = "/a/" + appId;
+    if (pathname.indexOf(prefix + "/") !== 0) return null;
+    return pathname.slice(prefix.length) + search;
+  }
+  function collectHeaders(raw) {
+    var out = {};
+    if (!raw) return out;
+    if (typeof raw.forEach === "function") {
+      raw.forEach(function (value, key) { out[key] = value; });
+    } else if (Array.isArray(raw)) {
+      raw.forEach(function (pair) { out[pair[0]] = pair[1]; });
+    } else {
+      Object.keys(raw).forEach(function (key) { out[key] = raw[key]; });
+    }
+    return out;
+  }
+  function bridgeFetch(input, init) {
+    var url = typeof input === "string" ? input : (input && input.url) || String(input || "");
+    var path = localPath(url);
+    if (path === null) return nativeFetch(input, init);
+    var options = init || {};
+    var method = (options.method || (input && input.method) || "GET").toUpperCase();
+    var headers = collectHeaders(options.headers || (input && input.headers));
+    var body = options.body;
+    var bodyPromise;
+    if (body === undefined || body === null) {
+      bodyPromise = Promise.resolve(null);
+    } else if (typeof body === "string") {
+      bodyPromise = Promise.resolve(bytesToBase64(new TextEncoder().encode(body)));
+    } else if (body instanceof Uint8Array) {
+      bodyPromise = Promise.resolve(bytesToBase64(body));
+    } else if (body instanceof ArrayBuffer) {
+      bodyPromise = Promise.resolve(bytesToBase64(new Uint8Array(body)));
+    } else {
+      bodyPromise = Promise.resolve().then(function () { return new Response(body).arrayBuffer(); }).then(function (buffer) {
+        return bytesToBase64(new Uint8Array(buffer));
+      });
+    }
+    return bodyPromise.then(function (encoded) {
+      var request = { method: method, path: path, headers: headers };
+      if (encoded !== null) request.body = encoded;
+      return remoteRequest(request).then(function (response) {
+        var status = response && response.status ? response.status : 200;
+        var responseHeaders = new Headers();
+        var rawHeaders = (response && response.headers) || {};
+        Object.keys(rawHeaders).forEach(function (key) { responseHeaders.set(key, rawHeaders[key]); });
+        var bytes = base64ToBytes((response && response.body) || "");
+        var payload = status === 204 || status === 304 ? null : bytes;
+        var result = new Response(payload, { status: status, headers: responseHeaders });
+        if (status === 401) notifyUnauthorized();
+        return result;
+      });
+    });
+  }
+  window.fetch = bridgeFetch;
+
+  function BridgeXHR() {
+    this.readyState = 0;
+    this.status = 0;
+    this.statusText = "";
+    this.responseText = "";
+    this.response = "";
+    this.responseType = "";
+    this._headers = {};
+    this._listeners = {};
+  }
+  BridgeXHR.prototype.open = function (method, url) {
+    this._method = method;
+    this._url = url;
+    this.readyState = 1;
+  };
+  BridgeXHR.prototype.setRequestHeader = function (key, value) {
+    this._headers[key] = value;
+  };
+  BridgeXHR.prototype.addEventListener = function (type, listener) {
+    this._listeners[type] = this._listeners[type] || [];
+    this._listeners[type].push(listener);
+  };
+  BridgeXHR.prototype.removeEventListener = function (type, listener) {
+    var list = this._listeners[type] || [];
+    this._listeners[type] = list.filter(function (item) { return item !== listener; });
+  };
+  BridgeXHR.prototype.getResponseHeader = function (key) {
+    if (!this._responseHeaders) return null;
+    var found = null;
+    this._responseHeaders.forEach(function (value, name) {
+      if (name.toLowerCase() === String(key).toLowerCase()) found = value;
+    });
+    return found;
+  };
+  BridgeXHR.prototype.getAllResponseHeaders = function () {
+    var lines = [];
+    if (this._responseHeaders) {
+      this._responseHeaders.forEach(function (value, name) { lines.push(name + ": " + value); });
+    }
+    return lines.join("\r\n");
+  };
+  BridgeXHR.prototype.abort = function () {};
+  BridgeXHR.prototype.send = function (body) {
+    var self = this;
+    var init = { method: this._method || "GET", headers: this._headers };
+    if (body !== undefined && body !== null) init.body = body;
+    bridgeFetch(this._url, init).then(function (response) {
+      self.status = response.status;
+      self.statusText = response.statusText;
+      self._responseHeaders = response.headers;
+      return response.text().then(function (text) {
+        self.responseText = text;
+        self.response = self.responseType === "json" ? (function () {
+          try { return JSON.parse(text); } catch (error) { return null; }
+        })() : text;
+        self.readyState = 4;
+        (self._listeners.load || []).forEach(function (listener) { listener.call(self, { target: self }); });
+        if (typeof self.onload === "function") self.onload({ target: self });
+        (self._listeners.loadend || []).forEach(function (listener) { listener.call(self, { target: self }); });
+      });
+    }).catch(function (error) {
+      self.readyState = 4;
+      (self._listeners.error || []).forEach(function (listener) { listener.call(self, { target: self, error: error }); });
+      if (typeof self.onerror === "function") self.onerror({ target: self, error: error });
+    });
+  };
+  window.XMLHttpRequest = BridgeXHR;
+
+  function applyTheme(next) {
+    var value = next === "light" || next === "dark" ? next : "";
+    if (value) {
+      document.documentElement.setAttribute("data-theme", value);
+      theme = value;
+      if (window.futureApp) window.futureApp.theme = value;
+    }
+    try { window.dispatchEvent(new CustomEvent("futureapp:themechange", { detail: { theme: value } })); } catch (error) {}
+    try { window.dispatchEvent(new CustomEvent("futurepanel:themechange", { detail: { theme: value } })); } catch (error) {}
+  }
+  function applyVisibility(active) {
+    if (window.futureApp) window.futureApp.active = active;
+    try { window.dispatchEvent(new CustomEvent("futureapp:visibilitychange", { detail: { active: active } })); } catch (error) {}
+    try { window.dispatchEvent(new CustomEvent("futurepanel:visibilitychange", { detail: { active: active } })); } catch (error) {}
+  }
+  function applyToken(next) {
+    if (typeof next === "string" && next) {
+      token = next;
+      if (window.futureApp) window.futureApp.token = token;
+    }
+  }
+  function dispatchMessage(data) {
+    if (!data) return;
+    if (data.type === "future-remote-app:response") settle(data.requestId, data.response);
+    else if (data.type === "future-remote-app:reject") reject(data.requestId, data.error);
+    else if (data.type === "future-app:theme" || data.type === "future-remote-app:theme") applyTheme(data.theme);
+    else if (data.type === "future-app:visibility") applyVisibility(data.active !== false);
+    else if (data.type === "future-app:token") applyToken(data.token);
+  }
+  window.addEventListener("message", function (event) { dispatchMessage(event.data || {}); });
+  window.__futureRemoteApp = {
+    resolve: function (id, response) { settle(id, response); },
+    reject: function (id, message) { reject(id, message); },
+    event: function (message) { dispatchMessage(message); }
+  };
+
+  if (theme === "light" || theme === "dark") document.documentElement.setAttribute("data-theme", theme);
+  var appApi = {
+    id: appId,
+    token: token,
+    theme: theme,
+    active: true,
+    api: function (path, init) { return bridgeFetch("/a/" + appId + "/api" + path, init); },
+    request: function (path, init) { return bridgeFetch("/a/" + appId + (path.charAt(0) === "/" ? path : "/" + path), init); }
+  };
+  window.futureApp = appApi;
+  window.futurePanel = appApi;
+
+  window.addEventListener("keydown", function (event) {
+    try {
+      postToHost({
+        type: "future-app:key",
+        key: event.key,
+        code: event.code,
+        altKey: event.altKey,
+        ctrlKey: event.ctrlKey,
+        metaKey: event.metaKey,
+        shiftKey: event.shiftKey,
+        repeat: event.repeat
+      });
+    } catch (error) {}
+  }, true);
+})();`;
+}
+
+async function buildRemoteBundle(id: string, manifest: AppManifest, token: string, theme: string): Promise<string> {
+  const appDir = resolve(join(HOME, id));
+  const entryFile = assetFile(appDir, manifest.entry ?? "index.html");
+  if (!entryFile) throw new Error("app entry not found");
+  let html = await readFile(entryFile, "utf8");
+  html = await replaceAsync(html, /<link\b[^>]*>/gi, async (tag) => {
+    const hrefMatch = /\bhref\s*=\s*["']([^"']+)["']/i.exec(tag);
+    const relMatch = /\brel\s*=\s*["']([^"']*)["']/i.exec(tag);
+    if (!hrefMatch || (relMatch && !/stylesheet/i.test(relMatch[1]))) return tag;
+    const file = assetFile(appDir, hrefMatch[1], dirname(entryFile).slice(appDir.length + 1));
+    if (!file) return tag;
+    const css = await readFile(file, "utf8").catch(() => null);
+    if (css === null) return tag;
+    const relDir = dirname(file).slice(appDir.length).replace(/^\/+/, "");
+    return "<style>\n" + await inlineCss(css, relDir, appDir) + "\n</style>";
+  });
+  html = await replaceAsync(html, /<script\b([^>]*)\bsrc\s*=\s*["']([^"']+)["']([^>]*)>\s*<\/script>/gi, async (_tag, before, src, after) => {
+    const attrs = (before + " " + after).replace(/\s+/g, " ").trim();
+    const file = assetFile(appDir, src, dirname(entryFile).slice(appDir.length + 1));
+    if (!file) return _tag;
+    const js = await readFile(file, "utf8").catch(() => null);
+    if (js === null) return _tag;
+    const safe = js.replace(/<\/script/gi, "<\\/script");
+    return "<script" + (attrs ? " " + attrs : "") + ">" + safe + "</script>";
+  });
+  html = await replaceAsync(html, /(<img\b[^>]*?\bsrc\s*=\s*["'])([^"']+)(["'])/gi, async (full, before, src, quote) => {
+    const file = assetFile(appDir, src, dirname(entryFile).slice(appDir.length + 1));
+    if (!file) return full;
+    const data = await assetDataUrl(file);
+    return data ? before + data + quote : full;
+  });
+  const script = remoteBridgeScript(id, token, theme).replace(/<\/script/gi, "<\\/script");
+  const tag = "<script>" + script + "</script>";
+  if (/<\/head\s*>/i.test(html)) html = html.replace(/<\/head\s*>/i, tag + "</head>");
+  else html = tag + html;
+  return html;
+}
+
+async function serveRemoteBundle(
+  req: IncomingMessage,
+  res: ServerResponse,
+  id: string,
+  manifest: AppManifest,
+  url: URL,
+): Promise<void> {
+  const token = url.searchParams.get("token") || "";
+  const themeParam = url.searchParams.get("theme");
+  const theme = themeParam === "light" || themeParam === "dark" ? themeParam : "";
+  try {
+    preloadApp(id, manifest);
+    const html = await buildRemoteBundle(id, manifest, token, theme);
+    json(res, 200, { html, title: manifest.title });
+  } catch (error) {
+    json(res, 500, { error: (error as Error).message });
+  }
+}
+
 async function serveApp(req: IncomingMessage, res: ServerResponse, id: string, pathname: string): Promise<void> {
   const manifest = await readManifest(id);
   if (!manifest) {
@@ -1134,6 +1506,11 @@ async function serveApp(req: IncomingMessage, res: ServerResponse, id: string, p
     res.statusCode = 302;
     res.setHeader("Location", `/a/${id}/`);
     res.end();
+    return;
+  }
+  if (rest === "/__future_remote") {
+    const url = new URL(req.url ?? "/", "http://127.0.0.1");
+    await serveRemoteBundle(req, res, id, manifest, url);
     return;
   }
   if (rest === "/__future_app.js") {

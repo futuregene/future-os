@@ -1,6 +1,12 @@
-use crate::backend::{Backend, CapturedFrame, MouseButton, ScreenBounds, StatusInfo};
+use crate::backend::{
+    ax_line, AxNode, AxTree, Backend, CapturedFrame, MouseButton, ScreenBounds, StatusInfo,
+};
 use crate::protocol::{HelperError, Permissions};
+use image::imageops::crop_imm;
+use quick_xml::events::Event;
+use quick_xml::Reader;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::path::Path;
 use std::process::{Command, Output};
 use std::time::Duration;
@@ -12,6 +18,14 @@ use std::time::Duration;
 /// `su -c` if a root shell is available.
 pub struct AndroidBackend {
     probe: Option<Result<(u32, u32), String>>,
+    ax_elements: HashMap<String, AndroidAxTarget>,
+}
+
+#[derive(Debug, Clone)]
+struct AndroidAxTarget {
+    center_x: i64,
+    center_y: i64,
+    role: String,
 }
 
 impl Default for AndroidBackend {
@@ -22,7 +36,10 @@ impl Default for AndroidBackend {
 
 impl AndroidBackend {
     pub fn new() -> Self {
-        Self { probe: None }
+        Self {
+            probe: None,
+            ax_elements: HashMap::new(),
+        }
     }
 
     fn probe_display(&mut self) -> Result<(u32, u32), HelperError> {
@@ -228,24 +245,128 @@ impl Backend for AndroidBackend {
         Ok(())
     }
 
+    fn capture_window(&mut self, app: &str) -> Result<CapturedFrame, HelperError> {
+        let selector = app.trim();
+        if !selector.is_empty() {
+            let _ = self.ensure_android_app(selector);
+        }
+        let full = self.capture()?;
+        let active = self
+            .frontmost()
+            .ok()
+            .and_then(|v| v.get("app").and_then(Value::as_str).map(str::to_string))
+            .unwrap_or_default();
+        let target = if selector.is_empty() {
+            active.clone()
+        } else if active.eq_ignore_ascii_case(selector)
+            || active
+                .to_ascii_lowercase()
+                .contains(&selector.to_ascii_lowercase())
+        {
+            active.clone()
+        } else if selector.contains('.') {
+            selector.to_string()
+        } else {
+            active.clone()
+        };
+        let dump = run_android_command("dumpsys", &["window", "windows"])
+            .or_else(|_| run_android_command("dumpsys", &["window"]))
+            .ok();
+        let Some(frame) = dump.as_ref().and_then(|out| {
+            let text = String::from_utf8_lossy(&out.stdout);
+            parse_active_window_frame(&text, &target)
+        }) else {
+            return Ok(full);
+        };
+        let img_w = full.image.width() as i32;
+        let img_h = full.image.height() as i32;
+        let x = frame.0.clamp(0, img_w.saturating_sub(1));
+        let y = frame.1.clamp(0, img_h.saturating_sub(1));
+        let w = (frame.2 - frame.0).min(img_w - x).max(1) as u32;
+        let h = (frame.3 - frame.1).min(img_h - y).max(1) as u32;
+        let cropped = crop_imm(&full.image, x as u32, y as u32, w, h).to_image();
+        Ok(CapturedFrame {
+            image: cropped,
+            bounds: ScreenBounds {
+                x: x as f64,
+                y: y as f64,
+                width: w as f64,
+                height: h as f64,
+            },
+        })
+    }
+
+    fn click_directed(
+        &mut self,
+        x: f64,
+        y: f64,
+        button: MouseButton,
+        count: u32,
+        app: Option<&str>,
+    ) -> Result<bool, HelperError> {
+        if let Some(sel) = app.map(str::trim).filter(|s| !s.is_empty()) {
+            self.ensure_android_app(sel)?;
+        }
+        self.click(x, y, button, count)?;
+        Ok(true)
+    }
+
+    fn drag_directed(
+        &mut self,
+        x1: f64,
+        y1: f64,
+        x2: f64,
+        y2: f64,
+        app: Option<&str>,
+    ) -> Result<bool, HelperError> {
+        if let Some(sel) = app.map(str::trim).filter(|s| !s.is_empty()) {
+            self.ensure_android_app(sel)?;
+        }
+        self.drag(x1, y1, x2, y2)?;
+        Ok(true)
+    }
+
+    fn scroll_directed(
+        &mut self,
+        point: Option<(f64, f64)>,
+        dy: i32,
+        dx: i32,
+        app: Option<&str>,
+    ) -> Result<bool, HelperError> {
+        if let Some(sel) = app.map(str::trim).filter(|s| !s.is_empty()) {
+            self.ensure_android_app(sel)?;
+        }
+        self.scroll(point, dy, dx)?;
+        Ok(true)
+    }
+
+    fn type_directed(&mut self, text: &str, app: Option<&str>) -> Result<bool, HelperError> {
+        if let Some(sel) = app.map(str::trim).filter(|s| !s.is_empty()) {
+            self.ensure_android_app(sel)?;
+        }
+        self.type_text(text)?;
+        Ok(true)
+    }
+
+    fn key_directed(&mut self, combo: &str, app: Option<&str>) -> Result<bool, HelperError> {
+        if let Some(sel) = app.map(str::trim).filter(|s| !s.is_empty()) {
+            self.ensure_android_app(sel)?;
+        }
+        self.key(combo)?;
+        Ok(true)
+    }
+
     fn type_text(&mut self, text: &str) -> Result<(), HelperError> {
         if text.is_empty() {
             return Ok(());
         }
-        let parts = text.split('\n');
-        let mut first = true;
-        for part in parts {
-            if !first {
-                run_android_command("input", &["keyevent", "KEYCODE_ENTER"]).map_err(cmd_error)?;
-            }
-            first = false;
-            let cleaned = part.trim_end_matches('\r');
-            if !cleaned.is_empty() {
-                let encoded = cleaned.replace(' ', "%s");
-                run_android_command("input", &["text", &encoded]).map_err(cmd_error)?;
-            }
+        if !text.is_ascii()
+            && run_android_command("cmd", &["clipboard", "set-primary-clip", text]).is_ok()
+            && run_android_command("input", &["keyevent", "KEYCODE_PASTE"]).is_ok()
+        {
+            return Ok(());
         }
-        Ok(())
+        type_android_ascii(text)
     }
 
     fn key(&mut self, combo: &str) -> Result<(), HelperError> {
@@ -262,6 +383,344 @@ impl Backend for AndroidBackend {
         }
         Ok(())
     }
+
+    fn ax_available(&self) -> bool {
+        true
+    }
+
+    fn ax_tree(
+        &mut self,
+        app: Option<&str>,
+        max_elements: usize,
+        max_depth: usize,
+    ) -> Result<AxTree, HelperError> {
+        if let Some(selector) = app.map(str::trim).filter(|s| !s.is_empty()) {
+            self.ensure_android_app(selector)?;
+        }
+        let app_info = self
+            .frontmost()
+            .unwrap_or_else(|_| json!({"app": "", "bundleId": "", "pid": 0}));
+        let xml = self.dump_ui_xml()?;
+        let mut nodes = Vec::new();
+        let mut targets = HashMap::new();
+        let mut next_id = 0usize;
+        let mut visited = 0usize;
+        let mut element_count = 0usize;
+        let mut truncated = false;
+        let mut stack: Vec<usize> = Vec::new();
+        let mut reader = Reader::from_str(&xml);
+        reader.config_mut().trim_text(false);
+        loop {
+            match reader.read_event() {
+                Ok(Event::Start(e)) if e.name().as_ref() == b"node" => {
+                    let depth = *stack.last().unwrap_or(&0);
+                    visited += 1;
+                    if visited > max_elements {
+                        truncated = true;
+                        break;
+                    }
+                    let mut node = parse_android_node(&e, depth);
+                    let printed = node.depth <= max_depth && !node.transparent();
+                    if node.depth > max_depth {
+                        truncated = true;
+                    }
+                    if printed {
+                        element_count += 1;
+                        if let Some((cx, cy)) = node.center {
+                            if node.actionable && node.node.id.is_none() {
+                                let id = next_id.to_string();
+                                next_id += 1;
+                                let role = node.node.role.clone();
+                                targets.insert(
+                                    id.clone(),
+                                    AndroidAxTarget {
+                                        center_x: cx,
+                                        center_y: cy,
+                                        role,
+                                    },
+                                );
+                                node.node.id = Some(id);
+                            }
+                        }
+                        nodes.push(node.node);
+                    }
+                    stack.push(depth + usize::from(printed));
+                }
+                Ok(Event::Empty(e)) if e.name().as_ref() == b"node" => {
+                    let depth = *stack.last().unwrap_or(&0);
+                    visited += 1;
+                    if visited > max_elements {
+                        truncated = true;
+                        break;
+                    }
+                    let mut node = parse_android_node(&e, depth);
+                    let printed = node.depth <= max_depth && !node.transparent();
+                    if node.depth > max_depth {
+                        truncated = true;
+                    }
+                    if printed {
+                        element_count += 1;
+                        if let Some((cx, cy)) = node.center {
+                            if node.actionable && node.node.id.is_none() {
+                                let id = next_id.to_string();
+                                next_id += 1;
+                                let role = node.node.role.clone();
+                                targets.insert(
+                                    id.clone(),
+                                    AndroidAxTarget {
+                                        center_x: cx,
+                                        center_y: cy,
+                                        role,
+                                    },
+                                );
+                                node.node.id = Some(id);
+                            }
+                        }
+                        nodes.push(node.node);
+                    }
+                }
+                Ok(Event::End(e)) if e.name().as_ref() == b"node" => {
+                    stack.pop();
+                }
+                Ok(Event::Eof) => break,
+                Err(error) => {
+                    return Err(HelperError::new(
+                        "ax_unavailable",
+                        format!("could not parse uiautomator XML: {error}"),
+                    ))
+                }
+                _ => {}
+            }
+        }
+        self.ax_elements = targets;
+        let lines = nodes.iter().map(ax_line).collect();
+        let actionable_count = self.ax_elements.len();
+        Ok(AxTree {
+            app: app_info,
+            window_title: String::new(),
+            lines,
+            element_count,
+            actionable_count,
+            truncated,
+        })
+    }
+
+    fn ax_invoke(&mut self, id: &str) -> Result<String, HelperError> {
+        let target = self.android_ax_target(id)?;
+        run_android_command(
+            "input",
+            &[
+                "tap",
+                &target.center_x.to_string(),
+                &target.center_y.to_string(),
+            ],
+        )
+        .map_err(cmd_error)?;
+        Ok(format!("{} [{}] with tap", target.role, id))
+    }
+
+    fn ax_select(&mut self, id: &str) -> Result<String, HelperError> {
+        let target = self.android_ax_target(id)?;
+        run_android_command(
+            "input",
+            &[
+                "tap",
+                &target.center_x.to_string(),
+                &target.center_y.to_string(),
+            ],
+        )
+        .map_err(cmd_error)?;
+        Ok(format!("{} [{}]", target.role, id))
+    }
+}
+
+impl AndroidBackend {
+    fn android_ax_target(&self, id: &str) -> Result<AndroidAxTarget, HelperError> {
+        self.ax_elements.get(id).cloned().ok_or_else(|| {
+            HelperError::new(
+                "unknown_element",
+                format!("Element id {id} is not in the latest accessibility tree. Call action=tree first."),
+            )
+        })
+    }
+
+    fn ensure_android_app(&mut self, selector: &str) -> Result<(), HelperError> {
+        let current = self
+            .frontmost()
+            .ok()
+            .and_then(|v| v.get("app").and_then(Value::as_str).map(str::to_string))
+            .unwrap_or_default();
+        let sel = selector.trim();
+        let current_lower = current.to_ascii_lowercase();
+        let sel_lower = sel.to_ascii_lowercase();
+        if !current_lower.is_empty()
+            && (current_lower == sel_lower || sel_lower.contains(&current_lower))
+        {
+            return Ok(());
+        }
+        if sel.contains('.') {
+            let _ = run_android_command(
+                "monkey",
+                &["-p", sel, "-c", "android.intent.category.LAUNCHER", "1"],
+            );
+            std::thread::sleep(Duration::from_millis(900));
+        }
+        Ok(())
+    }
+
+    fn dump_ui_xml(&self) -> Result<String, HelperError> {
+        let path = "/data/local/tmp/futureos_ui.xml";
+        let dump = run_android_command("uiautomator", &["dump", path]).map_err(|error| {
+            HelperError::new(
+                "ax_unavailable",
+                format!("uiautomator dump failed: {}", error.message),
+            )
+        })?;
+        let _ = dump;
+        if let Ok(out) = run_android_command("cat", &[path]) {
+            let xml = String::from_utf8_lossy(&out.stdout).to_string();
+            if xml.contains("<hierarchy") {
+                return Ok(xml);
+            }
+        }
+        let _ = run_android_command("uiautomator", &["dump"]);
+        let out = run_android_command("cat", &["/sdcard/window_dump.xml"]).map_err(|error| {
+            HelperError::new(
+                "ax_unavailable",
+                format!("could not read uiautomator dump: {}", error.message),
+            )
+        })?;
+        let xml = String::from_utf8_lossy(&out.stdout).to_string();
+        if !xml.contains("<hierarchy") {
+            return Err(HelperError::new(
+                "ax_unavailable",
+                "uiautomator dump returned no hierarchy XML",
+            ));
+        }
+        Ok(xml)
+    }
+}
+
+struct ParsedAndroidNode {
+    depth: usize,
+    node: AxNode,
+    center: Option<(i64, i64)>,
+    actionable: bool,
+}
+
+impl ParsedAndroidNode {
+    fn transparent(&self) -> bool {
+        !self.actionable
+            && self.node.id.is_none()
+            && self.node.title.is_none()
+            && self.node.description.is_none()
+            && self.node.value.is_none()
+            && !self.node.focused
+            && !self.node.selected
+            && matches!(
+                self.node.role.as_str(),
+                "group"
+                    | "view"
+                    | "framelayout"
+                    | "linearlayout"
+                    | "relativelayout"
+                    | "constraintlayout"
+                    | "coordinatorlayout"
+                    | "scrollarea"
+            )
+    }
+}
+
+fn parse_android_node(e: &quick_xml::events::BytesStart<'_>, depth: usize) -> ParsedAndroidNode {
+    let mut attrs: HashMap<String, String> = HashMap::new();
+    for attr in e.attributes().with_checks(false).flatten() {
+        let key = String::from_utf8_lossy(attr.key.as_ref()).to_string();
+        let value = attr
+            .unescape_value()
+            .map(|v| v.into_owned())
+            .unwrap_or_default();
+        attrs.insert(key, value);
+    }
+    let class = attrs.get("class").map(String::as_str).unwrap_or("");
+    let role = android_role(class);
+    let text = attrs
+        .get("text")
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let desc = attrs
+        .get("content-desc")
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let clickable = attrs.get("clickable").map(String::as_str) == Some("true");
+    let long_clickable = attrs.get("long-clickable").map(String::as_str) == Some("true");
+    let checkable = attrs.get("checkable").map(String::as_str) == Some("true");
+    let actionable = clickable || long_clickable || checkable || role == "textfield";
+    let focused = attrs.get("focused").map(String::as_str) == Some("true");
+    let selected = attrs.get("selected").map(String::as_str) == Some("true");
+    let enabled = attrs.get("enabled").map(String::as_str) != Some("false");
+    let center = attrs.get("bounds").and_then(|b| parse_bounds_center(b));
+    let mut node = AxNode::new(depth, role);
+    node.description = desc;
+    match node.role.as_str() {
+        "textview" | "textfield" => node.value = text,
+        _ => node.title = text,
+    }
+    node.focused = focused;
+    node.selected = selected;
+    node.enabled = enabled;
+    ParsedAndroidNode {
+        depth,
+        node,
+        center,
+        actionable,
+    }
+}
+
+fn android_role(class: &str) -> String {
+    let simple = class.rsplit('.').next().unwrap_or(class);
+    match simple {
+        "Button" | "ImageButton" | "MaterialButton" => "button".into(),
+        "TextView" => "textview".into(),
+        "EditText" | "AutoCompleteTextView" => "textfield".into(),
+        "CheckBox" => "checkbox".into(),
+        "RadioButton" => "radio".into(),
+        "Switch" | "SwitchCompat" => "switch".into(),
+        "ImageView" => "image".into(),
+        "RecyclerView" | "ListView" | "GridView" => "list".into(),
+        "ScrollView" | "HorizontalScrollView" | "NestedScrollView" => "scrollarea".into(),
+        "FrameLayout" | "LinearLayout" | "RelativeLayout" | "ConstraintLayout"
+        | "CoordinatorLayout" | "ViewGroup" => "group".into(),
+        "View" => "view".into(),
+        other if other.is_empty() => "node".into(),
+        other => simple_role(other),
+    }
+}
+
+fn simple_role(name: &str) -> String {
+    let mut out = String::new();
+    for (i, ch) in name.chars().enumerate() {
+        if i > 0 && ch.is_uppercase() {
+            out.push('_');
+        }
+        out.extend(ch.to_lowercase());
+    }
+    out
+}
+
+fn parse_bounds_center(bounds: &str) -> Option<(i64, i64)> {
+    let numbers: Vec<i64> = bounds
+        .split(|c: char| !c.is_ascii_digit() && c != '-')
+        .filter(|s| !s.is_empty())
+        .filter_map(|s| s.parse::<i64>().ok())
+        .collect();
+    if numbers.len() < 4 {
+        return None;
+    }
+    let (x1, y1, x2, y2) = (numbers[0], numbers[1], numbers[2], numbers[3]);
+    if x2 <= x1 || y2 <= y1 {
+        return None;
+    }
+    Some(((x1 + x2) / 2, (y1 + y2) / 2))
 }
 
 fn cmd_error(error: HelperError) -> HelperError {
@@ -279,6 +738,23 @@ fn android_program(name: &str) -> String {
 
 fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+fn type_android_ascii(text: &str) -> Result<(), HelperError> {
+    let parts = text.split('\n');
+    let mut first = true;
+    for part in parts {
+        if !first {
+            run_android_command("input", &["keyevent", "KEYCODE_ENTER"]).map_err(cmd_error)?;
+        }
+        first = false;
+        let cleaned = part.trim_end_matches('\r');
+        if !cleaned.is_empty() {
+            let encoded = cleaned.replace(' ', "%s");
+            run_android_command("input", &["text", &encoded]).map_err(cmd_error)?;
+        }
+    }
+    Ok(())
 }
 
 fn run_android_command(program: &str, args: &[&str]) -> Result<Output, HelperError> {
@@ -437,6 +913,87 @@ fn android_keycode(key: &str) -> Option<&'static str> {
     })
 }
 
+fn package_from_window_line(line: &str) -> Option<String> {
+    let start = line.find("Window{")? + "Window{".len();
+    let rest = &line[start..];
+    let end = rest.find('}').unwrap_or(rest.len());
+    let inside = &rest[..end];
+    for token in inside.split_whitespace() {
+        let token = token.trim_end_matches(',');
+        if let Some((pkg, _)) = token.split_once('/') {
+            if pkg.contains('.') {
+                return Some(pkg.trim().to_string());
+            }
+        }
+    }
+    None
+}
+
+fn scan_signed_ints(text: &str) -> Vec<i32> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    for ch in text.chars() {
+        if ch.is_ascii_digit() || (ch == '-' && cur.is_empty()) {
+            cur.push(ch);
+        } else if !cur.is_empty() {
+            if let Ok(v) = cur.parse::<i32>() {
+                out.push(v);
+            }
+            cur.clear();
+        }
+    }
+    if !cur.is_empty() {
+        if let Ok(v) = cur.parse::<i32>() {
+            out.push(v);
+        }
+    }
+    out
+}
+
+fn parse_frame_from_line(line: &str) -> Option<(i32, i32, i32, i32)> {
+    if let Some(pos) = line.find("mFrame=") {
+        let nums = scan_signed_ints(&line[pos + "mFrame=".len()..]);
+        if nums.len() >= 4 {
+            return Some((nums[0], nums[1], nums[2], nums[3]));
+        }
+    }
+    if let Some(pos) = line.find("mBounds=Rect(") {
+        let start = pos + "mBounds=Rect(".len();
+        let rest = &line[start..];
+        let end = rest.find(')').unwrap_or(rest.len());
+        let content = rest[..end].replace(" - ", ",");
+        let nums = scan_signed_ints(&content);
+        if nums.len() >= 4 {
+            return Some((nums[0], nums[1], nums[2], nums[3]));
+        }
+    }
+    None
+}
+
+fn parse_active_window_frame(text: &str, target_package: &str) -> Option<(i32, i32, i32, i32)> {
+    let target = target_package.trim();
+    if target.is_empty() {
+        return None;
+    }
+    let mut current: Option<String> = None;
+    for line in text.lines() {
+        if let Some(pkg) = package_from_window_line(line) {
+            current = Some(pkg);
+        }
+        if let Some(frame) = parse_frame_from_line(line) {
+            if current
+                .as_deref()
+                .is_some_and(|cur| cur.eq_ignore_ascii_case(target))
+                && frame.2 > frame.0
+                && frame.3 > frame.1
+            {
+                return Some(frame);
+            }
+        }
+    }
+    None
+}
+
 fn parse_android_combo(combo: &str) -> Option<Vec<String>> {
     let mut parts: Vec<String> = combo
         .split('+')
@@ -473,6 +1030,23 @@ mod tests {
             Some("cn.futureos.mobile")
         );
         assert_eq!(parse_active_package("nothing"), None);
+    }
+
+    #[test]
+    fn parses_android_window_frames() {
+        let dump = "  mCurrentFocus=Window{1 u0 com.example.app/.MainActivity}\n  Window #2 Window{2 u0 com.other/.Activity}:\n    mFrame=[0,0][100,100]\n  Window #3 Window{3 u0 com.example.app/.MainActivity}:\n    mFrame=[0,120][1080,2200] last=[0,120][1080,2200]\n";
+        assert_eq!(
+            parse_active_window_frame(dump, "com.example.app"),
+            Some((0, 120, 1080, 2200))
+        );
+        assert_eq!(
+            parse_frame_from_line("    mBounds=Rect(0, 80 - 1080, 2400)"),
+            Some((0, 80, 1080, 2400))
+        );
+        assert_eq!(
+            package_from_window_line("Window #1 Window{abc u0 com.a/.B}:"),
+            Some("com.a".into())
+        );
     }
 
     #[test]

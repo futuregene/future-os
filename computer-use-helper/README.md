@@ -29,9 +29,9 @@ computer-use-helper/
                         CGEvent input, JSON-lines socket
     Info.plist          bundle id com.futureos.computer-use
   native/               Rust helper: shared protocol/app + platform backends
-    src/backend/windows.rs   GDI BitBlt capture, SendInput mouse/keyboard, DPI aware
-    src/backend/linux.rs     X11 GetImage + XTEST (also XWayland)
-    src/backend/android.rs   on-device screencap + input commands
+    src/backend/windows.rs   GDI/DXGI capture, UIA AX, PrintWindow window capture, PostMessage/SendInput input
+    src/backend/linux.rs     X11 capture + XTEST/XSendEvent input, AT-SPI AX; Wayland native grim/wtype/ydotool fallback
+    src/backend/android.rs   uiautomator AX, on-device screencap + input commands
     src/transport/           Unix socket and Windows named pipe
   README.md
 scripts/build/build-computer-use-helper.sh          macOS app bundle
@@ -65,18 +65,18 @@ One JSON object per line; requests are `{"command": ...}`.
 | `request_permissions` | trigger OS permission prompts where they exist (macOS) |
 | `open_settings` (`pane`: `screen_recording` \| `accessibility`) | open the macOS System Settings pane; other platforms return `opened: "none"` |
 | `frontmost` | `{app, bundleId, pid}` for the frontmost application / foreground package |
-| `screenshot` (`maxWidth` default 1280, optional `app`, internal `followApp`) | JPEG, image width/height, transform back to screen coordinates; with `app` (name, bundle id, PID or .app path on macOS) captures that app's main window at native resolution instead of the whole display; `followApp` keeps a post-action refresh on the active window frame |
+| `screenshot` (`maxWidth` default 1280, optional `app`, internal `followApp`) | JPEG, image width/height, transform back to screen coordinates; with `app` captures that app's main window at native resolution instead of the whole display (macOS window server, Windows `PrintWindow`/screen crop, Linux X11 root crop to window bounds or Wayland full capture; Android crops the active/target package window from `dumpsys window` bounds with full-display fallback); `followApp` keeps a post-action refresh on the active window frame |
 | `zoom` (`x`, `y`, `w`, `h`, `maxWidth`) | enlarged crop of the latest screenshot frame (full screen or per-window); coordinates then refer to the zoomed image |
-| `tree` (`app` optional, `maxElements`, `maxDepth`) | macOS: accessibility tree of the app (frontmost when `app` omitted). Node attributes are read in one AX round trip per node; actionable (AXPress/AXPick/AXOpen/AXConfirm) and selectable rows get `[id] role ...`, pure layout groups are flattened, and the payload reports `actionableCount`; replaces the current element-id map |
-| `invoke` (`id`) | macOS: perform the element's default AX action (AXPress/AXPick/AXOpen/AXConfirm) in the background; standalone calls refresh and return the tree |
-| `select` (`id`, optional `refresh`) | macOS: set AXSelected on a selectable row/cell/list item (walks up to 4 parents if needed), refreshing the tree by default |
-| `click` / `double_click` / `right_click` (`x`, `y`, optional `app`, `input`) | pointer click in latest screenshot pixels; app/window-directed by default (works in the background without moving the system pointer), `input: "system"` forces real HID events |
-| `drag` (`x1`, `y1`, `x2`, `y2`, optional `app`, `input`) | left-button drag, app/window-directed by default |
-| `type` (`text`, optional `app`, `input`, `refreshTree`) | Unicode keyboard text, directed to the target app even when another app is frontmost; `refreshTree` returns the refreshed AX tree |
-| `key` (`key`, e.g. `cmd+s`, optional `app`, `input`, `refreshTree`) | key combination, directed to the target app; `refreshTree` returns the refreshed AX tree |
-| `scroll` (`dy`, `dx`, optional `x`, `y`, `app`, `input`) | wheel scroll, app/window-directed by default |
+| `tree` (`app` optional, `maxElements`, `maxDepth`) | accessibility tree of the app (frontmost/active window when `app` omitted): macOS AX, Windows UI Automation, Linux AT-SPI (when the accessibility bus is available), Android `uiautomator` hierarchy. Actionable controls and selectable rows get `[id] role ...`, pure layout groups are flattened, and the payload reports `actionableCount`; replaces the current element-id map |
+| `invoke` (`id`) | perform the element's default accessibility action in the background (macOS AXPress/AXPick/AXOpen/AXConfirm, Windows Invoke/Toggle/SelectionItem, Linux AT-SPI action, Android tap at the control center); standalone calls refresh and return the tree |
+| `select` (`id`, optional `refresh`) | select a row/cell/list item (macOS AXSelected, Windows SelectionItem.Select, Linux AT-SPI Selection, Android tap); refreshing the tree by default |
+| `click` / `double_click` / `right_click` (`x`, `y`, optional `app`, `input`) | pointer click in latest screenshot pixels; app/window-directed by default on macOS and best-effort on Windows/Linux (works in the background without moving the system pointer; automatic foreground fallback), Android foreground (an `app` package is brought to the foreground first); `input: "system"` forces real HID events |
+| `drag` (`x1`, `y1`, `x2`, `y2`, optional `app`, `input`) | left-button drag, app/window-directed by default on macOS and best-effort on Windows/Linux |
+| `type` (`text`, optional `app`, `input`, `refreshTree`) | Unicode keyboard text, directed to the target app even when another app is frontmost on macOS and best-effort on Windows/Linux; Android clipboard-paste best-effort for non-ASCII with `input text` fallback; `refreshTree` returns the refreshed AX tree |
+| `key` (`key`, e.g. `cmd+s`, optional `app`, `input`, `refreshTree`) | key combination, directed to the target app on macOS and best-effort on Windows/Linux; `refreshTree` returns the refreshed AX tree |
+| `scroll` (`dy`, `dx`, optional `x`, `y`, `app`, `input`) | wheel scroll, app/window-directed by default on macOS and best-effort on Windows/Linux |
 | `wait` (`ms`, max 10000) | sleep |
-| `batch` (`actions: [...]`, optional `refreshTree`) | run 1–32 sequential single actions (click/double_click/right_click/drag/type/key/scroll/wait, and `invoke`/`select` on macOS) in one request; validation is upfront, total wait capped at 15000 ms; returns `actionsRun`; with `refreshTree: true` (default for AX-like batches: invoke/select/type/key/wait) it also returns the refreshed accessibility tree |
+| `batch` (`actions: [...]`, optional `refreshTree`) | run 1–32 sequential single actions (click/double_click/right_click/drag/type/key/scroll/wait and `invoke`/`select`) in one request; validation is upfront, total wait capped at 15000 ms; returns `actionsRun`; with `refreshTree: true` (default for AX-like batches: invoke/select/type/key/wait) it also returns the refreshed accessibility tree (falls back to a screenshot when AX is unavailable) |
 | `shutdown` | stop the helper |
 
 Responses are `{ "ok": true, ... }` or `{ "ok": false, "code": "...", "error": "..." }`.
@@ -160,18 +160,34 @@ capture:
 
 Implemented in `native/src/backend/windows.rs`:
 
-- **Capture**: GDI `BitBlt` into a top-down 32-bit DIB section, converted to
+- **Capture**: GDI `BitBlt` / DXGI Desktop Duplication capture, converted to
   RGBA and JPEG-encoded by the Rust `image` crate. The helper process sets
-  Per-Monitor DPI Awareness v2 so screenshot pixels and `SetCursorPos` /
-  `SendInput` coordinates are physical pixels. (Primary monitor is captured in
-  this version.)
-- **Input**: `SetCursorPos` + `SendInput` for clicks, drags and wheel/hwheel;
-  keyboard combos map to virtual keys, Unicode text uses `KEYEVENTF_UNICODE`
-  (including surrogate pairs), and missing layout modifiers are added via
-  `VkKeyScanW` for single-character combos.
+  Per-Monitor DPI Awareness v2 so screenshot pixels and input coordinates are
+  physical pixels. Full-screen capture spans the whole virtual desktop across
+  monitors (negative virtual origins are preserved in the returned screen
+  bounds; DXGI is used when it matches the virtual desktop, otherwise GDI
+  BitBlt). `screenshot` with `app` locates the app's window and uses
+  `PrintWindow` (falling back to a screen crop) returning the window's screen
+  bounds for coordinate mapping.
+- **Input**: `SetCursorPos` + `SendInput` for foreground system input; clicks,
+  drags, wheel/hwheel, keys and text are also sent to a resolved target window
+  with `PostMessageW` (window/client coordinates, `WM_CHAR`/`WM_KEYDOWN`/
+  `WM_KEYUP`) by default for background app-directed control, with automatic
+  fallback to the foreground path. Keyboard combos map to virtual keys, Unicode
+  text uses `KEYEVENTF_UNICODE` (including surrogate pairs), and missing layout
+  modifiers are added via `VkKeyScanW` for single-character combos.
 - **Foreground app**: `GetForegroundWindow` → `GetWindowThreadProcessId` →
   `QueryFullProcessImageNameW`; returns executable file name as both `app`
   and `bundleId` so the FutureOS/helper self-control block works.
+- **Accessibility (UI Automation)**: `tree` resolves the foreground window or
+  an `app` selector (process name, executable name/path, window title, or
+  numeric PID), walks the control view with `IUIAutomationTreeWalker`, and
+  formats bounded `AxNode` lines. Controls exposing Invoke, Toggle or
+  SelectionItem get `[id]`; `invoke` calls the first available pattern
+  (SelectionItem/Toggle/Invoke) and `select` calls SelectionItem.Select, both
+  in the background without moving the pointer. Pixel input uses best-effort
+  PostMessage window-directed events by default and automatic SendInput
+  fallback.
 - **Permissions**: none required beyond an interactive desktop session; the
   helper reports `screenRecording: true`, `accessibility: true`.
 - **Transport**: per-user named pipe; malformed requests or a dropped client
@@ -187,19 +203,38 @@ Implemented in `native/src/backend/windows.rs`:
 
 ## Linux backend
 
-Implemented in `native/src/backend/linux.rs` for **X11 and XWayland**:
+Implemented in `native/src/backend/linux.rs` for **X11/XWayland and a best-effort Wayland-native fallback**:
 
 - **Capture**: X11 `GetImage` on the default root window; visual masks (or the
   standard 24/32-bit TrueColor fallback) are converted to RGBA, then JPEG.
-- **Input**: XTEST (`fake_input`) for pointer motion, buttons/wheel, drag and
-  keyboard. Key combos resolve keysyms through the current X11 keymap;
+  `screenshot` with `app` resolves the app's top-level window, captures/root
+  crops to its geometry, and returns the window's root bounds. Window capture
+  is best-effort (an obscured X11 window may include overlapping pixels).
+- **Input**: XTEST (`fake_input`) for foreground system input; buttons, motion,
+  drag and key/text events are also sent to a resolved target window with
+  `XSendEvent` by default for background app-directed control, with automatic
+  fallback to XTEST. Key combos resolve keysyms through the current X11 keymap;
   arbitrary Unicode text temporarily remaps a spare keycode (no `xdotool` or
   clipboard dependency) and restores the mapping afterwards.
 - **Foreground app**: `_NET_ACTIVE_WINDOW` → `_NET_WM_PID` → `/proc/<pid>` comm
   and executable.
-- **Wayland-native sessions**: without `DISPLAY`/XWayland the backend reports
-  an actionable `display_unavailable` error naming `WAYLAND_DISPLAY`; a
-  `xdg-desktop-portal` RemoteDesktop/ScreenCast backend is not included yet.
+- **Wayland-native sessions**: when X11/XWayland is unavailable and
+  `WAYLAND_DISPLAY` is set, a fallback uses `grim` (or `gnome-screenshot` /
+  `spectacle`) for full-screen capture, `wtype` (or `ydotool type`) for text
+  and key combos, and `ydotool` for pointer movement/click/drag/wheel. It has
+  no window enumeration or background-directed input, so `screenshot app`
+  falls back to full display and pixel input is foreground; AT-SPI `tree` /
+  `invoke` / `select` still work through the D-Bus accessibility bus. Missing
+  tools return an actionable `display_unavailable` error naming the command.
+- **Accessibility (AT-SPI)**: `tree` connects to the session D-Bus
+  `org.a11y.Bus` to find the accessibility bus, walks the Registry root and
+  formats Role/Name/State/Action/Selection/Text nodes; actionable nodes get
+  `[id]`. `invoke` performs the element's first AT-SPI action and `select`
+  uses the Selection interface (falling back to an action), in the
+  background. Without an accessibility bus the helper returns
+  `ax_unavailable` and the agent falls back to a screenshot. Pixel input uses
+  best-effort XSendEvent window-directed events by default with automatic XTEST
+  fallback.
 - **Permissions**: none required on X11; the desktop must be reachable by the
   helper process (same user/session as the display).
 - **Build / install**: `make build-computer-use-helper` (native release
@@ -214,18 +249,32 @@ platform's own shell commands — no Android app or AccessibilityService is
 required:
 
 - **Capture**: `screencap -p` (PNG decoded, scaled/JPEG-encoded in the helper).
+  `screenshot` with `app` crops the captured frame to the active/target package
+  window bounds parsed from `dumpsys window` (`mFrame`/`mBounds`), falling back
+  to the full display when no window frame is available.
 - **Input**: `input tap` / `input swipe` (drag and scroll), right-click mapped
   to a long press, `input text` for ASCII text (spaces encoded as `%s`, newline
   as Enter), `input keyevent` and `input keycombination` (Android 12+).
-  Key names include `home`, `back`, `recents`, `enter`, `space`, `delete`,
-  arrows, volume keys and letters/digits.
+  Non-ASCII text first attempts `cmd clipboard set-primary-clip` + `KEYCODE_PASTE`
+  and falls back to `input text`. Key names include `home`, `back`, `recents`,
+  `enter`, `space`, `delete`, arrows, volume keys and letters/digits.
 - **Foreground app**: `dumpsys window` (`mCurrentFocus`) with a fallback to
   `dumpsys activity activities`.
+- **Accessibility (`uiautomator`)**: `tree` runs `uiautomator dump` and parses
+  the compressed hierarchy XML, numbering clickable/checkable/input nodes with
+  their bounds center; `invoke` and `select` tap that center with `input tap`.
+  An `app` selector containing a package name is launched with `monkey` when
+  it differs from the active package. If `uiautomator` is unavailable the
+  helper returns `ax_unavailable` and the agent falls back to a screenshot.
+  Android pixel input still uses the shell's foreground `input` path, but when
+  `app` is supplied the backend first brings that package to the foreground
+  before sending the tap/swipe/text/key events.
 - **Permissions**: `screencap` and `input` work as the `shell` user (adb
   shell). A Termux/app-UID process falls back to `su -c` when root is
   available; otherwise capture fails with an explicit `permission_denied`
-  message. Limitations: `input text` is ASCII-oriented (no IME/Unicode text
-  entry), and `keycombination` needs Android 12+.
+  message. Limitations: non-ASCII text depends on the device's clipboard/auth
+  allowing `cmd clipboard` + paste (falls back to ASCII `input text`), and
+  `keycombination` needs Android 12+.
 
 Build the device binary with the Android NDK (default `aarch64-linux-android`,
 API 24):

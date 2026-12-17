@@ -1,8 +1,9 @@
 import type { MessageAttachment } from "@future-os/thread-projection";
 import type { ReactNode, PointerEvent as ReactPointerEvent } from "react";
+import type { RemotePeer } from "../remote-peer/remotePeerClient";
 import type { AppsSnapshot, AppSummary } from "./appsClient";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { ChevronLeft, CircleHelp, GripVertical, Pencil, Pin, PinOff, Plus, Puzzle, RefreshCw, Search, Trash2, TriangleAlert } from "lucide-react";
+import { ChevronLeft, CircleHelp, GripVertical, Monitor, Pencil, Pin, PinOff, Plus, Puzzle, RefreshCw, Search, Trash2, TriangleAlert } from "lucide-react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "../../components/ui/Button";
@@ -11,11 +12,13 @@ import { TextInput } from "../../components/ui/TextInput";
 import { cn } from "../../lib/cn";
 import { useCommand } from "../keyboard/commands";
 import { useShortcutScope } from "../keyboard/scopes";
+import { listRemoteApps } from "../remote-peer/remotePeerClient";
 import { AppFrame } from "./AppFrame";
 import { APP_ICONS, appIconKey } from "./appIcons";
 import { matchApps, moveApp, orderApps, removeApp, setAppPinned, updateAppMeta } from "./appsClient";
 import { AppsGuide } from "./AppsGuide";
 import { APPS_LIST_GUIDE_KEY, hasSeenGuide, markGuideSeen } from "./appsGuideState";
+import { RemoteAppFrame } from "./RemoteAppFrame";
 
 /** Absent snapshot: the same empty list every render. */
 const NO_APPS: AppSummary[] = [];
@@ -83,6 +86,29 @@ function ghostTransform(x: number, y: number, tilt: number): string {
  * section switches and reloads. An empty value means the list.
  */
 const OPEN_APP_KEY = "future.apps.openId";
+/** Which desktop the apps page last showed: `local` or a paired host id. */
+const DESKTOP_KEY = "future.apps.desktopId";
+
+function readStoredDesktop(): string | null {
+  try {
+    return window.localStorage.getItem(DESKTOP_KEY) || null;
+  }
+  catch {
+    return null;
+  }
+}
+
+function writeStoredDesktop(id: string | null) {
+  try {
+    if (id && id !== "local")
+      window.localStorage.setItem(DESKTOP_KEY, id);
+    else
+      window.localStorage.removeItem(DESKTOP_KEY);
+  }
+  catch {
+    // Storage unavailable: the view simply starts on this computer.
+  }
+}
 
 function readStoredOpenId(): string | null {
   try {
@@ -116,6 +142,8 @@ interface AppsViewProps {
   onSendModify: (appId: string, prompt: string, attachments?: MessageAttachment[]) => void | Promise<void>;
   onReload: () => void;
   onToggleLeftPanel: () => void;
+  /** Paired desktops; hosts advertising `apps_v1` are offered in the switcher. */
+  remotePeers: RemotePeer[];
 }
 
 /**
@@ -149,9 +177,25 @@ function AppsViewInner({
   onSendModify,
   onReload,
   onToggleLeftPanel,
+  remotePeers,
 }: AppsViewProps) {
   const { t } = useTranslation("apps");
   const [query, setQuery] = useState("");
+  const capablePeers = useMemo(
+    () => remotePeers.filter(peer => peer.features.includes("apps_v1")),
+    [remotePeers],
+  );
+  const [desktopId, setDesktopId] = useState<string>(() => readStoredDesktop() ?? "local");
+  const remotePeer = desktopId !== "local"
+    ? capablePeers.find(peer => peer.desktopId === desktopId)
+    : undefined;
+  const remoteTarget = remotePeer?.desktopId ?? null;
+  const [remoteSnapshot, setRemoteSnapshot] = useState<AppsSnapshot | null>(null);
+  const [remoteLoading, setRemoteLoading] = useState(false);
+  const [remoteError, setRemoteError] = useState<string | null>(null);
+  const [remoteOpenId, setRemoteOpenId] = useState<string | null>(null);
+  const [remoteNonce, setRemoteNonce] = useState(0);
+  const [selectedRemoteId, setSelectedRemoteId] = useState<string | null>(null);
   const [openId, setOpenId] = useState<string | null>(() => readStoredOpenId());
   /** App ids whose frame is kept alive, in mount order (cap 3, oldest evicted). */
   const [visited, setVisited] = useState<string[]>(() => {
@@ -247,6 +291,67 @@ function AppsViewInner({
   const ordered = useMemo(() => orderApps(apps), [apps]);
   const visible = useMemo(() => matchApps(ordered, query), [ordered, query]);
   const open = openId ? apps.find(app => app.id === openId) : undefined;
+  const remoteApps = useMemo(() => remoteSnapshot?.apps ?? NO_APPS, [remoteSnapshot]);
+  const orderedRemote = useMemo(() => orderApps(remoteApps), [remoteApps]);
+  const visibleRemote = useMemo(() => matchApps(orderedRemote, query), [orderedRemote, query]);
+  const remoteOpen = remoteOpenId ? remoteApps.find(app => app.id === remoteOpenId) : undefined;
+
+  useEffect(() => {
+    if (desktopId === "local")
+      return;
+    if (!capablePeers.some(peer => peer.desktopId === desktopId)) {
+      setDesktopId("local");
+      writeStoredDesktop(null);
+    }
+  }, [desktopId, capablePeers]);
+
+  useEffect(() => {
+    setRemoteOpenId(null);
+    setRemoteSnapshot(null);
+    setSelectedRemoteId(null);
+    setRemoteError(null);
+  }, [remoteTarget]);
+
+  const loadRemote = useCallback(async () => {
+    if (!remoteTarget)
+      return;
+    setRemoteLoading(true);
+    setRemoteError(null);
+    try {
+      const next = await listRemoteApps(remoteTarget);
+      setRemoteSnapshot(next);
+      setRemoteError(next.error ?? null);
+    }
+    catch (caught) {
+      setRemoteError(caught instanceof Error ? caught.message : String(caught));
+    }
+    finally {
+      setRemoteLoading(false);
+    }
+  }, [remoteTarget]);
+
+  useEffect(() => {
+    if (!active || !remoteTarget)
+      return;
+    void loadRemote();
+  }, [active, remoteTarget, remoteNonce, loadRemote]);
+
+  useEffect(() => {
+    if (!remoteTarget || !remoteSnapshot || !remoteOpenId)
+      return;
+    if (!remoteSnapshot.apps.some(app => app.id === remoteOpenId))
+      setRemoteOpenId(null);
+  }, [remoteTarget, remoteSnapshot, remoteOpenId]);
+
+  useEffect(() => {
+    if (remoteTarget || remoteOpen || visibleRemote.length === 0) {
+      if (remoteTarget && visibleRemote.length === 0 && selectedRemoteId !== null)
+        setSelectedRemoteId(null);
+      return;
+    }
+    if (!selectedRemoteId || !visibleRemote.some(app => app.id === selectedRemoteId))
+      setSelectedRemoteId(visibleRemote[0]?.id ?? null);
+  }, [remoteTarget, remoteOpen, selectedRemoteId, visibleRemote]);
 
   // A remembered app that was removed on disk falls back to the list instead
   // of leaving the view pointing at nothing.
@@ -319,25 +424,85 @@ function AppsViewInner({
       openApp(chosen.id);
   }
 
+  function selectRemoteBy(delta: number) {
+    if (visibleRemote.length === 0)
+      return;
+    const current = selectedRemoteId ? visibleRemote.findIndex(app => app.id === selectedRemoteId) : -1;
+    const next = current < 0
+      ? (delta > 0 ? 0 : visibleRemote.length - 1)
+      : (current + delta + visibleRemote.length) % visibleRemote.length;
+    const chosen = visibleRemote[next];
+    if (chosen)
+      setSelectedRemoteId(chosen.id);
+  }
+
+  function switchRemoteOpenApp(delta: number) {
+    if (!remoteOpen || orderedRemote.length === 0)
+      return;
+    const current = orderedRemote.findIndex(app => app.id === remoteOpen.id);
+    const next = (current + delta + orderedRemote.length) % orderedRemote.length;
+    const chosen = orderedRemote[next];
+    if (chosen)
+      openRemoteApp(chosen.id);
+  }
+
+  function openRemoteApp(id: string) {
+    setSelectedRemoteId(id);
+    setRemoteOpenId(id);
+  }
+
+  function chooseDesktop(next: string) {
+    setDesktopId(next);
+    writeStoredDesktop(next);
+    setRemoteOpenId(null);
+    setRemoteSnapshot(null);
+    setRemoteError(null);
+    setQuery("");
+    // Leaving an app page: fullscreen belongs to the page that was open.
+    setFullscreen(false);
+  }
+
   useCommand("apps.next", () => {
+    if (remoteTarget) {
+      if (remoteOpen)
+        switchRemoteOpenApp(1);
+      else
+        selectRemoteBy(1);
+      return;
+    }
     if (open)
       switchOpenApp(1);
     else
       selectBy(1);
   }, active);
   useCommand("apps.previous", () => {
+    if (remoteTarget) {
+      if (remoteOpen)
+        switchRemoteOpenApp(-1);
+      else
+        selectRemoteBy(-1);
+      return;
+    }
     if (open)
       switchOpenApp(-1);
     else
       selectBy(-1);
   }, active);
   useCommand("apps.open", () => {
+    if (remoteTarget) {
+      if (remoteOpen)
+        return;
+      const target = visibleRemote.find(app => app.id === selectedRemoteId) ?? visibleRemote[0];
+      if (target)
+        openRemoteApp(target.id);
+      return;
+    }
     if (open)
       return;
     const target = visible.find(app => app.id === selectedId) ?? visible[0];
     if (target)
       openApp(target.id);
-  }, !open && active);
+  }, !(remoteTarget ? remoteOpen : open) && active);
 
   const pinned = visible.filter(app => app.pinned);
   const rest = visible.filter(app => !app.pinned);
@@ -709,9 +874,9 @@ function AppsViewInner({
   return (
     <section className="flex h-full min-h-0 flex-col bg-surface" ref={viewRef}>
       <div
-        className={cn("flex min-h-0 flex-1 flex-col", open && "hidden")}
+        className={cn("flex min-h-0 flex-1 flex-col", (open || remoteTarget) && "hidden")}
         data-testid="app-list"
-        hidden={Boolean(open)}
+        hidden={Boolean(open) || Boolean(remoteTarget)}
       >
         {ghostApp && GhostIcon && dragOrigin
           ? (
@@ -754,8 +919,30 @@ function AppsViewInner({
               )
             : null}
           <h1 className="text-sm font-semibold text-ink">{t("title")}</h1>
+          {capablePeers.length > 0
+            ? (
+                <label className="flex items-center gap-1.5 text-xs text-ink-muted">
+                  <Monitor className="size-3.5 shrink-0" />
+                  <span className="sr-only">{t("desktopSwitcher.label")}</span>
+                  <select
+                    aria-label={t("desktopSwitcher.label")}
+                    className="h-8 max-w-48 rounded-md border border-line-soft bg-surface px-2 text-xs text-ink outline-none focus:border-focus focus:ring-2 focus:ring-focus"
+                    data-testid="apps-desktop-switcher"
+                    onChange={event => chooseDesktop(event.target.value)}
+                    value={desktopId}
+                  >
+                    <option value="local">{t("desktopSwitcher.local")}</option>
+                    {capablePeers.map(peer => (
+                      <option disabled={!peer.connected} key={peer.desktopId} value={peer.desktopId}>
+                        {`${peer.name || peer.desktopId}${peer.connected ? "" : ` (${t("desktopSwitcher.offline")})`}`}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )
+            : null}
           <span className="text-xs text-ink-muted">
-            {t("count", { count: apps.length })}
+            {t("count", { count: remoteTarget ? remoteApps.length : apps.length })}
           </span>
           <div className="relative ml-auto w-64">
             <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-ink-muted" />
@@ -767,23 +954,32 @@ function AppsViewInner({
               value={query}
             />
           </div>
-          <Button
-            aria-label={t("guide.open")}
-            data-testid="apps-guide-open"
-            size="xs"
-            title={t("guide.open")}
-            variant="ghost"
-            onClick={() => setListGuideOpen(true)}
-          >
-            <CircleHelp className="size-3.5" />
-          </Button>
+          {!remoteTarget
+            ? (
+                <Button
+                  aria-label={t("guide.open")}
+                  data-testid="apps-guide-open"
+                  size="xs"
+                  title={t("guide.open")}
+                  variant="ghost"
+                  onClick={() => setListGuideOpen(true)}
+                >
+                  <CircleHelp className="size-3.5" />
+                </Button>
+              )
+            : null}
           <Button
             aria-label={t("refresh")}
             size="xs"
             variant="ghost"
-            onClick={() => onReload()}
+            onClick={() => {
+              if (remoteTarget)
+                setRemoteNonce(value => value + 1);
+              else
+                onReload();
+            }}
           >
-            <RefreshCw className={cn("size-3.5", loading && "animate-spin")} />
+            <RefreshCw className={cn("size-3.5", (remoteTarget ? remoteLoading : loading) && "animate-spin")} />
           </Button>
         </header>
 
@@ -843,6 +1039,101 @@ function AppsViewInner({
             : null}
         </div>
       </div>
+      {remoteTarget
+        ? (
+            remoteOpen
+              ? (
+                  <div className="flex min-h-0 flex-1 flex-col">
+                    <RemoteAppFrame
+                      active={active}
+                      app={remoteOpen}
+                      desktopId={remoteTarget}
+                      fullscreen={fullscreen}
+                      onBack={() => setRemoteOpenId(null)}
+                      onFullscreenChange={changeFullscreen}
+                    />
+                  </div>
+                )
+              : (
+                  <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5" data-testid="remote-app-list">
+                    {remoteError
+                      ? (
+                          <div className="mb-4 flex items-start gap-2 rounded-md border border-danger-line bg-danger-soft px-3 py-2 text-xs text-danger">
+                            <TriangleAlert className="mt-0.5 size-3.5 shrink-0" />
+                            <span>{remoteError}</span>
+                          </div>
+                        )
+                      : null}
+                    {remoteApps.length === 0 && !remoteLoading && !remoteError
+                      ? (
+                          <div className="mx-auto max-w-md py-16 text-center">
+                            <p className="text-sm font-medium text-ink">{t("remoteEmpty.title")}</p>
+                            <p className="mt-1 text-xs leading-5 text-ink-muted">{t("remoteEmpty.body", { desktop: remotePeer?.name || remoteTarget })}</p>
+                          </div>
+                        )
+                      : null}
+                    {remoteApps.length > 0 && visibleRemote.length === 0
+                      ? (
+                          <p className="py-10 text-center text-sm text-ink-muted">
+                            {t("noMatches", { query: query.trim() })}
+                          </p>
+                        )
+                      : null}
+                    <div className="flex flex-wrap items-stretch gap-3">
+                      {visibleRemote.map((app) => {
+                        const Icon = APP_ICONS[appIconKey(app.icon)] ?? Puzzle;
+                        const broken = app.status !== "ok";
+                        const draft = app.draft === true;
+                        const selected = selectedRemoteId === app.id;
+                        return (
+                          <button
+                            className={cn(
+                              "group relative flex w-76 shrink-0 flex-col gap-2 rounded-lg border border-line-soft bg-surface p-3 text-left",
+                              "transition-[color,background-color,border-color,box-shadow] duration-150 hover:border-line hover:bg-surface-subtle",
+                              selected && "border-accent ring-2 ring-accent/40",
+                            )}
+                            data-selected={selected ? "true" : undefined}
+                            data-testid="remote-app-card"
+                            key={app.id}
+                            onClick={() => openRemoteApp(app.id)}
+                            type="button"
+                          >
+                            <span className="flex min-w-0 flex-1 items-start gap-2.5">
+                              <span
+                                className={cn(
+                                  "mt-0.5 inline-flex size-8 shrink-0 items-center justify-center rounded-md border border-line-soft bg-surface-subtle text-ink-soft",
+                                  broken && "border-danger-line text-danger",
+                                )}
+                              >
+                                <Icon className="size-4" />
+                              </span>
+                              <span className="min-w-0 flex-1">
+                                <span className="flex items-center gap-1.5">
+                                  <span className="truncate text-sm font-medium text-ink">{app.title}</span>
+                                  {draft
+                                    ? <span className="shrink-0 rounded border border-accent/40 bg-accent-soft px-1 py-px text-[10px] font-medium text-accent">{t("building.badge")}</span>
+                                    : null}
+                                </span>
+                                <span className="mt-0.5 line-clamp-2 block min-h-10 text-xs leading-5 text-ink-muted">
+                                  {app.description || app.id}
+                                </span>
+                                {broken && !draft
+                                  ? (
+                                      <span className="mt-1 block truncate text-[11px] text-danger" title={app.error ?? undefined}>
+                                        {t(`state.${app.status}`)}
+                                      </span>
+                                    )
+                                  : null}
+                              </span>
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )
+          )
+        : null}
       {listGuideOpen && !open && active
         ? (
             <AppsGuide
@@ -893,7 +1184,7 @@ function AppsViewInner({
         const app = apps.find(item => item.id === id);
         if (!app)
           return null;
-        const isActive = open?.id === id;
+        const isActive = !remoteTarget && open?.id === id;
         return (
           <div
             className={isActive ? "flex h-full min-h-0 flex-col" : "hidden"}

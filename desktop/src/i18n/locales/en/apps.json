@@ -4,6 +4,15 @@
   "count_other": "{{count}} apps",
   "search": "Search apps",
   "refresh": "Refresh",
+  "desktopSwitcher": {
+    "label": "Desktop",
+    "local": "This computer",
+    "offline": "offline"
+  },
+  "remoteEmpty": {
+    "title": "No apps on this desktop",
+    "body": "Ask the agent on {{desktop}} to create an app and it will appear here."
+  },
   "showSidebar": "Show sidebar",
   "pinned": "Pinned",
   "create": "Create app",

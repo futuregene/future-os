@@ -4,6 +4,7 @@ import type {
   ThinkingLevelProbeInput,
   ThinkingLevelProbeOutcome,
 } from "../../integrations/agent/providers";
+import type { AppsSnapshot } from "../apps/appsClient";
 import type { GitCommitDetail, GitGraphListing } from "../git-history/types";
 import type { RemoteCatalog, RemoteSessionRow, RemoteWorkspaceRow } from "./mergeConversations";
 import { requestNativeRead } from "../../integrations/storage/historyTransfer";
@@ -1560,6 +1561,108 @@ export async function deleteRemoteCustomProvider(
  * (`list` for catalogue reads) — the backend builds the subject, so no subject
  * string is ever assembled in the frontend.
  */
+/** One app page sent to a remote client, with its bridge already installed. */
+export interface RemoteAppBundle {
+  appId: string;
+  title: string;
+  token: string;
+  html: string;
+}
+
+export interface RemoteAppHttpRequest {
+  method: string;
+  path: string;
+  headers?: Record<string, string>;
+  /** Base64url-encoded request body. */
+  body?: string;
+}
+
+export interface RemoteAppHttpResponse {
+  status: number;
+  headers: Record<string, string>;
+  /** Base64url-encoded response body. */
+  body: string;
+}
+
+/** A paired host's app catalogue (`apps_v1`). */
+export async function listRemoteApps(desktopId: string): Promise<AppsSnapshot> {
+  const raw = await requestRemotePeer<Record<string, unknown> | null>(desktopId, { type: "list_apps" }, "list");
+  if (!raw || typeof raw !== "object")
+    throw new Error("remote apps list was empty");
+  const apps = Array.isArray(raw.apps) ? raw.apps : [];
+  return {
+    apps: apps.flatMap((entry): AppsSnapshot["apps"] => {
+      if (typeof entry !== "object" || entry === null)
+        return [];
+      const row = entry as Record<string, unknown>;
+      if (typeof row.id !== "string" || !row.id)
+        return [];
+      return [{
+        id: row.id,
+        title: typeof row.title === "string" && row.title ? row.title : row.id,
+        description: typeof row.description === "string" ? row.description : null,
+        icon: typeof row.icon === "string" ? row.icon : null,
+        hasBackend: row.hasBackend === true,
+        pinned: row.pinned === true,
+        status: row.status === "ok" || row.status === "invalid" || row.status === "backendError" ? row.status : "ok",
+        error: typeof row.error === "string" ? row.error : null,
+        lastOpened: typeof row.lastOpened === "number" ? row.lastOpened : null,
+        draft: row.draft === true,
+      }];
+    }),
+    serverRunning: raw.serverRunning === true,
+    runtime: (raw.runtime as AppsSnapshot["runtime"]) ?? null,
+    error: typeof raw.error === "string" ? raw.error : null,
+  };
+}
+
+export async function openRemoteApp(
+  desktopId: string,
+  appId: string,
+  theme: "dark" | "light",
+): Promise<RemoteAppBundle> {
+  const raw = await requestRemotePeer<Record<string, unknown> | null>(
+    desktopId,
+    { type: "open_app", appId, appTheme: theme },
+    "list",
+  );
+  if (!raw || typeof raw.html !== "string")
+    throw new Error("remote app bundle had no html");
+  return {
+    appId: typeof raw.appId === "string" ? raw.appId : appId,
+    title: typeof raw.title === "string" ? raw.title : appId,
+    token: typeof raw.token === "string" ? raw.token : "",
+    html: raw.html,
+  };
+}
+
+export async function requestRemoteAppHttp(
+  desktopId: string,
+  appId: string,
+  appToken: string,
+  request: RemoteAppHttpRequest,
+): Promise<RemoteAppHttpResponse> {
+  const raw = await requestRemotePeer<Record<string, unknown> | null>(
+    desktopId,
+    { type: "app_http", appId, appToken, appRequest: request as unknown as Record<string, unknown> },
+    "list",
+  );
+  if (!raw || typeof raw.status !== "number")
+    throw new Error("remote app response was empty");
+  const headers: Record<string, string> = {};
+  if (raw.headers && typeof raw.headers === "object") {
+    for (const [name, value] of Object.entries(raw.headers as Record<string, unknown>)) {
+      if (typeof value === "string")
+        headers[name] = value;
+    }
+  }
+  return {
+    status: raw.status,
+    headers,
+    body: typeof raw.body === "string" ? raw.body : "",
+  };
+}
+
 export function requestRemotePeer<T = unknown>(
   desktopId: string,
   command: Record<string, unknown>,

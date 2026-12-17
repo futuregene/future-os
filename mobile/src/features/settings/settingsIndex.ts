@@ -50,6 +50,7 @@ export const DEVICE_SETTINGS_ENTRIES: readonly MobileSettingsEntry[] = [
   { scope: "device", page: "skills", labelKey: "desktopSettings.autoUpgradeSkills" },
   { scope: "device", page: "skills", labelKey: "desktopSettings.skillRecommend" },
   { scope: "device", page: "tasks", labelKey: "desktopSettings.tasks" },
+  { scope: "device", page: "apps", labelKey: "desktopSettings.apps" },
 ];
 
 /** How many matches the list shows at once: more than fits above a keyboard. */
