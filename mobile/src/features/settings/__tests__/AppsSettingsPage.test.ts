@@ -23,7 +23,8 @@ const mockRemote = {
     body: "e30",
   })),
 };
-jest.mock("../../../remote/RemoteContext", () => ({ useRemoteControls: () => mockRemote }));
+let mockRemoteView = mockRemote;
+jest.mock("../../../remote/RemoteContext", () => ({ useRemoteControls: () => mockRemoteView }));
 jest.mock("react-i18next", () => ({
   useTranslation: () => ({ t: (key: string, options?: { name?: string }) => options?.name ? `${key}: ${options.name}` : key }),
 }));
@@ -51,6 +52,7 @@ async function flush() { await act(async () => { await Promise.resolve(); }); }
 
 beforeEach(() => {
   jest.clearAllMocks();
+  mockRemoteView = mockRemote;
   mockInjected = [];
   mockWebViewProps = null;
   mockRemote.listApps.mockImplementation(async () => ({
@@ -105,8 +107,7 @@ test("lists the desktop's apps and opens one as a bridge-backed WebView", async 
   expect(mockInjected.some(script => script.includes("__futureRemoteApp") && script.includes("resolve(\"1\""))).toBe(true);
 });
 
-test("back leaves an open app before leaving the settings page", async () => {
-  let handle: { goBack(): boolean } | null = null;
+test("back leaves an open app before leaving the settings page", async () => {  let handle: { goBack(): boolean } | null = null;
   await act(async () => {
     tree = create(createElement(AppsSettingsPage, { onBackLevel: (next: { goBack(): boolean } | null) => { handle = next; } }));
   });
@@ -122,6 +123,23 @@ test("back leaves an open app before leaving the settings page", async () => {
   await flush();
   expect(tree.root.findAllByType(Text).map(node => node.props.children)).toContain("desktopSettings.appsHint");
   expect(mockWebViewProps).not.toBeNull();
+});
+
+test("a context value change does not restart the list or reload the open app", async () => {
+  await act(async () => { tree = create(createElement(AppsSettingsPage, {})); });
+  await flush();
+  const card = tree.root.findAll(node => node.props.accessibilityLabel === "desktopSettings.appsOpenHint: Watchlist")[0]!;
+  await act(async () => card.props.onPress());
+  await flush();
+  const firstSource = tree.root.findAll(node => node.props.source?.html === "<!doctype html><p>app</p>")[0]!.props.source;
+
+  mockRemoteView = { ...mockRemote };
+  await act(async () => { tree.update(createElement(AppsSettingsPage, {})); });
+  await flush();
+
+  expect(mockRemote.listApps).toHaveBeenCalledTimes(1);
+  expect(mockRemote.openApp).toHaveBeenCalledTimes(1);
+  expect(tree.root.findAll(node => node.props.source?.html === "<!doctype html><p>app</p>")[0]!.props.source).toBe(firstSource);
 });
 
 test("a failed open shows the error with a retry", async () => {

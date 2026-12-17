@@ -1111,6 +1111,9 @@ test("apps are gated by the desktop's capability and open the page", async () =>
   await act(async () => tree.update(createElement(SettingsScreen, deviceProps)));
   await act(async () => link("desktopSettings.apps").props.onPress());
   expect(appsPageProps).not.toBeNull();
+  // The apps page draws its own back arrow and content: no settings title or
+  // paired-desktop banner above it.
+  expect(tree.root.findAllByType(Text).map(node => node.props.children)).not.toContain("desktopSettings.apps");
 });
 
 test("apps are unavailable while the desktop is offline", async () => {
