@@ -67,16 +67,16 @@ One JSON object per line; requests are `{"command": ...}`.
 | `frontmost` | `{app, bundleId, pid}` for the frontmost application / foreground package |
 | `screenshot` (`maxWidth` default 1280, optional `app`, internal `followApp`) | JPEG, image width/height, transform back to screen coordinates; with `app` (name, bundle id, PID or .app path on macOS) captures that app's main window at native resolution instead of the whole display; `followApp` keeps a post-action refresh on the active window frame |
 | `zoom` (`x`, `y`, `w`, `h`, `maxWidth`) | enlarged crop of the latest screenshot frame (full screen or per-window); coordinates then refer to the zoomed image |
-| `tree` (`app` optional, `maxElements`, `maxDepth`) | macOS: accessibility tree of the app (frontmost when `app` omitted). Node attributes are read in one AX round trip per node; actionable (AXPress/AXPick/AXOpen/AXConfirm) and selectable rows get `[id] role ...`, pure layout groups are flattened, and the payload reports `actionableCount`; replaces the current element-id map |
-| `invoke` (`id`) | macOS: perform the element's default AX action (AXPress/AXPick/AXOpen/AXConfirm) in the background; standalone calls refresh and return the tree |
-| `select` (`id`, optional `refresh`) | macOS: set AXSelected on a selectable row/cell/list item (walks up to 4 parents if needed), refreshing the tree by default |
+| `tree` (`app` optional, `maxElements`, `maxDepth`) | accessibility tree of the app (frontmost/active window when `app` omitted): macOS AX, Windows UI Automation, Linux AT-SPI (when the accessibility bus is available), Android `uiautomator` hierarchy. Actionable controls and selectable rows get `[id] role ...`, pure layout groups are flattened, and the payload reports `actionableCount`; replaces the current element-id map |
+| `invoke` (`id`) | perform the element's default accessibility action in the background (macOS AXPress/AXPick/AXOpen/AXConfirm, Windows Invoke/Toggle/SelectionItem, Linux AT-SPI action, Android tap at the control center); standalone calls refresh and return the tree |
+| `select` (`id`, optional `refresh`) | select a row/cell/list item (macOS AXSelected, Windows SelectionItem.Select, Linux AT-SPI Selection, Android tap); refreshing the tree by default |
 | `click` / `double_click` / `right_click` (`x`, `y`, optional `app`, `input`) | pointer click in latest screenshot pixels; app/window-directed by default (works in the background without moving the system pointer), `input: "system"` forces real HID events |
 | `drag` (`x1`, `y1`, `x2`, `y2`, optional `app`, `input`) | left-button drag, app/window-directed by default |
 | `type` (`text`, optional `app`, `input`, `refreshTree`) | Unicode keyboard text, directed to the target app even when another app is frontmost; `refreshTree` returns the refreshed AX tree |
 | `key` (`key`, e.g. `cmd+s`, optional `app`, `input`, `refreshTree`) | key combination, directed to the target app; `refreshTree` returns the refreshed AX tree |
 | `scroll` (`dy`, `dx`, optional `x`, `y`, `app`, `input`) | wheel scroll, app/window-directed by default |
 | `wait` (`ms`, max 10000) | sleep |
-| `batch` (`actions: [...]`, optional `refreshTree`) | run 1–32 sequential single actions (click/double_click/right_click/drag/type/key/scroll/wait, and `invoke`/`select` on macOS) in one request; validation is upfront, total wait capped at 15000 ms; returns `actionsRun`; with `refreshTree: true` (default for AX-like batches: invoke/select/type/key/wait) it also returns the refreshed accessibility tree |
+| `batch` (`actions: [...]`, optional `refreshTree`) | run 1–32 sequential single actions (click/double_click/right_click/drag/type/key/scroll/wait and `invoke`/`select`) in one request; validation is upfront, total wait capped at 15000 ms; returns `actionsRun`; with `refreshTree: true` (default for AX-like batches: invoke/select/type/key/wait) it also returns the refreshed accessibility tree (falls back to a screenshot when AX is unavailable) |
 | `shutdown` | stop the helper |
 
 Responses are `{ "ok": true, ... }` or `{ "ok": false, "code": "...", "error": "..." }`.
@@ -172,6 +172,14 @@ Implemented in `native/src/backend/windows.rs`:
 - **Foreground app**: `GetForegroundWindow` → `GetWindowThreadProcessId` →
   `QueryFullProcessImageNameW`; returns executable file name as both `app`
   and `bundleId` so the FutureOS/helper self-control block works.
+- **Accessibility (UI Automation)**: `tree` resolves the foreground window or
+  an `app` selector (process name, executable name/path, window title, or
+  numeric PID), walks the control view with `IUIAutomationTreeWalker`, and
+  formats bounded `AxNode` lines. Controls exposing Invoke, Toggle or
+  SelectionItem get `[id]`; `invoke` calls the first available pattern
+  (SelectionItem/Toggle/Invoke) and `select` calls SelectionItem.Select, both
+  in the background without moving the pointer. Pixel input still uses the
+  foreground SendInput path.
 - **Permissions**: none required beyond an interactive desktop session; the
   helper reports `screenRecording: true`, `accessibility: true`.
 - **Transport**: per-user named pipe; malformed requests or a dropped client
@@ -200,6 +208,14 @@ Implemented in `native/src/backend/linux.rs` for **X11 and XWayland**:
 - **Wayland-native sessions**: without `DISPLAY`/XWayland the backend reports
   an actionable `display_unavailable` error naming `WAYLAND_DISPLAY`; a
   `xdg-desktop-portal` RemoteDesktop/ScreenCast backend is not included yet.
+- **Accessibility (AT-SPI)**: `tree` connects to the session D-Bus
+  `org.a11y.Bus` to find the accessibility bus, walks the Registry root and
+  formats Role/Name/State/Action/Selection/Text nodes; actionable nodes get
+  `[id]`. `invoke` performs the element's first AT-SPI action and `select`
+  uses the Selection interface (falling back to an action), in the
+  background. Without an accessibility bus the helper returns
+  `ax_unavailable` and the agent falls back to a screenshot. Pixel input
+  still uses the XTEST foreground path.
 - **Permissions**: none required on X11; the desktop must be reachable by the
   helper process (same user/session as the display).
 - **Build / install**: `make build-computer-use-helper` (native release
@@ -221,6 +237,13 @@ required:
   arrows, volume keys and letters/digits.
 - **Foreground app**: `dumpsys window` (`mCurrentFocus`) with a fallback to
   `dumpsys activity activities`.
+- **Accessibility (`uiautomator`)**: `tree` runs `uiautomator dump` and parses
+  the compressed hierarchy XML, numbering clickable/checkable/input nodes with
+  their bounds center; `invoke` and `select` tap that center with `input tap`.
+  An `app` selector containing a package name is launched with `monkey` when
+  it differs from the active package. If `uiautomator` is unavailable the
+  helper returns `ax_unavailable` and the agent falls back to a screenshot;
+  pixel input still uses the foreground `input` path.
 - **Permissions**: `screencap` and `input` work as the `shell` user (adb
   shell). A Termux/app-UID process falls back to `su -c` when root is
   available; otherwise capture fails with an explicit `permission_denied`

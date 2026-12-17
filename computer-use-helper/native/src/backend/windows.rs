@@ -1,13 +1,37 @@
 use crate::backend::dxgi::{self, DxgiCapture, Refresh};
 use crate::backend::{
-    scaled_dimensions, Backend, CapturedFrame, MouseButton, ScaledCapture, ScreenBounds, StatusInfo,
+    ax_line, scaled_dimensions, AxNode, AxTree, Backend, CapturedFrame, MouseButton, ScaledCapture,
+    ScreenBounds, StatusInfo,
 };
 use crate::protocol::{HelperError, Permissions};
 use image::RgbaImage;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::mem::{size_of, zeroed};
 use std::os::windows::ffi::OsStringExt;
 use std::time::{Duration, Instant};
+use windows::Win32::System::Com::{
+    CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
+};
+use windows::Win32::UI::Accessibility::{
+    CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationInvokePattern,
+    IUIAutomationSelectionItemPattern, IUIAutomationTogglePattern, IUIAutomationTreeWalker,
+    IUIAutomationValuePattern, UIA_ButtonControlTypeId, UIA_CalendarControlTypeId,
+    UIA_CheckBoxControlTypeId, UIA_ComboBoxControlTypeId, UIA_CustomControlTypeId,
+    UIA_DataGridControlTypeId, UIA_DataItemControlTypeId, UIA_DocumentControlTypeId,
+    UIA_EditControlTypeId, UIA_GroupControlTypeId, UIA_HeaderControlTypeId,
+    UIA_HeaderItemControlTypeId, UIA_HyperlinkControlTypeId, UIA_ImageControlTypeId,
+    UIA_InvokePatternId, UIA_ListControlTypeId, UIA_ListItemControlTypeId,
+    UIA_MenuBarControlTypeId, UIA_MenuControlTypeId, UIA_MenuItemControlTypeId,
+    UIA_PaneControlTypeId, UIA_ProgressBarControlTypeId, UIA_RadioButtonControlTypeId,
+    UIA_ScrollBarControlTypeId, UIA_SelectionItemPatternId, UIA_SemanticZoomControlTypeId,
+    UIA_SeparatorControlTypeId, UIA_SliderControlTypeId, UIA_SpinnerControlTypeId,
+    UIA_SplitButtonControlTypeId, UIA_StatusBarControlTypeId, UIA_TabControlTypeId,
+    UIA_TabItemControlTypeId, UIA_TableControlTypeId, UIA_TextControlTypeId,
+    UIA_ThumbControlTypeId, UIA_TitleBarControlTypeId, UIA_TogglePatternId,
+    UIA_ToolBarControlTypeId, UIA_ToolTipControlTypeId, UIA_TreeControlTypeId,
+    UIA_TreeItemControlTypeId, UIA_ValuePatternId, UIA_WindowControlTypeId, UIA_CONTROLTYPE_ID,
+};
 use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, HANDLE, HWND, POINT, RECT};
 use windows_sys::Win32::Graphics::Gdi::{
     BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC,
@@ -29,8 +53,9 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     VK_LWIN, VK_MENU, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetAncestor, GetForegroundWindow, GetSystemMetrics, GetWindowRect, GetWindowThreadProcessId,
-    SetCursorPos, WindowFromPoint, GA_ROOT, SM_CXSCREEN, SM_CYSCREEN,
+    EnumWindows, GetAncestor, GetForegroundWindow, GetSystemMetrics, GetWindowRect,
+    GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible, SetCursorPos,
+    WindowFromPoint, GA_ROOT, SM_CXSCREEN, SM_CYSCREEN,
 };
 
 /// Minimum number of changed grid samples required for a presented frame to
@@ -61,6 +86,14 @@ pub struct WindowsBackend {
     /// input action. Post-action waits watch this window's pixels for the
     /// repaint instead of unrelated windows/animations on the desktop.
     action_target_rect: Option<(i32, i32, i32, i32)>,
+    uia: Option<IUIAutomation>,
+    ax_elements: HashMap<String, WindowsAxTarget>,
+}
+
+#[derive(Clone)]
+struct WindowsAxTarget {
+    element: IUIAutomationElement,
+    role: String,
 }
 
 /// Borrowed mapped DXGI frame data for one capture operation.
@@ -82,6 +115,9 @@ impl WindowsBackend {
         unsafe {
             // Already-set awareness returns FALSE; that is fine.
             SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            // UI Automation needs COM on the helper thread. Ignore
+            // RPC_E_CHANGED_MODE when the process already initialized COM.
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         }
         Self {
             capture_surface: None,
@@ -90,6 +126,8 @@ impl WindowsBackend {
             current_generation: None,
             generation_signature: None,
             action_target_rect: None,
+            uia: None,
+            ax_elements: HashMap::new(),
         }
     }
 
@@ -1023,6 +1061,517 @@ impl Backend for WindowsBackend {
             inputs.push(key_input(*modifier, 0, KEYEVENTF_KEYUP));
         }
         send_inputs(&inputs)
+    }
+
+    fn ax_available(&self) -> bool {
+        true
+    }
+
+    fn ax_tree(
+        &mut self,
+        app: Option<&str>,
+        max_elements: usize,
+        max_depth: usize,
+    ) -> Result<AxTree, HelperError> {
+        let uia = self.uia_client()?;
+        let hwnd = find_windows_app_window(app)?;
+        let root = unsafe { uia.ElementFromHandle(windows::Win32::Foundation::HWND(hwnd)) }
+            .map_err(|error| {
+                HelperError::new(
+                    "ax_unavailable",
+                    format!("UI Automation ElementFromHandle failed: {error}"),
+                )
+            })?;
+        let walker = unsafe { uia.ControlViewWalker() }.map_err(|error| {
+            HelperError::new(
+                "ax_unavailable",
+                format!("UI Automation ControlViewWalker failed: {error}"),
+            )
+        })?;
+        let mut visited = 0usize;
+        let mut truncated = false;
+        let mut nodes: Vec<AxNode> = Vec::new();
+        let mut targets: HashMap<String, WindowsAxTarget> = HashMap::new();
+        let mut next_id = 0usize;
+        walk_uia(
+            &root,
+            &walker,
+            0,
+            max_elements,
+            max_depth,
+            &mut visited,
+            &mut truncated,
+            &mut nodes,
+            &mut targets,
+            &mut next_id,
+        );
+        self.ax_elements = targets;
+        let lines = nodes.iter().map(ax_line).collect();
+        let actionable_count = self.ax_elements.len();
+        Ok(AxTree {
+            app: windows_app_info_for_hwnd(hwnd),
+            window_title: windows_window_title(hwnd),
+            lines,
+            element_count: nodes.len(),
+            actionable_count,
+            truncated,
+        })
+    }
+
+    fn ax_invoke(&mut self, id: &str) -> Result<String, HelperError> {
+        let target = self.ax_elements.get(id).cloned().ok_or_else(|| {
+            HelperError::new(
+                "unknown_element",
+                format!("Element id {id} is not in the latest accessibility tree. Call action=tree first."),
+            )
+        })?;
+        if let Ok(pattern) = unsafe {
+            target
+                .element
+                .GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
+        } {
+            unsafe { pattern.Invoke() }.map_err(|error| {
+                HelperError::new(
+                    "action_failed",
+                    format!("UI Automation Invoke failed: {error}"),
+                )
+            })?;
+            return Ok(format!("{} [{}] with UIA Invoke", target.role, id));
+        }
+        if let Ok(pattern) = unsafe {
+            target
+                .element
+                .GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId)
+        } {
+            unsafe { pattern.Toggle() }.map_err(|error| {
+                HelperError::new(
+                    "action_failed",
+                    format!("UI Automation Toggle failed: {error}"),
+                )
+            })?;
+            return Ok(format!("{} [{}] with UIA Toggle", target.role, id));
+        }
+        if let Ok(pattern) = unsafe {
+            target
+                .element
+                .GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(
+                    UIA_SelectionItemPatternId,
+                )
+        } {
+            unsafe { pattern.Select() }.map_err(|error| {
+                HelperError::new(
+                    "action_failed",
+                    format!("UI Automation SelectionItem.Select failed: {error}"),
+                )
+            })?;
+            return Ok(format!("{} [{}] with UIA Select", target.role, id));
+        }
+        Err(HelperError::new(
+            "unsupported_action",
+            format!(
+                "{} [{}] exposes no Invoke, Toggle, or SelectionItem action",
+                target.role, id
+            ),
+        ))
+    }
+
+    fn ax_select(&mut self, id: &str) -> Result<String, HelperError> {
+        let target = self.ax_elements.get(id).cloned().ok_or_else(|| {
+            HelperError::new(
+                "unknown_element",
+                format!("Element id {id} is not in the latest accessibility tree. Call action=tree first."),
+            )
+        })?;
+        let pattern = unsafe {
+            target
+                .element
+                .GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(
+                    UIA_SelectionItemPatternId,
+                )
+        }
+        .map_err(|_| {
+            HelperError::new(
+                "unsupported_action",
+                format!("{} [{}] exposes no SelectionItem pattern", target.role, id),
+            )
+        })?;
+        unsafe { pattern.Select() }.map_err(|error| {
+            HelperError::new(
+                "action_failed",
+                format!("UI Automation SelectionItem.Select failed: {error}"),
+            )
+        })?;
+        Ok(format!("{} [{}]", target.role, id))
+    }
+}
+
+impl WindowsBackend {
+    fn uia_client(&mut self) -> Result<IUIAutomation, HelperError> {
+        if let Some(uia) = &self.uia {
+            return Ok(uia.clone());
+        }
+        let uia: IUIAutomation =
+            unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }.map_err(
+                |error| {
+                    HelperError::new(
+                        "ax_unavailable",
+                        format!("could not create UI Automation client: {error}"),
+                    )
+                },
+            )?;
+        self.uia = Some(uia.clone());
+        Ok(uia)
+    }
+}
+
+fn window_pid(hwnd: HWND) -> u32 {
+    let mut pid = 0u32;
+    unsafe {
+        GetWindowThreadProcessId(hwnd, &mut pid);
+    }
+    pid
+}
+
+fn process_image_info(pid: u32) -> (String, String) {
+    if pid == 0 {
+        return (String::new(), String::new());
+    }
+    let process: HANDLE = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if process.is_null() {
+        return (String::new(), String::new());
+    }
+    let mut buffer = [0u16; 1024];
+    let mut len = buffer.len() as u32;
+    let ok = unsafe { QueryFullProcessImageNameW(process, 0, buffer.as_mut_ptr(), &mut len) };
+    unsafe {
+        CloseHandle(process);
+    }
+    if ok == 0 {
+        return (String::new(), String::new());
+    }
+    let full_path = std::ffi::OsString::from_wide(&buffer[..len as usize])
+        .to_string_lossy()
+        .to_string();
+    let file_name = std::path::Path::new(&full_path)
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or_else(|| full_path.clone());
+    (file_name, full_path)
+}
+
+fn windows_app_info_for_hwnd(hwnd: HWND) -> Value {
+    let pid = window_pid(hwnd);
+    let (file_name, full_path) = process_image_info(pid);
+    json!({
+        "app": file_name,
+        "bundleId": file_name.to_ascii_lowercase(),
+        "pid": pid,
+        "path": full_path,
+    })
+}
+
+fn windows_window_title(hwnd: HWND) -> String {
+    let len = unsafe { GetWindowTextLengthW(hwnd) };
+    if len <= 0 {
+        return String::new();
+    }
+    let mut buffer = vec![0u16; (len + 1) as usize];
+    let written = unsafe { GetWindowTextW(hwnd, buffer.as_mut_ptr(), buffer.len() as i32) };
+    if written <= 0 {
+        String::new()
+    } else {
+        String::from_utf16_lossy(&buffer[..written as usize])
+    }
+}
+
+fn enumerate_visible_windows() -> Vec<HWND> {
+    unsafe extern "system" fn callback(hwnd: HWND, lparam: isize) -> i32 {
+        let windows = &mut *(lparam as *mut Vec<HWND>);
+        if IsWindowVisible(hwnd) != 0 && GetWindowTextLengthW(hwnd) > 0 {
+            windows.push(hwnd);
+        }
+        1
+    }
+    let mut windows: Vec<HWND> = Vec::new();
+    unsafe {
+        let _ = EnumWindows(Some(callback), &mut windows as *mut _ as isize);
+    }
+    windows
+}
+
+fn window_matches_selector(hwnd: HWND, selector: &str) -> bool {
+    let lower = selector.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return false;
+    }
+    let pid = window_pid(hwnd);
+    if let Ok(selector_pid) = lower.parse::<u32>() {
+        if selector_pid == pid {
+            return true;
+        }
+    }
+    let (file_name, full_path) = process_image_info(pid);
+    let file_lower = file_name.to_ascii_lowercase();
+    let stem = file_lower.strip_suffix(".exe").unwrap_or(&file_lower);
+    let selector_base = lower
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or(lower.as_str())
+        .to_string();
+    let selector_stem = selector_base
+        .strip_suffix(".exe")
+        .unwrap_or(selector_base.as_str());
+    if lower == file_lower
+        || lower == stem
+        || selector_base == file_lower
+        || selector_stem == stem
+        || full_path.to_ascii_lowercase() == lower
+    {
+        return true;
+    }
+    let title = windows_window_title(hwnd).to_ascii_lowercase();
+    !title.is_empty() && title.contains(&lower)
+}
+
+fn find_windows_app_window(app: Option<&str>) -> Result<HWND, HelperError> {
+    let foreground = unsafe { GetForegroundWindow() };
+    let Some(selector) = app.map(str::trim).filter(|s| !s.is_empty()) else {
+        if !foreground.is_null() {
+            return Ok(foreground);
+        }
+        return Err(HelperError::new(
+            "ax_unavailable",
+            "no foreground window is available for accessibility",
+        ));
+    };
+    if !foreground.is_null() && window_matches_selector(foreground, selector) {
+        return Ok(foreground);
+    }
+    let mut best: Option<(HWND, i64)> = None;
+    for hwnd in enumerate_visible_windows() {
+        if !window_matches_selector(hwnd, selector) {
+            continue;
+        }
+        let mut rect: RECT = unsafe { zeroed() };
+        if unsafe { GetWindowRect(hwnd, &mut rect) } == 0 {
+            continue;
+        }
+        let area = (rect.right - rect.left).max(0) as i64 * (rect.bottom - rect.top).max(0) as i64;
+        if area > 0 && best.map_or(true, |(_, best_area)| area > best_area) {
+            best = Some((hwnd, area));
+        }
+    }
+    best.map(|(hwnd, _)| hwnd).ok_or_else(|| {
+        HelperError::new(
+            "app_not_found",
+            format!("No visible window matched application selector: {selector}"),
+        )
+    })
+}
+
+fn uia_role(control_type: i32) -> String {
+    let id = UIA_CONTROLTYPE_ID(control_type);
+    if id == UIA_ButtonControlTypeId || id == UIA_SplitButtonControlTypeId {
+        "button"
+    } else if id == UIA_CalendarControlTypeId {
+        "calendar"
+    } else if id == UIA_CheckBoxControlTypeId {
+        "checkbox"
+    } else if id == UIA_ComboBoxControlTypeId {
+        "combobox"
+    } else if id == UIA_EditControlTypeId {
+        "textfield"
+    } else if id == UIA_HyperlinkControlTypeId {
+        "link"
+    } else if id == UIA_ImageControlTypeId {
+        "image"
+    } else if id == UIA_ListItemControlTypeId {
+        "row"
+    } else if id == UIA_ListControlTypeId {
+        "list"
+    } else if id == UIA_MenuBarControlTypeId {
+        "menubar"
+    } else if id == UIA_MenuControlTypeId {
+        "menu"
+    } else if id == UIA_MenuItemControlTypeId {
+        "menuitem"
+    } else if id == UIA_ProgressBarControlTypeId {
+        "progressbar"
+    } else if id == UIA_RadioButtonControlTypeId {
+        "radio"
+    } else if id == UIA_ScrollBarControlTypeId {
+        "scrollbar"
+    } else if id == UIA_SliderControlTypeId {
+        "slider"
+    } else if id == UIA_SpinnerControlTypeId {
+        "spinner"
+    } else if id == UIA_StatusBarControlTypeId {
+        "statusbar"
+    } else if id == UIA_TabControlTypeId {
+        "tabgroup"
+    } else if id == UIA_TabItemControlTypeId {
+        "tab"
+    } else if id == UIA_TextControlTypeId {
+        "text"
+    } else if id == UIA_ToolBarControlTypeId {
+        "toolbar"
+    } else if id == UIA_ToolTipControlTypeId {
+        "tooltip"
+    } else if id == UIA_TreeControlTypeId {
+        "outline"
+    } else if id == UIA_TreeItemControlTypeId {
+        "row"
+    } else if id == UIA_DataGridControlTypeId || id == UIA_TableControlTypeId {
+        "table"
+    } else if id == UIA_DataItemControlTypeId {
+        "cell"
+    } else if id == UIA_DocumentControlTypeId {
+        "document"
+    } else if id == UIA_GroupControlTypeId {
+        "group"
+    } else if id == UIA_HeaderControlTypeId || id == UIA_HeaderItemControlTypeId {
+        "header"
+    } else if id == UIA_PaneControlTypeId {
+        "group"
+    } else if id == UIA_CustomControlTypeId {
+        "custom"
+    } else if id == UIA_WindowControlTypeId {
+        "window"
+    } else if id == UIA_TitleBarControlTypeId {
+        "titlebar"
+    } else if id == UIA_ThumbControlTypeId {
+        "thumb"
+    } else if id == UIA_SeparatorControlTypeId {
+        "separator"
+    } else if id == UIA_SemanticZoomControlTypeId {
+        "zoom"
+    } else {
+        "element"
+    }
+    .to_string()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn walk_uia(
+    element: &IUIAutomationElement,
+    walker: &IUIAutomationTreeWalker,
+    depth: usize,
+    max_elements: usize,
+    max_depth: usize,
+    visited: &mut usize,
+    truncated: &mut bool,
+    nodes: &mut Vec<AxNode>,
+    targets: &mut HashMap<String, WindowsAxTarget>,
+    next_id: &mut usize,
+) {
+    if *visited >= max_elements {
+        *truncated = true;
+        return;
+    }
+    *visited += 1;
+    if depth > max_depth {
+        *truncated = true;
+        return;
+    }
+    let role = unsafe { element.CurrentControlType() }
+        .map(|control_type| uia_role(control_type.0))
+        .unwrap_or_else(|_| "element".to_string());
+    let name = unsafe { element.CurrentName() }
+        .map(|value| value.to_string())
+        .unwrap_or_default();
+    let value = unsafe {
+        element
+            .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+            .ok()
+            .and_then(|pattern| pattern.CurrentValue().ok())
+            .map(|value| value.to_string())
+    }
+    .filter(|value| !value.trim().is_empty());
+    let invokable = unsafe {
+        element
+            .GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
+            .is_ok()
+            || element
+                .GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId)
+                .is_ok()
+    };
+    let selection = unsafe {
+        element
+            .GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId)
+            .ok()
+    };
+    let selectable = selection.is_some();
+    let selected = selection
+        .as_ref()
+        .and_then(|pattern| unsafe { pattern.CurrentIsSelected().ok() })
+        .map(|value| value.as_bool())
+        .unwrap_or(false);
+    let actionable = invokable || selectable;
+    let focused = unsafe { element.CurrentHasKeyboardFocus() }
+        .map(|value| value.as_bool())
+        .unwrap_or(false);
+    let enabled = unsafe { element.CurrentIsEnabled() }
+        .map(|value| value.as_bool())
+        .unwrap_or(true);
+    let mut node = AxNode::new(depth, role.clone());
+    if matches!(role.as_str(), "text" | "textfield") {
+        node.value = value.or_else(|| {
+            if name.trim().is_empty() {
+                None
+            } else {
+                Some(name.clone())
+            }
+        });
+    } else if !name.trim().is_empty() {
+        node.title = Some(name.clone());
+    }
+    node.focused = focused;
+    node.selected = selected;
+    node.enabled = enabled;
+    let transparent = matches!(role.as_str(), "group" | "custom")
+        && node.title.is_none()
+        && node.value.is_none()
+        && !actionable
+        && !focused
+        && !selected;
+    if !transparent {
+        if actionable {
+            let id = next_id.to_string();
+            *next_id += 1;
+            node.id = Some(id.clone());
+            targets.insert(
+                id,
+                WindowsAxTarget {
+                    element: element.clone(),
+                    role,
+                },
+            );
+        }
+        nodes.push(node);
+    }
+    if depth >= max_depth {
+        return;
+    }
+    let child_depth = depth + usize::from(!transparent);
+    let mut child = unsafe { walker.GetFirstChildElement(element).ok() };
+    while let Some(current) = child {
+        if *visited >= max_elements {
+            *truncated = true;
+            break;
+        }
+        walk_uia(
+            &current,
+            walker,
+            child_depth,
+            max_elements,
+            max_depth,
+            visited,
+            truncated,
+            nodes,
+            targets,
+            next_id,
+        );
+        child = unsafe { walker.GetNextSiblingElement(&current).ok() };
     }
 }
 

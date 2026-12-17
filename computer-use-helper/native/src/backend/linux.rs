@@ -1,6 +1,8 @@
-use crate::backend::{Backend, CapturedFrame, MouseButton, ScreenBounds, StatusInfo};
+use crate::backend::linux_ax::{self, LinuxAxTarget};
+use crate::backend::{AxTree, Backend, CapturedFrame, MouseButton, ScreenBounds, StatusInfo};
 use crate::protocol::{HelperError, Permissions};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::time::Duration;
 use x11rb::connection::Connection;
 use x11rb::protocol::xproto::{self, AtomEnum, ConnectionExt as XprotoExt, ImageFormat};
@@ -16,6 +18,7 @@ use x11rb::wrapper::ConnectionExt as WrapperExt;
 pub struct LinuxBackend {
     connection: Option<(RustConnection, usize)>,
     init_error: Option<String>,
+    ax_elements: HashMap<String, LinuxAxTarget>,
 }
 
 impl Default for LinuxBackend {
@@ -30,6 +33,7 @@ impl LinuxBackend {
             Ok((conn, screen_num)) => Self {
                 connection: Some((conn, screen_num)),
                 init_error: None,
+                ax_elements: HashMap::new(),
             },
             Err(error) => {
                 let display = std::env::var("DISPLAY").unwrap_or_default();
@@ -48,6 +52,7 @@ impl LinuxBackend {
                 Self {
                     connection: None,
                     init_error: Some(message),
+                    ax_elements: HashMap::new(),
                 }
             }
         }
@@ -452,6 +457,31 @@ impl Backend for LinuxBackend {
 
     fn key(&mut self, combo: &str) -> Result<(), HelperError> {
         self.key_combo(combo)
+    }
+
+    fn ax_available(&self) -> bool {
+        true
+    }
+
+    fn ax_tree(
+        &mut self,
+        app: Option<&str>,
+        max_elements: usize,
+        max_depth: usize,
+    ) -> Result<AxTree, HelperError> {
+        let frontmost = self.frontmost().ok();
+        let (tree, targets) =
+            linux_ax::read_ax_tree(frontmost.as_ref(), app, max_elements, max_depth)?;
+        self.ax_elements = targets;
+        Ok(tree)
+    }
+
+    fn ax_invoke(&mut self, id: &str) -> Result<String, HelperError> {
+        linux_ax::invoke(&self.ax_elements, id)
+    }
+
+    fn ax_select(&mut self, id: &str) -> Result<String, HelperError> {
+        linux_ax::select(&self.ax_elements, id)
     }
 }
 

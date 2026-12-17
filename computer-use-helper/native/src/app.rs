@@ -1,4 +1,6 @@
-use crate::backend::{scaled_dimensions, Backend, MouseButton, ScaledCapture, ScreenBounds};
+use crate::backend::{
+    ax_tree_header, scaled_dimensions, AxTree, Backend, MouseButton, ScaledCapture, ScreenBounds,
+};
 use crate::protocol::{HelperError, HELPER_VERSION, PROTOCOL_VERSION};
 use base64::Engine;
 use image::imageops::{crop_imm, resize, FilterType};
@@ -38,6 +40,9 @@ pub struct App<B: Backend> {
     /// Last encoded screenshot per `maxWidth` for the current desktop frame.
     /// Unchanged screens reuse it instead of rescaling and re-encoding.
     screenshot_cache: HashMap<u32, CachedScreenshot>,
+    ax_app: Option<String>,
+    ax_max_elements: usize,
+    ax_max_depth: usize,
     pub exit_requested: bool,
 }
 
@@ -47,6 +52,9 @@ impl<B: Backend> App<B> {
             backend,
             frame: None,
             screenshot_cache: HashMap::new(),
+            ax_app: None,
+            ax_max_elements: 300,
+            ax_max_depth: 12,
             exit_requested: false,
         }
     }
@@ -103,6 +111,9 @@ impl<B: Backend> App<B> {
                 Ok(json!({"ok": true, "waitedMs": ms as i64}))
             }
             "screenshot" | "zoom" => self.capture_command(req, command == "zoom"),
+            "tree" => self.tree_command(req),
+            "invoke" => self.ax_action_command(req, false),
+            "select" => self.ax_action_command(req, true),
             "click" | "double_click" | "right_click" => {
                 self.ensure_controllable()?;
                 let (x, y) = self.point_for_latest_frame(req, "x", "y")?;
@@ -126,13 +137,14 @@ impl<B: Backend> App<B> {
                 self.ensure_controllable()?;
                 let text = string_value(req, "text").unwrap_or_default();
                 self.backend.type_text(&text)?;
-                Ok(json!({"ok": true, "text": "ok"}))
+                let count = text.chars().count();
+                self.input_response(req, format!("Typed {count} characters."))
             }
             "key" => {
                 self.ensure_controllable()?;
                 let combo = string_value(req, "key").unwrap_or_default();
                 self.backend.key(&combo)?;
-                Ok(json!({"ok": true, "text": "ok"}))
+                self.input_response(req, format!("Pressed {combo}."))
             }
             "scroll" => {
                 self.ensure_controllable()?;
@@ -211,6 +223,8 @@ impl<B: Backend> App<B> {
                     | "type"
                     | "key"
                     | "scroll"
+                    | "invoke"
+                    | "select"
                     | "wait"
             ) {
                 return Err(HelperError::new(
@@ -223,6 +237,14 @@ impl<B: Backend> App<B> {
                             command.as_str()
                         }
                     ),
+                ));
+            }
+            if matches!(command.as_str(), "invoke" | "select")
+                && string_value(action, "id").is_none_or(|id| id.trim().is_empty())
+            {
+                return Err(HelperError::new(
+                    "bad_request",
+                    format!("Action=batch item {step}: `{command}` requires an `id`"),
                 ));
             }
             if command == "wait" {
@@ -238,16 +260,189 @@ impl<B: Backend> App<B> {
                 }
             }
         }
+        let all_ax_like = actions.iter().all(|action| {
+            matches!(
+                string_value(action, "command")
+                    .unwrap_or_default()
+                    .to_lowercase()
+                    .as_str(),
+                "invoke" | "select" | "type" | "key" | "wait"
+            )
+        });
+        let want_refresh = req
+            .get("refreshTree")
+            .and_then(Value::as_bool)
+            .unwrap_or(all_ax_like);
         for (index, action) in actions.iter().enumerate() {
             let step = index + 1;
-            if let Err(error) = self.dispatch(action) {
+            let mut step_action = action.clone();
+            if let Some(obj) = step_action.as_object_mut() {
+                let command = string_value(action, "command")
+                    .unwrap_or_default()
+                    .to_lowercase();
+                if matches!(command.as_str(), "invoke" | "select" | "type" | "key")
+                    && obj.get("refreshTree").is_none()
+                {
+                    obj.insert("refreshTree".into(), Value::Bool(false));
+                }
+            }
+            if let Err(error) = self.dispatch(&step_action) {
                 return Err(HelperError::new(
                     error.code,
                     format!("Action=batch item {step}: {}", error.message),
                 ));
             }
         }
-        Ok(json!({"ok": true, "text": "ok", "actionsRun": actions.len()}))
+        let mut response = json!({"ok": true, "text": "ok", "actionsRun": actions.len()});
+        if want_refresh {
+            let app = string_value(req, "app").or_else(|| self.ax_app.clone());
+            let max_elements = number_value(req, "maxElements")
+                .unwrap_or(self.ax_max_elements as f64)
+                .clamp(1.0, 2000.0) as usize;
+            let max_depth = number_value(req, "maxDepth")
+                .unwrap_or(self.ax_max_depth as f64)
+                .clamp(0.0, 64.0) as usize;
+            match self
+                .backend
+                .ax_tree(app.as_deref(), max_elements, max_depth)
+            {
+                Ok(tree) => {
+                    response = self
+                        .ax_tree_response(&tree, Some(&format!("ok ({} actions).", actions.len())));
+                    response["actionsRun"] = json!(actions.len());
+                }
+                Err(error) => {
+                    response["axUnavailable"] = json!(error.message);
+                }
+            }
+        }
+        Ok(response)
+    }
+
+    fn tree_command(&mut self, req: &Value) -> Result<Value, HelperError> {
+        let app = string_value(req, "app");
+        let max_elements = number_value(req, "maxElements")
+            .unwrap_or(300.0)
+            .clamp(1.0, 2000.0) as usize;
+        let max_depth = number_value(req, "maxDepth")
+            .unwrap_or(12.0)
+            .clamp(0.0, 64.0) as usize;
+        let tree = self
+            .backend
+            .ax_tree(app.as_deref(), max_elements, max_depth)?;
+        self.ax_app = app;
+        self.ax_max_elements = max_elements;
+        self.ax_max_depth = max_depth;
+        Ok(self.ax_tree_response(&tree, None))
+    }
+
+    fn ax_action_command(&mut self, req: &Value, select: bool) -> Result<Value, HelperError> {
+        let id = string_value(req, "id")
+            .filter(|id| !id.trim().is_empty())
+            .ok_or_else(|| {
+                HelperError::new(
+                    "bad_request",
+                    format!(
+                        "Action={} requires an `id` from the latest tree",
+                        if select { "select" } else { "invoke" }
+                    ),
+                )
+            })?;
+        let (verb, desc) = if select {
+            ("Selected", self.backend.ax_select(&id)?)
+        } else {
+            ("Invoked", self.backend.ax_invoke(&id)?)
+        };
+        let prefix = format!("{verb} {desc}.");
+        let refresh = req
+            .get("refreshTree")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        if !refresh {
+            return Ok(json!({"ok": true, "text": prefix}));
+        }
+        let app = string_value(req, "app").or_else(|| self.ax_app.clone());
+        let max_elements = number_value(req, "maxElements")
+            .unwrap_or(self.ax_max_elements as f64)
+            .clamp(1.0, 2000.0) as usize;
+        let max_depth = number_value(req, "maxDepth")
+            .unwrap_or(self.ax_max_depth as f64)
+            .clamp(0.0, 64.0) as usize;
+        match self
+            .backend
+            .ax_tree(app.as_deref(), max_elements, max_depth)
+        {
+            Ok(tree) => Ok(self.ax_tree_response(&tree, Some(&prefix))),
+            Err(error) => Ok(json!({
+                "ok": true,
+                "text": prefix,
+                "axUnavailable": error.message,
+            })),
+        }
+    }
+
+    /// After type/key, optionally return the refreshed accessibility tree when
+    /// the caller asked for AX observation (`refreshTree: true`).
+    fn input_response(&mut self, req: &Value, action_text: String) -> Result<Value, HelperError> {
+        if !req
+            .get("refreshTree")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        {
+            return Ok(json!({"ok": true, "text": action_text}));
+        }
+        let req_app = string_value(req, "app");
+        let app = req_app.clone().or_else(|| self.ax_app.clone());
+        let max_elements = number_value(req, "maxElements")
+            .unwrap_or(self.ax_max_elements as f64)
+            .clamp(1.0, 2000.0) as usize;
+        let max_depth = number_value(req, "maxDepth")
+            .unwrap_or(self.ax_max_depth as f64)
+            .clamp(0.0, 64.0) as usize;
+        match self
+            .backend
+            .ax_tree(app.as_deref(), max_elements, max_depth)
+        {
+            Ok(tree) => {
+                if req_app.is_some() {
+                    self.ax_app = req_app;
+                }
+                Ok(self.ax_tree_response(&tree, Some(&action_text)))
+            }
+            Err(error) => Ok(json!({
+                "ok": true,
+                "text": action_text,
+                "axUnavailable": error.message,
+            })),
+        }
+    }
+
+    fn ax_tree_response(&self, tree: &AxTree, prefix: Option<&str>) -> Value {
+        let mut text = String::new();
+        if let Some(prefix) = prefix {
+            text.push_str(prefix);
+            text.push('\n');
+        }
+        text.push_str(&ax_tree_header(
+            &tree.app,
+            &tree.window_title,
+            tree.element_count,
+            tree.truncated,
+        ));
+        let body = tree.render();
+        if !body.is_empty() {
+            text.push('\n');
+            text.push_str(&body);
+        }
+        json!({
+            "ok": true,
+            "text": text,
+            "app": tree.app,
+            "windowTitle": tree.window_title,
+            "elementCount": tree.element_count,
+            "actionableCount": tree.actionable_count,
+            "truncated": tree.truncated,
+        })
     }
 
     fn status_payload(&mut self) -> Result<Value, HelperError> {
@@ -257,6 +452,7 @@ impl<B: Backend> App<B> {
             "protocol": PROTOCOL_VERSION,
             "version": HELPER_VERSION,
             "platform": self.backend.platform(),
+            "accessibility": self.backend.ax_available(),
             "permissions": status.permissions,
             "screen": {
                 "width": status.screen_width,
@@ -594,6 +790,8 @@ mod tests {
         generation: u64,
         captures: usize,
         waits: Vec<u32>,
+        ax_invoked: Vec<String>,
+        ax_selected: Vec<String>,
     }
 
     impl FakeBackend {
@@ -609,6 +807,8 @@ mod tests {
                 generation: 1,
                 captures: 0,
                 waits: Vec::new(),
+                ax_invoked: Vec::new(),
+                ax_selected: Vec::new(),
             }
         }
     }
@@ -693,6 +893,39 @@ mod tests {
         fn key(&mut self, _combo: &str) -> Result<(), HelperError> {
             Ok(())
         }
+
+        fn ax_available(&self) -> bool {
+            true
+        }
+
+        fn ax_tree(
+            &mut self,
+            _app: Option<&str>,
+            _max_elements: usize,
+            _max_depth: usize,
+        ) -> Result<AxTree, HelperError> {
+            Ok(AxTree {
+                app: json!({"app": "Fake", "bundleId": "fake", "pid": 7}),
+                window_title: "Fake Window".into(),
+                lines: vec![
+                    "window \"Fake Window\"".into(),
+                    "  [0] button \"OK\"".into(),
+                ],
+                element_count: 2,
+                actionable_count: 1,
+                truncated: false,
+            })
+        }
+
+        fn ax_invoke(&mut self, id: &str) -> Result<String, HelperError> {
+            self.ax_invoked.push(id.to_string());
+            Ok(format!("button [{id}] with AXPress"))
+        }
+
+        fn ax_select(&mut self, id: &str) -> Result<String, HelperError> {
+            self.ax_selected.push(id.to_string());
+            Ok(format!("row [{id}]"))
+        }
     }
 
     #[test]
@@ -776,6 +1009,92 @@ mod tests {
 
         let bad = app.handle_line("not json");
         assert_eq!(bad["code"], "bad_json");
+    }
+
+    #[test]
+    fn tree_invoke_select_and_input_refresh_share_ax_protocol() {
+        let mut app = App::new(FakeBackend::new());
+        let tree = app.handle_request(&json!({"command": "tree"}));
+        assert_eq!(tree["ok"], true, "{tree}");
+        assert_eq!(tree["actionableCount"], 1);
+        assert!(tree["text"].as_str().unwrap().contains("[0] button"));
+        assert!(tree["text"]
+            .as_str()
+            .unwrap()
+            .contains("Accessibility tree for Fake"));
+
+        let invoked = app.handle_request(&json!({"command": "invoke", "id": "0"}));
+        assert_eq!(invoked["ok"], true, "{invoked}");
+        assert_eq!(app.backend.ax_invoked, vec!["0"]);
+        assert!(invoked["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("Invoked button [0] with AXPress."));
+        assert!(invoked["text"]
+            .as_str()
+            .unwrap()
+            .contains("Accessibility tree"));
+
+        let quiet = app.handle_request(&json!({
+            "command": "invoke", "id": "0", "refreshTree": false
+        }));
+        assert_eq!(quiet["text"], "Invoked button [0] with AXPress.");
+
+        let selected = app.handle_request(&json!({"command": "select", "id": "0"}));
+        assert_eq!(selected["ok"], true, "{selected}");
+        assert_eq!(app.backend.ax_selected, vec!["0"]);
+        assert!(selected["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("Selected row [0]."));
+
+        let typed = app.handle_request(&json!({
+            "command": "type", "text": "hi", "refreshTree": true
+        }));
+        assert_eq!(typed["ok"], true, "{typed}");
+        assert!(typed["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("Typed 2 characters."));
+        assert!(typed["text"].as_str().unwrap().contains("[0] button"));
+
+        let pressed = app.handle_request(&json!({
+            "command": "key", "key": "return", "refreshTree": true
+        }));
+        assert_eq!(pressed["ok"], true, "{pressed}");
+        assert!(pressed["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("Pressed return."));
+        assert!(pressed["text"].as_str().unwrap().contains("[0] button"));
+    }
+
+    #[test]
+    fn batch_supports_invoke_select_and_final_ax_refresh() {
+        let mut app = App::new(FakeBackend::new());
+        let _ = app.handle_request(&json!({"command": "screenshot", "maxWidth": 200}));
+        let out = app.handle_request(&json!({
+            "command": "batch",
+            "refreshTree": true,
+            "actions": [
+                {"command": "invoke", "id": "0"},
+                {"command": "select", "id": "0"},
+                {"command": "wait", "ms": 1}
+            ]
+        }));
+        assert_eq!(out["ok"], true, "{out}");
+        assert_eq!(out["actionsRun"], 3);
+        assert_eq!(app.backend.ax_invoked, vec!["0"]);
+        assert_eq!(app.backend.ax_selected, vec!["0"]);
+        assert!(out["text"].as_str().unwrap().contains("ok (3 actions)."));
+        assert!(out["text"].as_str().unwrap().contains("[0] button"));
+
+        let bad = app.handle_request(&json!({
+            "command": "batch",
+            "actions": [{"command": "invoke"}]
+        }));
+        assert_eq!(bad["code"], "bad_request");
+        assert!(bad["error"].as_str().unwrap().contains("requires an `id`"));
     }
 
     #[test]

@@ -1,6 +1,11 @@
-use crate::backend::{Backend, CapturedFrame, MouseButton, ScreenBounds, StatusInfo};
+use crate::backend::{
+    ax_line, AxNode, AxTree, Backend, CapturedFrame, MouseButton, ScreenBounds, StatusInfo,
+};
 use crate::protocol::{HelperError, Permissions};
+use quick_xml::events::Event;
+use quick_xml::Reader;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::path::Path;
 use std::process::{Command, Output};
 use std::time::Duration;
@@ -12,6 +17,14 @@ use std::time::Duration;
 /// `su -c` if a root shell is available.
 pub struct AndroidBackend {
     probe: Option<Result<(u32, u32), String>>,
+    ax_elements: HashMap<String, AndroidAxTarget>,
+}
+
+#[derive(Debug, Clone)]
+struct AndroidAxTarget {
+    center_x: i64,
+    center_y: i64,
+    role: String,
 }
 
 impl Default for AndroidBackend {
@@ -22,7 +35,10 @@ impl Default for AndroidBackend {
 
 impl AndroidBackend {
     pub fn new() -> Self {
-        Self { probe: None }
+        Self {
+            probe: None,
+            ax_elements: HashMap::new(),
+        }
     }
 
     fn probe_display(&mut self) -> Result<(u32, u32), HelperError> {
@@ -262,6 +278,344 @@ impl Backend for AndroidBackend {
         }
         Ok(())
     }
+
+    fn ax_available(&self) -> bool {
+        true
+    }
+
+    fn ax_tree(
+        &mut self,
+        app: Option<&str>,
+        max_elements: usize,
+        max_depth: usize,
+    ) -> Result<AxTree, HelperError> {
+        if let Some(selector) = app.map(str::trim).filter(|s| !s.is_empty()) {
+            self.ensure_android_app(selector)?;
+        }
+        let app_info = self
+            .frontmost()
+            .unwrap_or_else(|_| json!({"app": "", "bundleId": "", "pid": 0}));
+        let xml = self.dump_ui_xml()?;
+        let mut nodes = Vec::new();
+        let mut targets = HashMap::new();
+        let mut next_id = 0usize;
+        let mut visited = 0usize;
+        let mut element_count = 0usize;
+        let mut truncated = false;
+        let mut stack: Vec<usize> = Vec::new();
+        let mut reader = Reader::from_str(&xml);
+        reader.config_mut().trim_text(false);
+        loop {
+            match reader.read_event() {
+                Ok(Event::Start(e)) if e.name().as_ref() == b"node" => {
+                    let depth = *stack.last().unwrap_or(&0);
+                    visited += 1;
+                    if visited > max_elements {
+                        truncated = true;
+                        break;
+                    }
+                    let mut node = parse_android_node(&e, depth);
+                    let printed = node.depth <= max_depth && !node.transparent();
+                    if node.depth > max_depth {
+                        truncated = true;
+                    }
+                    if printed {
+                        element_count += 1;
+                        if let Some((cx, cy)) = node.center {
+                            if node.actionable && node.node.id.is_none() {
+                                let id = next_id.to_string();
+                                next_id += 1;
+                                let role = node.node.role.clone();
+                                targets.insert(
+                                    id.clone(),
+                                    AndroidAxTarget {
+                                        center_x: cx,
+                                        center_y: cy,
+                                        role,
+                                    },
+                                );
+                                node.node.id = Some(id);
+                            }
+                        }
+                        nodes.push(node.node);
+                    }
+                    stack.push(depth + usize::from(printed));
+                }
+                Ok(Event::Empty(e)) if e.name().as_ref() == b"node" => {
+                    let depth = *stack.last().unwrap_or(&0);
+                    visited += 1;
+                    if visited > max_elements {
+                        truncated = true;
+                        break;
+                    }
+                    let mut node = parse_android_node(&e, depth);
+                    let printed = node.depth <= max_depth && !node.transparent();
+                    if node.depth > max_depth {
+                        truncated = true;
+                    }
+                    if printed {
+                        element_count += 1;
+                        if let Some((cx, cy)) = node.center {
+                            if node.actionable && node.node.id.is_none() {
+                                let id = next_id.to_string();
+                                next_id += 1;
+                                let role = node.node.role.clone();
+                                targets.insert(
+                                    id.clone(),
+                                    AndroidAxTarget {
+                                        center_x: cx,
+                                        center_y: cy,
+                                        role,
+                                    },
+                                );
+                                node.node.id = Some(id);
+                            }
+                        }
+                        nodes.push(node.node);
+                    }
+                }
+                Ok(Event::End(e)) if e.name().as_ref() == b"node" => {
+                    stack.pop();
+                }
+                Ok(Event::Eof) => break,
+                Err(error) => {
+                    return Err(HelperError::new(
+                        "ax_unavailable",
+                        format!("could not parse uiautomator XML: {error}"),
+                    ))
+                }
+                _ => {}
+            }
+        }
+        self.ax_elements = targets;
+        let lines = nodes.iter().map(ax_line).collect();
+        let actionable_count = self.ax_elements.len();
+        Ok(AxTree {
+            app: app_info,
+            window_title: String::new(),
+            lines,
+            element_count,
+            actionable_count,
+            truncated,
+        })
+    }
+
+    fn ax_invoke(&mut self, id: &str) -> Result<String, HelperError> {
+        let target = self.android_ax_target(id)?;
+        run_android_command(
+            "input",
+            &[
+                "tap",
+                &target.center_x.to_string(),
+                &target.center_y.to_string(),
+            ],
+        )
+        .map_err(cmd_error)?;
+        Ok(format!("{} [{}] with tap", target.role, id))
+    }
+
+    fn ax_select(&mut self, id: &str) -> Result<String, HelperError> {
+        let target = self.android_ax_target(id)?;
+        run_android_command(
+            "input",
+            &[
+                "tap",
+                &target.center_x.to_string(),
+                &target.center_y.to_string(),
+            ],
+        )
+        .map_err(cmd_error)?;
+        Ok(format!("{} [{}]", target.role, id))
+    }
+}
+
+impl AndroidBackend {
+    fn android_ax_target(&self, id: &str) -> Result<AndroidAxTarget, HelperError> {
+        self.ax_elements.get(id).cloned().ok_or_else(|| {
+            HelperError::new(
+                "unknown_element",
+                format!("Element id {id} is not in the latest accessibility tree. Call action=tree first."),
+            )
+        })
+    }
+
+    fn ensure_android_app(&mut self, selector: &str) -> Result<(), HelperError> {
+        let current = self
+            .frontmost()
+            .ok()
+            .and_then(|v| v.get("app").and_then(Value::as_str).map(str::to_string))
+            .unwrap_or_default();
+        let sel = selector.trim();
+        let current_lower = current.to_ascii_lowercase();
+        let sel_lower = sel.to_ascii_lowercase();
+        if !current_lower.is_empty()
+            && (current_lower == sel_lower || sel_lower.contains(&current_lower))
+        {
+            return Ok(());
+        }
+        if sel.contains('.') {
+            let _ = run_android_command(
+                "monkey",
+                &["-p", sel, "-c", "android.intent.category.LAUNCHER", "1"],
+            );
+            std::thread::sleep(Duration::from_millis(900));
+        }
+        Ok(())
+    }
+
+    fn dump_ui_xml(&self) -> Result<String, HelperError> {
+        let path = "/data/local/tmp/futureos_ui.xml";
+        let dump = run_android_command("uiautomator", &["dump", path]).map_err(|error| {
+            HelperError::new(
+                "ax_unavailable",
+                format!("uiautomator dump failed: {}", error.message),
+            )
+        })?;
+        let _ = dump;
+        if let Ok(out) = run_android_command("cat", &[path]) {
+            let xml = String::from_utf8_lossy(&out.stdout).to_string();
+            if xml.contains("<hierarchy") {
+                return Ok(xml);
+            }
+        }
+        let _ = run_android_command("uiautomator", &["dump"]);
+        let out = run_android_command("cat", &["/sdcard/window_dump.xml"]).map_err(|error| {
+            HelperError::new(
+                "ax_unavailable",
+                format!("could not read uiautomator dump: {}", error.message),
+            )
+        })?;
+        let xml = String::from_utf8_lossy(&out.stdout).to_string();
+        if !xml.contains("<hierarchy") {
+            return Err(HelperError::new(
+                "ax_unavailable",
+                "uiautomator dump returned no hierarchy XML",
+            ));
+        }
+        Ok(xml)
+    }
+}
+
+struct ParsedAndroidNode {
+    depth: usize,
+    node: AxNode,
+    center: Option<(i64, i64)>,
+    actionable: bool,
+}
+
+impl ParsedAndroidNode {
+    fn transparent(&self) -> bool {
+        !self.actionable
+            && self.node.id.is_none()
+            && self.node.title.is_none()
+            && self.node.description.is_none()
+            && self.node.value.is_none()
+            && !self.node.focused
+            && !self.node.selected
+            && matches!(
+                self.node.role.as_str(),
+                "group"
+                    | "view"
+                    | "framelayout"
+                    | "linearlayout"
+                    | "relativelayout"
+                    | "constraintlayout"
+                    | "coordinatorlayout"
+                    | "scrollarea"
+            )
+    }
+}
+
+fn parse_android_node(e: &quick_xml::events::BytesStart<'_>, depth: usize) -> ParsedAndroidNode {
+    let mut attrs: HashMap<String, String> = HashMap::new();
+    for attr in e.attributes().with_checks(false).flatten() {
+        let key = String::from_utf8_lossy(attr.key.as_ref()).to_string();
+        let value = attr
+            .unescape_value()
+            .map(|v| v.into_owned())
+            .unwrap_or_default();
+        attrs.insert(key, value);
+    }
+    let class = attrs.get("class").map(String::as_str).unwrap_or("");
+    let role = android_role(class);
+    let text = attrs
+        .get("text")
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let desc = attrs
+        .get("content-desc")
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let clickable = attrs.get("clickable").map(String::as_str) == Some("true");
+    let long_clickable = attrs.get("long-clickable").map(String::as_str) == Some("true");
+    let checkable = attrs.get("checkable").map(String::as_str) == Some("true");
+    let actionable = clickable || long_clickable || checkable || role == "textfield";
+    let focused = attrs.get("focused").map(String::as_str) == Some("true");
+    let selected = attrs.get("selected").map(String::as_str) == Some("true");
+    let enabled = attrs.get("enabled").map(String::as_str) != Some("false");
+    let center = attrs.get("bounds").and_then(|b| parse_bounds_center(b));
+    let mut node = AxNode::new(depth, role);
+    node.description = desc;
+    match node.role.as_str() {
+        "textview" | "textfield" => node.value = text,
+        _ => node.title = text,
+    }
+    node.focused = focused;
+    node.selected = selected;
+    node.enabled = enabled;
+    ParsedAndroidNode {
+        depth,
+        node,
+        center,
+        actionable,
+    }
+}
+
+fn android_role(class: &str) -> String {
+    let simple = class.rsplit('.').next().unwrap_or(class);
+    match simple {
+        "Button" | "ImageButton" | "MaterialButton" => "button".into(),
+        "TextView" => "textview".into(),
+        "EditText" | "AutoCompleteTextView" => "textfield".into(),
+        "CheckBox" => "checkbox".into(),
+        "RadioButton" => "radio".into(),
+        "Switch" | "SwitchCompat" => "switch".into(),
+        "ImageView" => "image".into(),
+        "RecyclerView" | "ListView" | "GridView" => "list".into(),
+        "ScrollView" | "HorizontalScrollView" | "NestedScrollView" => "scrollarea".into(),
+        "FrameLayout" | "LinearLayout" | "RelativeLayout" | "ConstraintLayout"
+        | "CoordinatorLayout" | "ViewGroup" => "group".into(),
+        "View" => "view".into(),
+        other if other.is_empty() => "node".into(),
+        other => simple_role(other),
+    }
+}
+
+fn simple_role(name: &str) -> String {
+    let mut out = String::new();
+    for (i, ch) in name.chars().enumerate() {
+        if i > 0 && ch.is_uppercase() {
+            out.push('_');
+        }
+        out.extend(ch.to_lowercase());
+    }
+    out
+}
+
+fn parse_bounds_center(bounds: &str) -> Option<(i64, i64)> {
+    let numbers: Vec<i64> = bounds
+        .split(|c: char| !c.is_ascii_digit() && c != '-')
+        .filter(|s| !s.is_empty())
+        .filter_map(|s| s.parse::<i64>().ok())
+        .collect();
+    if numbers.len() < 4 {
+        return None;
+    }
+    let (x1, y1, x2, y2) = (numbers[0], numbers[1], numbers[2], numbers[3]);
+    if x2 <= x1 || y2 <= y1 {
+        return None;
+    }
+    Some(((x1 + x2) / 2, (y1 + y2) / 2))
 }
 
 fn cmd_error(error: HelperError) -> HelperError {
