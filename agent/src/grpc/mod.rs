@@ -206,6 +206,32 @@ fn map_broadcast_event(
     }
 }
 
+/// A silent session event stream still needs to prove it is alive: a tool call
+/// can run for many minutes without emitting an event, and the CLI treats 300s
+/// without a frame as a dead stream. Send a `ping` this often so stream
+/// liveness does not depend on how long the tool runs. Comfortably below the
+/// 300s watchdog to absorb scheduling jitter.
+const SESSION_STREAM_HEARTBEAT_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
+
+fn session_stream_ping(session_id: &str) -> proto::StreamEvent {
+    proto::StreamEvent {
+        r#type: "ping".to_string(),
+        data: r#"{"type":"ping"}"#.to_string(),
+        run_id: String::new(),
+        idx: 0,
+        projection_snapshot: false,
+        snapshot_events: Vec::new(),
+        snapshot_cursor: 0,
+        session_id: session_id.to_string(),
+        epoch: 0,
+        event_id: String::new(),
+        timestamp: String::new(),
+        session_idx: -1,
+        run_sequence: -1,
+        payload: None,
+    }
+}
+
 /// Proto string field → optional domain value: empty strings are "absent"
 /// (proto3 has no presence for plain scalars; the config-write sub-messages
 /// rely on this to mean "leave the field untouched").
@@ -748,22 +774,7 @@ impl proto::future_agent_server::FutureAgent for FutureAgentService {
         } else {
             (
                 broadcaster.subscribe(),
-                vec![proto::StreamEvent {
-                    r#type: "ping".to_string(),
-                    data: r#"{"type":"ping"}"#.to_string(),
-                    run_id: String::new(),
-                    idx: 0,
-                    projection_snapshot: false,
-                    snapshot_events: Vec::new(),
-                    snapshot_cursor: 0,
-                    session_id: session_id.clone(),
-                    epoch: 0,
-                    event_id: String::new(),
-                    timestamp: String::new(),
-                    session_idx: -1,
-                    run_sequence: -1,
-                    payload: None,
-                }],
+                vec![session_stream_ping(&session_id)],
                 None,
             )
         };
@@ -877,6 +888,26 @@ impl proto::future_agent_server::FutureAgent for FutureAgentService {
             })
             .map(move |result| map_broadcast_event(result, &lag_broadcaster, &lag_session_id));
         let stream = snapshot.chain(events);
+        // A run can sit silent for minutes while a tool executes. Merge a
+        // periodic keepalive ping into the session stream so an inactivity
+        // watchdog (the CLI's 300s) observes liveness instead of timing out on
+        // a healthy stream. Heartbeats are transport frames, so they bypass
+        // event-type filtering and carry no run id.
+        let heartbeat_session_id = session_id.clone();
+        let heartbeats = futures::stream::unfold(
+            (
+                tokio::time::interval_at(
+                    tokio::time::Instant::now() + SESSION_STREAM_HEARTBEAT_INTERVAL,
+                    SESSION_STREAM_HEARTBEAT_INTERVAL,
+                ),
+                heartbeat_session_id,
+            ),
+            |(mut interval, session_id)| async move {
+                interval.tick().await;
+                Some((Ok(session_stream_ping(&session_id)), (interval, session_id)))
+            },
+        );
+        let stream = futures::stream::select(stream, heartbeats);
 
         Ok(tonic::Response::new(Box::pin(
             futures::StreamExt::take_until(stream, self.state.service_work.stream_shutdown()),
@@ -1713,6 +1744,33 @@ mod tests {
         let second = stream.next().await.unwrap().unwrap();
         assert_eq!(second.r#type, "session_name_changed");
         assert_eq!(second.session_id, "default");
+    }
+
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn stream_events_heartbeats_through_a_long_silent_run() {
+        let service = FutureAgentService {
+            state: grpc_app_state(false),
+        };
+        let response = service
+            .stream_events(business_request(proto::StreamRequest {
+                session_id: "default".to_string(),
+                ..Default::default()
+            }))
+            .await
+            .expect("subscribes");
+        let mut stream = response.into_inner();
+        assert_eq!(stream.next().await.unwrap().unwrap().r#type, "ping");
+
+        // A tool call can run silently for minutes: advance well past the
+        // CLI's 300s event-stream idle watchdog with no broadcasts at all.
+        tokio::time::advance(std::time::Duration::from_secs(301)).await;
+        let heartbeat = tokio::time::timeout(std::time::Duration::from_secs(1), stream.next())
+            .await
+            .expect("a heartbeat must arrive after >300s of silence")
+            .expect("the stream stays open")
+            .expect("the heartbeat is a frame");
+        assert_eq!(heartbeat.r#type, "ping");
+        assert!(heartbeat.run_id.is_empty(), "heartbeat belongs to no run");
     }
 
     #[tokio::test(flavor = "current_thread")]

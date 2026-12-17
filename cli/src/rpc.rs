@@ -1185,6 +1185,11 @@ impl RunClient {
                     continue;
                 }
             }
+            if message.r#type == "ping" {
+                // Agent keepalive: receiving it already reset the idle watchdog
+                // above, and it is not part of the run's event history.
+                continue;
+            }
             future_rpc::content_body::hydrate_stream_event(&mut client, session_id, &mut message)
                 .await?;
             // `raw_data`: parsed `data` payload (empty object when absent).
@@ -2738,6 +2743,28 @@ mod tests {
             .expect("idle stream must terminate")
             .unwrap_err()
             .contains("timed out waiting"));
+    }
+
+    #[tokio::test]
+    async fn stream_events_treats_ping_as_keepalive_not_run_history() {
+        let agent = MockAgent {
+            events: vec![
+                stream_event("ping", "{\"type\":\"ping\"}"),
+                stream_event("text_chunk", "{\"text\":\"hi\"}"),
+                stream_event("agent_end", "{}"),
+            ],
+            ..Default::default()
+        };
+        let addr = spawn_mock(agent).await;
+        let client = RunClient::new(&addr);
+        let (out, _) = Output::memory();
+        let (events, text) = client.stream_events("s1", None, false, &out).await.unwrap();
+        assert_eq!(text, "hi");
+        let types: Vec<&str> = events
+            .iter()
+            .filter_map(|event| event.get("type").and_then(Value::as_str))
+            .collect();
+        assert_eq!(types, ["text_chunk", "agent_end"], "ping is not an event");
     }
 
     #[tokio::test]
