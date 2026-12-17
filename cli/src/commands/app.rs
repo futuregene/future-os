@@ -1,12 +1,12 @@
 //! `future app` — create, inspect and serve the desktop's local apps.
 //!
 //! The desktop owns the running service; this command is a client of the same
-//! files and the same supervisor, so an agent can scaffold a panel, validate it
+//! files and the same supervisor, so an agent can scaffold a app, validate it
 //! end to end, and hand the user a working entry without a GUI.
 
 use crate::help;
 use crate::output::Output;
-use future_host::panels;
+use future_host::apps;
 use serde_json::json;
 
 type Result<T> = std::result::Result<T, String>;
@@ -15,7 +15,7 @@ const USAGE: &str =
     "future app <list|new|check|open|api|pin|unpin|rm|serve|doctor|logs|skill> [args]";
 
 /// Parse the group and dispatch. Unknown flags are refused here rather than
-/// ignored: a typo must not create or delete a panel.
+/// ignored: a typo must not create or delete a app.
 pub async fn app(command: Option<&str>, rest: &[String], out: &Output) -> Result<()> {
     let command = match command {
         None | Some("--help" | "-h") => {
@@ -62,34 +62,34 @@ fn list(rest: &[String], out: &Output) -> Result<()> {
         out.log(help::APP_LIST_HELP);
         return Ok(());
     }
-    let snapshot = panels::list();
+    let snapshot = apps::list();
     if has(rest, "--json") {
         out.log(&serde_json::to_string_pretty(&snapshot).map_err(|error| error.to_string())?);
         return Ok(());
     }
-    if snapshot.panels.is_empty() {
+    if snapshot.apps.is_empty() {
         out.log("No apps yet. Create one with:\n  future app new <id> --title \"...\"");
         return Ok(());
     }
     out.log(&format!("{:<24} {:<10} {}", "ID", "STATE", "TITLE"));
-    for panel in &snapshot.panels {
-        let state = if panel.draft {
+    for app in &snapshot.apps {
+        let state = if app.draft {
             "draft"
         } else {
-            match panel.status {
-                panels::PanelStatus::Ok => "ok",
-                panels::PanelStatus::Invalid => "invalid",
-                panels::PanelStatus::BackendError => "error",
+            match app.status {
+                apps::AppStatus::Ok => "ok",
+                apps::AppStatus::Invalid => "invalid",
+                apps::AppStatus::BackendError => "error",
             }
         };
         out.log(&format!(
             "{:<24} {:<10} {}{}",
-            panel.id,
+            app.id,
             state,
-            panel.title,
-            if panel.pinned { "  [pinned]" } else { "" }
+            app.title,
+            if app.pinned { "  [pinned]" } else { "" }
         ));
-        if let Some(error) = &panel.error {
+        if let Some(error) = &app.error {
             out.log(&format!("  {error}"));
         }
     }
@@ -113,7 +113,7 @@ fn create(rest: &[String], out: &Output) -> Result<()> {
     let title = value(rest, "--title")
         .ok_or_else(|| format!("missing --title\n\n{}", help::APP_NEW_HELP))?;
     let description = value(rest, "--description");
-    let dir = panels::create(id, title, description)?;
+    let dir = apps::create(id, title, description)?;
     out.log(&format!(
         "Created app {id} at {}\n\nNext: edit index.html / app.js / server.ts, then run\n  future app check {id}\n\nIt appears under Apps in the desktop once the service rescans.",
         dir.display()
@@ -126,17 +126,13 @@ fn check(rest: &[String], out: &Output) -> Result<()> {
         out.log(help::APP_CHECK_HELP);
         return Ok(());
     }
-    // `check [<id>...]` is what the help and the panel skill promise: every id
+    // `check [<id>...]` is what the help and the app skill promise: every id
     // on the command line is checked, and the exit code answers for all of
     // them. Taking only the first one made `check a b` silently drop `b`.
     let ids: Vec<String> = {
         let given = positional(rest);
         if given.is_empty() {
-            panels::list()
-                .panels
-                .into_iter()
-                .map(|panel| panel.id)
-                .collect()
+            apps::list().apps.into_iter().map(|app| app.id).collect()
         } else {
             given.into_iter().map(str::to_string).collect()
         }
@@ -148,7 +144,7 @@ fn check(rest: &[String], out: &Output) -> Result<()> {
     let mut failed = 0;
     let mut reports = Vec::new();
     for id in &ids {
-        let report = panels::check(id);
+        let report = apps::check(id);
         if !report.ok {
             failed += 1;
         }
@@ -209,7 +205,7 @@ fn open(rest: &[String], out: &Output) -> Result<()> {
         .ok_or_else(|| format!("missing app id\n\n{}", help::APP_OPEN_HELP))?;
     // The service must outlive this command: the printed URL is opened later,
     // in a browser.
-    let url = panels::server::open_detached(id, None)?;
+    let url = apps::server::open_detached(id, None)?;
     out.log(&url);
     Ok(())
 }
@@ -248,7 +244,7 @@ fn api(rest: &[String], out: &Output) -> Result<()> {
             return Err("--data must be valid JSON".to_string());
         }
     }
-    let call = panels::api(id, method, path, data)?;
+    let call = apps::api(id, method, path, data)?;
     let text = call.text();
     if !(200..300).contains(&call.status) {
         let shown = if path.is_empty() { "/__health" } else { path };
@@ -278,7 +274,7 @@ fn pin(rest: &[String], out: &Output, pinned: bool) -> Result<()> {
         .first()
         .copied()
         .ok_or_else(|| "missing app id".to_string())?;
-    panels::set_pinned(id, pinned)?;
+    apps::set_pinned(id, pinned)?;
     out.log(&format!(
         "{} {id}",
         if pinned { "Pinned" } else { "Unpinned" }
@@ -291,14 +287,14 @@ async fn remove(rest: &[String], out: &Output) -> Result<()> {
         .first()
         .copied()
         .ok_or_else(|| "missing app id".to_string())?;
-    let dir = panels::manifest::panel_dir(&panels::manifest::root(), id);
+    let dir = apps::manifest::app_dir(&apps::manifest::root(), id);
     if !has(rest, "--yes") {
         return Err(format!(
             "refusing to delete {} without --yes",
             dir.display()
         ));
     }
-    let report = panels::remove(id).await?;
+    let report = apps::remove(id).await?;
     out.log(&format!("Removed {}", report.directory));
     if report.workspace_deleted {
         out.log(&format!(
@@ -325,7 +321,7 @@ fn serve(rest: &[String], out: &Output) -> Result<()> {
         .transpose()
         .map_err(|_| "--port must be a number".to_string())?
         .unwrap_or(0);
-    panels::server::serve_foreground(port)?;
+    apps::server::serve_foreground(port)?;
     out.log("App service stopped.");
     Ok(())
 }
@@ -335,7 +331,7 @@ fn doctor(rest: &[String], out: &Output) -> Result<()> {
         out.log(help::APP_DOCTOR_HELP);
         return Ok(());
     }
-    let report = panels::server::doctor();
+    let report = apps::server::doctor();
     if has(rest, "--json") {
         out.log(&serde_json::to_string_pretty(&report).map_err(|error| error.to_string())?);
     } else {
@@ -377,10 +373,10 @@ fn install_skill(rest: &[String], out: &Output) -> Result<()> {
         return Ok(());
     }
     if has(rest, "--print") {
-        out.log(panels::skill::skill_source());
+        out.log(apps::skill::skill_source());
         return Ok(());
     }
-    let (path, _) = panels::skill::install_skill().map_err(|error| error.to_string())?;
+    let (path, _) = apps::skill::install_skill().map_err(|error| error.to_string())?;
     out.log(&format!(
         "Installed the future-app skill at {}\n\nThe agent now uses it when asked to create or change an app.",
         path.display()
@@ -393,7 +389,7 @@ fn logs(rest: &[String], out: &Output) -> Result<()> {
         out.log(help::APP_LOGS_HELP);
         return Ok(());
     }
-    let path = panels::server::log_file();
+    let path = apps::server::log_file();
     let contents = std::fs::read_to_string(&path).unwrap_or_default();
     let lines = value(rest, "--lines")
         .map(str::parse::<usize>)

@@ -23,7 +23,7 @@ pub(crate) mod ipc_harness;
 #[cfg(feature = "gui")]
 mod login;
 #[cfg(feature = "gui")]
-mod panels;
+mod apps;
 #[cfg(feature = "gui")]
 mod providers;
 #[cfg(feature = "gui")]
@@ -69,7 +69,7 @@ pub use self::history_transfer::*;
 #[cfg(feature = "gui")]
 pub use self::login::*;
 #[cfg(feature = "gui")]
-pub use self::panels::*;
+pub use self::apps::*;
 #[cfg(feature = "gui")]
 pub use self::providers::*;
 #[cfg(feature = "gui")]
