@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { WebView, type WebViewMessageEvent } from "react-native-webview";
 import { useTranslation } from "react-i18next";
@@ -28,17 +28,20 @@ function js(value: unknown): string {
  * the replies back to the page.
  */
 interface AppsSettingsPageProps {
+  /** Leaves the apps page from the list's own back arrow. */
+  onBack?(): void;
   /** Lets the stack's back leave an open app before leaving the page. */
   onBackLevel?(handle: SettingsPageBack | null): void;
 }
 
-export function AppsSettingsPage({ onBackLevel }: AppsSettingsPageProps) {
+export function AppsSettingsPage({ onBack, onBackLevel }: AppsSettingsPageProps) {
   const settingsStyles = useSettingsStyles();
   const styles = useStyles();
   const { colors, scheme } = useTheme();
   const theme = scheme;
   const { t } = useTranslation();
   const remote = useRemoteControls();
+  const { listApps, openApp: openRemoteApp, requestAppHttp } = remote;
   const [snapshot, setSnapshot] = useState<RemoteAppSnapshot | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -64,7 +67,7 @@ export function AppsSettingsPage({ onBackLevel }: AppsSettingsPageProps) {
     setLoading(true);
     setError(null);
     try {
-      const next = await remote.listApps();
+      const next = await listApps();
       if (!aliveRef.current) return;
       setSnapshot(next);
       setError(next.error ?? null);
@@ -76,7 +79,7 @@ export function AppsSettingsPage({ onBackLevel }: AppsSettingsPageProps) {
     finally {
       if (aliveRef.current) setLoading(false);
     }
-  }, [remote]);
+  }, [listApps]);
 
   useEffect(() => {
     // Loading/error state belongs to this asynchronous desktop read lifecycle.
@@ -94,7 +97,7 @@ export function AppsSettingsPage({ onBackLevel }: AppsSettingsPageProps) {
     setOpening(true);
     setLoaded(false);
     tokenRef.current = "";
-    remote.openApp(openApp.id, scheme)
+    openRemoteApp(openApp.id, scheme)
       .then((next) => {
         if (!alive) return;
         tokenRef.current = next.token;
@@ -108,7 +111,7 @@ export function AppsSettingsPage({ onBackLevel }: AppsSettingsPageProps) {
         if (alive) setOpening(false);
       });
     return () => { alive = false; };
-  }, [openApp, remote, scheme, bundleNonce]);
+  }, [openApp, openRemoteApp, scheme, bundleNonce]);
 
   const leaveApp = useCallback(() => {
     setOpenApp(null);
@@ -148,7 +151,7 @@ export function AppsSettingsPage({ onBackLevel }: AppsSettingsPageProps) {
     if (renewingRef.current || now - lastRenewRef.current < 5000) return;
     renewingRef.current = true;
     lastRenewRef.current = now;
-    remote.openApp(openApp.id, scheme)
+    openRemoteApp(openApp.id, scheme)
       .then((next) => {
         if (!aliveRef.current) return;
         tokenRef.current = next.token;
@@ -159,7 +162,7 @@ export function AppsSettingsPage({ onBackLevel }: AppsSettingsPageProps) {
       })
       .catch(() => {})
       .finally(() => { renewingRef.current = false; });
-  }, [openApp, remote, scheme]);
+  }, [openApp, openRemoteApp, scheme]);
 
   const onMessage = useCallback((event: WebViewMessageEvent) => {
     if (!openApp) return;
@@ -195,7 +198,7 @@ export function AppsSettingsPage({ onBackLevel }: AppsSettingsPageProps) {
       ...(typeof raw.body === "string" ? { body: raw.body } : {}),
     };
     const settle = (script: string) => webRef.current?.injectJavaScript(`${script} true;`);
-    remote.requestAppHttp(openApp.id, tokenRef.current, request)
+    requestAppHttp(openApp.id, tokenRef.current, request)
       .then((response: RemoteAppHttpResponse) => {
         settle(`window.__futureRemoteApp && window.__futureRemoteApp.resolve(${js(requestId)}, ${js(response)});`);
       })
@@ -203,8 +206,17 @@ export function AppsSettingsPage({ onBackLevel }: AppsSettingsPageProps) {
         const message = caught instanceof Error ? caught.message : String(caught);
         settle(`window.__futureRemoteApp && window.__futureRemoteApp.reject(${js(requestId)}, ${js(message)});`);
       });
-  }, [openApp, remote, renewToken]);
+  }, [openApp, requestAppHttp, renewToken]);
 
+  const html = bundle?.html;
+  const appId = openApp?.id;
+  // A stable source object: WebView re-renders whenever the desktop context
+  // updates, and a fresh literal every render reloads the page underneath the
+  // reader.
+  const source = useMemo(
+    () => (html && appId ? { html, baseUrl: `http://future-app.local/a/${appId}/` } : null),
+    [appId, html],
+  );
   const apps = snapshot?.apps ?? [];
 
   if (openApp) {
@@ -245,11 +257,11 @@ export function AppsSettingsPage({ onBackLevel }: AppsSettingsPageProps) {
               <Text style={styles.loadingText}>{t("desktopSettings.appsLoading")}</Text>
             </View>
           : null}
-        {!openError && bundle
+        {!openError && bundle && source
           ? <WebView<object>
               key={`${openApp.id}:${bundleNonce}`}
               ref={webRef}
-              source={{ html: bundle.html, baseUrl: `http://future-app.local/a/${openApp.id}/` }}
+              source={source}
               originWhitelist={["*"]}
               javaScriptEnabled
               domStorageEnabled
@@ -264,7 +276,16 @@ export function AppsSettingsPage({ onBackLevel }: AppsSettingsPageProps) {
 
   return <ScrollView contentContainerStyle={settingsStyles.content}>
     <View style={styles.introRow}>
-      <Text style={settingsStyles.description}>{t("desktopSettings.appsHint")}</Text>
+      <Pressable
+        accessibilityLabel={t("common.back")}
+        accessibilityRole="button"
+        hitSlop={8}
+        onPress={onBack}
+        style={({ pressed }) => [styles.iconButton, pressed && styles.pressed]}
+      >
+        <ArrowLeft size={20} color={colors.ink} />
+      </Pressable>
+      <Text style={[settingsStyles.description, styles.introText]}>{t("desktopSettings.appsHint")}</Text>
       <Button compact label={t("desktopSettings.refresh")} loading={loading} onPress={() => setReloadKey(value => value + 1)} variant="secondary" />
     </View>
     {error
@@ -305,6 +326,7 @@ export function AppsSettingsPage({ onBackLevel }: AppsSettingsPageProps) {
 
 const useStyles = createThemedStyles(theme => StyleSheet.create({
   introRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: spacing.md },
+  introText: { flex: 1, minWidth: 0 },
   errorBox: { gap: spacing.sm, padding: spacing.md, borderWidth: 1, borderColor: theme.colors.dangerLine, borderRadius: radius.lg, backgroundColor: theme.colors.dangerSoft },
   card: {
     padding: spacing.md,

@@ -328,7 +328,7 @@ export function SettingsScreen({ deviceId, onClose, onCheckUpdate, checkingUpdat
           : null;
       case "apps":
         return remote.desktopOnline && appsSupported
-          ? <AppsSettingsPage onBackLevel={registerPageBack} />
+          ? <AppsSettingsPage onBack={goBack} onBackLevel={registerPageBack} />
           : null;
       case "language":
         return <ScrollView contentContainerStyle={settingsStyles.content}>
@@ -531,6 +531,10 @@ export function SettingsScreen({ deviceId, onClose, onCheckUpdate, checkingUpdat
   const bottomInset = Platform.OS === "android" && keyboardHeight > 0
     ? keyboardHeight
     : insets.bottom;
+  // The apps page draws its own back arrow and keeps the full height for the
+  // app or the list, instead of repeating the settings title and desktop
+  // banner above them.
+  const appsOwnHeader = page.name === "apps" && remote.desktopOnline && appsSupported;
   return <KeyboardAvoidingView
     behavior={Platform.OS === "ios" ? "padding" : undefined}
     onAccessibilityEscape={goBack}
@@ -540,17 +544,19 @@ export function SettingsScreen({ deviceId, onClose, onCheckUpdate, checkingUpdat
     style={[settingsStyles.page, { paddingTop: insets.top, paddingBottom: bottomInset }]}
   >
     <View style={styles.column}>
-    <View style={styles.header}>
-      <Pressable accessibilityLabel={t("common.back")} accessibilityRole="button"
-        onPress={goBack}
-        style={({ pressed }) => [styles.headerButton, pressed && styles.pressed]}>
-        <ArrowLeft size={22} color={colors.ink} />
-      </Pressable>
-      <Text accessibilityRole="header" numberOfLines={1} style={styles.title}>{page.name === "home"
-        ? deviceMode ? deviceName : t("sessions.settings")
-        : t(`desktopSettings.${page.name}`)}</Text>
-    </View>
-    {deviceMode && DEVICE_LEVELS.has(page.name) ? <View style={styles.deviceScope}>
+    {appsOwnHeader
+      ? null
+      : <View style={styles.header}>
+        <Pressable accessibilityLabel={t("common.back")} accessibilityRole="button"
+          onPress={goBack}
+          style={({ pressed }) => [styles.headerButton, pressed && styles.pressed]}>
+          <ArrowLeft size={22} color={colors.ink} />
+        </Pressable>
+        <Text accessibilityRole="header" numberOfLines={1} style={styles.title}>{page.name === "home"
+          ? deviceMode ? deviceName : t("sessions.settings")
+          : t(`desktopSettings.${page.name}`)}</Text>
+      </View>}
+    {deviceMode && DEVICE_LEVELS.has(page.name) && !appsOwnHeader ? <View style={styles.deviceScope}>
       {/* The machine's own mark, as the device list and the session list draw
           it: these pages write to it, and it is the one place the user's icon
           for it should be recognisable. */}

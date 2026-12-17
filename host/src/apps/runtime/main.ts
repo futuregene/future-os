@@ -1187,10 +1187,12 @@ function remoteBridgeScript(appId: string, token: string, theme: string): string
   function bytesToBase64(bytes) {
     var bin = "";
     for (var i = 0; i < bytes.length; i += 1) bin += String.fromCharCode(bytes[i]);
-    return btoa(bin);
+    return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
   }
   function base64ToBytes(value) {
-    var bin = atob(value || "");
+    var normalized = String(value || "").replace(/-/g, "+").replace(/_/g, "/");
+    while (normalized.length % 4 !== 0) normalized += "=";
+    var bin = atob(normalized);
     var out = new Uint8Array(bin.length);
     for (var i = 0; i < bin.length; i += 1) out[i] = bin.charCodeAt(i);
     return out;
