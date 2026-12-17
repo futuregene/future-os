@@ -267,14 +267,14 @@ describe("activity rail nav configuration", () => {
   const configured = [
     { id: "remote", visible: true },
     { id: "tasks", visible: false },
-    { id: "panels", visible: true },
+    { id: "apps", visible: true },
     { id: "models", visible: true },
     { id: "skills", visible: false },
   ];
 
   it("draws only the entries switched on, in the stored order, with New Chat still first", () => {
     localStorage.setItem("future.activityRail.nav", JSON.stringify(configured));
-    const view = mount(<ActivityRail {...props([thread("root")])} panelsEnabled />);
+    const view = mount(<ActivityRail {...props([thread("root")])} appsEnabled />);
     const nav = view.container.querySelector("[data-testid='rail-nav']")!;
     const labels = [...nav.querySelectorAll<HTMLButtonElement>("button")]
       .map(button => (button.textContent ?? "").trim())
@@ -287,7 +287,7 @@ describe("activity rail nav configuration", () => {
 
   it("keeps the stored order and visibility on the collapsed rail too", () => {
     localStorage.setItem("future.activityRail.nav", JSON.stringify(configured));
-    const view = mount(<ActivityRail {...props([thread("root")], { expanded: false })} panelsEnabled />);
+    const view = mount(<ActivityRail {...props([thread("root")], { expanded: false })} appsEnabled />);
     const labelOrders = ["New chat", "Remote", "Apps", "Models", "Workspace", "Chat"];
     const buttons = labelOrders.map(label => view.container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`));
     expect(buttons.every(Boolean)).toBe(true);

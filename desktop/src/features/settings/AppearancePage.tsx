@@ -126,7 +126,7 @@ export function AppearancePage({ bellOnComplete, onToggleBellOnComplete }: {
             return (
               <SettingsRow
                 key={entry.id}
-                description={entry.id === "panels" ? t("railNav.panelsRequires") : undefined}
+                description={entry.id === "apps" ? t("railNav.appsRequires") : undefined}
                 title={label}
               >
                 <div className="flex items-center gap-1">

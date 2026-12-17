@@ -3,7 +3,7 @@
 //! Two things an app command owes its caller: a URL it printed must still
 //! answer once the command has returned (`future app open` starts a shared
 //! service that outlives it), and `check` must look at every id it was given.
-//! Both cases spawn `future` against an isolated home, because the panel
+//! Both cases spawn `future` against an isolated home, because the app
 //! service is a real child process and its `~/.future/apps/.state/` record is
 //! the last thing a test should be able to write into a developer's own home.
 
@@ -24,10 +24,8 @@ impl Home {
             .duration_since(UNIX_EPOCH)
             .expect("system clock after the epoch")
             .as_nanos();
-        let dir = std::env::temp_dir().join(format!(
-            "future-panel-{name}-{}-{stamp}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("future-app-{name}-{}-{stamp}", std::process::id()));
         std::fs::create_dir_all(dir.join(".future").join("apps"))
             .expect("create isolated FutureOS home");
         Self { dir }
@@ -56,7 +54,7 @@ impl Drop for Home {
 /// Run the real `future` binary with every FutureOS path pointing at `home`.
 ///
 /// `FUTURE_HOME` outranks the user home, so redirecting `HOME` alone would
-/// leave the panel root — and this test's state file — in the developer's real
+/// leave the app root — and this test's state file — in the developer's real
 /// `~/.future`. The endpoint variables are cleared for the same reason the
 /// binary's own tests clear them: this instance must not attach to a running
 /// Agent.
@@ -88,7 +86,7 @@ fn wait_until(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
     done()
 }
 
-/// The pid the panel state file records, if it still records one.
+/// The pid the app state file records, if it still records one.
 fn state_pid(state: &Path) -> Option<u32> {
     let raw = std::fs::read_to_string(state).ok()?;
     let value: serde_json::Value = serde_json::from_str(&raw).ok()?;
@@ -112,7 +110,7 @@ fn terminate(pid: u32) {
         .status();
 }
 
-/// The panel service `future app open` started, stopped when the case ends.
+/// The app service `future app open` started, stopped when the case ends.
 struct Service {
     pid: u32,
     state: PathBuf,
@@ -135,19 +133,19 @@ impl Drop for Service {
 }
 
 /// The address `future app open` printed: `/a/<id>/` on a loopback port.
-struct PanelUrl {
+struct AppUrl {
     port: u16,
     path: String,
 }
 
-impl PanelUrl {
+impl AppUrl {
     fn parse(url: &str) -> Self {
         let rest = url
             .strip_prefix("http://")
             .unwrap_or_else(|| panic!("not a loopback URL: {url:?}"));
         let (authority, tail) = rest
             .split_once('/')
-            .unwrap_or_else(|| panic!("no panel path in {url:?}"));
+            .unwrap_or_else(|| panic!("no app path in {url:?}"));
         let port = authority
             .rsplit(':')
             .next()
@@ -193,7 +191,7 @@ fn a_printed_url_answers_after_the_command_that_printed_it_is_gone() {
     let home = Home::new("open-url");
     let (_, doctor, _) = future(home.path(), &["app", "doctor", "--json"]);
     if doctor.contains("\"interpreter\": null") {
-        eprintln!("skipping: no Node.js 22.6+ or Bun found, so no panel host can start");
+        eprintln!("skipping: no Node.js 22.6+ or Bun found, so no app host can start");
         return;
     }
 
@@ -203,12 +201,12 @@ fn a_printed_url_answers_after_the_command_that_printed_it_is_gone() {
     let (code, url, stderr) = future(home.path(), &["app", "open", "demo"]);
     assert_eq!(code, Some(0), "app open failed: {stderr}");
     let url = url.trim().to_string();
-    let panel = PanelUrl::parse(&url);
+    let app = AppUrl::parse(&url);
 
     // `future app open` has returned: this is what the browser it pointed at
     // finds.
     assert!(
-        panel.reachable(),
+        app.reachable(),
         "the URL {url:?} does not answer once `future app open` exited"
     );
 
@@ -223,7 +221,7 @@ fn a_printed_url_answers_after_the_command_that_printed_it_is_gone() {
 
     let pid = state_pid(&home.state()).unwrap_or_else(|| {
         panic!(
-            "no service pid recorded in {} after `panel open`",
+            "no service pid recorded in {} after `app open`",
             home.state().display()
         )
     });
@@ -246,7 +244,7 @@ fn a_printed_url_answers_after_the_command_that_printed_it_is_gone() {
     }
     assert!(
         !home.state().exists(),
-        "a closed panel service left {} behind",
+        "a closed app service left {} behind",
         home.state().display()
     );
 }
@@ -261,7 +259,7 @@ fn check_reports_every_id_it_was_given() {
         future(home.path(), &["app", "check", "ghost-alpha", "ghost-beta"]);
 
     // Neither app exists, so both are failures — and neither needs a running
-    // service, which keeps this case independent of the panel runtime.
+    // service, which keeps this case independent of the app runtime.
     assert_eq!(
         code,
         Some(1),

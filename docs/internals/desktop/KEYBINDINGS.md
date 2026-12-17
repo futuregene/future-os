@@ -161,7 +161,7 @@ allowed to sit on a key the global keymap already uses. `scopes.ts` is that.
 | `vibeGrid` | the grid has the keyboard (no cell zoomed) | the direction keys, `↩`, `1`–`9` |
 | `vibeZoom` | one cell fills the screen | `Esc` back out, the block cursor, the side panel's two keys |
 | `vibeInput` | the input layer: the caret is in a dictation editor | `Esc` back and the menu — the one layer that runs **over** an editor. Sending is **not** here: see below |
-| `panelView` | the Panels section is on screen | `←`/`→` walk the cards or switch panels, `↩` opens the selected card, `Esc` steps back, `f` toggles full screen |
+| `appView` | the Apps section is on screen | `←`/`→` walk the cards or switch apps, `↩` opens the selected card, `Esc` steps back, `f` toggles full screen |
 
 Resolution is **innermost scope first**, then outwards, then `global`. So:
 
@@ -250,18 +250,18 @@ design revision is worth recording here: that proposal reused `mod+alt+↓/↑` 
 since moved to `mod+[` / `mod+]`, so the panel reuses those — the panel's "next"
 and the rail's "next" are the same command on the same key.
 
-### The Panels section
+### The Apps section
 
-The Panels section (`panelView`) takes the bare keys while it is on screen, and
+The Apps section (`appView`) takes the bare keys while it is on screen, and
 only while it is on screen: `←`/`→` walk the cards in the list (or switch
-panels while one is open), `↩` opens the selected card, `Esc` steps back one
+apps while one is open), `↩` opens the selected card, `Esc` steps back one
 layer at a time — full screen, then the modify box, then the list — and `f`
-toggles the panel's full screen. The card grid starts with the first card
+toggles the app's full screen. The card grid starts with the first card
 selected, so the arrows and `↩` work without clicking anything first. Every key
-stays with the search field or any focused control; while a panel's frame has
+stays with the search field or any focused control; while an app's frame has
 focus its injected runtime forwards the key to the app, and the dispatcher
 answers it as if it had been pressed in the app window. The keys are rebindable
-like any other and listed in Settings → Keyboard shortcuts under **Panels page**
+like any other and listed in Settings → Keyboard shortcuts under **Apps page**
 (closed by default, like the other mode sections).
 
 ## Finding a key: the palette and the cheat sheet

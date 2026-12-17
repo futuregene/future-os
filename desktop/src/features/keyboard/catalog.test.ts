@@ -52,19 +52,19 @@ describe("command catalog", () => {
     }
   });
 
-  it("scopes the panel's bare keys and nothing else", () => {
+  it("scopes the app view's bare keys and nothing else", () => {
     // Bare keys belong to a mode, never to the global keymap: the Vibe panel's
-    // grid and the Panels section's cards are the two places that take them.
+    // grid and the Apps section's cards are the two places that take them.
     const bare = COMMANDS
       .filter(spec => defaultBindingTexts(spec).every(text => !/mod|ctrl|alt/.test(text)))
       .map(spec => spec.id)
       .sort();
     expect(bare).toEqual([
-      "panels.back",
-      "panels.fullscreen",
-      "panels.next",
-      "panels.open",
-      "panels.previous",
+      "apps.back",
+      "apps.fullscreen",
+      "apps.next",
+      "apps.open",
+      "apps.previous",
       "vibe.back",
       "vibe.cell",
       "vibe.close",
@@ -128,10 +128,10 @@ describe("command catalog", () => {
 
   it("repeats only the commands that walk a list", () => {
     expect(COMMANDS.filter(spec => spec.repeat).map(spec => spec.id).sort()).toEqual([
+      "apps.next",
+      "apps.previous",
       "group.next",
       "group.previous",
-      "panels.next",
-      "panels.previous",
       "rail.device.next",
       "thread.next",
       "thread.previous",

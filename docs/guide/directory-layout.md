@@ -263,26 +263,26 @@ pairing instead of minting a new invitation. An explicit unpair removes both.
 
 ## `~/.future/apps/` — local apps
 
-Owned by `future-host`'s panel supervisor (`host/src/panels/`) and the single
-TypeScript service it starts (see [apps](panels.md)). One directory per app,
+Owned by `future-host`'s app supervisor (`host/src/apps/`) and the single
+TypeScript service it starts (see [apps](apps.md)). One directory per app,
 plus the service's own scratch space:
 
 - `<id>/app.json` — the manifest: `id` (must equal the directory name),
   `title`, `description`, `icon`, `entry`, optional `backend`, `createdAt`,
   `version`.
-- `<id>/index.html`, assets — the panel's page. Every URL is relative because the
+- `<id>/index.html`, assets — the app's page. Every URL is relative because the
   page is served at `/a/<id>/`.
 - `<id>/server.ts` — optional backend, copied nowhere: it is imported in place
   and reloaded when its mtime changes.
 - `<id>/data/` — the app's own files. Removed with `future app rm <id> --yes`.
 - `apps.json` — desktop state: pinned ids and last-opened times. Only UI state;
-  which panels exist is always the directory scan.
+  which apps exist is always the directory scan.
 - `.runtime/<version>/` — the service and its `package.json`, extracted from the
   binary on first use. Not user-editable; an upgrade writes a new version dir.
 - `.state/server.json` — pid, port and control token of the running service, so a
   second client reuses it instead of starting a second one.
 - `logs/app-host.log` — the service's stdout and stderr, rotated at 5 MB.
-- `package.json` — `{"type":"module"}`, so Node treats every panel's `.ts` file as
+- `package.json` — `{"type":"module"}`, so Node treats every app's `.ts` file as
   an ES module.
 
 ## `~/.future/run/` — transient runtime state
