@@ -337,17 +337,24 @@ fn computer_handler(args: Value) -> Pin<Box<dyn Future<Output = Result<String>> 
             return Err(anyhow!("Computer Use is unavailable in this build."));
         }
         let (action, request) = parse_action(&args)?;
-        // Accessibility actions return text (tree/invoke, and an AX-only batch
-        // refreshes the tree) and deliberately do not capture a screenshot:
-        // they are the cheap background path. Pixel actions refresh a fresh
-        // frame for the next model request.
-        let refreshes = match action.as_str() {
-            "screenshot" | "zoom" | "tree" | "invoke" | "select" | "type" | "key" => false,
-            "batch" => !request
-                .get("refreshTree")
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
-            _ => true,
+        // Accessibility actions return text (tree/invoke/select, and an
+        // AX-only batch refreshes the tree) and deliberately do not capture a
+        // screenshot: they are the cheap background path. Only macOS has an AX
+        // tree; the native Windows/Linux/Android helpers observe via screenshots.
+        let refreshes = if cfg!(target_os = "macos") {
+            match action.as_str() {
+                "screenshot" | "zoom" | "tree" | "invoke" | "select" | "type" | "key" => false,
+                "batch" => !request
+                    .get("refreshTree")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                _ => true,
+            }
+        } else {
+            !matches!(
+                action.as_str(),
+                "screenshot" | "zoom" | "tree" | "invoke" | "select"
+            )
         };
         // Helper IPC and image capture are blocking; keep them off the async
         // worker threads so one action does not stall unrelated tasks.
@@ -461,11 +468,11 @@ fn computer_handler(args: Value) -> Pin<Box<dyn Future<Output = Result<String>> 
 pub fn computer_tool() -> AgentTool {
     make_tool(
         "computer",
-        "See the screen and control desktop apps on this computer. On macOS, prefer the accessibility path for standard controls: action=tree (optionally with app; includeScreenshot=true also attaches that app's window screenshot to the same call) returns the app's accessibility tree with element ids (if no actionable controls exist, a window screenshot is attached automatically), action=invoke (or a batch of invokes) presses a control by id, and action=select selects a row/cell/list item (for file lists, then use a directed key such as return or cmd+o). All of those run in the background without moving the pointer or stealing focus. Pixel actions (screenshot, zoom, click, double_click, right_click, drag, type, key, scroll, wait) work from the latest screenshot; x/y coordinates are always integer pixels in that image (origin top-left), never normalized and never screen points. click/type/key/drag/scroll are app/window-directed by default: they target the observed app even when another app is frontmost (pass app or input=\"system\" to override). action=screenshot with app captures just that app's window at native resolution. type and key return a refreshed accessibility tree (no screenshot) so text/value changes can be verified cheaply. Use action=batch with an `actions` array to run several deterministic actions in ONE call and one model turn; a batch of only AX-like items (invoke, select, type, key, wait) returns a refreshed tree (no screenshot), while a batch with pixel actions returns one fresh screenshot after the whole batch (observe=ax or screenshot overrides). Verify from the returned tree or screenshot before deciding the next step.",
+        "See the screen and control desktop apps on this computer. On macOS, prefer the accessibility path for standard controls: action=tree (optionally with app; includeScreenshot=true also attaches that app's window screenshot to the same call) returns the app's accessibility tree with element ids (if no actionable controls exist, a window screenshot is attached automatically), action=invoke (or a batch of invokes) presses a control by id, and action=select selects a row/cell/list item (for file lists, then use a directed key such as return or cmd+o). All of those run in the background without moving the pointer or stealing focus. Pixel actions (screenshot, zoom, click, double_click, right_click, drag, type, key, scroll, wait) work from the latest screenshot; x/y coordinates are always integer pixels in that image (origin top-left), never normalized and never screen points. click/type/key/drag/scroll are app/window-directed by default: they target the observed app even when another app is frontmost (pass app or input=\"system\" to override). action=screenshot with app captures just that app's window at native resolution. type and key on macOS return a refreshed accessibility tree (no screenshot) so text/value changes can be verified cheaply. Use action=batch with an `actions` array to run several deterministic actions in ONE call and one model turn; on macOS a batch of only AX-like items (invoke, select, type, key, wait) returns a refreshed tree (no screenshot), while a batch with pixel actions returns one fresh screenshot after the whole batch (observe=ax or screenshot overrides); other platforms always refresh via screenshot. Verify from the returned tree or screenshot before deciding the next step.",
         computer_schema(),
         computer_handler,
         vec![
-            "Prefer accessibility over pixels when it works: call action=\"tree\" (pass app when the target is not frontmost) to list controls with element ids, then action=\"invoke\" with an id (or action=\"select\" for a selectable row such as a Finder file row), or one action=\"batch\" of ids. A batch of only invoke/select/type/key/wait items returns a refreshed accessibility tree instead of a screenshot: use that text to verify the change, and skip an extra screenshot when the tree already shows the result. type/key also return a refreshed tree; do not call screenshot just to confirm text already visible there. Accessibility actions run in the background without moving the pointer or relying on focus. If a control is not in the tree, has no action, is custom-drawn, or you need to see layout/visual state (bold, color, image, canvas), fall back to screenshot (prefer action=\"screenshot\" with app for one window) + click, or use observe=\"screenshot\" / includeScreenshot=true.",
+            "Prefer accessibility over pixels when it works: call action=\"tree\" (pass app when the target is not frontmost) to list controls with element ids, then action=\"invoke\" with an id (or action=\"select\" for a selectable row such as a Finder file row), or one action=\"batch\" of ids. On macOS, a batch of only invoke/select/type/key/wait items returns a refreshed accessibility tree instead of a screenshot: use that text to verify the change, and skip an extra screenshot when the tree already shows the result. On macOS type/key also return a refreshed tree; do not call screenshot just to confirm text already visible there. Accessibility actions run in the background without moving the pointer or relying on focus. If a control is not in the tree, has no action, is custom-drawn, or you need to see layout/visual state (bold, color, image, canvas), fall back to screenshot (prefer action=\"screenshot\" with app for one window) + click, or use observe=\"screenshot\" / includeScreenshot=true.",
             "Keyboard and pointer input is app/window-directed by default: pass app (or rely on the app from the latest tree/screenshot) and it reaches that app even when another app is frontmost. Use input=\"system\" only when a directed event is ignored or a system-level gesture is needed.",
             "Finder file lists have selectable rows and textfields but rows do not advertise AXPress: action=\"select\" the row id, then action=\"key\" with return or cmd+o (app-directed) opens it. Rename with select/field id or directed cmd+a + type while the row is selected.",
             "All coordinates for the computer tool are integer pixels in the latest screenshot it returned; never normalize to 0–1 or convert to screen points yourself.",
