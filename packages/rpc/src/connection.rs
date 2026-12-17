@@ -129,7 +129,10 @@ impl fmt::Display for ConnectionError {
             ),
             Self::Incompatible { reason, .. } => write!(
                 f,
-                "Incompatible Future Agent: {reason}; local startup is forbidden"
+                "Incompatible Future Agent: {reason}; local startup is forbidden. \
+                 Restart the running Agent and retry: `future init --restart-agent` \
+                 restarts a local Agent, or restart `future host` / the FutureOS app \
+                 (for a remote Agent, restart it on its host)"
             ),
             Self::InstanceChanged => f.write_str(
                 "Agent instance changed; reconnect and verify readiness before sending commands",
@@ -359,6 +362,17 @@ fn connection_status(error: ConnectionError) -> tonic::Status {
             tonic::Status::failed_precondition(error.to_string())
         }
         _ => tonic::Status::unavailable(error.to_string()),
+    }
+}
+
+/// Whether `configured` names an endpoint on this machine: automatic discovery
+/// (local IPC or advertised loopback) or an explicit loopback TCP address.
+/// A non-loopback endpoint belongs to another host and is never restarted here.
+pub fn is_local_endpoint(configured: &str) -> bool {
+    match transport::explicit_tcp_addr(Some(configured)) {
+        None => true,
+        Some(addr) => transport::parse_bind_addr(addr.strip_prefix("http://").unwrap_or(addr))
+            .is_ok_and(|addr| addr.ip().is_loopback()),
     }
 }
 

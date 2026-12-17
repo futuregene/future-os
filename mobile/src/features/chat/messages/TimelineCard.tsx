@@ -75,12 +75,14 @@ function TimelineCardView({
   const [processLoading, setProcessLoading] = useState(false);
   const historyFold = item.kind === "message" && item.role === "assistant" ? item.historyFold : undefined;
   const assistantMessage = item.kind === "message" && item.role === "assistant";
-  const streamingMessage = item.kind === "message" && item.streaming === true;
+  // A server-folded reply keeps its summary reachable while the run is still
+  // streaming: the bounded first paint carries only the tail, so the record's
+  // fold is the only place the earlier calls and reasoning can be loaded from.
   const foldSummary = useMemo(
-    () => assistantMessage && historyFold?.hasProcess && !streamingMessage
+    () => assistantMessage && historyFold?.hasProcess
       ? { toolCalls: historyFold.toolCalls, thinking: historyFold.thinking }
       : undefined,
-    [assistantMessage, historyFold, streamingMessage],
+    [assistantMessage, historyFold],
   );
   const loadProcess = useMemo(() => {
     if (!foldSummary || !historyFold || !onResolveProcess) return undefined;

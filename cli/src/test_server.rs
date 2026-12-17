@@ -62,6 +62,10 @@ pub struct MockAgent {
     pub stream_status_error: Option<tonic::Status>,
     /// Every command received, in arrival order.
     pub seen: Arc<Mutex<Vec<RpcCommand>>>,
+    /// Readiness version answered by this mock; `None` follows the client's
+    /// expected version. A test pins an old version to simulate a stale Agent,
+    /// then updates it to simulate the replacement Agent coming up.
+    pub readiness_version: Option<Arc<Mutex<String>>>,
 }
 
 impl MockAgent {
@@ -82,6 +86,14 @@ impl MockAgent {
             .cloned()
             .collect()
     }
+
+    /// Pin the readiness version this mock reports and return the shared slot a
+    /// recovery hook can update to simulate restarting into a compatible Agent.
+    pub fn pin_readiness_version(&mut self, version: &str) -> Arc<Mutex<String>> {
+        let slot = Arc::new(Mutex::new(version.to_string()));
+        self.readiness_version = Some(slot.clone());
+        slot
+    }
 }
 
 #[tonic::async_trait]
@@ -92,9 +104,14 @@ impl FutureAgent for MockAgent {
     ) -> Result<tonic::Response<RpcResponse>, tonic::Status> {
         let cmd = request.into_inner();
         if cmd.r#type == "get_agent_readiness" {
+            let version = self
+                .readiness_version
+                .as_ref()
+                .map(|slot| slot.lock().expect("readiness version").clone())
+                .unwrap_or_else(|| future_rpc::connection::EXPECTED_AGENT_VERSION.to_string());
             return Ok(tonic::Response::new(future_rpc::proto::RpcResponse {
                 id: cmd.id, r#type: "response".into(), command: "get_agent_readiness".into(), success: true,
-                data: serde_json::json!({"version": future_rpc::connection::EXPECTED_AGENT_VERSION, "agentInstanceId":"mock-agent", "protocolVersion": future_rpc::connection::AGENT_PROTOCOL_VERSION, "dataRootId":"0".repeat(64), "storageSchemaVersion": future_rpc::connection::AGENT_STORAGE_SCHEMA_VERSION}).to_string(),
+                data: serde_json::json!({"version": version, "agentInstanceId":"mock-agent", "protocolVersion": future_rpc::connection::AGENT_PROTOCOL_VERSION, "dataRootId":"0".repeat(64), "storageSchemaVersion": future_rpc::connection::AGENT_STORAGE_SCHEMA_VERSION}).to_string(),
                 ..Default::default()
             }));
         }

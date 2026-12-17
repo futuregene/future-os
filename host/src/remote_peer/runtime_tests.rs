@@ -1983,16 +1983,18 @@ async fn a_stream_ends_when_the_socket_closes() {
 /// Only the declared expiry moves: the JWT on disk is the one the live socket is
 /// authorized by, which is exactly the state the runtime has to detect —
 /// `needs_refresh` reads this field, and the socket keeps the grant it was
-/// opened with.
-fn lapse_stored_grant(desktop_id: &str) {
+/// opened with. The expiry is inside the live 240 s rotation window but outside
+/// the 60 s connect-time refresh margin, so a worker that only reconnected would
+/// rebuild the socket on the same grant and pass without renewing anything.
+fn enter_rotation_window(desktop_id: &str) {
     let mut book = creds::load().expect("read the peer book");
     let record = book
         .peers
         .iter_mut()
         .find(|peer| peer.creds.desktop_id == desktop_id)
         .expect("the fixture is paired");
-    record.creds.jwt_expires_at = crate::remote::test_support::now_secs() - 1;
-    creds::upsert(record.creds.clone()).expect("store the lapsed grant");
+    record.creds.jwt_expires_at = crate::remote::test_support::now_secs() + 120;
+    creds::upsert(record.creds.clone()).expect("store the rotating grant");
 }
 
 /// A grant the relay refuses must end its generation, not be retried forever.
@@ -2218,9 +2220,9 @@ async fn a_live_generation_rotates_its_grant_before_it_lapses() {
         }),
     );
 
-    // The grant enters the refresh window: this is the quantity the runtime
+    // The grant enters the rotation window: this is the quantity the runtime
     // decides on, not elapsed time.
-    lapse_stored_grant(&desktop_id);
+    enter_rotation_window(&desktop_id);
 
     wait_for(
         "no replacement generation presented the renewed grant",

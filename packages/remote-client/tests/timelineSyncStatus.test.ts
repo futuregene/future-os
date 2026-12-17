@@ -176,6 +176,54 @@ test("a bounded first paint that starts inside a long active run syncs instead o
   } finally { engine.clear(); }
 });
 
+test("an empty bounded first paint advances the cursor to its watermark", async () => {
+  const onSyncStatus = jest.fn();
+  const bounded: ReplayResult = {
+    events: [],
+    watermark: 100,
+    startIdx: 90,
+    rawEvents: 11,
+    completePrefix: false,
+  };
+  const engine = new SyncEngine({
+    requestGetState: async () => ({ activeRun: { runId: "r" } }),
+    requestHistory: async () => history,
+    fetchReplay: async () => bounded,
+    onSyncStatus,
+  });
+  try {
+    await engine.open("s");
+    await jest.advanceTimersByTimeAsync(0);
+    expect(onSyncStatus).toHaveBeenLastCalledWith("s", "idle");
+    expect(engine.cursorFor("s").get("r")).toEqual({ highWater: 100, prefixComplete: false });
+  } finally { engine.clear(); }
+});
+
+test("a trimmed bounded first paint advances past its surviving trailing events to the watermark", async () => {
+  const onSyncStatus = jest.fn();
+  const bounded: ReplayResult = {
+    events: [
+      { type: "text_chunk", runId: "r", idx: 100, data: JSON.stringify({ text: "latest" }) },
+    ],
+    watermark: 105,
+    startIdx: 100,
+    rawEvents: 6,
+    completePrefix: false,
+  };
+  const engine = new SyncEngine({
+    requestGetState: async () => ({ activeRun: { runId: "r" } }),
+    requestHistory: async () => history,
+    fetchReplay: async () => bounded,
+    onSyncStatus,
+  });
+  try {
+    await engine.open("s");
+    await jest.advanceTimersByTimeAsync(0);
+    expect(onSyncStatus).toHaveBeenLastCalledWith("s", "idle");
+    expect(engine.cursorFor("s").get("r")).toEqual({ highWater: 105, prefixComplete: false });
+  } finally { engine.clear(); }
+});
+
 test("a bounded first paint merges with the durable reply head without duplicating overlap", async () => {
   const onSyncStatus = jest.fn();
   const withHead = timelineFromEntries([

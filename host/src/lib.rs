@@ -65,6 +65,7 @@ pub mod agent_commands;
 pub mod request_scope;
 
 pub mod agent_client;
+pub mod agent_recovery;
 
 pub mod files;
 

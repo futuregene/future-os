@@ -165,6 +165,116 @@ mod tests {
     }
 
     #[test]
+    fn listing_400_sessions_does_not_scan_unrelated_content_references() {
+        const SESSIONS: usize = 405;
+        const EXTRA_REFS_PER_SESSION: i64 = 7_000;
+        let dir = tempfile::tempdir().unwrap();
+        let manager = Manager::new(dir.path().join("sessions"));
+        let store = manager.storage().unwrap();
+        store
+            .db
+            .call(|db| {
+                // Fixture bulk load only: skip the body index and FK probes that
+                // listing never consults, so setup stays quick in debug builds.
+                db.execute_batch("PRAGMA foreign_keys=OFF; DROP INDEX IF EXISTS content_references_body;")?;
+                let tx = db.transaction()?;
+                tx.execute(
+                    "INSERT INTO content_objects(id,byte_length,sealed) VALUES (1,10,0)",
+                    [],
+                )?;
+                {
+                    let mut session = tx.prepare(
+                        "INSERT INTO sessions(id,revision,created_at_ms,updated_at_ms,current_metadata_json) \
+                         VALUES (?1,1,1767225600000,1767225600000,'{\"cwd\":\"/bulk\",\"model\":\"mock\"}')",
+                    )?;
+                    let mut format = tx.prepare(
+                        "INSERT INTO session_formats(session_id,format) VALUES (?1,2)",
+                    )?;
+                    let mut entry = tx.prepare(
+                        "INSERT INTO entries(session_id,position,entry_id,entry_type,role,timestamp_ms,metadata_json,content_json) \
+                         VALUES (?1,?2,?3,?4,?5,1767225600000,'{}',?6)",
+                    )?;
+                    let mut reference = tx.prepare(
+                        "INSERT INTO content_references(session_id,owner_kind,owner_id,field,encoding,content_id,byte_offset,byte_length) \
+                         VALUES (?1,'entry',?2,?3,'text',1,0,10)",
+                    )?;
+                    for index in 0..SESSIONS {
+                        let id = format!("bulk-{index:03}");
+                        session.execute([&id])?;
+                        format.execute([&id])?;
+                        entry.execute(rusqlite::params![
+                            &id,
+                            0,
+                            "info",
+                            "session_info",
+                            Option::<&str>::None,
+                            "{\"cwd\":\"/bulk\",\"model\":\"mock\"}"
+                        ])?;
+                        entry.execute(rusqlite::params![
+                            &id,
+                            1,
+                            "user-1",
+                            "user",
+                            "user",
+                            format!("\"question {index}\"")
+                        ])?;
+                        reference.execute(rusqlite::params![
+                            &id,
+                            "user-1",
+                            "/content/0/text"
+                        ])?;
+                    }
+                }
+                tx.execute(
+                    "WITH RECURSIVE owner(k) AS (SELECT 0 UNION ALL SELECT k+1 FROM owner WHERE k<?1)
+                     INSERT INTO content_references(session_id,owner_kind,owner_id,field,encoding,content_id,byte_offset,byte_length)
+                     SELECT id,'entry',printf('owner-%05d',k),'/content/0/text','text',1,0,10 FROM sessions,owner",
+                    [EXTRA_REFS_PER_SESSION],
+                )?;
+                tx.commit()?;
+                db.execute_batch("PRAGMA foreign_keys=ON;")?;
+                Ok(())
+            })
+            .unwrap();
+        let started = std::time::Instant::now();
+        let summaries = manager.list_all().unwrap();
+        let elapsed = started.elapsed();
+        assert_eq!(summaries.len(), SESSIONS);
+        assert_eq!(
+            summaries
+                .iter()
+                .filter(|summary| summary.first_message.is_some())
+                .count(),
+            SESSIONS
+        );
+        assert!(
+            elapsed < std::time::Duration::from_millis(1000),
+            "listing {SESSIONS} sessions took {elapsed:?}; summary reads must stay under 1 s"
+        );
+        let steps = store
+            .db
+            .read(|db| {
+                let mut statement = db.prepare(&format!(
+                    "EXPLAIN QUERY PLAN {}",
+                    super::super::content::reader::BATCH_SUMMARY_SQL
+                ))?;
+                let columns = statement.column_count();
+                let steps = statement
+                    .query_map(["bulk-000"], |row| row.get::<_, String>(columns - 1))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                Ok(steps)
+            })
+            .unwrap();
+        assert!(
+            steps
+                .iter()
+                .any(|step| step.contains("SEARCH r") && step.contains("owner_id=?")),
+            "title reference lookup must bind the first user entry's owner_id:\n{}",
+            steps.join("\n")
+        );
+    }
+
+    #[test]
     fn canonical_listing_uses_bounded_read_jobs_instead_of_one_per_session() {
         let dir = tempfile::tempdir().unwrap();
         let manager = Manager::new(dir.path().join("sessions"));
