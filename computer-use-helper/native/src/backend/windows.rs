@@ -10,6 +10,7 @@ use std::collections::HashMap;
 use std::mem::{size_of, zeroed};
 use std::os::windows::ffi::OsStringExt;
 use std::time::{Duration, Instant};
+use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
 };
@@ -35,8 +36,8 @@ use windows::Win32::UI::Accessibility::{
 use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, HANDLE, HWND, POINT, RECT};
 use windows_sys::Win32::Graphics::Gdi::{
     BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC,
-    SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ,
-    SRCCOPY,
+    ScreenToClient, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP,
+    HDC, HGDIOBJ, SRCCOPY,
 };
 use windows_sys::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -53,9 +54,11 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     VK_LWIN, VK_MENU, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetAncestor, GetForegroundWindow, GetSystemMetrics, GetWindowRect,
-    GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible, SetCursorPos,
-    WindowFromPoint, GA_ROOT, SM_CXSCREEN, SM_CYSCREEN,
+    ChildWindowFromPointEx, EnumWindows, GetAncestor, GetForegroundWindow, GetGUIThreadInfo,
+    GetSystemMetrics, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
+    GetWindowThreadProcessId, IsWindowVisible, PostMessageW, SetCursorPos, WindowFromPoint,
+    CWP_FLAGS, CWP_SKIPDISABLED, CWP_SKIPINVISIBLE, CWP_SKIPTRANSPARENT, GA_ROOT, GUITHREADINFO,
+    SM_CXSCREEN, SM_CYSCREEN,
 };
 
 /// Minimum number of changed grid samples required for a presented frame to
@@ -1063,6 +1066,277 @@ impl Backend for WindowsBackend {
         send_inputs(&inputs)
     }
 
+    fn capture_window(&mut self, app: &str) -> Result<CapturedFrame, HelperError> {
+        let hwnd = find_windows_app_window(Some(app))?;
+        let mut rect: RECT = unsafe { zeroed() };
+        if unsafe { GetWindowRect(hwnd, &mut rect) } == 0
+            || rect.right <= rect.left
+            || rect.bottom <= rect.top
+        {
+            return Err(HelperError::new(
+                "capture_failed",
+                format!("Could not determine the window bounds for {app}"),
+            ));
+        }
+        let width = rect.right - rect.left;
+        let height = rect.bottom - rect.top;
+        let screen_dc = unsafe { GetDC(std::ptr::null_mut()) };
+        if screen_dc.is_null() {
+            return Err(HelperError::new(
+                "capture_failed",
+                "GetDC(NULL) failed while capturing a window",
+            ));
+        }
+        let screen_dc = ScreenDc(screen_dc);
+        let surface = CaptureSurface::create(screen_dc.0, width, height)?;
+        let mut captured = if unsafe {
+            PrintWindow(
+                windows::Win32::Foundation::HWND(hwnd),
+                windows::Win32::Graphics::Gdi::HDC(surface.mem_dc.0),
+                PRINT_WINDOW_FLAGS(2),
+            )
+        }
+        .as_bool()
+        {
+            1
+        } else {
+            0
+        };
+        if captured == 0 {
+            captured = unsafe {
+                BitBlt(
+                    surface.mem_dc.0,
+                    0,
+                    0,
+                    width,
+                    height,
+                    screen_dc.0,
+                    rect.left,
+                    rect.top,
+                    SRCCOPY,
+                )
+            };
+        }
+        if captured == 0 {
+            return Err(HelperError::new(
+                "capture_failed",
+                format!(
+                    "PrintWindow/BitBlt failed for {app} (Win32 error {})",
+                    unsafe { GetLastError() }
+                ),
+            ));
+        }
+        let len = (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|p| p.checked_mul(4))
+            .ok_or_else(|| HelperError::new("capture_failed", "window dimensions overflow"))?;
+        let pixels = unsafe { std::slice::from_raw_parts(surface.bits, len) };
+        let mut rgba = vec![0u8; len];
+        for (src, dst) in pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(rgba.as_chunks_mut::<4>().0.iter_mut())
+        {
+            dst[0] = src[2];
+            dst[1] = src[1];
+            dst[2] = src[0];
+            dst[3] = 255;
+        }
+        let image = RgbaImage::from_raw(width as u32, height as u32, rgba).ok_or_else(|| {
+            HelperError::new("capture_failed", "could not construct window image")
+        })?;
+        self.remember_window_rect(hwnd);
+        Ok(CapturedFrame {
+            image,
+            bounds: ScreenBounds {
+                x: rect.left as f64,
+                y: rect.top as f64,
+                width: width as f64,
+                height: height as f64,
+            },
+        })
+    }
+
+    fn click_directed(
+        &mut self,
+        x: f64,
+        y: f64,
+        button: MouseButton,
+        count: u32,
+        app: Option<&str>,
+    ) -> Result<bool, HelperError> {
+        let Some(hwnd) = resolve_windows_target_window(app, Some((x, y)))? else {
+            return Ok(false);
+        };
+        let sx = x.round() as i32;
+        let sy = y.round() as i32;
+        let target = windows_child_at_screen(hwnd, sx, sy);
+        let (lx, ly) = windows_client_point_target(target, x, y);
+        let lparam = windows_lparam(lx, ly);
+        let (down, up, dbl, mk) = match button {
+            MouseButton::Left => (WM_LBUTTONDOWN, WM_LBUTTONUP, WM_LBUTTONDBLCLK, MK_LBUTTON),
+            MouseButton::Right => (WM_RBUTTONDOWN, WM_RBUTTONUP, WM_RBUTTONDBLCLK, MK_RBUTTON),
+        };
+        let mut ok = post_windows_message(target, WM_MOUSEMOVE, 0, lparam);
+        for i in 0..count.max(1) {
+            if i > 0 {
+                std::thread::sleep(Duration::from_millis(60));
+            }
+            let down_msg = if count > 1 && i == 1 { dbl } else { down };
+            ok &= post_windows_message(target, down_msg, mk, lparam);
+            std::thread::sleep(Duration::from_millis(25));
+            ok &= post_windows_message(target, up, 0, lparam);
+        }
+        self.remember_window_rect(hwnd);
+        Ok(ok)
+    }
+
+    fn drag_directed(
+        &mut self,
+        x1: f64,
+        y1: f64,
+        x2: f64,
+        y2: f64,
+        app: Option<&str>,
+    ) -> Result<bool, HelperError> {
+        let Some(hwnd) = resolve_windows_target_window(app, Some((x1, y1)))? else {
+            return Ok(false);
+        };
+        let target = windows_child_at_screen(hwnd, x1.round() as i32, y1.round() as i32);
+        let (lx, ly) = windows_client_point_target(target, x1, y1);
+        let mut ok = post_windows_message(target, WM_MOUSEMOVE, 0, windows_lparam(lx, ly));
+        ok &= post_windows_message(target, WM_LBUTTONDOWN, MK_LBUTTON, windows_lparam(lx, ly));
+        let steps = 15;
+        for i in 1..=steps {
+            let t = i as f64 / steps as f64;
+            let x = x1 + (x2 - x1) * t;
+            let y = y1 + (y2 - y1) * t;
+            let (mx, my) = windows_client_point_target(target, x, y);
+            std::thread::sleep(Duration::from_millis(15));
+            ok &= post_windows_message(target, WM_MOUSEMOVE, MK_LBUTTON, windows_lparam(mx, my));
+        }
+        let (ex, ey) = windows_client_point_target(target, x2, y2);
+        ok &= post_windows_message(target, WM_LBUTTONUP, 0, windows_lparam(ex, ey));
+        self.remember_window_rect(hwnd);
+        Ok(ok)
+    }
+
+    fn scroll_directed(
+        &mut self,
+        point: Option<(f64, f64)>,
+        dy: i32,
+        dx: i32,
+        app: Option<&str>,
+    ) -> Result<bool, HelperError> {
+        let Some(hwnd) = resolve_windows_target_window(app, point)? else {
+            return Ok(false);
+        };
+        let (sx, sy) = if let Some((x, y)) = point {
+            (x.round() as i32, y.round() as i32)
+        } else {
+            let mut rect: RECT = unsafe { zeroed() };
+            if unsafe { GetWindowRect(hwnd, &mut rect) } == 0 {
+                return Ok(false);
+            }
+            ((rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2)
+        };
+        let target = if point.is_some() {
+            windows_child_at_screen(hwnd, sx, sy)
+        } else {
+            hwnd
+        };
+        let lparam = windows_lparam(sx, sy);
+        let mut ok = true;
+        if dy != 0 {
+            let delta = windows_wheel_delta(dy) as i16 as u16 as usize;
+            ok &= post_windows_message(target, WM_MOUSEWHEEL, delta << 16, lparam);
+        }
+        if dx != 0 {
+            let delta = windows_wheel_delta(dx) as i16 as u16 as usize;
+            ok &= post_windows_message(target, WM_MOUSEHWHEEL, delta << 16, lparam);
+        }
+        self.remember_window_rect(hwnd);
+        Ok(ok)
+    }
+
+    fn type_directed(&mut self, text: &str, app: Option<&str>) -> Result<bool, HelperError> {
+        let Some(hwnd) = resolve_windows_target_window(app, None)? else {
+            return Ok(false);
+        };
+        let target = focused_child_window(hwnd);
+        let mut ok = true;
+        for ch in text.chars() {
+            let ch = if ch == '\n' { '\r' } else { ch };
+            let mut buf = [0u16; 2];
+            for unit in ch.encode_utf16(&mut buf) {
+                ok &= post_windows_message(target, WM_CHAR, *unit as usize, 1);
+            }
+        }
+        self.remember_window_rect(hwnd);
+        Ok(ok)
+    }
+
+    fn key_directed(&mut self, combo: &str, app: Option<&str>) -> Result<bool, HelperError> {
+        let Some(hwnd) = resolve_windows_target_window(app, None)? else {
+            return Ok(false);
+        };
+        let target = focused_child_window(hwnd);
+        let (modifier_names, key) = parse_combo(combo).ok_or_else(|| {
+            HelperError::new("bad_request", format!("Unknown key combo: {combo}"))
+        })?;
+        let mut modifiers = Vec::new();
+        for name in modifier_names {
+            let vk = modifier_vk(name).ok_or_else(|| {
+                HelperError::new("bad_request", format!("Unknown modifier in combo: {combo}"))
+            })?;
+            if !modifiers.contains(&vk) {
+                modifiers.push(vk);
+            }
+        }
+        let lower = key.to_ascii_lowercase();
+        let (vk, shift, ctrl, alt) = if let Some((vk, _)) = virtual_key_for_name(&lower) {
+            (vk, false, false, false)
+        } else if key.chars().count() == 1 {
+            let ch = key.chars().next().unwrap();
+            let (vk, shift, ctrl, alt) = char_virtual_key(ch).ok_or_else(|| {
+                HelperError::new("bad_request", format!("Unsupported key in combo: {combo}"))
+            })?;
+            (vk, shift, ctrl, alt)
+        } else {
+            return Err(HelperError::new(
+                "bad_request",
+                format!("Unknown key combo: {combo}"),
+            ));
+        };
+        if shift && !modifiers.contains(&VK_LSHIFT) && !modifiers.contains(&VK_SHIFT) {
+            modifiers.push(VK_LSHIFT);
+        }
+        if ctrl && !modifiers.contains(&VK_CONTROL) {
+            modifiers.push(VK_CONTROL);
+        }
+        if alt && !modifiers.contains(&VK_MENU) && !modifiers.contains(&VK_LMENU) {
+            modifiers.push(VK_LMENU);
+        }
+        let mut ok = true;
+        for modifier in &modifiers {
+            ok &= post_windows_message(target, WM_KEYDOWN, *modifier as usize, 1);
+        }
+        ok &= post_windows_message(target, WM_KEYDOWN, vk as usize, 1);
+        std::thread::sleep(Duration::from_millis(25));
+        ok &= post_windows_message(target, WM_KEYUP, vk as usize, 0xC000_0001u32 as isize);
+        for modifier in modifiers.iter().rev() {
+            ok &= post_windows_message(
+                target,
+                WM_KEYUP,
+                *modifier as usize,
+                0xC000_0001u32 as isize,
+            );
+        }
+        self.remember_window_rect(hwnd);
+        Ok(ok)
+    }
+
     fn ax_available(&self) -> bool {
         true
     }
@@ -1367,6 +1641,112 @@ fn find_windows_app_window(app: Option<&str>) -> Result<HWND, HelperError> {
             format!("No visible window matched application selector: {selector}"),
         )
     })
+}
+
+const WM_MOUSEMOVE: u32 = 0x0200;
+const WM_LBUTTONDOWN: u32 = 0x0201;
+const WM_LBUTTONUP: u32 = 0x0202;
+const WM_LBUTTONDBLCLK: u32 = 0x0203;
+const WM_RBUTTONDOWN: u32 = 0x0204;
+const WM_RBUTTONUP: u32 = 0x0205;
+const WM_RBUTTONDBLCLK: u32 = 0x0206;
+const WM_MOUSEWHEEL: u32 = 0x020A;
+const WM_MOUSEHWHEEL: u32 = 0x020E;
+const WM_KEYDOWN: u32 = 0x0100;
+const WM_KEYUP: u32 = 0x0101;
+const WM_CHAR: u32 = 0x0102;
+const MK_LBUTTON: usize = 0x0001;
+const MK_RBUTTON: usize = 0x0002;
+
+fn resolve_windows_target_window(
+    app: Option<&str>,
+    point: Option<(f64, f64)>,
+) -> Result<Option<HWND>, HelperError> {
+    if let Some(selector) = app.map(str::trim).filter(|s| !s.is_empty()) {
+        return find_windows_app_window(Some(selector)).map(Some);
+    }
+    if let Some((x, y)) = point {
+        let hwnd = unsafe {
+            WindowFromPoint(POINT {
+                x: x.round() as i32,
+                y: y.round() as i32,
+            })
+        };
+        if !hwnd.is_null() {
+            return Ok(Some(hwnd));
+        }
+    }
+    let foreground = unsafe { GetForegroundWindow() };
+    if foreground.is_null() {
+        Ok(None)
+    } else {
+        Ok(Some(foreground))
+    }
+}
+
+fn windows_child_at_screen(root: HWND, sx: i32, sy: i32) -> HWND {
+    let mut current = root;
+    for _ in 0..16 {
+        let mut point = POINT { x: sx, y: sy };
+        if unsafe { ScreenToClient(current, &mut point) } == 0 {
+            break;
+        }
+        let child = unsafe {
+            ChildWindowFromPointEx(
+                current,
+                point,
+                (CWP_SKIPINVISIBLE | CWP_SKIPDISABLED | CWP_SKIPTRANSPARENT) as CWP_FLAGS,
+            )
+        };
+        if child.is_null() || child == current {
+            break;
+        }
+        current = child;
+    }
+    current
+}
+
+fn windows_client_point_target(hwnd: HWND, sx: f64, sy: f64) -> (i32, i32) {
+    let mut point = POINT {
+        x: sx.round() as i32,
+        y: sy.round() as i32,
+    };
+    unsafe {
+        ScreenToClient(hwnd, &mut point);
+    }
+    (point.x, point.y)
+}
+
+fn windows_lparam(x: i32, y: i32) -> isize {
+    (((y as u32 & 0xffff) << 16) | (x as u32 & 0xffff)) as isize
+}
+
+fn post_windows_message(hwnd: HWND, msg: u32, wparam: usize, lparam: isize) -> bool {
+    unsafe { PostMessageW(hwnd, msg, wparam, lparam) != 0 }
+}
+
+fn focused_child_window(hwnd: HWND) -> HWND {
+    let mut pid = 0u32;
+    let thread = unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+    if thread == 0 {
+        return hwnd;
+    }
+    let mut info: GUITHREADINFO = unsafe { zeroed() };
+    info.cbSize = size_of::<GUITHREADINFO>() as u32;
+    if unsafe { GetGUIThreadInfo(thread, &mut info) } != 0 && !info.hwndFocus.is_null() {
+        info.hwndFocus
+    } else {
+        hwnd
+    }
+}
+
+fn windows_wheel_delta(delta: i32) -> i32 {
+    if delta == 0 {
+        0
+    } else {
+        let notches = ((delta.abs() as f64) / 100.0).round().clamp(1.0, 50.0) as i32;
+        notches * 120 * delta.signum()
+    }
 }
 
 fn uia_role(control_type: i32) -> String {

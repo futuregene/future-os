@@ -1,11 +1,12 @@
 use crate::backend::linux_ax::{self, LinuxAxTarget};
 use crate::backend::{AxTree, Backend, CapturedFrame, MouseButton, ScreenBounds, StatusInfo};
 use crate::protocol::{HelperError, Permissions};
+use image::imageops::crop_imm;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::time::Duration;
 use x11rb::connection::Connection;
-use x11rb::protocol::xproto::{self, AtomEnum, ConnectionExt as XprotoExt, ImageFormat};
+use x11rb::protocol::xproto::{self, AtomEnum, ConnectionExt as XprotoExt, EventMask, ImageFormat};
 use x11rb::protocol::xtest;
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as WrapperExt;
@@ -240,6 +241,391 @@ impl LinuxBackend {
         }
         Ok(())
     }
+
+    fn client_windows(&self) -> Result<Vec<xproto::Window>, HelperError> {
+        let (conn, _) = self.connection()?;
+        let root = self.root()?;
+        let atom = conn
+            .intern_atom(false, b"_NET_CLIENT_LIST")
+            .map_err(|e| HelperError::new("x11_failed", format!("intern _NET_CLIENT_LIST: {e}")))?
+            .reply()
+            .map_err(|e| HelperError::new("x11_failed", format!("_NET_CLIENT_LIST reply: {e}")))?
+            .atom;
+        if let Ok(cookie) = conn.get_property(false, root, atom, AtomEnum::WINDOW, 0, 512) {
+            if let Ok(reply) = cookie.reply() {
+                if let Some(values) = reply.value32() {
+                    let windows: Vec<xproto::Window> = values.collect();
+                    if !windows.is_empty() {
+                        return Ok(windows);
+                    }
+                }
+            }
+        }
+        let tree = conn
+            .query_tree(root)
+            .map_err(|e| HelperError::new("x11_failed", format!("query_tree: {e}")))?
+            .reply()
+            .map_err(|e| HelperError::new("x11_failed", format!("query_tree reply: {e}")))?;
+        Ok(tree.children)
+    }
+
+    fn window_prop_string(&self, win: xproto::Window, name: &str) -> Option<String> {
+        let (conn, _) = self.connection().ok()?;
+        let atom = conn
+            .intern_atom(false, name.as_bytes())
+            .ok()?
+            .reply()
+            .ok()?
+            .atom;
+        let reply = conn
+            .get_property(false, win, atom, AtomEnum::ANY, 0, 1024)
+            .ok()?
+            .reply()
+            .ok()?;
+        if reply.value.is_empty() {
+            None
+        } else {
+            Some(String::from_utf8_lossy(&reply.value).to_string())
+        }
+    }
+
+    fn window_pid(&self, win: xproto::Window) -> u32 {
+        let (conn, _) = match self.connection() {
+            Ok(value) => value,
+            Err(_) => return 0,
+        };
+        let atom = match conn
+            .intern_atom(false, b"_NET_WM_PID")
+            .ok()
+            .and_then(|cookie| cookie.reply().ok())
+        {
+            Some(reply) => reply.atom,
+            None => return 0,
+        };
+        conn.get_property(false, win, atom, AtomEnum::CARDINAL, 0, 1)
+            .ok()
+            .and_then(|cookie| cookie.reply().ok())
+            .and_then(|reply| reply.value32().and_then(|mut values| values.next()))
+            .unwrap_or(0)
+    }
+
+    fn window_matches_selector(&self, win: xproto::Window, selector: &str) -> bool {
+        let lower = selector.trim().to_ascii_lowercase();
+        if lower.is_empty() {
+            return false;
+        }
+        let pid = self.window_pid(win);
+        if let Ok(selector_pid) = lower.parse::<u32>() {
+            if selector_pid == pid {
+                return true;
+            }
+        }
+        if pid != 0 {
+            let comm = std::fs::read_to_string(format!("/proc/{pid}/comm"))
+                .map(|s| s.trim().to_ascii_lowercase())
+                .unwrap_or_default();
+            let exe = std::fs::read_link(format!("/proc/{pid}/exe"))
+                .ok()
+                .and_then(|p| {
+                    p.file_name()
+                        .map(|n| n.to_string_lossy().to_ascii_lowercase())
+                })
+                .unwrap_or_default();
+            let base = lower.rsplit(['/', '\\']).next().unwrap_or(&lower);
+            if lower == comm || lower == exe || base == comm || base == exe {
+                return true;
+            }
+        }
+        for prop in ["WM_CLASS", "_NET_WM_NAME", "WM_NAME"] {
+            if let Some(text) = self.window_prop_string(win, prop) {
+                if text.to_ascii_lowercase().contains(&lower) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    fn window_geometry_root(
+        &self,
+        win: xproto::Window,
+    ) -> Result<(i32, i32, u32, u32), HelperError> {
+        let (conn, _) = self.connection()?;
+        let root = self.root()?;
+        let geom = conn
+            .get_geometry(win)
+            .map_err(|e| HelperError::new("x11_failed", format!("get_geometry: {e}")))?
+            .reply()
+            .map_err(|e| HelperError::new("x11_failed", format!("get_geometry reply: {e}")))?;
+        let translated = conn
+            .translate_coordinates(win, root, 0, 0)
+            .map_err(|e| HelperError::new("x11_failed", format!("translate_coordinates: {e}")))?
+            .reply()
+            .map_err(|e| HelperError::new("x11_failed", format!("translate reply: {e}")))?;
+        Ok((
+            translated.dst_x as i32,
+            translated.dst_y as i32,
+            geom.width as u32,
+            geom.height as u32,
+        ))
+    }
+
+    fn find_window_for_app(&self, selector: &str) -> Result<Option<xproto::Window>, HelperError> {
+        let mut best: Option<(xproto::Window, u64)> = None;
+        for win in self.client_windows()? {
+            if !self.window_matches_selector(win, selector) {
+                continue;
+            }
+            if let Ok((_, _, w, h)) = self.window_geometry_root(win) {
+                let area = w as u64 * h as u64;
+                if area > 0 && best.map_or(true, |(_, best_area)| area > best_area) {
+                    best = Some((win, area));
+                }
+            }
+        }
+        Ok(best.map(|(win, _)| win))
+    }
+
+    fn active_window(&self) -> Option<xproto::Window> {
+        let (conn, _) = self.connection().ok()?;
+        let root = self.root().ok()?;
+        let atom = conn
+            .intern_atom(false, b"_NET_ACTIVE_WINDOW")
+            .ok()?
+            .reply()
+            .ok()?
+            .atom;
+        conn.get_property(false, root, atom, AtomEnum::WINDOW, 0, 1)
+            .ok()?
+            .reply()
+            .ok()?
+            .value32()
+            .and_then(|mut values| values.next())
+            .filter(|id| *id != 0)
+    }
+
+    fn find_window_at_point(&self, x: f64, y: f64) -> Result<Option<xproto::Window>, HelperError> {
+        let (conn, _) = self.connection()?;
+        let root = self.root()?;
+        let mut current = root;
+        for _ in 0..16 {
+            let tree = conn
+                .query_tree(current)
+                .map_err(|e| HelperError::new("x11_failed", format!("query_tree: {e}")))?
+                .reply()
+                .map_err(|e| HelperError::new("x11_failed", format!("query_tree reply: {e}")))?;
+            let mut found = None;
+            for child in tree.children.into_iter().rev() {
+                if let Ok((cx, cy, cw, ch)) = self.window_geometry_root(child) {
+                    if x >= cx as f64
+                        && x < (cx as f64 + cw as f64)
+                        && y >= cy as f64
+                        && y < (cy as f64 + ch as f64)
+                    {
+                        found = Some(child);
+                        break;
+                    }
+                }
+            }
+            match found {
+                Some(child) => current = child,
+                None => break,
+            }
+        }
+        if current == root {
+            Ok(None)
+        } else {
+            Ok(Some(current))
+        }
+    }
+
+    fn resolve_target_window(
+        &self,
+        app: Option<&str>,
+        point: Option<(f64, f64)>,
+    ) -> Result<Option<xproto::Window>, HelperError> {
+        if let Some(selector) = app.map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(win) = self.find_window_for_app(selector)? {
+                return Ok(Some(win));
+            }
+            return Ok(None);
+        }
+        if let Some((x, y)) = point {
+            if let Some(win) = self.find_window_at_point(x, y)? {
+                return Ok(Some(win));
+            }
+        }
+        Ok(self.active_window())
+    }
+
+    fn translate_to_window(
+        &self,
+        win: xproto::Window,
+        x: f64,
+        y: f64,
+    ) -> Result<(i16, i16), HelperError> {
+        let (conn, _) = self.connection()?;
+        let root = self.root()?;
+        let reply = conn
+            .translate_coordinates(root, win, x.round() as i16, y.round() as i16)
+            .map_err(|e| HelperError::new("x11_failed", format!("translate_coordinates: {e}")))?
+            .reply()
+            .map_err(|e| HelperError::new("x11_failed", format!("translate reply: {e}")))?;
+        Ok((reply.dst_x, reply.dst_y))
+    }
+
+    fn send_x11_event<E: Into<[u8; 32]>>(
+        &self,
+        win: xproto::Window,
+        event: E,
+    ) -> Result<(), HelperError> {
+        let (conn, _) = self.connection()?;
+        xproto::send_event(conn, false, win, EventMask::NO_EVENT, event)
+            .map_err(|e| HelperError::new("x11_failed", format!("XSendEvent: {e}")))?;
+        conn.flush()
+            .map_err(|e| HelperError::new("x11_failed", format!("X11 flush: {e}")))
+    }
+
+    fn send_button_event(
+        &self,
+        win: xproto::Window,
+        press: bool,
+        button: u8,
+        x: f64,
+        y: f64,
+        state: u16,
+    ) -> Result<(), HelperError> {
+        let root = self.root()?;
+        let (ex, ey) = self.translate_to_window(win, x, y)?;
+        let ev = xproto::ButtonPressEvent {
+            response_type: if press {
+                xproto::BUTTON_PRESS_EVENT
+            } else {
+                xproto::BUTTON_RELEASE_EVENT
+            },
+            detail: button,
+            sequence: 0,
+            time: 0,
+            root,
+            event: win,
+            child: 0,
+            root_x: x.round() as i16,
+            root_y: y.round() as i16,
+            event_x: ex,
+            event_y: ey,
+            state: xproto::KeyButMask::from(state),
+            same_screen: true,
+        };
+        self.send_x11_event(win, ev)
+    }
+
+    fn send_motion_event(
+        &self,
+        win: xproto::Window,
+        x: f64,
+        y: f64,
+        state: u16,
+    ) -> Result<(), HelperError> {
+        let root = self.root()?;
+        let (ex, ey) = self.translate_to_window(win, x, y)?;
+        let ev = xproto::MotionNotifyEvent {
+            response_type: xproto::MOTION_NOTIFY_EVENT,
+            detail: xproto::Motion::NORMAL,
+            sequence: 0,
+            time: 0,
+            root,
+            event: win,
+            child: 0,
+            root_x: x.round() as i16,
+            root_y: y.round() as i16,
+            event_x: ex,
+            event_y: ey,
+            state: xproto::KeyButMask::from(state),
+            same_screen: true,
+        };
+        self.send_x11_event(win, ev)
+    }
+
+    fn send_key_event(
+        &self,
+        win: xproto::Window,
+        press: bool,
+        keycode: u8,
+        state: u16,
+    ) -> Result<(), HelperError> {
+        let root = self.root()?;
+        let ev = xproto::KeyPressEvent {
+            response_type: if press {
+                xproto::KEY_PRESS_EVENT
+            } else {
+                xproto::KEY_RELEASE_EVENT
+            },
+            detail: keycode,
+            sequence: 0,
+            time: 0,
+            root,
+            event: win,
+            child: 0,
+            root_x: 0,
+            root_y: 0,
+            event_x: 0,
+            event_y: 0,
+            state: xproto::KeyButMask::from(state),
+            same_screen: true,
+        };
+        self.send_x11_event(win, ev)
+    }
+
+    fn type_keysym_directed(&self, win: xproto::Window, keysym: u32) -> Result<(), HelperError> {
+        if let Some((keycode, shift)) = self.find_keysym(keysym)? {
+            let state = if shift { 1 } else { 0 };
+            self.send_key_event(win, true, keycode, state)?;
+            std::thread::sleep(Duration::from_millis(15));
+            return self.send_key_event(win, false, keycode, state);
+        }
+        let mapping = self.key_mapping()?;
+        let spare_index = mapping
+            .rows
+            .iter()
+            .position(|row| row.iter().all(|ks| *ks == 0))
+            .ok_or_else(|| {
+                HelperError::new(
+                    "x11_failed",
+                    "No spare X11 keycode is available to type an unmapped keysym",
+                )
+            })?;
+        let keycode = mapping.min_keycode.wrapping_add(spare_index as u8);
+        let original = mapping.rows[spare_index].clone();
+        let mut remapped = vec![0u32; mapping.per_keycode];
+        remapped[0] = keysym;
+        let (conn, _) = self.connection()?;
+        conn.change_keyboard_mapping(1, keycode, mapping.per_keycode as u8, &remapped)
+            .map_err(|e| HelperError::new("x11_failed", format!("change_keyboard_mapping: {e}")))?;
+        conn.sync()
+            .map_err(|e| HelperError::new("x11_failed", format!("sync keymap: {e}")))?;
+        let result = (|| {
+            self.send_key_event(win, true, keycode, 0)?;
+            std::thread::sleep(Duration::from_millis(15));
+            self.send_key_event(win, false, keycode, 0)
+        })();
+        let _ = conn.change_keyboard_mapping(1, keycode, mapping.per_keycode as u8, &original);
+        let _ = conn.sync();
+        result
+    }
+
+    fn modifier_state(names: &[&str]) -> u16 {
+        let mut state = 0u16;
+        for name in names {
+            match *name {
+                "shift" => state |= 1 << 0,
+                "ctrl" | "control" => state |= 1 << 2,
+                "alt" | "option" => state |= 1 << 3,
+                "cmd" | "super" | "meta" | "win" => state |= 1 << 6,
+                _ => {}
+            }
+        }
+        state
+    }
 }
 
 impl Backend for LinuxBackend {
@@ -457,6 +843,193 @@ impl Backend for LinuxBackend {
 
     fn key(&mut self, combo: &str) -> Result<(), HelperError> {
         self.key_combo(combo)
+    }
+
+    fn capture_window(&mut self, app: &str) -> Result<CapturedFrame, HelperError> {
+        let full = self.capture()?;
+        let window = self.find_window_for_app(app)?.ok_or_else(|| {
+            HelperError::new(
+                "app_not_found",
+                format!("No X11 window matched application selector: {app}"),
+            )
+        })?;
+        let (gx, gy, gw, gh) = self.window_geometry_root(window)?;
+        let img_w = full.image.width() as i32;
+        let img_h = full.image.height() as i32;
+        let x = gx.clamp(0, img_w.saturating_sub(1)) as u32;
+        let y = gy.clamp(0, img_h.saturating_sub(1)) as u32;
+        let w = (gw as i32).min(img_w - x as i32).max(1) as u32;
+        let h = (gh as i32).min(img_h - y as i32).max(1) as u32;
+        let cropped = crop_imm(&full.image, x, y, w, h).to_image();
+        Ok(CapturedFrame {
+            image: cropped,
+            bounds: ScreenBounds {
+                x: x as f64,
+                y: y as f64,
+                width: w as f64,
+                height: h as f64,
+            },
+        })
+    }
+
+    fn click_directed(
+        &mut self,
+        x: f64,
+        y: f64,
+        button: MouseButton,
+        count: u32,
+        app: Option<&str>,
+    ) -> Result<bool, HelperError> {
+        let Some(window) = self.resolve_target_window(app, Some((x, y)))? else {
+            return Ok(false);
+        };
+        let button_number = if button == MouseButton::Right { 3 } else { 1 };
+        for i in 0..count.max(1) {
+            if i > 0 {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            self.send_button_event(window, true, button_number, x, y, 0)?;
+            std::thread::sleep(Duration::from_millis(25));
+            self.send_button_event(window, false, button_number, x, y, 0)?;
+        }
+        Ok(true)
+    }
+
+    fn drag_directed(
+        &mut self,
+        x1: f64,
+        y1: f64,
+        x2: f64,
+        y2: f64,
+        app: Option<&str>,
+    ) -> Result<bool, HelperError> {
+        let Some(window) = self.resolve_target_window(app, Some((x1, y1)))? else {
+            return Ok(false);
+        };
+        self.send_motion_event(window, x1, y1, 0)?;
+        self.send_button_event(window, true, 1, x1, y1, 0)?;
+        let steps = 15;
+        for i in 1..=steps {
+            let t = i as f64 / steps as f64;
+            let x = x1 + (x2 - x1) * t;
+            let y = y1 + (y2 - y1) * t;
+            self.send_motion_event(window, x, y, 1 << 8)?;
+            std::thread::sleep(Duration::from_millis(12));
+        }
+        self.send_button_event(window, false, 1, x2, y2, 0)?;
+        Ok(true)
+    }
+
+    fn scroll_directed(
+        &mut self,
+        point: Option<(f64, f64)>,
+        dy: i32,
+        dx: i32,
+        app: Option<&str>,
+    ) -> Result<bool, HelperError> {
+        let Some(window) = self.resolve_target_window(app, point)? else {
+            return Ok(false);
+        };
+        let (sx, sy) = if let Some((x, y)) = point {
+            (x, y)
+        } else {
+            let (gx, gy, gw, gh) = self.window_geometry_root(window)?;
+            (gx as f64 + gw as f64 / 2.0, gy as f64 + gh as f64 / 2.0)
+        };
+        let notches = |delta: i32| -> u32 {
+            if delta == 0 {
+                0
+            } else {
+                ((delta.abs() as f64) / 100.0).round().clamp(1.0, 50.0) as u32
+            }
+        };
+        if dy != 0 {
+            let button = if dy > 0 { 4 } else { 5 };
+            for _ in 0..notches(dy) {
+                self.send_button_event(window, true, button, sx, sy, 0)?;
+                self.send_button_event(window, false, button, sx, sy, 0)?;
+            }
+        }
+        if dx != 0 {
+            let button = if dx > 0 { 7 } else { 6 };
+            for _ in 0..notches(dx) {
+                self.send_button_event(window, true, button, sx, sy, 0)?;
+                self.send_button_event(window, false, button, sx, sy, 0)?;
+            }
+        }
+        Ok(true)
+    }
+
+    fn type_directed(&mut self, text: &str, app: Option<&str>) -> Result<bool, HelperError> {
+        let Some(window) = self.resolve_target_window(app, None)? else {
+            return Ok(false);
+        };
+        for ch in text.chars() {
+            let keysym = match ch {
+                '\n' | '\r' => 0xff0d,
+                '\t' => 0xff09,
+                _ => {
+                    let cp = ch as u32;
+                    if cp == 0 {
+                        continue;
+                    }
+                    if cp <= 0xff {
+                        cp
+                    } else {
+                        0x0100_0000 | cp
+                    }
+                }
+            };
+            self.type_keysym_directed(window, keysym)?;
+        }
+        Ok(true)
+    }
+
+    fn key_directed(&mut self, combo: &str, app: Option<&str>) -> Result<bool, HelperError> {
+        let Some(window) = self.resolve_target_window(app, None)? else {
+            return Ok(false);
+        };
+        let (modifier_names, key) = parse_combo(combo).ok_or_else(|| {
+            HelperError::new("bad_request", format!("Unknown key combo: {combo}"))
+        })?;
+        let mapping = self.key_mapping()?;
+        let mut modifier_codes = Vec::new();
+        for modifier in &modifier_names {
+            let keysym = keysym_for_modifier(modifier).ok_or_else(|| {
+                HelperError::new("bad_request", format!("Unknown modifier in combo: {combo}"))
+            })?;
+            let (code, _) = mapping.find(keysym).ok_or_else(|| {
+                HelperError::new("x11_failed", format!("X11 keymap has no {modifier} key"))
+            })?;
+            modifier_codes.push(code);
+        }
+        let (key_code, key_shift) = mapping.find(key).ok_or_else(|| {
+            HelperError::new("bad_request", format!("Unknown key combo: {combo}"))
+        })?;
+        let mut state = Self::modifier_state(&modifier_names);
+        if key_shift && !modifier_names.contains(&"shift") {
+            state |= 1;
+        }
+        for code in &modifier_codes {
+            self.send_key_event(window, true, *code, 0)?;
+        }
+        if key_shift && !modifier_names.contains(&"shift") {
+            if let Some((shift_code, _)) = mapping.find(0xffe1) {
+                self.send_key_event(window, true, shift_code, 0)?;
+            }
+        }
+        self.send_key_event(window, true, key_code, state)?;
+        std::thread::sleep(Duration::from_millis(20));
+        self.send_key_event(window, false, key_code, state)?;
+        if key_shift && !modifier_names.contains(&"shift") {
+            if let Some((shift_code, _)) = mapping.find(0xffe1) {
+                self.send_key_event(window, false, shift_code, 0)?;
+            }
+        }
+        for code in modifier_codes.iter().rev() {
+            self.send_key_event(window, false, *code, 0)?;
+        }
+        Ok(true)
     }
 
     fn ax_available(&self) -> bool {

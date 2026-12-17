@@ -248,20 +248,13 @@ impl Backend for AndroidBackend {
         if text.is_empty() {
             return Ok(());
         }
-        let parts = text.split('\n');
-        let mut first = true;
-        for part in parts {
-            if !first {
-                run_android_command("input", &["keyevent", "KEYCODE_ENTER"]).map_err(cmd_error)?;
-            }
-            first = false;
-            let cleaned = part.trim_end_matches('\r');
-            if !cleaned.is_empty() {
-                let encoded = cleaned.replace(' ', "%s");
-                run_android_command("input", &["text", &encoded]).map_err(cmd_error)?;
-            }
+        if !text.is_ascii()
+            && run_android_command("cmd", &["clipboard", "set-primary-clip", text]).is_ok()
+            && run_android_command("input", &["keyevent", "KEYCODE_PASTE"]).is_ok()
+        {
+            return Ok(());
         }
-        Ok(())
+        type_android_ascii(text)
     }
 
     fn key(&mut self, combo: &str) -> Result<(), HelperError> {
@@ -633,6 +626,23 @@ fn android_program(name: &str) -> String {
 
 fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+fn type_android_ascii(text: &str) -> Result<(), HelperError> {
+    let parts = text.split('\n');
+    let mut first = true;
+    for part in parts {
+        if !first {
+            run_android_command("input", &["keyevent", "KEYCODE_ENTER"]).map_err(cmd_error)?;
+        }
+        first = false;
+        let cleaned = part.trim_end_matches('\r');
+        if !cleaned.is_empty() {
+            let encoded = cleaned.replace(' ', "%s");
+            run_android_command("input", &["text", &encoded]).map_err(cmd_error)?;
+        }
+    }
+    Ok(())
 }
 
 fn run_android_command(program: &str, args: &[&str]) -> Result<Output, HelperError> {

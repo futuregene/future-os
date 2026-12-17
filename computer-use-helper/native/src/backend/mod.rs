@@ -291,6 +291,56 @@ pub trait Backend {
 
     fn key(&mut self, combo: &str) -> Result<(), HelperError>;
 
+    /// Capture one application's main window at native pixel resolution.
+    /// Backends that cannot isolate a window fall back to the full display.
+    fn capture_window(&mut self, _app: &str) -> Result<CapturedFrame, HelperError> {
+        self.capture()
+    }
+
+    /// Best-effort window-directed input. Return `Ok(true)` when the event was
+    /// delivered to the resolved window without moving the system pointer or
+    /// requiring foreground focus; `Ok(false)` asks the shared layer to fall
+    /// back to the foreground input path.
+    fn click_directed(
+        &mut self,
+        _x: f64,
+        _y: f64,
+        _button: MouseButton,
+        _count: u32,
+        _app: Option<&str>,
+    ) -> Result<bool, HelperError> {
+        Ok(false)
+    }
+
+    fn drag_directed(
+        &mut self,
+        _x1: f64,
+        _y1: f64,
+        _x2: f64,
+        _y2: f64,
+        _app: Option<&str>,
+    ) -> Result<bool, HelperError> {
+        Ok(false)
+    }
+
+    fn scroll_directed(
+        &mut self,
+        _point: Option<(f64, f64)>,
+        _dy: i32,
+        _dx: i32,
+        _app: Option<&str>,
+    ) -> Result<bool, HelperError> {
+        Ok(false)
+    }
+
+    fn type_directed(&mut self, _text: &str, _app: Option<&str>) -> Result<bool, HelperError> {
+        Ok(false)
+    }
+
+    fn key_directed(&mut self, _combo: &str, _app: Option<&str>) -> Result<bool, HelperError> {
+        Ok(false)
+    }
+
     /// Whether this backend implements the accessibility-tree commands.
     fn ax_available(&self) -> bool {
         false

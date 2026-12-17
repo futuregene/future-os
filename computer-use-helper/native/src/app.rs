@@ -37,6 +37,9 @@ struct CachedScreenshot {
 pub struct App<B: Backend> {
     backend: B,
     frame: Option<Frame>,
+    /// Application captured by the current frame, when it came from
+    /// `screenshot app=...` rather than the full display.
+    frame_app: Option<String>,
     /// Last encoded screenshot per `maxWidth` for the current desktop frame.
     /// Unchanged screens reuse it instead of rescaling and re-encoding.
     screenshot_cache: HashMap<u32, CachedScreenshot>,
@@ -51,6 +54,7 @@ impl<B: Backend> App<B> {
         Self {
             backend,
             frame: None,
+            frame_app: None,
             screenshot_cache: HashMap::new(),
             ax_app: None,
             ax_max_elements: 300,
@@ -115,7 +119,6 @@ impl<B: Backend> App<B> {
             "invoke" => self.ax_action_command(req, false),
             "select" => self.ax_action_command(req, true),
             "click" | "double_click" | "right_click" => {
-                self.ensure_controllable()?;
                 let (x, y) = self.point_for_latest_frame(req, "x", "y")?;
                 let button = if command == "right_click" {
                     MouseButton::Right
@@ -123,31 +126,27 @@ impl<B: Backend> App<B> {
                     MouseButton::Left
                 };
                 let count = if command == "double_click" { 2 } else { 1 };
-                self.backend.click(x, y, button, count)?;
+                self.click_command(req, x, y, button, count)?;
                 Ok(json!({"ok": true, "text": "ok"}))
             }
             "drag" => {
-                self.ensure_controllable()?;
                 let (x1, y1) = self.point_for_latest_frame(req, "x1", "y1")?;
                 let (x2, y2) = self.point_for_latest_frame(req, "x2", "y2")?;
-                self.backend.drag(x1, y1, x2, y2)?;
+                self.drag_command(req, x1, y1, x2, y2)?;
                 Ok(json!({"ok": true, "text": "ok"}))
             }
             "type" => {
-                self.ensure_controllable()?;
                 let text = string_value(req, "text").unwrap_or_default();
-                self.backend.type_text(&text)?;
+                self.type_command(req, &text)?;
                 let count = text.chars().count();
                 self.input_response(req, format!("Typed {count} characters."))
             }
             "key" => {
-                self.ensure_controllable()?;
                 let combo = string_value(req, "key").unwrap_or_default();
-                self.backend.key(&combo)?;
+                self.key_command(req, &combo)?;
                 self.input_response(req, format!("Pressed {combo}."))
             }
             "scroll" => {
-                self.ensure_controllable()?;
                 let dy = number_value(req, "dy")
                     .unwrap_or(0.0)
                     .clamp(-20000.0, 20000.0) as i32;
@@ -160,7 +159,7 @@ impl<B: Backend> App<B> {
                 } else {
                     None
                 };
-                self.backend.scroll(point, dy, dx)?;
+                self.scroll_command(req, point, dy, dx)?;
                 Ok(json!({"ok": true, "text": "ok"}))
             }
             "batch" => self.batch_command(req),
@@ -474,6 +473,13 @@ impl<B: Backend> App<B> {
             .unwrap_or(1280.0)
             .clamp(64.0, 1920.0)
             .round() as u32;
+        let requested_window = if zoom {
+            self.frame_app.clone()
+        } else {
+            string_value(req, "app")
+                .map(|app| app.trim().to_string())
+                .filter(|app| !app.is_empty())
+        };
         if zoom {
             let base = self.frame.ok_or_else(|| {
                 HelperError::new(
@@ -520,7 +526,11 @@ impl<B: Backend> App<B> {
                     ),
                 ));
             }
-            let fresh = self.backend.capture()?;
+            let fresh = if let Some(app) = requested_window.as_deref() {
+                self.backend.capture_window(app)?
+            } else {
+                self.backend.capture()?
+            };
             let raw_w = fresh.image.width() as f64;
             let raw_h = fresh.image.height() as f64;
             let rx = (x / base.image_width * raw_w).round().max(0.0) as u32;
@@ -560,11 +570,29 @@ impl<B: Backend> App<B> {
         // when the caller did not ask to wait for a new frame.
         self.backend.poll_frame();
 
+        if let Some(app) = requested_window.clone() {
+            let fresh = self.backend.capture_window(&app)?;
+            let image = scale_to_max_edge(fresh.image, max_edge, false);
+            let frame = Frame {
+                image_width: image.width() as f64,
+                image_height: image.height() as f64,
+                bounds: fresh.bounds,
+            };
+            let jpeg = encode_jpeg(&image)?;
+            let image_b64 = base64::engine::general_purpose::STANDARD.encode(jpeg);
+            self.frame_app = Some(app.clone());
+            if string_value(req, "app").is_some() {
+                self.ax_app = Some(app);
+            }
+            return Ok(self.capture_response(false, frame, image_b64));
+        }
+
         if let Some(generation) = self.backend.frame_generation() {
             if let Some(entry) = self.screenshot_cache.get(&max_edge) {
                 if entry.generation == generation {
                     let frame = entry.frame;
                     let image_b64 = entry.image_b64.clone();
+                    self.frame_app = None;
                     return Ok(self.capture_response(false, frame, image_b64));
                 }
             }
@@ -607,7 +635,143 @@ impl<B: Backend> App<B> {
                 },
             );
         }
+        self.frame_app = None;
         Ok(self.capture_response(false, frame, image_b64))
+    }
+
+    fn wants_directed_input(&self, req: &Value) -> bool {
+        !matches!(
+            string_value(req, "input")
+                .unwrap_or_else(|| "auto".into())
+                .to_ascii_lowercase()
+                .as_str(),
+            "system" | "foreground" | "hid"
+        )
+    }
+
+    fn input_target_app(&self, req: &Value) -> Option<String> {
+        string_value(req, "app").or_else(|| self.ax_app.clone())
+    }
+
+    fn record_input_target(&mut self, req: &Value) {
+        if let Some(app) = string_value(req, "app") {
+            if !app.trim().is_empty() {
+                self.ax_app = Some(app);
+            }
+        }
+    }
+
+    fn ensure_directed_controllable(
+        &mut self,
+        target_app: Option<&str>,
+    ) -> Result<(), HelperError> {
+        if let Some(app) = target_app {
+            if !app_selector_is_futureos(app) {
+                return Ok(());
+            }
+        }
+        self.ensure_controllable()
+    }
+
+    fn click_command(
+        &mut self,
+        req: &Value,
+        x: f64,
+        y: f64,
+        button: MouseButton,
+        count: u32,
+    ) -> Result<(), HelperError> {
+        if self.wants_directed_input(req) {
+            let app = self.input_target_app(req);
+            self.ensure_directed_controllable(app.as_deref())?;
+            if self
+                .backend
+                .click_directed(x, y, button, count, app.as_deref())?
+            {
+                self.record_input_target(req);
+                return Ok(());
+            }
+        }
+        self.ensure_controllable()?;
+        self.backend.click(x, y, button, count)?;
+        self.record_input_target(req);
+        Ok(())
+    }
+
+    fn drag_command(
+        &mut self,
+        req: &Value,
+        x1: f64,
+        y1: f64,
+        x2: f64,
+        y2: f64,
+    ) -> Result<(), HelperError> {
+        if self.wants_directed_input(req) {
+            let app = self.input_target_app(req);
+            self.ensure_directed_controllable(app.as_deref())?;
+            if self.backend.drag_directed(x1, y1, x2, y2, app.as_deref())? {
+                self.record_input_target(req);
+                return Ok(());
+            }
+        }
+        self.ensure_controllable()?;
+        self.backend.drag(x1, y1, x2, y2)?;
+        self.record_input_target(req);
+        Ok(())
+    }
+
+    fn scroll_command(
+        &mut self,
+        req: &Value,
+        point: Option<(f64, f64)>,
+        dy: i32,
+        dx: i32,
+    ) -> Result<(), HelperError> {
+        if self.wants_directed_input(req) {
+            let app = self.input_target_app(req);
+            self.ensure_directed_controllable(app.as_deref())?;
+            if self
+                .backend
+                .scroll_directed(point, dy, dx, app.as_deref())?
+            {
+                self.record_input_target(req);
+                return Ok(());
+            }
+        }
+        self.ensure_controllable()?;
+        self.backend.scroll(point, dy, dx)?;
+        self.record_input_target(req);
+        Ok(())
+    }
+
+    fn type_command(&mut self, req: &Value, text: &str) -> Result<(), HelperError> {
+        if self.wants_directed_input(req) {
+            let app = self.input_target_app(req);
+            self.ensure_directed_controllable(app.as_deref())?;
+            if self.backend.type_directed(text, app.as_deref())? {
+                self.record_input_target(req);
+                return Ok(());
+            }
+        }
+        self.ensure_controllable()?;
+        self.backend.type_text(text)?;
+        self.record_input_target(req);
+        Ok(())
+    }
+
+    fn key_command(&mut self, req: &Value, combo: &str) -> Result<(), HelperError> {
+        if self.wants_directed_input(req) {
+            let app = self.input_target_app(req);
+            self.ensure_directed_controllable(app.as_deref())?;
+            if self.backend.key_directed(combo, app.as_deref())? {
+                self.record_input_target(req);
+                return Ok(());
+            }
+        }
+        self.ensure_controllable()?;
+        self.backend.key(combo)?;
+        self.record_input_target(req);
+        Ok(())
     }
 
     fn capture_response(&mut self, zoom: bool, frame: Frame, image_b64: String) -> Value {
@@ -744,6 +908,11 @@ fn string_value(req: &Value, key: &str) -> Option<String> {
 
 /// Whether a frontmost-application payload identifies FutureOS or this helper,
 /// which must never be controlled by Computer Use.
+fn app_selector_is_futureos(app: &str) -> bool {
+    let lower = app.to_ascii_lowercase();
+    lower.contains("futureos") || lower.contains("future-computer-use")
+}
+
 pub fn blocked_frontmost_reason(frontmost: &Value) -> Option<String> {
     let app = frontmost.get("app").and_then(Value::as_str).unwrap_or("");
     let bundle = frontmost
@@ -789,6 +958,7 @@ mod tests {
         fail_front: bool,
         generation: u64,
         captures: usize,
+        window_captures: usize,
         waits: Vec<u32>,
         ax_invoked: Vec<String>,
         ax_selected: Vec<String>,
@@ -806,6 +976,7 @@ mod tests {
                 fail_front: false,
                 generation: 1,
                 captures: 0,
+                window_captures: 0,
                 waits: Vec::new(),
                 ax_invoked: Vec::new(),
                 ax_selected: Vec::new(),
@@ -848,6 +1019,20 @@ mod tests {
                     y: 0.0,
                     width: self.width as f64,
                     height: self.height as f64,
+                },
+            })
+        }
+
+        fn capture_window(&mut self, _app: &str) -> Result<CapturedFrame, HelperError> {
+            self.window_captures += 1;
+            let image = RgbaImage::from_pixel(120, 80, image::Rgba(self.color));
+            Ok(CapturedFrame {
+                image,
+                bounds: ScreenBounds {
+                    x: 10.0,
+                    y: 20.0,
+                    width: 120.0,
+                    height: 80.0,
                 },
             })
         }
@@ -1282,5 +1467,37 @@ mod tests {
         assert_eq!(out["code"], "bad_request");
         assert!(out["error"].as_str().unwrap().contains("15000"), "{out}");
         assert!(started.elapsed().as_millis() < 1000);
+    }
+
+    #[test]
+    fn window_screenshot_and_zoom_reuse_window_source() {
+        let mut app = App::new(FakeBackend::new());
+        let shot = app.handle_request(&json!({
+            "command": "screenshot",
+            "app": "Calculator",
+            "maxWidth": 60
+        }));
+        assert_eq!(shot["ok"], true, "{shot}");
+        assert_eq!(app.backend.window_captures, 1);
+        assert_eq!(app.backend.captures, 0);
+        assert_eq!(shot["screenPoints"]["width"], 120);
+        assert_eq!(shot["screenPoints"]["height"], 80);
+
+        let zoom = app.handle_request(&json!({
+            "command": "zoom",
+            "x": 0,
+            "y": 0,
+            "w": 30,
+            "h": 20,
+            "maxWidth": 120
+        }));
+        assert_eq!(zoom["ok"], true, "{zoom}");
+        assert_eq!(app.backend.window_captures, 2);
+        assert_eq!(app.backend.captures, 0);
+
+        let full = app.handle_request(&json!({"command": "screenshot", "maxWidth": 100}));
+        assert_eq!(full["ok"], true, "{full}");
+        assert_eq!(app.backend.captures, 1);
+        assert_eq!(full["screenPoints"]["width"], 400);
     }
 }
