@@ -19,6 +19,8 @@ use std::time::Duration;
 pub struct AndroidBackend {
     probe: Option<Result<(u32, u32), String>>,
     ax_elements: HashMap<String, AndroidAxTarget>,
+    packages: Option<Vec<String>>,
+    window_title: String,
 }
 
 #[derive(Debug, Clone)]
@@ -39,6 +41,8 @@ impl AndroidBackend {
         Self {
             probe: None,
             ax_elements: HashMap::new(),
+            packages: None,
+            window_title: String::new(),
         }
     }
 
@@ -103,7 +107,16 @@ impl Backend for AndroidBackend {
             .or_else(|_| run_android_command("dumpsys", &["activity", "activities"]))
             .map_err(|e| HelperError::new("frontmost_failed", e.to_string()))?;
         let text = String::from_utf8_lossy(&output.stdout);
-        let package = parse_active_package(&text).unwrap_or_default();
+        let component = parse_active_component(&text);
+        let package = component
+            .as_ref()
+            .map(|(pkg, _)| pkg.clone())
+            .or_else(|| parse_active_package(&text))
+            .unwrap_or_default();
+        self.window_title = component
+            .as_ref()
+            .map(|(_, activity)| activity_simple_name(activity))
+            .unwrap_or_default();
         Ok(json!({
             "app": package,
             "bundleId": package,
@@ -248,7 +261,7 @@ impl Backend for AndroidBackend {
     fn capture_window(&mut self, app: &str) -> Result<CapturedFrame, HelperError> {
         let selector = app.trim();
         if !selector.is_empty() {
-            let _ = self.ensure_android_app(selector);
+            self.ensure_android_app(selector)?;
         }
         let full = self.capture()?;
         let active = self
@@ -360,10 +373,7 @@ impl Backend for AndroidBackend {
         if text.is_empty() {
             return Ok(());
         }
-        if !text.is_ascii()
-            && run_android_command("cmd", &["clipboard", "set-primary-clip", text]).is_ok()
-            && run_android_command("input", &["keyevent", "KEYCODE_PASTE"]).is_ok()
-        {
+        if !text.is_ascii() && try_android_clipboard_paste(text) {
             return Ok(());
         }
         type_android_ascii(text)
@@ -497,7 +507,7 @@ impl Backend for AndroidBackend {
         let actionable_count = self.ax_elements.len();
         Ok(AxTree {
             app: app_info,
-            window_title: String::new(),
+            window_title: self.window_title.clone(),
             lines,
             element_count,
             actionable_count,
@@ -544,28 +554,115 @@ impl AndroidBackend {
         })
     }
 
-    fn ensure_android_app(&mut self, selector: &str) -> Result<(), HelperError> {
-        let current = self
-            .frontmost()
+    fn installed_packages(&mut self) -> Vec<String> {
+        if let Some(packages) = &self.packages {
+            return packages.clone();
+        }
+        let mut list = Vec::new();
+        if let Ok(out) = run_android_command("pm", &["list", "packages"]) {
+            for line in String::from_utf8_lossy(&out.stdout).lines() {
+                if let Some(pkg) = line.trim().strip_prefix("package:") {
+                    if !pkg.is_empty() {
+                        list.push(pkg.to_string());
+                    }
+                }
+            }
+        }
+        if list.is_empty() {
+            if let Ok(out) = run_android_command("cmd", &["package", "list", "packages"]) {
+                for line in String::from_utf8_lossy(&out.stdout).lines() {
+                    if let Some(pkg) = line.trim().strip_prefix("package:") {
+                        if !pkg.is_empty() {
+                            list.push(pkg.to_string());
+                        }
+                    }
+                }
+            }
+        }
+        list.sort();
+        list.dedup();
+        self.packages = Some(list.clone());
+        list
+    }
+
+    fn active_package(&mut self) -> String {
+        self.frontmost()
             .ok()
             .and_then(|v| v.get("app").and_then(Value::as_str).map(str::to_string))
-            .unwrap_or_default();
+            .unwrap_or_default()
+    }
+
+    fn resolve_android_package(&mut self, selector: &str) -> Result<String, HelperError> {
         let sel = selector.trim();
-        let current_lower = current.to_ascii_lowercase();
-        let sel_lower = sel.to_ascii_lowercase();
-        if !current_lower.is_empty()
-            && (current_lower == sel_lower || sel_lower.contains(&current_lower))
-        {
-            return Ok(());
+        if sel.is_empty() {
+            return Err(HelperError::new(
+                "bad_request",
+                "Empty Android app selector",
+            ));
         }
         if sel.contains('.') {
-            let _ = run_android_command(
-                "monkey",
-                &["-p", sel, "-c", "android.intent.category.LAUNCHER", "1"],
-            );
-            std::thread::sleep(Duration::from_millis(900));
+            return Ok(sel.to_string());
         }
-        Ok(())
+        let packages = self.installed_packages();
+        if let Some(found) = resolve_package_from_list(sel, &packages) {
+            return Ok(found);
+        }
+        Err(HelperError::new(
+            "app_not_found",
+            format!("No installed Android package matched app selector: {selector}"),
+        ))
+    }
+
+    fn ensure_android_app(&mut self, selector: &str) -> Result<(), HelperError> {
+        let current = self.active_package();
+        if app_matches_selector(&current, selector) {
+            return Ok(());
+        }
+        let pkg = self.resolve_android_package(selector)?;
+        if app_matches_selector(&current, &pkg) {
+            return Ok(());
+        }
+        let monkey_result = run_android_command(
+            "monkey",
+            &["-p", &pkg, "-c", "android.intent.category.LAUNCHER", "1"],
+        );
+        for _ in 0..24 {
+            std::thread::sleep(Duration::from_millis(150));
+            let now = self.active_package();
+            if app_matches_selector(&now, &pkg) {
+                return Ok(());
+            }
+        }
+        let _ = run_android_command(
+            "am",
+            &[
+                "start",
+                "-a",
+                "android.intent.action.MAIN",
+                "-c",
+                "android.intent.category.LAUNCHER",
+                "-p",
+                &pkg,
+            ],
+        );
+        for _ in 0..10 {
+            std::thread::sleep(Duration::from_millis(150));
+            let now = self.active_package();
+            if app_matches_selector(&now, &pkg) {
+                return Ok(());
+            }
+        }
+        let active = self.active_package();
+        Err(HelperError::new(
+            "app_not_found",
+            format!(
+                "Could not launch Android app {selector} (package {pkg}); active package is {active}{}",
+                monkey_result
+                    .err()
+                    .map(|e| format!(" ({})", e.message))
+                    .unwrap_or_default()
+            ),
+        ))
     }
 
     fn dump_ui_xml(&self) -> Result<String, HelperError> {
@@ -740,6 +837,20 @@ fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 
+fn try_android_clipboard_paste(text: &str) -> bool {
+    for args in [
+        ["clipboard", "set-primary-clip", text],
+        ["clipboard", "set", text],
+    ] {
+        if run_android_command("cmd", &args).is_ok()
+            && run_android_command("input", &["keyevent", "KEYCODE_PASTE"]).is_ok()
+        {
+            return true;
+        }
+    }
+    false
+}
+
 fn type_android_ascii(text: &str) -> Result<(), HelperError> {
     let parts = text.split('\n');
     let mut first = true;
@@ -749,9 +860,16 @@ fn type_android_ascii(text: &str) -> Result<(), HelperError> {
         }
         first = false;
         let cleaned = part.trim_end_matches('\r');
-        if !cleaned.is_empty() {
-            let encoded = cleaned.replace(' ', "%s");
-            run_android_command("input", &["text", &encoded]).map_err(cmd_error)?;
+        let mut first_segment = true;
+        for segment in cleaned.split('\t') {
+            if !first_segment {
+                run_android_command("input", &["keyevent", "KEYCODE_TAB"]).map_err(cmd_error)?;
+            }
+            first_segment = false;
+            if !segment.is_empty() {
+                let encoded = segment.replace(' ', "%s");
+                run_android_command("input", &["text", &encoded]).map_err(cmd_error)?;
+            }
         }
     }
     Ok(())
@@ -792,9 +910,9 @@ fn run_android_command(program: &str, args: &[&str]) -> Result<Output, HelperErr
     Err(HelperError::new("command_failed", direct_error))
 }
 
-/// Extract the foreground package from `dumpsys window` or
+/// Extract the foreground `(package, activity)` from `dumpsys window` or
 /// `dumpsys activity activities`.
-pub fn parse_active_package(output: &str) -> Option<String> {
+pub fn parse_active_component(output: &str) -> Option<(String, String)> {
     for needles in [
         ["mCurrentFocus="].as_slice(),
         ["topResumedActivity=", "mResumedActivity="].as_slice(),
@@ -806,10 +924,10 @@ pub fn parse_active_package(output: &str) -> Option<String> {
                     if let Some(brace) = rest.find('{') {
                         let inside = &rest[brace + 1..];
                         for token in inside.split_whitespace() {
-                            if let Some(slash) = token.find('/') {
-                                let pkg = &token[..slash];
+                            if let Some((pkg, activity)) = token.split_once('/') {
+                                let activity = activity.trim_end_matches('}');
                                 if pkg.contains('.') && pkg != "null" {
-                                    return Some(pkg.to_string());
+                                    return Some((pkg.to_string(), activity.to_string()));
                                 }
                             }
                         }
@@ -819,6 +937,55 @@ pub fn parse_active_package(output: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// Extract the foreground package from `dumpsys window` or
+/// `dumpsys activity activities`.
+pub fn parse_active_package(output: &str) -> Option<String> {
+    parse_active_component(output).map(|(pkg, _)| pkg)
+}
+
+fn activity_simple_name(activity: &str) -> String {
+    let trimmed = activity.trim_start_matches('.');
+    trimmed.rsplit('.').next().unwrap_or(trimmed).to_string()
+}
+
+fn selector_alnum(value: &str) -> String {
+    value
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .flat_map(|c| c.to_lowercase())
+        .collect()
+}
+
+fn app_matches_selector(active: &str, selector: &str) -> bool {
+    let a = active.trim().to_ascii_lowercase();
+    let s = selector.trim().to_ascii_lowercase();
+    if a.is_empty() || s.is_empty() {
+        return false;
+    }
+    if a == s || a.contains(&s) || s.contains(&a) {
+        return true;
+    }
+    let an = selector_alnum(&a);
+    let sn = selector_alnum(&s);
+    !sn.is_empty() && an.contains(&sn)
+}
+
+fn resolve_package_from_list(selector: &str, packages: &[String]) -> Option<String> {
+    let norm = selector_alnum(selector);
+    if norm.is_empty() {
+        return None;
+    }
+    let mut matches: Vec<&String> = packages
+        .iter()
+        .filter(|pkg| selector_alnum(pkg).contains(&norm))
+        .collect();
+    matches.sort_by(|a, b| a.len().cmp(&b.len()).then_with(|| a.cmp(b)));
+    matches
+        .into_iter()
+        .find(|pkg| selector_alnum(pkg).contains(&norm))
+        .cloned()
 }
 
 fn android_keycode(key: &str) -> Option<&'static str> {
@@ -861,6 +1028,12 @@ fn android_keycode(key: &str) -> Option<&'static str> {
         "9" => "KEYCODE_9",
         "return" | "enter" => "KEYCODE_ENTER",
         "tab" => "KEYCODE_TAB",
+        "paste" => "KEYCODE_PASTE",
+        "copy" => "KEYCODE_COPY",
+        "cut" => "KEYCODE_CUT",
+        "undo" => "KEYCODE_UNDO",
+        "redo" => "KEYCODE_REDO",
+        "refresh" => "KEYCODE_REFRESH",
         "escape" | "esc" => "KEYCODE_ESCAPE",
         "delete" | "backspace" => "KEYCODE_DEL",
         "forward_delete" => "KEYCODE_FORWARD_DEL",
@@ -1024,6 +1197,17 @@ mod tests {
             parse_active_package(out).as_deref(),
             Some("com.android.chrome")
         );
+        assert_eq!(
+            parse_active_component(out),
+            Some((
+                "com.android.chrome".into(),
+                "org.chromium.chrome.browser.ChromeTabbedActivity".into()
+            ))
+        );
+        assert_eq!(
+            activity_simple_name("org.chromium.chrome.browser.ChromeTabbedActivity"),
+            "ChromeTabbedActivity"
+        );
         let fallback = "  mCurrentFocus=null\n  topResumedActivity=ActivityRecord{3a6f5f1 u0 cn.futureos.mobile/.MainActivity t1}\n";
         assert_eq!(
             parse_active_package(fallback).as_deref(),
@@ -1047,6 +1231,25 @@ mod tests {
             package_from_window_line("Window #1 Window{abc u0 com.a/.B}:"),
             Some("com.a".into())
         );
+    }
+
+    #[test]
+    fn resolves_android_app_selectors() {
+        let packages = vec![
+            "com.android.settings".to_string(),
+            "com.google.android.settings.intelligence".to_string(),
+            "com.android.chrome".to_string(),
+        ];
+        assert_eq!(
+            resolve_package_from_list("settings", &packages),
+            Some("com.android.settings".into())
+        );
+        assert_eq!(
+            resolve_package_from_list("Chrome", &packages),
+            Some("com.android.chrome".into())
+        );
+        assert!(app_matches_selector("com.android.settings", "Settings"));
+        assert!(!app_matches_selector("com.android.settings", "Chrome"));
     }
 
     #[test]

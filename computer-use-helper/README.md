@@ -254,21 +254,29 @@ required:
   to the full display when no window frame is available.
 - **Input**: `input tap` / `input swipe` (drag and scroll), right-click mapped
   to a long press, `input text` for ASCII text (spaces encoded as `%s`, newline
-  as Enter), `input keyevent` and `input keycombination` (Android 12+).
-  Non-ASCII text first attempts `cmd clipboard set-primary-clip` + `KEYCODE_PASTE`
-  and falls back to `input text`. Key names include `home`, `back`, `recents`,
-  `enter`, `space`, `delete`, arrows, volume keys and letters/digits.
+  as Enter, tab as `KEYCODE_TAB`), `input keyevent` and `input keycombination`
+  (Android 12+). Non-ASCII text first attempts `cmd clipboard set-primary-clip`
+  + `KEYCODE_PASTE`, then `cmd clipboard set` + `KEYCODE_PASTE`, and falls back
+  to `input text`. Key names include `home`, `back`, `recents`, `enter`,
+  `space`, `delete`, `paste`, `copy`, `cut`, `undo`, `redo`, `refresh`, arrows,
+  volume keys and letters/digits.
 - **Foreground app**: `dumpsys window` (`mCurrentFocus`) with a fallback to
-  `dumpsys activity activities`.
+  `dumpsys activity activities`; the focused activity's simple name is exposed
+  as the accessibility tree `windowTitle`.
 - **Accessibility (`uiautomator`)**: `tree` runs `uiautomator dump` and parses
   the compressed hierarchy XML, numbering clickable/checkable/input nodes with
   their bounds center; `invoke` and `select` tap that center with `input tap`.
-  An `app` selector containing a package name is launched with `monkey` when
-  it differs from the active package. If `uiautomator` is unavailable the
-  helper returns `ax_unavailable` and the agent falls back to a screenshot.
-  Android pixel input still uses the shell's foreground `input` path, but when
-  `app` is supplied the backend first brings that package to the foreground
-  before sending the tap/swipe/text/key events.
+  An `app` selector may be a package name or an application/package name
+  fragment (for example `Chrome` or `settings`): installed packages from
+  `pm list packages` / `cmd package list packages` are resolved when the
+  active package does not already match. A stopped or background target is
+  launched with `monkey`, then `am start` as a fallback, polling the foreground
+  package for up to ~3.6s + 1.5s; if it still does not come up the helper
+  returns `app_not_found` with the active package. If `uiautomator` is
+  unavailable the helper returns `ax_unavailable` and the agent falls back to a
+  screenshot. Android pixel input still uses the shell's foreground `input`
+  path, but when `app` is supplied the backend resolves and brings that app to
+  the foreground before sending the tap/swipe/text/key events.
 - **Permissions**: `screencap` and `input` work as the `shell` user (adb
   shell). A Termux/app-UID process falls back to `su -c` when root is
   available; otherwise capture fails with an explicit `permission_denied`
