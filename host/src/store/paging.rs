@@ -130,15 +130,22 @@ fn thread_activity(alias: &str) -> String {
     format!("COALESCE({alias}.last_message_at, {alias}.updated_at, {alias}.created_at)")
 }
 
-/// The `EXISTS` fragment that decides a row is a *root*: no conversation that
+/// The `NOT IN` fragment that decides a row is a *root*: no conversation that
 /// is visible in this scope is its parent. A missing or hidden parent promotes
 /// its children, exactly as `threadParentIds` does in the rail.
+///
+/// The visible-parent set is materialized once by SQLite (`NOT IN (SELECT …)`)
+/// rather than probed per candidate row with a correlated `NOT EXISTS`. The
+/// latter cannot use `idx_threads_effective_session` once the scope filter adds
+/// columns the index lacks (`deleted_at`, `status`, workspace), so every row
+/// rescanned all threads: measured 111 ms vs 4 ms for one page on a 2.4k-thread
+/// store, and the remote catalogue pages it on a one-second tick.
 fn root_predicate(filter: &str) -> String {
     format!(
-        "(t.parent_session_id IS NULL OR NOT EXISTS (
-             SELECT 1 FROM threads p JOIN workspaces pw ON pw.id = p.workspace_id
+        "(t.parent_session_id IS NULL OR t.parent_session_id NOT IN (
+             SELECT COALESCE(NULLIF(TRIM(p.agent_session_id), ''), p.id)
+               FROM threads p JOIN workspaces pw ON pw.id = p.workspace_id
               WHERE p.deleted_at IS NULL
-                AND COALESCE(NULLIF(TRIM(p.agent_session_id), ''), p.id) = t.parent_session_id
                 AND {filter_with}
          ))",
         filter_with = qualify_filter(filter, "p", "pw")
