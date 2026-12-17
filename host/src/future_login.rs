@@ -1303,6 +1303,12 @@ mod tests {
             b"{\"message\":\"try later\"}".to_vec(),
         )]);
         point_auth(&url);
+        let _subscriber = tracing::subscriber::set_default(
+            tracing_subscriber::fmt()
+                .with_test_writer()
+                .with_ansi(false)
+                .finish(),
+        );
         let out = poll("dc").await.unwrap();
         assert_eq!(out.status, "retry");
         assert!(out.message.is_none());
@@ -1385,6 +1391,30 @@ mod tests {
         )]);
         point_auth(&url);
         assert_eq!(poll("dc").await.unwrap().status, "malformed");
+    }
+
+    #[tokio::test]
+    async fn poll_reports_authorized_after_the_agent_durably_accepts_the_key() {
+        let _home = crate::auth_store::test_support::HomeGuard::new("fl-poll-authorized");
+        let mock = crate::test_support::agent::mock_agent();
+        mock.push_data("set_auth", serde_json::json!({}));
+        let url = mock_http_server(vec![(
+            200,
+            "application/json",
+            b"{\"api_key\":\"sekret\",\"token_type\":\"api_key\"}".to_vec(),
+        )]);
+        point_auth(&url);
+
+        let out = poll("dc").await.unwrap();
+
+        assert_eq!(out.status, "authorized");
+        assert!(out.message.is_none());
+        let requests = mock.requests_of("set_auth");
+        assert_eq!(requests.len(), 1);
+        let update = requests[0].auth_update.as_ref().expect("auth update");
+        assert_eq!(update.provider, crate::auth_store::FUTURE_PROVIDER_ID);
+        assert_eq!(update.key, "sekret");
+        assert_eq!(update.base_url, format!("{url}/api"));
     }
 
     #[tokio::test]

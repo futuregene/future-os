@@ -1015,9 +1015,13 @@ fn finalize(
         .collect::<Vec<_>>();
     let history_after = message_tokens.iter().copied().sum::<u64>();
     let tokens_after = history_after.saturating_add(plan.usage.fixed_input_tokens);
-    if history_after > plan.target_tokens
-        || tokens_after > manager.input_limit_for_usage(&plan.usage)
-    {
+    let input_limit = manager.input_limit_for_usage(&plan.usage);
+    if tokens_after > input_limit {
+        return Err(ContextError::BudgetExceeded(
+            super::post_compaction_admission_message(tokens_after, input_limit),
+        ));
+    }
+    if history_after > plan.target_tokens {
         return Err(ContextError::BudgetExceeded(format!("result is {history_after} history tokens ({tokens_after} with overhead), exceeding its admitted budget {}", plan.target_tokens)));
     }
     if plan.trigger != CompactionTrigger::Manual && tokens_after >= plan.tokens_before {
@@ -2949,6 +2953,31 @@ mod tests {
         let plan = test_plan(vec![projected("user", "hi", "e1")]);
         let result = finalize(&manager, &plan, "   ".to_string(), "v", "m");
         assert_eq!(result.unwrap_err(), ContextError::InvalidSummary);
+    }
+
+    #[test]
+    fn post_compaction_budget_failure_recommends_reset_or_fork() {
+        let manager = test_manager();
+        let mut plan = test_plan(Vec::new());
+        plan.protected = vec![projected("user", &"x".repeat(40_000), "protected")];
+
+        let error = finalize(&manager, &plan, "short summary".into(), "v", "m").unwrap_err();
+        let message = error.to_string();
+        assert!(matches!(error, ContextError::BudgetExceeded(_)));
+        assert!(
+            message.contains("context remains too large after compaction"),
+            "{message}"
+        );
+        assert!(
+            message.contains("fork from an earlier message"),
+            "{message}"
+        );
+        assert!(message.contains("reset the session"), "{message}");
+        assert!(message.contains("start a new session"), "{message}");
+        assert!(
+            !message.contains("exceeding its admitted budget"),
+            "{message}"
+        );
     }
 
     /// An autonomous compaction that does not shrink the context is a loss: it

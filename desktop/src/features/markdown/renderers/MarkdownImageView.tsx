@@ -5,12 +5,19 @@ import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { Overlay } from "../../../components/ui/Overlay";
 import { useImageGallery } from "../imageGallery";
+import { LinkContextMenu } from "./LinkContextMenu";
+import { useLinkContextMenu } from "./useLinkContextMenu";
+import { useSaveImage } from "./useSaveImage";
 
 /**
  * A source-keyed instance prevents an old load/error from poisoning a new URL.
  * Linked images leave activation to their enclosing anchor, never nest buttons.
+ *
+ * `sourcePath` is the local file behind an `asset:` preview URL: when present,
+ * the image's right-click menu offers "Save Image…" through the OS save dialog
+ * (the webview's native download does nothing for custom-scheme URLs).
  */
-export function MarkdownImageView(props: { alt: string; src: string; title?: string; linked?: boolean; width?: number }) {
+export function MarkdownImageView(props: { alt: string; src: string; sourcePath?: string; title?: string; linked?: boolean; width?: number }) {
   return <ImageView key={props.src} {...props} />;
 }
 
@@ -20,12 +27,14 @@ interface OpenPreview {
   index: number;
 }
 
-function ImageView({ alt, src, title, linked = false, width }: { alt: string; src: string; title?: string; linked?: boolean; width?: number }) {
+function ImageView({ alt, src, sourcePath, title, linked = false, width }: { alt: string; src: string; sourcePath?: string; title?: string; linked?: boolean; width?: number }) {
   const { t } = useTranslation("markdown");
   const [failed, setFailed] = useState(false);
   const [preview, setPreview] = useState<OpenPreview | null>(null);
   const gallery = useImageGallery();
   const galleryId = useId();
+  const menu = useLinkContextMenu();
+  const saveImage = useSaveImage(sourcePath, alt);
 
   // Join this document's gallery. Registration happens per mounted picture, so
   // the Map's insertion order is the order the reply drew them — the same order
@@ -33,9 +42,9 @@ function ImageView({ alt, src, title, linked = false, width }: { alt: string; sr
   useEffect(() => {
     if (!gallery || linked || failed)
       return;
-    gallery.add({ alt, id: galleryId, src, title });
+    gallery.add({ alt, id: galleryId, sourcePath, src, title });
     return () => gallery.remove(galleryId);
-  }, [gallery, galleryId, alt, src, title, linked, failed]);
+  }, [gallery, galleryId, alt, sourcePath, src, title, linked, failed]);
 
   if (failed) {
     return (
@@ -64,7 +73,7 @@ function ImageView({ alt, src, title, linked = false, width }: { alt: string; sr
   const openPreview = () => {
     const images = gallery?.snapshot() ?? [];
     const at = images.findIndex(candidate => candidate.id === galleryId);
-    setPreview(at >= 0 ? { images, index: at } : { images: [{ alt, id: galleryId, src, title }], index: 0 });
+    setPreview(at >= 0 ? { images, index: at } : { images: [{ alt, id: galleryId, sourcePath, src, title }], index: 0 });
   };
   return (
     <span className="my-2 block max-w-full" style={width ? { display: "flex", justifyContent: "center" } : undefined}>
@@ -76,11 +85,15 @@ function ImageView({ alt, src, title, linked = false, width }: { alt: string; sr
               aria-label={t("image.preview", { name: alt || title || t("image.defaultName") })}
               className="block max-w-full cursor-zoom-in rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
               onClick={openPreview}
+              onContextMenu={sourcePath ? menu.open : undefined}
               type="button"
             >
               {image}
             </button>
           )}
+      {sourcePath && !linked
+        ? <LinkContextMenu controller={menu} items={[{ label: t("image.save"), onSelect: () => void saveImage() }]} />
+        : null}
       {!linked && preview && createPortal(
         <ImageLightbox images={preview.images} index={preview.index} onClose={() => setPreview(null)} />,
         document.body,
@@ -98,6 +111,8 @@ function ImageLightbox({ images, index: initialIndex, onClose }: OpenPreview & {
   const lastStepRef = useRef(0);
   const count = images.length;
   const current = images[index] ?? images[0]!;
+  const menu = useLinkContextMenu();
+  const saveImage = useSaveImage(current.sourcePath, current.alt || current.title);
   const step = useCallback((delta: number) => {
     if (count < 2)
       return;
@@ -180,10 +195,14 @@ function ImageLightbox({ images, index: initialIndex, onClose }: OpenPreview & {
         <img
           alt={current.alt}
           className="relative max-h-[calc(100vh-4rem)] max-w-[calc(100vw-4rem)] rounded-md object-contain shadow-panel"
+          onContextMenu={current.sourcePath ? menu.open : undefined}
           onError={onClose}
           src={current.src}
         />
       </Overlay>
+      {current.sourcePath
+        ? <LinkContextMenu controller={menu} items={[{ label: t("image.save"), onSelect: () => void saveImage() }]} />
+        : null}
     </div>
   );
 }

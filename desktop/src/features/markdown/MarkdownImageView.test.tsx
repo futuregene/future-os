@@ -2,12 +2,30 @@
 import type { ReactElement } from "react";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createImageGallery, ImageGalleryContext } from "./imageGallery";
 import { MarkdownImageView } from "./renderers/MarkdownImageView";
+
+const mocks = vi.hoisted(() => ({
+  exportArtifactFile: vi.fn<(input: { destinationPath: string; sourcePath?: string | null }) => Promise<void>>(),
+  save: vi.fn<(options: { defaultPath?: string; title?: string }) => Promise<string | null>>(),
+}));
+
+vi.mock("@tauri-apps/plugin-dialog", () => ({
+  save: (options: { defaultPath?: string; title?: string }) => mocks.save(options),
+}));
+
+vi.mock("../../integrations/storage/files", () => ({
+  exportArtifactFile: (input: { destinationPath: string; sourcePath?: string | null }) => mocks.exportArtifactFile(input),
+}));
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
 const cleanups: Array<() => void> = [];
+beforeEach(() => {
+  mocks.exportArtifactFile.mockReset().mockResolvedValue(undefined);
+  mocks.save.mockReset().mockResolvedValue("/out/saved.png");
+});
 afterEach(() => cleanups.splice(0).forEach(cleanup => cleanup()));
 
 function mount(node: ReactElement) {
@@ -26,6 +44,24 @@ function mount(node: ReactElement) {
 function click(element: Element | null) {
   expect(element).not.toBeNull();
   act(() => element!.dispatchEvent(new MouseEvent("click", { bubbles: true })));
+}
+
+function rightClick(element: Element | null) {
+  expect(element).not.toBeNull();
+  const event = new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 40, clientY: 30 });
+  act(() => element!.dispatchEvent(event));
+  return event;
+}
+
+async function flush() {
+  await act(async () => {
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+}
+
+function menuItem(label: string) {
+  return [...document.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent === label);
 }
 
 describe("markdown image preview", () => {
@@ -93,5 +129,102 @@ describe("markdown image preview", () => {
     act(() => document.querySelector("[role=dialog] img")!.dispatchEvent(new Event("error")));
     expect(document.querySelector("[role=dialog]")).toBeNull();
     expect(container.querySelector("img")).not.toBeNull();
+  });
+});
+
+describe("markdown image save menu", () => {
+  it("replaces the native menu on local images and saves the original file", async () => {
+    const { container } = mount(<MarkdownImageView alt="chart" sourcePath="/ws/out/chart.png" src="asset://localhost/ws/out/chart.png" />);
+    const event = rightClick(container.querySelector("button[aria-haspopup=dialog]"));
+    expect(event.defaultPrevented).toBe(true);
+    const item = menuItem("Save Image…");
+    expect(item).toBeTruthy();
+    await act(async () => {
+      item!.click();
+    });
+    await flush();
+    expect(mocks.save).toHaveBeenCalledWith({ defaultPath: "chart.png", title: "Save Image" });
+    expect(mocks.exportArtifactFile).toHaveBeenCalledWith({ destinationPath: "/out/saved.png", sourcePath: "/ws/out/chart.png" });
+  });
+
+  it("does nothing when the save dialog is cancelled", async () => {
+    mocks.save.mockResolvedValue(null);
+    const { container } = mount(<MarkdownImageView alt="chart" sourcePath="/ws/chart.png" src="asset://localhost/ws/chart.png" />);
+    rightClick(container.querySelector("button"));
+    await act(async () => {
+      menuItem("Save Image…")!.click();
+    });
+    await flush();
+    expect(mocks.exportArtifactFile).not.toHaveBeenCalled();
+  });
+
+  it("reports a save failure as an error toast", async () => {
+    mocks.exportArtifactFile.mockRejectedValue(new Error("EXPORT_FAILED: disk full"));
+    const toasts: Array<{ message?: string; tone?: string }> = [];
+    const listener = (event: Event) => toasts.push((event as CustomEvent).detail);
+    window.addEventListener("futureos:toast", listener);
+    try {
+      const { container } = mount(<MarkdownImageView alt="chart" sourcePath="/ws/chart.png" src="asset://localhost/ws/chart.png" />);
+      rightClick(container.querySelector("button"));
+      await act(async () => {
+        menuItem("Save Image…")!.click();
+      });
+      await flush();
+      expect(toasts).toEqual([{ message: "Couldn't save image: EXPORT_FAILED: disk full", tone: "error" }]);
+    }
+    finally {
+      window.removeEventListener("futureos:toast", listener);
+    }
+  });
+
+  it("offers Save Image on the enlarged image too", async () => {
+    const { container } = mount(<MarkdownImageView alt="chart" sourcePath="/ws/chart.png" src="asset://localhost/ws/chart.png" />);
+    click(container.querySelector("img"));
+    const dialog = document.querySelector("[role=dialog]")!;
+    const event = rightClick(dialog.querySelector("img"));
+    expect(event.defaultPrevented).toBe(true);
+    const item = [...dialog.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent === "Save Image…");
+    expect(item).toBeTruthy();
+    await act(async () => {
+      item!.click();
+    });
+    await flush();
+    expect(mocks.save).toHaveBeenCalledWith({ defaultPath: "chart.png", title: "Save Image" });
+    expect(mocks.exportArtifactFile).toHaveBeenCalledWith({ destinationPath: "/out/saved.png", sourcePath: "/ws/chart.png" });
+  });
+
+  it("saves the image the gallery lightbox is currently showing", async () => {
+    const gallery = createImageGallery();
+    const { container } = mount(
+      <ImageGalleryContext value={gallery}>
+        <MarkdownImageView alt="first" sourcePath="/ws/first.png" src="asset://localhost/first.png" />
+        <MarkdownImageView alt="second" sourcePath="/ws/second.png" src="asset://localhost/second.png" />
+      </ImageGalleryContext>,
+    );
+    const triggers = container.querySelectorAll("button[aria-haspopup=dialog]");
+    expect(triggers).toHaveLength(2);
+    click(triggers[1]!);
+    const dialog = document.querySelector("[role=dialog]")!;
+    expect(dialog.querySelector("img")?.getAttribute("alt")).toBe("second");
+    rightClick(dialog.querySelector("img"));
+    await act(async () => {
+      menuItem("Save Image…")!.click();
+    });
+    await flush();
+    expect(mocks.save).toHaveBeenCalledWith({ defaultPath: "second.png", title: "Save Image" });
+    expect(mocks.exportArtifactFile).toHaveBeenCalledWith({ destinationPath: "/out/saved.png", sourcePath: "/ws/second.png" });
+  });
+
+  it("leaves remote images to the native context menu", () => {
+    const { container } = mount(<MarkdownImageView alt="chart" src="https://example.com/chart.png" />);
+    const event = rightClick(container.querySelector("img"));
+    expect(event.defaultPrevented).toBe(false);
+    expect(menuItem("Save Image…")).toBeUndefined();
+  });
+
+  it("keeps linked local images out of the save menu", () => {
+    const { container } = mount(<a href="https://example.com"><MarkdownImageView alt="chart" linked sourcePath="/ws/chart.png" src="asset://localhost/ws/chart.png" /></a>);
+    rightClick(container.querySelector("img"));
+    expect(menuItem("Save Image…")).toBeUndefined();
   });
 });

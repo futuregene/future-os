@@ -209,6 +209,18 @@ describe("choice cards in a reply", () => {
     expect(html).not.toContain("data-choice-state=\"active\"");
   });
 
+  it("answers nothing when the reply it is asked to answer has no card in it", () => {
+    // The caller says this reply is the thread's last; the card it was asked to
+    // answer is in some other block. There is no last card to make live, so every
+    // card stays read-only rather than the first one being promoted.
+    const html = renderToStaticMarkup(
+      <MarkdownContent choiceAnswer={{ onSelect: () => {}, selectedIds: ["a"] }} content="no cards here" />,
+    );
+    expect(html).not.toContain("data-choice-card");
+    expect(html).not.toContain("data-choice-state=\"active\"");
+    expect(html).toContain("no cards here");
+  });
+
   it("makes only the last card of the document interactive", () => {
     const twoCards = [
       "```futureos-choice",

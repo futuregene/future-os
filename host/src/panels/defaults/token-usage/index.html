@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="zh" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Token 消耗</title>
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <header class="top">
+    <div class="identity">
+      <span class="dot" id="status" data-state="live"></span>
+      <div>
+        <h1>Token 消耗</h1>
+        <p id="subtitle">正在读取…</p>
+      </div>
+    </div>
+    <div class="controls">
+      <div class="segmented" id="ranges" role="tablist" aria-label="时间范围">
+        <button type="button" data-range="today" role="tab">今天</button>
+        <button type="button" data-range="7d" role="tab" aria-selected="true">7 天</button>
+        <button type="button" data-range="30d" role="tab">30 天</button>
+      </div>
+      <button type="button" class="ghost" id="refresh" title="跳过缓存重新统计">刷新</button>
+    </div>
+  </header>
+
+  <main>
+    <section class="empty" id="empty" hidden>
+      <h2>读不到本机的用量记录</h2>
+      <p id="empty-reason">—</p>
+      <p class="empty-path" id="empty-path"></p>
+      <p class="empty-hint">在任意一次对话之后，这里会显示输入、输出、缓存命中与花费。也可以等几秒再点「刷新」。</p>
+    </section>
+
+    <div id="content">
+      <div class="kpis">
+        <section class="card kpi">
+          <span class="eyebrow">总 Tokens</span>
+          <div class="metric">
+            <span class="value" id="kpi-tokens">—</span>
+          </div>
+          <p class="kpi-sub" id="kpi-tokens-sub">输入 — · 输出 —</p>
+        </section>
+
+        <section class="card kpi">
+          <span class="eyebrow">Credits</span>
+          <div class="metric">
+            <span class="value" id="kpi-credits">—</span>
+          </div>
+          <p class="kpi-sub" id="kpi-credits-sub">—</p>
+        </section>
+
+        <section class="card kpi">
+          <span class="eyebrow">缓存命中率</span>
+          <div class="metric">
+            <span class="value" id="kpi-cache">—</span>
+          </div>
+          <p class="kpi-sub" id="kpi-cache-sub">—</p>
+        </section>
+
+        <section class="card kpi">
+          <span class="eyebrow">活跃会话</span>
+          <div class="metric">
+            <span class="value" id="kpi-sessions">—</span>
+          </div>
+          <p class="kpi-sub" id="kpi-sessions-sub">—</p>
+        </section>
+      </div>
+
+      <div class="columns">
+        <section class="card trend">
+          <div class="card-head">
+            <span class="eyebrow">每日 Tokens</span>
+            <span class="sub" id="trend-sub">—</span>
+          </div>
+          <div class="legend">
+            <span><i style="background: var(--accent-soft)"></i>缓存读取</span>
+            <span><i style="background: var(--accent)"></i>新增输入</span>
+            <span><i style="background: var(--ok)"></i>输出</span>
+          </div>
+          <div class="chart" id="tokens-chart"></div>
+          <div class="day-detail" id="day-detail"></div>
+
+          <div class="card-head chart-head">
+            <span class="eyebrow">每日 Credits</span>
+            <span class="sub" id="credits-sub">—</span>
+          </div>
+          <div class="chart chart-small" id="credits-chart"></div>
+        </section>
+
+        <section class="card models">
+          <div class="card-head">
+            <span class="eyebrow">按模型</span>
+            <span class="sub" id="models-sub">—</span>
+          </div>
+          <div class="rows" id="models"></div>
+        </section>
+
+        <section class="card sessions">
+          <div class="card-head">
+            <span class="eyebrow">会话排行</span>
+            <span class="sub" id="sessions-sub">—</span>
+          </div>
+          <div class="rows" id="sessions"></div>
+        </section>
+      </div>
+    </div>
+  </main>
+
+  <script src="./app.js"></script>
+</body>
+</html>

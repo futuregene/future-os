@@ -91,4 +91,14 @@ describe("newestReplyIndex", () => {
   it("prefers the newest reply when an older turn also has one", () => {
     expect(newestReplyIndex([user("u1"), reply("a1"), divider("d1"), user("u2"), reply("a2"), divider("d2")])).toBe(4);
   });
+
+  it("walks over a hole in the list instead of reading it as a turn", () => {
+    // The projection can hand over a sparse array — a row whose owner stream was
+    // replaced, keyed by index — and `undefined` is not a prompt: it must be
+    // stepped over, not read as "the reader asked something new" and not as
+    // "this is the reply".
+    const sparse: AgentMessage[] = [reply("a1")];
+    sparse[2] = undefined as unknown as AgentMessage;
+    expect(newestReplyIndex(sparse)).toBe(0);
+  });
 });

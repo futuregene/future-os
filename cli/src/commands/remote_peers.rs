@@ -849,10 +849,11 @@ async fn reach(connect: bool, args: &[String], out: &Output) -> Result<(), Strin
 /// that can carry it, and prints the host's own answer: a machine this one
 /// already drove answers `tookOver: false`, which is a result, not a failure.
 ///
-/// The reply's peer list is what the Desktop holds *now*, which is a presence
-/// tick behind the move: the host announces control on its own channel, and
-/// this side learns the new state from the next tick. So the sentence about the
-/// move comes from the answer, not from re-reading the row.
+/// The reply's peer list is what the Desktop holds *now*, and the takeover's
+/// own answer is what put the moved state there: the Desktop applies the host's
+/// `control: "active"` as it answers, so the row this prints already reads what
+/// the user just did rather than waiting for a presence tick that may be the
+/// last thing to arrive.
 async fn takeover(args: &[String], out: &Output) -> Result<(), String> {
     let values = positional(args, &["--json"], help::REMOTE_PEERS_USAGE)?;
     let json_flag = args.iter().any(|argument| argument == "--json");

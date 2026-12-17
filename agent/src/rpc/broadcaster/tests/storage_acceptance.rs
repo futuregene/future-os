@@ -44,14 +44,24 @@ fn paced_native_admission_and_control_latency() {
                 let done=Arc::new(AtomicBool::new(false));
                 let (pending,finished,read_store,read_session,read_run)=(observations.clone(),done.clone(),store.clone(),session.clone(),run.clone());
                 let monitor=std::thread::spawn(move || {
-                    let start=Instant::now();let mut lags=Vec::new();let mut reads=Vec::new();
+                    let start=Instant::now();let mut last_progress=start;let mut last_cursor=i64::MIN;let mut lags=Vec::new();let mut reads=Vec::new();
                     loop {
-                        assert!(start.elapsed()<Duration::from_secs(15),"event persistence monitor did not drain");
                         let read=Instant::now();let cursor=read_store.run_replay_watermark(&read_session,&read_run).unwrap().unwrap_or(-1);reads.push(read.elapsed().as_micros() as u64);
+                        let mut progressed=cursor!=last_cursor;last_cursor=cursor;
                         let mut queue=pending.lock();
-                        while queue.front().is_some_and(|(idx,_)|*idx<=cursor) {let (_,admitted)=queue.pop_front().unwrap();lags.push(admitted.elapsed().as_micros() as u64);}
+                        while queue.front().is_some_and(|(idx,_)|*idx<=cursor) {let (_,admitted)=queue.pop_front().unwrap();lags.push(admitted.elapsed().as_micros() as u64);progressed=true;}
+                        if progressed {last_progress=Instant::now();}
                         if finished.load(Ordering::Acquire)&&queue.is_empty(){break;}
-                        drop(queue);std::thread::sleep(Duration::from_millis(2));
+                        let queued=queue.len();
+                        // A slow runner can legitimately take tens of seconds to drain the
+                        // 16-session shared FULL-sync workload, so bound the time without
+                        // durable progress rather than total elapsed time. This matches the
+                        // admission age bound that declares a writer stuck.
+                        let stalled=last_progress.elapsed();
+                        let oldest=queue.front().map(|(idx,admitted)|(*idx,admitted.elapsed().as_millis()));
+                        drop(queue);
+                        assert!(stalled<super::super::admission::MAX_AGE,"event persistence monitor did not drain: no durable progress for {}ms (elapsed {}ms, watermark {}, queued {}, oldest {:?})",stalled.as_millis(),start.elapsed().as_millis(),cursor,queued,oldest);
+                        std::thread::sleep(Duration::from_millis(2));
                     }
                     (lags,reads)
                 });

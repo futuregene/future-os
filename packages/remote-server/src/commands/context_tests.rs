@@ -12,6 +12,11 @@ struct MemoryRuntime {
     identity: Arc<Mutex<Option<crate::types::ClientIdentity>>>,
     link: Arc<crate::supervisor::ClientLink>,
     gzip: bool,
+    /// How many times the unpair reached this runtime's book.
+    unpairs: std::sync::atomic::AtomicUsize,
+    /// Whether that book refuses the write, as a store that cannot be reached
+    /// does.
+    unpair_fails: bool,
 }
 impl HandshakeHost for MemoryRuntime {
     fn save_binding(&self, _: &crate::PairingCreds) -> Result<(), crate::Error> {
@@ -64,7 +69,13 @@ impl CommandRuntime for MemoryRuntime {
         &'a self,
         _: &'a str,
     ) -> futures::future::BoxFuture<'a, Result<(), crate::Error>> {
-        Box::pin(async { Ok(()) })
+        Box::pin(async move {
+            self.unpairs.fetch_add(1, Ordering::AcqRel);
+            if self.unpair_fails {
+                return Err(crate::Error::Message("the book is unreachable".into()));
+            }
+            Ok(())
+        })
     }
     fn gzip_override(&self) -> bool {
         self.gzip
@@ -287,5 +298,260 @@ fn clearing_the_capability_reaches_the_loop_copy() {
             encode_reply_payload(&json!({ "entries": ["x".repeat(40_000)] }))
         })
         .starts_with(&[0x1f, 0x8b])
+    );
+}
+
+/// The single-flight cache's "is this still executing?" question, in both of the
+/// two states that mean yes.
+///
+/// A retried command id must not replace a slot whose first delivery is still
+/// running (`prompt` can outlast a reply TTL), and the executing delivery holds
+/// the response mutex across the command — so a *held* lock and an *unfilled*
+/// slot are the same answer. Only a filled, released slot means done.
+#[test]
+fn an_in_flight_reply_is_held_until_its_execution_finishes() {
+    let response = Arc::new(tokio::sync::Mutex::new(None));
+    let slot = CachedReply {
+        request: json!({ "type": "prompt" }),
+        response: response.clone(),
+        expires_at: std::time::Instant::now(),
+    };
+    // A slot that has not been filled yet belongs to a delivery that is running.
+    assert!(slot.in_flight());
+
+    // Once the executing delivery fills it and releases the mutex, it is done.
+    *response.try_lock().expect("nobody holds the fresh slot") = Some(b"answer".to_vec());
+    assert!(
+        !slot.in_flight(),
+        "a filled, released slot is not in flight"
+    );
+
+    // A delivery holds the mutex across the command: the slot is still running
+    // even though a previous answer is already in it.
+    let held = response.try_lock().expect("the slot is released");
+    assert!(
+        slot.in_flight(),
+        "a held response mutex means an execution is still running"
+    );
+    drop(held);
+}
+
+/// The lanes a runtime may leave unimplemented keep the legacy answer, so a
+/// fixture or a host that reports none is not silently given a different one.
+#[test]
+fn a_runtime_without_an_optional_lane_keeps_the_legacy_answer() {
+    let runtime = MemoryRuntime::default();
+    // The default is a no-op: recording a device on a runtime that keeps no such
+    // record must not invent one.
+    runtime.note_client_device("pair_fixture", "dev_fixture");
+    // A runtime with no catalogue to offer answers a controller with the light
+    // presence, not with a made-up directory.
+    let presence = runtime.controller_presence("pair_fixture", "bridge_fixture");
+    assert_eq!(presence["pairId"], json!("pair_fixture"));
+    assert_eq!(presence["bridgeInstanceId"], json!("bridge_fixture"));
+    assert_eq!(presence["online"], json!(true));
+
+    let handshake = endpoint(Arc::new(runtime));
+    assert_eq!(handshake.credentials().pair_id, "pair_fixture");
+    assert_eq!(handshake.credentials().desktop_id, "desktop_fixture");
+}
+
+/// The phone's unpair request destroys something, so it runs detached from the
+/// acknowledgement and has to decide *when* it may run.
+///
+/// Two states, both asserted on the receiving side of the book rather than on a
+/// return value: an epoch that went away between the acknowledgement and this
+/// task drops the request, and the epoch it was built with lets it through.
+/// Racing a detached task against `stop()` cannot choose which side runs first.
+#[tokio::test]
+async fn an_unpair_finishing_after_its_epoch_went_away_never_reaches_the_book() {
+    let runtime = Arc::new(MemoryRuntime::default());
+    let handshake = endpoint(runtime.clone());
+    // What `stop()` does to the generation while the reply is in flight.
+    runtime.access.invalidate(|| ());
+    super::finish_phone_unpair(handshake, "pair_fixture".into()).await;
+    assert_eq!(
+        runtime.unpairs.load(Ordering::Acquire),
+        0,
+        "a request from a torn-down generation must not unpair a device the user still holds"
+    );
+
+    // The control: the same call under the epoch it was built with does unpair,
+    // so the assertion above is about the guard and not about a broken book.
+    let live = Arc::new(MemoryRuntime::default());
+    let handshake = endpoint(live.clone());
+    super::finish_phone_unpair(handshake, "pair_fixture".into()).await;
+    assert_eq!(live.unpairs.load(Ordering::Acquire), 1);
+}
+
+/// A book that refuses the write is answered on the phone, logged here, and not
+/// retried: the device asked once, and the failure is the store's to report.
+#[tokio::test]
+async fn an_unpair_the_book_refuses_is_logged_once_and_not_retried() {
+    let runtime = Arc::new(MemoryRuntime {
+        unpair_fails: true,
+        ..Default::default()
+    });
+    let epoch = runtime.access.current();
+    let handshake = endpoint(runtime.clone());
+    super::finish_phone_unpair(handshake, "pair_fixture".into()).await;
+    assert_eq!(runtime.unpairs.load(Ordering::Acquire), 1);
+    // The epoch is untouched: a refused write is not a torn-down generation, and
+    // the next command from this device must still be admitted.
+    assert_eq!(runtime.access.current(), epoch);
+}
+
+/// A pairing record whose NKey seed cannot be read is refused before anything is
+/// minted, and the phone is told what failed.
+///
+/// This is the corrupted-store state: `InvitationKey::of` answers `None` for the
+/// same record, so no invitation names a key this bridge could prove. The reply
+/// is the seed refusal, not the field-by-field mismatch a client sees.
+#[tokio::test]
+async fn a_handshake_for_a_pairing_whose_seed_is_unreadable_is_refused_by_name() {
+    let broker = crate::fake_broker::FakeBroker::start().await;
+    let client = async_nats::connect(broker.url())
+        .await
+        .expect("the fixture broker accepts a client");
+    let handshake = endpoint(Arc::new(MemoryRuntime::default()));
+    let reply_subject = "reply.seed_refused";
+    let msg = async_nats::Message {
+        subject: "p.pair_fixture.cmd.handshake".into(),
+        reply: Some(reply_subject.into()),
+        payload: Vec::new().into(),
+        headers: None,
+        status: None,
+        description: None,
+        length: 0,
+    };
+    let cmd = IncomingCmd {
+        cmd_type: "pair_handshake".into(),
+        ..Default::default()
+    };
+    super::handle_pair_handshake(&client, &msg, &cmd, &handshake).await;
+
+    let published = broker
+        .await_publish(reply_subject, |_| true, std::time::Duration::from_secs(5))
+        .await;
+    let body: Value = serde_json::from_slice(&published.payload).expect("a JSON reply");
+    assert_eq!(body["success"], json!(false), "got: {body}");
+    let error = body["error"].as_str().unwrap_or_default();
+    assert!(!error.is_empty(), "the refusal names its cause: {body}");
+    assert_ne!(
+        error, "pairing_identity_mismatch",
+        "this is the seed check, not a field mismatch: {body}"
+    );
+    // Nothing was offered as a challenge: no desktop nonce was minted.
+    assert_eq!(body["data"], Value::Null);
+}
+
+/// The two bounds a read page has to fit, measured at both edges.
+///
+/// A page carries its bytes outside the JSON as a frame, and the frame has its
+/// own bound (`MAX_REMOTE_JSON_BYTES`, 8 MiB). Past it the sink keeps the
+/// carrier "every client can decode" — the base64 envelope — which is why that
+/// fallback exists at all. This test pins all three states on the wire:
+///
+/// * a frame-sized page travels as one frame;
+/// * a page bigger than the frame bound is not sent as a frame (the fallback
+///   runs) — and the reply is the carrier's own named refusal, because the
+///   *reply* budget (`MAX_PLAINTEXT`, 1 MiB) is eight times tighter than the
+///   frame bound, so a page that overflows the frame can never be delivered by
+///   either carrier;
+/// * the middle case proves that ordering rather than asserting it: a 2 MiB body
+///   builds a frame fine and is still refused by name, so the frame bound is
+///   never the binding one for a page that could be sent.
+#[tokio::test]
+async fn a_page_past_the_frame_bound_falls_back_to_the_named_refusal() {
+    let broker = crate::fake_broker::FakeBroker::start().await;
+    let client = async_nats::connect(broker.url())
+        .await
+        .expect("the fixture broker accepts a client");
+    let reply_subject = "reply.large_page";
+    let msg = async_nats::Message {
+        subject: "p.pair_fixture.cmd.read".into(),
+        reply: Some(reply_subject.into()),
+        payload: Vec::new().into(),
+        headers: None,
+        status: None,
+        description: None,
+        length: 0,
+    };
+    let header = json!({
+        "readChunk": { "id": "read_a", "offset": 0, "nextOffset": 5, "totalBytes": 9 },
+    });
+    let sink = super::NatsReply {
+        client: &client,
+        msg: &msg,
+        binary_pages: true,
+    };
+
+    // 1. The control: a frame-sized page is published as a frame, so what follows
+    //    is about the bounds and not about the sink's wiring.
+    sink.send_binary(header.clone(), b"hello".to_vec()).await;
+    let small = broker
+        .await_publish(
+            reply_subject,
+            |published| future_remote_protocol::json::looks_like_binary_frame(&published.payload),
+            std::time::Duration::from_secs(5),
+        )
+        .await;
+    assert!(
+        future_remote_protocol::json::looks_like_binary_frame(&small.payload),
+        "a frame-sized page travels as a frame"
+    );
+
+    // 2. A body the frame carries but the reply budget does not: the frame is
+    //    built, and the reply is refused by name.
+    let middle = vec![0u8; 2 * 1024 * 1024];
+    assert!(
+        future_remote_protocol::json::encode_binary_frame(b"{}", &middle).is_ok(),
+        "2 MiB is inside the frame bound, so the bound is not what refuses it"
+    );
+    sink.send_binary(header.clone(), middle).await;
+    let refused = broker
+        .await_publish(
+            reply_subject,
+            |published| !future_remote_protocol::json::looks_like_binary_frame(&published.payload),
+            std::time::Duration::from_secs(5),
+        )
+        .await;
+    let body: Value = serde_json::from_slice(&refused.payload).expect("a JSON envelope");
+    assert_eq!(
+        body["error"],
+        json!("remote_reply_too_large"),
+        "the reply budget refuses a page the frame could carry: {body}"
+    );
+
+    // 3. Past the frame bound the fallback runs instead of a frame the client
+    //    could not read — and its carrier is answered by the same budget.
+    let oversized = vec![0u8; future_remote_protocol::json::MAX_REMOTE_JSON_BYTES + 1];
+    assert!(
+        future_remote_protocol::json::encode_binary_frame(b"{}", &oversized).is_err(),
+        "the body alone overflows the frame bound"
+    );
+    sink.send_binary(header, oversized).await;
+    // The two refusals are byte-identical, so the arrival count is what
+    // distinguishes them: the third page is the one the fallback answered.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while broker.published_on(reply_subject).len() < 3 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the oversized page is answered within the guard"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    let fallback = broker
+        .last_on(reply_subject)
+        .expect("the oversized page is published too");
+    assert!(
+        !future_remote_protocol::json::looks_like_binary_frame(&fallback.payload),
+        "a page past the frame bound must not be sent as a frame"
+    );
+    let body: Value = serde_json::from_slice(&fallback.payload).expect("a JSON envelope");
+    assert_eq!(
+        body["error"],
+        json!("remote_reply_too_large"),
+        "the base64 carrier is four thirds the body and cannot fit where the frame did not: {body}"
     );
 }

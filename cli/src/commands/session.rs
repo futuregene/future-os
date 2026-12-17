@@ -4156,6 +4156,42 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn list_rejects_a_positional_and_renders_an_empty_toon_result() {
+        let _guard = crate::test_env::lock_env().await;
+        let (agent, _env) = mock_env(crate::test_server::MockAgent::respond(
+            "list_sessions",
+            r#"{"sessions":[]}"#,
+        ))
+        .await;
+
+        let (out, cap) = Output::memory();
+        let error = session(Some("list"), &["extra".into()], &out)
+            .await
+            .expect_err("a positional is not a list filter");
+        assert_eq!(error, crate::HANDLED_EXIT);
+        assert_eq!(out.exit_code(), crate::axi::EXIT_USAGE);
+        let stderr = String::from_utf8(cap.err.lock().unwrap().clone()).unwrap();
+        assert!(stderr.contains("unexpected argument: extra"), "{stderr}");
+        assert!(stderr.contains(LIST_USAGE), "{stderr}");
+        assert!(agent.seen_of("list_sessions").is_empty());
+
+        let (out, cap) = Output::memory();
+        session(Some("list"), &["--format".into(), "toon".into()], &out)
+            .await
+            .expect("an empty TOON result is still a result");
+        let printed = String::from_utf8(cap.out.lock().unwrap().clone()).unwrap();
+        assert!(printed.starts_with("sessions[0]{"), "{printed}");
+        assert!(printed.contains("id,"), "{printed}");
+
+        let (out, cap) = Output::memory();
+        session(Some("--help"), &[], &out)
+            .await
+            .expect("group help needs no Agent");
+        let printed = String::from_utf8(cap.out.lock().unwrap().clone()).unwrap();
+        assert!(printed.starts_with("future session —"), "{printed}");
+    }
+
     /// A setting this build does not model is still printed by `session info` —
     /// under a generic label rather than dropped, because the value came from the
     /// session's own document and the reader is the one who has to judge it.

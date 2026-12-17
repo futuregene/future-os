@@ -113,10 +113,10 @@ export function foldLiveReply(
 }
 
 function foldReply(head: AgentMessage, live: AgentMessage): AgentMessage {
-  const segments = [...(head.segments ?? []), ...unseenSegments(head, live)];
+  const segments = mergeSegments(head.segments ?? [], live.segments ?? []);
   return {
     ...head,
-    content: [head.content, live.content].filter(text => text !== "").join("\n\n"),
+    content: mergeReplyText(head.content, live.content),
     ...(segments.length > 0 ? { segments } : {}),
     // The row is being written: it is the one the view marks as in flight, and
     // the one that offers nothing to act on.
@@ -129,24 +129,77 @@ function foldReply(head: AgentMessage, live: AgentMessage): AgentMessage {
 }
 
 /**
- * The stream's segments the record does not already carry.
+ * Merge the record's head with the stream's copy without drawing overlapping
+ * text twice.
  *
- * What the two lanes hold is disjoint by construction rather than by
- * coincidence: a tail read restarts the stream (`useRemoteTimeline`), so the
- * record ends where this window subscribed and the bubble begins there. Identity
- * keeps that a rule instead of a bet on two machines' clocks — a call the record
- * already shows is not drawn a second time, and neither is a compaction the
- * record already draws as a divider of its own.
+ * Text has no shared identity across the two lanes. The usual push-only fold
+ * relies on the record ending where the subscription began, but a bounded first
+ * paint (`startIdx > 0`) is a verified tail of the run whose beginning is still
+ * in the record, so the two copies can overlap by an arbitrary slice of text.
+ * Trim the overlap between the record's suffix and the stream's prefix (either
+ * body text or the last text segment), and keep append-only behaviour when the
+ * two are genuinely disjoint.
  */
-function unseenSegments(head: AgentMessage, live: AgentMessage): MessageSegment[] {
-  const seen = new Set((head.segments ?? []).flatMap((segment) => {
+function mergeReplyText(head: string, live: string): string {
+  if (!head)
+    return live;
+  if (!live)
+    return head;
+  const overlap = overlapLength(head, live);
+  if (overlap > 0)
+    return head + live.slice(overlap);
+  return `${head}\n\n${live}`;
+}
+
+/** The longest suffix of `head` that is also a prefix of `live`. */
+function overlapLength(head: string, live: string): number {
+  const max = Math.min(head.length, live.length);
+  for (let length = max; length > 0; length -= 1) {
+    if (head.slice(head.length - length) === live.slice(0, length))
+      return length;
+  }
+  return 0;
+}
+
+function mergeSegments(head: readonly MessageSegment[], live: readonly MessageSegment[]): MessageSegment[] {
+  const merged = [...head];
+  const seen = new Set(head.flatMap((segment) => {
     const key = segmentIdentity(segment);
     return key === null ? [] : [key];
   }));
-  return (live.segments ?? []).filter((segment) => {
+  for (const segment of live) {
     const key = segmentIdentity(segment);
-    return key === null || !seen.has(key);
-  });
+    if (key !== null) {
+      if (!seen.has(key)) {
+        seen.add(key);
+        merged.push(segment);
+      }
+      continue;
+    }
+    if (segment.kind === "text") {
+      const index = lastTextIndex(merged);
+      const previous = index >= 0 ? merged[index] : undefined;
+      if (previous?.kind === "text") {
+        const overlap = overlapLength(previous.text, segment.text);
+        if (overlap > 0) {
+          const rest = segment.text.slice(overlap);
+          if (rest !== "")
+            merged[index] = { ...previous, text: previous.text + rest };
+          continue;
+        }
+      }
+    }
+    merged.push(segment);
+  }
+  return merged;
+}
+
+function lastTextIndex(segments: readonly MessageSegment[]): number {
+  for (let index = segments.length - 1; index >= 0; index -= 1) {
+    if (segments[index]?.kind === "text")
+      return index;
+  }
+  return -1;
 }
 
 /**

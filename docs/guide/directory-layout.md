@@ -101,8 +101,13 @@ vars:
   changing only the TCP port does not bypass the lock.
 - `agent-instance.json` — readable process identity for installer diagnostics
   (PID, host name, executable path, FutureOS home and, on Windows, process
-  creation time). It may remain after a crash; the operating-system lock is
-  authoritative. When the lock conflicts, the Agent reports the owning PID,
+  creation time), plus `grpcAddr`: the address the Agent actually bound, written
+  once the listener is up (`127.0.0.1:50051` for a TCP Agent, `unix://…` for the
+  per-user endpoint). It may remain after a crash; the operating-system lock is
+  authoritative. `auto` discovery reads `grpcAddr` first and only then tries the
+  per-user endpoint, which is how a CLI finds a TCP Agent at all — a TCP Agent
+  creates no socket. An explicit `FUTURE_AGENT_GRPC_ADDR` is used alone. When the
+  lock conflicts, the Agent reports the owning PID,
   host and executable — and whether that host is reachable from here — with
   the command to stop it or to run beside it via `FUTURE_HOME` (essential on
   shared-home hosts such as HPC clusters, where the conflicting Agent runs
@@ -255,6 +260,30 @@ the `pair_id` currently in control. An installation paired before multi-device
 kept a single credential in `~/.future/remote_pairing.json`; that file is read
 as a one-slot book and left in place, so a downgraded build still finds a
 pairing instead of minting a new invitation. An explicit unpair removes both.
+
+## `~/.future/apps/` — local apps
+
+Owned by `future-host`'s panel supervisor (`host/src/panels/`) and the single
+TypeScript service it starts (see [apps](panels.md)). One directory per app,
+plus the service's own scratch space:
+
+- `<id>/app.json` — the manifest: `id` (must equal the directory name),
+  `title`, `description`, `icon`, `entry`, optional `backend`, `createdAt`,
+  `version`.
+- `<id>/index.html`, assets — the panel's page. Every URL is relative because the
+  page is served at `/a/<id>/`.
+- `<id>/server.ts` — optional backend, copied nowhere: it is imported in place
+  and reloaded when its mtime changes.
+- `<id>/data/` — the app's own files. Removed with `future app rm <id> --yes`.
+- `apps.json` — desktop state: pinned ids and last-opened times. Only UI state;
+  which panels exist is always the directory scan.
+- `.runtime/<version>/` — the service and its `package.json`, extracted from the
+  binary on first use. Not user-editable; an upgrade writes a new version dir.
+- `.state/server.json` — pid, port and control token of the running service, so a
+  second client reuses it instead of starting a second one.
+- `logs/app-host.log` — the service's stdout and stderr, rotated at 5 MB.
+- `package.json` — `{"type":"module"}`, so Node treats every panel's `.ts` file as
+  an ES module.
 
 ## `~/.future/run/` — transient runtime state
 

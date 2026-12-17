@@ -1,6 +1,6 @@
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::db::*;
 use super::records::*;
@@ -16,6 +16,15 @@ const WORKSPACE_COLUMNS: &str = workspaces::COLUMNS;
 /// `future-app-workspaces`.
 pub(super) fn workspace_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<WorkspaceRecord> {
     workspaces::from_row(row)
+}
+
+/// The user workspace row at `path`, matched after normalising both sides
+/// (symlinks, `~`, trailing slash). Used when a panel is removed: its directory
+/// is also a workspace, whatever list it currently sits in.
+pub fn find_workspace_by_path(path: &Path) -> Result<Option<WorkspaceRecord>, crate::Error> {
+    let conn = connect()?;
+    let real = future_app_workspaces::normalize_path(path);
+    Ok(future_app_workspaces::find_user_by_path(&conn, &real)?)
 }
 
 pub fn list_workspaces() -> Result<Vec<WorkspaceRecord>, crate::Error> {
@@ -1814,5 +1823,44 @@ mod tests {
             .expect("an aliased spelling must resolve to its workspace");
         assert_eq!(found.id, "ws-alias");
         assert_eq!(found.path, aliased);
+    }
+
+    /// Shelving a workspace has three answers the sidebar and the phone both
+    /// depend on: a non-user container is refused by name, a running
+    /// conversation inside it blocks the shelving, and shelving twice answers
+    /// the same row instead of moving the timestamp the archive page sorts by.
+    #[test]
+    fn archive_refuses_a_container_and_a_running_member_and_is_idempotent() {
+        let (_home, conn) = guarded_conn("ws_archive_arms");
+        conn.execute_batch(
+            "INSERT INTO workspaces (id, name, kind, path, created_at, updated_at)
+                 VALUES ('ws_temp', 'T', 'temporary', '/tmp/ws_temp', 1, 1),
+                        ('ws_user', 'U', 'user', '/tmp/ws_user', 1, 1);
+             INSERT INTO threads (id, workspace_id, mode, title, status, pinned,
+                 readonly, created_at, updated_at)
+                 VALUES ('t_busy', 'ws_user', 'workspace', 'Busy', 'active', 0, 0, 1, 1);",
+        )
+        .expect("seed");
+
+        let error = archive_workspace("ws_temp", &[]).expect_err("a container is not shelved");
+        assert!(
+            error.to_string().contains("Only user workspaces"),
+            "{error}"
+        );
+
+        // A conversation that is still streaming is a request the user can see,
+        // so hiding its workspace would hide the request with it.
+        let error = archive_workspace("ws_user", &["t_busy".to_string()])
+            .expect_err("a running member blocks the shelf");
+        assert!(error.to_string().contains("still running"), "{error}");
+
+        let archived = archive_workspace("ws_user", &[]).expect("archive");
+        let at = archived.archived_at.expect("the workspace is shelved");
+        let again = archive_workspace("ws_user", &[]).expect("a second archive");
+        assert_eq!(
+            again.archived_at,
+            Some(at),
+            "an already-shelved workspace keeps its place in the archive"
+        );
     }
 }

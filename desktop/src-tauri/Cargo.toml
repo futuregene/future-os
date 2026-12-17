@@ -52,6 +52,10 @@ future-host = { path = "../../host", features = ["test-support"] }
 future-remote-server = { path = "../../packages/remote-server", features = ["test-support"] }
 future-remote-client = { path = "../../packages/remote-client", features = ["test-support"] }
 tokio = { version = "1", features = ["test-util"] }
+# The blocked-wait phase serves a stub that refuses the readiness RPC (`FutureAgentServer` from
+# `future-rpc`) — a foreign service on the Agent's endpoint, in-process. Test target only.
+tonic.workspace = true
+tokio-stream.workspace = true
 # End-to-end transport checks drive the real loopback listener with a real
 # WebSocket client (`terminal::server::end_to_end`). Features unify only for the
 # test build; the library keeps the server-side `handshake`-only dependency.

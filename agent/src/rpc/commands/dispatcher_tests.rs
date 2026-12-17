@@ -746,3 +746,42 @@ fn fusion_settings_reject_profiles_the_registry_cannot_run_and_qualify_the_rest(
         "{response}"
     );
 }
+
+/// The settings page's on/off switch is a patch that carries no panel. It must
+/// leave the stored panel exactly as it was: a toggle that silently wiped the
+/// consultation would make every later consultation fail to start.
+#[test]
+fn a_settings_patch_without_a_panel_keeps_the_stored_one() {
+    let _home = crate::test_support::TestHome::new();
+    let state = make_app_state();
+    state
+        .model_registry
+        .write()
+        .test_insert(fusion_model("m1", "medium", "text"));
+    state
+        .model_registry
+        .write()
+        .test_insert(fusion_model("m2", "medium", "text"));
+
+    let mut cmd = make_cmd("update_fusion_settings");
+    cmd.fusion_settings_json =
+        fusion_settings_json(fusion_configuration(&["m1", "m2"], "m1", "medium"));
+    let response = parse_response(&handle_command_internal(&state, cmd));
+    assert_eq!(response["success"], true, "{response}");
+    let panel = response["data"]["configuration"]["panel"].clone();
+
+    // Only the switch, no `configuration` field at all.
+    let mut cmd = make_cmd("update_fusion_settings");
+    cmd.fusion_settings_json = serde_json::json!({
+        "expected_revision": 1,
+        "enabled": false,
+    })
+    .to_string();
+    let response = parse_response(&handle_command_internal(&state, cmd));
+    assert_eq!(response["success"], true, "{response}");
+    assert_eq!(response["data"]["enabled"], false, "{response}");
+    assert_eq!(
+        response["data"]["configuration"]["panel"], panel,
+        "a patch with no panel must not touch the stored one: {response}"
+    );
+}

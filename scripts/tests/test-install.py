@@ -204,6 +204,40 @@ printf 'verified\\n'
         self.assertIn("verified", result.stdout)
         self.assertIn("Checksum verified", result.stdout)
 
+    def test_run_future_setup_restarts_a_stale_local_agent(self):
+        # Replacing the binaries leaves the old Agent process running; setup
+        # must invoke `future init --restart-agent` after the ordinary init.
+        result = self.run_installer("", r'''
+mkdir -p "$TMP/bin"
+cat > "$TMP/bin/future" <<'STUB'
+#!/usr/bin/env bash
+printf 'CALL:%s\n' "$*"
+exit 0
+STUB
+chmod +x "$TMP/bin/future"
+run_future_setup "$TMP/bin/future"
+''')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("CALL:init\n", result.stdout)
+        self.assertIn("CALL:init --restart-agent\n", result.stdout)
+
+    def test_run_future_setup_prints_recovery_command_when_restart_fails(self):
+        result = self.run_installer("", r'''
+mkdir -p "$TMP/bin"
+cat > "$TMP/bin/future" <<'STUB'
+#!/usr/bin/env bash
+if [[ "$*" == "init --restart-agent" ]]; then
+  exit 1
+fi
+exit 0
+STUB
+chmod +x "$TMP/bin/future"
+run_future_setup "$TMP/bin/future"
+''')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("init --restart-agent", result.stderr)
+        self.assertIn("future host", result.stderr)
+
     def test_macos_bundle_replacement_does_not_merge_stale_files(self):
         result = self.run_installer("", r'''
 mkdir -p "$TMP/source/FutureOS.app" "$TMP/Applications/FutureOS.app"

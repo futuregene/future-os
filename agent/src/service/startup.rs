@@ -293,9 +293,11 @@ pub(super) async fn initialize(
         state.reconcile_provider_references();
     }
 
-    // Even with automatic continuation disabled, a durable user stop must
-    // settle as cancelled. No executor or client is admitted at this boundary.
-    state.session_manager.reconcile_user_stops_on_start()?;
+    // Even with automatic continuation disabled, work a dead process left
+    // behind must settle before anything is admitted: a durable user stop as
+    // cancelled, an interrupted run as interrupted. No executor or client is
+    // admitted at this boundary.
+    state.session_manager.settle_abandoned_work_on_start()?;
     cancellation.report(StartupStage::BindingEndpoint);
     tracing::info!("Agent startup: binding the gRPC endpoint");
     let listener = match tcp_bind {

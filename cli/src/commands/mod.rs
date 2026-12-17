@@ -6,6 +6,7 @@
 //! P2 (remote/gRPC commands).
 
 pub mod account;
+pub mod app;
 pub mod archive;
 pub mod auth;
 pub mod browser_tools;

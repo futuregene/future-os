@@ -1337,6 +1337,39 @@ mod tests {
         t
     }
 
+    /// How long the executor waited for a command, read back from the report's
+    /// status line (`killed after 1s · 1.2s`).
+    ///
+    /// Timing `execute` from outside also charges the ledger writes that settle
+    /// the run to the command's deadline: on a contended Windows runner those
+    /// SQLite writes have taken seconds of their own while the command itself
+    /// was killed on time. The recorded duration is the executor's own reading
+    /// of the wait, so the deadline bound stays about the command.
+    fn recorded_command_wait(summary: &str) -> Duration {
+        let status = summary
+            .lines()
+            .nth(1)
+            .unwrap_or_else(|| panic!("no status line in command report: {summary:?}"));
+        let elapsed = status
+            .rsplit_once(" · ")
+            .map(|(_, elapsed)| elapsed)
+            .unwrap_or_else(|| panic!("no elapsed time in command status: {status:?}"));
+        if let Some(ms) = elapsed.strip_suffix("ms") {
+            Duration::from_millis(ms.parse().expect("elapsed milliseconds"))
+        } else if let Some(rest) = elapsed.strip_suffix('s') {
+            if let Some((minutes, seconds)) = rest.split_once('m') {
+                Duration::from_secs(
+                    minutes.parse::<u64>().expect("elapsed minutes") * 60
+                        + seconds.parse::<u64>().expect("elapsed seconds"),
+                )
+            } else {
+                Duration::from_secs_f64(rest.parse().expect("elapsed seconds"))
+            }
+        } else {
+            panic!("unrecognised elapsed time in command status: {status:?}");
+        }
+    }
+
     /// A schedule claim advances the schedule forward and leaves no pending
     /// request behind, so the next tick does not run it again.
     #[test]
@@ -1719,7 +1752,10 @@ mod tests {
     /// The bound is well under the command's own 5 s: a settle that merely
     /// waits the command out (the grandchild-held-pipes shape this test caught
     /// in CI: 5.01 s on Linux, 5.37 s on Windows) has to fail here, not land
-    /// just inside a 5 s ceiling.
+    /// just inside a 5 s ceiling. It is read from the duration the executor
+    /// recorded (`recorded_command_wait`), not from the wall time of `execute`,
+    /// because settling the run writes to SQLite and a contended Windows runner
+    /// can spend seconds there after the command was already killed.
     #[tokio::test]
     async fn a_command_past_its_deadline_is_killed_and_reported_as_a_timeout() {
         let _home = crate::agent_bridge::test_support::TestHome::new("tasks-command-timeout");
@@ -1735,16 +1771,10 @@ mod tests {
         store.insert_task(&t).unwrap();
         let run = claim(&store, &t, ClaimReason::Explicit).unwrap();
 
-        let started = std::time::Instant::now();
         let notified: Notifier = std::sync::Arc::new(|_: Option<&str>| {});
         execute(&notified, store, t.clone(), run.clone())
             .await
             .expect("execute");
-        assert!(
-            started.elapsed() < Duration::from_secs(3),
-            "the run waited for the command: {:?}",
-            started.elapsed()
-        );
 
         let store = Store::open(dir.path()).unwrap();
         let finished = store.get_run(&run.id).unwrap().unwrap();
@@ -1760,6 +1790,13 @@ mod tests {
                 .unwrap_or_default()
                 .contains("killed after 1s"),
             "{finished:?}"
+        );
+        let summary = finished.result_summary.as_deref().unwrap();
+        assert!(summary.contains("killed after 1s · "), "{summary}");
+        let waited = recorded_command_wait(summary);
+        assert!(
+            waited < Duration::from_secs(3),
+            "the run waited for the command: {waited:?} ({summary})"
         );
     }
 
@@ -1790,15 +1827,19 @@ mod tests {
         store.insert_task(&t).unwrap();
         let run = claim(&store, &t, ClaimReason::Explicit).unwrap();
 
-        let started = std::time::Instant::now();
         let notified: Notifier = std::sync::Arc::new(|_: Option<&str>| {});
         execute(&notified, store, t.clone(), run.clone())
             .await
             .expect("execute");
+        let finished = Store::open(dir.path())
+            .unwrap()
+            .get_run(&run.id)
+            .unwrap()
+            .unwrap();
+        let waited = recorded_command_wait(finished.result_summary.as_deref().unwrap());
         assert!(
-            started.elapsed() < Duration::from_secs(3),
-            "the run waited for the command: {:?}",
-            started.elapsed()
+            waited < Duration::from_secs(3),
+            "the run waited for the command: {waited:?}"
         );
         let recorded = std::fs::read_to_string(&pid_file)
             .expect("the shell exited before it recorded the child it forked");
@@ -2888,6 +2929,19 @@ mod tests {
                 || spelled.starts_with("/private/tmp/"),
             "refusing to spend credit against a home that is not a throwaway: {spelled}"
         );
+        // Two entry-owned preconditions, exactly as `future host` installs them.
+        // The Agent channel lives on a process-lifetime runtime, and a lib test
+        // is the entry: without this every command answered "Entry must
+        // configure the Agent channel runtime before starting services", so the
+        // documented flow below could not have run since the host extraction.
+        let _ = crate::agent_client::provide_channel_runtime("tasks-real-agent-channel", || {
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(1)
+                .enable_all()
+                .thread_name("tasks-real-agent-channel")
+                .build()
+                .expect("build the harness's Agent channel runtime")
+        });
         // The host does this at startup; a bare `Store` on a fresh home has no
         // schema, and "no such table: workspaces" is what a run reports then.
         crate::store::initialize_app_store().expect("app store");
@@ -3425,6 +3479,104 @@ mod tests {
         std::env::remove_var("FUTURE_HOME");
         reset_for_test();
     }
+
+    /// A settle the store *refuses* is logged and the row left alone, and the
+    /// next pass settles it -- the reconciler's own promise ("a failed write is
+    /// retried here") rather than a run that reads as running until a restart.
+    ///
+    /// The refusal is gated on the value, like the reconciliation test above: a
+    /// trigger firing on any UPDATE of `task_runs` would fail a different
+    /// statement and this arm would stay as dark as before.
+    #[test]
+    fn a_refused_reap_is_retried_on_the_next_tick() {
+        let (dir, store) = store();
+        let t = task("reap-refused");
+        store.insert_task(&t).unwrap();
+        let orphan = future_tasks::TaskRun {
+            id: future_tasks::new_run_id(),
+            task_id: t.id.clone(),
+            kind: RunKind::Main,
+            origin: RunOrigin::Schedule,
+            actor: None,
+            due_at: None,
+            // No owner recorded: written by this process and left behind, or by a
+            // build that did not stamp one -- both are orphans.
+            status: RunStatus::Running,
+            thread_id: None,
+            session_id: None,
+            run_id: None,
+            prompt_version: Some(1),
+            result_summary: None,
+            feedback: None,
+            feedback_note: None,
+            started_at: Some(1),
+            finished_at: None,
+            error_message: None,
+            session_deleted: false,
+            finish_reason: None,
+            finish_note: None,
+        };
+        store.insert_run(&orphan).unwrap();
+        drop(store);
+
+        let path = future_tasks::store::store_path(dir.path());
+        let raw = rusqlite::Connection::open(&path).unwrap();
+        raw.execute_batch(
+            "CREATE TRIGGER hostile_reap BEFORE UPDATE ON task_runs
+             WHEN NEW.status = 'failed' AND OLD.status = 'running'
+             BEGIN SELECT RAISE(ABORT, 'reap refused'); END;",
+        )
+        .unwrap();
+        drop(raw);
+
+        let store = Store::open(dir.path()).unwrap();
+        let reaped = reap_orphaned_runs(&store, now_ms())
+            .expect("a refused settle is reported, not returned to the caller");
+        assert!(
+            reaped.is_empty(),
+            "nothing was settled while the store refused: {reaped:?}"
+        );
+        assert_eq!(
+            store.get_run(&orphan.id).unwrap().unwrap().status,
+            RunStatus::Running,
+            "a refused write leaves the row where it was"
+        );
+
+        let raw = rusqlite::Connection::open(&path).unwrap();
+        raw.execute_batch("DROP TRIGGER hostile_reap;").unwrap();
+        drop(raw);
+
+        let reaped = reap_orphaned_runs(&store, now_ms()).expect("the retry settles it");
+        assert_eq!(
+            reaped,
+            vec![orphan.id.clone()],
+            "the retry after the refusal is what settles the run"
+        );
+        let settled = store.get_run(&orphan.id).unwrap().unwrap();
+        assert_eq!(settled.status, RunStatus::Failed, "{settled:?}");
+        assert_eq!(
+            settled.finish_reason.as_deref(),
+            Some(future_tasks::finish_reason::INTERRUPTED),
+            "{settled:?}"
+        );
+    }
+
+    /// A run started with no captured pipe has no output to wait for, and the
+    /// drain says so without reading: the pipe's absence is not an error.
+    #[tokio::test]
+    async fn a_run_with_no_captured_pipe_has_no_output() {
+        let text = drain(None::<tokio::io::Empty>).await;
+        assert!(
+            text.is_empty(),
+            "no pipe is no output, not a read of nothing: {text:?}"
+        );
+        let bounded = drain_bounded(tokio::spawn(drain(None::<tokio::io::Empty>))).await;
+        assert!(
+            bounded.is_empty(),
+            "and the bounded drain answers the same: {bounded:?}"
+        );
+    }
+
     /// claimed run "running" forever: dropping it settles the run as failed with
     /// the reason, and leaves an already-settled run alone.
     #[test]
@@ -3705,6 +3857,43 @@ mod tests {
             elapsed < Duration::from_secs(2),
             "the retry ladder (5.5 s) must not be spent on a non-transport failure: {elapsed:?}"
         );
+    }
+
+    /// A reader a *grandchild* holds open must not hold the run.
+    ///
+    /// The shell can exit while something it backgrounded still owns the write
+    /// end of the pipe, and then `read_to_end` never finishes. The drain bounds
+    /// that wait instead: the output is lost, the run is not.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_pipe_a_grandchild_holds_open_does_not_hold_the_run() {
+        let mut child = tokio::process::Command::new("sh")
+            .arg("-c")
+            // The shell returns at once; `sleep` inherits the pipe and keeps it
+            // open longer than the drain's grace.
+            .arg("sleep 8 & echo answered")
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("spawn the fixture shell");
+        let stdout = child.stdout.take();
+        let reader = tokio::spawn(drain(stdout));
+
+        let started = std::time::Instant::now();
+        let text = drain_bounded(reader).await;
+        let waited = started.elapsed();
+        assert!(
+            text.is_empty(),
+            "the output behind a held pipe is lost, not the run: {text:?}"
+        );
+        assert!(
+            waited >= DRAIN_GRACE,
+            "the drain gives the reader its grace before giving up: {waited:?}"
+        );
+        assert!(
+            waited < DRAIN_GRACE + Duration::from_secs(5),
+            "and no longer than that: {waited:?}"
+        );
+        let _ = child.kill().await;
     }
 
     // ─── settling an empty or cut-off run ────────────────────────────────

@@ -1048,6 +1048,124 @@ mod tests {
         }
     }
 
+    /// A canonical-content fragment is only a fragment when its offsets describe
+    /// its own text. A `content_key` with no range, or a byte count that does not
+    /// match the characters it claims, is a shape the client cannot stitch —
+    /// merging or rewriting it would publish a range no reader can reassemble —
+    /// so each one passes through exactly as it arrived.
+    #[test]
+    fn a_canonical_fragment_whose_offsets_disagree_is_published_untouched() {
+        let mut coalescer = Coalescer::default();
+        let base = Instant::now();
+        let mut out = Vec::new();
+        let text = "hello";
+        let shapes = [
+            // A content key and nothing that says where it sits.
+            serde_json::json!({"text": text, "content_key": "c1"}),
+            // An offset but no byte count, so the end is unknown.
+            serde_json::json!({"text": text, "content_key": "c1", "content_offset": 0}),
+            // A byte count that disagrees with the text it is supposed to cover.
+            serde_json::json!({
+                "text": text,
+                "content_key": "c1",
+                "content_offset": 0,
+                "content_bytes": 99,
+                "content_first_idx": 2,
+            }),
+        ];
+        for (idx, data) in shapes.into_iter().enumerate() {
+            coalescer.offer(event("text_chunk", data, idx as i64), base, &mut out);
+        }
+        coalescer.flush(&mut out);
+        assert_eq!(
+            out.len(),
+            3,
+            "no two of these may merge: each is published as itself"
+        );
+        for (index, published) in out.iter().enumerate() {
+            assert_eq!(idx_of(published), index as i64);
+            assert_eq!(text_of(published), text);
+        }
+    }
+
+    /// Two canonical fragments that are adjacent in the stream merge into one
+    /// event, and the range it reports is re-derived from the merged text: the
+    /// offset moves back to where the merged bytes start, the byte count is the
+    /// merged length, and the first index counts every source the event now
+    /// stands for.
+    #[test]
+    fn a_merge_of_canonical_fragments_rewrites_the_range_it_covers() {
+        let mut coalescer = Coalescer::default();
+        let base = Instant::now();
+        let mut out = Vec::new();
+        for (text, offset, idx) in [("abc", 0_u64, 10_i64), ("de", 3, 11)] {
+            coalescer.offer(
+                event(
+                    "text_chunk",
+                    serde_json::json!({
+                        "text": text,
+                        "content_key": "c1",
+                        "content_offset": offset,
+                        "content_bytes": text.len() as u64,
+                        "content_first_idx": idx,
+                    }),
+                    idx,
+                ),
+                base,
+                &mut out,
+            );
+        }
+        coalescer.flush(&mut out);
+        assert_eq!(out.len(), 1, "one run of bytes is one event");
+        let body: Value = serde_json::from_slice(&out[0].payload).unwrap();
+        let data: Value = serde_json::from_str(body["data"].as_str().unwrap()).unwrap();
+        assert_eq!(data["text"], "abcde");
+        assert_eq!(
+            data["content_offset"],
+            serde_json::json!(0),
+            "the merged event starts where its text starts"
+        );
+        assert_eq!(data["content_bytes"], serde_json::json!(5));
+        assert_eq!(
+            data["content_first_idx"],
+            serde_json::json!(10),
+            "the range names every source it covers"
+        );
+        assert_eq!(body["coalescedCount"], serde_json::json!(2));
+    }
+
+    /// A canonical fragment with no `content_first_idx` stands for its own index:
+    /// the field is an optimisation for sources the agent re-fragments, not a
+    /// requirement, so a producer that omits it must still merge.
+    #[test]
+    fn a_canonical_fragment_without_a_first_index_stands_for_itself() {
+        let mut coalescer = Coalescer::default();
+        let base = Instant::now();
+        let mut out = Vec::new();
+        for (text, offset, idx) in [("abc", 0_u64, 0_i64), ("de", 3, 1)] {
+            coalescer.offer(
+                event(
+                    "text_chunk",
+                    serde_json::json!({
+                        "text": text,
+                        "content_key": "c1",
+                        "content_offset": offset,
+                        "content_bytes": text.len() as u64,
+                    }),
+                    idx,
+                ),
+                base,
+                &mut out,
+            );
+        }
+        coalescer.flush(&mut out);
+        assert_eq!(out.len(), 1);
+        let body: Value = serde_json::from_slice(&out[0].payload).unwrap();
+        let data: Value = serde_json::from_str(body["data"].as_str().unwrap()).unwrap();
+        assert_eq!(data["text"], "abcde");
+        assert_eq!(data["content_first_idx"], serde_json::json!(0));
+    }
+
     /// Non-fragment and unparsable traffic must pass through byte-identical:
     /// the lane exists for token fragments, not for rewriting the protocol.
     #[test]

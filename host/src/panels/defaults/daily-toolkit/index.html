@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>常用小工具</title>
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <main class="app">
+    <header class="top">
+      <div class="brand">
+        <h1>常用小工具</h1>
+        <p>计算器 · 便签 · 番茄钟</p>
+      </div>
+      <div class="clock" id="clock" aria-label="当前日期与时间">—</div>
+    </header>
+
+    <div class="grid">
+      <section class="card calc" aria-labelledby="calc-title">
+        <header class="card-head">
+          <h2 id="calc-title">计算器</h2>
+          <span class="hint">支持键盘输入</span>
+        </header>
+
+        <div class="calc-display" aria-live="polite">
+          <div class="calc-expr" id="calc-expr">0</div>
+          <div class="calc-result" id="calc-result">0</div>
+        </div>
+
+        <div class="calc-keys" id="calc-keys">
+          <button type="button" class="key fn" data-key="clear">C</button>
+          <button type="button" class="key fn" data-key="back" aria-label="退格">⌫</button>
+          <button type="button" class="key fn" data-key="%">%</button>
+          <button type="button" class="key op" data-key="/" aria-label="除">÷</button>
+
+          <button type="button" class="key" data-key="7">7</button>
+          <button type="button" class="key" data-key="8">8</button>
+          <button type="button" class="key" data-key="9">9</button>
+          <button type="button" class="key op" data-key="*" aria-label="乘">×</button>
+
+          <button type="button" class="key" data-key="4">4</button>
+          <button type="button" class="key" data-key="5">5</button>
+          <button type="button" class="key" data-key="6">6</button>
+          <button type="button" class="key op" data-key="-" aria-label="减">−</button>
+
+          <button type="button" class="key" data-key="1">1</button>
+          <button type="button" class="key" data-key="2">2</button>
+          <button type="button" class="key" data-key="3">3</button>
+          <button type="button" class="key op" data-key="+" aria-label="加">+</button>
+
+          <button type="button" class="key fn" data-key="neg" aria-label="正负号">±</button>
+          <button type="button" class="key" data-key="0">0</button>
+          <button type="button" class="key" data-key=".">.</button>
+          <button type="button" class="key eq" data-key="=" aria-label="等于">=</button>
+        </div>
+
+        <div class="calc-history">
+          <div class="sub-head">
+            <span>最近计算</span>
+            <button type="button" class="link-btn" id="calc-history-clear">清空</button>
+          </div>
+          <ul id="calc-history-list" aria-live="polite"></ul>
+        </div>
+      </section>
+
+      <section class="card notes" aria-labelledby="notes-title">
+        <header class="card-head">
+          <h2 id="notes-title">便签</h2>
+          <span class="count" id="note-count">—</span>
+        </header>
+
+        <form class="note-form" id="note-form" autocomplete="off">
+          <input id="note-input" type="text" maxlength="500" placeholder="写点要记的事，回车保存…" aria-label="便签内容">
+          <button type="submit" class="btn primary" id="note-add">添加</button>
+        </form>
+
+        <p class="card-error" id="notes-error" hidden></p>
+        <ul class="note-list" id="note-list" aria-live="polite"></ul>
+        <p class="empty" id="notes-empty" hidden>还没有便签，先记一条吧。</p>
+      </section>
+
+      <section class="card timer" aria-labelledby="timer-title">
+        <header class="card-head">
+          <h2 id="timer-title">番茄钟</h2>
+          <span class="hint" id="timer-state">准备开始</span>
+        </header>
+
+        <div class="timer-modes" id="timer-modes" role="group" aria-label="计时模式">
+          <button type="button" class="mode active" data-mode="focus" aria-pressed="true">专注 25</button>
+          <button type="button" class="mode" data-mode="short" aria-pressed="false">短休 5</button>
+          <button type="button" class="mode" data-mode="long" aria-pressed="false">长休 15</button>
+        </div>
+
+        <div class="timer-face">
+          <div class="timer-time" id="timer-time">25:00</div>
+          <div class="timer-progress" id="timer-progress" role="progressbar" aria-label="计时进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+            <div class="timer-fill" id="timer-fill"></div>
+          </div>
+        </div>
+
+        <div class="timer-actions">
+          <button type="button" class="btn primary" id="timer-toggle">开始</button>
+          <button type="button" class="btn ghost" id="timer-reset">重置</button>
+        </div>
+
+        <div class="timer-stats">
+          <div class="tstat">
+            <span>今日专注</span>
+            <strong id="today-focus">—</strong>
+          </div>
+          <div class="tstat">
+            <span>累计专注</span>
+            <strong id="total-focus">—</strong>
+          </div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+  <script src="./app.js"></script>
+</body>
+</html>

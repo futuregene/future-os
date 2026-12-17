@@ -310,6 +310,7 @@ describe("useThreadMessages standalone compaction", () => {
     expect(compactionMessages()[0]!.segments![0]).toMatchObject({
       id: "cp-1",
       kind: "compaction",
+      checkpointId: "cp-1",
       status: "running",
       tokensBefore: 1200,
     });
@@ -395,6 +396,26 @@ describe("useThreadMessages standalone compaction", () => {
 
     emit({ eventType: "compaction_committed", payload: { operation_id: "op-1" } });
     expect(compactionMessages()).toHaveLength(0);
+  });
+
+  it("does not append an automatic mid-turn or pre-turn compaction as a standalone divider", async () => {
+    // The active-run state is read asynchronously: a run-scoped compaction event
+    // (replayed when the view attaches mid-run) can land before `isRunActive` is
+    // true. Its phase says a run bubble owns it, so it must never be appended as
+    // a standalone divider at the end of the transcript — where it also stole
+    // `ensureLiveReply`'s trailing-assistant slot and froze the reply as settled.
+    await mount();
+
+    emit({
+      eventType: "compaction_committed",
+      payload: { phase: "mid_turn", trigger: "automatic", operation_id: "op-1", checkpoint_id: "cp-1", tokens_before: 213_018, tokens_after: 124_246 },
+    });
+    emit({
+      eventType: "compaction_started",
+      payload: { phase: "pre_turn", trigger: "automatic", operation_id: "op-2" },
+    });
+    expect(compactionMessages()).toHaveLength(0);
+    expect(current.messages).toEqual([]);
   });
 
   it("does not project while a remote stream owns the view", async () => {

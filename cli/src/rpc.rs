@@ -71,10 +71,27 @@ fn terminal_outcome(events: &[Value]) -> Option<(String, Option<String>)> {
     None
 }
 
+/// Restart hook used after a local Agent answers readiness with an incompatible
+/// version. Production stops the old owner and starts a new `future host`;
+/// tests inject a hook that flips the mock's readiness version.
+type RecoveryHook = std::sync::Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
+
+fn default_local_recovery(addr: &str) -> Result<(), String> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| format!("agent recovery runtime failed: {error}"))?;
+    runtime.block_on(future_host::agent_recovery::recover_local_agent(
+        &future_rpc::home::future_home(),
+        addr,
+    ))
+}
+
 /// Port of `RunClient` — fire-and-forget one-shot gRPC calls.
 pub struct RunClient {
     addr: String,
     stream_idle_timeout: Duration,
+    recovery: RecoveryHook,
 }
 
 impl RunClient {
@@ -134,6 +151,60 @@ impl RunClient {
         Self {
             addr: addr.to_string(),
             stream_idle_timeout: Duration::from_secs(300),
+            recovery: std::sync::Arc::new(default_local_recovery),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_recovery(addr: &str, recovery: RecoveryHook) -> Self {
+        Self {
+            addr: addr.to_string(),
+            stream_idle_timeout: Duration::from_secs(300),
+            recovery,
+        }
+    }
+
+    /// Connect to the verified Agent, replacing a stale local Agent once when
+    /// readiness reports an incompatible version. Remote endpoints never take
+    /// the restart path; their error carries the instruction for that host.
+    async fn connect_verified_or_recover(
+        &self,
+        connect_timeout: Duration,
+        handshake_timeout: Duration,
+    ) -> Result<future_rpc::connection::VerifiedAgentClient, String> {
+        let connect = || {
+            Box::pin(async {
+                future_rpc::connection::connect_verified_with(
+                    &self.addr,
+                    future_rpc::connection::EXPECTED_AGENT_VERSION,
+                    connect_timeout,
+                    handshake_timeout,
+                    crate::dns::tcp_resolver(),
+                )
+                .await
+            })
+        };
+        match connect().await {
+            Ok(client) => Ok(client),
+            Err(error @ future_rpc::connection::ConnectionError::Incompatible { .. })
+                if future_rpc::connection::is_local_endpoint(&self.addr) =>
+            {
+                let recovery = self.recovery.clone();
+                let addr = self.addr.clone();
+                let recovered = match tokio::task::spawn_blocking(move || recovery(&addr)).await {
+                    Ok(result) => result,
+                    Err(join_error) => {
+                        return Err(format!("{error}\nagent recovery task failed: {join_error}"))
+                    }
+                };
+                match recovered {
+                    Ok(()) => connect().await.map_err(|retry| retry.to_string()),
+                    Err(recovery_error) => Err(format!(
+                        "{error}\nRestarting the local Agent failed: {recovery_error}"
+                    )),
+                }
+            }
+            Err(error) => Err(error.to_string()),
         }
     }
 
@@ -158,27 +229,28 @@ impl RunClient {
         }
 
         crate::dns::preflight(&self.addr).await?;
-        let mut client = future_rpc::connection::connect_verified_with(
-            &self.addr,
-            future_rpc::connection::EXPECTED_AGENT_VERSION,
-            Duration::from_secs(timeout_secs.min(5)),
-            Duration::from_secs(5),
-            crate::dns::tcp_resolver(),
-        )
-        .await
-        .map_err(|error| error.to_string())?;
-        let response = client
-            .execute_command(future_rpc::command_policy::request_with_timeout(cmd))
-            .await
-            .map_err(|status| {
-                let msg = status.message();
-                if msg.is_empty() {
-                    status.to_string()
-                } else {
-                    msg.to_string()
-                }
-            })?
-            .into_inner();
+        let mut client = self
+            .connect_verified_or_recover(
+                Duration::from_secs(timeout_secs.min(5)),
+                Duration::from_secs(5),
+            )
+            .await?;
+        // Box the readiness-check + command future: left inline it inflates
+        // every `RunClient` method future, and debug-build poll frames in the
+        // large command dispatchers await dozens of those by value — enough
+        // stack to overflow a Windows test thread.
+        let response =
+            Box::pin(client.execute_command(future_rpc::command_policy::request_with_timeout(cmd)))
+                .await
+                .map_err(|status| {
+                    let msg = status.message();
+                    if msg.is_empty() {
+                        status.to_string()
+                    } else {
+                        msg.to_string()
+                    }
+                })?
+                .into_inner();
 
         if !response.success {
             return Err(if response.error.is_empty() {
@@ -1075,21 +1147,14 @@ impl RunClient {
         out: &Output,
     ) -> Result<(Vec<Value>, String), String> {
         crate::dns::preflight(&self.addr).await?;
-        let mut client = future_rpc::connection::connect_verified_with(
-            &self.addr,
-            future_rpc::connection::EXPECTED_AGENT_VERSION,
-            Duration::from_secs(5),
-            Duration::from_secs(5),
-            crate::dns::tcp_resolver(),
-        )
-        .await
-        .map_err(|error| error.to_string())?;
+        let mut client = self
+            .connect_verified_or_recover(Duration::from_secs(5), Duration::from_secs(5))
+            .await?;
         let request = StreamRequest {
             session_id: session_id.to_string(),
             ..Default::default()
         };
-        let mut stream = client
-            .stream_events(request)
+        let mut stream = Box::pin(client.stream_events(request))
             .await
             .map_err(|status| {
                 let msg = status.message();
@@ -1913,6 +1978,67 @@ mod tests {
         assert_eq!(
             super::most_recent_session(&serde_json::json!({"sessions": []})),
             None
+        );
+    }
+
+    // ── stale local Agent recovery ──────────────────────────────────
+
+    /// mesh #1738 defect 2: a new CLI meeting a running old-version Agent
+    /// restarts it and completes `session list` instead of only reporting
+    /// `local startup is forbidden`.
+    #[tokio::test]
+    async fn local_old_agent_is_restarted_and_session_list_succeeds() {
+        let mut agent = MockAgent::default();
+        let version_slot = agent.pin_readiness_version("2.1.2");
+        agent
+            .responses
+            .insert("list_sessions".into(), "{\"sessions\":[]}".into());
+        let addr = spawn_mock(agent.clone()).await;
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let hooked_calls = calls.clone();
+        let client = RunClient::with_recovery(
+            &addr,
+            std::sync::Arc::new(move |_addr: &str| {
+                hooked_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                *version_slot.lock().unwrap() =
+                    future_rpc::connection::EXPECTED_AGENT_VERSION.to_string();
+                Ok(())
+            }),
+        );
+        let sessions = client
+            .list_sessions()
+            .await
+            .expect("the CLI restarts the stale local Agent and retries");
+        assert_eq!(sessions["sessions"], serde_json::json!([]));
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(agent.seen_of("list_sessions").len(), 1);
+    }
+
+    /// When recovery itself cannot run, the error still tells the user what to
+    /// execute and never claims a bare forbidden start.
+    #[tokio::test]
+    async fn failed_local_recovery_keeps_an_executable_fix_in_the_error() {
+        let mut agent = MockAgent::default();
+        let _slot = agent.pin_readiness_version("2.1.2");
+        let addr = spawn_mock(agent.clone()).await;
+        let client = RunClient::with_recovery(
+            &addr,
+            std::sync::Arc::new(|_addr: &str| Err("stop failed".into())),
+        );
+        let error = client
+            .list_sessions()
+            .await
+            .expect_err("the old Agent stays incompatible when recovery fails");
+        assert!(error.contains("Incompatible Future Agent"), "{error}");
+        assert!(error.contains("local startup is forbidden"), "{error}");
+        assert!(error.contains("future init --restart-agent"), "{error}");
+        assert!(
+            error.contains("Restarting the local Agent failed: stop failed"),
+            "{error}"
+        );
+        assert!(
+            agent.seen_of("list_sessions").is_empty(),
+            "no business call may reach an incompatible Agent"
         );
     }
 

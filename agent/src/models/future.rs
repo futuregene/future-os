@@ -205,12 +205,18 @@ fn spawn_future_models_refresh(api_key: &str, base_url: &str) -> bool {
 /// Returns `true` when a refresh was started, `false` when there is no Future
 /// credential or the backoff/single-flight gate declined this call.
 pub(crate) fn request_future_models_refresh() -> bool {
+    request_future_models_refresh_at(now_secs())
+}
+
+/// Internal clock boundary shared by the production request and maintenance
+/// tests, so backoff behavior can be checked without waiting 30 seconds.
+fn request_future_models_refresh_at(now: u64) -> bool {
     let auth_store = crate::AuthStore::load();
     let Some(future_key) = auth_store.get("future") else {
         return false;
     };
     let base_url = resolve_future_base_url();
-    start_future_models_refresh(&future_key, &base_url)
+    start_future_models_refresh_at(&future_key, &base_url, now)
 }
 
 /// The credential-resolved half of [`request_future_models_refresh`]: schedule
@@ -222,8 +228,8 @@ pub(crate) fn request_future_models_refresh() -> bool {
 /// would deadlock on the test's own guard. Production has one caller and takes
 /// no lock here: the single-flight slot and the backoff stamp are the
 /// concurrency control that matters.
-fn start_future_models_refresh(api_key: &str, base_url: &str) -> bool {
-    spawn_future_models_refresh_unlocked(api_key, base_url).is_some()
+fn start_future_models_refresh_at(api_key: &str, base_url: &str, now: u64) -> bool {
+    spawn_future_models_refresh_unlocked_at(api_key, base_url, now).is_some()
 }
 
 /// Gate already held by the caller (a test that owns the [`FUTURE_REFRESH_GATE`]
@@ -233,8 +239,15 @@ fn spawn_future_models_refresh_unlocked(
     api_key: &str,
     base_url: &str,
 ) -> Option<std::thread::JoinHandle<()>> {
+    spawn_future_models_refresh_unlocked_at(api_key, base_url, now_secs())
+}
+
+fn spawn_future_models_refresh_unlocked_at(
+    api_key: &str,
+    base_url: &str,
+    now: u64,
+) -> Option<std::thread::JoinHandle<()>> {
     let background = crate::service::work::process_background().ok()?;
-    let now = now_secs();
     if now.saturating_sub(FUTURE_MODELS_LAST_ATTEMPT.load(Ordering::Relaxed))
         < FUTURE_MODELS_REFRESH_BACKOFF
     {
@@ -385,6 +398,15 @@ pub(crate) fn cached_model_count() -> usize {
         .unwrap_or(0)
 }
 
+/// Last successful Future catalogue fetch, in Unix seconds. Memory wins so a
+/// freshly landed background refresh is visible before any disk re-read.
+pub(crate) fn future_catalogue_fetched_at() -> Option<u64> {
+    if let Some(cache) = FUTURE_MODELS_MEMORY_CACHE.read().as_ref() {
+        return Some(cache.fetched_at);
+    }
+    load_future_models_cache().map(|cache| cache.fetched_at)
+}
+
 fn resolve_future_platform_url() -> String {
     // Try to read base_url or platform_base_url from auth.json
     let auth_path = crate::utils::default_config_dir().join("auth.json");
@@ -492,27 +514,43 @@ fn fetch_future_models(api_key: &str, base_url: &str) -> Option<FutureCatalog> {
 
     std::thread::spawn(move || {
         let url = format!("{}/v1/models", base_url.trim_end_matches('/'));
-        let response = FUTURE_MODELS_HTTP_CLIENT
+        let response = match FUTURE_MODELS_HTTP_CLIENT
             .get(&url)
             .header("Authorization", format!("Bearer {}", api_key))
             .timeout(std::time::Duration::from_secs(10))
             .send()
-            .ok()?;
+        {
+            Ok(response) => response,
+            Err(error) => {
+                tracing::warn!(url = %url, error = %error, "Future model catalog refresh failed; retaining the previous cache");
+                return None;
+            }
+        };
 
         if !response.status().is_success() {
+            tracing::warn!(url = %url, status = %response.status(), "Future model catalog refresh failed; retaining the previous cache");
             return None;
         }
 
-        let body: serde_json::Value = response.json().ok()?;
+        let body: serde_json::Value = match response.json() {
+            Ok(body) => body,
+            Err(error) => {
+                tracing::warn!(url = %url, error = %error, "Future model catalog returned an unreadable response; retaining the previous cache");
+                return None;
+            }
+        };
 
         // Handle both array response and {data: [...]} response
         let entries: Vec<FutureModelEntry> =
-            if let Ok(resp) = serde_json::from_value::<FutureModelsResponse>(body.clone()) {
-                resp.data.unwrap_or_default()
-            } else if let Ok(arr) = serde_json::from_value::<Vec<FutureModelEntry>>(body) {
-                arr
-            } else {
-                return None;
+            match serde_json::from_value::<FutureModelsResponse>(body.clone()) {
+                Ok(resp) => resp.data.unwrap_or_default(),
+                Err(_) => match serde_json::from_value::<Vec<FutureModelEntry>>(body) {
+                    Ok(arr) => arr,
+                    Err(error) => {
+                        tracing::warn!(url = %url, error = %error, "Future model catalog had an invalid model array; retaining the previous cache");
+                        return None;
+                    }
+                },
             };
 
         let models_url = format!("{}/v1", base_url.trim_end_matches('/'));
@@ -539,6 +577,24 @@ fn fetch_future_models(api_key: &str, base_url: &str) -> Option<FutureCatalog> {
     })
     .join()
     .ok()?
+}
+
+/// Future-platform models whose catalogue entry omits `architecture.modality`
+/// even though the upstream accepts image input. Today the platform payload for
+/// `deepseek-flash` carries no architecture at all, which would otherwise
+/// default to text-only and make the Computer Use vision gate strip the tool
+/// from the exact model the feature was built for. Drop this override once the
+/// catalogue declares image input itself.
+const FUTURE_IMAGE_INPUT_MODELS: &[&str] = &["deepseek-flash"];
+
+fn apply_known_input_modalities(id: &str, input: &mut Vec<String>) {
+    if FUTURE_IMAGE_INPUT_MODELS
+        .iter()
+        .any(|known| known.eq_ignore_ascii_case(id))
+        && !input.iter().any(|kind| kind == "image")
+    {
+        input.push("image".to_string());
+    }
 }
 
 /// Future-platform models that always reason: the access path rejects any
@@ -682,7 +738,7 @@ fn convert_future_model(entry: FutureModelEntry, base_url: &str) -> Model {
         entry.thinking_levels.clone().unwrap_or_default(),
     );
 
-    let (input, output) = entry
+    let (mut input, output) = entry
         .architecture
         .as_ref()
         .and_then(|a| a.modality.as_ref())
@@ -706,6 +762,7 @@ fn convert_future_model(entry: FutureModelEntry, base_url: &str) -> Model {
             (input, output)
         })
         .unwrap_or_else(|| (vec!["text".to_string()], vec!["text".to_string()]));
+    apply_known_input_modalities(&entry.id, &mut input);
 
     let context_window = entry
         .context_length
@@ -1338,6 +1395,20 @@ mod tests {
                 expected
             );
         }
+    }
+
+    #[test]
+    fn deepseek_flash_catalogue_entry_declares_image_input_for_computer_use() {
+        let model = convert_future_model(
+            serde_json::from_value(serde_json::json!({"id":"deepseek-flash"})).unwrap(),
+            "https://example.invalid",
+        );
+        assert!(model.input.iter().any(|kind| kind == "image"));
+        let other = convert_future_model(
+            serde_json::from_value(serde_json::json!({"id":"text-only-model"})).unwrap(),
+            "https://example.invalid",
+        );
+        assert!(!other.input.iter().any(|kind| kind == "image"));
     }
 
     #[test]
@@ -2230,6 +2301,128 @@ mod tests {
         // platform call.
         assert!(!request_future_models_refresh());
         assert!(FUTURE_MODELS_LAST_ATTEMPT.load(Ordering::Relaxed) > 0);
+    }
+
+    /// Wait until the background refresh the request path started releases its
+    /// single-flight slot.
+    ///
+    /// The request path answers before the fetch completes and keeps no thread
+    /// handle, so the slot is the only completion signal available to a test.
+    /// Poll it against a wall-clock deadline rather than a fixed iteration
+    /// count: the spawned thread has to be scheduled first (it hands the
+    /// request to a second thread and joins it) and its first fetch builds the
+    /// process-wide blocking HTTP client, so on a cold or contended runner — a
+    /// Windows CI box running the whole lib suite in parallel — seconds can
+    /// pass before the connection to the dead port is even attempted. A counter
+    /// cannot express "long enough", because how much wall time one iteration
+    /// takes differs per platform and with the host's timer resolution. The
+    /// fetch's own request timeout is 10s, so 30s covers that plus scheduling
+    /// and first-touch setup; the happy path returns as soon as the slot clears
+    /// and pays none of it.
+    fn wait_for_background_refresh_to_finish(context: &str) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while FUTURE_MODELS_REFRESH_IN_FLIGHT.load(Ordering::Relaxed) != 0 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{context} did not finish within 30s: the background thread still holds the single-flight slot"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    /// A maintenance tick uses the real credential-resolved refresh path and
+    /// its existing backoff. The injected timestamp makes the 30-second window
+    /// deterministic; the dead localhost port keeps each spawned fetch local
+    /// and short-lived.
+    #[test]
+    fn maintenance_tick_uses_real_refresh_backoff() {
+        let _guard = future_test_lock();
+        let home = crate::test_support::TestHome::new();
+        let _gate = future_refresh_gate();
+        reset_future_caches_for_tests_unlocked();
+        let auth_path = home.auth_path();
+        std::fs::create_dir_all(auth_path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &auth_path,
+            r#"{"future": {"type": "api_key", "key": "k", "base_url": "http://127.0.0.1:1/api"}}"#,
+        )
+        .unwrap();
+
+        let first_tick = 1_800_000_000;
+        assert!(request_future_models_refresh_at(first_tick));
+        assert_eq!(
+            FUTURE_MODELS_LAST_ATTEMPT.load(Ordering::Relaxed),
+            first_tick
+        );
+        assert!(
+            !request_future_models_refresh_at(first_tick + 29),
+            "a maintenance tick inside the same window must not fetch again"
+        );
+        assert_eq!(
+            FUTURE_MODELS_LAST_ATTEMPT.load(Ordering::Relaxed),
+            first_tick
+        );
+        wait_for_background_refresh_to_finish("maintenance refresh");
+
+        assert!(
+            request_future_models_refresh_at(first_tick + 30),
+            "the first tick at or after the backoff boundary may refresh"
+        );
+        assert_eq!(
+            FUTURE_MODELS_LAST_ATTEMPT.load(Ordering::Relaxed),
+            first_tick + 30
+        );
+        wait_for_background_refresh_to_finish("maintenance refresh");
+    }
+
+    #[test]
+    fn maintenance_cycle_publishes_mock_catalogue_and_advances_fetched_at() {
+        let _guard = future_test_lock();
+        let home = crate::test_support::TestHome::new();
+        let _gate = future_refresh_gate();
+        reset_future_caches_for_tests_unlocked();
+        let old = FutureModelsCache {
+            fetched_at: 1,
+            default_model: None,
+            models: vec![Model {
+                id: "old-model".into(),
+                provider: "future".into(),
+                ..Default::default()
+            }],
+        };
+        save_future_models_cache_inner(&old);
+        *FUTURE_MODELS_MEMORY_CACHE.write() = Some(old);
+
+        let base = mock_json_server(
+            200,
+            r#"{"data":[{"id":"deepseek-flash","name":"Corrected Flash","context_length":262144,"max_tokens":32768}]}"#.to_string(),
+        );
+        let auth_path = home.auth_path();
+        std::fs::create_dir_all(auth_path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &auth_path,
+            format!(r#"{{"future":{{"type":"api_key","key":"k","base_url":"{base}/api"}}}}"#),
+        )
+        .unwrap();
+
+        assert!(request_future_models_refresh_at(1_800_000_000));
+        wait_for_background_refresh_to_finish("maintenance cycle refresh");
+        assert_eq!(FUTURE_MODELS_REFRESH_IN_FLIGHT.load(Ordering::Relaxed), 0);
+        let (fetched_at, models) = {
+            let guard = FUTURE_MODELS_MEMORY_CACHE.read();
+            let cache = guard.as_ref().unwrap();
+            (cache.fetched_at, cache.models.clone())
+        };
+        assert!(fetched_at > 1, "the maintenance fetch must advance time");
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0].id, "deepseek-flash");
+        assert_eq!(models[0].context_window, 262_144);
+        assert_eq!(models[0].max_tokens, 32_768);
+        assert_eq!(
+            future_catalogue_fetched_at(),
+            Some(fetched_at),
+            "the JSON surface reads this same successful fetch"
+        );
     }
 
     #[test]

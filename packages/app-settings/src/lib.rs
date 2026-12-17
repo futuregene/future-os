@@ -99,6 +99,12 @@ pub struct AppSettings {
     /// clients keep reading back the same document. Do not give it a UI or a
     /// writer again without a new agent-side implementation.
     pub auto_resume_interrupted: bool,
+    /// Local panels: the rail entry, the `future-panel` skill and the shared
+    /// panel service. **Off by default** — a user turns it on in Settings, which
+    /// installs the skill and the two starter panels. Turning it off hides the
+    /// entry, stops the shared service and removes the skill from the agent's
+    /// skill directory (so the agent stops offering to create panels).
+    pub panels_enabled: bool,
 }
 
 /// A partial update: only `Some` fields are written.
@@ -126,6 +132,7 @@ pub struct UpdateAppSettingsInput {
     pub community_edition: Option<bool>,
     pub skill_recommend: Option<bool>,
     pub choice_cards: Option<bool>,
+    pub panels_enabled: Option<bool>,
 }
 
 pub const KEY_APPROVAL_TIER: &str = "approval_tier";
@@ -155,6 +162,7 @@ pub const KEY_CHOICE_CARDS: &str = "choice_cards";
 /// (removed in `9c83f6115`). Kept so an existing row still reads and no writer
 /// is left that would store a value nothing consumes.
 pub const KEY_AUTO_RESUME_INTERRUPTED: &str = "auto_resume_interrupted";
+pub const KEY_PANELS_ENABLED: &str = "panels_enabled";
 pub const KEY_DEVICE_ID: &str = "device_id";
 
 /// Errors from reading, validating or writing the settings document.
@@ -392,6 +400,12 @@ pub const SETTINGS: &[Setting] = &[
         kind: ValueKind::Bool,
         help: "Draw choice cards and teach the model the fence",
     },
+    Setting {
+        key: "panelsEnabled",
+        stored: KEY_PANELS_ENABLED,
+        kind: ValueKind::Bool,
+        help: "Enable local panels, the future-panel skill and the starter panels",
+    },
 ];
 
 /// The `Setting` for a key, or `None` when this crate does not know it.
@@ -577,6 +591,7 @@ pub fn defaults() -> AppSettings {
         skill_recommend: false,
         choice_cards: true,
         auto_resume_interrupted: true,
+        panels_enabled: false,
     }
 }
 
@@ -666,6 +681,9 @@ pub fn read(conn: &Connection) -> Result<AppSettings, Error> {
     let auto_resume_interrupted = read_value(conn, KEY_AUTO_RESUME_INTERRUPTED)?
         .map(|value| value == "true")
         .unwrap_or(true); // Reserved: read back for old rows only; nothing consumes it.
+    let panels_enabled = read_value(conn, KEY_PANELS_ENABLED)?
+        .map(|value| value == "true")
+        .unwrap_or(false); // Off by default: a fresh install has no rail entry and no panel skill.
     Ok(AppSettings {
         approval_tier,
         hidden_models,
@@ -688,6 +706,7 @@ pub fn read(conn: &Connection) -> Result<AppSettings, Error> {
         skill_recommend,
         choice_cards,
         auto_resume_interrupted,
+        panels_enabled,
     })
 }
 
@@ -804,6 +823,9 @@ pub fn apply(
     }
     if let Some(choice_cards) = input.choice_cards {
         write_value(conn, KEY_CHOICE_CARDS, bool_str(choice_cards), now)?;
+    }
+    if let Some(panels_enabled) = input.panels_enabled {
+        write_value(conn, KEY_PANELS_ENABLED, bool_str(panels_enabled), now)?;
     }
     read(conn)
 }
@@ -922,6 +944,7 @@ mod tests {
             community_edition: Some(false),
             skill_recommend: Some(true),
             choice_cards: Some(true),
+            panels_enabled: Some(true),
         };
         apply(&conn, &everything, 9).expect("applying every setting must succeed");
 
@@ -946,6 +969,7 @@ mod tests {
             KEY_COMMUNITY_EDITION,
             KEY_SKILL_RECOMMEND,
             KEY_CHOICE_CARDS,
+            KEY_PANELS_ENABLED,
         ] {
             let stored = read_value(&conn, key).expect("reading a written key must not fail");
             assert!(
@@ -1052,6 +1076,7 @@ mod tests {
             community_edition: Some(true),
             skill_recommend: None,
             choice_cards: None,
+            panels_enabled: None,
         }
     }
 
@@ -1201,6 +1226,7 @@ mod tests {
                 "enabledModels": input.enabled_models,
                 "modelPickerGuideSeen": input.model_picker_guide_seen,
                 "modelPickerNoticeSeen": input.model_picker_notice_seen,
+                "panelsEnabled": input.panels_enabled,
             });
             let set: Vec<&str> = serialized
                 .as_object()

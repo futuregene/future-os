@@ -2,6 +2,7 @@ export type {
   AgentActivityItem,
   AgentActivityKind,
   AgentMessage,
+  HistoryFold,
   MessageAttachment,
   MessageRole,
   MessageSegment,

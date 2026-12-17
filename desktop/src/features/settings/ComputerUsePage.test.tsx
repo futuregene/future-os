@@ -1,0 +1,110 @@
+// @vitest-environment jsdom
+import type { Root } from "react-dom/client";
+import { act } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import i18n from "../../i18n";
+import { ComputerUsePage } from "./ComputerUsePage";
+
+const invokeCommand = vi.hoisted(() => vi.fn());
+vi.mock("../../integrations/tauri/invoke", () => ({ invokeCommand }));
+
+(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+
+let root: Root;
+let container: HTMLDivElement;
+
+function status(overrides: Record<string, unknown> = {}) {
+  return {
+    enabled: false,
+    platformSupported: true,
+    permissionsRequired: true,
+    helperInstalled: true,
+    helperPath: "/Users/me/Library/Application Support/FutureOS/Helpers/FutureOS Computer Use.app",
+    socketPath: "/Users/me/.future/run/computer-use.sock",
+    running: false,
+    permissions: { screenRecording: false, accessibility: false, secureInput: false },
+    helperVersion: "1.0.0",
+    frontmost: null,
+    error: null,
+    ...overrides,
+  };
+}
+
+beforeEach(async () => {
+  await i18n.changeLanguage("en");
+  invokeCommand.mockReset();
+  container = document.createElement("div");
+  document.body.append(container);
+  root = createRoot(container);
+});
+
+afterEach(() => {
+  act(() => root.unmount());
+  container.remove();
+});
+
+async function flush() {
+  await act(async () => {
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+}
+
+describe("computerUsePage", () => {
+  it("is off by default and shows no permission rows until switched on", async () => {
+    invokeCommand.mockResolvedValueOnce(status());
+    act(() => root.render(<ComputerUsePage />));
+    await flush();
+    const toggle = container.querySelector<HTMLButtonElement>("button[role=\"switch\"]")!;
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    expect(container.textContent).not.toContain("System permissions");
+
+    invokeCommand.mockResolvedValueOnce(status({ enabled: true }));
+    invokeCommand.mockResolvedValueOnce(status({ enabled: true }));
+    act(() => toggle.click());
+    await flush();
+    expect(invokeCommand).toHaveBeenNthCalledWith(2, "set_computer_use_enabled", { enabled: true });
+    expect(invokeCommand).toHaveBeenLastCalledWith("request_computer_use_permissions");
+    expect(container.textContent).toContain("System permissions");
+    expect(container.textContent).toContain("Not granted");
+  });
+
+  it("reports missing permissions and opens the permission pane", async () => {
+    invokeCommand.mockResolvedValueOnce(status({ enabled: true, running: true }));
+    act(() => root.render(<ComputerUsePage />));
+    await flush();
+    expect(container.textContent).toContain("Screen Recording");
+    expect(container.textContent).toContain("Not granted");
+
+    invokeCommand.mockResolvedValueOnce({ pane: "accessibility" });
+    invokeCommand.mockResolvedValueOnce(status({ enabled: true }));
+    const buttons = [...container.querySelectorAll<HTMLButtonElement>("button")];
+    const accessibilityButton = buttons.filter(button => button.textContent === "Open System Settings")[1]!;
+    act(() => accessibilityButton.click());
+    await flush();
+    expect(invokeCommand).toHaveBeenCalledWith("open_computer_use_settings", { pane: "accessibility" });
+    expect(invokeCommand).toHaveBeenLastCalledWith("get_computer_use_status");
+  });
+
+  it("hides the system permission prompts on platforms that need no extra grant", async () => {
+    invokeCommand.mockResolvedValueOnce(status({
+      enabled: true,
+      platformSupported: true,
+      permissionsRequired: false,
+      permissions: { screenRecording: true, accessibility: true, secureInput: false },
+    }));
+    act(() => root.render(<ComputerUsePage />));
+    await flush();
+    expect(container.textContent).not.toContain("System permissions");
+    expect(container.textContent).not.toContain("Request permissions");
+    expect(container.textContent).toContain("Helper status");
+  });
+
+  it("shows the unsupported notice on platforms without a helper backend", async () => {
+    invokeCommand.mockResolvedValueOnce(status({ platformSupported: false, helperInstalled: false }));
+    act(() => root.render(<ComputerUsePage />));
+    await flush();
+    expect(container.textContent).toContain("Not available on this platform yet");
+  });
+});

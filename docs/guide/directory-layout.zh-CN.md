@@ -85,7 +85,11 @@ FutureOS 的多数持久用户状态存放在 `~/.future/` 下（Windows 为
   隔离 USERPROFILE），或用 `FUTURE_HOME` 把 Agent 指向另一个
   FutureOS home（见[多实例运行](#多实例运行future_home)）；仅更换 TCP 端口无法绕过单例锁。
 - `agent-instance.json` — 记录 PID、主机名、可执行文件路径、FutureOS home，以及
-  Windows 上的进程创建时间，供安装器核对进程身份。异常退出后文件可能残留；以操作系统锁为准。
+  Windows 上的进程创建时间，供安装器核对进程身份；还记录 `grpcAddr`，即 Agent 实际绑定的
+  地址（TCP 为 `127.0.0.1:50051`，按用户端点则为 `unix://…`），在监听器起来后写入。
+  异常退出后文件可能残留；以操作系统锁为准。`auto` 发现顺序先读 `grpcAddr`，找不到才退回
+  按用户端点——TCP Agent 不创建 socket，这是 CLI 能找到它的唯一途径；显式设置的
+  `FUTURE_AGENT_GRPC_ADDR` 则单独生效。
   锁冲突时，Agent 会报告持有者 PID、主机与可执行文件——以及该主机是否在本机可达——并给出
   停止它的命令或用 `FUTURE_HOME` 另立 home 并存的命令（在 HPC 集群这类共享家目录的主机上尤为重要：
   冲突的 Agent 可能运行在另一个节点上）。
@@ -209,6 +213,27 @@ agent 解析 `auth.json` 时会先读 `~/.future/agent/auth.json`，只有该文
 在 `~/.future/remote_pairing.json`，该文件会按单槽位凭证簿读取并保留不删，这样降级
 回旧版本仍能找到一个配对，而不是另发邀请（那会吊销凭证簿里的那一条）。显式解除配对
 会同时删除两个文件。
+
+## `~/.future/apps/` — 本地应用
+
+由 `future-host` 的面板监督器（`host/src/panels/`）和它启动的唯一一个
+TypeScript 服务管理（见[应用](panels.zh-CN.md)）。一个应用一个目录，外加服务自己的
+临时空间：
+
+- `<id>/app.json` — 清单：`id`（必须等于目录名）、`title`、`description`、
+  `icon`、`entry`、可选的 `backend`、`createdAt`、`version`。
+- `<id>/index.html` 及资源 — 面板页面。所有 URL 都是相对的，因为页面挂在
+  `/a/<id>/` 下。
+- `<id>/server.ts` — 可选后端，不复制到别处：原地导入，文件修改时间变了就重新加载。
+- `<id>/data/` — 应用自己的文件。`future app rm <id> --yes` 会一起删掉。
+- `apps.json` — 桌面的界面状态：置顶的 id 与最近打开时间。只是界面状态；有哪些
+  面板始终以目录扫描为准。
+- `.runtime/<version>/` — 从二进制释放出来的服务与其 `package.json`，首次使用时写入。
+  不要手改；升级会写一个新的版本目录。
+- `.state/server.json` — 运行中服务的 pid、端口和控制 token，第二个客户端据此复用，
+  而不是再起一个服务。
+- `logs/app-host.log` — 服务的 stdout 与 stderr，5 MB 轮转。
+- `package.json` — `{"type":"module"}`，让 Node 把每个面板的 `.ts` 当 ES 模块。
 
 ## `~/.future/run/` — 瞬态运行时状态
 

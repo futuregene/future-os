@@ -1,0 +1,9 @@
+{
+  "id": "token-usage",
+  "title": "Token 消耗",
+  "description": "本机会话的输入、输出、缓存命中与花费统计",
+  "icon": "coins",
+  "entry": "index.html",
+  "backend": "server.ts",
+  "version": 1
+}

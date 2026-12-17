@@ -116,6 +116,18 @@ pub struct GraphRow {
     pub graph: String,
 }
 
+/// The fast question the phone asks when its conversation menu opens: is this
+/// workspace a repository, and what is it called? Deliberately no log read —
+/// opening the menu must not walk up to 200 commits just to decide whether to
+/// draw a Git row.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RepoProbe {
+    pub is_repo: bool,
+    pub repo_name: String,
+    pub path: String,
+}
+
 /// The history list's reply.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -483,6 +495,25 @@ fn repository(cwd: &Path) -> Option<(std::path::PathBuf, String)> {
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| toplevel.display().to_string());
     Some((toplevel, name))
+}
+
+/// Answer only whether the workspace is a repository, with its root and name.
+/// One `git rev-parse` and nothing else: the conversation menu probes this on
+/// every open, so it must stay a bounded directory check rather than a log walk.
+pub fn probe(workspace: &str) -> Result<RepoProbe, crate::Error> {
+    let root = Path::new(workspace);
+    let Some((toplevel, repo_name)) = repository(root) else {
+        return Ok(RepoProbe {
+            is_repo: false,
+            repo_name: String::new(),
+            path: workspace.to_string(),
+        });
+    };
+    Ok(RepoProbe {
+        is_repo: true,
+        repo_name,
+        path: reported_root(&toplevel).display().to_string(),
+    })
 }
 
 /// The session workspace's history: the log as a lane graph.

@@ -2,8 +2,9 @@ import type { FutureBalanceStatus, FutureSessionStatus } from "../../components/
 import type { UpdateStatus } from "../../components/layout/hooks/useUpdateChecker";
 import type { AgentModelOption } from "../../integrations/agent/agentClient";
 import type { AppSettings } from "../../integrations/storage/appSettings";
+import type { PanelsSetupView } from "./PanelsPage";
 import type { SettingsEntry } from "./settingsIndex";
-import { Boxes, FlaskConical, HardDrive, Info, Keyboard, MessageSquareText, Palette, Puzzle, RefreshCw, RotateCcw, ShieldCheck, Sparkles, UserRound, UserRoundGroup } from "lucide-react";
+import { Boxes, FlaskConical, HardDrive, Info, Keyboard, MessageSquareText, Palette, PanelsTopLeft, Puzzle, RefreshCw, RotateCcw, ShieldCheck, Sparkles, UserRound, UserRoundGroup } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Overlay } from "../../components/ui/Overlay";
@@ -17,6 +18,7 @@ import { CommunityEditionSection } from "./CommunityEditionSection";
 import { EnvironmentPage } from "./EnvironmentPage";
 import { FusionSettingsPage } from "./FusionSettingsPage";
 import { ModelsPage } from "./ModelsPage";
+import { PanelsPage } from "./PanelsPage";
 import { PermissionPage } from "./PermissionPage";
 import { ProvidersPage } from "./ProvidersPage";
 import { ReplyPage } from "./ReplyPage";
@@ -28,7 +30,7 @@ import { StoragePage } from "./StoragePage";
 import { useUnsavedGuardHost } from "./unsavedGuard";
 import { UpdatePage } from "./UpdatePage";
 
-export type SettingsTab = "appearance" | "shortcuts" | "permission" | "reply" | "storage" | "providers" | "models" | "fusion" | "skills" | "account" | "update" | "about" | "reset" | "environment";
+export type SettingsTab = "appearance" | "shortcuts" | "permission" | "reply" | "storage" | "providers" | "models" | "fusion" | "skills" | "panels" | "account" | "update" | "about" | "reset" | "environment";
 
 // `devOnly` items are only shown on non-release builds.
 const NAV_GROUPS = [
@@ -52,6 +54,7 @@ const NAV_GROUPS = [
       { icon: Boxes, labelKey: "dialog.tabs.providers", value: "providers" as const },
       { icon: Sparkles, labelKey: "dialog.tabs.models", value: "models" as const },
       { icon: Puzzle, labelKey: "dialog.tabs.skills", value: "skills" as const },
+      { icon: PanelsTopLeft, labelKey: "dialog.tabs.panels", value: "panels" as const },
       { icon: UserRoundGroup, labelKey: "dialog.tabs.fusion", value: "fusion" as const },
     ],
     labelKey: "dialog.nav.models",
@@ -83,12 +86,21 @@ const TAB_TITLE_KEYS: Record<SettingsTab, string> = {
   fusion: "dialog.tabs.fusion",
   providers: "dialog.tabs.providers",
   skills: "dialog.tabs.skills",
+  panels: "dialog.tabs.panels",
   environment: "dialog.tabs.environment",
   reset: "dialog.tabs.reset",
   account: "dialog.tabs.account",
   update: "dialog.tabs.update",
   about: "dialog.tabs.about",
 };
+
+// Hidden pages are not in TAB_TITLE_KEYS; normalize them back to Appearance
+// even if an old caller or persisted value passes one through at runtime.
+function normalizeTab(value: string): SettingsTab {
+  return Object.keys(TAB_TITLE_KEYS).includes(value)
+    ? value as SettingsTab
+    : "appearance";
+}
 
 export function SettingsDialog({
   appSettings,
@@ -107,6 +119,7 @@ export function SettingsDialog({
   onChangeSettings,
   onClose,
   onProvidersChanged,
+  panelsSetup,
   onUpdateSeen,
   open,
 }: {
@@ -133,12 +146,14 @@ export function SettingsDialog({
   onClose: () => void;
   /** Refresh the available model list after a provider mutation. */
   onProvidersChanged?: () => void;
+  /** The panels switch's server side: runtime, skill and starter panels. */
+  panelsSetup?: PanelsSetupView;
   /** Called when the user navigates to the "Check for updates" tab. */
   onUpdateSeen?: () => void;
   open: boolean;
 }) {
   const { t } = useTranslation("settings");
-  const [tab, setTab] = useState<SettingsTab>(initialTab);
+  const [tab, setTab] = useState<SettingsTab>(() => normalizeTab(initialTab));
   // Every way out of this dialog — a nav item, a search result, the backdrop,
   // Escape — goes through the guard, so a page that keeps a draft asks before
   // the draft is dropped.
@@ -162,7 +177,7 @@ export function SettingsDialog({
   // the reader left behind in it.
   useEffect(() => {
     if (open) {
-      setTab(initialTab);
+      setTab(normalizeTab(initialTab));
       setQuery("");
     }
   }, [open, initialTab]);
@@ -179,7 +194,7 @@ export function SettingsDialog({
       <section
         aria-label={t("dialog.ariaLabel")}
         aria-modal="true"
-        className="relative z-10 flex h-[min(45rem,calc(100vh-4rem))] w-full max-w-3xl overflow-hidden rounded-xl border border-line-soft bg-surface shadow-dialog"
+        className="relative z-10 flex h-[min(52rem,calc(100vh-3rem))] w-full max-w-3xl overflow-hidden rounded-xl border border-line-soft bg-surface shadow-dialog"
         role="dialog"
       >
         <nav
@@ -348,6 +363,15 @@ export function SettingsDialog({
                   />
                 )
               : null}
+            {tab === "panels"
+              ? (
+                  <PanelsPage
+                    enabled={appSettings.panelsEnabled}
+                    onToggle={value => onChangeSettings({ panelsEnabled: value })}
+                    setup={panelsSetup}
+                  />
+                )
+              : null}
             {tab === "fusion" ? <FusionSettingsPage guard={guard.api} /> : null}
             {tab === "shortcuts" ? <ShortcutsPage /> : null}
             {tab === "account"
@@ -384,6 +408,7 @@ export function SettingsDialog({
                     entitledModels={entitledModels}
                     modelOptions={modelOptions}
                     onChangeVisibility={({ hiddenModels, enabledModels }) => onChangeSettings({ hiddenModels, enabledModels })}
+                    onModelsChanged={onProvidersChanged}
                   />
                 )
               : null}

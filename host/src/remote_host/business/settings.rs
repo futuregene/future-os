@@ -890,4 +890,96 @@ mod tests {
         };
         super::execute(&cmd, &sink).await;
     }
+
+    /// The phone reads and writes the Fusion policy through the same two Agent
+    /// verbs the desktop calls. The read is passed through unchanged, the write
+    /// carries the patch verbatim, and an Agent refusal reaches the phone as the
+    /// Agent's own words rather than as a generic failure.
+    #[tokio::test]
+    async fn the_fusion_settings_route_carries_the_read_and_the_patch() {
+        use crate::remote::test_support::{
+            ensure_mock_agent, init_store, mock_agent_lock, HomeGuard, RecordingSink,
+        };
+        use future_remote_protocol::IncomingCmd;
+        let _lock = mock_agent_lock();
+        let _home = HomeGuard::new("business-settings-fusion");
+        init_store();
+        let agent = ensure_mock_agent();
+        agent.clear_scripts();
+
+        agent.script(
+            "get_fusion_settings",
+            true,
+            json!({ "version": 3, "stepTimeoutSecs": 0 }),
+            "",
+        );
+        let sink = RecordingSink::default();
+        super::execute(
+            &IncomingCmd {
+                cmd_type: "get_fusion_settings".into(),
+                ..Default::default()
+            },
+            &sink,
+        )
+        .await;
+        let (success, data, error) = sink.last();
+        assert!(success, "{error:?}");
+        assert_eq!(data["version"], 3, "the Agent's snapshot is passed through");
+
+        // The write is the patch the phone's form built, and the Agent's answer
+        // is what the phone renders afterwards.
+        agent.script(
+            "update_fusion_settings",
+            true,
+            json!({ "version": 4, "enabled": true }),
+            "",
+        );
+        let sink = RecordingSink::default();
+        let patch = json!({ "enabled": true, "expectedRevision": 3 });
+        super::execute(
+            &IncomingCmd {
+                cmd_type: "update_fusion_settings".into(),
+                fusion_settings: patch.clone(),
+                ..Default::default()
+            },
+            &sink,
+        )
+        .await;
+        let (success, data, error) = sink.last();
+        assert!(success, "{error:?}");
+        assert_eq!(data["version"], 4);
+        let sent = agent
+            .last_full_request("update_fusion_settings")
+            .expect("the patch reached the Agent");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&sent.fusion_settings_json)
+                .expect("the patch is JSON"),
+            patch,
+            "the form's patch is forwarded verbatim"
+        );
+
+        // A refusal is the Agent's, not the route's: the phone shows it as-is.
+        agent.script(
+            "update_fusion_settings",
+            false,
+            json!(null),
+            "Fusion policy revision is stale",
+        );
+        let sink = RecordingSink::default();
+        super::execute(
+            &IncomingCmd {
+                cmd_type: "update_fusion_settings".into(),
+                fusion_settings: patch,
+                ..Default::default()
+            },
+            &sink,
+        )
+        .await;
+        assert!(
+            sink.error_text().contains("revision is stale"),
+            "{}",
+            sink.error_text()
+        );
+        agent.clear_scripts();
+    }
 }

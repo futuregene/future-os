@@ -31,6 +31,15 @@ fn is_lock_contention(error: &rusqlite::Error) -> bool {
 /// Acquire the write lock before reading. Retrying BEGIN preserves ownership
 /// of the write payload and avoids read-then-upgrade SQLITE_BUSY_SNAPSHOT.
 pub(crate) fn begin_write_transaction(connection: &Connection) -> Result<DurableTransaction<'_>> {
+    begin_write_transaction_sleeping(connection, std::thread::sleep)
+}
+
+/// The retry ladder with its delay injected, so a test can observe whether it
+/// was entered without depending on wall-clock time.
+fn begin_write_transaction_sleeping(
+    connection: &Connection,
+    mut sleep: impl FnMut(Duration),
+) -> Result<DurableTransaction<'_>> {
     const ATTEMPTS: usize = 4;
     let mut delay = Duration::from_millis(20);
     let mut attempt = 0;
@@ -45,12 +54,20 @@ pub(crate) fn begin_write_transaction(connection: &Connection) -> Result<Durable
         ) {
             Ok(transaction) => return Ok(DurableTransaction(transaction)),
             Err(error) if attempt < ATTEMPTS && is_lock_contention(&error) => {
-                std::thread::sleep(delay);
+                sleep(delay);
                 delay *= 2;
             }
             Err(error) => return Err(error).context("begin immediate transaction"),
         }
     }
+}
+
+#[cfg(test)]
+pub(super) fn begin_write_transaction_observing_retries(
+    connection: &Connection,
+    sleep: impl FnMut(Duration),
+) -> Result<DurableTransaction<'_>> {
+    begin_write_transaction_sleeping(connection, sleep)
 }
 
 /// Optional maintenance must never wait behind an external writer on the

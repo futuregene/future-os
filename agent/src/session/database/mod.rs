@@ -4,7 +4,7 @@
 use anyhow::{anyhow, Context, Result};
 use rusqlite::Connection;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::Duration;
 
@@ -44,6 +44,33 @@ const _: () =
     assert!(CURRENT_SCHEMA_VERSION == future_rpc::connection::AGENT_STORAGE_SCHEMA_VERSION as i64);
 
 type DatabaseJob = Box<dyn FnOnce(&mut Connection) + Send>;
+
+/// Idle wait of the ordered writer. A job wakes `recv_timeout` immediately, so
+/// this bounds only how late idle housekeeping (space reclamation) can start —
+/// not how long a write can sit queued.
+const WRITER_IDLE_POLL: Duration = Duration::from_millis(500);
+
+/// Counts completed writer jobs for the WAL checkpointer.
+///
+/// The checkpointer compares the generation it last checkpointed against this
+/// counter, so a quiet database owes no pragma and no `stat`. `wake` only
+/// shortens the delay between a write and its checkpoint once the checkpointer
+/// has backed off; the counter is the fact. Without a checkpointer (NFS mode)
+/// the wake half is absent and `record` stays a counter increment.
+#[derive(Clone)]
+struct WriteActivity {
+    generation: Arc<AtomicU64>,
+    wake: Option<wal::WriteWake>,
+}
+
+impl WriteActivity {
+    fn record(&self) {
+        self.generation.fetch_add(1, Ordering::Release);
+        if let Some(wake) = &self.wake {
+            wake.wrote();
+        }
+    }
+}
 
 #[derive(Clone)]
 pub(crate) struct Database {
@@ -139,6 +166,12 @@ impl Database {
         let (ready_tx, ready_rx) = mpsc::sync_channel(1);
         let reclaim_requested = Arc::new(AtomicBool::new(!nfs));
         let worker_reclaim = reclaim_requested.clone();
+        let (wake, woken) = wal::wake_channel();
+        let writes = WriteActivity {
+            generation: Arc::new(AtomicU64::new(0)),
+            wake: (!nfs).then_some(wake.clone()),
+        };
+        let worker_writes = writes.clone();
         let metrics = Arc::new(metrics::Metrics::default());
         let worker_metrics = metrics.clone();
         let thread = std::thread::Builder::new()
@@ -158,8 +191,14 @@ impl Database {
                 let mut reclaim_error_reported = false;
                 let mut next_reclaim = std::time::Instant::now();
                 loop {
-                    match receiver.recv_timeout(Duration::from_millis(50)) {
-                        Ok(job) => job(&mut connection),
+                    match receiver.recv_timeout(WRITER_IDLE_POLL) {
+                        Ok(job) => {
+                            job(&mut connection);
+                            // The job may have appended WAL frames. Counting it
+                            // after it ran keeps the checkpoint decision ordered
+                            // behind the write.
+                            worker_writes.record();
+                        }
                         Err(mpsc::RecvTimeoutError::Disconnected) => break,
                         Err(mpsc::RecvTimeoutError::Timeout) => {
                             if !nfs && worker_reclaim.load(Ordering::Acquire)
@@ -172,6 +211,10 @@ impl Database {
                                 let job = slow::Job::new("writer", "reclaim");
                                 let slice = reclaim_space_when_idle(&mut connection);
                                 job.report(started.elapsed(), Duration::ZERO, slice.is_ok(), None);
+                                // A slice can write pages too. Slices are bounded:
+                                // they stop once nothing is left to reclaim, and
+                                // only idle timeouts start one.
+                                worker_writes.record();
                                 match slice {
                                     Ok(done) => {
                                         reclaim_error_reported = false;
@@ -186,7 +229,7 @@ impl Database {
                                 }
                                 // A slice can issue many FULL-sync per-page commits.
                                 // Give foreground jobs a quiet window before the
-                                // next slice instead of retrying on every 50ms tick.
+                                // next slice instead of retrying on every idle tick.
                                 next_reclaim =
                                     std::time::Instant::now() + Duration::from_millis(250);
                             }
@@ -218,16 +261,24 @@ impl Database {
         let wal = if nfs {
             None
         } else {
-            Some(match wal::Checkpointer::open(&read_path, metrics.clone()) {
-                Ok(wal) => wal,
-                Err(error) => {
-                    drop(snapshots);
-                    drop(readers);
-                    drop(sender);
-                    let _ = thread.join();
-                    return Err(error);
-                }
-            })
+            Some(
+                match wal::Checkpointer::open(
+                    &read_path,
+                    metrics.clone(),
+                    writes.generation.clone(),
+                    wake,
+                    woken,
+                ) {
+                    Ok(wal) => wal,
+                    Err(error) => {
+                        drop(snapshots);
+                        drop(readers);
+                        drop(sender);
+                        let _ = thread.join();
+                        return Err(error);
+                    }
+                },
+            )
         };
         Ok(Self {
             inner: Arc::new(DatabaseWorker {

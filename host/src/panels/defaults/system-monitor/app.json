@@ -1,0 +1,9 @@
+{
+  "id": "system-monitor",
+  "title": "系统资源",
+  "description": "CPU、GPU、内存、硬盘与网络的实时占用",
+  "icon": "gauge",
+  "entry": "index.html",
+  "backend": "server.ts",
+  "version": 2
+}

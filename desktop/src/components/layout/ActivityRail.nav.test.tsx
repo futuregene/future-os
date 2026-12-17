@@ -263,6 +263,44 @@ describe("activity rail navigation", () => {
   });
 });
 
+describe("activity rail nav configuration", () => {
+  const configured = [
+    { id: "remote", visible: true },
+    { id: "tasks", visible: false },
+    { id: "panels", visible: true },
+    { id: "models", visible: true },
+    { id: "skills", visible: false },
+  ];
+
+  it("draws only the entries switched on, in the stored order, with New Chat still first", () => {
+    localStorage.setItem("future.activityRail.nav", JSON.stringify(configured));
+    const view = mount(<ActivityRail {...props([thread("root")])} panelsEnabled />);
+    const nav = view.container.querySelector("[data-testid='rail-nav']")!;
+    const labels = [...nav.querySelectorAll<HTMLButtonElement>("button")]
+      .map(button => (button.textContent ?? "").trim())
+      .filter(Boolean);
+    expect(labels).toEqual(["New Chat", "Remote", "Apps", "Models"]);
+    expect(buttonByText(view.container, "Skills")).toBeUndefined();
+    expect(buttonByText(view.container, "Scheduled tasks")).toBeUndefined();
+    view.unmount();
+  });
+
+  it("keeps the stored order and visibility on the collapsed rail too", () => {
+    localStorage.setItem("future.activityRail.nav", JSON.stringify(configured));
+    const view = mount(<ActivityRail {...props([thread("root")], { expanded: false })} panelsEnabled />);
+    const labelOrders = ["New chat", "Remote", "Apps", "Models", "Workspace", "Chat"];
+    const buttons = labelOrders.map(label => view.container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`));
+    expect(buttons.every(Boolean)).toBe(true);
+    for (let index = 0; index < buttons.length - 1; index += 1) {
+      // Each button must precede the next in document order.
+      expect(buttons[index]!.compareDocumentPosition(buttons[index + 1]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    }
+    expect(view.container.querySelector<HTMLButtonElement>("button[aria-label=\"Skills\"]")).toBeNull();
+    expect(view.container.querySelector<HTMLButtonElement>("button[aria-label=\"Scheduled tasks\"]")).toBeNull();
+    view.unmount();
+  });
+});
+
 describe("activity rail workspace group actions", () => {
   it("lists a non-user workspace that still owns conversations", () => {
     const shared = { ...alpha, id: "ws-shared", kind: "shared", name: "Shared" } as unknown as StoredWorkspace;

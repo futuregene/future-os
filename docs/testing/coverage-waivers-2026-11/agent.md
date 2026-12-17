@@ -1718,12 +1718,319 @@ the suite's real timing, not something this round schedules, and no assertion de
 body (68 rows, all inside the measured inline module) is fully hit: **self-cost 0**. Waivers 249 + arms 7
 = **256**; **1495** open.
 
-## Waived (256 rows, re-derived from `final27.info`)
+## 2026-12 round 28: what a projection keeps, and the fold kept for the next open
+
+**Two arms in the replay projection.** `DA:0` 1751 -> 1737, `replay.rs` closed **20** rows:
+
+- `479-488`, `490-491` — serving a *stored* run keeps its fold beside the journal, off the request, so the
+  next open does not fold the history again. Every earlier read of that path ran outside a tokio runtime,
+  so `Handle::try_current()` said no and the whole block was skipped while the four lines around it
+  (`477-478`, `492`) made the block look visited. A `#[tokio::test]` now opens a run whose live slot has
+  moved on, asserts the cache starts empty, waits for the kept fold to land, and compares the kept events
+  with the ones the reply served — "the same fold", not "a row exists".
+- `529`, `542`, `544`, `546-550` — `trim_projection`: reasoning text is blanked, a payload that is not a
+  JSON object is kept as it stands (both branches), and a tool row with an outcome loses only its captured
+  text while a legacy tool result keeps its text because the client parses the outcome out of it.
+
+**The blocking write's failure line is not reachable.** `489` is the `tracing::debug!` inside
+`if let Err(..)` around `store_run_snapshot_cache`, which takes no injectable store; `493` and `551` are
+braces whose neighbours on both sides read. W25 registers all three, with the falsifier that a store seam
+would light `489` and a 0/0 pair around a brace would mean code really did not run.
+
+**A round-27 defect, and a wrong reason stated there.** The r27 test drives the real `session` and `finish`
+phases, so it holds the process-wide `STEP` lock for as long as a maintenance step runs; the pre-existing
+probe in that module then read the *contention* reply, which for the session phase is byte-identical to
+"this session is busy", and failed intermittently. r27's stated reason — "create a real session and run
+`finish`" — was wrong about **which** coupling mattered: it is the lock, not the database. A module-local
+gate (`STEP_TESTS`, all three tests take it) fixes it, and another lane landed that gate first, so this
+round's commit keeps only the broadcaster tests.
+
+**Measurement, and what the race rows did.** `final28.info` reads `DA:0` **1737** over 99646 executable
+rows, `hit` 97909, 98.257 %. `replay.rs` closed 20 / opened 0; `database_maintenance.rs` opened 5
+`[17-21]` — exactly the race rows r27 disclosed, flipped back. With the module gate in place no test can
+hold the step while another probes, so **both** contention replies are now unreachable from the suite
+(measured: `17-21` read 0 while `10-12`, `41-44`, `47-56` read 1), and W24 grows from 4 to 9 rows. **This
+round's attributable count is 20**, and r27's stable gain was **17**, not the 22 it reported.
+
+**A waiver falsified by a landed test — pruned.** W21 (8 rows, `session_lifecycle.rs`'s post-barrier journal
+re-check) reads `missed=0` here: those rows now count 18 hits, so a landed test drives them and the waiver's
+premise is gone. That is the third time this ledger has had to withdraw a declaration instead of trusting
+it (`settings.rs` and `compaction_ops.rs` in round 22, W21 now), which is why the heading counts are
+re-derived from the lcov rather than accumulated.
+
+**Band.** `session_prompt.rs` closed 90 / opened 90, `run_control.rs` 5 / 5, `scheduler_queue.rs` 11 / 12 —
+pure line shifts from commits that landed between the two measurement trees; `rules.rs` closed 2,
+`paging.rs:661` opened. My tests live in `broadcaster/tests/journal_lifecycle.rs`, which `cargo llvm-cov`
+does not measure, so self-cost is structurally zero.
+
+## 2026-12 round 29: the card answer that has to survive the proto hop
+
+**The arm.** `execute_command` converts a `prompt` command's optional `choice` into the typed
+`QueuedRunChoice` — mode, title, every option in card order, and the picked ids — before the row reaches
+the queue. Twelve rows (`grpc/mod.rs:383-394`), never executed, because no gRPC test had ever sent a
+prompt at all: the suite drove prompts through the command layer and only ever asked the service for
+state.
+
+**The assertion is the row a client draws.** A waiting row re-offers the card's options so an answer can
+still be switched, which `displayText` cannot do — it names only the picked ones. So the test submits an
+answer over gRPC while a run is in flight, reads `get_state` back, and asserts the row: `state=queued`,
+`choice.mode`, `choice.title`, both options in card order with their labels, and `selectedIds`.
+
+**Two premises, both measured rather than assumed.** A prompt is not accepted into a workspace that does
+not exist — `grpc_app_state` derives a unique temp cwd that no test creates — so the test creates it.
+And `is_streaming` is not what makes a session take a queued row: a prompt with no run in flight starts
+one (measured: forcing the flag still produced `activeRun` and an empty queue). The test therefore
+occupies the session with a real first prompt, and the control asserts the opposite direction — a prompt
+that answered no card leaves `choice` null instead of growing a chip.
+
+**Measurement.** `quick29.info` reads `DA:0` **1722** over 99750 executable rows, `hit` 98028, **98.274 %**;
+`grpc/mod.rs` closed **12** `[383-394]`, opened 0; self-cost 0 (all 119 added rows execute, and the file
+gained no dark row). Band: `llm/mod.rs:634`, `service/shutdown.rs:430,434`, `history/paging.rs:661`
+closed and `mcp_storage.rs:655` opened — none of those files was touched — so **this round's attributable
+count is 12**, not the 15-row net. Waivers 249 + arms 7 = **256**; **1466** open.
+
+**What is left in this file, classified.** 27 rows were dark before this round; the other 15 are
+`102-103` (tracing arguments inside the TCP listener), `469` (the `thinking_levels` replace flag in
+`get_agent_info`), `690-692` (the attach worker's join error), `831-841` (replay worker join, page error,
+and the "did not advance" guard), `850-851` (mapping a replayed event fails) and `864` (the live-cutoff
+filter returning false). The first is the known harness class; the middle ones are `spawn_blocking`
+failure arms without an injectable seam; `469` and `864` are the two real candidates left.
+
+## 2026-12 round 30: the merge a legacy run commit owes the user
+
+**The arm.** A run commits the `session_info` it froze at run *start*, so a setting changed while the run
+was in flight (model, thinking level, name, cwd, auto-compaction, the system prompts) is silently reverted
+on disk unless the commit re-merges the authoritative row first. The canonical format does not need that
+merge — `commit_run_entries_synced` projects the entry through the run-metadata whitelist and patches the
+thin metadata — so the merge exists only for stores written before the canonical format, and it had never
+run: every earlier test of this contract used a canonical fixture. Closed `persistence.rs:757-765` (9
+rows).
+
+**The assertion is the user-visible guarantee, on both formats.** The test seeds a pre-canonical store
+(`seed_legacy_fixture` + `bind_legacy_events`), commits a stale run-start `session_info` beside a terminal
+marker, and asserts the written row carries the mid-run values **and** the commit's own token counters.
+A control runs the same scenario on a canonical store and asserts the same guarantee — reached by the other
+route. That control is what caught my first draft: I had written it to assert the arms *differ*
+(`thinking_level` staying `"low"` on canonical), and it failed with `"high"`. The canonical commit does not
+merge history, but the user-visible outcome is identical, so the honest claim is the guarantee, not a
+difference; the falsifier for "this arm is legacy-only" is the `storage_format` premise the test asserts
+outright (`!= FORMAT_VERSION`, and `==` for the control).
+
+**W26 (1 row).** `766` closes the `if let Some(target_info)` arm; `763-765` and `767` read 1 in the same
+run. Registered as a brace artifact with the falsifier that a 0/0 pair around it, or a body reading 1 with
+the brace still 0 after a re-anchor, means the mapping moved.
+
+**Measurement.** `quick30.info` reads `DA:0` **1712** over 99858 executable rows, `hit` 98146, **98.286 %**;
+`session/persistence.rs` closed **9** `[757-765]`, opened 0. Band: `mcp_storage.rs:655` and
+`database/wal.rs:138` closed, `llm/mod.rs:634` opened — untouched files — so **this round's attributable
+count is 9**, against a net of 10. Waivers 250 + arms 7 = **257**; **1455** open.
+
+**A flake I could not pin, and did not pin on myself.** Round 29 reported
+`session_lifecycle_tests::session_lists_do_not_wait_for_a_busy_session_command_lock` failing under sibling
+load. This round it did not fail in two consecutive full-suite runs at load 10-22 (155.05 s and 167.51 s,
+3315 passed). Reproduction matrix so far: 0/12 standalone, 0/6 with that module alone, 0/2 full suite
+under load, but 3 failures across the round-29 runs including one with my change stashed. The live
+hypothesis is the per-state `Weak` streaming registry collapsing when a concurrent test registers the same
+session id; that is not proven, and the mechanism section is therefore marked as a hypothesis rather than
+a finding.
+
+## 2026-12 round 31: the fence a reset needs, and the guard the dispatcher shadows
+
+**Two of the three arms of `session_reset.rs` closed; the third is a waiver with a mechanism.** The
+command's admission block refuses a reset while a run, a compaction, or another reset holds the session,
+then fences prior writes with `persistence.barrier()` + `flush_journal()`, then maps the manager's errors.
+Only the *first* of those layers had ever been executed by a test, and the fence and the manager-error
+mappings had not run at all.
+
+**`162-166`, closed (5 rows).** A reset that cannot fence must be refused *before* the store is asked to
+rewrite, and must hand the admission back — a failed reset that kept its flag would leave the session
+unable to start a run again. The test closes the session's persistence worker (what a reset racing a
+shutdown sees) and asserts `reset_failed` + the "could not fence prior session writes" message +
+`retryable: true`, the stored transcript byte-for-byte unchanged, no backup written, and
+`history_reset_in_progress` back to false.
+
+**`128-132`, closed (5 rows) — through a direct call, like its neighbour.** The dispatcher
+(`rpc/commands/mod.rs:423`) refuses `reset_session_history` with the *same* code and reason whenever
+`history_reset_in_progress` is set, so a command that reaches the handler cannot have the flag set from
+the start. It is not dead code: the dispatcher's read and the flag transition inside the handler are two
+separate steps, so a second reset that passed the dispatcher can still find the flag taken by the reset
+that won. The test therefore calls `handle_reset_session_history` directly and asserts the refusal plus
+that the winner's flag survives and nothing is rewritten, with a control showing the same direct call is
+admitted once the flag is released. This mirrors
+`the_handler_itself_refuses_a_reset_while_a_compaction_is_in_progress`, which does exactly this for the
+compaction arm: both layers of one two-layer design.
+
+**`184-188` → W27 (5 rows).** The handler's `nothing_retained` mapping needs `plan_reset` to see an empty
+retained set. I tried to build that through the handler: delete the record row from the store after
+hydration and reset with `all`. The reset **applied** — `entriesAfter: 1`, with a *fresh* record id — so
+the record is not read from that row at all: on a canonical store the transcript read derives the record
+from session metadata, and for a pre-canonical store hydration materialises it first. The handler always
+operates on a hydrated session, so `plan_reset` always sees a record and the bail cannot fire. Falsifier:
+a hydrated session whose plan bails "nothing would be left" (e.g. if the projection stops deriving the
+record, or hydration stops materialising it). The test I wrote for it closed **0 measured rows** and was
+deleted; its log is the waiver's evidence.
+
+**Measurement.** `final31.info` reads `DA:0` **1702** over 99858 executable rows, `hit` 98156,
+**98.296 %**; `rpc/commands/session_reset.rs` closed **10** `[128-132, 162-166]`, opened 0. Band:
+`llm/mod.rs:634` closed, `database/wal.rs:138` opened — untouched files — so **this round's attributable
+count is 10**, against a net of 10. Waivers 255 + arms 7 = **262**; **1440** open.
+
+## 2026-12 round 32: the flake's real cause, and no product line closed
+
+**No product row closed this round.** The work was the flake the last three rounds had measured but not
+explained, and it ended with a mechanism proved by experiment rather than a hypothesis.
+
+**The failure signature, restated.** `rpc::commands::session_lifecycle_tests::session_lists_do_not_wait_for_a_busy_session_command_lock`
+passes alone (0.05 s) and fails ~50 % of the time under load. When it fails, `list_sessions` answers
+`{"sessions":[]}` while `list_streaming_sessions` still reports `["default"]`, so the two halves of the
+same state disagree: the registry knows the id, the list does not have the row.
+
+**Round 29's explanation was wrong** (already noted in round 31): `ControlPlane` is per-`AppState` and
+`test_session_dir()` is fresh per fixture, so the per-state `Weak` table cannot collapse across tests.
+
+**The cause is a shared store, and the probe shows it in one run.** `cmd_list_sessions` filters rows the
+Fusion store reports as child sessions:
+
+- `child_sessions()` = `SELECT DISTINCT session_id FROM fusion_messages` over
+  `Store::existing(&future_home())` (`fusion.rs:704`), and
+- `future_home()` is the **process-wide** `FUTURE_HOME`/`HOME` (`utils/mod.rs:341-353`), which the gate
+  sets to `target/test-home`.
+- `session_lifecycle_tests.rs` itself records a Fusion step with `session_id: "default"` — the fixture's
+  own id — into that store (the delete-through-cascade test), and `session_prompt` fixtures record steps
+  for the same id.
+
+So whenever that write overlaps a `list_sessions` call, the row is filtered out of *every* list in the
+process. A throwaway probe made this deterministic instead of load-dependent: save a session with id
+`default`, list (row present), record one step whose `session_id` is `default`, list again:
+
+```
+PROBE kids={"default"}
+PROBE before=…"sessions":[{"id":"default",…}]
+PROBE after =…"sessions":[]
+```
+
+which is the reported failure verbatim. The probe was deleted: a test that writes to the shared store is
+the bug, not the fix.
+
+**Fix: the assertion no longer names an id another test can claim.** The test's subject is "the list
+commands return without waiting for a session's write guard", and that property is untouched — the guard
+held is still the fixture's own session. What changed is which row it asserts on: it saves a session with
+a fresh `listed-<uuid>` id, registers that id's streaming flag, and asserts *that* row is present and
+`isStreaming`. A uuid cannot appear in `fusion_messages`, so no interleaving can hide it.
+`list_streaming_sessions` is unchanged in strength: it enumerates `state.sessions` keys, and the new id is
+deliberately absent from that map, so the exact `["default"]` assertion stands as before.
+
+**What this round says about the metric.** `DA:0` stays at **1702** for this round's attributable count (the measured total
+reads 1704) because the change is inside a `*_tests.rs` file, which `cargo llvm-cov` does not instrument (210 of 325 `.rs` files under `agent/src` are
+measured; see the file-scope note in `.future/memory/coverage-llvm-cov.md`). The round's attributable
+count is **0**, and the ledger says 0 rather than borrowing the band's movement.
+
+**Measurement.** `final32.info` reads `DA:0` **1704** over 99858 executable rows, `hit` 98154, **98.294 %**
+against `final31.info` **1702** (98.296 %, `hit` 98156) for the same product code
+(`git diff e9d8099f7 HEAD -- agent/src` holds only test files). The two-row difference is entirely
+`sandbox/mcp_storage.rs`, a file this round did not touch: `656` opened, `458`/`460`/`462` closed — the
+tint band that flips most rounds. **Attributable: 0.** Waivers 255 + arms 7 = **262**; **1442** open.
+
+## 2026-12 round 33: a child run assembled from its step record
+
+**46 rows in `rpc/session_prompt.rs` (`1281-1341`) plus 5 in `types/mod.rs` (`1104-1108`), 51 attributable.**
+
+**Why it had never run.** `prompt_internal` takes the Fusion branch on `self.created_by == "fusion"`
+(`session_prompt.rs:899`), and every fixture in the crate builds an ordinary conversation, so the whole
+inner assembly — the step lookup, the live-window check, the snapshot/workspace equality, the tool gate,
+the image context, the generation caps, the `ContextProvider` wrap — was dark. `fusion::inner_execution`
+itself was already covered (11 hits); only the *call site's* error propagation (`1287`) was not.
+
+**How it is driven now.** The run is assembled from the Host's own record, so the fixture writes that
+record: two consultations through `Store::prepare` (each with its own captured snapshot root), then
+`ready`/`claim` to make one `running`, then one `Step` per child run whose `session_id`,
+`agent_run_id` and `model` match the session and the requested run id. The session is a
+`run_fixture_with_id` with `created_by = "fusion"`, `cwd = <snapshot root>`,
+`source_meta = {"fusionRunId", "stepId"}`, and a registry that has both a text-only and an
+image-capable model.
+
+**Read scope belongs to the consultation, not to the step** — this is what the first version got wrong
+and the test corrected: `file_tools_allowed` reads `run.input.read_scope`, so an `analyzing` step with
+"no scope" cannot be built by leaving the *step* empty. Scoped and unscoped therefore need two
+consultations. The four checks:
+
+1. authorized scope + `analyzing` → the step gets `inner_tools()` and, because its `idle_timeout_ms`
+   is set, the run asks for a transport clone without the request deadline (`1329-1332`, and the
+   trait default at `types/mod.rs:1104-1108` — five rows no test had ever entered);
+2. the same phase in a consultation that authorized nothing → no tools at all;
+3. `preflight` → no tools even though the consultation has a scope, and no parent images
+   (`UserImageContext::default()`);
+4. a consultation the Host has closed (`fail`) → refused before any model call: the child cannot keep
+   working on a decision that is no longer active. This is the `?` at `1287`.
+
+The control is the same provider on an ordinary conversation: its request carries the coding tool set,
+so "no tools" is the step's gate and not the fixture's wiring.
+
+**Two harness facts worth keeping.** A provider that panics inside the run task (the first version
+scripted three responses for four runs) leaves the session unfinalized, so the failure surfaces 30 s
+later as "run did not finish" at `wait_for_run_end`, not as the provider's own panic. And a session
+whose `cwd` is switched between runs is fine as long as each run's `cwd` is that run's snapshot root —
+the equality check at `1302` is against the *current* run.
+
+**Measurement.** `final33.info` reads `DA:0` **1652** over 99858 executable rows, `hit` 98206,
+**98.346 %**, against `final32.info` **1704** (98.294 %, `hit` 98154). Per file: `rpc/session_prompt.rs`
+closed 46 / opened 0 (this round), `types/mod.rs` closed 5 / opened 0 (this round, the same idle-timeout
+path). The band: `sandbox/mcp_storage.rs` closed 3 opened 1, `session/content/stream.rs` closed 2,
+`session/content/journal.rs` opened 1, `sandbox/rules.rs` opened 2 — files this round did not touch,
+so they are **not** counted. `TOTAL closed 56 opened 4`; **attributable 51**. Waivers unchanged:
+**255** dark rows + **7** assertion arms = **262**, every group re-checked against `final33.info` with
+`covered=0`; **1390** open.
+
+## 2026-12 round 34: the shell-side MCP capability, driven against a live broker
+
+**20 rows in `sandbox/mcp_broker.rs` (`61-63`, `203-204`, `208-210`, `214-216`, `218-226`), 20 attributable.**
+
+**Why it had never run.** Three of these are whole functions the *shell* side calls — `verify_mcp_broker`
+(`208-210`), `sandbox_mcp_broker_for_home` (`214-216`) and `request_from_shell` (`218-226`) — plus the
+tail of `mutate_mcp_via_broker` (`203-204`) and the marker parser `BrokerAddress::from_environment`
+(`61-63`). The suite drove `exchange` and the broker *server* directly, and the one
+test that reaches `mutate_mcp_via_broker` returns at the frame-size guard before the call. Nothing ever
+resolved the marker: `request_from_shell` also compares the marker's home against `future_home()`, which
+no test had arranged to agree with the broker it started.
+
+**How it is driven.** `TestHome::new()` fixes `FUTURE_HOME`, a real broker is started on exactly that
+root, and `SANDBOX_MCP_BROKER_ENV` is set to `broker.env_value()` for the duration (restored with
+`restore_env`; the whole test holds `TestHome`'s process-wide env lock, so no other test can observe the
+marker). Three claims, each one a refusal or a landing:
+
+1. no marker → the liveness probe answers *"the FutureOS sandbox MCP broker is unavailable"* and the
+   no-socket home check is `false` — a shell the Agent handed nothing has no capability;
+2. the marker of this home → the home check is `true`, a different directory is `false`, the probe
+   succeeds, and a mutation lands: `<home>/mcp/mcp.json` contains the shell's registration;
+3. a marker minted for **another** home → both the probe and a `Remove` are refused with *"belongs to a
+   different FutureOS home"*, and the registry still holds the earlier registration — the foreign call
+   never reached this home's broker, which is what makes the refusal observable rather than incidental.
+
+**Self-harm zero by construction.** The test lives in this file's inline `#[cfg(test)] mod tests`, so its
+body *is* instrumented (`executable` 99858 → 99902), and the file reports `opened 0`: every added row ran.
+
+The band: `sandbox/mcp_storage.rs` opened 1 (`655`), `session/content/stream.rs` opened 2 (`172-173`),
+`sandbox/rules.rs` closed 2 (`713-714`), `session/content/journal.rs` closed 1 (`399`) — files this round
+did not touch, net 0, so they are **not** counted. `TOTAL closed 23 opened 8`; **attributable 20**.
+Waivers unchanged: **255** dark rows + **7** assertion arms = **262**, every group re-checked against
+`final34b.info` with `covered=0`; **1370** open.
+
+**Concurrency, declared.** A second session was running its own round 34 in `.worktrees/cov2-agent34`
+(branch `test/cov2-agent34`, commit *"round 34 — the production metric at 1 671 of 51 714, four fusion
+rows"*, uncommitted edits in `rpc/commands/fusion_tests.rs`). This round worked in a differently named
+worktree (`cov2-agent34b`) on a disjoint file (`sandbox/mcp_broker.rs`), so the two merges cannot
+conflict and neither round's attribution includes the other's rows.
+
+## Waived (262 rows, re-derived from `final34b.info`)
 
 The header number is no longer the sum of the `lines` column: it is what the two checkers read out of
-the lcov. `waiver-check.py` re-derives **245** dark rows across W1–W23 and `arms-check.py`
-re-derives **7** for the assertion-arm class (row 11), so 245 + 7 = **252** of 1774 `DA:0` rows are
-exempted on macOS and **1522** are open. Round 26 added no waiver: its nine rows were closed by a test.
+the lcov. `waiver-check.py` re-derives **255** dark rows (W1–W23 = 237, W24 = 9, W25 = 3, W26 = 1,
+W27 = 5) and `arms-check.py` re-derives **7** for the assertion-arm class (row 11), so 255 + 7 = **262**
+of 1632 `DA:0` rows are exempted on macOS and **1370** are open. Round 32 added no waiver and closed no
+product row: its change is inside a `*_tests.rs` file, and the two-row movement in the total is
+`sandbox/mcp_storage.rs` flipping in the untouched tint band. W21 was withdrawn in round 28 because a
+landed test covers its eight rows. Round 31 added W27 (5 rows, the handler's empty-plan refusal) and
+closed 10 rows with two tests. Round 26 added no waiver: its nine rows were closed by a test.
 Round 25 added W23 (1 row, the format probe behind a dead db
 worker) and closed 7 rows with a test. Round 24 added no waiver: its seven rows were closed by a test
 instead. Round 23 added W22 (8 rows, brace/continuation attribution); the three rows it deliberately
@@ -3175,3 +3482,873 @@ what the crash-recovery tests exercise.
 - **`cfg(unix)`/`target_os = "linux"` lines are *reachable* on this host** and are therefore
   `open`, not platform waivers — the generator was changed to say so after it first classified
   them as W1.
+
+## 2026-12 round 35: the lane adopts the production metric — 1 536 → 1 498 production rows, and the ignored account is one line
+
+**The rule this round is measured under** is `docs/testing/coverage-metric.md` (decided
+2026-12-10): the metric counts **production** lines only (`#[cfg(test)]` items and `#[ignore]`
+function bodies are test-only and leave the denominator whether or not a run executed them), and
+**only the default run** feeds it — a production line that only an `#[ignore]` case reaches stays
+`DA:0`, and running that case by hand is auxiliary evidence reported beside the number, never added
+to it. The classifier is `scripts/coverage/line-classes.py` (tracked); its falsifying self-test was
+run before the numbers below were believed:
+
+```
+$ python3 scripts/coverage/line-classes.py --self-test | tail -2
+production  : 1 missed / 2 executable
+test-only   : 3 missed / 4 executable (excluded)
+ignored-only: 1 production line(s) reached only by the ignored run (kept DA:0)
+    src/lib.rs:4
+self-test ok: ignored-only production line stays DA:0 (and is listed separately); ignored fn body is test-only and excluded
+```
+
+**What was measured.** Base `f025b308f`, worktree `.worktrees/cov2-agent34`, rustc **1.99.1**
+(`rust-toolchain.toml`), macOS arm64, `HOME=target/test-home`, `ulimit -n 8192`, every `CARGO*`
+unset, `RUSTFLAGS`/`RUST_TEST_THREADS`/`RUSTC_WRAPPER` unset. Two default runs, because the lane's
+previous reading was not made in the `--lib` shape the instruction asks for:
+
+| run | command (after `cargo llvm-cov clean`) | tests | suite | wall |
+|---|---|---|---:|---:|
+| **A** metric, `--lib` | `cargo llvm-cov -p future-agent --lib --no-report` → `report --lcov` | 3 317 passed, 7 ignored, 0 failed | 150.07 s | 244 s |
+| **C** comparable, 12 targets | `--lib --bins`, then `--test` for `cli_smoke`, `compaction_persist`, `linux_sandbox_smoke`, `sandbox_smoke`, `seatbelt_security`, `service_startup`, `session_load_test`, `shutdown_bounded`, `sqlite_startup`, `sqlite_storage` | 3 383 passed, 16 ignored | 153.51 s (lib) | 258 s |
+| **D** A+C again after this round's tests | same two runs | 3 320 passed (+3 new), 7 ignored | 213.96 s | 541 s |
+| **F** `--lib` again after `cargo fmt` | clean + `--lib` only | 3 320 passed, 7 ignored | 165.72 s | 250 s |
+| **E/G** with-ignored (auxiliary) | `--lib -- --include-ignored` | 3 326 passed, **1 failed** | 203.72 s | 404 s |
+
+`--include-ignored` was **never** part of A, C, D or F. Nothing in this round touched a product
+line, so these runs differ only by this round's tests, by `cargo fmt` rewriting lines inside the
+appended `#[cfg(test)]` module (F — the last measurement follows the last source change), and by the
+flipper band the header documents.
+
+**The numbers.**
+
+| reading | production `DA:0` | production executable | coverage | test-only excluded | all-lines `DA:0` |
+|---|---:|---:|---:|---:|---:|
+| old headline (`final28.info` @ r28) | — | — | — | — | **1 737** / 99 646 |
+| the same lcov under the rule | **1 536** | 51 718 | 97.029 % | 201 / 47 928 | 1 737 |
+| A (`--lib`, before this round's tests) | 1 670 | 51 714 | 96.771 % | 197 / 48 136 | 1 867 |
+| D (`--lib`, after the tests) | 1 672 | 51 714 | 96.767 % | 197 / 48 190 | 1 869 |
+| **F (`--lib`, after fmt — the metric)** | **1 671** | **51 714** | **96.769 %** | 197 / 48 189 | 1 868 |
+| C (12 targets, before the tests) | 1 507 | 51 718 | 97.086 % | 201 / 48 140 | 1 708 |
+| **D (12 targets)** | **1 498** | **51 718** | **97.104 %** | 201 / 48 194 | 1 699 |
+
+Recompute (the two that produced the table):
+
+```
+$ python3 scripts/coverage/line-classes.py --default coverage/2026-12/agent2r34/lib-postfmt.info \
+      --filter agent/src --repo . --json coverage/2026-12/agent2r34/lib-postfmt.json
+production  : 1671 missed / 51714 executable
+test-only   : 197 missed / 48189 executable (excluded)
+
+$ python3 scripts/coverage/line-classes.py --default coverage/2026-12/agent2r34/crate-final.info \
+      --filter agent/src --repo . --json coverage/2026-12/agent2r34/crate-final.json
+production  : 1498 missed / 51718 executable
+test-only   : 201 missed / 48194 executable (excluded)
+```
+
+D and F disagree by one row — `mcp_storage.rs:655` and `skills/manager.rs:358` closed, `llm/mod.rs:634`
+opened, none of them in a file this round touched — which is why the ledger quotes F (the run after the
+last source change) and calls 1 671 ± the band the metric.
+
+**Why two numbers, and which one to quote.** The instruction names `--lib`, so **1 671 / 51 714
+(96.769 %)** is this lane's metric reading and the number a cross-lane total should take. The 12-target
+run reads **1 498 / 51 718** because the ten integration binaries reach **163** production rows the
+`--lib` target never executes (`diff-classes.py lib-default.json crate-default.json`, same tree, no
+band between them):
+
+| rows | file | | rows | file |
+|---:|---|---|---:|---|
+| 76 | `cli.rs` | | 9 | `skills/manager.rs` |
+| 22 | `service/mod.rs` | | 8 | `service/work.rs` |
+| 12 | `service/shutdown.rs` | | 5 | `logfile.rs` |
+| 11 | `service/startup.rs` | | 3 | `session/manager/mod.rs` |
+| 11 | `session/legacy_import.rs` | | 2 | `service/lifecycle.rs` |
+
+The two readings are **not** interchangeable: the lane's whole 2026-12 series (1 737 → 1 704) was
+measured in the 12-target shape, so 1 498 is the number that compares with it, and 1 671 is the number
+the rule asks for.
+
+**The difference against 1 737, in the two directions the rule moves rows.**
+
+*Rows that leave the denominator (they were 201 of the 1 737).* The classifier puts **201** rows in
+49 measured files inside test-only spans — the bodies of `#[cfg(test)]` items and of `#[ignore]`
+functions — and 47 928 executable rows leave with them (99 646 → 51 718). Not a single one of those
+201 rows is a product line, and they are the same 201 in `final28`, `final32` and D (the diff between
+the two ends of the series prints `test-only dark 201 -> 201`):
+
+| rows | file | what they are |
+|---:|---|---|
+| 24 | `sandbox/linux/glob_scan.rs:613-634,636,639` | the `#[ignore]`d 100 000-entry acceptance case in full (W2) |
+| 14 | `agent/run_loop.rs` | ten inline-module rows blind to the product path |
+| 11 | `lib.rs` | the module-tree test helpers |
+| 10 | `fusion.rs` | this file's own fixtures |
+| 9 | `console.rs:414-416,512,516-517,783-785` | the two mock `flush` bodies (W12) |
+| 8 | `session/database/schema.rs` | migration test helpers |
+| 6+6+6 | `rpc/session.rs`, `rpc/mod.rs`, `llm/adapters/openai_chat.rs` | test-only arms |
+| 5×6 | `skills/manager.rs`, `skill_reco/mod.rs`, `broadcaster/journal_writer.rs`, `llm/probe.rs`, `llm/mod.rs`, `compaction/semantic.rs` | test-only arms |
+
+Thirty of the 262 rows this ledger declares as waived are in that set (W2's 24, W12's 6), and six of
+the seven assertion arms (`cli/shutdown.rs:261`, `glob_scan.rs:624,633`, `plan.rs:807,817`,
+`fragment_cache.rs:251`) are too: they sit in test modules. Those rows need no waiver any more —
+they are not product lines. The re-derivation (`coverage/2026-12/agent2r34/waiver-split.py`) reads
+**225 production + 30 test-only** out of `waiver-check.py`'s 255, and **1 production + 6 test-only**
+out of the seven arms, so the metric's waiver account is **226 production rows**, and the open
+production set is **1 498 − 226 = 1 272**, not the 1 442 the all-lines section states.
+
+*Rows that turn OPEN (they were counted covered before).* Exactly **one**: `session/sqlite_store/mod.rs:113`,
+the closing brace of `commit_terminal_entries`' canonical branch, whose fall-through runs only when a
+terminal commit lands on a **pre-canonical** session. No default-run test does that; the `#[ignore]`d
+synthetic legacy/canonical workload does (see below). Under rule 2 it is OPEN and stays OPEN until the
+default suite reaches it. This lane's downgrade is one row, not the host lane's 1 300, because this
+lane's ignored harnesses mostly exercise *test-only* code — the `#[ignore]`d acceptance workloads are
+themselves the code they cover.
+
+**The ignored account (auxiliary evidence, never folded in).** The with-ignored lcov is paired with the
+default run of the **same tree** — pairing it with a run that also executed the ten integration
+binaries reports those binaries as "ignored-only" (179 phantom rows on `cli.rs` alone), and pairing it
+with a *later* default run reports the flipper band. Two proper pairings were taken:
+
+| pairing | default lcov | with-ignored lcov | ignored-only production |
+|---|---|---|---|
+| A + B (before this round's tests) | `lib-default.info` | `lib-ignored.info` | **1**: `session/sqlite_store/mod.rs:113` |
+| F + G (after them) | `lib-postfmt.info` | `lib-ignored-postfmt.info` | **2**: the same `113`, plus `llm/mod.rs:634` |
+
+```
+$ python3 scripts/coverage/line-classes.py --default coverage/2026-12/agent2r34/lib-postfmt.info \
+      --with-ignored coverage/2026-12/agent2r34/lib-ignored-postfmt.info \
+      --filter agent/src --repo . --json coverage/2026-12/agent2r34/metric.json
+production  : 1671 missed / 51714 executable
+test-only   : 197 missed / 48189 executable (excluded)
+ignored-only: 2 production line(s) reached only by the ignored run (kept DA:0)
+    agent/src/llm/mod.rs:634
+    agent/src/session/sqlite_store/mod.rs:113
+```
+
+`llm/mod.rs:634` is the header's documented flipper: it opened between F and G in a file nothing
+touched, so it is band, not ignored coverage. **`session/sqlite_store/mod.rs:113`** is the real one —
+the closing brace of `commit_terminal_entries`' canonical branch, whose fall-through runs only when a
+**terminal commit lands on a pre-canonical session**, which no default-run test does. `E1` isolates the
+case that reaches it: `cargo llvm-cov -p future-agent --lib --no-report -- --include-ignored
+storage_space_and_constant_finish_workload` then `report --lcov`, and `e1-directed.info` reads
+
+```
+session/sqlite_store/mod.rs 103 233
+session/sqlite_store/mod.rs 104 231
+session/sqlite_store/mod.rs 113 2
+session/sqlite_store/mod.rs 114 38
+```
+
+— the only run accumulated in that profraw set was that ignored case, so the two hits are its legacy
+half. The run is **red and that is structural**: of the seven `#[ignore]`d `--lib` cases one is
+`session::manager::tests::equivalence::legacy_reads_match_the_whole_transcript_reads`, which panics with
+`set FUTURE_EQUIV_DB to a copy of a real agent.db (see this module's docs)` on a machine that has no
+such copy; the other six run. G additionally lost `session::database::connection_tests::
+a_non_busy_transaction_failure_is_returned_instead_of_retried` to load (it passes 3/3 alone in 0.02-0.04 s
+and in every default run of this round); neither failure touches the metric, because neither run feeds it.
+
+**What closed this round: four production rows, one file, no product change.** `fusion.rs` went
+**18 → 14** (`58, 323, 331-340, 342, 375` remain):
+
+| rows closed | test (where it lives) | the assertion that earns them |
+|---|---|---|
+| `901` | `only_a_reasoning_only_turn_is_replayed_as_bounded_text` (inline `continuation_tests`, test-only) | `take_continuation_reasoning` returns the segment for a reasoning-only turn (its control) and `None` for a turn that called a tool — tool-bound thinking already travels natively — and for one that already spoke |
+| `614-615` | `a_transcript_page_never_splits_a_character` (`rpc/commands/fusion_tests.rs`) | a 32 KiB page whose window lands inside a three-byte character ends earlier (`next_offset < 32768`), and the text it serves is exactly the bytes its cursor claims |
+| `85` | `a_settings_patch_without_a_panel_keeps_the_stored_one` (`rpc/commands/dispatcher_tests.rs`) | a toggle-only patch (`configuration` absent) is stored and leaves the stored panel identical — a switch that wiped the panel would break every later consultation |
+
+Fusion's row set went `18 → 14` and **nothing opened in that file** — the round's attributable count is
+**4**. The `--lib` headline moved 1 670 → 1 671 (A → F) because the band opened `rules.rs:705-706`,
+`mcp_storage.rs:458,460,462` and `llm/mod.rs:634` and closed `skills/manager.rs:358` in four files this
+round never opened. The 12-target reading moved 1 507 → 1 498 (C → D): the same four rows, plus the
+band closing `mcp_storage` `458,460,462`, `rules.rs` `713-714` and `history/paging.rs:661` and opening
+`mcp_storage.rs:655`.
+
+**Nothing was closed by a product change.** The three tests are appended (`git diff --stat` is three
+test files, no `agent/src/**` product hunk), which is also why the line numbers in this section are
+stable between A, C and D: `#[cfg(test)]` spans take the added rows out of the denominator and
+appending at EOF moves no measured line. Self-cost: `fusion.rs`'s addition is inside `#[cfg(test)]`
+(its new executable rows are excluded); the other two live in `*_tests.rs` files, which
+`cargo llvm-cov` does not instrument at all (209 of the 329 `.rs` files under `agent/src` appear in
+this lcov).
+
+**What this round deliberately did not do, in the order the instructions gave.**
+
+1. `fusion.rs` is now **14** rows (`58, 323, 331-340, 342, 375`) and each remaining class is named,
+   not unknown: `58` is `to_value`'s error edge on a `Value` that cannot fail to serialize, `375` the
+   `?` edge of `store.fail`, an infallible store call with no injectable seam, `323` the `if created`
+   closing brace, which needs the *reuse* path (`prepare_with_revisit` returning `created=false`), and
+   **`331-342`** (11 rows) the deadline `else` arm, which runs only for a run *snapshotted before
+   generation policy v3* (`inactivity_timeout_secs()` is `Some` for every version ≥ 3, and
+   `upgrade_generation_policy` upgrades **saved settings only** —
+   `orchestration/fusion/src/config.rs:66` "historical run snapshots remain unchanged", with the
+   crate's own control at `config.rs:275-297` proving a v2 snapshot keeps
+   `inactivity_timeout_secs() == None`). No store writer produces such a run: the state exists in the
+   store only because `orchestration/fusion/src/store.rs:1086-1095` UPDATEs
+   `fusion_runs SET data=…` **by hand** in the fusion crate's test suite. Reaching it from this lane
+   therefore needs the same hand UPDATE plus the reuse path, which is a fixture decision rather than a
+   branch no code path takes. It is left **OPEN with the route named**, not waived: a waiver here would
+   be the "no code path takes it" claim, and this is a forward-compatibility arm that a real pre-v3
+   installation does take.
+2. `rpc/session_prompt.rs` is the lane's largest file at **116** rows and its biggest cluster is
+   `1281-1341` (**30 rows**): the whole `fusion_inner` arm of a child participant's prompt — `inner_execution`
+   lookup, the live-window capacity guard, the workspace-vs-snapshot identity guard, the file-tool and
+   user-image policy, the deadline-free and retry-free config. It needs a **Host that spawns a child
+   session for a consultation**, i.e. the cross-process seam the host lane measures from its own side;
+   the remaining 86 rows are scattered error arms of the same request path (`1006-1030` the image
+   candidate closures, `2028-2042` the legacy healing rewrite, `1772-1780` abandonment on a persistence
+   error). Class B/D, none of them waived.
+3. `run_loop.rs`'s **45** production rows were re-read at current numbers, not closed: `363-364`,
+   `735-737`, `756`, `758` are `tracing!` argument rows (they evaluate only with a subscriber *and*
+   `verbose`), `609` keeps `projected` when an automatic semantic summary fails (`SummaryFailed` from
+   the provider), `658` appends the first-action reminder when the user turn's last block is an image
+   rather than text, `824` returns on a `[FUSION_STAGE_TIMEOUT]` stream error, `964` fails the recovery
+   ticket when a provider-limit compaction makes no progress. The admission/compaction arms are one
+   provider failure each — class B, not a branch.
+4. `session/manager/fork.rs` is **unchanged at 82 rows** (71 of them W15's unreachable legacy source,
+   re-derived as still dark by `waiver-check.py`; 11 named as open in round 5). Nothing this round
+   measured moved them, and `443` (`fork_lock`'s reuse arm) still needs two overlapping callers.
+
+**One sentence for a cross-lane total.** the agent lane, under the 2026-12-10 rule, reads **1 671
+production `DA:0` of 51 714** in the `--lib` shape the instruction names (**96.769 %**), and
+**1 498 of 51 718** in the 12-target shape every earlier reading used (**97.104 %**), with **226**
+of those rows waived with a mechanism and **1 272** open, plus **one** production line
+(`session/sqlite_store/mod.rs:113`) that only an `#[ignore]`d acceptance case reaches and that is
+reported as auxiliary evidence.
+
+
+
+## 2026-12 round 36: the home-environment lock, and 22 rows off the named files
+
+Round 34 withdrew one assertion (`get_fusion_refuses_reads_that_cannot_name_their_parent`, the
+"library is gone" half) because it passed alone and failed in the full run, and left the cause as
+"a sibling followed the home redirect". This round names and closes that class, restores the arm,
+and then works the five files the instruction names.
+
+### 1. The flake: a process-global redirect, and a lock nobody could honour globally
+
+`crate::utils::future_home()` and `home_dir_opt()` read `FUTURE_HOME`/`HOME` **on every call**, so a
+test that redirects either one changes what *every other test in the same process* resolves for as
+long as the value is in place. Two separate things were missing:
+
+1. **The write side.** Nine tests redirected a home variable, and each one restored it on its last
+   line — so a panic in the body skipped the restore and the fixture path outlived the test; a
+   sibling then resolved a store inside a directory the fixture had already deleted. There is now one
+   helper set in `agent/src/lib.rs` (`test_support::home_env_lock`, `TestHome`, `restore_env`,
+   `EnvVar`): `TestHome` holds the lock for its lifetime, and the four hand-rolled
+   save/set/restore triples in `cli.rs`, `sandbox/rules.rs`, `skills/mod.rs` and `tools/mod.rs` use
+   `EnvVar::set`/`EnvVar::remove`, which restore on drop, including on unwind. `370da36de`,
+   `5214e7adb`.
+2. **The read side — the part the lock cannot cover.** A sibling does not have to *write* the home to
+   be affected: any test that calls a handler reading `future_home()` sees the fixture while it is
+   installed. That is what the plain `--lib` gate caught this round, with the diagnostic the restored
+   assertion carries:
+
+   ```
+   ---- rpc::commands::fusion_tests::get_fusion_refuses_reads_that_cannot_name_their_parent stdout ----
+   panicked at agent/src/rpc/commands/fusion_tests.rs:185:
+   a sibling must not create a store under this fixture's home:
+     .../target/test-homes/.tmpuC5VXE/.future
+   ```
+
+   The store was created inside the fixture by *some* concurrent reader/writer pair, so the handler's
+   answer became `pending` instead of the refusal. The fix is not a bigger lock — a test-local mutex
+   cannot exclude a thread that never takes it — it is to stop depending on a file *staying absent*:
+   the fixture now creates `fusion/fusion.db` as a **directory**. `future_fusion::Store::existing`
+   requires `is_file()` (`orchestration/fusion/src/store.rs:60-63`) and `Store::open` cannot make a
+   database out of a directory either, so the refusal is identical no matter what any concurrent
+   thread does. The half of the test that needs a real store removes the directory first
+   (`97741b77e`).
+
+The audit that backs "every redirect holds the lock": `grep -rn 'set_var\|remove_var' agent/src` now
+finds only `lib.rs` (the helpers), `cli.rs`, `sandbox/rules.rs`, `skills/mod.rs`, `tools/mod.rs`, plus
+the non-home variables (`SHELL`, `PATH`, `SANDBOX_MCP_BROKER_ENV`) which have their own locks.
+
+### 2. Gate: three plain `--lib` runs on the delivered tree
+
+`target/gate36.sh` runs `cargo test -p future-agent --lib` three times on the pinned toolchain
+(`rustc 1.99.1`), `HOME=<worktree>/target/test-home`:
+
+| run | wall | result |
+|---|---:|---|
+| 1 | 139 s | `3331 passed; 0 failed; 7 ignored` |
+| 2 | 165 s | `3331 passed; 0 failed; 7 ignored` |
+| 3 | 177 s | `3331 passed; 0 failed; 7 ignored` |
+
+The first attempt at this gate is worth recording, because it is what forced §1's second half: run 1
+of that attempt was **red** on the restored fusion assertion — the diagnostic printed
+`a sibling must not create a store under this fixture's home:
+.../target/test-homes/.tmpuC5VXE/.future` — and a later run of the same attempt wedged instead of
+finishing (32 tests queued on `home_env_lock`, the holder blocked inside its own runtime; the three
+tests it named pass alone in 0.64 s). The red run is fixed by the structural refusal above. The wedge
+is the lock's cost: a test that hangs now queues every other `TestHome` test behind it, where before
+it only hung itself — the gate was re-run three times on the fixed tree and finished every time
+(139/165/177 s), so it is a load-sensitive interaction to watch, not a repeatable deadlock.
+
+### 3. The number
+
+The instruction's baseline command reads **1 431 / 51 718**, not 1 498 / 51 718 — the pinned
+`coverage/2026-12/agent2r34b/final34b.info` cannot produce 1 498:
+
+```
+$ python3 scripts/coverage/line-classes.py --default coverage/2026-12/agent2r34b/final34b.info \
+      --filter agent/src --repo target/measure-src
+production  : 1431 missed / 51718 executable
+test-only   : 201 missed / 48184 executable (excluded)
+```
+
+`target/measure-src` is `git archive 5fd74cae9 agent/src`, the tree that lcov was measured on
+(`SF:` paths point at `.worktrees/cov2-agent34b`). The arithmetic says why: that file's own
+`DA:0` over all lines is **1 632** (`coverage/2026-12/agent2r34b/ROUND34.md:45`) and
+**1 431 + 201 = 1 632** exactly, while **1 498 + 201 = 1 699** is the ledger's *D* row, whose lcov
+(`coverage/2026-12/agent2r34/crate-final.info`) is no longer on disk. So this round pins its
+before/after to the surviving file and reports 1 498 as unreproducible rather than subtracting from
+it.
+
+```
+$ python3 scripts/coverage/line-classes.py --default coverage/2026-12/agent2r36/r36f2.info \
+      --filter agent/src --repo . --per-file
+production  : 1409 missed / 51718 executable
+test-only   : 201 missed / 48351 executable (excluded)
+```
+
+**Production `DA:0` 1 431 → 1 409 (−22) on the same 51 718 executable lines, 97.233 % → 97.276 %**,
+measured at `63f87109d` (12 targets: `--lib --bins` + the ten integration binaries; every target
+`rc=0`, 283 s). Per file:
+
+| file | before | after | delta |
+|---|---:|---:|---:|
+| `rpc/session_prompt.rs` | 70 | 57 | −13 |
+| `fusion.rs` | 18 | 14 | −4 |
+| `agent/run_loop.rs` | 45 | 42 | −3 |
+| `session/manager/fork.rs` | 82 | 80 | −2 |
+| `sandbox/mcp_storage.rs` | 21 | 21 | 0 (closed `136,687,655`; opened `458,460,462`) |
+| `sandbox/rules.rs` | 1 | 1 | 0 (`705,706,713,714` now covered, `703` brace stays) |
+| every other file | — | — | 0 |
+
+The `--lib` shape on this tree reads **1 581 / 51 718**; it is not comparable to the 1 671 in the
+header, because that lcov was taken with round 34's test set and the two shapes differ in the
+integration binaries.
+
+### 4. What the new tests cover
+
+| rows | test (where) | the assertion that earns them |
+|---|---|---|
+| `session_prompt 1006-1010, 1022-1024, 1027, 1029-1030, 1039-1040` | `a_fusion_parent_freezes_the_images_its_panel_may_need` | a `/fusion` prompt with an inline image and a file attachment keeps both in the parent's own turn and hands the panel candidate the same bytes, so the image closure and the cold-start resolver run |
+| `session_prompt 1028` (stays dark) | same | the `}` after the resolver's `?` — see §5 |
+| `fork 68, 71` | `a_replay_over_a_hidden_staging_fork_discards_it_and_forks_again` | a second fork over a left-behind hidden staging directory discards the residue and succeeds, which is the staged-copy replay arm |
+| `run_loop 658, 659, 1444` | `an_idle_timeout_is_categorised_separately_from_a_request_timeout` | an idle timeout is reported as `Idle`, not as a request timeout — the categorisation arm and its argument rows |
+| `mcp_storage 136` | `an_http_endpoint_passes_the_gate_the_ftp_one_fails` | an `http` endpoint with a scheme-relative URL is accepted while the `ftp` one is refused |
+| `mcp_storage 687` | `a_home_that_is_a_regular_file_cannot_hold_a_registry` | a home that is a regular file is reported as unusable instead of panicking |
+| `rules 705, 706` | `a_home_that_cannot_hold_the_registry_leaves_the_sandbox_without_one` | the registry cannot be initialized → warning + early return, sandbox resolved with no runtime directory |
+| `rules 713, 714` | `a_runtime_directory_held_by_a_file_is_not_shared` | the registry initializes but the runtime directory is a file → `Err` arm, file untouched |
+
+`rules 705, 706, 713, 714` had been "covered" only by accident: the leaked-home class above made
+`initialize_sandbox_mcp` fail twice per run, which walked the two failure arms. Removing the leak made
+them cold, and these two tests drive them on purpose.
+
+### 5. Terminal state of every remaining dark production row in the five named files
+
+Classes: **C** = mechanism named, no default-run path produces it (route given when a test could);
+**B** = needs an injected failure and the seam does not exist; **D** = needs the cross-process
+Host/child-session seam. Every row carries a positive control measured on this run
+(`r36f2.lib.info`), i.e. a neighbouring line of the same arm that *is* covered.
+
+**`fusion.rs` — 14 rows, all C, nothing opened.**
+
+| rows | mechanism (`file:line`) | positive control |
+|---|---|---|
+| `58` | the `?` row of `serde_json::to_value` in `query_settings` (`fusion.rs:55-59`): the value is built from owned strings, so serialization cannot fail and there is no seam to make it | `55-57 = 3`, `59 = 3` |
+| `323` | the closing brace of the capture-failure arm (`fusion.rs:316-323`); the arm's body ran once and only the brace is reported | `319,320 = 1` |
+| `331-340, 342` | the deadline `else` arm (`fusion.rs:325-342`): it runs only for a run snapshotted **before** generation policy v3 (`inactivity_timeout_secs()` is `Some` from v3 on, and `upgrade_generation_policy` upgrades saved settings only — `orchestration/fusion/src/config.rs:66`). No store writer produces such a run: the fusion crate's own suite `UPDATE`s `fusion_runs.data` by hand (`orchestration/fusion/src/store.rs:1086-1095`). Route: the same hand UPDATE in a fixture | `345 = 33`, `346-347 = 4` (the `Some(deadline)` path) |
+| `375` | the `?` row of `store.fail` (`fusion.rs:371-375`): the call ran once, the continuation row does not register | `371-374 = 1` |
+
+**`rpc/session_prompt.rs` — 57 rows.**
+
+| rows | class | mechanism (`file:line`) | positive control |
+|---|---|---|---|
+| `525, 1028, 1139, 1442, 2007, 2023` | C | brace rows one past an executed statement — `llvm-cov` reports the `}` of a `match`/block arm separately, and the arm's last statement is the covered row | `518-524,526 = 1`; `1022-1024,1027,1029 = 1`; `1138 = 128`; `1436-1441 = 10`; `2002-2005 = 98`; `2019,2022 = 4` |
+| `703, 706-709` | C | `tracing::info!(runs = ?parked…, …)` (`session_prompt.rs:703-711`): the argument list is lazily evaluated and the call site is cold because `park_stale` never returns a non-empty set. Route: a store with a parked run | `701-702 = 41`, `712 = 41` |
+| `706-709` (see above) | C | the same argument rows: `?parked.iter().map(...).collect()` evaluates only with an interested subscriber **and** a non-empty set | as above |
+| `639` | C | `return Ok(())` for an **ephemeral** session resuming an edited queued run (`session_prompt.rs:634-640`) — no default-run session is ephemeral. Route: mark the session ephemeral before the resume | `636-638 = 7`, `640 = 3` |
+| `657, 661` | B | the `replace_queued_receipt_input` failure arm (`session_prompt.rs:657-663`): one persistence error, no seam | `654-660` covered through the `if let` head |
+| `799, 802` | B | the enqueue-retry failure arm (`session_prompt.rs:794-803`): `storage_error` is never produced | `794-797 = 8`, `800-801 = 8` |
+| `1151` | C | the `None => (None, None)` arm of the queued-input lookup (`session_prompt.rs:1144-1152`): every default-run prompt carries a queued input | `1144-1149 = 131` |
+| `1365` | C | `answer_only` for a run whose only tool is `fusion` (`session_prompt.rs:1360-1367`): the three run-loop fixtures carry the full tool set. Route: a run loop built with one tool | `1360-1364 = 3`, `1366 = 3` |
+| `1425` | B | the early `return` when segmented storage already has a persistence error (`session_prompt.rs:1420-1425`) | `1420-1424 = 100` |
+| `1479, 1487` | C | brace/argument rows of the enqueue-failure arm: the arm ran once | `1482-1486 = 1` |
+| `1560-1565` | D | the read-only-tool refusal for a **child participant** (`session_prompt.rs:1555-1566`): `(!INNER_TOOL_NAMES.contains(&tool)).then(|| …)` — the closure never runs because the inner run is only ever offered an inner tool. Needs the Host that spawns a child session | `1555-1558 = 128`, `1559 = 10`, `1566 = 10` |
+| `1772-1780` | B | `abandon_run_for_persistence` on a persistence error (`session_prompt.rs:1769-1781`): the whole block is cold | `1769 = 98`, `1771 = 104`, `1781 = 104` |
+| `1984` | C | `offers_choice` is only set when the reply offers a choice (`session_prompt.rs:1982-1984`); no fixture's reply does. Route: a reply with a choice block | `1980-1983 = 98` |
+| `2028-2042` | B | the legacy healing rewrite (`session_prompt.rs:2026-2045`): an append-only commit must be refused by a **pre-canonical** session, which the default suite no longer has | `2045-2046 = 103` |
+| `2116, 2117` | B | publishing a durably-committed terminal failed (`session_prompt.rs:2115-2118`) | `2112-2115 = 96..90`, `2118 = 90` |
+| `2126` | C | the settled-event-worker retirement reporting an error (`session_prompt.rs:2126`): `?error` arm, the worker retires cleanly in every test | the surrounding `tracing::warn!` is the only row of that arm |
+| `2191` | C | draining the event journal at completion warns only when the drain fails (`session_prompt.rs:2191`) — no injected journal failure | the drain call itself is covered |
+| `2702` | C | `Self::Cancelled(detail)` in `TerminalCommitAbort::from_join` (`session_prompt.rs:2699-2706`): a **cancelled** join error; the one exercised join panicked | `2699-2701 = 1`, `2704 = 1` |
+
+**`agent/run_loop.rs` — 42 rows.**
+
+| rows | class | mechanism (`file:line`) | positive control |
+|---|---|---|---|
+| `363-364, 735-737, 756, 758, 1387-1388, 1431-1432, 1494-1495, 1687-1688, 1969-1970, 2041-2042, 2052-2053, 2066-2071, 2141-2142, 2349-2350` (30 rows) | C | `tracing!` argument rows: the callsite's interest is cached from the global dispatcher, so an argument list is a closure evaluated only for an interested subscriber with the field enabled — the message row is covered, the argument rows are not | `360 = 9` vs `363-364 = 0`; `1385-1386 = 296` vs `1387-1388 = 0`; `2346 = 42` vs `2347 = 0` |
+| `609` | B | automatic semantic summarization failed and the projection is kept (`run_loop.rs:600-611`): one provider summary failure, no seam in this fixture | `611 = 3` |
+| `660` | C | the reminder is pushed as a new block when the last block is not text (`run_loop.rs:654-660`) — every fixture's last block is text. Route: a message ending in a tool result | `654 = 9`, `658-659 = 1`, `661 = 392` |
+| `824` | B | `return Err(last_error)` after the retry budget is spent (`run_loop.rs:820-825`): retries always succeed here | `822-823 = 22`, `825 = 22` |
+| `964` | B | `ticket.fail("no progress after provider limit")` (`run_loop.rs:958-965`) | `963 = 1`, `965 = 1` |
+| `1152-1153` | C | the empty tool-input id is regenerated only under **segmented** storage when the provider sends an empty id (`run_loop.rs:1150-1154`). Route: a stream event with an empty id | `1150-1151 = 12`, `1153` is the row |
+| `1997` | B | `[FUSION_ROUTING_FAILED]`: the provider must not produce exactly one required fusion call (`run_loop.rs:1992-1998`) | `1995 = 5`, `1998 = 249` |
+| `2078` | B | the run is interrupted *after* a fusion close (`run_loop.rs:2074-2080`) | `2077 = 5`, `2079 = 5` |
+| `2122` | C | brace row inside the persisted-message arm (`run_loop.rs:2118-2123`) | `2118 = 1`, `2119 = 2`, `2123 = 3` |
+| `2353-2354` | C | `debug_assert!` guarded by `usage.cached_tokens_exceed_prompt()` (`run_loop.rs:2346-2355`): a provider usage report with more cached bytes than prompt tokens, which no fixture emits | `2346 = 42` |
+
+**`session/manager/fork.rs` — 80 rows.**
+
+| rows | class | mechanism | positive control |
+|---|---|---|---|
+| `85-104, 206, 331, 343-402` (71 rows) | C (W15) | the legacy fork source: unreachable through `create_fork`, which calls `ensure_execution_allowed` → `prepare_canonical` and migrates the parent first | `a_legacy_parent_is_copied_intact_and_materialized_by_the_fork_entry` asserts the format 1→2 migration; re-derived dark by `waiver-check.py` |
+| `213, 223` | C | the `?`/brace rows closing the per-chunk publication closure (`fork.rs:208-215`): `208-212 = 28`, `214-215 = 28`, only the two closing rows are dark | `208-212 = 28` |
+| `240-244` | B | the fork failed → discard the hidden staging (`fork.rs:239-244`): one store error mid-fork | `239` covered; arm cold |
+| `299` | C | brace row of the field-rewrite match (`fork.rs:299`) | the rewrite loop's rows are covered |
+| `443` | C | `fork_lock`'s reuse arm (`fork.rs:441-448`): needs two overlapping forks on the same database. Route: two threads forking one session | `441 = 65`, `442 = 48`, `444-448 = 48` |
+
+**`sandbox/*` — 40 rows.**
+
+| rows | class | mechanism (`file:line`) | positive control |
+|---|---|---|---|
+| `file_request 117` | C | a target path that cannot be displayed as UTF-8 (`file_request.rs:116-118`): APFS refuses such a name, so only the `#[cfg(target_os = "linux")]` test can drive it (it exists, test-only here) | `115-116` covered |
+| `file_request 136` | C | the `Decision::Deny` arm is **dead by construction**: `explicitly_denied` (`file_request.rs:131-133`) reads `profile_layers`, which already contains every layer `evaluate` consults (overrides, execution, guards, session, workspace, user — `sandbox/rules.rs:891-910`), so every `Deny` exits at `133` | `133` covered by `deny_carveouts_survive_a_parent_directory_grant`, and by this round's `an_http_endpoint…` |
+| `file_request 152` | C | conflicting scopes (`file_request.rs:148-152`): the scope validation 8 lines above (`File` needs `is_file`, `Subtree` needs `is_dir`) makes "same canonical path, different scope" unsatisfiable | `131-134` covered |
+| `mcp_storage 458, 460, 462, 470, 472, 474` | B | the `map_err(|error| format!(…))` bodies of `persist_file`'s write/persist chain (`mcp_storage.rs:455-475`): they run only when `write_all`/`persist` fails — a full filesystem, with no injectable seam. (Round 4's ledger already recorded `458,460,462` as an environment arm that flips when a machine hits it.) | `456-457 = 48`, `463-467 = 48`, `475 = 48` |
+| `mcp_storage 229` | B | `Err(error) => return Err(error)` from the registry open (`mcp_storage.rs:229`): an OS error opening the directory | `660-662 = 133..251` on the same directory guards |
+| `mcp_storage 282-287, 302-303` | C | `format!` argument rows of the two diagnostics that name the config path (`mcp_storage.rs:282-303`); the calls only build their message on an error path | the enclosing statements are covered |
+| `mcp_storage 419` | C | `unreachable!("MCP registrations cannot exhaust alias suffixes")` — by construction unreachable | the alias loop above it is covered |
+| `mcp_storage 514` | C | the `is_dir` guard inside `RegistryDirectory::open` (`mcp_storage.rs:511-514`): needs the directory to be swapped between provisioning and opening | `validate_directory`'s identical guard (`mcp_storage.rs:661-673`) is covered — this round's `a_runtime_directory_held_by_a_file_is_not_shared` reaches it |
+| `mcp_storage 535` | C | the legacy registry larger than 16 MiB (`mcp_storage.rs:531-536`). Route: a 16 MiB legacy `mcp.json` | `525-530` covered |
+| `mcp_storage 585-589` | C | `remove_config_file`'s `NotFound` arm (`mcp_storage.rs:583-592`): the file must vanish between the read and the unlink. Route: remove twice through the mutation path | the surrounding `unlinkat` path is covered |
+| `mcp_storage 656` | C | `create` failed with something other than `AlreadyExists` (`mcp_storage.rs:653-656`): a permission error on the registry directory | `660-662 = 251` |
+| `glob_scan 211-212` | C | `Pattern::compile` failing after the earlier literal validation accepted it (`glob_scan.rs:210-212`) — a pattern the validator admits and the compiler rejects; the acceptance case for it is `#[ignore]`d (W2) | `207-209` covered |
+| `glob_scan 298` | C | brace row of the match limit arm (`glob_scan.rs:290-298`) | `291-297` covered |
+| `glob_scan 326` | C | `elapsed_ms = …` argument row of `tracing::debug!` (`glob_scan.rs:322-327`) — laziness, as in `run_loop` | the scan itself runs |
+| `linux/probe 299` | C | brace row of the probe's match (`probe.rs:299`) | the arms above it are covered |
+| `mcp_broker 46, 50` | C | `BrokerAddress::parse` rejecting a malformed marker (`mcp_broker.rs:44-58`): no test builds one. Route: an inline `#[cfg(test)]` case over `parse` | `51-53 = 15` |
+| `mcp_broker 109` | C | brace row of the listener task (`mcp_broker.rs:100-109`) | `101-108` covered |
+| `mcp_broker 164` | B | the broker is asked after the sandbox shell ended (`mcp_broker.rs:163-165`): needs a live listener plus `active=false` | the enclosing closure is covered |
+| `mcp_broker 246` | B | the peer answers with a length above `MAX_RESPONSE` (`mcp_broker.rs:243-246`): a hostile/broken peer | `236-242` covered |
+| `mod 1072` | C | brace row of the receipt match (`sandbox/mod.rs:1072`) | the arms above it are covered |
+| `mod 1090, 1123` | C | the `Unavailable` receipt and the `binary_missing` detail (`sandbox/mod.rs:1090,1123`): this machine's backend is available, so the unavailable branch is a non-macOS/absent-`sandbox-exec` case | `1085-1089` covered |
+| `windows_request 136` | C | brace row of the Windows-only match (`windows_request.rs:136`) | the arm is covered |
+| `windows_request 211-213` | C | the refusal that names a target that cannot be normalized (`windows_request.rs:209-214`): needs a Windows path form this host never produces | `205-210` covered |
+| `rules 703` | C | the closing brace of the `protection` block (`rules.rs:703`) | `700-702 = 44,4,40`, `704 = 44` |
+
+Nothing here is claimed as a waiver: the routes are named so the next round can pick them up, and the
+class column says only *why this run cannot reach them*.
+
+### 6. One sentence
+
+The agent lane, under the 2026-12-10 rule, reads **1 409 production `DA:0` of 51 718** in the
+12-target shape (**97.276 %**, from 1 431 / 97.233 % at the round's start), with the five named files
+at `session_prompt 57 · fusion 14 · run_loop 42 · fork 80 · sandbox 40`, and every remaining row in
+those files carrying a class, a mechanism and a positive control; the home-redirect flake is closed on
+both sides — RAII restore under one process-wide lock, and a refusal fixture whose uncondition holds
+whatever a concurrent sibling does — with the withdrawn fusion assertion restored and three
+consecutive green `--lib` runs behind it.
+
+
+## 2026-12 round 37: 35 attributable rows, with the baseline re-anchored before subtraction
+
+### 1. The r36 headline and the delivered classifier are not the same measurement
+
+The starting instruction quoted **1 409 / 51 718**. That is r36's 12-target reading at `63f87109d`,
+not the result of running the delivered tree and classifier again. This round therefore measured
+before and after itself, on `1a4631ce7` and then on `443b74c90`, with rustc 1.99.1, macOS arm64,
+`HOME=target/test-home`, `ulimit -n 8192`, all `CARGO*` target overrides and `RUSTFLAGS` unset, and no
+ignored tests. Every quoted lcov was produced with `--repo` pointing at this worktree.
+The original `target/cov37-before` and `target/cov37-final` raw files were removed by an external
+`target/` cleanup after the paired counts and row diffs above had been recorded; this section is the
+durable account of those sets. A later independent `--lib` repeat on the delivered tree is preserved
+outside `target/` as `coverage/2026-12/agent2r37/repeat-lib.{info,json,log}` and is green at 3 344
+passed / 0 failed / 7 ignored. It reads 1 532 / 51 692 (three rows of the known band above the paired
+after), and **all 35 directly attributable rows are covered in it**. Recompute that repeat with
+`python3 scripts/coverage/line-classes.py --default coverage/2026-12/agent2r37/repeat-lib.info
+--filter agent/src --repo /Users/geilige/future-os/.worktrees/cov2-agent37 --per-file --json
+coverage/2026-12/agent2r37/repeat-lib.json`. The repeat corroborates the named rows; it does not replace
+the paired before/after reading with a more convenient one.
+
+| reading | before | after | delta | coverage after |
+|---|---:|---:|---:|---:|
+| **`--lib`, current classifier (the main metric)** | **1 563 / 51 692** | **1 529 / 51 692** | **−34** | **97.042 %** |
+| 12 targets, current classifier (comparable with r36's shape) | 1 394 / 51 696 | 1 360 / 51 696 | −34 | 97.369 % |
+| 12 targets, r36's archived classifier | 1 395 / 51 718 | 1 361 / 51 718 | −34 | 97.369 % |
+
+The default `--lib` runs were complete and green: before **3 335 passed, 0 failed, 7 ignored**; after
+**3 344 passed, 0 failed, 7 ignored**. All ten integration targets and `--bins` were also green in both
+12-target runs. No `--include-ignored` run feeds any number above.
+
+The baseline discrepancy has two mechanical parts. First, `63f87109d..1a4631ce7` changed the
+classifier: `cfg(all(test, ...))` and attribute runs are now read in full. On **the same new before
+lcov**, the old classifier reads 1 395 / 51 718 and the current one 1 394 / 51 696; their missed-line
+sets differ only by `session/database/mod.rs:109`, which is test-only, and 22 executable rows leave
+the production denominator with that span. Reclassification is not coverage and is not in the 35-row
+claim below.
+
+Second, that commit range added tests after r36's measurement: the broker marker/shell/response cases
+close `mcp_broker.rs:46,50,164,246`, and the child participant case closes
+`session_prompt.rs:1560-1565`. Those ten rows are already covered in this round's **before** set and
+receive no round-37 credit. The remaining four rows between the historical 1 409 and the
+old-classifier before 1 395 cannot be compared line for line because `r36f2.info` is not present in
+this checkout or the other project-local coverage directories searched. They are reported as an
+unreproduced historical band, not silently called closures. The arithmetic is explicit:
+**1 409 − 10 post-measurement rows − 4 unreproduced historical rows − 34 measured net rows = 1 361**
+under the old classifier.
+
+### 2. What the new default-run tests close
+
+There are **35 directly attributable rows**. The whole-lane before/after sets contain 38 closed and
+four opened rows; the other three closures are not claimed, and the four openings remain OPEN. The
+35-row claim is the following named set, not `38 - 4` reverse-engineered from the headline.
+
+| rows | count | default test and behaviour asserted |
+|---|---:|---|
+| `sandbox/mcp_storage.rs:585-587,589` | 4 | `removing_a_legacy_registry_twice_is_idempotent`: the second unlink accepts `NotFound`; `a_legacy_registry_directory_is_not_unlinked_as_a_file`: a directory at `mcp.json` returns the other OS error and is left intact |
+| `agent/run_loop.rs:1152-1153` | 2 | `run_fills_empty_tool_id_for_segmented_storage`: an empty start id is regenerated, and the tool result joins that id |
+| `agent/run_loop.rs:2078` | 1 | `a_fusion_only_parent_preserves_its_question_as_an_answer_only_run`: cancellation after the closed fusion call returns the interrupted result |
+| `rpc/session.rs:1019` | 1 | `an_ephemeral_edit_updates_the_queue_without_a_durable_receipt`: stopping the ephemeral run creates no stop-marker thread |
+| `rpc/session_prompt.rs:639` | 1 | the same test corrects the in-memory queued run and proves no durable receipt exists |
+| `rpc/session_prompt.rs:1365` | 1 | `a_fusion_only_parent_preserves_its_question_as_an_answer_only_run`: with only the fusion tool, the store records `input.answer_only=true` and the preserved parent question |
+| `rpc/session_prompt.rs:1984` | 1 | `a_reply_with_a_choice_card_marks_the_run_terminal`: a completed reply ending in a valid card writes `offers_choice=true` |
+| `session/compaction_ops.rs:18-23,26,28-29` | 9 | `legacy_finish_refuses_changed_input_and_a_non_pending_receipt`: every legacy input entry feeds the digest and a changed digest cannot commit |
+| `session/compaction_ops.rs:101-106,108-110` | 9 | the same test refuses non-pending state; `legacy_finish_commits_entry_and_receipt_then_replays_without_duplicating`: entry plus receipt commit atomically and replay is idempotent |
+| `session/compaction_ops.rs:118-123` | 6 | `legacy_fail_marks_the_started_receipt_failed`: the started legacy row becomes failed and keeps the provider's reason |
+
+`run_fills_empty_tool_id_from_delta` remains as a separate non-segmented positive control for
+`run_loop.rs:1316`. An intermediate version had replaced rather than supplemented it, opening 1316;
+the final tree restores it and the final line set does not contain that regression.
+
+The four non-attributed openings are `mcp_storage.rs:458,460,462` (the temp-file creation diagnostic
+closure) and `session/content/journal.rs:399` (the `stage_named(...)?` continuation). The three
+non-attributed closures are `mcp_storage.rs:655` and `session/content/stream.rs:172-173`. No test in
+this round targets those six mechanisms; they are the lane's known attribution band. In particular,
+`journal.rs:399` stays OPEN with `prompt_text_run_completes_and_persists` as the ordinary successful
+staging control, and the three `mcp_storage` rows stay in the C table below.
+
+### 3. Terminal state of the named sandbox rows
+
+Everything below is **C and still OPEN**: C records a mechanism and a positive control, not a waiver
+and not coverage. The marker arms and the stat-side 16 MiB arm were already closed before this round,
+so they are not in the table.
+
+| `file:line` | mechanism | positive-control default test |
+|---|---|---|
+| `sandbox/mcp_broker.rs:109` | closing brace of the listener task; the accept/request body is covered and only the block attribution is dark | `authenticates_calls_and_registers_in_the_supplied_home` |
+| `sandbox/mcp_storage.rs:229` | `Err(error) => return Err(error)` while opening the registry directory; no injected open error | `a_home_that_is_a_regular_file_cannot_hold_a_registry` |
+| `sandbox/mcp_storage.rs:282,284,286-287` | `format!` argument rows for `could not remove migrated registry …`; evaluated only when unlink fails | `a_legacy_registry_directory_is_not_unlinked_as_a_file` |
+| `sandbox/mcp_storage.rs:302-303` | truncated legacy-path/error arguments of the migration warning; lazy diagnostic evaluation | `an_unreadable_legacy_sandbox_registry_is_retained_and_reported` |
+| `sandbox/mcp_storage.rs:419` | `unreachable!("MCP registrations cannot exhaust alias suffixes")`; the unbounded suffix space makes this a construction guard | `migration_preserves_both_sandbox_layouts_and_their_collisions` |
+| `sandbox/mcp_storage.rs:458,460,462` | temp-file creation `map_err` closure and its path argument rows; no failing temp-file seam | `mutations_share_one_file_and_protect_ordinary_registrations` |
+| `sandbox/mcp_storage.rs:470,472,474` | registry-directory `sync_all` `map_err` closure and its path argument rows; no failing sync seam | `mutations_share_one_file_and_protect_ordinary_registrations` |
+| `sandbox/mcp_storage.rs:514` | the directory must be swapped for a non-directory between provisioning and `RegistryDirectory::open` | `a_directory_named_through_its_own_parent_component_is_refused` |
+| `sandbox/mcp_storage.rs:535` | **second** oversize guard: stat said at most 16 MiB, but the file grows before/during `take(limit+1).read_to_end`; the existing sparse-file test drives only `metadata.len() > limit` at 531 | `a_legacy_registry_above_the_byte_cap_is_refused_without_reading_it` |
+| `sandbox/mcp_storage.rs:656` | directory creation fails with something other than `AlreadyExists`; no race-free permission-independent injection | `a_home_that_is_a_regular_file_cannot_hold_a_registry` |
+
+### 4. Terminal state of `rpc/session_prompt.rs` — 48 OPEN rows
+
+| `file:line` | mechanism | positive-control default test |
+|---|---|---|
+| `rpc/session_prompt.rs:525` | closing brace after the successful supersede cancellation block | `supersede_interrupts_active_run_and_queues_successor` |
+| `rpc/session_prompt.rs:657,661` | `replace_queued_receipt_input` returned a persistence error and the warning must retain the older durable words; no failure seam on this call | `an_edited_queued_prompt_is_corrected_where_it_waits` |
+| `rpc/session_prompt.rs:703,706-709` | `queued_runs_parked` info call and lazily collected run ids require both an interested subscriber and a nonempty automatic `park_stale` result | `a_parked_prompt_starts_only_when_released` |
+| `rpc/session_prompt.rs:799,802` | activation failed **and** cancelling its durable receipts failed; the closing brace is attributed to that cold arm | `enqueue_prompt_releases_active_when_scheduled_start_fails` |
+| `rpc/session_prompt.rs:1028` | closing brace of the parent-image candidate closure after a successful image add | `a_fusion_parent_freezes_the_images_its_panel_may_need` |
+| `rpc/session_prompt.rs:1139` | closing brace of the nonempty coalesced-id metadata arm | `coalescing_follow_ups_fold_into_one_run_in_queue_order` |
+| `rpc/session_prompt.rs:1151` | `None => (None, None)` when no queued user message exists; ordinary submissions take `Some` | `prompt_text_run_completes_and_persists` |
+| `rpc/session_prompt.rs:1425` | segmented save callback returns immediately because persistence already failed | `a_run_abandoned_by_persistence_still_sends_a_terminal` |
+| `rpc/session_prompt.rs:1432` | `_ => None` inside the tool-result block search; fixture tool messages contain only the matching `ToolResult`, so this closure arm has no input | `prompt_tool_run_executes_and_records_tool_result` |
+| `rpc/session_prompt.rs:1442` | closing brace of the successful tool-result entry-id handoff | `prompt_tool_run_executes_and_records_tool_result` |
+| `rpc/session_prompt.rs:1479,1487` | segmented and legacy append-failure logging rows; successful append paths are covered, and the error-only attribution is not | `prompt_persist_failure_aborts_run_with_error` |
+| `rpc/session_prompt.rs:1772-1778,1780` | `abandon_run_for_persistence` plus its return after the run has completed with a stored persistence error | `a_run_abandoned_by_persistence_still_sends_a_terminal` |
+| `rpc/session_prompt.rs:2007` | closing brace of terminal-content assembly after all token fields were inserted | `prompt_text_run_completes_and_persists` |
+| `rpc/session_prompt.rs:2023-2024` | canonical `commit_run` failure returns `canonical run commit failed …`; the warning is in the cold error arm | `a_failed_durability_fence_marks_run_degraded_without_compaction` |
+| `rpc/session_prompt.rs:2028-2039,2041-2042` | the full-history healing rewrite requires a **pre-canonical** session whose append-only commit was refused; current admission migrates first | `prompt_mid_run_append_failure_heals_via_full_rewrite` |
+| `rpc/session_prompt.rs:2116-2117` | `publish_committed_terminal` fails after the durable commit, causing persistence degradation and an error log | `prompt_text_run_completes_and_persists` |
+| `rpc/session_prompt.rs:2126` | settled event-worker retirement returns either join or worker error | `later_runs_retire_the_journals_of_settled_older_runs` |
+| `rpc/session_prompt.rs:2191` | the final journal drain itself fails and emits `could not drain the event journal at completion` | `a_failed_durability_fence_marks_run_degraded_without_compaction` |
+| `rpc/session_prompt.rs:2702` | `JoinError::is_cancelled()` selects `TerminalCommitAbort::Cancelled`; test cancellation is currently recognized before `from_join`, while the panic arm is the positive control | `prompt_persistence_commit_panic_marks_degraded` |
+
+### 5. Terminal state of `agent/run_loop.rs` — 39 OPEN rows
+
+| `file:line` | mechanism | positive-control default test |
+|---|---|---|
+| `agent/run_loop.rs:363-364,735-737,756,758,1387-1388,1431-1432,1494-1495,1687-1688,1969-1970,2041-2042,2052-2053,2066-2068,2070-2071,2141-2142` (28 rows) | tracing argument/closure rows evaluated only for an interested subscriber with the corresponding field enabled; this is lazy-field attribution, not 28 separate behaviours | `verbose_log_fields_are_evaluated_for_a_tool_turn_and_a_final_turn`; `run_verbose_completion_logs_usage_details` |
+| `agent/run_loop.rs:609` | automatic semantic summary returns `InvalidSummary`/`SummaryFailed`, so the current projection is retained | `automatic_c3_falls_back_to_evidence_when_the_summary_fails` |
+| `agent/run_loop.rs:660` | first-action reminder must be appended as a new block because the user's last block is not text | `fusion_policy_reaches_the_provider_and_does_not_leak_to_an_ordinary_run` |
+| `agent/run_loop.rs:824` | `stream_model` itself returns an error containing `[FUSION_STAGE_TIMEOUT]`; the ordinary retry path does not take this return | `a_silent_fusion_stage_fails_as_a_stage_timeout` |
+| `agent/run_loop.rs:964` | provider-limit compaction returns `Unchanged` with a live recovery ticket, so `ticket.fail("no progress after provider limit")` runs | `provider_limit_unchanged_with_empty_messages_fails_no_progress` |
+| `agent/run_loop.rs:1997` | closed-fusion routing completes without exactly one required fusion call and returns `[FUSION_ROUTING_FAILED]` | `a_closed_run_refuses_to_restart_its_discussion_with_tool_calls` |
+| `agent/run_loop.rs:2122` | closing brace of the optional delivered-message save callback | `a_closed_fusion_run_delivers_the_moderator_answer_as_its_own_turn` |
+| `agent/run_loop.rs:2347,2349-2350,2353-2354` | a provider reports cached tokens above prompt tokens, so the warning fields and debug assertion evaluate; all fixtures keep the invariant | `one_request_reporting_usage_three_times_is_counted_once` |
+
+### 6. Terminal state of `session/compaction_ops.rs` — 30 OPEN rows
+
+| `file:line` | mechanism | positive-control default test |
+|---|---|---|
+| `session/compaction_ops.rs:53-81` (29 rows) | the old claim body after the existence check. `claim_compaction` first calls `ensure_execution_allowed`; a real legacy session is migrated to `FORMAT_VERSION` and takes `claim_segmented_checkpoint`, while an unknown session reaches only `session does not exist` at 52. Consequently the legacy hash/key/cache/failed/indeterminate/insert continuation has no current production caller | `claiming_a_legacy_session_converts_it_before_choosing_a_receipt_store`; `claiming_an_unknown_session_and_finishing_nothing_are_refused` |
+| `session/compaction_ops.rs:107` | closing brace of `if let Some(entry)` after the successful legacy insert; lines 106 and 108 are covered and only the brace is dark | `legacy_finish_commits_entry_and_receipt_then_replays_without_duplicating` |
+
+The legacy finish/fail rows outside this table are covered by real database state and production method
+calls, not by a `*_for_test` forwarder. No production line was deleted and no test-support seam was
+removed.
+
+### 7. Terminal state of `rpc/commands/settings.rs` — 42 OPEN rows
+
+| `file:line` | mechanism | positive-control default test |
+|---|---|---|
+| `rpc/commands/settings.rs:12-14,17-19` | `probe_unavailable` and `windows_probe_unavailable` are serialization fallbacks; both probe products are scalar-only structs whose `serde_json::to_value` cannot fail | `sandbox_probe_commands_answer_with_the_host_product` |
+| `rpc/commands/settings.rs:28-31` | `handle_probe_sandbox` error arm. On this macOS build `platform_sandbox_probe_product` constructs `Ok` unconditionally | `sandbox_probe_commands_answer_with_the_host_product` |
+| `rpc/commands/settings.rs:40` | Windows host probe diagnostic warning. The non-Windows product is `platform_not_windows` with `diagnostic()==None` | `sandbox_probe_commands_answer_with_the_host_product` |
+| `rpc/commands/settings.rs:48-51` | Windows probe `Err` arm; only the Windows cached probe can produce it | `sandbox_probe_commands_answer_with_the_host_product` |
+| `rpc/commands/settings.rs:58-61` | successful Windows capability reset; non-Windows deterministically returns `Unsupported` and takes the covered error arm | `sandbox_probe_commands_answer_with_the_host_product` |
+| `rpc/commands/settings.rs:357-359,363-367` | `std::thread::Builder::spawn` fails for manual compaction, so flags/request state are reset and the error is returned; no safe deterministic OS-resource failure injection | `compact_empty_session_returns_async_ack` |
+| `rpc/commands/settings.rs:627-631` | sandbox-tier request fails because the platform probe itself failed; unavailable on this macOS probe implementation | `set_sandbox_policy_applies_tier` |
+| `rpc/commands/settings.rs:634-641` | non-sandbox policy receives the synthetic `probe_failed` result after the same probe error | `set_sandbox_policy_downgrades_automatic_review_without_future_account` |
+| `rpc/commands/settings.rs:649-650` | requested sandbox tier falls back to manual because `/usr/bin/sandbox-exec` is absent; this host reports it available | `set_sandbox_policy_applies_tier` |
+
+No row in sections 3–7 is marked covered by this prose. They are the explicit OPEN residue after the
+35 test-earned closures, with no `#[ignore]` execution, production deletion or test-only forwarder used
+to improve the metric.
+
+## 2026-12 round 38: 30 attributable rows, and six rows that flip as a block
+
+### 1. The measurement, and the quoted baseline re-anchored on the delivered tree
+
+Base `1eb36bc68` (`origin/dev-huichen`), delivered `aba194099` (`test/cov2-agent38`), rustc 1.99.1
+from `rust-toolchain.toml`, macOS arm64, `HOME=target/home-gate`, `CARGO_HOME` pointing at the
+developer's cargo home, `env -u FUTURE_HOME`, `ulimit -n 8192`, no `--include-ignored` input
+anywhere. The isolated `HOME` is a requirement, not a preference: the developer's own Agent holds
+`~/.future/agent/agent-instance.lock`, and a `--lib` run against the real home presents as dozens of
+"has been running for over 60 seconds" timeouts at once.
+
+```
+$ export PATH=/Users/geilige/.rustup/toolchains/1.99.1-aarch64-apple-darwin/bin:$PATH
+$ cargo llvm-cov clean -p future-agent && rm -rf target/llvm-cov-target
+$ HOME=$PWD/target/home-gate CARGO_HOME=/Users/geilige/.cargo env -u FUTURE_HOME \
+      cargo llvm-cov -p future-agent --lib --no-fail-fast --no-report
+$ cargo llvm-cov report --lcov --output-path coverage/2026-12/agent2r38/<before|after>.info
+$ python3 scripts/coverage/line-classes.py --default coverage/2026-12/agent2r38/before.info \
+      --filter agent/src --repo "$PWD" --per-file --json coverage/2026-12/agent2r38/before.json
+production  : 1531 missed / 51698 executable
+test-only   : 202 missed / 48542 executable (excluded)
+$ python3 scripts/coverage/line-classes.py --default coverage/2026-12/agent2r38/after.info \
+      --filter agent/src --repo "$PWD" --per-file --json coverage/2026-12/agent2r38/after.json
+production  : 1499 missed / 51698 executable
+test-only   : 202 missed / 48556 executable (excluded)
+```
+
+| reading | production `DA:0` | production executable | coverage | test-only excluded | suite |
+|---|---:|---:|---:|---:|---|
+| before (`1eb36bc68`) | **1 531** | **51 698** | 97.039 % | 202 / 48 542 | 3 344 passed, 0 failed, 7 ignored, 147.85 s |
+| after (`aba194099`) | **1 499** | **51 698** | 97.100 % | 202 / 48 556 | 3 353 passed, 0 failed, 7 ignored, 147.32 s |
+| delta | **−32** | 0 | +0.061 pt | | +9 tests |
+
+**The quoted baseline.** The instruction carried r37's delivered reading, 1 532 / 51 692. This tree's
+base is one commit later: `91816d78f` *fix(agent): refuse an MCP home that is a regular file on
+Windows* adds 12 lines to `agent/src/sandbox/mcp_storage.rs`. Measured before is **1 531 / 51 698**:
+−1 missed, +6 executable against the quote. r37's `agent2r37/repeat-lib.json` is not in this
+checkout, so the two row sets cannot be compared line for line; the executable shift is what a
+12-line guard looks like, and the one-row difference sits inside the band §2 documents
+(`mcp_storage.rs:466,468,470,663`), never in a file this round edited for effect. **No row of the
+30-row claim below depends on that difference**, and the round is measured before → after on its own
+trees rather than against the quote.
+
+**One denominator detail worth recording.** The classifier re-anchors on the tree it reads
+(`--repo`), so the *same* before lcov reads 51 698 against the base tree and 51 699 against the
+delivered tree: this round appended 31 lines of tests to `agent/src/cli.rs` and one covered
+production row of that file changes class with the span boundary (`production_exec` 278 → 279). The
+missed set is byte-identical in both readings, so nothing in the row-level diff depends on the
+choice; the delivered-tree reading is archived as `before-on-delivered-tree.json` and the reported
+pair uses each lcov against its own tree.
+
+`coverage/` is excluded by `.gitignore:75` (`/coverage/`). r37 lost its paired before lcov to an
+external `target/` cleanup, so this round keeps the whole set here (`before.info`, `after.info`,
+their json, and both run logs) **and** force-adds the gzipped lcov plus the small json files to this
+branch — the archive is the durable record, the json is what a re-classification needs.
+
+### 2. Six rows that flip as a block, and are not claimed
+
+Two runs of nearly the same tree, 4 minutes apart: A is `after1` (eight of the nine new tests), B is
+`after` (adds the fold test). Neither test touches any of these mechanisms.
+
+| `file:line` | run A | run B |
+|---|---|---|
+| `sandbox/mcp_storage.rs:466,468,470` | `DA:0` | covered |
+| `sandbox/mcp_storage.rs:663` | covered | `DA:0` |
+| `sandbox/mod.rs:934` | `DA:0` | covered |
+| `llm/mod.rs:634` | covered | `DA:0` |
+
+The rows are `persist_file`'s temp-file `map_err` arguments (lazily evaluated, only on failure), one
+closing brace in `sandbox/mod.rs`, and the `if tx.is_closed() { return; }` of the SSE decoder — the
+same family r35 reported (`llm/mod.rs:634`, `mcp_storage.rs:655`) as a flipper band. They invert as
+a group between two runs of the same test set, so the before → after arithmetic contains **−2 rows
+of band** on top of the 30 named closures: 1 531 − 30 = 1 501 would be the count with the named
+closures alone, and the measured 1 499 contains those two band rows. This round claims the 30, not
+the 32.
+
+```
+$ python3 target/diff.py coverage/2026-12/agent2r38/before.json coverage/2026-12/agent2r38/after.json
+agent/src/cli.rs: 97 -> 88  closed [238, 239, 240, 243, 244, 246, 247, 248, 251]  opened []
+agent/src/llm/mod.rs: 20 -> 21  closed []  opened [634]
+agent/src/sandbox/mcp_storage.rs: 18 -> 15  closed [466, 468, 470]  opened []
+agent/src/service/mod.rs: 45 -> 33  closed [135, 136, 137, 169, 170, 171, 296, 419, 420, 421, 485, 488]  opened []
+agent/src/service/work.rs: 8 -> 5  closed [131, 132, 133]  opened []
+agent/src/session/journal_reclaim.rs: 46 -> 40  closed [351, 433, 445, 514, 728, 772]  opened []
+total closed 33 opened 1
+```
+
+### 3. The 30 attributable rows
+
+| rows | count | default test and what it drives |
+|---|---:|---|
+| `cli.rs:238,239,240` | 3 | `sessionless_sandbox_probes_answer_without_starting_the_agent`: `--probe-sandbox` prints the platform product and returns before the instance lock or the server exists |
+| `cli.rs:243,244,246,247,248` | 5 | the same test's `--probe-windows-sandbox` leg: a host without the restricted runner reports `platform_not_windows` and still succeeds — "cannot run it here" is a result, not a command failure |
+| `cli.rs:251` | 1 | `resetting_windows_capabilities_is_refused_off_windows`: `--reset-windows-sandbox` propagates `only available on Windows` instead of printing a count it never revoked (252–253 stay OPEN, §4) |
+| `service/mod.rs:135,136,137` | 3 | `retirement_evidence_is_complete_only_after_the_work_is_retired`: `ServiceRetirement::is_complete` reads false while work is live and true after `retire()` |
+| `service/mod.rs:169,170,171` | 3 | the same test takes the evidence through the real `AgentService::retirement()` and clones it: two handles watch one retirement |
+| `service/mod.rs:296` | 1 | `a_borrowed_scope_cannot_start_initialization_twice`: a second `prepare` on one scope is refused with `initialization has already been started`, the flag is already set, and the process-global registry-sync slot is restored |
+| `service/mod.rs:419,420,421` | 3 | `a_cancellation_before_the_first_poll_is_reported_as_a_failed_start` gained the `running.identity()` assertion: the published identity carries the state's instance id/version and the address the listener actually bound (port 0 reports the assigned port) |
+| `service/mod.rs:485,488` | 2 | `an_abandoned_listener_drain_ends_serving_without_waiting`: `ServiceWork::abandon_listener` during `serve` makes the serving future drop the server and return `Ready(Ok(()))` instead of waiting for a client that never finishes |
+| `service/work.rs:131,132,133` | 3 | the same test is the first caller of `abandon_listener`'s body (`self.abandoned.send_replace(true)`); every earlier test only subscribed to the channel |
+| `journal_reclaim.rs:433,445` | 2 | `a_block_that_does_not_pay_for_a_body_keeps_its_inline_text`: a gzip that does not shrink the body leaves the row exactly as it was (the `body.len()*10 >= value.len()*9` guard), measured with incompressible text |
+| `journal_reclaim.rs:514` | 1 | `an_entry_envelope_that_does_not_pay_for_a_body_stays_inline`: the entry-envelope guard, reached with metadata that still satisfies `json_valid` |
+| `journal_reclaim.rs:728,772` | 2 | `a_spent_budget_leaves_leftover_rows_for_the_next_call`: a zero-budget sweep leaves the leftover rows for the next call; 772 is the block-attribution brace of that entry, which runs a second time with a second leftover |
+| `journal_reclaim.rs:351` | 1 | `a_fold_that_merges_nothing_is_not_counted_as_folded`: rows that satisfy the plan's adjacency (cursor, offset, content id) but not the fold's flags leave `foldedRuns == 0` with `pendingRows > 0`, which is what stops the next sweep from believing there is nothing left to do |
+
+No production line was deleted, no `*_for_test` forwarder was added or used, no assertion was
+weakened, and no `#[ignore]` case was run to earn any of these. 772 is a brace that came with its
+test, not a separate behaviour, and is listed because the ledger has to account for every row that
+left the set.
+
+### 4. Terminal state of `agent/src/cli.rs` — 88 OPEN rows
+
+This file's residual is almost entirely **OL**: an agent that serves, profiles or writes a log is a
+spawned process, so the rows are driven by the `agent/tests/*` integration lane and the `--lib`
+target this metric reads never enters them. `C`/`EE`/`NC` rows are named as such.
+
+| `file:line` | class | mechanism | exercised by (other lane where marked) |
+|---|---|---|---|
+| `cli.rs:231` | C | `mode.apply()` for `--storage-mode` publishes a process-wide `FUTURE_STORAGE_MODE` (`packages/rpc/src/storage.rs:65-67`). The same call is covered at 236 from the environment, so this row is a flag page, not a behaviour gap; a test that flipped it would change storage mode for every concurrent store open in the binary | `sessionless_sandbox_probes_answer_without_starting_the_agent` (236) |
+| `cli.rs:245` | EE | `tracing::debug!` field of the Windows probe product; the non-Windows product is `platform_not_windows` and `diagnostic()` is `None` | `sessionless_sandbox_probes_answer_without_starting_the_agent` |
+| `cli.rs:252,253` | EE | success print of `--reset-windows-sandbox`; off Windows the `?` at 251 returns `Unsupported` before it | `resetting_windows_capabilities_is_refused_off_windows` |
+| `cli.rs:291,292,294,296` | NC | the `--retry-session-recovery` dispatch: no caller in any lane (no lib test, no integration test; the flag is documented at `docs/architecture/sqlite-migration.md:44`), and the in-process route needs `AgentService::with_instance`, whose single data root the lib binary already installs | — |
+| `cli.rs:299,304,305,306,308,309` | OL | `--retry-session-import` and its "still skipped" refusal | `agent/tests/sqlite_startup.rs::maintenance_reports_skips_and_retries_without_touching_sources` |
+| `cli.rs:320,321,323,325,335,336,337` | OL | `--log-file` selection (empty path vs explicit) and the `future_logging::open` failure arm | `agent/tests/cli_smoke.rs::agent_log_file_and_heap_flag_paths` |
+| `cli.rs:376` | EE | `is_dir()` belt-and-braces after `create_dir_all`: creation cannot succeed on an existing file, so only a path swapped between the two calls reaches it. Stated as F-11 in the module record rather than "fixed" — the message is user-visible | `a_home_path_that_is_a_file_fails_at_creation_and_names_the_input` |
+| `cli.rs:387,388,389` | OL | `profiler_fail_at`, the `cfg(not(windows))` env seam for the three profiler error arms | `FUTURE_TEST_PROFILER_FAIL_AT` legs at `cli_smoke.rs:762,790,815` |
+| `cli.rs:434` | OL | implied `agent-profile.svg` when `--profile-seconds` is set without `--profile` | `agent_grpc_addr_forms_and_profile_default_path` |
+| `cli.rs:447,448,450,452,454,455` | OL | the unusable-destination warning that keeps a doomed sampler from starting | `agent_survives_unwritable_profile_path` |
+| `cli.rs:462,463,464,465,466,468,469,470,471,473,474,475,476,477` | OL | profiler guard construction (997 Hz, blocklist) and its failure arm | `agent_starts_serves_and_shuts_down_via_profile_timer`; `agent_profiler_build_failure_continues_without_profiling` |
+| `cli.rs:507` | OL | `--profile-heap` on a build without `dhat-heap` | `agent_log_file_and_heap_flag_paths` |
+| `cli.rs:537-539,541,543,544,551-553,555,557,558,560,561,563,564,567,569,570` (19) | OL | flamegraph report build, write, size log and both failure arms | `agent_starts_serves_and_shuts_down_via_profile_timer`; `agent_profiler_report_failure_is_logged_and_ignored`; `agent_profiler_write_failure_is_logged_and_ignored` |
+| `cli.rs:545,546,547,548,549,550` | EE | `std::fs::File::create` of the flamegraph failing **at write time**; the pre-check at 447 already rejects a destination that cannot be written, so this needs the path to disappear mid-run | — |
+| `cli.rs:612-615,619-627,641,642,649` (16) | OL | the `--profile-seconds` timer task, its oneshot, and the third `select!` arm that wakes on it | `agent_starts_serves_and_shuts_down_via_profile_timer` |
+
+Class totals: **C 1, EE 10, NC 4, OL 73** = 88.
+
+### 5. Terminal state of `agent/src/session/manager/fork.rs` — 80 OPEN rows
+
+| `file:line` | class | mechanism | positive-control default test |
+|---|---|---|---|
+| `fork.rs:85-104` (17) | C | the legacy arm of `create_segmented_fork`: `if store.storage_format(&parent_id)? == FORMAT_VERSION` else `LegacyForkSource::capture(store, &parent_id)` plus the page loop that rebuilds entries and source headers. `create_fork` migrates the parent **before** choosing a source, so no current production caller reaches it | `a_legacy_parent_forks_once_and_replays_its_own_request` proves exactly that: the fixture is format 1 going in and format 2 coming out, and it asserts it; `fork_validation.rs::a_legacy_parent_is_copied_intact_and_materialized_by_the_fork_entry`; `content/fork_tests.rs::legacy_parent_migrates_and_forks_without_changing_history` |
+| `fork.rs:206` | C | `ForkSource::Legacy(_) => Default::default()` — no pinned fields for a legacy source | the same three |
+| `fork.rs:331` | C | `Self::Legacy(source) => source.check(db)` in `ForkSource::check` | the same three |
+| `fork.rs:343-402` (52) | C | all of `LegacyForkSource::{capture,check,page}`: revision pin, storage identity, `coalesce(max(position),-1)` bound, and the `READ_BYTES`-bounded page | the same three |
+| `fork.rs:213,223` | SE | the `)?;` tails of `prepare_shared_fork_pinned(...)` and of the hidden-state `query_row` in the chunk transaction; their leading and argument rows execute on every chunk (28 chunk writes across the fixture set) | `a_long_fork_copies_every_entry_across_chunk_and_page_boundaries`; `manager_create_fork_is_atomic_idempotent_and_preserves_the_turn` |
+| `fork.rs:240-244` | EE | the publication-failure cleanup: `discard_hidden_fork(&child_id)` + `request_space_reclamation()` after the inner closure returned `Err`. Needs a chunk write to fail after the durable receipt; there is no seam, and `check.check(&tx)?` only fails on a concurrent change | `manager_create_fork_is_atomic_idempotent_and_preserves_the_turn` (the success path skips it) |
+| `fork.rs:299` | SE | closing brace of the chunk `while start < items.len()` loop | the same test |
+| `fork.rs:443` | EE | the cached-lock hit in `fork_lock`: needs a second `Manager::create_fork` on the same database while the first lock is still alive, and the lock is dropped inside one call | `a_fork_request_needs_its_own_id_and_a_parent_session` (two sequential forks take the insert path instead) |
+
+Class totals: **C 71, SE 3, EE 6** = 80.
+
+### 6. Terminal state of `agent/src/tools/shell/execution.rs` — 44 OPEN rows
+
+Every row here is an error edge, a platform arm, or both; the ordinary shell paths are covered.
+
+| `file:line` | class | mechanism | positive-control default test |
+|---|---|---|---|
+| `execution.rs:9,10,11` | EE | `start_mcp_broker`'s `Err` arm when `McpBroker::start(home)` fails; no injection point, and the broker is started per wrapped command | `a_sandboxed_run_announces_the_wrapper_and_reports_process_facts` |
+| `execution.rs:412,414,416` | EE | the fallback `ShellAttempt` status when the task-local `PROCESS` slot is empty: `Cancelled`, `TimedOut` and `ExecutionFailed` statuses. Exactly one of these runs per test (411/414/416 evaluate, only 418 `LaunchFailed` is taken) | `launch_failure_has_no_exit_code`; `cancellation_before_launch_has_no_exit_code_or_effects` |
+| `execution.rs:517,518,519` | EE | the abort check **after** sandbox preparation and **before** spawn returns `Shell command interrupted by abort before execution`; needs the interrupt to land inside that window, and every fixture cancels either before preparation or after the child exists | `cancelled_gate_outcome_outranks_the_process_status` |
+| `execution.rs:526` | EE | `*retry = ShellRetry::Blocked` for a bubblewrap backend — Linux only | `a_sandboxed_run_announces_the_wrapper_and_reports_process_facts` (seatbelt on this host) |
+| `execution.rs:705-712` (7) | EE | the `Ok(Err(error))` read/wait edge: kill the process group, record `ExecutionFailed` with the drained output, return the error. The comment at 701-702 records that `outcome?` was folded into this arm precisely so it keeps one line; no fixture makes a pipe read fail | `timeout_retains_partial_output_without_fabricated_exit` (takes the `Err(_elapsed)` sibling at 714) |
+| `execution.rs:725,726,727` | EE | `untrusted_output` on the timeout drain when `expects_report` — the Linux bubblewrap path | the same test (non-bubblewrap branch at 728-729) |
+| `execution.rs:762-791` (24) | EE | the helper-report leg: `HelperReport::read` refusal/missing-channel arms, `ClassifyOutput` vs `Blocked`, and the violation markers appended per event | `a_sandboxed_run_announces_the_wrapper_and_reports_process_facts` |
+
+Class totals: **EE 44** = 44. Nothing here is `B`: the two arms that a test could in principle
+construct (412/414/416 and 517-519) need a status the fallback only produces when the slot is empty,
+which is a race with the recording task, not a knob.
+
+### 7. Terminal state of `agent/src/session/journal_reclaim.rs` — 40 OPEN rows
+
+| `file:line` | class | mechanism | positive-control default test |
+|---|---|---|---|
+| `journal_reclaim.rs:152,161,191,235,252,282,314,376,485,556,566,709` (12) | SE | the `)?`/`)?;` tails of the report and plan queries (`table_journal`, `largest_raw_run`, `settled_uncompacted`, `plan_snapshot_bodies`, `compress_snapshot_bodies`' candidate cache, `plan_settled_folds`, `plan_block_bodies`, `plan_entry_bodies`, `journal_stats`' body/largest-run reads, and the leftover cache) | `stats_report_rows_the_largest_run_and_durable_evidence`; `the_sweep_encodes_every_pending_body_it_finds`; `the_sweep_retires_settled_journals_and_checks_integrity` |
+| `journal_reclaim.rs:268,271,272` | EE | `compress_snapshot_bodies`' `Err` arm: one unencodable fold logs and `continue`s so it cannot end the pass; `store_run_snapshot_body` refuses only for a body it cannot encode | `the_sweep_encodes_every_pending_body_it_finds` (success arm at 267) |
+| `journal_reclaim.rs:352,355` | EE | `fold_settled_journals`' `Err` arm: an unfoldable run stays as it is for a later sweep | `a_fold_that_merges_nothing_is_not_counted_as_folded` (the `Ok(_)` arm at 351, closed this round); `the_sweep_folds_a_truncated_stream_once_its_run_has_settled` |
+| `journal_reclaim.rs:744,748,749` | EE | the leftover-chunk deletion error: report "leftover raw rows remain for a later sweep" and `break` rather than failing the sweep on a locked database | `leftover_rows_of_an_interrupted_retirement_are_retired` |
+| `journal_reclaim.rs:757` | SE | closing brace of the `if !dry_run { loop { … } }` leftover block; its body executes twice in the default run | the same test |
+| `journal_reclaim.rs:918-920,979-981,1001-1003,1025-1027,1047-1049,1068-1071` (19) | EE | the six stage-failure closures of `run_sweep` (`unwrap_or_else`): folding, block bodies, entry bodies, stream retirement, display-projection purge, legacy conversion. Each needs its stage's `call_as` to fail, i.e. a broken or locked database | `the_sweep_retires_settled_journals_and_checks_integrity`; `an_unretirable_run_does_not_keep_the_sweep_looping` |
+
+Class totals: **SE 13, EE 27** = 40. `journal_reclaim.rs:772` left this table this round (§3).
+
+### 8. Terminal state of `agent/src/service/mod.rs` — 33 OPEN rows
+
+| `file:line` | class | mechanism | positive-control default test |
+|---|---|---|---|
+| `service/mod.rs:103` | SE | the `)?;` tail of `connection.progress_handler(...)`; the registration itself runs on every store open (1 606 times) | any store-opening test, e.g. `the_sweep_retires_settled_journals_and_checks_integrity` |
+| `service/mod.rs:175-187` (11) | OL | `with_local_start`: endpoint check, home equality, `permit.recheck()`, then `with_instance`. Its callers are the host's `host/src/agent_host.rs:648` and, in the integration lane, `agent/tests/service_startup.rs` (`gated-auto-addr`, `gated-race`) | `agent/tests/service_startup.rs::connection_gate_blocks_held_locks_and_startup_races_before_storage` |
+| `service/mod.rs:202` | SE | the `)?;` tail of `instance::InstanceFile::open(...)` | `unbootable_instance_metadata_does_not_stop_startup` |
+| `service/mod.rs:226` | EE | `(Ok(_), Err(cleanup))` — the host returned successfully but the drain failed, so the cleanup error becomes the result. Every failing drain in the fixtures also has a failing host | `a_distinct_cleanup_failure_is_still_reported_alongside_the_host_error` (the `(Err, Err)` arm at 228) |
+| `service/mod.rs:227` | OL | `(Err(error), Ok(()))` — host error, clean drain | `agent/tests/service_startup.rs::a_host_error_is_preserved_when_cleanup_drains` |
+| `service/mod.rs:232` | OL | `Err(panic) => resume_unwind` after `catch_unwind`: the instance has already been released | `agent/tests/service_startup.rs::a_panicking_host_is_resumed_and_leaves_the_instance_reusable` |
+| `service/mod.rs:281` | EE | exit repair calls `cleanup_windows_sandbox_on_exit()` only when the scope never built a handle **and** `finish_scope()` succeeded. The two `run_with_cleanup` executions in the default run (279-283 execute twice) both hold a handle, so `initialized` is true; the shape that reaches it is `prepared.initialize()` failing after a clean drain | `a_cut_short_drain_is_reported_instead_of_a_clean_stop` (its two legs are the 2 executions at 278-283) |
+| `service/mod.rs:312-328` (16) | EE | the Future-models sync callback body registered before the cold registry build: needs a landed platform fetch after the state exists, then takes the provider lock, rewrites the registry, reconciles references and publishes `models_synced` | `a_borrowed_scope_cannot_start_initialization_twice` registers the same callback (and restores the slot to `None`); the body itself has no fixture because the fetch needs a real platform endpoint |
+
+Class totals: **SE 2, OL 13, EE 18** = 33.
+
+### 9. `agent/src/service/work.rs` — the five rows of the restart path
+
+`131-133` left this round (§3, `abandon_listener`). The residue is `install`'s
+`if let Some(previous) = active.as_ref()` arm — **EE**, no test anywhere in either lane:
+
+```
+196  if let Some(work) = previous.work.upgrade() {
+197      anyhow::ensure!(work.state.lock().retired, "another Agent service still owns this process; …");
+201  anyhow::ensure!(previous.home == home, "Agent data root cannot change within this process");
+```
+
+`install` runs three times in the default run and `previous` is `None` every time, because each of
+them is the first (and only) install in its own process: the lib binary installs one data root
+(`cli.rs:279`'s single `with_instance`, spent by
+`unbootable_instance_metadata_does_not_stop_startup`) and the two other executions belong to the two
+`a_cut_short_drain_is_reported_instead_of_a_clean_stop` children. A second in-process install is
+exactly what the invariant forbids, so the arm is the guard that keeps the rest of this lane's
+`with_instance` work honest: positive control `retirement_evidence_is_complete_only_after_the_work_is_retired`
+(193-195 and 206-210 execute, 196-202 do not).
+
+### 10. The ranked files this round did not touch
+
+`rpc/session_prompt.rs` (48), `rpc/commands/settings.rs` (42) and `agent/run_loop.rs` (39) are
+unchanged row-for-row between this tree and r37, so their terminal states stay **r37 §4, §5 and §7**
+— a mechanism and a positive-control test per row. Verified rather than assumed: the row lists those
+sections enumerate were compared with this measurement's sets and they match exactly
+(48/48, 39/39, 42/42; `session/compaction_ops.rs` likewise 30/30 against r37 §6). Their residual is
+tracing-field attribution, platform arms and closed-fusion/cold-start edges — nothing this round
+learned changes a single classification.
+
+### 11. What is not claimed
+
+- The band (§2): six rows that invert as a block between two runs of the same set. Not coverage.
+- `cli.rs:291-296`: the `--retry-session-recovery` dispatch has no test in either lane. It is
+  reported as NC rather than closed by a test that would have to change the storage-mode or the data
+  root of the whole binary.
+- Nothing was closed by `#[ignore]` execution, by deleting production code, or by a `*_for_test`
+  forwarder; §6 and §8 name the arms that a forwarder would have been the only way to reach, and they
+  stay OPEN.
+- 1 499 is the delivered metric reading; **1 501** is what the 30 named closures alone predict, and
+  the two-row difference is the band above.

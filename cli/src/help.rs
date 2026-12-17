@@ -13,6 +13,7 @@ Groups:
   config    Configure a model provider, and read/write global settings
   desktop   Read and change the desktop app's settings
   workspace List, add, and archive the desktop app's workspaces
+  app       Local apps: HTML/JS with an optional TypeScript backend
   remote    Manage the devices paired to this machine's remote desktop
   auth      Authentication & API key management
   account   Platform account info
@@ -57,6 +58,7 @@ Run 'future <group> --help' for per-group details.
   future config --help       Interactive model-provider setup
   future desktop --help      Desktop app settings
   future workspace --help    Desktop app workspaces (list/add/archive/restore)
+  future app --help          Local apps (list/new/check/open/api/pin/serve)
   future remote --help       Paired remote devices (list/remove/use)
   future fusion --help       Inspect multi-model discussions
   future run --help          All run options (model, fork, thinking, tools, etc.)
@@ -95,9 +97,12 @@ pub const INIT_HELP: &str = r#"future init — initialize Future OS
 
 Usage:
   future init
+  future init --restart-agent
 
 Installs all built-in skills. On macOS and Linux, also links future and, when
-available, its sibling future-agent into ~/.future/bin/ and prints a PATH setup hint."#;
+available, its sibling future-agent into ~/.future/bin/ and prints a PATH setup hint.
+With --restart-agent, replaces a running local Agent whose version does not match
+this CLI with a fresh one from this executable, so existing sessions work again."#;
 
 /// `future doctor --help` output. Doctor had none: `future doctor --help` ran a
 /// full environment diagnostic instead of printing anything.
@@ -262,6 +267,7 @@ Settable keys (camelCase, as the desktop API spells them):
   communityEdition        true|false         Use the community-edition UI
   skillRecommend          true|false         Recommend one uninstalled skill
   choiceCards             true|false         Let replies close with a card of options
+  panelsEnabled           true|false         Turn on local apps (off by default)
 
 A list value is a JSON array or a comma-separated list; an empty value clears it."#;
 
@@ -897,9 +903,9 @@ nothing moved - that is a success, printed as one, not a refusal.
 
 Asked of the running Desktop: the connection that carries the command, and this
 machine's own live control state, exist only in that process. With no Desktop
-running the command says so instead of pretending. The row's word in `list`
-follows the host's next presence tick, so `tookOver` in the answer is what to
-read for "did it move".
+running the command says so instead of pretending. The takeover's own answer is
+applied as it arrives, so the row in `list` already reads the state the move
+left behind.
 
 --json prints {desktopRunning, answered, tookOver, peers}, where peers is the
 list as `future remote peers list --json` prints it."#;
@@ -1322,3 +1328,140 @@ Settings (needs a running agent; the Agent is the only writer):
 `models` and `refresh` take a running agent (connects over per-user local IPC by
 default); only `refresh` can fall back to the on-disk catalogue without one.
 Set FUTURE_AGENT_GRPC_ADDR to an explicit TCP address for remote/development use."#;
+
+pub const APP_HELP: &str = r#"future app — local apps: HTML/JS with an optional TypeScript backend
+
+Usage:
+  future app <command> [options]
+
+Commands:
+  list                 Every app, its state, and whether the service runs
+  new <id>             Scaffold an app directory under ~/.future/apps/
+  check [<id>...]      Validate manifest, static entry, backend import and API
+  open <id>            Print a ready-to-open URL for an app (starts the service)
+  api <id> [<path>]    Read the data an app's backend serves (its /api routes)
+  pin <id>             Pin an app to the top of the desktop list
+  unpin <id>           Unpin an app
+  rm <id> --yes        Delete an app: directory + data, workspace, conversations, tasks
+  serve                Run the app service in the foreground (debugging)
+  doctor               Node/Bun discovery, runtime files, service state, log path
+  logs                 Tail the app service log
+  skill                Install the future-app agent skill (or --print it)
+
+An app is a directory under ~/.future/apps/<id>/ holding app.json,
+index.html, assets, and an optional server.ts that runs in one shared service.
+Every app shares one loopback port and is addressed by path: /a/<id>/.
+
+Run 'future app <command> --help' for details."#;
+
+pub const APP_LIST_HELP: &str = r#"future app list — every app and its state
+
+Usage:
+  future app list [--json]
+
+Reads ~/.future/apps/ directly, so it works with no service running. State is
+ok, invalid (bad app.json or missing entry) or error (backend failed to load).
+--json prints the full snapshot the desktop list is built from."#;
+
+pub const APP_NEW_HELP: &str = r#"future app new — scaffold an app directory
+
+Usage:
+  future app new <id> --title "..." [--description "..."] [--icon <name>]
+
+Creates ~/.future/apps/<id>/ with app.json, index.html, app.js, style.css and
+a server.ts stub. <id> is the directory name and the URL segment: lowercase
+letters, digits and dashes. The app appears in the desktop list on the next
+scan; no restart is needed.
+
+Next steps: edit the files, then run `future app check <id>`."#;
+
+pub const APP_CHECK_HELP: &str = r#"future app check — validate an app end to end
+
+Usage:
+  future app check [<id>...] [--json]
+
+With no ids it checks every app. For each one: manifest validation, the
+static entry over HTTP, the backend module import, and the route table the
+backend exposes. Entry and backend lines carry the first-response latency in
+milliseconds — treat it as a budget to hold down, not just a number to print.
+An app created by `future app new` starts with "draft": true` in
+app.json and fails the check until that is set to false, which is the step
+that marks the app finished and replaces the desktop's "being made" state.
+Exits non-zero when any check fails, so it works as the acceptance step in an
+agent workflow."#;
+
+pub const APP_OPEN_HELP: &str = r#"future app open — URL for an app
+
+Usage:
+  future app open <id> [--theme dark|light]
+
+Starts the shared app service if it is not running and prints a URL carrying a
+short-lived session token. Open it in any browser to work on the app outside
+the desktop app. One service hosts every app, and it keeps running after this
+command returns, so the printed URL still answers when you paste it later;
+`future app list` says whether it is up. `future app serve` runs the same
+runtime in the foreground instead."#;
+
+pub const APP_API_HELP: &str = r#"future app api — read the data an app's backend serves
+
+Usage:
+  future app api <id> [<path>] [--method GET|POST|PUT|PATCH|DELETE] [--data <json>] [--raw]
+
+Calls the app's own API (the same /a/<id>/api/... routes its page uses):
+starts or reuses the shared service, mints a short-lived session and prints the
+response body, with JSON pretty-printed. With no <path> it calls the health
+route, which lists every route the backend exposes.
+
+<path> is relative to /api: "/overview?range=7d" or "overview?range=7d".
+--data sends a JSON request body (use with --method POST). --raw prints the
+body exactly as the backend returned it. A non-2xx response exits non-zero
+with the status and body, so an agent can tell "the route failed" from "the
+route is fine and the number is bad".
+
+Use it from another conversation to inspect what an app sees — for example
+future app api system-monitor /snapshot — without opening the desktop or
+handling a token. An app with no backend (no server.ts) has no API; its files
+are plain files under ~/.future/apps/<id>/data/ that you can read directly.
+
+Inspect the data read-only: do not edit the app's files unless the user asked
+you to change the app."#;
+
+pub const APP_SERVE_HELP: &str = r#"future app serve — run the app service in the foreground
+
+Usage:
+  future app serve [--port N]
+
+Runs the same runtime the desktop supervises, in this terminal. Default port 0
+picks a free one and prints it. Use it to debug routing or a backend without the
+desktop app. The log goes to stdout here, not to the app log file."#;
+
+pub const APP_DOCTOR_HELP: &str = r#"future app doctor — diagnose the app runtime
+
+Usage:
+  future app doctor [--json]
+
+Reports the apps root, where the runtime files were extracted, the interpreter
+that was chosen (node or bun) and its version, whether a service is running, and
+the log path. Exits non-zero when no interpreter is found: that is the one
+failure that stops every app backend from working."#;
+
+pub const APP_LOGS_HELP: &str = r#"future app logs — read the app service log
+
+Usage:
+  future app logs [--lines N] [--follow]
+
+Prints the last N lines (default 100) of ~/.future/apps/logs/app-host.log.
+--follow keeps printing as the service writes. Each line carries the app id
+that produced it."#;
+
+pub const APP_SKILL_HELP: &str = r#"future app skill — install the future-app agent skill
+
+Usage:
+  future app skill [--print]
+
+Writes ~/.future/agent/skills/future-app/SKILL.md, which is what makes the
+agent reach for `future app new/check` when the user asks for "an app for
+…". The skill ships inside this binary, so its instructions describe the
+runtime that is actually running. --print writes it to stdout instead.
+
+Safe to re-run: an upgrade rewrites the file."#;

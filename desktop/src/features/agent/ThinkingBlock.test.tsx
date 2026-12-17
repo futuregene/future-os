@@ -4,7 +4,6 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import i18n from "../../i18n";
-import { setReplyDetail } from "../../lib/replyDisplay";
 import { MessageBlock } from "./MessageBlock";
 
 /**
@@ -22,10 +21,6 @@ const container = document.createElement("div");
 let root: ReturnType<typeof createRoot> | undefined;
 
 beforeEach(() => {
-  // These cases describe the reasoning row itself. The reading setting's
-  // `default` level would fold it behind the reply's "process" row first, which
-  // is a separate behaviour with its own suite.
-  setReplyDetail("detailed");
   if (!root) {
     document.body.append(container);
     root = createRoot(container);
@@ -89,6 +84,12 @@ function thoughtRow() {
  * consecutive steps: the rows below it are what these cases are about.
  */
 async function expandSteps() {
+  // A settled reply folds its process behind one row first; open that.
+  const process = Array.from(container.querySelectorAll("button[aria-expanded]")).find(
+    button => button.textContent?.includes(i18n.t("process.show", { ns: "agent" })),
+  );
+  if (process && process.getAttribute("aria-expanded") === "false")
+    await click(process);
   const fold = Array.from(container.querySelectorAll("button[aria-label]")).find(
     button => button.querySelector(".lucide-brain, .lucide-wrench"),
   );
@@ -130,6 +131,37 @@ it("reads the block the row stands for, and labels a streaming reply as unsettle
 
 it("says so when the body cannot be read", async () => {
   const resolve = vi.fn().mockResolvedValue(null);
+  await render([bodyless, prose], resolve);
+  await expandSteps();
+  await click(thoughtRow()!);
+  expect(container.textContent).toContain(i18n.t("activity.thoughtUnavailable", { ns: "agent" }));
+});
+
+it("reads a block only once while that read is still in flight", async () => {
+  // A reader who clicks twice — or clicks again because nothing drew yet — is
+  // still waiting for one read. A second request would put two answers in the
+  // row in whatever order the host finishes them.
+  let release: (text: string | null) => void = () => {};
+  const resolve = vi.fn(() => new Promise<string | null>((done) => {
+    release = done;
+  }));
+  await render([bodyless, prose], resolve);
+  await expandSteps();
+  const row = thoughtRow()!;
+  await click(row);
+  // Collapse and reopen before the read lands: reopening must not queue a
+  // second request for a body that is already on its way.
+  await click(row);
+  await click(row);
+  expect(resolve).toHaveBeenCalledTimes(1);
+  expect(container.textContent).toContain(i18n.t("activity.thoughtLoading", { ns: "agent" }));
+  await act(async () => release("one answer"));
+  expect(container.textContent).toContain("one answer");
+  expect(resolve).toHaveBeenCalledTimes(1);
+});
+
+it("says so when the read fails instead of leaving the row open on nothing", async () => {
+  const resolve = vi.fn().mockRejectedValue(new Error("host went away"));
   await render([bodyless, prose], resolve);
   await expandSteps();
   await click(thoughtRow()!);
@@ -179,6 +211,7 @@ it("reads a block again once it settles, because what it read was a prefix", asy
 
   // The reply settles under the still-open row: its body stays as it was read.
   await render([prose, bodyless], resolve, { streaming: false });
+  await expandSteps();
   expect(container.textContent).toContain("a thought so far");
 
   await click(thoughtRow()!);

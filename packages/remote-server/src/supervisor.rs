@@ -1517,6 +1517,9 @@ mod catalog_tests;
 mod catalog_delta_tests;
 
 #[cfg(test)]
+mod catalog_loop_failure_tests;
+
+#[cfg(test)]
 mod departure_tests;
 
 #[cfg(test)]
@@ -1524,6 +1527,9 @@ mod recovery_tests;
 
 #[cfg(test)]
 mod start_recovery_tests;
+
+#[cfg(test)]
+mod start_guards_tests;
 
 #[cfg(test)]
 mod lane_heal_tests;
@@ -1559,4 +1565,10 @@ mod transfer_tests;
 mod reply_carrier_tests;
 
 #[cfg(test)]
+mod command_refusal_tests;
+
+#[cfg(test)]
 mod status_tests;
+
+#[cfg(test)]
+mod slot_plan_tests;

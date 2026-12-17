@@ -65,6 +65,7 @@ pub mod agent_commands;
 pub mod request_scope;
 
 pub mod agent_client;
+pub mod agent_recovery;
 
 pub mod files;
 
@@ -76,6 +77,7 @@ pub mod agent_bridge;
 pub mod agent_providers;
 
 pub mod conversations;
+pub mod panels;
 pub mod tasks;
 
 pub mod future_login;

@@ -6,7 +6,10 @@
     "unavailable": "Image unavailable",
     "retry": "Retry image",
     "preview": "Enlarge {{name}}",
-    "defaultName": "image"
+    "defaultName": "image",
+    "save": "Save Image…",
+    "saveTitle": "Save Image",
+    "saveFailed": "Couldn't save image: {{detail}}"
   },
   "embed": {
     "artifactPayloadInvalid": "artifact payload is invalid",

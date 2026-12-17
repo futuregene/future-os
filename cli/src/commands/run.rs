@@ -584,7 +584,20 @@ mod tests {
         assert_eq!(parsed.messages, vec!["describe this"]);
         let missing = parse(&["--image", "/nonexistent/future-image.png", "hi"]);
         assert!(missing.is_none());
+
+        let (out, cap) = Output::memory();
+        assert!(parse_run_args(&["--image".to_string()], &out).is_none());
+        let stderr = String::from_utf8(cap.err.lock().unwrap().clone()).unwrap();
+        assert_eq!(stderr, "--image requires a path\n");
         let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn an_empty_prompt_builder_has_no_work_to_send() {
+        let (out, cap) = Output::memory();
+        assert_eq!(build_prompt(&[], &[], None, &out).await, None);
+        assert!(cap.out.lock().unwrap().is_empty());
+        assert!(cap.err.lock().unwrap().is_empty());
     }
 
     #[test]

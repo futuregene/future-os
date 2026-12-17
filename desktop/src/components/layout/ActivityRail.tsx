@@ -26,6 +26,7 @@ import {
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useCommand } from "../../features/keyboard/commands";
+import { PANELS_GLYPH } from "../../features/panels/panelIcons";
 import { archivedRemoteShelves, filterArchivedRemoteShelves, groupMergedRows, mergeConversations, rowKey } from "../../features/remote-peer/mergeConversations";
 import { PeerIconGlyph } from "../../features/remote-peer/PeerIconGlyph";
 import { peerCanArchive, peersDotState } from "../../features/remote-peer/peerStatus";
@@ -53,6 +54,7 @@ import { DeviceSelector } from "./DeviceSelector";
 import { useArchiveView } from "./hooks/useArchiveView";
 import { useCollapsedWorkspaces } from "./hooks/useCollapsedWorkspaces";
 import { usePendingApprovalCounts } from "./hooks/usePendingApprovalCounts";
+import { useRailNav } from "./hooks/useRailNav";
 import { useRailSelection } from "./hooks/useRailSelection";
 import { useRailView } from "./hooks/useRailView";
 import { useThreadSearch } from "./hooks/useThreadSearch";
@@ -65,7 +67,7 @@ import { RemoteConversationRow } from "./RemoteConversationRow";
 import { ThreadListItem } from "./ThreadListItem";
 import { buildThreadTree, buildTree, threadParentIds, visibleArchivedThreadRows, visibleThreadRows, visibleTreeRows } from "./threadTree";
 
-export type ActivitySection = "chat" | "workspace" | "skill" | "tasks" | "remote" | "settings";
+export type ActivitySection = "chat" | "workspace" | "skill" | "tasks" | "remote" | "panels" | "settings";
 
 /** Development builds only: a packaged app strips the controls gated on this. */
 const DEV = import.meta.env.DEV;
@@ -80,6 +82,12 @@ const NO_FOLDED_GROUPS: ReadonlySet<string> = new Set<string>();
 interface ActivityRailProps {
   active: ActivitySection;
   expanded: boolean;
+  /**
+   * Whether panels are switched on in Settings. The entry follows the switch,
+   * not the number of panels on disk: once enabled, the list page (with its
+   * empty state) is a place the user can always go to.
+   */
+  panelsEnabled?: boolean;
   floating?: boolean;
   activeThreadId: string | null;
   hasUpdate?: boolean;
@@ -282,6 +290,7 @@ export function ActivityRail({
   active,
   activeThreadId,
   expanded,
+  panelsEnabled = false,
   floating,
   hasUpdate,
   threads,
@@ -350,6 +359,7 @@ export function ActivityRail({
   onDismissSkillIntro,
 }: ActivityRailProps) {
   const { i18n, t } = useTranslation("layout");
+  const railNav = useRailNav();
   const noMatchesText = t("activityRail.noMatches");
   // Pending approvals across all threads — badged on rail items so a background
   // conversation's approval is visible without opening it.
@@ -2043,57 +2053,77 @@ export function ActivityRail({
                     "远程桌面…" also matched "远程", and the harness clicks the last
                     match, so the click opened a session instead of the rail entry. */}
                 <div className="mb-3 shrink-0 space-y-0.5" data-testid="rail-nav">
+                  {/* New Chat is pinned first and always drawn: the settings page
+                      can reorder and hide the standing entries below it, never
+                      this one. */}
                   <NavButton icon={SquarePen} label={t("activityRail.newChat")} onClick={() => onNewChat()} primary />
-                  <NavButton icon={Sparkles} label={t("activityRail.models")} onClick={onOpenModels} />
-                  <div className="relative">
-                    <NavButton
-                      attention={skillAttention}
-                      badge={skillCount != null && skillCount > 0 ? skillCount : null}
-                      dot={!skillIntroDismissed}
-                      icon={Blocks}
-                      label={t("activityRail.skills")}
-                      active={active === "skill"}
-                      onClick={() => {
-                        setSkillAttention(false);
-                        onChange("skill");
-                      }}
-                    />
-                    {!skillIntroDismissed && skillCount !== null
-                      ? (
-                          <SkillIntroBubble
-                            count={skillCount}
-                            onDismiss={onDismissSkillIntro}
-                            onGo={() => {
-                              onDismissSkillIntro();
-                              setSkillAttention(false);
-                              onChange("skill");
-                            }}
+                  {railNav.entries.map((entry) => {
+                    if (!entry.visible)
+                      return null;
+                    switch (entry.id) {
+                      case "models":
+                        return <NavButton key="models" icon={Sparkles} label={t("activityRail.models")} onClick={onOpenModels} />;
+                      case "skills":
+                        return (
+                          <div className="relative" key="skills">
+                            <NavButton
+                              attention={skillAttention}
+                              badge={skillCount != null && skillCount > 0 ? skillCount : null}
+                              dot={!skillIntroDismissed}
+                              icon={Blocks}
+                              label={t("activityRail.skills")}
+                              active={active === "skill"}
+                              onClick={() => {
+                                setSkillAttention(false);
+                                onChange("skill");
+                              }}
+                            />
+                            {!skillIntroDismissed && skillCount !== null
+                              ? (
+                                  <SkillIntroBubble
+                                    count={skillCount}
+                                    onDismiss={onDismissSkillIntro}
+                                    onGo={() => {
+                                      onDismissSkillIntro();
+                                      setSkillAttention(false);
+                                      onChange("skill");
+                                    }}
+                                  />
+                                )
+                              : null}
+                          </div>
+                        );
+                      case "tasks":
+                        return <NavButton key="tasks" icon={ListChecks} label={t("activityRail.tasks")} active={active === "tasks"} onClick={() => onChange("tasks")} />;
+                      case "panels":
+                        // Panels stay gated on their own switch as well as on
+                        // this entry's visibility: a hidden Panels switch means
+                        // the section does not exist at all.
+                        return panelsEnabled
+                          ? (
+                              <NavButton
+                                key="panels"
+                                active={active === "panels"}
+                                icon={PANELS_GLYPH}
+                                label={t("activityRail.panels")}
+                                onClick={() => onChange("panels")}
+                              />
+                            )
+                          : null;
+                      case "remote":
+                        return (
+                          <NavButton
+                            key="remote"
+                            active={active === "remote"}
+                            icon={MonitorSmartphone}
+                            indicator={remoteDot}
+                            label={t("activityRail.remote")}
+                            onClick={() => onChange("remote")}
                           />
-                        )
-                      : null}
-                  </div>
-                  {/* Task sits with the other standing entries: it is something
-                      you set up and keep, like the remote connection below. */}
-                  <NavButton icon={ListChecks} label={t("activityRail.tasks")} active={active === "tasks"} onClick={() => onChange("tasks")} />
-                  {/* One entry for both directions of remote.
-
-                      They used to be two, and the labels were the problem:
-                      "Phone Control" and "Remote Desktops" are a word apart,
-                      neither says which way the connection goes, and neither is
-                      even accurate now that a *computer* can be either side.
-                      The page inside separates the directions in words.
-
-                      Always shown, unlike the old host-only entry which needed a
-                      FutureOS sign-in: the client half does not, so hiding the
-                      entry hid a feature that was usable. The section that does
-                      need a sign-in says so itself. */}
-                  <NavButton
-                    active={active === "remote"}
-                    icon={MonitorSmartphone}
-                    indicator={remoteDot}
-                    label={t("activityRail.remote")}
-                    onClick={() => onChange("remote")}
-                  />
+                        );
+                    }
+                    return null;
+                  })}
                 </div>
                 {featureItems.length > 0
                   ? (
@@ -2745,12 +2775,73 @@ export function ActivityRail({
                   active={false}
                   onClick={() => onNewChat()}
                 />
-                <IconButton
-                  icon={<Sparkles className="size-4" />}
-                  label={t("activityRail.models")}
-                  active={false}
-                  onClick={onOpenModels}
-                />
+                {railNav.entries.map((entry) => {
+                  if (!entry.visible)
+                    return null;
+                  switch (entry.id) {
+                    case "models":
+                      return (
+                        <IconButton
+                          key="models"
+                          icon={<Sparkles className="size-4" />}
+                          label={t("activityRail.models")}
+                          active={false}
+                          onClick={onOpenModels}
+                        />
+                      );
+                    case "skills":
+                      return (
+                        <IconButton
+                          key="skills"
+                          icon={<Blocks className="size-4" />}
+                          label={t("activityRail.skills")}
+                          active={active === "skill"}
+                          onClick={() => {
+                            setSkillAttention(false);
+                            onChange("skill");
+                          }}
+                        />
+                      );
+                    case "tasks":
+                      return (
+                        <IconButton
+                          key="tasks"
+                          icon={<ListChecks className="size-4" />}
+                          label={t("activityRail.tasks")}
+                          active={active === "tasks"}
+                          onClick={() => onChange("tasks")}
+                        />
+                      );
+                    case "panels":
+                      return panelsEnabled
+                        ? (
+                            <IconButton
+                              key="panels"
+                              icon={<PANELS_GLYPH className="size-4" />}
+                              label={t("activityRail.panels")}
+                              active={active === "panels"}
+                              onClick={() => onChange("panels")}
+                            />
+                          )
+                        : null;
+                    case "remote":
+                      return (
+                        <IconButton
+                          key="remote"
+                          icon={(
+                            <span className="relative inline-flex">
+                              <MonitorSmartphone className="size-4" />
+                              {remoteDot}
+                            </span>
+                          )}
+                          label={t("activityRail.remote")}
+                          active={active === "remote"}
+                          onClick={() => onChange("remote")}
+                        />
+                      );
+                  }
+                  return null;
+                })}
                 {featureItems.map((item) => {
                   const Icon = item.icon;
                   return (
@@ -2763,26 +2854,6 @@ export function ActivityRail({
                     />
                   );
                 })}
-                <IconButton
-                  icon={<ListChecks className="size-4" />}
-                  label={t("activityRail.tasks")}
-                  active={active === "tasks"}
-                  onClick={() => onChange("tasks")}
-                />
-                {/* Always shown, and the same for both directions of remote:
-                    the client half needs no sign-in, so gating this on one hid
-                    a feature that was usable. */}
-                <IconButton
-                  icon={(
-                    <span className="relative inline-flex">
-                      <MonitorSmartphone className="size-4" />
-                      {remoteDot}
-                    </span>
-                  )}
-                  label={t("activityRail.remote")}
-                  active={active === "remote"}
-                  onClick={() => onChange("remote")}
-                />
                 <IconButton
                   icon={<Folder className="size-4" />}
                   label={t("activityRail.workspace")}

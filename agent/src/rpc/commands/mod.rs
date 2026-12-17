@@ -299,7 +299,10 @@ pub fn handle_command_internal(state: &AppState, cmd: RpcCommand) -> String {
         };
     }
     // Browsing does not instantiate a model runtime or restore LLM context.
-    if cmd_type == "get_session_entries" {
+    if matches!(
+        cmd_type.as_str(),
+        "get_session_entries" | "get_session_entries_folded" | "get_session_exchange_entries"
+    ) {
         let known = if cmd.session_id.is_empty() {
             false
         } else if state.sessions.read().contains_key(&cmd.session_id) {
@@ -331,12 +334,26 @@ pub fn handle_command_internal(state: &AppState, cmd: RpcCommand) -> String {
                 serde_json::json!({}),
             );
         }
-        return session_lifecycle::cmd_read_session_entries(
-            &state.session_manager,
-            &cmd.session_id,
-            &cmd,
-            id,
-        );
+        return match cmd_type.as_str() {
+            "get_session_entries_folded" => session_lifecycle::cmd_read_session_entries_folded(
+                &state.session_manager,
+                &cmd.session_id,
+                &cmd,
+                id,
+            ),
+            "get_session_exchange_entries" => session_lifecycle::cmd_read_session_exchange_entries(
+                &state.session_manager,
+                &cmd.session_id,
+                &cmd,
+                id,
+            ),
+            _ => session_lifecycle::cmd_read_session_entries(
+                &state.session_manager,
+                &cmd.session_id,
+                &cmd,
+                id,
+            ),
+        };
     }
     // Suggestions are read-only and must not hydrate (or reconcile) a cold runtime.
     if cmd_type == "generate_session_title" {

@@ -132,6 +132,68 @@ impl<'a> PromptText<'a> {
 /// distinct run ids never overwrite or consume each other's hook (a single
 /// shared `Option` slot would race — the last test to arm it wins and the
 /// other test's peek finds nothing).
+/// Whether this run's sandbox policy is "完全访问" (fully open, no approval
+/// sandbox): the user has authorized the agent to act on this desktop, so a
+/// per-app Computer Use consent card must not be raised for every app.
+///
+/// Requires a resolved Off policy without the model reviewer; a run without
+/// any sandbox policy (dormant legacy sandbox) and the `auto`/model-reviewed
+/// modes still go through the ordinary per-app consent gate.
+fn computer_use_full_access(
+    policy: Option<&crate::sandbox::SandboxPolicy>,
+    sandbox: &crate::sandbox::ResolvedSandbox,
+) -> bool {
+    matches!(policy, Some(policy) if !policy.model_reviewer)
+        && sandbox.tier == crate::sandbox::SandboxTier::Off
+}
+
+#[cfg(test)]
+mod computer_use_full_access_tests {
+    use super::computer_use_full_access;
+    use crate::sandbox::{ResolvedSandbox, SandboxPolicy, SandboxTier};
+
+    fn resolved(workspace: &std::path::Path, mode: &str) -> ResolvedSandbox {
+        ResolvedSandbox::resolve_with_session(
+            &SandboxPolicy::from_mode(mode),
+            &workspace.to_string_lossy(),
+            std::sync::Arc::new(parking_lot::Mutex::new(Vec::new())),
+        )
+    }
+
+    #[test]
+    fn only_the_unreviewed_off_tier_skips_the_per_app_consent() {
+        let workspace = std::env::temp_dir();
+        let off = SandboxPolicy::from_mode("off");
+        // 完全访问: no sandbox, no model review, no per-app consent card.
+        assert!(computer_use_full_access(
+            Some(&off),
+            &resolved(&workspace, "off")
+        ));
+
+        // Manual / sandbox tiers keep the explicit per-app consent card.
+        for mode in ["manual", "sandbox"] {
+            let policy = SandboxPolicy::from_mode(mode);
+            assert!(!computer_use_full_access(
+                Some(&policy),
+                &resolved(&workspace, mode)
+            ));
+        }
+        // 自动审批 never skips consent: the model reviewer decides, not the user.
+        let auto = SandboxPolicy::from_mode("auto");
+        assert!(auto.model_reviewer);
+        assert!(!computer_use_full_access(
+            Some(&auto),
+            &resolved(&workspace, "auto")
+        ));
+
+        // No policy (non-GUI clients): the legacy sandbox is dormant; keep the
+        // consent gate there too.
+        let dormant = resolved(&workspace, "off");
+        assert!(!computer_use_full_access(None, &dormant));
+        assert_eq!(dormant.tier, SandboxTier::Off);
+    }
+}
+
 #[cfg(test)]
 type ScheduledDequeueHook = Box<dyn Fn(&mut ServerSession) + Send>;
 
@@ -917,6 +979,15 @@ impl ServerSession {
             crate::approval_review::account_sandbox_policy(policy, signed_in)
         });
 
+        // Whether the active model accepts image input (catalog modalities).
+        // Computed before the tool snapshot so Computer Use is only offered to
+        // a vision-capable model.
+        let model_supports_images = self
+            .model_registry
+            .read()
+            .request_model_accepts_images(&run_model);
+        let effective_tools = self.effective_run_tools(model_supports_images);
+
         let cwd_path = std::path::Path::new(&run_cwd);
         crate::utils::ensure_workspace_accessible(
             cwd_path,
@@ -934,6 +1005,7 @@ impl ServerSession {
         self.ensure_checkpoint_loaded()?;
         let (verbose, mut run_loop) = if let Some(snapshot) = accepted_snapshot {
             let mut run_loop = snapshot.run_loop;
+            run_loop.tools = self.apply_computer_use_gate(effective_tools.clone(), &run_loop.tools);
             self.swap_token_counters_into_loop(&mut run_loop);
             self.wire_auto_compaction(&mut run_loop, run_auto_compaction, &run_model);
             let (system_prompt, _) = self.build_system_prompt(
@@ -961,6 +1033,7 @@ impl ServerSession {
                 .update_thinking(&self.thinking_level, thinking_budget);
             self.swap_token_counters_into_loop(&mut shared);
             self.wire_auto_compaction(&mut shared, run_auto_compaction, &run_model);
+            shared.tools = self.apply_computer_use_gate(effective_tools, &shared.tools);
             let (system_prompt, _) = self.build_system_prompt(
                 &run_cwd,
                 shared.tools.clone(),
@@ -992,14 +1065,8 @@ impl ServerSession {
         run_loop.cumulative_cost_split = self.cumulative_cost_split.clone();
         run_loop.last_prompt_tokens = self.last_prompt_tokens.clone();
         run_loop.prompt_anchor = self.prompt_anchor.clone();
+        run_loop.session_context_ceiling = self.session_context_ceiling.clone();
 
-        // Whether the active model accepts image input (catalog modalities).
-        // Uses the cached registry from ServerSession to avoid ~15% CPU overhead
-        // from re-deserialising the full model catalog on every prompt.
-        let model_supports_images = self
-            .model_registry
-            .read()
-            .request_model_accepts_images(&run_model);
         let preserve_user_images = fusion_enabled && !fusion_inner;
         let user_images = std::cell::RefCell::new(if preserve_user_images {
             future_fusion::UserImages::from_candidates(images, |image| {
@@ -1539,6 +1606,7 @@ impl ServerSession {
             on_tool_result: Some(save_closure.clone()),
             save_callback: Some(save_closure),
             on_checkpoint: (!is_ephemeral).then_some(checkpoint_callback),
+            cua_observation: Default::default(),
             compaction_journal: (!is_ephemeral).then(|| crate::compaction::CompactionJournal::new(
                 self.session_manager.clone(),self.persistence.clone(),self.session_id.clone(),
                 serde_json::json!({"model":run_model,"thinking":run_thinking_level,"cwd":session_cwd,
@@ -1555,6 +1623,13 @@ impl ServerSession {
         let approval_cwd = session_cwd.clone();
         let approval_sandbox = sandbox.clone();
         let permission_level = run_permission_level.clone();
+        let computer_use_approved_apps = self.computer_use_approved_apps.clone();
+        // "完全访问" (Off tier): the user authorized the agent to act on this
+        // desktop, so do not raise a per-app consent card for every new
+        // application. The ordinary per-app gate (`computer_use_approved_apps`)
+        // still applies in every other tier, and permission level `none` still
+        // blocks the tool.
+        let full_access = computer_use_full_access(run_sandbox_policy.as_ref(), &sandbox);
         run_loop.config.before_tool_call = Some(Arc::new(move |tool_name, tool_id, arguments| {
             if fusion_inner {
                 return (!future_fusion::INNER_TOOL_NAMES.contains(&tool_name)).then(|| {
@@ -1563,6 +1638,85 @@ impl ServerSession {
                         is_error: true,
                     }
                 });
+            }
+            if tool_name == "computer" {
+                // Belt-and-suspenders for old callers or replayed tool calls:
+                // the hidden build never exposes `computer`, and even a direct
+                // call must fail before touching the helper or asking consent.
+                if !crate::computer_use::settings_enabled() {
+                    return Some(crate::types::ToolCallResult {
+                        result: "Computer Use is unavailable in this build.".to_string(),
+                        is_error: true,
+                    });
+                }
+                let action = arguments
+                    .get("action")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                // Observation and waiting have no side effect on an app.
+                if matches!(action.as_str(), "screenshot" | "zoom" | "wait") {
+                    return None;
+                }
+                if permission_level == "none" {
+                    return Some(crate::types::ToolCallResult {
+                        result: "Tool call `computer` denied: permission level is set to 'none'."
+                            .to_string(),
+                        is_error: true,
+                    });
+                }
+                let frontmost =
+                    match crate::computer_use::call(&serde_json::json!({"command": "frontmost"})) {
+                        Ok(value) => value
+                            .get("frontmost")
+                            .cloned()
+                            .unwrap_or(serde_json::Value::Null),
+                        Err(error) => {
+                            return Some(crate::types::ToolCallResult {
+                                result: format!("Computer Use helper is unavailable: {error}"),
+                                is_error: true,
+                            });
+                        }
+                    };
+                let app_name = frontmost
+                    .get("app")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("unknown app")
+                    .to_string();
+                let bundle_id = frontmost
+                    .get("bundleId")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                if bundle_id.starts_with("com.futureos.") || app_name == "FutureOS Computer Use" {
+                    return Some(crate::types::ToolCallResult {
+                        result: format!(
+                            "Computer Use will not control FutureOS itself ({app_name}). Bring the target application to the front first (for example run `open -a \"<App>\"` with the shell tool if it is available, or ask the user to switch to it), then take a screenshot."
+                        ),
+                        is_error: true,
+                    });
+                }
+                let consent_key = if bundle_id.is_empty() {
+                    format!("name:{app_name}")
+                } else {
+                    bundle_id.clone()
+                };
+                if !full_access && !computer_use_approved_apps.lock().contains(&consent_key) {
+                    if let Some(denied) = approval_gate_hook.request_computer_use(
+                        &approval_broadcaster,
+                        &approval_session_id,
+                        tool_id,
+                        &app_name,
+                        &bundle_id,
+                        arguments,
+                    ) {
+                        return Some(denied);
+                    }
+                    computer_use_approved_apps.lock().insert(consent_key);
+                }
+                // Handled here: the ordinary sandbox gate below does not know
+                // about desktop control and must not ask a second time.
+                return None;
             }
             match permission_level.as_str() {
                 "all" => {
@@ -2238,6 +2392,7 @@ impl ServerSession {
         r#loop.cumulative_cost_split = self.cumulative_cost_split.clone();
         r#loop.last_prompt_tokens = self.last_prompt_tokens.clone();
         r#loop.prompt_anchor = self.prompt_anchor.clone();
+        r#loop.session_context_ceiling = self.session_context_ceiling.clone();
     }
 
     /// Install the journal-aware context manager and restore the latest durable
@@ -2366,6 +2521,57 @@ impl PromptIdentity {
 impl ServerSession {
     /// Read cwd-scoped context fresh for a run or explicit config reload.
     /// Return the actual selected file names alongside the assembled prompt.
+    /// Default tool list for this run after applying the Computer Use gate.
+    /// With the setting off this is exactly the historical four coding tools,
+    /// so prompt construction and wire tool definitions are unchanged.
+    pub(super) fn effective_run_tools(
+        &self,
+        model_supports_images: bool,
+    ) -> Vec<crate::types::AgentTool> {
+        let cua_enabled = crate::computer_use::settings_enabled() && model_supports_images;
+        if self.tools_customized {
+            self.agent_loop
+                .try_read()
+                .map(|loop_| {
+                    loop_
+                        .tools
+                        .iter()
+                        .filter(|tool| tool.def.function.name != "computer" || cua_enabled)
+                        .cloned()
+                        .collect()
+                })
+                .unwrap_or_else(|_| crate::tools::all_tools_with(cua_enabled))
+        } else {
+            crate::tools::coding_tools_with(cua_enabled)
+        }
+    }
+
+    /// Merge the globally computed default tools into a run snapshot while
+    /// keeping a custom session tool list authoritative (except for stripping
+    /// `computer` whenever the gate is off).
+    fn apply_computer_use_gate(
+        &self,
+        effective_default: Vec<crate::types::AgentTool>,
+        current: &[crate::types::AgentTool],
+    ) -> Vec<crate::types::AgentTool> {
+        if self.tools_customized {
+            let cua_enabled = crate::computer_use::settings_enabled()
+                && current
+                    .iter()
+                    .any(|tool| tool.def.function.name == "computer")
+                && effective_default
+                    .iter()
+                    .any(|tool| tool.def.function.name == "computer");
+            current
+                .iter()
+                .filter(|tool| tool.def.function.name != "computer" || cua_enabled)
+                .cloned()
+                .collect()
+        } else {
+            effective_default
+        }
+    }
+
     pub(super) fn build_system_prompt(
         &self,
         cwd: &str,

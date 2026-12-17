@@ -24,6 +24,11 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({
   save: (options: { defaultPath?: string; title?: string }) => save(options),
 }));
 
+vi.mock("../../integrations/storage/files", async importOriginal => ({
+  ...await importOriginal<typeof import("../../integrations/storage/files")>(),
+  exportArtifactFile: (input: { content?: string | null; destinationPath: string; sourcePath?: string | null }) => exportArtifactFile(input),
+}));
+
 vi.mock("../../integrations/storage/threadStore", () => ({
   deleteArtifact: (id: string) => deleteArtifact(id),
   exportArtifactFile: (input: { content?: string | null; destinationPath: string; sourcePath?: string | null }) => exportArtifactFile(input),
@@ -302,6 +307,26 @@ describe("artifactDetailPanel text preview", () => {
     await mount(artifact({ artifactType: "pdf", path: "/ws/spec.pdf", title: "spec" }));
     const pdf = container.querySelector("[data-testid='pdf-preview']");
     expect(pdf?.getAttribute("data-path")).toBe("/ws/spec.pdf");
+  });
+});
+
+describe("artifactDetailPanel image context menu", () => {
+  it("replaces the native menu on the image preview and copies the original file", async () => {
+    await mount(artifact({ artifactType: "image", path: "/ws/pic.png", title: "pic" }));
+    const img = container.querySelector("img")!;
+    const event = new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 10, clientY: 10 });
+    await act(async () => {
+      img.dispatchEvent(event);
+    });
+    expect(event.defaultPrevented).toBe(true);
+    const item = [...document.querySelectorAll<HTMLButtonElement>("button")].find(node => node.textContent === "Save Image…");
+    expect(item).toBeTruthy();
+    await act(async () => {
+      item!.click();
+    });
+    await flush();
+    expect(save).toHaveBeenCalledWith({ defaultPath: "pic.png", title: "Save Image" });
+    expect(exportArtifactFile).toHaveBeenCalledWith({ destinationPath: "/out/destination.txt", sourcePath: "/ws/pic.png" });
   });
 });
 

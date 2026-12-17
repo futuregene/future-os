@@ -370,6 +370,16 @@ describe("settingsDialog tab routing", () => {
     expect(page(container)).toBe("reset");
   });
 
+  it("falls back to Appearance when asked for the hidden Computer Use tab", () => {
+    const { container, render } = mount({ initialTab: "computerUse" });
+    expect(navLabels(container)).not.toContain("Computer Use");
+    expect(page(container)).toBe("appearance");
+
+    render({ open: false });
+    render({ open: true, initialTab: "computerUse" });
+    expect(page(container)).toBe("appearance");
+  });
+
   it("keeps the chosen tab while the dialog stays open", () => {
     const { container, render } = mount({ initialTab: "about" });
 
@@ -395,6 +405,7 @@ describe("settingsDialog dev-only environment tab", () => {
       "Providers",
       "Models",
       "Skills",
+      "Apps",
       "Fusion",
       "Account",
       "Check for updates",

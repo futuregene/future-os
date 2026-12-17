@@ -104,14 +104,25 @@ pub async fn dispatch(args: &[String], out: &Output) -> i32 {
 
     // if (group === "init")
     if group == Some("init") {
-        if command == Some("--help") || command == Some("-h") {
-            out.log(help::INIT_HELP);
-            return 0;
-        }
-        if let Some(cmd) = command {
-            out.log_err(&format!("Unknown argument: {cmd}\n"));
-            out.log_err("Usage: future init");
-            return 1;
+        match command {
+            Some("--help" | "-h") => {
+                out.log(help::INIT_HELP);
+                return 0;
+            }
+            Some("--restart-agent") => {
+                if let Some(extra) = rest.first() {
+                    out.log_err(&format!("Unknown argument: {extra}\n"));
+                    out.log_err("Usage: future init --restart-agent");
+                    return 1;
+                }
+                return catch(out, commands::init::restart_agent_command(out)).await;
+            }
+            Some(cmd) => {
+                out.log_err(&format!("Unknown argument: {cmd}\n"));
+                out.log_err("Usage: future init");
+                return 1;
+            }
+            None => {}
         }
         return catch(out, commands::init::init_command(out)).await;
     }
@@ -172,6 +183,12 @@ pub async fn dispatch(args: &[String], out: &Output) -> i32 {
     // if (group === "task") — reusable prompt + trigger + full-permission runs.
     if group == Some("task") {
         return catch(out, commands::task::task(command, rest, out)).await;
+    }
+
+    // `future app` — local apps (HTML/JS + a TypeScript backend); `panel`
+    // stays a hidden alias for scripts written before the rename.
+    if group == Some("app") || group == Some("panel") {
+        return catch(out, commands::app::app(command, rest, out)).await;
     }
 
     // `future workspace` — the desktop app's workspaces, from the terminal.
@@ -744,6 +761,21 @@ mod tests {
         assert_eq!(code, 1);
         assert_eq!(stdout, "");
         assert_eq!(stderr, "Unknown argument: foo\n\nUsage: future init\n");
+    }
+
+    #[tokio::test]
+    async fn init_restart_agent_reaches_the_command_and_refuses_remote_agents() {
+        let _guard = crate::test_env::lock_env().await;
+        let _env = crate::test_env::EnvGuard::set(&[(
+            "FUTURE_AGENT_GRPC_ADDR",
+            std::ffi::OsString::from("10.0.0.5:50051"),
+        )]);
+        let (code, stdout, stderr) = run(&["init", "--restart-agent"]).await;
+        assert_eq!(code, 1);
+        assert_eq!(stdout, "");
+        assert!(stderr.contains("remote"), "{stderr}");
+        assert!(stderr.contains("restart it on that host"), "{stderr}");
+        assert!(!stderr.contains("Unknown argument"), "{stderr}");
     }
 
     #[tokio::test]

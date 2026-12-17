@@ -4,6 +4,7 @@ import type { Root } from "react-dom/client";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it } from "vitest";
+import i18n from "../../i18n";
 import { onFutureEvent } from "../../lib/futureEvents";
 import { AgentActivityLine, AgentActivityList } from "./AgentActivityList";
 
@@ -268,17 +269,18 @@ it("renders a burst's children as selectable text when there is no run", async (
   expect(container.textContent).toContain("ls -la");
 });
 
-it("leaves a child with no target as an empty row rather than dropping it", async () => {
-  // boundary: a persisted call can lose its target; the row must still exist.
+it("labels a child with no target instead of leaving the row blank", async () => {
+  // boundary: a persisted call can lose its target; the row must still exist
+  // and read as the call it was, not as an empty button.
   render(
     <AgentActivityLine
-      item={item({ children: [item({ id: "c1", target: null as unknown as string })], count: 1, kind: "read" })}
+      item={item({ children: [item({ id: "c1", kind: "read", target: null as unknown as string })], count: 1, kind: "read" })}
       runId="R1"
     />,
   );
   await clickButton();
   expect(buttons()).toHaveLength(2);
-  expect(buttons()[1]!.textContent).toBe("");
+  expect(buttons()[1]!.textContent).toBe("Read a file");
 });
 
 it("keeps each line's expand state to itself", async () => {
@@ -461,4 +463,32 @@ it("reads an expanded burst's commands in one go", async () => {
   expect(container.textContent).toContain("npm test");
   expect(container.textContent).toContain("Rscript x.R");
   expect(container.textContent).toContain("make lint");
+});
+
+/**
+ * A fusion call is not a tool row: it is a discussion with phases and
+ * participants, so the line hands it to `FusionActivity` instead of drawing the
+ * one-line "Ran …" shape the other kinds get.
+ */
+it("hands a fusion call to the discussion row, not the tool line", async () => {
+  render(
+    <AgentActivityLine
+      item={item({ kind: "fusion" as AgentActivityKind, status: "running", toolCallId: "f1" })}
+      resolveTarget={async () => null}
+      runId="r1"
+    />,
+  );
+  expect(container.querySelector("[data-testid='fusion-activity']")).not.toBeNull();
+});
+
+it("says a call was interrupted when the run ended without a result for it", () => {
+  // Not "Running…" (the turn is over) and not the past tense (the work never
+  // finished): the row states what happened.
+  render(
+    <AgentActivityLine
+      item={item({ status: "interrupted" } as unknown as Partial<AgentActivityItem>)}
+      runId="r1"
+    />,
+  );
+  expect(container.textContent).toContain(i18n.t("agent:activity.interrupted"));
 });

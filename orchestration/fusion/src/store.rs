@@ -4,6 +4,15 @@ use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
+/// How long a Host heartbeat is trusted by [`Store::host_available`].
+///
+/// The Host publishes every few hundred milliseconds, so this is many missed
+/// beats, and it stays this tight on purpose: it gates queueing *new* work.
+/// Ending something that is already queued takes more evidence than one
+/// expired read — on a loaded machine the heartbeat write and the read that
+/// judges it are delayed together, so the Agent confirms silence first.
+pub const HOST_LEASE_MS: i64 = 5_000;
+
 #[derive(Debug, Clone)]
 pub struct Store {
     root: PathBuf,
@@ -148,21 +157,44 @@ impl Store {
         Ok(())
     }
 
+    /// The `at` stamp of the last heartbeat published by a Host this Agent can
+    /// talk to, or `None` when the store holds no compatible record (no Host
+    /// ever started here, or the last one predates this input contract).
+    ///
+    /// A caller that must tell "gone" from "merely late" watches this stamp:
+    /// only the Host advances it, so silence is confirmed by it not moving.
+    pub fn host_heartbeat_at(&self) -> Option<i64> {
+        self.host_record()
+            .ok()
+            .as_ref()
+            .and_then(Self::compatible_heartbeat)
+    }
+
+    /// Whether a compatible Host beat inside the lease: the tight gate for
+    /// queueing *new* work. A run that is already queued must not be failed on
+    /// one expired read of this gate — the Agent confirms silence first.
     pub fn host_available(&self) -> bool {
-        (|| -> Result<bool> {
-            let raw: Option<String> = self
-                .connect()?
-                .query_row("SELECT value FROM fusion_meta WHERE key='host'", [], |r| {
-                    r.get(0)
-                })
-                .optional()?;
-            let value: Value = serde_json::from_str(raw.as_deref().unwrap_or("null"))?;
-            let age = now_ms().saturating_sub(value["at"].as_i64().unwrap_or(0));
-            Ok((0..5000).contains(&age)
-                && value["input_policy_version"].as_u64()
-                    == Some(u64::from(crate::INPUT_POLICY_VERSION)))
-        })()
-        .unwrap_or(false)
+        self.host_record().is_ok_and(|record| {
+            Self::compatible_heartbeat(&record)
+                .is_some_and(|at| (0..HOST_LEASE_MS).contains(&now_ms().saturating_sub(at)))
+        })
+    }
+
+    fn host_record(&self) -> Result<Value> {
+        let raw: Option<String> = self
+            .connect()?
+            .query_row("SELECT value FROM fusion_meta WHERE key='host'", [], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        Ok(serde_json::from_str(raw.as_deref().unwrap_or("null"))?)
+    }
+
+    fn compatible_heartbeat(record: &Value) -> Option<i64> {
+        record["input_policy_version"]
+            .as_u64()
+            .filter(|version| *version == u64::from(crate::INPUT_POLICY_VERSION))
+            .and_then(|_| record["at"].as_i64())
     }
 
     pub fn get(&self, id: &str) -> Result<Consultation> {
@@ -405,7 +437,17 @@ impl Store {
         kind: &str,
         f: impl FnOnce(&mut Consultation),
     ) -> Result<bool> {
-        let mut db = self.connect()?;
+        self.change_on(&mut self.connect()?, id, owner, kind, f)
+    }
+
+    fn change_on(
+        &self,
+        db: &mut Connection,
+        id: &str,
+        owner: Option<&str>,
+        kind: &str,
+        f: impl FnOnce(&mut Consultation),
+    ) -> Result<bool> {
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let (raw, recorded_owner): (String, Option<String>) = tx.query_row(
             "SELECT data,owner FROM fusion_runs WHERE id=?1",
@@ -527,23 +569,32 @@ impl Store {
         Ok(Some(run))
     }
 
-    pub fn reconcile(&self) -> Result<()> {
-        let db = self.connect()?;
+    /// Interrupt work left by a previous Host and return the steps it interrupted,
+    /// so the caller can abort their child runs without reading the store twice.
+    /// Each run and step keeps its own transaction, as it had when every update
+    /// also opened a fresh connection; one failed row still does not roll back
+    /// the rows already reconciled.
+    pub fn reconcile(&self) -> Result<Vec<Step>> {
+        let mut db = self.connect()?;
+        let mut unfinished = Self::unfinished_steps_on(&db)?;
         let ids=db.prepare("SELECT id FROM fusion_runs WHERE status IN ('running','preparing','queued','delivering')")?.query_map([],|r|r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
         for id in ids {
-            self.change(&id,None,"interrupted",|r|{r.status="interrupted".into();r.error=Some("Host restarted; original consultation was interrupted. Do not silently repeat it.".into());})?;
+            self.change_on(&mut db,&id,None,"interrupted",|r|{r.status="interrupted".into();r.error=Some("Host restarted; original consultation was interrupted. Do not silently repeat it.".into());})?;
         }
-        for mut step in self.unfinished_steps()? {
+        for step in &mut unfinished {
             step.status = "interrupted".into();
             step.error = Some("Host restarted; this step was interrupted".into());
             step.finished_at = Some(now_ms());
-            self.record_step(&step)?;
+            self.record_step_on(&mut db, step)?;
         }
-        Ok(())
+        Ok(unfinished)
     }
 
     pub fn record_step(&self, step: &Step) -> Result<()> {
-        let mut db = self.connect()?;
+        self.record_step_on(&mut self.connect()?, step)
+    }
+
+    fn record_step_on(&self, db: &mut Connection, step: &Step) -> Result<()> {
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute("INSERT INTO fusion_steps VALUES(?1,?2,?3) ON CONFLICT(id) DO UPDATE SET data=excluded.data",params![step.id,step.fusion_run_id,serde_json::to_string(step)?])?;
         tx.execute(
@@ -592,7 +643,10 @@ impl Store {
     }
 
     pub fn unfinished_steps(&self) -> Result<Vec<Step>> {
-        let db = self.connect()?;
+        Self::unfinished_steps_on(&self.connect()?)
+    }
+
+    fn unfinished_steps_on(db: &Connection) -> Result<Vec<Step>> {
         let rows=db.prepare("SELECT data FROM fusion_steps WHERE json_extract(data,'$.status') IN ('starting','running')")?.query_map([],|r|r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
         rows.into_iter()
             .map(|raw| Ok(serde_json::from_str(&raw)?))
@@ -1531,7 +1585,10 @@ mod lifecycle_tests {
         store.claim("owner-a").unwrap().expect("claim the run");
         store.record_step(&step(&run.id, "running")).unwrap();
 
-        store.reconcile().unwrap();
+        let interrupted = store.reconcile().unwrap();
+        assert_eq!(interrupted.len(), 1);
+        assert_eq!(interrupted[0].id, "step-1");
+        assert_eq!(interrupted[0].status, "interrupted");
 
         let reconciled = store.get(&run.id).unwrap();
         assert_eq!(
@@ -1566,9 +1623,13 @@ mod lifecycle_tests {
         assert_eq!(discussion.run.id, run.id);
 
         // Reconciling a store with nothing in flight is a no-op, not an error.
-        store
-            .reconcile()
-            .expect("a second reconcile must be harmless");
+        assert!(
+            store
+                .reconcile()
+                .expect("a second reconcile must be harmless")
+                .is_empty(),
+            "a step interrupted by the first reconcile is not returned again"
+        );
     }
 
     /// Issues and the stances taken on them are what the moderator reads back;

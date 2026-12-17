@@ -37,7 +37,8 @@ use std::sync::Arc;
 use backend::PreparedShell;
 pub(crate) use mcp_broker::McpBroker;
 pub use mcp_broker::{
-    mutate_mcp_via_broker, sandbox_mcp_broker_for_home, verify_mcp_broker, SANDBOX_MCP_BROKER_ENV,
+    mcp_broker_home_id, mutate_mcp_via_broker, sandbox_mcp_broker_for_home, verify_mcp_broker,
+    SANDBOX_MCP_BROKER_ENV,
 };
 pub use mcp_storage::{
     apply_mcp_mutation, load_mcp_config, prepare_mcp_config, sandbox_mcp_dir, user_mcp_config_path,

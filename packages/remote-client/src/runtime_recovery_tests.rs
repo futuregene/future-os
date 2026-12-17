@@ -99,6 +99,58 @@ async fn an_offline_pairings_lapsed_grant_is_renewed() {
     client.disconnect(DESKTOP).await;
 }
 
+/// A credential store that cannot be read renews nothing.
+///
+/// The offline pass is built on one read: the book it iterates *is* `load`. A
+/// store that answers `Err` (locked, half-written, a disk that went away) leaves
+/// the pass with no record to renew, and the one thing it must not do is mint
+/// from a book it never saw — the grant it wrote would be for a pairing this
+/// process cannot vouch for. The same fixture renews the same lapsed grant when
+/// the store answers (`an_offline_pairings_lapsed_grant_is_renewed`), so the
+/// difference under test is the read and nothing else.
+#[tokio::test]
+async fn an_offline_renewal_pass_with_an_unreadable_store_renews_nothing() {
+    let fixture = Fixture::start().await;
+    let (client, host) = fixture.client();
+    host.book
+        .lock()
+        .unwrap()
+        .peers
+        .push(lapsed_peer("desktop_unreadable", 1));
+    let (emitter, _seen) = recorder();
+    client
+        .connect_with_emitter(DESKTOP, Some(emitter))
+        .await
+        .expect("the fixture host serves the phone");
+    // Counted after the connect: a fresh pairing refreshes before it stores
+    // anything, and that mint is not the pass under test.
+    let mints = host.refreshes.load(Ordering::SeqCst);
+
+    host.fail_load.store(true, Ordering::SeqCst);
+    let reads = host.load_attempts.load(Ordering::SeqCst);
+    wait_until(
+        Duration::from_secs(10),
+        "the renewal pass never went back to the store",
+        || host.load_attempts.load(Ordering::SeqCst) > reads,
+    )
+    .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        host.refreshes.load(Ordering::SeqCst),
+        mints,
+        "a store the pass could not read still produced a mint"
+    );
+    assert_eq!(
+        host.creds_of("desktop_unreadable")
+            .map(|creds| creds.user_jwt),
+        Some("lapsed-token-fixture".to_string()),
+        "a grant was written from a book that could not be read"
+    );
+
+    host.fail_load.store(false, Ordering::SeqCst);
+    client.disconnect(DESKTOP).await;
+}
+
 /// A mint that comes back already lapsed is held on the retry rung instead of
 /// being asked for again on every tick.
 #[tokio::test]
@@ -174,6 +226,172 @@ async fn a_live_grant_inside_its_rotation_window_is_replaced() {
         client.live_count().await,
         1,
         "the connection is rebuilt on the new grant, not dropped"
+    );
+    client.disconnect(DESKTOP).await;
+}
+
+/// A grant the relay refuses on the first handshake is renewed once, for both
+/// verdicts the relay uses, and the replacement connects without spending the
+/// library's reconnect budget.
+#[tokio::test]
+async fn a_refused_initial_grant_is_renewed_for_both_relay_verdicts() {
+    for (verdict, expire) in [
+        ("Authorization Violation", false),
+        ("User Authentication Expired", true),
+    ] {
+        let fixture = Fixture::start().await;
+        if expire {
+            fixture.broker.expire("fixture.jwt");
+        } else {
+            fixture.broker.revoke("fixture.jwt");
+        }
+        let (client, host) = fixture.client();
+        let (emitter, _seen) = recorder();
+        client
+            .connect_with_emitter(DESKTOP, Some(emitter))
+            .await
+            .unwrap_or_else(|error| {
+                panic!("the {verdict} refusal was not renewed into a connect: {error}")
+            });
+        assert_eq!(
+            host.creds_of(DESKTOP).map(|creds| creds.user_jwt),
+            Some("renewed-token-fixture".to_string()),
+            "the {verdict} refusal renewed and persisted a fresh grant"
+        );
+        assert_eq!(
+            client.live_count().await,
+            1,
+            "the {verdict} refusal left no live connection"
+        );
+        assert_eq!(
+            fixture.broker.presented_jwts().last().map(String::as_str),
+            Some("renewed-token-fixture"),
+            "the live connection presents the renewed grant after {verdict}"
+        );
+        assert_eq!(
+            fixture.broker.auth_refusals(),
+            vec![("fixture.jwt".to_string(), verdict.to_string())],
+            "the refused bytes are presented once, then replaced"
+        );
+        client.disconnect(DESKTOP).await;
+    }
+}
+
+/// A live grant inside the rotation window is renewed before the relay has a
+/// reason to end the socket that carries it.
+///
+/// The window is [`crate::runtime`]'s 240 s rotation lead, which is wider than
+/// the 60 s margin a connect refreshes on. A grant 120 s from expiry is due for
+/// rotation but not due for a connect-time refresh: the worker has to mint the
+/// replacement itself. The relay expiring the grant that was live at connect is
+/// what makes a worker that only rebuilt the socket on the same bytes visible —
+/// async-nats then spends its one reconnect attempt on the expired JWT, logs
+/// `User Authentication Expired` / `max reconnection attempts reached`, and only
+/// afterwards does the supervisor mint and recover.
+#[tokio::test]
+async fn a_live_grant_in_the_rotation_window_is_renewed_before_the_relay_expires_it() {
+    let fixture = Fixture::start().await;
+    let (client, host) = fixture.client();
+    // Inside the 240 s rotation lead, outside the 60 s connect margin.
+    {
+        let mut book = host.book.lock().unwrap();
+        book.peers[0].creds.jwt_expires_at = crate::broker_fixture::now_secs() + 120;
+    }
+    let (emitter, _seen) = recorder();
+    client
+        .connect_with_emitter(DESKTOP, Some(emitter))
+        .await
+        .expect("the fixture host serves the phone");
+    fixture
+        .broker
+        .wait_for_sub(&format!("p.{PAIR}.evt.>"), Duration::from_secs(5))
+        .await;
+    fixture
+        .broker
+        .wait_for_sub(&format!("p.{PAIR}.state.>"), Duration::from_secs(5))
+        .await;
+    let connections_ready = fixture.broker.connections();
+    // Wait for the rotation to finish before expiring anything. On the fixed
+    // logic that means the store holds the new grant and the rebuilt connection
+    // presents it; on the old logic the rotation pass only reconnects with the
+    // old grant (a second presentation of `fixture.jwt` with no store update),
+    // which exposes the missing mint as soon as the relay expires it below.
+    let rotate_deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let renewed_store = host.updates.load(Ordering::SeqCst) >= 1;
+        let current_jwts = fixture.broker.connection_jwts();
+        let renewed_live = fixture
+            .broker
+            .presented_jwts()
+            .iter()
+            .any(|jwt| jwt == "renewed-token-fixture")
+            && current_jwts
+                .iter()
+                .any(|jwt| jwt == "renewed-token-fixture")
+            && !current_jwts.iter().any(|jwt| jwt == "fixture.jwt")
+            && client.live_count().await == 1;
+        if renewed_store && renewed_live {
+            break;
+        }
+        let old_path_reconnected = !renewed_store
+            && fixture.broker.connections() > connections_ready
+            && fixture
+                .broker
+                .presented_jwts()
+                .iter()
+                .filter(|jwt| *jwt == "fixture.jwt")
+                .count()
+                >= 2;
+        if old_path_reconnected {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < rotate_deadline,
+            "the rotation did not finish before its deadline"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    // The relay ends the grant the original socket was opened with, as it does
+    // at expiry: `-ERR 'User Authentication Expired'` and close. Any CONNECT
+    // presenting that grant is refused the same way from now on.
+    fixture.broker.expire("fixture.jwt");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    loop {
+        if host.updates.load(Ordering::SeqCst) >= 1
+            && fixture
+                .broker
+                .presented_jwts()
+                .iter()
+                .any(|jwt| jwt == "renewed-token-fixture")
+            && fixture
+                .broker
+                .connection_jwts()
+                .iter()
+                .any(|jwt| jwt == "renewed-token-fixture")
+            && client.live_count().await == 1
+        {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the client did not reconnect on the renewed grant"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        host.creds_of(DESKTOP).map(|creds| creds.user_jwt),
+        Some("renewed-token-fixture".to_string()),
+        "the store holds the rotated grant, not only memory"
+    );
+    assert_eq!(
+        client.live_count().await,
+        1,
+        "the connection is rebuilt on the new grant, not dropped"
+    );
+    assert!(
+        fixture.broker.auth_refusals().is_empty(),
+        "the relay had to refuse the old grant, so async-nats spent its reconnect budget: {:?}",
+        fixture.broker.auth_refusals()
     );
     client.disconnect(DESKTOP).await;
 }
@@ -439,4 +657,128 @@ async fn an_unreadable_invitation_is_refused_before_anything_is_stored() {
     // The empty link someone pastes: malformed rather than a version problem.
     let error = client.pair_with_emitter("not a link", None).await;
     assert!(error.is_err());
+}
+
+/// A platform that cannot answer the mint for an offline host is deferred on the
+/// retry rung, not asked again on every tick.
+#[tokio::test]
+async fn an_offline_renewal_the_platform_refuses_waits_its_backoff() {
+    let fixture = Fixture::start().await;
+    let (client, host) = fixture.client();
+    host.book
+        .lock()
+        .unwrap()
+        .peers
+        .push(lapsed_peer("desktop_offline", 1));
+    // The platform is down for this mint: the pass must record the failure and
+    // wait, not spend one request per tick on it.
+    *host.refresh_error.lock().unwrap() = Some("the token endpoint is unavailable".into());
+    let (emitter, _seen) = recorder();
+    client
+        .connect_with_emitter(DESKTOP, Some(emitter))
+        .await
+        .expect("the fixture host serves the phone");
+
+    wait_until(
+        Duration::from_secs(10),
+        "the lapsed grant was never attempted",
+        || host.refreshes.load(Ordering::SeqCst) >= 1,
+    )
+    .await;
+    let after_failure = host.refreshes.load(Ordering::SeqCst);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        host.refreshes.load(Ordering::SeqCst),
+        after_failure,
+        "a refused mint is retried on its backoff, not once per tick"
+    );
+    assert_eq!(
+        host.creds_of("desktop_offline").map(|creds| creds.user_jwt),
+        Some("lapsed-token-fixture".to_string()),
+        "a failed renewal leaves the stored grant exactly as it was"
+    );
+    client.disconnect(DESKTOP).await;
+}
+
+/// A store that cannot write the renewed grant keeps the old one and defers the
+/// next attempt instead of presenting a grant the store does not describe.
+#[tokio::test]
+async fn an_offline_renewal_the_store_cannot_write_is_deferred() {
+    let fixture = Fixture::start().await;
+    let (client, host) = fixture.client();
+    host.book
+        .lock()
+        .unwrap()
+        .peers
+        .push(lapsed_peer("desktop_offline", 1));
+    host.fail_updates.store(true, Ordering::SeqCst);
+    let (emitter, _seen) = recorder();
+    client
+        .connect_with_emitter(DESKTOP, Some(emitter))
+        .await
+        .expect("the fixture host serves the phone");
+
+    wait_until(
+        Duration::from_secs(10),
+        "the lapsed grant was never renewed",
+        || host.updates.load(Ordering::SeqCst) >= 1,
+    )
+    .await;
+    let after_failure = host.refreshes.load(Ordering::SeqCst);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        host.creds_of("desktop_offline").map(|creds| creds.user_jwt),
+        Some("lapsed-token-fixture".to_string()),
+        "a grant the store refused is not the grant the book reports"
+    );
+    assert_eq!(
+        host.refreshes.load(Ordering::SeqCst),
+        after_failure,
+        "the retry waits its window instead of minting on every tick"
+    );
+    client.disconnect(DESKTOP).await;
+}
+
+/// A book with a second, lapsed record for a host that is *connected* does not
+/// get that host minted behind its own generation's back.
+///
+/// `PeerBook::peers` is a list, and two records for one desktop is what a race
+/// on the file leaves behind. The live pass asks the first record and leaves the
+/// host to its generation; the offline pass iterates every record and must reach
+/// the same answer for the same reason — the generation owns the decision, and a
+/// second grant for a live socket is a mint nobody asked for.
+#[tokio::test]
+async fn a_live_hosts_lapsed_record_is_left_to_its_own_generation() {
+    let fixture = Fixture::start().await;
+    let (client, host) = fixture.client();
+    let (emitter, _seen) = recorder();
+    client
+        .connect_with_emitter(DESKTOP, Some(emitter))
+        .await
+        .expect("the fixture host serves the phone");
+    // The duplicate arrives after the connection: lapsed, while the live record
+    // it shadows is not.
+    host.book
+        .lock()
+        .unwrap()
+        .peers
+        .push(lapsed_peer(DESKTOP, 1));
+
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(
+        host.refreshes.load(Ordering::SeqCst),
+        0,
+        "a host with a live socket is not renewed by the offline pass"
+    );
+    assert_eq!(
+        host.updates.load(Ordering::SeqCst),
+        0,
+        "and nothing rewrote its stored grant"
+    );
+    assert_eq!(
+        client.live_count().await,
+        1,
+        "the generation it owns is still serving"
+    );
+    client.disconnect(DESKTOP).await;
 }

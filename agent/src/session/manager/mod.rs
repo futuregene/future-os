@@ -460,11 +460,24 @@ impl Manager {
         Ok(result)
     }
 
-    /// Startup only, before any executor is admitted. Settle durable user stops
-    /// whose process died before cancellation committed, without resuming them.
-    pub(crate) fn reconcile_user_stops_on_start(&self) -> Result<()> {
+    /// Startup only, before any executor is admitted. Settle the work a dead
+    /// process left behind in a conversation that still carries the
+    /// pre-canonical format, because nothing else settles it later: interrupted
+    /// run recovery replays canonical conversations only, while converting a
+    /// conversation's history refuses to run while a run, a queued prompt or a
+    /// compaction still reads as in flight. That combination made one crash
+    /// during such a run permanent — every start and every client that resolved
+    /// the conversation failed with "session is busy or requires recovery" and
+    /// retried the same refused conversion forever.
+    ///
+    /// Settling drops nothing: a run gets the ending its history lacked, and an
+    /// abandoned compaction keeps its receipt, marked failed because no result
+    /// was ever committed.
+    pub(crate) fn settle_abandoned_work_on_start(&self) -> Result<()> {
         self.storage()?.db.call(|db| {
             let tx = crate::session::database::begin_write_transaction(db)?;
+            // A durable user stop wins where it exists: the run ended because
+            // the user asked, not because the process died while working.
             let ids = {
                 let mut statement = tx.prepare_cached("SELECT DISTINCT e.session_id FROM entries e JOIN runs r ON r.session_id=e.session_id AND r.run_id=e.run_id WHERE e.entry_type='run_stop_requested' AND r.status IN ('running','interrupted') AND NOT EXISTS(SELECT 1 FROM session_formats f WHERE f.session_id=e.session_id AND f.format=2)")?;
                 let ids = statement.query_map([], |row| row.get::<_, String>(0))?
@@ -489,7 +502,45 @@ impl Manager {
                 super::sqlite_store::insert_transcript_entries(&tx, &id, Self::encoded(&[terminal])?)?;
                 tx.execute("UPDATE sessions SET revision=revision+1 WHERE id=?1", [&id])?;
             }
+            // Every remaining in-flight run of a non-canonical conversation lost
+            // its process: no executor exists yet at this point in startup, so
+            // the row cannot belong to live work.
+            let runs: Vec<(String, String)> = {
+                let mut statement = tx.prepare_cached("SELECT r.session_id,r.run_id FROM runs r JOIN sessions s ON s.id=r.session_id WHERE r.status='running' AND s.revision>=0 AND NOT EXISTS(SELECT 1 FROM session_formats f WHERE f.session_id=r.session_id AND f.format=2) ORDER BY r.session_id,r.run_id")?;
+                let rows = statement
+                    .query_map([], |row| {
+                        Ok((
+                            row.get::<_, super::identity::BoundIdentity>(0)?.to_string(),
+                            row.get::<_, super::identity::BoundIdentity>(1)?.to_string(),
+                        ))
+                    })?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                rows
+            };
+            let mut interrupted = 0usize;
+            for (id, run) in runs {
+                let entries: Vec<SessionEntry> = super::sqlite_store::read_run_marker_headers(&tx, &id)?
+                    .into_iter().map(serde_json::from_value).collect::<std::result::Result<_, _>>()?;
+                let stopped = entries.iter().any(|e| e.entry_type == super::entry::ENTRY_TYPE_RUN_STOP_REQUESTED
+                    && e.content.as_ref().is_some_and(|v| v["run_id"] == run.as_str()));
+                // Already settled above as a stop, or the history already ends
+                // this run: a second ending would be a new, false record.
+                if stopped || super::find_run_terminal(&entries, &run).is_some() { continue; }
+                let mut terminal = SessionEntry::run_terminal(&run, super::RUN_STATE_INTERRUPTED_BY_RESTART, 0, 0, Some("Agent restarted before completion. An operation without a committed result has an unknown outcome."));
+                terminal.content.as_mut().expect("terminal content")["interruption_cause"] = serde_json::json!("process_restart");
+                super::sqlite_store::insert_transcript_entries(&tx, &id, Self::encoded(&[terminal])?)?;
+                tx.execute("UPDATE sessions SET revision=revision+1 WHERE id=?1", [&id])?;
+                interrupted += 1;
+            }
+            // Claim and finish commit the checkpoint with the receipt, so a
+            // `started` row means no result was ever committed. Keep the
+            // receipt and make the next claim refuse honestly instead of
+            // re-running a model call that may have happened.
+            tx.execute("UPDATE compaction_operations SET state='failed',result_json=?1 WHERE state='started' AND NOT EXISTS(SELECT 1 FROM session_formats f WHERE f.session_id=compaction_operations.session_id AND f.format=2)", [serde_json::json!({"error":"interrupted by a restart before a result was committed"}).to_string()])?;
             tx.commit()?;
+            if interrupted > 0 {
+                tracing::info!(runs = interrupted, "Agent startup: interrupted legacy runs settled");
+            }
             Ok(())
         })
     }

@@ -71,6 +71,14 @@ pub fn load_mcp_config(home: &Path) -> Result<McpConfig, String> {
 /// Trusted callers migrate before listing or opening servers. A clean home
 /// stays untouched until the first registry mutation.
 pub fn prepare_mcp_config(home: &Path) -> Result<(), String> {
+    // Windows reports a child beneath a regular-file home as NotFound, so
+    // validate the home itself before probing the registry's children.
+    if fs::metadata(home).is_ok_and(|metadata| !metadata.is_dir()) {
+        return Err(read_error(
+            home,
+            invalid_path(home, "MCP home must be a directory"),
+        ));
+    }
     let shared = home.join(MCP_DIR);
     let legacy_user = home.join(CONFIG_FILE);
     let user_migration = metadata_if_present(&legacy_user)
@@ -1195,6 +1203,36 @@ mod tests {
         assert!(legacy.exists(), "a refused registry is not deleted");
     }
 
+    /// Unlinking the migrated legacy file is idempotent: a concurrent cleaner
+    /// may already have removed it, and that is the same end state, not an
+    /// error. The second call is the positive control for the `NotFound` arm.
+    #[test]
+    fn removing_a_legacy_registry_twice_is_idempotent() {
+        let fixture = tempfile::tempdir().unwrap();
+        let path = fixture.path().join(CONFIG_FILE);
+        fs::write(&path, b"{\"servers\":{}}").unwrap();
+        let directory = RegistryDirectory::open(fixture.path()).unwrap();
+
+        directory.remove_config_file().unwrap();
+        assert!(!path.exists());
+        directory.remove_config_file().unwrap();
+    }
+
+    /// `NotFound` is harmless, but a directory occupying the filename is an
+    /// operator-visible error: unlinking it as though it were the migrated
+    /// registry must neither succeed nor recursively remove that directory.
+    #[test]
+    fn a_legacy_registry_directory_is_not_unlinked_as_a_file() {
+        let fixture = tempfile::tempdir().unwrap();
+        let path = fixture.path().join(CONFIG_FILE);
+        fs::create_dir(&path).unwrap();
+        let directory = RegistryDirectory::open(fixture.path()).unwrap();
+
+        let error = directory.remove_config_file().unwrap_err();
+        assert_ne!(error.kind(), io::ErrorKind::NotFound, "{error}");
+        assert!(path.is_dir(), "the unexpected directory is left alone");
+    }
+
     /// Migration re-reads the legacy body before deleting it. A writer that got
     /// there first must not lose its registration: the difference is reported so
     /// the next migration imports both.
@@ -1273,5 +1311,64 @@ mod tests {
             load_mcp_config(&home).unwrap().servers.is_empty(),
             "nothing may be imported from bytes that could not be decoded"
         );
+    }
+
+    /// The URL gate has two outcomes, and only the refusal was ever asserted:
+    /// an http endpoint passes the same check that rejects `ftp://`, reaches the
+    /// store, and reads back byte-identical. Without this arm a gate that
+    /// refused *every* url would still be green on the refusal test.
+    #[test]
+    fn an_http_endpoint_passes_the_gate_the_ftp_one_fails() {
+        let fixture = tempfile::tempdir().unwrap();
+        let home = fixture.path();
+        for url in ["https://mcp.test/sse", "http://127.0.0.1:8931/mcp"] {
+            apply_mcp_mutation(
+                home,
+                McpMutation::Add {
+                    name: format!("remote-{}", url.len()),
+                    spec: Box::new(
+                        serde_json::from_value(serde_json::json!({ "url": url })).unwrap(),
+                    ),
+                },
+                false,
+            )
+            .unwrap_or_else(|error| panic!("{url} is a valid endpoint: {error}"));
+        }
+        let stored = load_mcp_config(home).unwrap();
+        assert_eq!(
+            stored
+                .servers
+                .values()
+                .filter_map(|s| s.url.as_deref())
+                .count(),
+            2,
+            "both endpoints are stored: {stored:?}"
+        );
+        assert!(stored
+            .servers
+            .values()
+            .any(|s| s.url.as_deref() == Some("https://mcp.test/sse")));
+    }
+
+    /// A home that is not a directory cannot hold a registry: the storage path
+    /// under it is not "absent", it is unreadable (`ENOTDIR`), and that must be
+    /// an error naming the path rather than a silent empty configuration.
+    #[test]
+    fn a_home_that_is_a_regular_file_cannot_hold_a_registry() {
+        let fixture = tempfile::tempdir().unwrap();
+        let home = fixture.path().join("future");
+        fs::write(&home, b"not a directory").unwrap();
+
+        let error = prepare_mcp_config(&home).expect_err("a file home has no storage dir");
+        assert!(
+            error.contains("could not read") || error.contains("Not a directory"),
+            "the refusal must name the unreadable path, got {error}"
+        );
+        assert!(
+            error.contains(home.to_string_lossy().as_ref()),
+            "the refusal must identify the file home, got {error}"
+        );
+        assert!(home.is_file(), "the fixture file is left untouched");
+        assert_eq!(fs::read(&home).unwrap(), b"not a directory");
     }
 }

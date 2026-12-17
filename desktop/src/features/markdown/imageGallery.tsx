@@ -9,6 +9,8 @@ export interface GalleryImage {
   alt: string;
   /** Stable per rendered image (`useId`), so stepping can find it by identity. */
   id: string;
+  /** Absolute local file path behind an `asset:` preview URL, for saving the original. */
+  sourcePath?: string;
   src: string;
   title?: string;
 }

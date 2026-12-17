@@ -2,14 +2,23 @@
 //! (macOS Security framework, Windows Schannel, etc.) instead of only the
 //! Mozilla root store bundled with webpki-roots.  Feishu and DingTalk use
 //! Chinese CA certificates that may not be in the Mozilla trust store.
+//!
+//! Which trust store is usable is decided in [`future_http::tls`], because the
+//! same decision governs the Agent's and the CLI's own clients and must not be
+//! made twice: on Android the platform verifier cannot be initialized from a
+//! native process and panics inside the handshake, so that target verifies
+//! against the bundled roots instead.
 
-use rustls_platform_verifier::BuilderVerifierExt;
 use std::sync::Arc;
 
 /// Default trust configuration, with Ring initialized before Reqwest 0.13.
+///
+/// The trust source is pinned here too: a bare `reqwest::Client::builder()`
+/// inherits `rustls-platform-verifier`, which panics inside the handshake on a
+/// target that never initialized it (see [`future_http::tls`]).
 pub(crate) fn default_client_builder() -> reqwest::ClientBuilder {
     let _ = rustls::crypto::ring::default_provider().install_default();
-    reqwest::Client::builder()
+    future_http::pin_trust(reqwest::Client::builder())
 }
 
 #[cfg(test)]
@@ -35,26 +44,25 @@ pub fn http_client() -> reqwest::Client {
 /// certificate verifier.  Callers can add timeouts, proxies, etc. before
 /// calling `.build()`.
 pub fn http_client_builder() -> reqwest::ClientBuilder {
-    let builder = default_client_builder();
-    let tls = platform_tls_config();
-    builder.use_preconfigured_tls(tls)
+    default_client_builder()
 }
 
 /// Build a `tokio_tungstenite::Connector` that trusts the platform
 /// certificate store.  Pass to `connect_async_tls_with_config`.
 pub fn ws_connector() -> tokio_tungstenite::Connector {
-    let tls = Arc::new(platform_tls_config());
-    tokio_tungstenite::Connector::Rustls(tls)
+    tokio_tungstenite::Connector::Rustls(Arc::new(future_http::tls::client_tls_config()))
 }
 
 /// Create a `rustls::ClientConfig` that verifies certificates using the
 /// platform's native trust store (macOS Security framework, Windows
-/// Schannel, Android cert store, etc.).
+/// Schannel, Android cert store, etc.) — or the bundled Mozilla roots on a
+/// target where that store cannot be initialized.
+///
+/// Never panics and never returns a configuration that panics on first
+/// verification: [`future_http::tls::platform_verifier_config`] is the fallible
+/// form, and this is the policy that avoids it where it cannot work.
 fn platform_tls_config() -> rustls::ClientConfig {
-    rustls::ClientConfig::builder()
-        .with_platform_verifier()
-        .expect("initialize platform certificate verifier")
-        .with_no_client_auth()
+    future_http::tls::client_tls_config()
 }
 
 #[cfg(test)]
@@ -95,7 +103,22 @@ mod tests {
     #[test]
     fn platform_tls_config_builds() {
         ensure_provider();
-        // Directly exercises the platform verifier builder path.
+        // Directly exercises the trust decision this crate hands to its clients.
         let _config = platform_tls_config();
+    }
+
+    /// The channel clients take the trust decision from `future-http` instead of
+    /// asking for the platform verifier themselves: on Android that request is
+    /// an error (`TlsError::PlatformUnavailable`), and the old code turned it
+    /// into a panic inside the first handshake.
+    #[test]
+    fn the_trust_decision_comes_from_the_shared_policy() {
+        ensure_provider();
+        let expected = if cfg!(target_os = "android") {
+            "BundledRoots"
+        } else {
+            "Platform"
+        };
+        assert_eq!(format!("{:?}", future_http::tls::trust_source()), expected);
     }
 }

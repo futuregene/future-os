@@ -416,6 +416,13 @@ impl Loop {
                 }
             }
 
+            // A provider rejection is session-local evidence. Apply its ceiling
+            // after refreshing the catalog, which may still over-report the
+            // model's real window. This never writes back to the registry.
+            if let Some(manager) = context_manager.as_mut() {
+                self.apply_session_context_ceiling(manager);
+            }
+
             // Ephemeral/direct Loop users may have no persistence callback.
             // New assistant/tool messages still need stable in-memory IDs for
             // checkpoint ranges across subsequent turns.
@@ -618,7 +625,15 @@ impl Loop {
                     .estimated_input_tokens
                     .max(prompt.usage.input_tokens.unwrap_or(0));
                 if !manager.admits(&prompt.usage, local_total) {
-                    return Err(anyhow!("context input exceeds model capacity after reserving system/tools and output; reduce input or compact history"));
+                    let message = if active_checkpoint.is_some() {
+                        crate::compaction::post_compaction_admission_message(
+                            local_total,
+                            manager.input_limit(&prompt),
+                        )
+                    } else {
+                        "context input exceeds model capacity after reserving system/tools and output; reduce input or compact history".to_string()
+                    };
+                    return Err(anyhow!(message));
                 }
             }
             // The request about to be sent, for the provider's usage to pair with
@@ -635,6 +650,40 @@ impl Loop {
                 .into_iter()
                 .map(|projected| projected.message)
                 .collect();
+
+            // Computer Use observation: right after an assistant batch that
+            // called the `computer` tool, attach the latest screenshot as an
+            // ephemeral multimodal user message. This is request-only (never
+            // persisted to messages/JSONL) and replaces any older screenshot,
+            // so screen images stay out of storage and context growth is one
+            // image per request rather than one per step.
+            let last_assistant_called_computer = work_messages
+                .iter()
+                .rev()
+                .find(|message| message.role == "assistant")
+                .is_some_and(|message| {
+                    message.content.iter().any(|block| {
+                        matches!(block, ContentBlock::ToolCall { name, .. } if name == "computer")
+                    })
+                });
+            if last_assistant_called_computer {
+                if let Some(observation) = ctx.cua_observation.latest() {
+                    let mut message = AgentMessage {
+                        role: "user".into(),
+                        content: vec![
+                            ContentBlock::text(observation.caption),
+                            ContentBlock::image(observation.image_data_url),
+                        ],
+                        metadata: Some(serde_json::Map::from_iter([(
+                            "cuaObservation".into(),
+                            serde_json::json!(observation.seq),
+                        )])),
+                        ..Default::default()
+                    };
+                    message.ensure_journal_entry_id();
+                    work_messages.push(message);
+                }
+            }
 
             // Keep the first action salient after a long self-contained task.
             // Only the run-scoped Fusion tool enables this; ordinary runs and
@@ -832,9 +881,10 @@ impl Loop {
                         // count), so it can't help on the first call.
                         let err_msg = format!("{last_error}");
                         if is_retryable_size_error(&err_msg) {
+                            self.remember_provider_context_rejection(&err_msg);
                             if let Some(checkpoint_id) = provider_limit_checkpoint_id.as_deref() {
                                 return Err(anyhow!(
-                                    "provider still rejected context after checkpoint {checkpoint_id}; refusing repeated compaction for the same model step"
+                                    "context was compacted but the provider still rejected it after checkpoint {checkpoint_id}; refusing repeated compaction for the same model step"
                                 ));
                             }
                             // Resolve the model's actual context window so we don't
@@ -2501,6 +2551,82 @@ fn append_skipped_tool_placeholders(
             save(&mut placeholder);
         }
         messages.push(placeholder);
+    }
+}
+
+/// Recover the provider's declared input ceiling from its error text. If the
+/// provider does not expose one, the rejected request size is the conservative
+/// session-local ceiling: the next trigger must sit below that known rejection.
+fn context_ceiling_from_error(error: &str, rejected_input: u64) -> Option<u64> {
+    const MARKER: &str = "maximum input length (";
+    let lower = error.to_ascii_lowercase();
+    if let Some(rest) = lower.split_once(MARKER).map(|(_, rest)| rest) {
+        let digits = rest
+            .chars()
+            .take_while(|character| character.is_ascii_digit())
+            .collect::<String>();
+        if let Ok(limit) = digits.parse::<u64>() {
+            if limit > 0 {
+                return Some(limit);
+            }
+        }
+    }
+    (rejected_input > 0).then_some(rejected_input)
+}
+
+impl Loop {
+    fn remember_provider_context_rejection(&self, error: &str) {
+        let rejected_input = self
+            .current_request_estimate
+            .load(std::sync::atomic::Ordering::Relaxed)
+            .max(0) as u64;
+        if let Some(ceiling) = context_ceiling_from_error(error, rejected_input) {
+            let ceiling = i64::try_from(ceiling).unwrap_or(i64::MAX);
+            let previous = self
+                .session_context_ceiling
+                .load(std::sync::atomic::Ordering::Relaxed);
+            if previous <= 0 || ceiling < previous {
+                self.session_context_ceiling
+                    .store(ceiling, std::sync::atomic::Ordering::Relaxed);
+            }
+            let declared_window = self
+                .context_manager
+                .as_ref()
+                .map(|manager| manager.context_window.max(1) as u64)
+                .unwrap_or(0);
+            if declared_window > 0 && declared_window != rejected_input {
+                tracing::warn!(
+                    session_id = self.session_id,
+                    declared_window,
+                    rejected_input,
+                    ceiling,
+                    "model catalog window differs from the provider-rejected input; using the session-local ceiling"
+                );
+            }
+            tracing::warn!(
+                session_id = self.session_id,
+                rejected_input,
+                ceiling,
+                "provider context ceiling recorded for this session"
+            );
+        }
+    }
+
+    fn apply_session_context_ceiling(&self, manager: &mut crate::compaction::ContextManager) {
+        let ceiling = self
+            .session_context_ceiling
+            .load(std::sync::atomic::Ordering::Relaxed);
+        if ceiling <= 0 {
+            return;
+        }
+        let ceiling = i32::try_from(ceiling).unwrap_or(i32::MAX).max(1);
+        if manager.context_window > ceiling {
+            manager.context_window = ceiling;
+            let (reserve_tokens, keep_recent_tokens) =
+                crate::compaction::context_token_budgets(manager.context_window);
+            manager.reserve_tokens = reserve_tokens;
+            manager.keep_recent_tokens = keep_recent_tokens;
+        }
     }
 }
 
@@ -4290,6 +4416,48 @@ mod tests {
             .load(std::sync::atomic::Ordering::SeqCst));
     }
 
+    /// The idle timeout is its own category, not the generic request timeout:
+    /// a run that stalled with no bytes for the idle budget is what the client
+    /// continues, while a whole-request timeout means the upstream never
+    /// answered at all. The two arrive through the same `[RESPONSE_TIMEOUT]`
+    /// prefix, so the narrower one has to be matched first — the sibling test
+    /// above is its control (`request_timeout` for the bare prefix).
+    #[tokio::test(flavor = "current_thread")]
+    async fn an_idle_timeout_is_categorised_separately_from_a_request_timeout() {
+        let provider = ScriptedProvider::new(vec![Script::Events(vec![
+            ev_text("prefix"),
+            ModelStreamEvent::Error {
+                message: "[RESPONSE_TIMEOUT] idle_timeout 120s elapsed without a byte".to_string(),
+            },
+        ])]);
+        let mut loop_ = Loop::new(provider, "mock");
+        loop_.verbose = true;
+        let (text, messages) = loop_
+            .run_streaming_with_messages(
+                user_messages("hi"),
+                &StreamContext::default(),
+                noop_on_text,
+                |_| {},
+                None,
+            )
+            .await
+            .expect("an idle timeout ends the run with a partial answer");
+        assert!(text.is_empty());
+        assert!(messages.last().unwrap().text().contains("prefix"));
+        let truncation = loop_
+            .stream_truncation
+            .lock()
+            .clone()
+            .expect("the truncated run records why");
+        assert_eq!(
+            truncation.detected_by, "idle_timeout",
+            "an idle stall must not be reported as a request timeout"
+        );
+        assert!(loop_
+            .stream_incomplete
+            .load(std::sync::atomic::Ordering::SeqCst));
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn run_marks_truncated_stop_as_incomplete() {
         // fd budget: this test builds a runtime and holds its own
@@ -5627,6 +5795,13 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(text, "recovered");
+        assert!(
+            loop_
+                .session_context_ceiling
+                .load(std::sync::atomic::Ordering::Relaxed)
+                > 0,
+            "the rejected request must teach this session a ceiling"
+        );
         assert_eq!(
             events.lock().as_slice(),
             ["compaction_started", "compaction_committed"]
@@ -5643,7 +5818,7 @@ mod tests {
             max_retries: 2,
             ..Default::default()
         };
-        let mut loop_ = Loop::new(provider, "mock").with_config(config);
+        let mut loop_ = Loop::new(provider.clone(), "mock").with_config(config);
         loop_.context_manager = Some(crate::compaction::ContextManager {
             enabled: false,
             reserve_tokens: 1,
@@ -5672,11 +5847,96 @@ mod tests {
                 None,
             )
             .await;
-        assert!(result
-            .unwrap_err()
-            .to_string()
-            .contains("refusing repeated compaction"));
+        let error = result.unwrap_err().to_string();
+        assert!(
+            error.contains("context was compacted but the provider still rejected it"),
+            "{error}"
+        );
+        assert!(error.contains("same model step"), "{error}");
+        assert!(!error.contains("maximum context length"), "{error}");
         assert_eq!(committed.load(std::sync::atomic::Ordering::Relaxed), 1);
+        assert_eq!(
+            provider.requests.lock().len(),
+            2,
+            "one original request and one post-compaction retry, never a third"
+        );
+    }
+
+    #[test]
+    fn ctx_limit_clamps_only_this_sessions_next_trigger() {
+        const REJECTED_INPUT: u64 = 230_095;
+        const ORIGINAL_ADMISSION_LIMIT: u64 = 227_328;
+        let loop_ = Loop::new(ScriptedProvider::new(vec![]), "mock");
+        let other_session = Loop::new(ScriptedProvider::new(vec![]), "mock");
+        loop_
+            .current_request_estimate
+            .store(REJECTED_INPUT as i64, std::sync::atomic::Ordering::Relaxed);
+        loop_.remember_provider_context_rejection("[CTX_LIMIT] maximum context");
+        assert_eq!(
+            loop_
+                .session_context_ceiling
+                .load(std::sync::atomic::Ordering::Relaxed),
+            REJECTED_INPUT as i64,
+            "without a declared ceiling, the rejected input is the conservative cap"
+        );
+        assert_eq!(
+            context_ceiling_from_error(
+                "[CTX_LIMIT] Input length (262332) exceeds the configured maximum input length (262144).",
+                262_332,
+            ),
+            Some(262_144),
+            "a provider-declared ceiling wins over the rejected request size"
+        );
+
+        let manager = || {
+            let (reserve_tokens, keep_recent_tokens) =
+                crate::compaction::context_token_budgets(262_144);
+            crate::compaction::ContextManager {
+                enabled: true,
+                reserve_tokens,
+                keep_recent_tokens,
+                context_window: 262_144,
+                model: "mock".into(),
+            }
+        };
+        let mut capped_manager = manager();
+        let mut uncapped_manager = manager();
+        loop_.apply_session_context_ceiling(&mut capped_manager);
+        other_session.apply_session_context_ceiling(&mut uncapped_manager);
+        assert_eq!(capped_manager.context_window, REJECTED_INPUT as i32);
+        assert_eq!(uncapped_manager.context_window, 262_144);
+        assert_eq!(
+            other_session
+                .session_context_ceiling
+                .load(std::sync::atomic::Ordering::Relaxed),
+            0,
+            "another session using the same model remains untouched"
+        );
+
+        let prompt_for = |manager: &crate::compaction::ContextManager| {
+            let mut prompt = crate::compaction::project_prompt_context(
+                &[],
+                None,
+                None,
+                manager.context_window as u64,
+            );
+            crate::compaction::set_request_budget(&mut prompt, "s", &[], 32_768);
+            prompt
+        };
+        let capped_prompt = prompt_for(&capped_manager);
+        let uncapped_prompt = prompt_for(&uncapped_manager);
+        assert_eq!(
+            uncapped_manager.input_limit(&uncapped_prompt),
+            ORIGINAL_ADMISSION_LIMIT
+        );
+        let capped_trigger = capped_manager.effective_trigger(&capped_prompt);
+        let uncapped_trigger = uncapped_manager.effective_trigger(&uncapped_prompt);
+        assert!(
+            capped_trigger < REJECTED_INPUT,
+            "the next trigger must be below the known rejection: {capped_trigger}"
+        );
+        assert!(capped_trigger < uncapped_trigger);
+        assert_eq!(uncapped_trigger, 209_715);
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -6207,6 +6467,9 @@ mod tests {
         let mut loop_ = Loop::new(provider, "mock")
             .with_tools(vec![echo_tool()])
             .with_config(config);
+        // This test pins the sequential interrupt path: the first tool's
+        // after-hook raises interrupt before the next call starts.
+        loop_.parallel_tools = false;
         loop_.interrupt_flag = flag;
         let (_, messages) = loop_
             .run_streaming_with_messages(
@@ -6259,6 +6522,9 @@ mod tests {
         let mut loop_ = Loop::new(provider, "mock")
             .with_tools(vec![echo_tool()])
             .with_config(config);
+        // Sequential path: interrupt raised during the first tool skips the
+        // second and persists its placeholder.
+        loop_.parallel_tools = false;
         loop_.interrupt_flag = flag;
         let saved = Arc::new(parking_lot::Mutex::new(Vec::new()));
         let collect = {
@@ -7194,6 +7460,50 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn run_fills_empty_tool_id_from_delta() {
+        // Keep the non-segmented control: a later delta may supply the id when
+        // no start-time regeneration is involved.
+        crate::test_support::ensure_fd_headroom();
+        let provider = ScriptedProvider::new(vec![
+            Script::Events(vec![
+                ModelStreamEvent::ToolInputStart {
+                    index: 0,
+                    id: String::new(),
+                    name: "echo".into(),
+                    arguments: Some(serde_json::json!("{}")),
+                    provider_metadata: Default::default(),
+                },
+                ModelStreamEvent::ToolInputDelta {
+                    index: 0,
+                    id: "t1".into(),
+                    delta: String::new(),
+                    snapshot: false,
+                },
+                ev_toolcall_end(),
+                ev_stop(),
+            ]),
+            Script::Events(vec![ev_text("done"), ev_stop()]),
+        ]);
+        let loop_ = Loop::new(provider, "mock").with_tools(vec![echo_tool()]);
+        let (_, messages) = loop_
+            .run_streaming_with_messages(
+                user_messages("hi"),
+                &StreamContext::default(),
+                noop_on_text,
+                noop_on_event,
+                None,
+            )
+            .await
+            .unwrap();
+        assert!(messages.iter().any(|message| {
+            message
+                .content
+                .iter()
+                .any(|block| matches!(block, ContentBlock::ToolCall { id, .. } if id == "t1"))
+        }));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn run_fills_empty_tool_id_for_segmented_storage() {
         // fd budget: this test builds a runtime and holds its own
         // descriptors while its neighbours do the same.
         crate::test_support::ensure_fd_headroom();
@@ -7218,16 +7528,40 @@ mod tests {
             Script::Events(vec![ev_text("done"), ev_stop()]),
         ]);
         let loop_ = Loop::new(provider, "mock").with_tools(vec![echo_tool()]);
-        loop_
+        let (_, messages) = loop_
             .run_streaming_with_messages(
                 user_messages("hi"),
-                &StreamContext::default(),
+                &StreamContext {
+                    segmented_storage: true,
+                    ..Default::default()
+                },
                 noop_on_text,
                 noop_on_event,
                 None,
             )
             .await
             .unwrap();
+
+        let call_id = messages
+            .iter()
+            .filter(|message| message.role == "assistant")
+            .flat_map(|message| &message.content)
+            .find_map(|block| match block {
+                ContentBlock::ToolCall { id, .. } => Some(id.clone()),
+                _ => None,
+            })
+            .expect("the tool call is in the history");
+        assert!(!call_id.is_empty(), "segmented entries require an id");
+        let result_id = messages
+            .iter()
+            .filter(|message| message.role == "tool")
+            .flat_map(|message| &message.content)
+            .find_map(|block| match block {
+                ContentBlock::ToolResult { tool_call_id, .. } => Some(tool_call_id.clone()),
+                _ => None,
+            })
+            .expect("the tool result is in the history");
+        assert_eq!(result_id, call_id, "the result joins the regenerated id");
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -8211,6 +8545,63 @@ mod tests {
             error.to_string().contains("exceeds model capacity"),
             "{error}"
         );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn post_compaction_admission_failure_recommends_reset_or_fork() {
+        let provider = ScriptedProvider::new(vec![]);
+        let mut loop_ = Loop::new(provider.clone(), "mock");
+        loop_.context_manager = Some(crate::compaction::ContextManager {
+            enabled: false,
+            reserve_tokens: 1,
+            keep_recent_tokens: 1,
+            context_window: 8_192,
+            model: "mock".into(),
+        });
+        *loop_.active_checkpoint.lock() = Some(crate::compaction::ContextCheckpoint {
+            entry_id: "checkpoint-entry".into(),
+            checkpoint_id: "cp-existing".into(),
+            covered_from_entry_id: None,
+            cutoff_entry_id: None,
+            summary: vec![ContentBlock::text("an earlier compaction")],
+            protected_entry_ids: Vec::new(),
+            tokens_before: 100,
+            tokens_after: 50,
+            trigger: crate::compaction::CompactionTrigger::Manual,
+            phase: Some(crate::compaction::CompactionPhase::Standalone),
+            algorithm_version: "test".into(),
+            summary_outcome: None,
+            model: "mock".into(),
+            context_window: 8_192,
+            created_at: chrono::Utc::now(),
+        });
+
+        let error = loop_
+            .run_streaming_with_messages(
+                compactable_messages(400_000),
+                &StreamContext::default(),
+                noop_on_text,
+                |_| {},
+                None,
+            )
+            .await
+            .unwrap_err();
+        let message = error.to_string();
+        assert!(
+            message.contains("context remains too large after compaction"),
+            "{message}"
+        );
+        assert!(
+            message.contains("fork from an earlier message"),
+            "{message}"
+        );
+        assert!(message.contains("reset the session"), "{message}");
+        assert!(message.contains("start a new session"), "{message}");
+        assert!(
+            !message.contains("reduce input or compact history"),
+            "{message}"
+        );
+        assert!(provider.requests.lock().is_empty());
     }
 
     /// A handoff summary is a billed model call: its final usage chunk must reach

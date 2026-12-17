@@ -138,6 +138,23 @@ fn options() -> ConnectionOptions {
     ConnectionOptions::new("Fixture Phone", "computer").for_loopback_fixture()
 }
 
+/// A plaintext fixture endpoint is accepted only on this machine. The switch
+/// exists to reach a fixture broker over loopback, so an `http://` URL naming a
+/// host off loopback is refused before a socket is opened — otherwise a test
+/// build would ship a plaintext transport to the internet.
+#[tokio::test]
+async fn a_plaintext_fixture_endpoint_off_this_machine_is_refused() {
+    let broker = FakeBroker::start().await;
+    let (_, mut creds, _) = pair(&broker);
+    creds.nats_url = "nats://example.com:4222".to_string();
+    let error = match session::connect(&creds, &options()).await {
+        Ok(_) => panic!("a non-loopback fixture endpoint must not be dialled"),
+        Err(error) => error,
+    };
+    assert_eq!(error.to_string(), "remote_test_endpoint_not_loopback");
+    broker.shutdown();
+}
+
 /// A phone redeems its invitation, is confirmed, and is served on the sealed
 /// lane — the whole client half of a pairing, through the real handshake.
 #[tokio::test]

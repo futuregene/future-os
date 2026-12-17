@@ -905,7 +905,9 @@ fn normalize_http_error(status: u16, text: &str, model: &str, body_bytes: usize)
         && (code == "context_length_exceeded"
             || message.contains("maximum context")
             || message.contains("context_length")
-            || message.contains("too long"))
+            || message.contains("too long")
+            || message.contains("exceeds the configured maximum input length")
+            || message.contains("VLLM_MAX_INPUT_TOKENS"))
     {
         return anyhow!(
             "[CTX_LIMIT] Request exceeds the model context limit for `{model}` ({} KB). {}",
@@ -2455,6 +2457,185 @@ mod tests {
         );
     }
 
+    /// The 400 that broke a long `deepseek-flash` session came from the history
+    /// this client rebuilds after compaction: protected assistant anchors were
+    /// replayed as text only, and turns recorded without a trace carried no
+    /// `reasoning_content` at all. With tools in the request, DeepSeek's
+    /// thinking mode demands the field on every assistant turn, so the fixture
+    /// enforces what the API enforces and the request comes from the same
+    /// projection a real turn uses (`project_prompt_context`).
+    #[tokio::test]
+    async fn a_compacted_deepseek_history_replays_reasoning_on_every_assistant_turn() {
+        let ok_sse = "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+        let server = mock_server(move |body| {
+            let parsed: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
+            let has_tools = parsed["tools"]
+                .as_array()
+                .is_some_and(|tools| !tools.is_empty());
+            let assistant_turns = parsed["messages"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|message| message["role"] == "assistant")
+                .cloned()
+                .collect::<Vec<_>>();
+            if !has_tools {
+                return (200, "text/event-stream", ok_sse.to_string());
+            }
+            let refusal = |detail: &str| {
+                (
+                    400,
+                    "application/json",
+                    serde_json::json!({"error": {"message": format!(
+                        "The `reasoning_content` in the thinking mode must be passed back to the API. {detail}"
+                    )}})
+                    .to_string(),
+                )
+            };
+            for turn in &assistant_turns {
+                let Some(reasoning) = turn.get("reasoning_content").and_then(|v| v.as_str()) else {
+                    return refusal("(an assistant turn carried no reasoning_content field)");
+                };
+                let text = turn["content"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|part| part["text"].as_str())
+                    .collect::<String>();
+                if text.contains("I will read the file") && reasoning.is_empty() {
+                    return refusal("(a replayed anchor lost its reasoning_content)");
+                }
+            }
+            (200, "text/event-stream", ok_sse.to_string())
+        });
+
+        let mut model = crate::models::Model {
+            id: "deepseek-flash".into(),
+            provider: "future".into(),
+            api: "openai-completions".into(),
+            base_url: server.base_url.clone(),
+            reasoning: true,
+            ..Default::default()
+        };
+        model
+            .compat
+            .insert("thinkingFormat".into(), serde_json::json!("deepseek"));
+        let target =
+            schema::ResolvedModelTarget::from_model(&model, "secret".into(), None, None).unwrap();
+        let client = Client::from_target(target);
+
+        let entry = |role: &str, id: &str, content: Vec<crate::types::ContentBlock>| {
+            let mut metadata = serde_json::Map::new();
+            metadata.insert(
+                crate::types::AgentMessage::JOURNAL_ENTRY_ID_KEY.into(),
+                serde_json::json!(id),
+            );
+            crate::types::AgentMessage {
+                role: role.into(),
+                content,
+                metadata: Some(metadata),
+                ..Default::default()
+            }
+        };
+        let use_text = |text: &str| vec![crate::types::ContentBlock::text(text)];
+        // A real long session in miniature: the checkpoint covers the first
+        // exchange and anchors the assistant turn, then the tail holds a turn
+        // the model answered without a trace (thinking was off, or the entry
+        // predates the trace) — the two shapes that lost the field.
+        let history = vec![
+            entry("user", "u1", use_text("start")),
+            entry(
+                "assistant",
+                "a1",
+                vec![
+                    crate::types::ContentBlock::reasoning(
+                        "read first, then answer",
+                        Default::default(),
+                    ),
+                    crate::types::ContentBlock::text("I will read the file"),
+                ],
+            ),
+            entry("user", "u2", use_text("and then?")),
+            entry("assistant", "a2", use_text("stopped")),
+            entry("user", "u3", use_text("continue")),
+        ];
+        let checkpoint = crate::compaction::ContextCheckpoint {
+            entry_id: "checkpoint-entry".into(),
+            checkpoint_id: "cp-1".into(),
+            covered_from_entry_id: Some("u1".into()),
+            cutoff_entry_id: Some("a1".into()),
+            summary: vec![crate::types::ContentBlock::text("summary")],
+            protected_entry_ids: vec!["a1".into()],
+            tokens_before: 100,
+            tokens_after: 10,
+            trigger: crate::compaction::CompactionTrigger::Automatic,
+            phase: None,
+            algorithm_version: "v2".into(),
+            summary_outcome: None,
+            model: "deepseek-flash".into(),
+            context_window: 1_000_000,
+            created_at: chrono::Utc::now(),
+        };
+        let projected =
+            crate::compaction::project_prompt_context(&history, Some(&checkpoint), None, 1_000_000);
+        let request = schema::ModelRequest {
+            model: "deepseek-flash".into(),
+            system_prompt: "system".into(),
+            messages: projected
+                .messages
+                .into_iter()
+                .map(|projected| projected.message)
+                .collect(),
+            tools: vec![crate::types::ToolDef {
+                tool_type: "function".into(),
+                function: crate::types::FunctionDef {
+                    name: "shell".into(),
+                    description: "run a command".into(),
+                    parameters: serde_json::json!({"type": "object", "properties": {}}),
+                },
+            }],
+        };
+
+        let events: Vec<_> = client
+            .stream_model(request)
+            .await
+            .expect("a compacted thinking-mode history must pass its reasoning back")
+            .collect()
+            .await;
+        assert!(events.iter().any(|event| matches!(
+            event,
+            schema::ModelStreamEvent::TextDelta { text, .. } if text == "ok"
+        )));
+
+        let requests = server.requests.lock().unwrap();
+        let body: serde_json::Value = serde_json::from_str(&requests[0]).unwrap();
+        let assistant = |marker: &str| {
+            body["messages"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|message| {
+                    message["role"] == "assistant"
+                        && message["content"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .any(|part| part["text"].as_str() == Some(marker))
+                })
+                .unwrap_or_else(|| panic!("`{marker}` must be on the wire"))
+        };
+        assert_eq!(
+            assistant("I will read the file")["reasoning_content"],
+            serde_json::json!("read first, then answer"),
+            "the anchored turn replays the trace it was written with"
+        );
+        assert_eq!(
+            assistant("stopped")["reasoning_content"],
+            serde_json::json!(""),
+            "a turn recorded without a trace still carries the field"
+        );
+    }
+
     #[tokio::test]
     async fn responses_transport_uses_native_endpoint_and_events() {
         let sse = concat!(
@@ -3225,6 +3406,14 @@ mod tests {
         assert!(normalize_http_error(500, "boom", "m", 0)
             .to_string()
             .contains("HTTP 500"));
+    }
+
+    #[test]
+    fn normalize_http_error_classifies_vllm_input_length_limit() {
+        let body = "Request failed: Input length (262332) exceeds the configured maximum input length (262144). Set VLLM_MAX_INPUT_TOKENS to raise it.";
+        let error = normalize_http_error(400, body, "deepseek-flash", body.len());
+        assert!(error.to_string().starts_with("[CTX_LIMIT]"), "{error}");
+        assert!(error.to_string().contains(body), "{error}");
     }
 
     #[tokio::test]

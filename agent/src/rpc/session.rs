@@ -155,6 +155,11 @@ pub struct ServerSession {
     /// (TUI, CLI, an older host) gets a prompt with no choice-card section and
     /// therefore no cards.
     pub choice_cards: bool,
+    /// True once a caller explicitly selected this session's tool list via
+    /// `set_tools` / `disable_tools`. Default-tool sessions follow the global
+    /// Computer Use gate on every run; custom lists are left alone except that
+    /// the `computer` tool is still stripped whenever the gate is off.
+    pub tools_customized: bool,
     /// Whole-prompt replacement for this session (empty = use the built-in
     /// prompt). Persisted in `session_info` and fed to `build_prompt` as its
     /// `custom_prompt` on every run, for the same reason as
@@ -250,12 +255,20 @@ pub struct ServerSession {
     /// rebuilt per run, and a fresh run must judge the prompt by the provider's
     /// real size instead of the heuristic's inflated one.
     pub prompt_anchor: Arc<parking_lot::Mutex<Option<crate::compaction::PromptAnchor>>>,
+    /// Live session-local ceiling learned from a provider context rejection.
+    /// Never written to the model registry or shared by independent sessions.
+    pub session_context_ceiling: Arc<std::sync::atomic::AtomicI64>,
     /// Approval gate: holds pending approval requests and their decisions.
     pub approval_gate: ApprovalGate,
     /// Cancellation generation for direct shell RPCs, including idle sessions.
     pub shell_cancel_generation: Arc<std::sync::atomic::AtomicU64>,
     /// Permission level for tool execution: "all" | "workspace" | "none"
     pub permission_level: String,
+    /// Applications the user approved for Computer Use in this session,
+    /// keyed by bundle id (or app name when no bundle id is available). The
+    /// first mutating action against a new app asks for explicit consent even
+    /// when the global approval tier is "all".
+    pub computer_use_approved_apps: Arc<parking_lot::Mutex<std::collections::HashSet<String>>>,
     /// Sandbox + approval policy. `None` = the sandbox stays dormant and the
     /// session behaves exactly like the pre-sandbox agent (legacy boundary, no
     /// OS wrapping). Only a client that sends `set_sandbox_policy` opts in —
@@ -404,7 +417,7 @@ impl ServerSession {
             tracing::error!(session_id, "failed to configure event journal: {error:#}");
         }
         // Clone token counter Arcs and queue senders from the agent loop for lock-free access
-        let (ti, to, tcr, tcw, lpt, prompt_anchor, active_checkpoint) =
+        let (ti, to, tcr, tcw, lpt, prompt_anchor, session_context_ceiling, active_checkpoint) =
             if let Ok(loop_) = agent_loop.try_read() {
                 (
                     loop_.cumulative_input_tokens.clone(),
@@ -413,6 +426,7 @@ impl ServerSession {
                     loop_.cumulative_cache_write_tokens.clone(),
                     loop_.last_prompt_tokens.clone(),
                     loop_.prompt_anchor.clone(),
+                    loop_.session_context_ceiling.clone(),
                     loop_.active_checkpoint.clone(),
                 )
             } else {
@@ -423,6 +437,7 @@ impl ServerSession {
                     Arc::new(std::sync::atomic::AtomicI64::new(0)),
                     Arc::new(std::sync::atomic::AtomicI64::new(0)),
                     Arc::new(parking_lot::Mutex::new(None)),
+                    Arc::new(std::sync::atomic::AtomicI64::new(0)),
                     Arc::new(parking_lot::Mutex::new(None)),
                 )
             };
@@ -461,6 +476,7 @@ impl ServerSession {
             auto_retry: true,
             no_context_files: false,
             choice_cards: false,
+            tools_customized: false,
             custom_system_prompt: String::new(),
             append_system_prompt: String::new(),
             compaction_in_progress: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -494,8 +510,10 @@ impl ServerSession {
             cost_split_complete: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             last_prompt_tokens: lpt,
             prompt_anchor,
+            session_context_ceiling,
             approval_gate,
             permission_level: DEFAULT_PERMISSION_LEVEL.to_string(),
+            computer_use_approved_apps: Default::default(),
             sandbox_policy: None,
             session_rules: std::sync::Arc::new(parking_lot::Mutex::new(vec![])),
             model_registry,
@@ -1180,6 +1198,10 @@ impl ServerSession {
         // historical identity. It owns no target and therefore must resolve or
         // replace that identity from the Registry at request time.
         loop_.provider = new_provider;
+        if self.model != previous_model {
+            self.session_context_ceiling
+                .store(0, std::sync::atomic::Ordering::Relaxed);
+        }
         drop(loop_);
 
         // Persist through the same ordered queue as run appends/finalization.
@@ -1381,7 +1403,9 @@ impl ServerSession {
 
     pub fn set_tools(&mut self, tool_names: &[String]) {
         self.approval_gate.invalidate();
-        let all_tools = crate::tools::all_tools();
+        self.tools_customized = true;
+        let cua_enabled = crate::computer_use::settings_enabled();
+        let all_tools = crate::tools::all_tools_with(cua_enabled);
         let selected: Vec<_> = all_tools
             .into_iter()
             .filter(|t| tool_names.contains(&t.def.function.name))
@@ -1391,11 +1415,13 @@ impl ServerSession {
 
     pub fn disable_tools(&mut self) {
         self.approval_gate.invalidate();
+        self.tools_customized = true;
         self.agent_loop.try_write().unwrap().tools = vec![];
     }
 
     pub fn disable_builtin_tools(&mut self) {
         self.approval_gate.invalidate();
+        self.tools_customized = true;
         self.agent_loop.try_write().unwrap().tools = vec![];
     }
 

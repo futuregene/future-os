@@ -26,10 +26,10 @@ export const SETTINGS_ENTRIES: readonly SettingsEntry[] = [
   { labelKey: "appearance.title", tab: "appearance" },
   { labelKey: "theme.title", tab: "appearance" },
   { labelKey: "fontSize.title", tab: "appearance" },
-  { labelKey: "replyDetail.title", tab: "appearance" },
   // This machine's own notification, not something a reply does on every
   // client: the bell plays here and a paired phone never sees the row.
   { labelKey: "bellOnComplete.title", tab: "appearance" },
+  { labelKey: "railNav.title", tab: "appearance" },
   { labelKey: "dialog.tabs.shortcuts", tab: "shortcuts" },
   // 会话
   { labelKey: "approvalTier.title", tab: "permission" },
@@ -46,6 +46,7 @@ export const SETTINGS_ENTRIES: readonly SettingsEntry[] = [
   { labelKey: "dialog.tabs.models", tab: "models" },
   { labelKey: "autoUpgradeSkills.title", tab: "skills" },
   { labelKey: "skillRecommend.title", tab: "skills" },
+  { labelKey: "panels.title", tab: "panels" },
   // 账号
   { labelKey: "account.futureGene", tab: "account" },
   { labelKey: "account.subscription", tab: "account" },

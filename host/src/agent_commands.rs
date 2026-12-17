@@ -165,6 +165,34 @@ pub fn get_session_entries_before_command(
     }
 }
 
+pub fn get_session_entries_folded_command(
+    session_id: String,
+    before: i64,
+    user_exchange_limit: i64,
+) -> RpcCommand {
+    RpcCommand {
+        before: Some(before),
+        limit: Some(user_exchange_limit),
+        ..base_command("get_session_entries_folded", session_id)
+    }
+}
+
+pub fn get_session_exchange_entries_command(
+    session_id: String,
+    start_ordinal: i64,
+    end_ordinal: i64,
+    limit: i64,
+    fragment_offset: Option<i64>,
+) -> RpcCommand {
+    RpcCommand {
+        offset: Some(start_ordinal),
+        before: Some(end_ordinal),
+        limit: Some(limit),
+        fragment_offset,
+        ..base_command("get_session_exchange_entries", session_id)
+    }
+}
+
 pub fn new_session_command(
     session_id: String,
     cwd: String,

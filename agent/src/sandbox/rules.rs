@@ -1148,12 +1148,12 @@ mod tests {
     #[test]
     fn redirected_future_home_is_covered_by_the_builtin_overrides() {
         let _guard = crate::test_support::home_env_lock();
-        let previous = std::env::var_os(future_rpc::home::FUTURE_HOME_ENV);
         let root = tempfile::tempdir().unwrap();
         let base = paths::canonicalize_lenient(root.path());
         let user_home = base.join("user-home");
         let redirected = base.join("instance-b");
-        std::env::set_var(future_rpc::home::FUTURE_HOME_ENV, &redirected);
+        let _redirect =
+            crate::test_support::EnvVar::set(future_rpc::home::FUTURE_HOME_ENV, &redirected);
 
         let rules = RuleSet::resolve_impl(
             &base.join("workspace"),
@@ -1175,8 +1175,6 @@ mod tests {
             rules.evaluate(&user_home.join(".future/approval_rule.json"), Op::Write),
             Decision::Deny
         );
-
-        crate::test_support::restore_env(future_rpc::home::FUTURE_HOME_ENV, &previous);
     }
 
     #[cfg(windows)]
@@ -1610,6 +1608,55 @@ mod tests {
             Decision::Deny
         );
         assert_eq!(rules.sandbox_mcp_dir(), None);
+    }
+
+    /// A home that cannot hold the registry is a warning, not a panic: the
+    /// sandbox still resolves, it just gets no shared MCP runtime directory.
+    /// (Before the home redirects became RAII this arm ran only by accident —
+    /// a leaked `FUTURE_HOME` pointing at a deleted fixture made the registry
+    /// initialization fail.)
+    #[test]
+    fn a_home_that_cannot_hold_the_registry_leaves_the_sandbox_without_one() {
+        let workspace = tempfile::tempdir().unwrap();
+        let home = workspace.path().join("home-is-a-file");
+        std::fs::write(&home, b"not a directory").unwrap();
+        let mut rules =
+            RuleSet::resolve_impl(workspace.path(), None, None, SessionRules::default());
+        rules.temp_roots.clear();
+
+        rules.prepare_sandbox_mcp(&home);
+
+        assert_eq!(rules.sandbox_mcp_dir(), None);
+    }
+
+    /// Initializing the registry can succeed while the *runtime* directory
+    /// cannot be created — a file sitting where the directory belongs. The
+    /// registry is then readable but unshared, and the file is left alone.
+    #[test]
+    fn a_runtime_directory_held_by_a_file_is_not_shared() {
+        let workspace = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let runtime = super::super::sandbox_mcp_dir(home.path());
+        std::fs::create_dir_all(runtime.parent().unwrap()).unwrap();
+        std::fs::write(&runtime, b"in the way").unwrap();
+        let mut rules =
+            RuleSet::resolve_impl(workspace.path(), None, None, SessionRules::default());
+        rules.temp_roots.clear();
+        // The registry has to be reachable without overlapping a writable root,
+        // so the two directories come from different fixtures.
+        assert_ne!(
+            rules.evaluate(&home.path().join("mcp"), Op::Write),
+            Decision::Allow
+        );
+
+        rules.prepare_sandbox_mcp(home.path());
+
+        assert_eq!(rules.sandbox_mcp_dir(), None);
+        assert_eq!(
+            std::fs::read(&runtime).unwrap(),
+            b"in the way",
+            "the file that blocked the runtime directory is left untouched"
+        );
     }
 
     #[cfg(unix)]

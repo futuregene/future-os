@@ -374,4 +374,64 @@ mod tests {
             skills_line()
         );
     }
+
+    #[tokio::test]
+    async fn the_view_handles_a_timestamp_less_session_and_an_unscheduled_task() {
+        let _guard = lock_env().await;
+        let _home = EnvGuard::temp_home();
+        let (task_out, _) = Output::memory();
+        crate::commands::task::task(
+            Some("add"),
+            &args(&["--name", "manual", "--prompt", "p", "--cwd", "/tmp"]),
+            &task_out,
+        )
+        .await
+        .expect("a manual task");
+
+        let (edit_out, _) = Output::memory();
+        crate::commands::task::task(Some("edit"), &args(&["manual", "--disable"]), &edit_out)
+            .await
+            .expect("disable the only task");
+        assert_eq!(tasks_line(), "none enabled — Run `future task add`");
+
+        crate::commands::task::task(Some("edit"), &args(&["manual", "--enable"]), &edit_out)
+            .await
+            .expect("re-enable the only task");
+        assert_eq!(tasks_line(), "1 enabled, none scheduled");
+
+        let sessions = serde_json::json!({"sessions": [{"id": "s1"}]}).to_string();
+        let agent = crate::test_server::MockAgent::respond("list_sessions", &sessions);
+        let address = crate::test_server::spawn_mock(agent).await;
+        let addr = EnvGuard::set(&[("FUTURE_AGENT_GRPC_ADDR", std::ffi::OsString::from(address))]);
+        let (out, captured) = Output::memory();
+        home(&out).await;
+        let text = String::from_utf8(captured.out.lock().unwrap().clone()).unwrap();
+        assert!(text.contains("sessions:    1 total\n"), "{text}");
+        assert!(!text.contains("newest"), "{text}");
+        assert!(
+            text.contains("tasks:       1 enabled, none scheduled"),
+            "{text}"
+        );
+
+        drop(addr);
+        let _auto = EnvGuard::remove(&["FUTURE_AGENT_GRPC_ADDR"]);
+        assert_eq!(
+            crate::rpc::grpc_addr(),
+            future_rpc::transport::AUTO_ENDPOINT
+        );
+        let local = future_rpc::transport::local_endpoint_label();
+        let path = local
+            .strip_prefix("unix://")
+            .or_else(|| local.strip_prefix("npipe://"))
+            .unwrap_or(&local);
+        assert_eq!(
+            agent_endpoint(),
+            axi::tilde(std::path::Path::new(path)),
+            "the auto endpoint should render its local address"
+        );
+    }
+
+    fn args(values: &[&str]) -> Vec<String> {
+        values.iter().map(|value| (*value).to_string()).collect()
+    }
 }

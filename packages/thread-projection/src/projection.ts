@@ -2,6 +2,7 @@ import { shellResult } from "./shellResult";
 import type {
   AgentActivityItem,
   AgentMessage,
+  HistoryFold,
   MessageAttachment,
   MessageSegment,
 } from "./model";
@@ -56,6 +57,7 @@ interface ExchangeAcc {
   /** Set only from an assistant entry finalized by the Agent. */
   runId?: string;
   outcome?: SessionRunOutcome;
+  historyFold?: HistoryFold;
   /**
    * Tool activities awaiting their result entry, in call order. A `tool` result
    * entry updates the oldest one's status (the agent executes and appends
@@ -253,6 +255,23 @@ function entryTime(entry: SessionEntry): string | undefined {
 /** Preserve the actual reasoning/text/tool interleaving, including text after tools. */
 function foldAssistantEntry(acc: ExchangeAcc, entry: SessionEntry) {
   const key = entryKey(entry);
+  const fold = entry.metadata?.historyFold;
+  if (fold && typeof fold === "object") {
+    const raw = fold as Record<string, unknown>;
+    if (
+      typeof raw.startOrdinal === "number" &&
+      typeof raw.endOrdinal === "number"
+    ) {
+      acc.historyFold = {
+        startOrdinal: raw.startOrdinal,
+        endOrdinal: raw.endOrdinal,
+        toolCalls: typeof raw.toolCalls === "number" ? raw.toolCalls : 0,
+        thinking: typeof raw.thinking === "number" ? raw.thinking : 0,
+        ...(raw.failed === true ? { failed: true } : {}),
+        ...(raw.hasProcess === true ? { hasProcess: true } : {}),
+      };
+    }
+  }
   acc.assistantEntryId = key;
   acc.assistantCreatedAt = entryTime(entry);
   if (entry.usage?.outputTokens != null)
@@ -399,6 +418,7 @@ function turnFromAcc(acc: ExchangeAcc): SessionTurn | null {
         : (acc.runId ?? (outcome ? turnRunId : undefined)),
       ...(stopped ? { stopped: true } : {}),
       ...(outcome?.error ? { runError: outcome.error } : {}),
+      ...(acc.historyFold ? { historyFold: acc.historyFold } : {}),
     };
   }
   return {

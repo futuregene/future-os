@@ -127,7 +127,12 @@ fn capture(store: &SqliteStore, session: &str) -> Result<Option<Conversion>> {
         let pending:Option<String>=tx.query_row("SELECT payloads FROM legacy_conversions WHERE session_id=?1",[&key],|r|r.get(0)).optional()?;
         if pending.is_none() && format_bound(&tx,&key)?==FORMAT_VERSION {return Ok(None);}
         let busy:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM runs WHERE session_id=?1 AND status IN ('running','recovery_failed')) OR EXISTS(SELECT 1 FROM queued_run_receipts WHERE session_id=?1 AND status IN ('queued','cancel_requested','recovery_failed')) OR EXISTS(SELECT 1 FROM compaction_operations WHERE session_id=?1 AND state='started')",[&key],|r|r.get(0))?;
-        ensure!(!busy,"session is busy or requires recovery; finish accepted work before migrating history");
+        // Name what holds the gate: one refusal for three different kinds of
+        // row left an unrecoverable conversation with nothing to act on.
+        if busy {
+            let (runs,queued,compactions):(i64,i64,i64)=tx.query_row("SELECT (SELECT count(*) FROM runs WHERE session_id=?1 AND status IN ('running','recovery_failed')),(SELECT count(*) FROM queued_run_receipts WHERE session_id=?1 AND status IN ('queued','cancel_requested','recovery_failed')),(SELECT count(*) FROM compaction_operations WHERE session_id=?1 AND state='started')",[&key],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
+            bail!("session is busy or requires recovery; finish accepted work before migrating history (runs {runs}, queued prompts {queued}, unfinished compactions {compactions})");
+        }
         let conversion=if let Some(raw)=pending {
             let value:Value=serde_json::from_str(&raw)?;
             if value.is_object() {

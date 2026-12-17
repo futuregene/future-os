@@ -88,6 +88,35 @@ pub use crate::commands::probe_update_candidate_for_tests;
 #[cfg(all(feature = "gui", target_os = "macos"))]
 pub use crate::commands::confirm_update_for_tests;
 
+/// The bundle `current_exe()` names when this process runs from inside an `.app`.
+///
+/// `tests/gui_main_thread_drive` copies itself into `Foo.app/Contents/MacOS` and re-runs there
+/// for exactly this: every wrapper production reaches only through that path (`Prepared::new`,
+/// `confirm`) had no host, because a test binary lives in `target/*/deps`.
+#[cfg(all(feature = "gui", target_os = "macos"))]
+pub use crate::commands::installed_bundle_for_tests;
+
+/// [`crate::commands::prepare_installed_bundle_for_tests`]: the production preparation wrapper,
+/// which derives its target from `current_exe()`.
+#[cfg(all(feature = "gui", target_os = "macos"))]
+pub use crate::commands::prepare_installed_bundle_for_tests;
+
+/// [`crate::commands::confirm_installed_update_for_tests`]: the production confirmation
+/// wrapper, same derivation.
+#[cfg(all(feature = "gui", target_os = "macos"))]
+pub use crate::commands::confirm_installed_update_for_tests;
+
+/// [`crate::commands::capture_program_fingerprint_for_tests`]: the production program-fingerprint
+/// probe, whose tree is `current_exe()`'s bundle — `target/*/deps` from a test binary, i.e. the
+/// whole build output, which is why only an installed host can call it.
+#[cfg(all(feature = "gui", target_os = "macos"))]
+pub use crate::commands::capture_program_fingerprint_for_tests;
+
+/// [`crate::commands::prepare_and_commit_installed_for_tests`]: the platform adapters
+/// `install_app_update_inner` calls (`prepare` then `commit`), on the bundle this process is in.
+#[cfg(all(feature = "gui", target_os = "macos"))]
+pub use crate::commands::prepare_and_commit_installed_for_tests;
+
 /// How long a fixture waits for a fact about **another process**, and the seam that decides
 /// it.
 ///

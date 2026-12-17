@@ -199,12 +199,41 @@ pub async fn get_events_since(
         .map_err(|error| format!("Could not serialize get_events_since response: {error}").into())
 }
 
+/// What a `get_run_snapshot` probe settled on.
+///
+/// The distinct arms keep a caller from caching an answer that only says the
+/// Agent predates the command: a legacy Agent keeps falling back to raw replay
+/// without a probe cache entry, while an unavailable snapshot is safe to
+/// remember briefly.
+pub enum RunSnapshotProbe {
+    /// The Agent served a validated snapshot projection.
+    Snapshot(serde_json::Value),
+    /// The Agent answered that the projection cannot be served right now
+    /// (`run_snapshot_too_large` / `run_snapshot_unavailable`).
+    Unavailable,
+    /// The Agent does not implement `get_run_snapshot` (legacy).
+    Unsupported,
+}
+
 /// Optional semantic bootstrap. Only explicit legacy/size responses fall back
 /// to raw replay; transport errors and corrupt snapshots must remain failures.
 pub async fn get_run_snapshot(
     session_id: String,
     run_id: String,
 ) -> Result<Option<serde_json::Value>, crate::Error> {
+    Ok(match get_run_snapshot_probe(session_id, run_id).await? {
+        RunSnapshotProbe::Snapshot(snapshot) => Some(snapshot),
+        RunSnapshotProbe::Unavailable | RunSnapshotProbe::Unsupported => None,
+    })
+}
+
+/// [`get_run_snapshot`] with the fallback reason kept apart, so a caller can
+/// cache a genuinely unavailable snapshot without pinning a legacy Agent's
+/// unsupported answer.
+pub async fn get_run_snapshot_probe(
+    session_id: String,
+    run_id: String,
+) -> Result<RunSnapshotProbe, crate::Error> {
     let mut client = connect_agent().await?;
     let response = client
         .execute_command(future_rpc::proto::RpcCommand {
@@ -214,14 +243,16 @@ pub async fn get_run_snapshot(
         .await
         .map_err(|status| format!("get_run_snapshot failed: {status}"))?
         .into_inner();
-    if !response.success
-        && (response.error == "unknown command: get_run_snapshot"
-            || matches!(
-                response.error_code.as_str(),
-                "run_snapshot_too_large" | "run_snapshot_unavailable"
-            ))
-    {
-        return Ok(None);
+    if !response.success {
+        if response.error == "unknown command: get_run_snapshot" {
+            return Ok(RunSnapshotProbe::Unsupported);
+        }
+        if matches!(
+            response.error_code.as_str(),
+            "run_snapshot_too_large" | "run_snapshot_unavailable"
+        ) {
+            return Ok(RunSnapshotProbe::Unavailable);
+        }
     }
     let response = response.ok_or_rpc_error("get_run_snapshot returned an error")?;
     let data = future_rpc::decode::response_data(&response);
@@ -237,7 +268,7 @@ pub async fn get_run_snapshot(
     {
         return Err("get_run_snapshot returned an invalid projection".into());
     }
-    Ok(Some(data))
+    Ok(RunSnapshotProbe::Snapshot(data))
 }
 
 /// One bounded Agent page for a remote continuation with a pinned watermark.
@@ -504,6 +535,56 @@ pub async fn get_session_entries_before_with_client(
     }))
 }
 
+/// First-paint folded history: each requested user exchange as its prompt plus
+/// final answer only, with process counts for lazy expansion. Unlike the full
+/// page it carries no tool inputs/outputs, so opening a long conversation does
+/// not pay for its entire run history.
+pub async fn get_session_entries_folded(
+    session_id: String,
+    before: i64,
+    user_exchange_limit: i64,
+) -> Result<serde_json::Value, crate::Error> {
+    let mut client = connect_agent().await?;
+    super::verify_session_database(&mut client, &session_id).await?;
+    let response = client
+        .execute_command(super::get_session_entries_folded_command(
+            session_id,
+            before,
+            user_exchange_limit,
+        ))
+        .await
+        .map_err(|error| format!("folded history read failed: {error}"))?
+        .into_inner()
+        .ok_or_rpc_error("folded history read rejected")?;
+    Ok(future_rpc::decode::response_data(&response))
+}
+
+/// Lazy expansion behind a folded reply: the contiguous display entries in one
+/// exchange's ordinal range (`startOrdinal..endOrdinal`), one bounded page at a
+/// time. The client asks only when the reader opens the process row.
+pub async fn get_session_exchange_entries(
+    session_id: String,
+    start_ordinal: i64,
+    end_ordinal: i64,
+    limit: i64,
+    fragment_offset: Option<i64>,
+) -> Result<serde_json::Value, crate::Error> {
+    let mut client = connect_agent().await?;
+    let response = client
+        .execute_command(super::get_session_exchange_entries_command(
+            session_id,
+            start_ordinal,
+            end_ordinal,
+            limit,
+            fragment_offset,
+        ))
+        .await
+        .map_err(|error| format!("exchange expansion read failed: {error}"))?
+        .into_inner()
+        .ok_or_rpc_error("exchange expansion read rejected")?;
+    Ok(future_rpc::decode::response_data(&response))
+}
+
 /// Whether a session holds any record a reader can open.
 ///
 /// A task run reads this when it settles: a conversation the run opened and
@@ -733,6 +814,68 @@ pub async fn probe_windows_sandbox() -> Result<WindowsSandboxProbeResult, crate:
         .ok_or_rpc_error("Future Agent could not check Windows write protection.")?;
     serde_json::from_value(future_rpc::decode::response_data(&response))
         .map_err(|error| format!("Invalid Windows sandbox probe response: {error}").into())
+}
+
+/// Read the Computer Use setting, helper installation, and OS permission status
+/// from the Agent. A disabled setting is answered passively without launching
+/// the helper.
+pub async fn get_computer_use_status() -> Result<serde_json::Value, crate::Error> {
+    let mut client = connect_agent().await?;
+    let response = client
+        .execute_command(base_command("get_computer_use_status", String::new()))
+        .await
+        .map_err(|status| format!("get_computer_use_status failed: {status}"))?
+        .into_inner()
+        .ok_or_rpc_error("Future Agent could not read Computer Use status.")?;
+    Ok(future_rpc::decode::response_data(&response))
+}
+
+/// Persist `computerUse.enabled` in the Agent's settings and return the fresh
+/// status document.
+pub async fn set_computer_use_enabled(enabled: bool) -> Result<serde_json::Value, crate::Error> {
+    let mut client = connect_agent().await?;
+    let command = future_rpc::proto::RpcCommand {
+        enabled,
+        ..base_command("set_computer_use_enabled", String::new())
+    };
+    let response = client
+        .execute_command(command)
+        .await
+        .map_err(|status| format!("set_computer_use_enabled failed: {status}"))?
+        .into_inner()
+        .ok_or_rpc_error("Future Agent could not update the Computer Use setting.")?;
+    Ok(future_rpc::decode::response_data(&response))
+}
+
+/// Trigger the helper's macOS Screen Recording + Accessibility prompts.
+pub async fn request_computer_use_permissions() -> Result<serde_json::Value, crate::Error> {
+    let mut client = connect_agent().await?;
+    let response = client
+        .execute_command(base_command(
+            "request_computer_use_permissions",
+            String::new(),
+        ))
+        .await
+        .map_err(|status| format!("request_computer_use_permissions failed: {status}"))?
+        .into_inner()
+        .ok_or_rpc_error("Future Agent could not request Computer Use permissions.")?;
+    Ok(future_rpc::decode::response_data(&response))
+}
+
+/// Open the macOS System Settings pane for a Computer Use permission.
+pub async fn open_computer_use_settings(pane: String) -> Result<serde_json::Value, crate::Error> {
+    let mut client = connect_agent().await?;
+    let command = future_rpc::proto::RpcCommand {
+        mode: pane,
+        ..base_command("open_computer_use_settings", String::new())
+    };
+    let response = client
+        .execute_command(command)
+        .await
+        .map_err(|status| format!("open_computer_use_settings failed: {status}"))?
+        .into_inner()
+        .ok_or_rpc_error("Future Agent could not open Computer Use permission settings.")?;
+    Ok(future_rpc::decode::response_data(&response))
 }
 
 pub async fn reset_windows_sandbox() -> Result<usize, crate::Error> {

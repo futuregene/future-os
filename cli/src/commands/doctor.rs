@@ -536,7 +536,10 @@ async fn check_agent() -> CheckResult {
     }
 
     let client = RunClient::new(&grpc_addr);
-    match client.get_state(None).await {
+    // `get_agent_info` is sessionless and carries the running version; asking
+    // `get_state` without a session_id hits the dispatcher's session-resolution
+    // gate ("session not found") even though the Agent is healthy.
+    match client.get_agent_info().await {
         Ok(state) => {
             // `state.version ?? "?"`
             let version = state.get("version").and_then(Value::as_str).unwrap_or("?");
@@ -1332,6 +1335,22 @@ mod tests {
             "an issue, not a warning: {stdout}"
         );
         assert!(!stdout.contains("All checks passed."), "{stdout}");
+
+        let (out, cap) = Output::memory();
+        doctor(&["--json".to_string()], &out)
+            .await
+            .expect("a diagnosed issue is still a successful report");
+        let printed = String::from_utf8(cap.out.lock().unwrap().clone()).unwrap();
+        let report: serde_json::Value = serde_json::from_str(&printed).expect("one JSON report");
+        let sessions = report["checks"]
+            .as_array()
+            .and_then(|checks| checks.iter().find(|check| check["name"] == "Sessions"))
+            .unwrap_or_else(|| panic!("Sessions check missing: {report}"));
+        assert_eq!(sessions["status"], "issue", "{sessions}");
+        assert!(
+            report["counts"]["issue"].as_u64().unwrap_or(0) >= 1,
+            "{report}"
+        );
     }
 
     /// The other half of the lookup contract (the test above): with a lookup
@@ -1631,7 +1650,7 @@ mod tests {
         let mut agent = crate::test_server::MockAgent::default();
         agent
             .responses
-            .insert("get_state".into(), "{\"version\":\"1.2.3\"}".into());
+            .insert("get_agent_info".into(), "{\"version\":\"1.2.3\"}".into());
         agent.responses.insert(
             "list_sessions".into(),
             "{\"sessions\":[{\"id\":\"s1\"},{\"id\":\"s2\"}]}".into(),
@@ -1809,6 +1828,81 @@ mod tests {
             "stdout: {stdout}"
         );
         assert!(stdout.contains("future skills update"), "stdout: {stdout}");
+    }
+
+    /// A healthy Agent with a stored session used to make doctor's Agent
+    /// section fail: `check_agent` sent `get_state` with no `session_id` and
+    /// the dispatcher rejects an empty session id with "session not found".
+    /// The check must stay green through the sessionless `get_agent_info`
+    /// path; reverting it to the empty-session `get_state` call turns this red.
+    #[tokio::test]
+    async fn doctor_agent_section_is_ok_when_agent_runs_with_a_session() {
+        let _guard = crate::test_env::lock_env().await;
+        let dir = tempfile::tempdir().unwrap();
+        let mut agent = crate::test_server::MockAgent::default();
+        agent
+            .responses
+            .insert("get_agent_info".into(), "{\"version\":\"1.2.3\"}".into());
+        // The host is running and has a conversation.
+        agent.responses.insert(
+            "list_sessions".into(),
+            "{\"sessions\":[{\"id\":\"s1\"}]}".into(),
+        );
+        // Emulate the real dispatcher gate: session-scoped `get_state` with an
+        // empty session_id is rejected, exactly as on a live Agent.
+        agent.fail_with.insert(
+            "get_state".into(),
+            "session not found — pass a valid session_id (new_session creates one)".into(),
+        );
+        let addr = crate::test_server::spawn_mock(agent).await;
+        let _env = EnvGuard::set(&[
+            ("HOME", dir.path().as_os_str().to_owned()),
+            ("PATH", dir.path().join("empty-bin").into_os_string()),
+            ("FUTURE_AGENT_GRPC_ADDR", OsString::from(addr.clone())),
+        ]);
+
+        let (code, stdout, _) = run_doctor().await;
+        assert_eq!(code, 0);
+        let plain = strip_ansi(&stdout);
+        let agent_section = plain
+            .split("\n\n")
+            .find(|block| {
+                block.lines().next().is_some_and(|line| {
+                    line.trim().ends_with(" Agent") && line.trim().starts_with('[')
+                })
+            })
+            .unwrap_or_else(|| panic!("Agent section missing in output:\n{plain}"));
+        assert!(
+            agent_section.starts_with("[ok] Agent"),
+            "Agent section must be ok: {agent_section}"
+        );
+        assert!(
+            agent_section.contains(&format!("Connected to {addr}"))
+                && agent_section.contains("(v1.2.3)"),
+            "Agent section must report the connected version: {agent_section}"
+        );
+        assert!(
+            !plain.contains("session not found"),
+            "doctor must not print the session gate error:\n{plain}"
+        );
+    }
+
+    fn strip_ansi(text: &str) -> String {
+        let mut out = String::with_capacity(text.len());
+        let mut chars = text.chars().peekable();
+        while let Some(ch) = chars.next() {
+            if ch == '\u{1b}' && chars.peek() == Some(&'[') {
+                chars.next();
+                for next in chars.by_ref() {
+                    if next == 'm' {
+                        break;
+                    }
+                }
+                continue;
+            }
+            out.push(ch);
+        }
+        out
     }
 
     #[tokio::test]
@@ -2131,7 +2225,7 @@ mod tests {
         let mut agent = crate::test_server::MockAgent::default();
         agent
             .responses
-            .insert("get_state".into(), "{\"version\":\"1.2.3\"}".into());
+            .insert("get_agent_info".into(), "{\"version\":\"1.2.3\"}".into());
         agent
             .responses
             .insert("list_sessions".into(), "{\"sessions\":[]}".into());

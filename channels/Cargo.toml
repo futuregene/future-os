@@ -12,6 +12,7 @@ name = "future_channel"
 path = "src/lib.rs"
 
 [dependencies]
+future-http = { path = "../packages/http" }
 future-logging = { path = "../packages/logging" }
 future-rpc = { path = "../packages/rpc" }
 tonic.workspace = true
@@ -26,7 +27,6 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 sha2 = "0.10"
 sha1 = "0.10"
 aes = "0.8"
-rustls-platform-verifier = { version = "0.7", default-features = false }
 tokio-stream.workspace = true
 futures.workspace = true
 futures-util.workspace = true

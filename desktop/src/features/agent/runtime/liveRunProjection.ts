@@ -39,6 +39,34 @@ const REPAIR_OUTCOMES_MAX = 64;
  */
 const previewGiveUpReasons = new Map<string, string>();
 
+/** How long a never-seen run's unknown verdict suppresses another read. */
+const UNKNOWN_RUN_RETRY_MS = 1_000;
+
+/**
+ * Runs the agent answered "not known" for, keyed to the time of that answer.
+ * A freshly created run can be queued behind the active one and stay unknown
+ * until it starts; the verdict expires so a later tick or reload can pick it
+ * up. Bounded like the repair ledger.
+ */
+const unknownRunVerdicts = new Map<string, number>();
+
+function suppressUnknownRun(runId: string): boolean {
+  const at = unknownRunVerdicts.get(runId);
+  const now = Date.now();
+  if (at !== undefined && now - at < UNKNOWN_RUN_RETRY_MS)
+    return true;
+  unknownRunVerdicts.delete(runId);
+  unknownRunVerdicts.set(runId, now);
+  while (unknownRunVerdicts.size > REPAIR_OUTCOMES_MAX) {
+    const oldest = unknownRunVerdicts.keys().next().value;
+    /* v8 ignore next 2 -- size > MAX (>= 1) guarantees a first key exists */
+    if (oldest === undefined)
+      break;
+    unknownRunVerdicts.delete(oldest);
+  }
+  return false;
+}
+
 function markRepairOutcome(runId: string, outcome: RepairOutcome) {
   repairOutcomes.delete(runId);
   repairOutcomes.set(runId, outcome);
@@ -209,6 +237,7 @@ export function resetRunProjection(runId: string) {
   repairOutcomes.delete(runId);
   previewGiveUpReasons.delete(runId);
   previewFailureStreaks.delete(runId);
+  unknownRunVerdicts.delete(runId);
 }
 
 /**
@@ -262,6 +291,8 @@ async function projectRunForLivePreview(
   if (repairOutcomes.get(runId) === "failed")
     return null;
   const cached = liveProjectionCache.get(runId) ?? null;
+  if (!cached && unknownRunVerdicts.has(runId) && suppressUnknownRun(runId))
+    return null;
   const since = cached?.projector.lastSequence ?? -1;
   let events: Awaited<ReturnType<typeof readRunEvents>>;
   try {
@@ -277,13 +308,25 @@ async function projectRunForLivePreview(
     // claim this client is behind on a run that does not exist. An explicit
     // reset re-opens the run if it ever becomes real.
     if (isUnknownRunError(error)) {
-      markRepairOutcome(runId, "failed");
+      // A newly created run can be queued behind the one still executing; the
+      // agent answers "not known/active" until it actually starts. That is a
+      // race, not a retired run — permanently failing it kept the run's live
+      // preview empty for its whole life. Only a run whose events were already
+      // read is declared gone; a never-seen run is re-asked after a cooldown.
+      if (cached) {
+        markRepairOutcome(runId, "failed");
+      }
+      else {
+        unknownRunVerdicts.delete(runId);
+        suppressUnknownRun(runId);
+      }
       return null;
     }
     throw error;
   }
   if (!shouldApply())
     return null;
+  unknownRunVerdicts.delete(runId);
 
   // A reset (or LRU eviction) during the IPC read invalidates its cursor.
   // Never ingest that tail into a new empty projector: its prefix would be
@@ -397,59 +440,75 @@ export function streamingBubbleBase(
   // here also gives the guards below a single message to reason about.
   const current = collapseReplyDuplicates(incoming);
   // A persisted assistant message already carries this run — the run settled
-  // and the thread was reloaded; don't resurrect a synthetic bubble.
-  if (current.some(message => message.role === "assistant" && message.runId === runId && message.id !== bubbleId))
+  // and the thread was reloaded; don't resurrect a synthetic bubble. A
+  // compaction divider is a marker, not the reply, even if an older build
+  // mis-stamped it with the active run id.
+  if (current.some(message => message.role === "assistant"
+    && message.runId === runId
+    && message.id !== bubbleId
+    && !isCompactionDivider(message))) {
     return null;
+  }
+
+  const lastUserIdx = lastIndexOfRole(current, "user");
+  // The reply snapshot of this in-flight exchange — the trailing non-divider
+  // assistant after the last user message. A compaction divider appended at the
+  // end must not hide the snapshot sitting in front of it, or the snapshot
+  // would stay next to the live bubble as a duplicate answer.
+  const trailingIdx = trailingReplyIndex(current, lastUserIdx);
+  if (trailingIdx >= 0) {
+    const reply = current[trailingIdx]!;
+    // The bubble itself is already the reply; leave the list unchanged.
+    if (reply.runId === runId)
+      return current;
+    const base = current.filter(message => message.id !== reply.id || isCompactionDivider(message));
+    // Standalone dividers whose checkpoint the live bubble renders are the
+    // durable copy of a divider the bubble already draws.
+    return base.filter(message => !isSupersededCompactionDivider(message, liveCheckpoints));
+  }
 
   const lastAssistantIdx = lastIndexOfRole(current, "assistant");
   const lastAssistant = lastAssistantIdx >= 0 ? current[lastAssistantIdx] : undefined;
-  // Reaching here, no message carries `runId` (checked above) — so a runId on
-  // the last assistant always belongs to ANOTHER run. If that assistant sits
-  // in the in-flight exchange (after the last user message), its stamp can only be
-  // a misaligned leftover (e.g. persisted by an older build) and the entry is
-  // this exchange's mid-run snapshot regardless — don't let a stray runId shield
-  // it from the dedup.
-  if (lastAssistant && lastAssistant.runId !== runId) {
-    // The mid-run persisted entry belongs to the in-flight exchange only when the
-    // last user message precedes it; an assistant that appears before the last
-    // user is an earlier completed exchange.
-    const lastUserIdx = lastIndexOfRole(current, "user");
-    const sameTurn = lastUserIdx >= 0 && lastUserIdx < lastAssistantIdx;
-
-    // A mid-run snapshot for THIS in-flight exchange — the streaming bubble is
-    // authoritative: it re-projects the exchange's thinking, tool activity AND
-    // text from the run's event log, so dropping the snapshot loses nothing,
-    // even when the snapshot carries no text yet (thinking/tools-only — its
-    // `content` is empty but its segments render) or when no event has landed
-    // in the log at all (the very first reattach tick may fire before the
-    // collector persists the first chunks). A compaction divider is not a reply
-    // snapshot, so it normally stays — except when the bubble renders the same
-    // checkpoint, where keeping it would draw that divider twice.
-    if (
-      sameTurn
-      && (!isCompactionDivider(lastAssistant)
-        || isSupersededCompactionDivider(lastAssistant, liveCheckpoints))
-    ) {
-      return current.filter(message => message.id !== lastAssistant.id);
+  if (lastAssistant) {
+    if (isCompactionDivider(lastAssistant)) {
+      return isSupersededCompactionDivider(lastAssistant, liveCheckpoints)
+        ? current.filter(message => message.id !== lastAssistant.id)
+        : current;
     }
-
-    const persisted = lastAssistant.content.trim();
-    // Prefix suppression is a legacy-only heuristic (5.4E): for canonical data
-    // every settled exchange carries a runId, so the runId guard above already
-    // handles a settled-run reload racing this tick. Applying the prefix test to
-    // runId-bearing exchanges mis-kills repeated questions whose prior answer shares
-    // a head with the live text ("continue" / "yes" / deterministic output), so
-    // only fall back to it for legacy entries that carry no runId at all.
-    if (
-      !lastAssistant.runId
-      && persisted
-      && content
-      && persisted.includes(content.slice(0, 80))
-    ) {
-      return null;
+    if (lastAssistant.runId !== runId) {
+      const persisted = lastAssistant.content.trim();
+      // Prefix suppression is a legacy-only heuristic (5.4E): for canonical data
+      // every settled exchange carries a runId, so the runId guard above already
+      // handles a settled-run reload racing this tick. Applying the prefix test to
+      // runId-bearing exchanges mis-kills repeated questions whose prior answer shares
+      // a head with the live text ("continue" / "yes" / deterministic output), so
+      // only fall back to it for legacy entries that carry no runId at all.
+      if (
+        !lastAssistant.runId
+        && persisted
+        && content
+        && persisted.includes(content.slice(0, 80))
+      ) {
+        return null;
+      }
     }
   }
   return current;
+}
+
+/**
+ * Index of the trailing assistant reply in the current exchange (after the last
+ * user message), skipping compaction dividers. A standalone divider row is not
+ * the reply; treating it as one makes the live bubble replace the divider and
+ * leave the real reply snapshot behind.
+ */
+function trailingReplyIndex(messages: AgentMessage[], lastUserIdx: number): number {
+  for (let index = messages.length - 1; index > lastUserIdx; index--) {
+    const message = messages[index]!;
+    if (message.role === "assistant" && !isCompactionDivider(message))
+      return index;
+  }
+  return -1;
 }
 
 /** Index of the last message with the given role (reverse scan — no throwaway role array). */
@@ -525,14 +584,17 @@ export function ensureLiveReply(
   // A live bubble already owns this run's reply: never re-mark or duplicate it.
   if (messages.some(message => message.role === "assistant"
     && message.status === "streaming"
-    && message.runId === runId)) {
+    && message.runId === runId
+    && !isCompactionDivider(message))) {
     return messages;
   }
-  const lastAssistantIdx = lastIndexOfRole(messages, "assistant");
   const lastUserIdx = lastIndexOfRole(messages, "user");
   // Only the assistant AFTER the last user turn belongs to the in-flight
-  // exchange; an earlier one is a settled reply this run did not write.
-  if (lastAssistantIdx > lastUserIdx) {
+  // exchange; an earlier one is a settled reply this run did not write. A
+  // standalone compaction divider at the end is not a reply either: marking it
+  // streaming left the real reply `complete` (folded as settled mid-run).
+  const lastAssistantIdx = trailingReplyIndex(messages, lastUserIdx);
+  if (lastAssistantIdx >= 0) {
     const trailing = messages[lastAssistantIdx]!;
     // The trailing row can belong to ANOTHER run and still sit after the last
     // user turn — the prompt THIS run answers is not in the array yet, because a

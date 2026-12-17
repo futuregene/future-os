@@ -1,6 +1,7 @@
 //! Tools — 1:1 compatible with Go internal/tools/
 
 mod cmd_exe_rewrite;
+pub mod computer;
 pub(crate) mod shell;
 #[cfg(test)]
 use shell::execution::*;
@@ -478,9 +479,28 @@ pub fn coding_tools() -> Vec<AgentTool> {
     vec![read_tool(), write_tool(), edit_tool(), shell_tool()]
 }
 
+/// Default tools for a session. Keeping `computer_use` a parameter makes the
+/// off-path explicit: false returns exactly the historical four tools.
+pub fn coding_tools_with(computer_use: bool) -> Vec<AgentTool> {
+    let mut tools = coding_tools();
+    if computer_use {
+        tools.push(computer::computer_tool());
+    }
+    tools
+}
+
 /// All built-in tools
 pub fn all_tools() -> Vec<AgentTool> {
     vec![read_tool(), write_tool(), edit_tool(), shell_tool()]
+}
+
+/// All built-in tools available under the current feature gate.
+pub fn all_tools_with(computer_use: bool) -> Vec<AgentTool> {
+    let mut tools = all_tools();
+    if computer_use {
+        tools.push(computer::computer_tool());
+    }
+    tools
 }
 
 // ─── Tool runners (async, using tokio) ─────────────────────────────────────
@@ -988,6 +1008,13 @@ fn active_workspace() -> Result<PathBuf> {
         return Ok(workspace);
     }
     Ok(std::env::current_dir()?)
+}
+
+/// Workspace used to resolve path-taking tool arguments for concurrency
+/// conflict detection. Falls back to an empty path when the process cwd is
+/// unavailable, which simply skips conflict detection for that call.
+pub(crate) fn active_tool_workspace() -> PathBuf {
+    active_workspace().unwrap_or_default()
 }
 
 fn ensure_workspace_access(_workspace: &Path, path: &Path) -> Result<()> {
@@ -1583,9 +1610,9 @@ mod tests {
     #[test]
     fn rejects_recursive_rm_of_a_redirected_futureos_home() {
         let _guard = crate::test_support::home_env_lock();
-        let previous = std::env::var_os(future_rpc::home::FUTURE_HOME_ENV);
         let isolated = std::env::temp_dir().join("futureos-redirected-home");
-        std::env::set_var(future_rpc::home::FUTURE_HOME_ENV, &isolated);
+        let _redirect =
+            crate::test_support::EnvVar::set(future_rpc::home::FUTURE_HOME_ENV, &isolated);
 
         let path = isolated.to_string_lossy().to_string();
         assert!(reject_dangerous_command(&format!("rm -rf {path}")).is_err());
@@ -1593,8 +1620,6 @@ mod tests {
         assert!(reject_dangerous_command("rm -rf $FUTURE_HOME").is_err());
         // Deeper paths stay removable — the sandbox is the primary boundary.
         assert!(reject_dangerous_command(&format!("rm -rf {path}/agent/logs")).is_ok());
-
-        crate::test_support::restore_env(future_rpc::home::FUTURE_HOME_ENV, &previous);
     }
 
     #[test]
@@ -2610,6 +2635,37 @@ mod tests {
         let coding = coding_tools();
         let all = all_tools();
         assert_eq!(coding.len(), all.len());
+    }
+
+    #[test]
+    fn computer_tool_only_appears_when_gated_on() {
+        let off: Vec<_> = coding_tools_with(false)
+            .iter()
+            .map(|tool| tool.def.function.name.clone())
+            .collect();
+        let baseline: Vec<_> = coding_tools()
+            .iter()
+            .map(|tool| tool.def.function.name.clone())
+            .collect();
+        assert_eq!(off, baseline);
+
+        let on = coding_tools_with(true);
+        assert_eq!(on.len(), baseline.len() + 1);
+        let computer = on
+            .iter()
+            .find(|tool| tool.def.function.name == "computer")
+            .expect("computer tool present");
+        let action = &computer.def.function.parameters["properties"]["action"];
+        assert!(action["enum"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|value| value == "screenshot"));
+        assert!(computer.def.function.parameters["properties"]
+            .get("w")
+            .is_some());
+        assert_eq!(all_tools_with(false).len(), all_tools().len());
+        assert_eq!(all_tools_with(true).len(), all_tools().len() + 1);
     }
 
     // ── coverage batch: shell timeouts, truncation, edit/write errors ──────

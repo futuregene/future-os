@@ -101,16 +101,18 @@ struct ModelsJson {
     default_model: String,
     by_provider: Vec<(String, Vec<ModelRowJson>)>,
     total_models: usize,
+    catalogue_fetched_at: Option<u64>,
 }
 
 impl serde::Serialize for ModelsJson {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeMap;
-        let mut map = serializer.serialize_map(Some(4))?;
+        let mut map = serializer.serialize_map(Some(5))?;
         map.serialize_entry("providers", &self.providers)?;
         map.serialize_entry("defaultModel", &self.default_model)?;
         map.serialize_entry("models", &ProviderGroup(&self.by_provider))?;
         map.serialize_entry("totalModels", &self.total_models)?;
+        map.serialize_entry("catalogueFetchedAt", &self.catalogue_fetched_at)?;
         map.end()
     }
 }
@@ -239,6 +241,7 @@ pub async fn models(args: &[String], out: &Output) -> Result<(), String> {
             default_model,
             by_provider,
             total_models: raw_models.len(),
+            catalogue_fetched_at: data.get("catalogueFetchedAt").and_then(Value::as_u64),
         };
         // Serializing plain JSON values is infallible.
         out.log(&serde_json::to_string_pretty(&output).expect("json serializes"));
@@ -462,6 +465,39 @@ mod tests {
         assert!(stdout.starts_with("{\"error\":"), "stdout: {stdout}");
     }
 
+    #[tokio::test]
+    async fn provider_model_and_probe_are_dispatched_from_the_models_group() {
+        let _guard = crate::test_env::lock_env().await;
+        let agent = crate::test_server::MockAgent::respond(
+            "list_providers",
+            r#"{"builtin":[],"custom":[]}"#,
+        );
+        let addr = crate::test_server::spawn_mock(agent.clone()).await;
+        let _env = crate::test_env::EnvGuard::set(&[(
+            "FUTURE_AGENT_GRPC_ADDR",
+            std::ffi::OsString::from(addr),
+        )]);
+
+        let (out, cap) = Output::memory();
+        models(&["providers".to_string()], &out)
+            .await
+            .expect("providers dispatch");
+        let printed = String::from_utf8(cap.out.lock().unwrap().clone()).unwrap();
+        assert!(printed.contains("0 built-in providers"), "{printed}");
+        assert_eq!(agent.seen_of("list_providers").len(), 1);
+
+        for subcommand in ["provider", "model", "probe"] {
+            let (out, _cap) = Output::memory();
+            let error = models(&[subcommand.to_string()], &out)
+                .await
+                .expect_err("a missing operand is a usage error");
+            assert!(
+                error.contains(&format!("future models {subcommand}")),
+                "{subcommand}: {error}"
+            );
+        }
+    }
+
     /// Mock agent serving two providers' worth of models.
     async fn models_mock() -> (String, crate::test_server::MockAgent) {
         let agent = crate::test_server::MockAgent::respond(
@@ -470,7 +506,7 @@ mod tests {
                 {\"id\":\"k3\",\"label\":\"Kimi K3\",\"provider\":\"future\",\"supportsImages\":true,\"thinkingLevel\":\"default\",\"thinkingLevels\":[\"default\",\"off\",\"low\",\"high\",\"max\"],\"contextWindow\":262144},\
                 {\"id\":\"k2\",\"label\":\"Kimi K2\",\"provider\":\"future\",\"contextWindow\":131072},\
                 {\"id\":\"gpt-5\",\"label\":\"GPT-5\",\"provider\":\"openai\",\"supportsImages\":false,\"thinkingLevel\":\"default\",\"thinkingLevels\":[\"default\"],\"contextWindow\":400000}\
-            ],\"defaultModel\":\"k3\"}",
+            ],\"defaultModel\":\"k3\",\"catalogueFetchedAt\":42}",
         );
         let addr = crate::test_server::spawn_mock(agent.clone()).await;
         (addr, agent)
@@ -518,6 +554,7 @@ mod tests {
         assert_eq!(parsed["providers"], json!(["future", "openai"]));
         assert_eq!(parsed["defaultModel"], "k3");
         assert_eq!(parsed["totalModels"], 3);
+        assert_eq!(parsed["catalogueFetchedAt"], 42);
         let future_rows = parsed["models"]["future"].as_array().unwrap();
         // Sorted by id within a provider.
         assert_eq!(future_rows[0]["id"], "k2");

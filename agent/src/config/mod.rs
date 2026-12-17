@@ -63,6 +63,17 @@ fn default_max_retry_delay_ms() -> Option<i32> {
     Some(60000)
 }
 
+// ─── Computer Use ──────────────────────────────────────────────────────────
+
+/// Legacy Computer Use settings shape, retained only so old settings.json files
+/// still deserialize. The runtime gate ignores it in this build.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ComputerUseSettings {
+    #[serde(default)]
+    pub enabled: bool,
+}
+
 // ─── Main Settings ─────────────────────────────────────────────────────────
 
 /// Settings read from ~/.future/agent/settings.json
@@ -105,6 +116,12 @@ pub struct Settings {
     /// change takes effect without restarting the agent.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub default_model: String,
+    /// Legacy Computer Use setting (screen + mouse/keyboard). Parsed for
+    /// backward compatibility, but never serialized: this build hides the
+    /// feature and ignores `enabled: true` at runtime (see
+    /// `computer_use::AVAILABLE`). Saving settings therefore drops the key.
+    #[serde(default, skip_serializing)]
+    pub computer_use: Option<ComputerUseSettings>,
 }
 
 // ─── Defaults ──────────────────────────────────────────────────────────────
@@ -165,6 +182,10 @@ impl Settings {
     pub fn retry_enabled(&self) -> bool {
         self.retry.as_ref().and_then(|r| r.enabled).unwrap_or(true)
     }
+    /// Computer Use is opt-in: absent/false both mean disabled.
+    pub fn computer_use_enabled(&self) -> bool {
+        self.computer_use.as_ref().is_some_and(|c| c.enabled)
+    }
     /// Whether a reply cut off by the output limit is continued inside the run.
     /// Absent means enabled (see [`default_output_continuation`]).
     pub fn output_continuation_enabled(&self) -> bool {
@@ -218,6 +239,7 @@ impl Default for Settings {
             default_permission_level: default_permission_level(),
             default_model: String::new(),
             output_continuation: default_output_continuation(),
+            computer_use: None,
         }
     }
 }
@@ -234,6 +256,25 @@ mod tests {
         let s = Settings::default();
         assert_eq!(s.max_turns, 0);
         assert_eq!(s.default_permission_level, "all");
+        assert!(!s.computer_use_enabled());
+    }
+
+    #[test]
+    fn computer_use_legacy_setting_is_parsed_but_never_serialized() {
+        let legacy: Settings = serde_json::from_str(r#"{"computerUse":{"enabled":true}}"#).unwrap();
+        assert!(legacy.computer_use_enabled());
+        let serialized = serde_json::to_string(&legacy).unwrap();
+        assert!(!serialized.contains("computerUse"));
+
+        let saved: Settings = serde_json::from_str(&serialized).unwrap();
+        assert!(!saved.computer_use_enabled());
+
+        let explicit_off: Settings =
+            serde_json::from_str(r#"{"computerUse":{"enabled":false}}"#).unwrap();
+        assert!(!explicit_off.computer_use_enabled());
+        assert!(!serde_json::to_string(&explicit_off)
+            .unwrap()
+            .contains("computerUse"));
     }
 
     #[test]

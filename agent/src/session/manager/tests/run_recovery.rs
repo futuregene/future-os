@@ -320,7 +320,7 @@ fn a_durable_user_stop_settles_as_cancelled_on_the_next_start() {
         })
         .unwrap();
 
-    manager.reconcile_user_stops_on_start().unwrap();
+    manager.settle_abandoned_work_on_start().unwrap();
     let collect_terminals = |entries: &[SessionEntry]| -> Vec<SessionEntry> {
         entries
             .iter()
@@ -344,10 +344,118 @@ fn a_durable_user_stop_settles_as_cancelled_on_the_next_start() {
 
     // Re-running the startup pass is a no-op: the run already carries a
     // terminal that is not an interruption-by-restart.
-    manager.reconcile_user_stops_on_start().unwrap();
+    manager.settle_abandoned_work_on_start().unwrap();
     assert_eq!(
         collect_terminals(&manager.load("s-stop").unwrap().entries).len(),
         1,
         "a second startup pass must not append another terminal"
+    );
+}
+
+/// A conversation written before the canonical format existed, whose process
+/// died mid-run, leaves its `runs` row at `running`. Startup recovery only
+/// visits conversations already in the canonical format, so nothing settles
+/// that row — while the conversion admission refuses to convert history of a
+/// conversation with work in flight. Every later load therefore failed with
+/// "session is busy or requires recovery" and no restart could change it: the
+/// conversation was permanently unreadable and its (refused) conversion was
+/// retried on every access.
+#[test]
+fn a_legacy_run_left_running_by_a_dead_process_settles_on_the_next_start() {
+    let (_dir, manager) = temp_manager("legacy-crash");
+    let store = manager.storage().unwrap().clone();
+    manager
+        .seed_legacy_fixture(&Session::snapshot(
+            "s-crash".to_string(),
+            "/a".to_string(),
+            "m".to_string(),
+            String::new(),
+            String::new(),
+            Vec::new(),
+        ))
+        .unwrap();
+    store.bind_legacy_events("s-crash").unwrap();
+    store
+        .append(
+            "s-crash",
+            vec![
+                serde_json::to_value(SessionEntry::run_started("run-crash", 1)).unwrap(),
+                serde_json::to_value(SessionEntry::new_user("user", serde_json::json!("go")))
+                    .unwrap(),
+                serde_json::to_value(SessionEntry::new_assistant(
+                    serde_json::json!("partial"),
+                    Vec::new(),
+                ))
+                .unwrap(),
+            ],
+        )
+        .unwrap();
+    // The process died after the run started and before it committed anything:
+    // no stop request, no terminal, and the row still reads as in flight.
+    store
+        .db
+        .call(|db| {
+            let changed = db.execute(
+                "UPDATE runs SET status='running', completed_at_ms=NULL WHERE session_id='s-crash' AND run_id='run-crash'",
+                [],
+            )?;
+            assert_eq!(changed, 1, "the run row is created by its started marker");
+            Ok(())
+        })
+        .unwrap();
+    let before = store.entries("s-crash").unwrap();
+    assert_eq!(store.storage_format("s-crash").unwrap(), 1);
+
+    // The reported symptom, before the startup pass runs.
+    let error = manager.load("s-crash").unwrap_err().to_string();
+    assert!(
+        error.contains("busy or requires recovery"),
+        "expected the reported wedge, got: {error}"
+    );
+
+    manager.settle_abandoned_work_on_start().unwrap();
+
+    // The conversation opens, converts, and keeps every entry it had. Only the
+    // run's honest ending is added.
+    let loaded = manager.load("s-crash").unwrap();
+    assert_eq!(store.storage_format("s-crash").unwrap(), 2);
+    assert_eq!(store.entries("s-crash").unwrap().len(), before.len() + 1);
+    for entry in &before {
+        assert!(
+            loaded
+                .entries
+                .iter()
+                .any(|kept| serde_json::json!(kept.id) == entry["id"]),
+            "entry {} was dropped",
+            entry["id"]
+        );
+    }
+    let terminals = |entries: &[SessionEntry]| -> Vec<SessionEntry> {
+        entries
+            .iter()
+            .filter(|entry| {
+                entry.entry_type == ENTRY_TYPE_RUN_TERMINAL
+                    && entry
+                        .content
+                        .as_ref()
+                        .is_some_and(|content| content["run_id"] == "run-crash")
+            })
+            .cloned()
+            .collect()
+    };
+    let settled = terminals(&loaded.entries);
+    assert_eq!(settled.len(), 1, "the interrupted run is settled once");
+    let content = settled[0].content.as_ref().expect("terminal content");
+    assert_eq!(
+        content["state"],
+        crate::session::RUN_STATE_INTERRUPTED_BY_RESTART
+    );
+    assert_eq!(content["interruption_cause"], "process_restart");
+
+    // A second start settles nothing twice.
+    manager.settle_abandoned_work_on_start().unwrap();
+    assert_eq!(
+        terminals(&manager.load("s-crash").unwrap().entries).len(),
+        1
     );
 }

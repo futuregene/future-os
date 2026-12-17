@@ -686,6 +686,39 @@ mod tests {
         // prepending a directory that holds nothing.
         let bare = tempfile::TempDir::new().expect("temp dir");
         assert!(cli_dir_beside(&bare.path().join("FutureOS")).is_none());
+
+        // One layer up, where it matters: the child environment prepends that
+        // directory to its PATH. `apply_environment` asks the *running*
+        // executable, so the case is staged beside the test binary itself — the
+        // file is planted only if it is not already there, and removed again.
+        let running = std::env::current_exe().expect("test binary");
+        let beside = running.parent().expect("a parent directory").to_path_buf();
+        let planted = beside.join(if cfg!(windows) {
+            "future.exe"
+        } else {
+            "future"
+        });
+        let created = !planted.exists();
+        if created {
+            std::fs::write(&planted, b"#!/bin/sh\n").expect("plant the bundled CLI");
+        }
+        let mut command = CommandBuilder::new("echo");
+        apply_environment(&mut command).expect("environment");
+        if created {
+            std::fs::remove_file(&planted).expect("clear the planted CLI");
+        }
+        let path = command
+            .get_env("PATH")
+            .expect("the child PATH")
+            .to_string_lossy()
+            .into_owned();
+        let first = std::env::split_paths(&path)
+            .next()
+            .expect("a first PATH entry");
+        assert_eq!(
+            first, beside,
+            "the directory holding the bundled CLI leads the child's PATH"
+        );
     }
 
     /// The cursor query is answered by writing the reply to the child's stdin,

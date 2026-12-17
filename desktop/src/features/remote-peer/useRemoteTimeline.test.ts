@@ -97,7 +97,7 @@ describe("useRemoteTimeline", () => {
     expect(hook.current.entries[1]!.blocks[0]).toEqual({ kind: "text", text: "hi there" });
     expect(requestMock).toHaveBeenCalledWith(
       "desktop_a",
-      expect.objectContaining({ type: "get_session_entries", sessionId: "sess_1" }),
+      expect.objectContaining({ type: "get_session_entries_folded", sessionId: "sess_1" }),
       "sess_1",
     );
     hook.unmount();
@@ -378,7 +378,7 @@ describe("useRemoteTimeline", () => {
     // down is only there) …
     expect(requestMock).toHaveBeenCalledWith(
       "desktop_a",
-      expect.objectContaining({ type: "get_session_entries" }),
+      expect.objectContaining({ type: "get_session_entries_folded" }),
       "sess_1",
     );
     // … and so is the run in flight, from its beginning: its prefix was never
@@ -429,7 +429,7 @@ describe("useRemoteTimeline", () => {
       (command as { type?: string }).type === "get_events_since")).toHaveLength(1);
     expect(requestMock).toHaveBeenCalledWith(
       "desktop_a",
-      expect.objectContaining({ type: "get_session_entries" }),
+      expect.objectContaining({ type: "get_session_entries_folded" }),
       "sess_1",
     );
     hook.unmount();
@@ -1254,6 +1254,38 @@ describe("useRemoteTimeline live reply", () => {
     expect(hook.current.liveReplies).toHaveLength(1);
     expect(hook.current.liveReplies[0]!.message.content).toBe("the answer");
     expect(hook.current.liveReplies[0]!.message.status).toBe("complete");
+    hook.unmount();
+  });
+
+  /**
+   * A bounded first paint whose lean window was trimmed away entirely is still
+   * a read: its raw count proves coverage to the watermark, so the cursor moves
+   * there and the host's trimmed push lane is recognized.
+   */
+  it("advances past an empty bounded first paint and treats later pushes as trimmed", async () => {
+    stateReply = { activeRun: { runId } };
+    const reads: Array<Record<string, unknown>> = [];
+    requestMock.mockImplementation(async (_desktop: string, command: { type?: string } & Record<string, unknown>) => {
+      if (command?.type === "get_events_since") {
+        reads.push(command);
+        return { events: [], watermark: 100, startIdx: 90, rawEvents: 11 };
+      }
+      return page([entry("e1", "user", "hello host")]);
+    });
+    const hook = renderHook(() => useRemoteTimeline("desktop_a", "sess_1", true));
+    await settle();
+    expect(reads).toHaveLength(1);
+
+    event("text_chunk", { text: "tail" }, 101);
+    await settle();
+    event("text_chunk", { text: " more" }, 105);
+    await settle();
+
+    expect(hook.current.liveReplies[0]!.message.content).toBe("tail more");
+    // The first push asks to rebuild the missing prefix once; the jump from 101
+    // to 105 is then the lean lane omitting families, not loss, so there is no
+    // gap read from 101.
+    expect(reads.map(read => read.sinceIdx)).toEqual([-1, -1]);
     hook.unmount();
   });
 
@@ -2126,7 +2158,7 @@ describe("useRemoteTimeline stale answers", () => {
     requestMock.mockImplementation(async (_desktop: string, command: { type?: string }) => {
       if (command?.type === "get_event_content_range")
         throw new Error("content_read_failed");
-      if (command?.type === "get_session_entries") {
+      if (command?.type === "get_session_entries" || command?.type === "get_session_entries_folded") {
         historyReads.push(1);
         return page([entry("e1", "user", "hello")]);
       }

@@ -94,11 +94,9 @@ impl CompatibilityRequirements {
     pub fn for_endpoint(configured: &str, version: &str) -> Self {
         Self {
             version: version.to_owned(),
-            expected_home: matches!(
-                transport::connection_plan(Some(configured))[0],
-                transport::AgentEndpoint::Local
-            )
-            .then(crate::home::future_home),
+            expected_home: transport::explicit_tcp_addr(Some(configured))
+                .is_none()
+                .then(crate::home::future_home),
         }
     }
 }
@@ -131,7 +129,10 @@ impl fmt::Display for ConnectionError {
             ),
             Self::Incompatible { reason, .. } => write!(
                 f,
-                "Incompatible Future Agent: {reason}; local startup is forbidden"
+                "Incompatible Future Agent: {reason}; local startup is forbidden. \
+                 Restart the running Agent and retry: `future init --restart-agent` \
+                 restarts a local Agent, or restart `future host` / the FutureOS app \
+                 (for a remote Agent, restart it on its host)"
             ),
             Self::InstanceChanged => f.write_str(
                 "Agent instance changed; reconnect and verify readiness before sending commands",
@@ -364,6 +365,17 @@ fn connection_status(error: ConnectionError) -> tonic::Status {
     }
 }
 
+/// Whether `configured` names an endpoint on this machine: automatic discovery
+/// (local IPC or advertised loopback) or an explicit loopback TCP address.
+/// A non-loopback endpoint belongs to another host and is never restarted here.
+pub fn is_local_endpoint(configured: &str) -> bool {
+    match transport::explicit_tcp_addr(Some(configured)) {
+        None => true,
+        Some(addr) => transport::parse_bind_addr(addr.strip_prefix("http://").unwrap_or(addr))
+            .is_ok_and(|addr| addr.ip().is_loopback()),
+    }
+}
+
 pub async fn connect_verified(
     configured: &str,
     version: &str,
@@ -580,11 +592,8 @@ fn select_from(
     match verified {
         Ok(client) => Ok(AgentSelection::External(Box::new(client))),
         Err(ConnectionError::Transport(error)) => {
-            let endpoint = match (
-                transport::connection_plan(Some(configured))[0].clone(),
-                bind,
-            ) {
-                (transport::AgentEndpoint::Local, _) => {
+            let endpoint = match (transport::explicit_tcp_addr(Some(configured)), bind) {
+                (None, _) => {
                     if bind == BindPermission::Serve {
                         return Err(ConnectionError::StartupBlocked(
                             "serving the Agent needs an explicit TCP address, not automatic discovery"
@@ -593,13 +602,13 @@ fn select_from(
                     }
                     PermitEndpoint::Local(transport::local_endpoint_label())
                 }
-                (transport::AgentEndpoint::Tcp(_), BindPermission::AttachOnly) => {
+                (Some(_), BindPermission::AttachOnly) => {
                     return Err(ConnectionError::StartupBlocked(format!(
                         "configured external endpoint is unavailable: {error}; no local fallback"
                     )));
                 }
-                (transport::AgentEndpoint::Tcp(addr), BindPermission::Serve) => {
-                    let bound = transport::parse_bind_addr(&addr)
+                (Some(addr), BindPermission::Serve) => {
+                    let bound = transport::parse_bind_addr(addr)
                         .map_err(|error| ConnectionError::StartupBlocked(error.to_string()))?;
                     if !bound.ip().is_loopback() {
                         return Err(ConnectionError::StartupBlocked(format!(

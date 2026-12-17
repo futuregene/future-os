@@ -1048,6 +1048,42 @@ describe("streamingBubbleBase", () => {
     const base = streamingBubbleBase([user("u1"), reply], RUN, BUBBLE, "live", new Set(["cp_1"]));
     expect(base?.some(m => m.id === "a-partial")).toBe(false);
   });
+
+  it("drops the exchange snapshot even when a compaction divider trails it", () => {
+    // A mid-turn compaction signal appended as its own row at the very end must
+    // not hide the reply snapshot in front of it: the live bubble owns the
+    // reply, and keeping the snapshot next to it duplicates the answer.
+    const snapshot = assistant("a-partial", { content: "so far", inFlightRunId: RUN });
+    const divider = assistant("compaction_cp_1", {
+      content: "",
+      segments: [{ id: "s", kind: "compaction", checkpointId: "cp_1", tokensBefore: 213_018, tokensAfter: 124_246 }],
+    });
+    const base = streamingBubbleBase([user("u1"), snapshot, divider], RUN, BUBBLE, "live", new Set(["cp_1"]));
+    expect(base?.some(m => m.id === "a-partial")).toBe(false);
+    expect(base?.some(m => m.id === "compaction_cp_1")).toBe(false);
+  });
+
+  it("keeps an unrelated trailing divider while dropping the reply snapshot behind it", () => {
+    const snapshot = assistant("a-partial", { content: "so far" });
+    const divider = assistant("compaction_old", {
+      content: "",
+      segments: [{ id: "s", kind: "compaction", checkpointId: "cp_old" }],
+    });
+    const base = streamingBubbleBase([user("u1"), snapshot, divider], RUN, BUBBLE, "live", new Set(["cp_1"]));
+    expect(base?.map(m => m.id)).toEqual(["u1", "compaction_old"]);
+  });
+
+  it("ignores a compaction divider that wrongly carried the active run id", () => {
+    const divider = assistant("compaction_cp_1", {
+      content: "",
+      runId: RUN,
+      status: "streaming",
+      segments: [{ id: "s", kind: "compaction", checkpointId: "cp_1" }],
+    });
+    const base = streamingBubbleBase([user("u1"), divider], RUN, BUBBLE, "live", new Set(["cp_1"]));
+    expect(base).not.toBeNull();
+    expect(base?.some(m => m.id === "compaction_cp_1")).toBe(false);
+  });
 });
 
 describe("mergeStreamingPreview", () => {
@@ -1110,6 +1146,31 @@ describe("mergeStreamingPreview", () => {
     expect(
       result.flatMap(message => message.segments ?? []).filter(segment => segment.kind === "compaction"),
     ).toHaveLength(1);
+  });
+
+  it("recovers a reply frozen behind a mid-turn compaction divider", () => {
+    // Reproduces the reported frozen frame: a mid-turn divider appended at the
+    // end was wrongly marked streaming with the active run id, leaving the real
+    // reply `complete` (folded) and making the live-bubble guard reject every
+    // tick because the divider carried the run id. The next live preview must
+    // replace the snapshot and divider with the streaming reply.
+    const snapshot = assistant("a1", { content: "so far", inFlightRunId: "r1", status: "complete" });
+    const divider = assistant("compaction_cp_1", {
+      content: "",
+      runId: "r1",
+      status: "streaming",
+      segments: [{ id: "s", kind: "compaction", checkpointId: "cp_1" }],
+    });
+    const preview = assistant("stream_r1", {
+      content: "live text",
+      runId: "r1",
+      status: "streaming",
+    });
+
+    const result = mergeStreamingPreview([user("u1"), snapshot, divider], preview);
+
+    expect(result.map(message => message.id)).toEqual(["u1", "compaction_cp_1", "stream_r1"]);
+    expect(result[2]).toMatchObject({ status: "streaming", runId: "r1", content: "live text" });
   });
 });
 
@@ -1325,5 +1386,35 @@ describe("ensureLiveReply", () => {
     expect(result[1]).toMatchObject({ status: "streaming", stopped: false });
     expect(result[1]!.terminationNotice).toBeUndefined();
     expect(result[1]!.terminationTitle).toBeUndefined();
+  });
+
+  it("re-marks the reply snapshot, not a trailing compaction divider, as streaming", () => {
+    // A compaction signal arriving as its own trailing row used to capture
+    // `lastAssistantIdx`: the divider was marked streaming (it still rendered as
+    // a divider) while the real reply stayed `complete`, folding the reply as a
+    // settled answer mid-run with no generating dot or stop button.
+    const snapshot = assistant("a1", { inFlightRunId: "r1", content: "so far" });
+    const divider = assistant("compaction_cp_1", {
+      content: "",
+      segments: [{ id: "s", kind: "compaction", checkpointId: "cp_1" }],
+    });
+    const result = ensureLiveReply([user("u1"), snapshot, divider], "r1", 5_000);
+
+    expect(result).toHaveLength(3);
+    expect(result[1]).toMatchObject({ id: "a1", status: "streaming", runId: "r1" });
+    expect(result[2]).toBe(divider);
+    expect(result[2]!.status).toBe("complete");
+  });
+
+  it("opens a live bubble instead of marking a lone compaction divider streaming", () => {
+    const divider = assistant("compaction_cp_1", {
+      content: "",
+      segments: [{ id: "s", kind: "compaction", checkpointId: "cp_1" }],
+    });
+    const result = ensureLiveReply([user("u1"), divider], "r1", 5_000);
+
+    expect(result.map(message => message.id)).toEqual(["u1", "compaction_cp_1", "stream_r1"]);
+    expect(result[1]!.status).toBe("complete");
+    expect(result[2]).toMatchObject({ status: "streaming", runId: "r1" });
   });
 });

@@ -25,6 +25,7 @@ const KIND_I18N: Record<string, { title: string }> = {
   outside_workspace_write: { title: "approval.outsideWriteTitle" },
   sandbox_escalation: { title: "approval.escalationTitle" },
   shell_command: { title: "approval.shellTitle" },
+  computer_use: { title: "approval.computerUseTitle" },
 };
 
 interface ApprovalPromptProps {

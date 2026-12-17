@@ -1,3 +1,4 @@
+import type { MessageAttachment } from "@future-os/thread-projection";
 import type { ChoiceAnswer, ChoiceCardQuestion } from "../../features/agent/composer/choiceAnswer";
 import type { ApprovalChipTier } from "../../features/agent/composer/ComposerControls";
 import type { PaletteCommand, PaletteTarget } from "../../features/palette/paletteItems";
@@ -26,6 +27,9 @@ import { useShortcutDispatcher } from "../../features/keyboard/useDispatcher";
 import { ChoiceCardsProvider } from "../../features/markdown/ChoiceCardsContext";
 import { CommandPalette } from "../../features/palette/CommandPalette";
 import { ShortcutCheatSheet } from "../../features/palette/ShortcutCheatSheet";
+import { ensurePanelWorkspace, panelThreadContext, warmPanels } from "../../features/panels/panelsClient";
+import { usePanels } from "../../features/panels/usePanels";
+import { usePanelsSetup } from "../../features/panels/usePanelsSetup";
 import { DeviceChoiceDialog } from "../../features/remote-peer/DeviceChoiceDialog";
 import { PeerIconGlyph } from "../../features/remote-peer/PeerIconGlyph";
 import { peerBadgeText } from "../../features/remote-peer/peerIcons";
@@ -58,7 +62,7 @@ import { TerminalToggleButton } from "../../features/terminal/TerminalToggleButt
 import { useTerminalPanel } from "../../features/terminal/useTerminalPanel";
 import { exitNativeFullscreen } from "../../features/vibe/fullscreen";
 import { VibeStage } from "../../features/vibe/VibeStage";
-import { applyThreadApprovalTier, callableModelOptions, defaultAgentModelId, defaultModelOption, modelKey, modelOption, readLastUsedModel, resolveInitialModelId } from "../../integrations/agent/agentClient";
+import { applyThreadApprovalTier, callableModelOptions, defaultAgentModelId, defaultModelOption, modelKey, modelOption, modelThinkingLevel, readLastUsedModel, resolveInitialModelId } from "../../integrations/agent/agentClient";
 import { installAgentEventListener, revalidateAgentState } from "../../integrations/agent/agentStateCache";
 import { getFutureEnvironment } from "../../integrations/agent/providers";
 import { refreshSkills } from "../../integrations/skills/skillsClient";
@@ -68,6 +72,7 @@ import {
   archiveWorkspace,
   createWorkspace,
   listActiveThreads,
+  listThreads,
   markThreadOpened,
   pinThread,
   pinWorkspace,
@@ -133,6 +138,7 @@ export type { AgentConnectionState } from "./hooks/useAgentConnection";
 const SkillsView = lazy(async () => ({ default: (await import("../../features/skills/SkillsView")).SkillsView }));
 const TasksView = lazy(async () => ({ default: (await import("../../features/tasks/TasksView")).TasksView }));
 const RemoteHubView = lazy(async () => ({ default: (await import("../../features/remote/RemoteHubView")).RemoteHubView }));
+const PanelsView = lazy(async () => ({ default: (await import("../../features/panels/PanelsView")).PanelsView }));
 const SettingsDialog = lazy(async () => ({ default: (await import("../../features/settings/SettingsDialog")).SettingsDialog }));
 
 interface WorkspaceCreateRequest {
@@ -186,6 +192,12 @@ function ReadyAppShell({
   const { t: tAgent } = useTranslation("agent");
   const [section, setSection] = useState<ActivitySection>("chat");
   const [centerMode, setCenterMode] = useState<"thread" | "new-chat">("thread");
+  /**
+   * Whether the panels view has ever been on screen. Once it has, it stays
+   * mounted (hidden) behind every other section, so the panels opened in it —
+   * and their page state — survive a trip to chat and back.
+   */
+  const [panelsMounted, setPanelsMounted] = useState(false);
   /** The first-archive coachmark is on screen (one archive per installation). */
   const [archiveGuideVisible, setArchiveGuideVisible] = useState(false);
   /** The archive entry is pulsing: the row just left, and this says where it went. */
@@ -361,6 +373,47 @@ function ReadyAppShell({
     status: futureSessionStatus,
   } = useFutureAccount(initialAuth);
   const { appSettings, appSettingsReady, changeSettings } = useAppSettings(futureSessionStatus);
+  const { t: tPanels } = useTranslation("panels");
+  // The rail's panel entry follows the settings switch, and while panels are
+  // off the shell does not poll the directory at all. The poll also pauses
+  // while the panels view is not on screen: nothing visible can change.
+  const panelsActive = section === "panels" && centerMode !== "new-chat";
+  const panels = usePanels(appSettings.panelsEnabled, panelsActive);
+
+  useEffect(() => {
+    if (section === "panels")
+      setPanelsMounted(true);
+  }, [section]);
+
+  // Booting the panel host (Node + handshake) costs ~130 ms on the click path.
+  // Start it when the panels view is first entered and panels are enabled, so
+  // the first card opens without paying for it; failures surface on open.
+  const panelsWarmedRef = useRef(false);
+  useEffect(() => {
+    if (!appSettings.panelsEnabled || section !== "panels" || panelsWarmedRef.current)
+      return;
+    panelsWarmedRef.current = true;
+    void warmPanels();
+  }, [appSettings.panelsEnabled, section]);
+  // Turning the switch on installs the skill and starter panels; with no
+  // TypeScript runtime the setup conversation is the next step, not an error
+  // dialog the user has to decode first.
+  const startPanelsRuntimeSetup = () => {
+    setSettingsOpen(false);
+    return handleStartCoachConversation(tPanels("runtime.setupPrompt"));
+  };
+  const panelsSetup = usePanelsSetup({
+    enabled: appSettings.panelsEnabled,
+    ready: appSettingsReady,
+    onApplied: () => panels.reload(),
+    onNeedsRuntime: startPanelsRuntimeSetup,
+  });
+  // Panels off: the surface is gone, so a shell parked on it has to leave
+  // rather than render a list nobody can open.
+  useEffect(() => {
+    if (!appSettings.panelsEnabled && section === "panels")
+      setSection("chat");
+  }, [appSettings.panelsEnabled, section]);
   // Startup defaults must never briefly expose commercial entries before the
   // persisted community preference has arrived.
   const communityEdition = !appSettingsReady || appSettings.communityEdition;
@@ -811,6 +864,7 @@ function ReadyAppShell({
   const {
     pendingPrompt,
     startNewConversation,
+    stagePromptForThread,
     consumePendingPrompt,
   } = useNewConversation({
     refreshStore,
@@ -878,7 +932,10 @@ function ReadyAppShell({
       // Tasks are their own two-pane view (list + detail); the context panel
       // beside them would describe whichever conversation happened to be active
       // before, which is not what the tasks view is about.
-      || section === "tasks";
+      || section === "tasks"
+      // The panels page is a surface of its own; the context panel would
+      // describe whichever conversation was last active.
+      || section === "panels";
 
   /** The paired machine this conversation is on, for its own label and capabilities. */
   const activeRemotePeer = activeRemote
@@ -1204,6 +1261,74 @@ function ReadyAppShell({
   function handleTrySkill(skillName: string) {
     saveComposerDraft("new", { text: `/${skillName} ` });
     handleOpenNewChat();
+  }
+
+  // Panels page 「创建面板」: open the new-chat composer with the request
+  // prefilled so the agent (with the panel skill) can take it from there —
+  // same hand-off the Skills page uses.
+  function handleCreatePanel() {
+    saveComposerDraft("new", { text: tPanels("createPrompt") });
+    handleOpenNewChat();
+  }
+
+  // Panels page in-page modification composer: a panel's directory is its
+  // workspace (a Git repo) and its conversation lives in it. Reuse that
+  // conversation unless its context has grown too long — then open a fresh one
+  // in the same workspace. New conversations start on the default model chosen
+  // in Settings (or the platform/agent default when none is chosen).
+  async function handleSendPanelModify(panelId: string, content: string, attachments?: MessageAttachment[]) {
+    let prepared: { workspace: StoredWorkspace; reusable: StoredThread | null } | null = null;
+    try {
+      const workspace = await ensurePanelWorkspace(panelId);
+      const candidates = (await listThreads())
+        .filter(thread =>
+          thread.workspaceId === workspace.id
+          && thread.status === "active"
+          && !thread.archivedAt,
+        )
+        .sort((left, right) =>
+          (right.lastMessageAt ?? right.updatedAt ?? right.createdAt)
+          - (left.lastMessageAt ?? left.updatedAt ?? left.createdAt),
+        );
+      const latest = candidates[0];
+      const context = latest ? await panelThreadContext(latest.id) : null;
+      prepared = { workspace, reusable: latest && context && !context.tooLong ? latest : null };
+    }
+    catch (error) {
+      emitFutureEvent("toast", {
+        message: tPanels("modifyFailed", { error: errorMessage(error) }),
+        tone: "error",
+      });
+      return;
+    }
+    if (prepared.reusable) {
+      handleSelectThread(prepared.reusable);
+      stagePromptForThread(prepared.reusable.id, content, attachments);
+      return;
+    }
+    const modelId = (defaultModel ? modelKey(defaultModel) : "")
+      || selectedModelId
+      || defaultAgentModelId;
+    const thinkingLevel = modelId === selectedModelId
+      ? selectedThinkingLevel
+      : modelThinkingLevel(modelId, visibleModelOptions);
+    try {
+      await startNewConversation({
+        content,
+        ...(attachments && attachments.length > 0 ? { attachments } : {}),
+        mode: "workspace",
+        workspace: {
+          id: prepared.workspace.id,
+          label: prepared.workspace.name,
+          path: prepared.workspace.path,
+        },
+        modelId,
+        thinkingLevel,
+      });
+    }
+    catch {
+      // startNewConversation already reported the failure.
+    }
   }
 
   /**
@@ -1906,17 +2031,19 @@ function ReadyAppShell({
    * Ask `desktopId` to let this computer drive it, then re-read the machine.
    *
    * One command, two places that send it: the device picker's row and the notice
-   * in a conversation the machine no longer serves. The re-read is not
-   * decoration — the host's own `control` push gets there a poll later at the
-   * latest, but the button that asked sits under a list or a composer that has to
-   * come back the moment the pointer moves, not on the next tick.
+   * in a conversation the machine no longer serves. The re-read starts here so
+   * the list and composer do not wait for the next poll, but it is not awaited:
+   * it reads every connected host's catalogue, each read retried up to three
+   * command timeouts, and the takeover itself has already answered. Holding the
+   * caller's pending state on that would leave the button that asked looking
+   * stuck long after control moved.
    *
    * A refusal is the caller's to report: the host went away, or another device
    * moved first, and neither is this function's to assume.
    */
   async function takeOverRemotePeer(desktopId: string) {
     await takeoverRemotePeer(desktopId);
-    await refreshRemotePeers();
+    void refreshRemotePeers();
   }
 
   // ---- Keyboard shortcuts ---------------------------------------------
@@ -1941,6 +2068,29 @@ function ReadyAppShell({
       setVibeOpen(true);
   }, shortcutsLive);
   useCommand("panel.left", handleToggleLeftPanel, shortcutsLive);
+
+  // Stable entry points for the memoised panels view. The shell re-renders on
+  // every streamed chunk and unrelated state change; passing freshly created
+  // closures would defeat `memo(PanelsView)` and reconcile the kept-alive panel
+  // frames on each of those renders. The refs always point at the latest
+  // closures, so behaviour is identical.
+  const panelActionsRef = useRef({
+    create: handleCreatePanel,
+    modify: handleSendPanelModify,
+    toggle: handleToggleLeftPanel,
+  });
+  panelActionsRef.current = {
+    create: handleCreatePanel,
+    modify: handleSendPanelModify,
+    toggle: handleToggleLeftPanel,
+  };
+  const handleCreatePanelAction = useCallback(() => panelActionsRef.current.create(), []);
+  const handleSendPanelModifyAction = useCallback(
+    (panelId: string, content: string, attachments?: MessageAttachment[]) =>
+      panelActionsRef.current.modify(panelId, content, attachments),
+    [],
+  );
+  const handleToggleLeftPanelAction = useCallback(() => panelActionsRef.current.toggle(), []);
   useCommand("panel.right", handleToggleRightPanel, shortcutsLive && !hideRightPanel);
   useCommand("settings.open", () => {
     setSettingsTab("appearance");
@@ -2039,6 +2189,7 @@ function ReadyAppShell({
   const activityRailProps = {
     active: section,
     activeThreadId,
+    panelsEnabled: appSettings.panelsEnabled,
     remotePeers,
     remoteCatalogs,
     remoteSessionsRemaining,
@@ -2370,239 +2521,265 @@ function ReadyAppShell({
                               subscriptionActive={subscriptionActive}
                             />
                           )
-                        : section === "skill"
-                          ? (
-                              <Suspense fallback={null}>
-                                <SkillsView leftPanelExpanded={showLeftPanel} onToggleLeftPanel={handleToggleLeftPanel} onStartCoachConversation={handleStartCoachConversation} onTrySkill={handleTrySkill} />
-                              </Suspense>
-                            )
-                          : section === "tasks"
+                        : section === "panels"
+                          ? null
+                          : section === "skill"
                             ? (
                                 <Suspense fallback={null}>
-                                  <TasksView
-                                    leftPanelExpanded={showLeftPanel}
-                                    modelOptions={visibleModelOptions}
-                                    onOpenThread={handleOpenTaskThread}
-                                    onToggleLeftPanel={handleToggleLeftPanel}
-                                  />
+                                  <SkillsView leftPanelExpanded={showLeftPanel} onToggleLeftPanel={handleToggleLeftPanel} onStartCoachConversation={handleStartCoachConversation} onTrySkill={handleTrySkill} />
                                 </Suspense>
                               )
-                            : section === "remote"
+                            : section === "tasks"
                               ? (
                                   <Suspense fallback={null}>
-                                    <RemoteHubView
+                                    <TasksView
                                       leftPanelExpanded={showLeftPanel}
-                                      onOpenRemoteSession={openRemoteSession}
-                                      onReconnectRemoteAll={reconnectRemotePeers}
-                                      onRefreshLabels={refreshRemotePeerLabels}
-                                      onRefreshPeers={refreshRemotePeers}
-                                      onRefreshRemote={refreshRemote}
+                                      modelOptions={visibleModelOptions}
+                                      onOpenThread={handleOpenTaskThread}
                                       onToggleLeftPanel={handleToggleLeftPanel}
-                                      peers={remotePeers}
-                                      peersError={remotePeersError}
-                                      peersLoading={remotePeersLoading}
-                                      remoteStatus={remoteStatus}
                                     />
                                   </Suspense>
                                 )
-                              : section === "chat" && activeRemote
+                              : section === "remote"
                                 ? (
-                                    <RemoteConversationView
+                                    <Suspense fallback={null}>
+                                      <RemoteHubView
+                                        leftPanelExpanded={showLeftPanel}
+                                        onOpenRemoteSession={openRemoteSession}
+                                        onReconnectRemoteAll={reconnectRemotePeers}
+                                        onRefreshLabels={refreshRemotePeerLabels}
+                                        onRefreshPeers={refreshRemotePeers}
+                                        onRefreshRemote={refreshRemote}
+                                        onToggleLeftPanel={handleToggleLeftPanel}
+                                        peers={remotePeers}
+                                        peersError={remotePeersError}
+                                        peersLoading={remotePeersLoading}
+                                        remoteStatus={remoteStatus}
+                                      />
+                                    </Suspense>
+                                  )
+                                : section === "chat" && activeRemote
+                                  ? (
+                                      <RemoteConversationView
                                       // One instance per remote conversation: switching
                                       // conversations remounts, so a conversation's
                                       // transcript, its viewport (where the reader had
                                       // scrolled to) and its in-flight reads can never
                                       // bleed into another. The hook resets on the same
                                       // key for the frames that reuse this view in place.
-                                      key={`${activeRemote.desktopId}:${activeRemote.sessionId}`}
-                                      approvals={remoteApprovals.approvals}
-                                      approvalErrors={remoteApprovals.errors}
-                                      approvalPending={remoteApprovals.pending}
-                                      choiceCards={remoteChoiceCards}
-                                      choiceSelectedIds={remoteChoice?.selectedIds}
-                                      desktopId={activeRemote.desktopId}
-                                      onChoiceDismiss={handleRemoteChoiceDismiss}
-                                      onChoiceSelect={handleRemoteChoiceSelect}
-                                      composer={(
-                                      // The composer and, for a draft, the row that
-                                      // decides where the conversation will live. One
-                                      // card, as on this app's own new-conversation
-                                      // screen: the footer belongs to the box it sits
-                                      // under, so the two are wrapped together and the
-                                      // box's bottom corners are handed to the footer.
-                                        <div className="pointer-events-auto mx-auto w-full max-w-3xl">
-                                          <RemoteComposer
-                                            key={`remote-composer:${activeRemote.desktopId}:${activeRemote.sessionId}`}
-                                            ref={remoteComposerRef}
-                                            onChoiceChange={setRemoteChoice}
-                                            archived={activeRemoteArchived}
-                                            canCompact={remoteTimeline.canCompact}
-                                            // The conversation frame places the composer: the
-                                            // band over the transcript's foot, at the same
-                                            // width the local composer is given.
-                                            className={remoteDraft ? "w-full rounded-b-none" : "w-full"}
-                                            conversations={remoteConversations}
-                                            desktopId={activeRemote.desktopId}
-                                            // The host-owned model and thinking level live in
-                                            // the composer's control row, beside the send
-                                            // button they apply to — the same place this
-                                            // app's own model and thinking controls are.
-                                            controls={<RemoteConversationSettings settings={remoteSettings} />}
-                                            freshModelId={remoteSettings.model}
-                                            freshThinkingLevel={remoteSettings.thinkingLevel}
-                                            onCompact={() => void compactRemoteConversationOn(activeRemote.desktopId, activeRemote.sessionId)}
-                                            onCreated={(createdSessionId) => {
-                                            // Adopt the conversation the host just made, so
-                                            // the next prompt goes to it by name instead
-                                            // of creating a second one.
-                                              setActiveRemote({ desktopId: activeRemote.desktopId, sessionId: createdSessionId, workspaceId: null });
-                                              void refreshRemotePeers();
-                                            }}
-                                            onSent={() => {
-                                            // The conversation is re-read; the catalogue is
-                                            // not. A host pushes `state.sessions` when a
-                                            // conversation of its own changes, and the slow
-                                            // catalogue poll covers one that does not, so a
-                                            // per-peer catalogue read here bought nothing —
-                                            // and it crossed the same link the transcript's
-                                            // own refresh was waiting on, right after the
-                                            // host accepted the message.
-                                            //
-                                            // A *new* conversation is the exception that is
-                                            // already handled: `onCreated` above refreshes the
-                                            // peers, so its row appears without this.
-                                              void remoteTimeline.refresh();
-                                            }}
-                                            peer={activeRemotePeer}
-                                            sessionId={activeRemote.sessionId}
-                                            skillRecommendation={remoteSkillRecommendation}
-                                            streaming={remoteTimeline.streaming}
-                                            workspaceId={activeRemote.workspaceId}
-                                          />
-                                          {remoteDraft
-                                            ? (
-                                                <RemoteDraftTargetChooser
-                                                  error={draftWorkspaces.error}
-                                                  loading={draftWorkspaces.loading}
-                                                  onOpenWorkspace={activeRemotePeer
-                                                    ? () => setRemoteWorkspaceHost(activeRemotePeer)
-                                                    : undefined}
-                                                  onSelect={workspaceId => setActiveRemote(current =>
-                                                    current ? { ...current, workspaceId } : current)}
-                                                  rows={draftWorkspaces.rows}
-                                                  workspaceId={remoteDraft.workspaceId}
-                                                />
-                                              )
-                                            : null}
-                                        </div>
-                                      )}
-                                      leftPanelExpanded={showLeftPanel}
-                                      liveReplies={remoteTimeline.liveReplies}
-                                      messages={remoteTimeline.messages}
-                                      error={remoteTimeline.error}
-                                      hasMore={remoteTimeline.hasMore}
-                                      loading={remoteTimeline.loading}
-                                      loadingOlder={remoteTimeline.loadingOlder}
-                                      onToggleLeftPanel={handleToggleLeftPanel}
-                                      onContinueRun={runId => void continueRemoteRunOn(activeRemote.desktopId, activeRemote.sessionId, runId)}
-                                      onDecideApproval={(approval, decision) => void remoteApprovals.decide(approval, decision)}
-                                      onFork={(sourceEntryId, forkable) =>
-                                        void forkRemoteConversationAt(
-                                          activeRemote.desktopId,
-                                          activeRemote.sessionId,
-                                          sourceEntryId,
-                                          forkable,
+                                        key={`${activeRemote.desktopId}:${activeRemote.sessionId}`}
+                                        approvals={remoteApprovals.approvals}
+                                        approvalErrors={remoteApprovals.errors}
+                                        approvalPending={remoteApprovals.pending}
+                                        choiceCards={remoteChoiceCards}
+                                        choiceSelectedIds={remoteChoice?.selectedIds}
+                                        desktopId={activeRemote.desktopId}
+                                        onChoiceDismiss={handleRemoteChoiceDismiss}
+                                        onChoiceSelect={handleRemoteChoiceSelect}
+                                        composer={(
+                                          // The composer and, for a draft, the row that
+                                          // decides where the conversation will live. One
+                                          // card, as on this app's own new-conversation
+                                          // screen: the footer belongs to the box it sits
+                                          // under, so the two are wrapped together and the
+                                          // box's bottom corners are handed to the footer.
+                                          <div className="pointer-events-auto mx-auto w-full max-w-3xl">
+                                            <RemoteComposer
+                                              key={`remote-composer:${activeRemote.desktopId}:${activeRemote.sessionId}`}
+                                              ref={remoteComposerRef}
+                                              onChoiceChange={setRemoteChoice}
+                                              archived={activeRemoteArchived}
+                                              canCompact={remoteTimeline.canCompact}
+                                              // The conversation frame places the composer: the
+                                              // band over the transcript's foot, at the same
+                                              // width the local composer is given.
+                                              className={remoteDraft ? "w-full rounded-b-none" : "w-full"}
+                                              conversations={remoteConversations}
+                                              desktopId={activeRemote.desktopId}
+                                              // The host-owned model and thinking level live in
+                                              // the composer's control row, beside the send
+                                              // button they apply to — the same place this
+                                              // app's own model and thinking controls are.
+                                              controls={<RemoteConversationSettings settings={remoteSettings} />}
+                                              freshModelId={remoteSettings.model}
+                                              freshThinkingLevel={remoteSettings.thinkingLevel}
+                                              onCompact={() => void compactRemoteConversationOn(activeRemote.desktopId, activeRemote.sessionId)}
+                                              onCreated={(createdSessionId) => {
+                                                // Adopt the conversation the host just made, so
+                                                // the next prompt goes to it by name instead
+                                                // of creating a second one.
+                                                setActiveRemote({ desktopId: activeRemote.desktopId, sessionId: createdSessionId, workspaceId: null });
+                                                void refreshRemotePeers();
+                                              }}
+                                              onSent={() => {
+                                                // The conversation is re-read; the catalogue is
+                                                // not. A host pushes `state.sessions` when a
+                                                // conversation of its own changes, and the slow
+                                                // catalogue poll covers one that does not, so a
+                                                // per-peer catalogue read here bought nothing —
+                                                // and it crossed the same link the transcript's
+                                                // own refresh was waiting on, right after the
+                                                // host accepted the message.
+                                                //
+                                                // A *new* conversation is the exception that is
+                                                // already handled: `onCreated` above refreshes the
+                                                // peers, so its row appears without this.
+                                                void remoteTimeline.refresh();
+                                              }}
+                                              peer={activeRemotePeer}
+                                              sessionId={activeRemote.sessionId}
+                                              skillRecommendation={remoteSkillRecommendation}
+                                              streaming={remoteTimeline.streaming}
+                                              workspaceId={activeRemote.workspaceId}
+                                            />
+                                            {remoteDraft
+                                              ? (
+                                                  <RemoteDraftTargetChooser
+                                                    error={draftWorkspaces.error}
+                                                    loading={draftWorkspaces.loading}
+                                                    onOpenWorkspace={activeRemotePeer
+                                                      ? () => setRemoteWorkspaceHost(activeRemotePeer)
+                                                      : undefined}
+                                                    onSelect={workspaceId => setActiveRemote(current =>
+                                                      current ? { ...current, workspaceId } : current)}
+                                                    rows={draftWorkspaces.rows}
+                                                    workspaceId={remoteDraft.workspaceId}
+                                                  />
+                                                )
+                                              : null}
+                                          </div>
                                         )}
-                                      onLoadOlder={() => remoteTimeline.loadOlder()}
-                                      olderHistoryFailed={remoteTimeline.olderHistoryFailed}
-                                      onOpenUsage={() => setRemoteUsageOpen(true)}
-                                      onRetry={() => void remoteTimeline.refresh()}
-                                      // The machine's own pointer, moved from inside the
-                                      // conversation it stopped serving: the notice there
-                                      // says another device holds it, and this is the act
-                                      // that takes it back (the same command the device
-                                      // picker and the Remote page send).
-                                      onTakeControl={activeRemotePeer
-                                        ? () => takeOverRemotePeer(activeRemote.desktopId)
-                                        : undefined}
-                                      peer={activeRemotePeer}
-                                      persistedEntryIds={remoteTimeline.persistedEntryIds}
-                                      terminalAction={terminalHeaderAction}
-                                      sessionId={activeRemote.sessionId}
-                                      streaming={remoteTimeline.streaming}
-                                      inFlightRunId={remoteTimeline.inFlightRunId}
-                                      title={remoteDraft
-                                      // A draft is named as this machine's own new
-                                      // conversation is, rather than by the empty
-                                      // session id that is about to exist.
-                                        ? tAgent("newConversation.headerTitle")
-                                        : (activeRemoteContext?.title ?? activeRemote.sessionId)}
-                                      workspaceName={activeRemoteContext?.workspaceName ?? draftWorkspace?.name ?? null}
-                                    />
-                                  )
-                                : storeError
-                                  ? (
-                                      <div className="flex h-full items-center justify-center p-8 text-sm text-ink-soft">
-                                        {t("appShell.storeInitFailed")}
-                                        {storeError}
-                                      </div>
-                                    )
-                                  : (
-                                      <AgentThread
-                                      // One instance per conversation: switching threads
-                                      // remounts, so a conversation's messages, listeners and
-                                      // in-flight writes can never bleed into another.
-                                        key={activeThread?.id ?? "__none"}
-                                        activeApproval={activeApproval}
-                                        agentConnection={agentConnection}
-                                        approvalTier={approvalChipTier}
-                                        loadingStore={loadingStore}
-                                        modelId={activeThreadModelId}
-                                        modelOptions={visibleModelOptions}
-                                        onModelChange={changeModel}
-                                        onChangeApprovalTier={value => void changeSettings({ approvalTier: value })}
-                                        thinkingLevel={activeThinkingLevel}
-                                        onThinkingLevelChange={changeThinkingLevel}
-                                        pendingPrompt={pendingPrompt}
-                                        thread={activeThread}
-                                        sessionMentions={sessionMentions}
-                                        workspacePath={activeWorkspace?.path ?? null}
-                                        onApprovalDecision={handleApprovalDecision}
                                         leftPanelExpanded={showLeftPanel}
-                                        onRetryAgentConnection={() => void refreshAgentModels()}
-                                        onOpenAccount={handleOpenAccount}
-                                        onOpenModels={handleOpenModels}
-                                        modelPickerHint={modelPickerHint}
-                                        onDismissModelPickerHint={dismissModelPickerHint}
-                                        onOpenProviders={handleOpenProviders}
-                                        onSignIn={handleSignIn}
-                                        onNeedsModel={() => setModelSetupOpen(true)}
+                                        liveReplies={remoteTimeline.liveReplies}
+                                        messages={remoteTimeline.messages}
+                                        error={remoteTimeline.error}
+                                        hasMore={remoteTimeline.hasMore}
+                                        loading={remoteTimeline.loading}
+                                        loadingOlder={remoteTimeline.loadingOlder}
                                         onToggleLeftPanel={handleToggleLeftPanel}
-                                        skillRecommend={appSettings.skillRecommend}
-                                        // The store's map names only the threads the
-                                        // Agent reports as streaming, so "no entry" is
-                                        // this conversation's answer: `=== true` turns
-                                        // it into the `false` the transcript settles
-                                        // a finished reply on.
-                                        streaming={activeThread
-                                          ? threadStreamingStatuses[activeThread.id] === true
+                                        onContinueRun={runId => void continueRemoteRunOn(activeRemote.desktopId, activeRemote.sessionId, runId)}
+                                        onDecideApproval={(approval, decision) => void remoteApprovals.decide(approval, decision)}
+                                        onFork={(sourceEntryId, forkable) =>
+                                          void forkRemoteConversationAt(
+                                            activeRemote.desktopId,
+                                            activeRemote.sessionId,
+                                            sourceEntryId,
+                                            forkable,
+                                          )}
+                                        onLoadOlder={() => remoteTimeline.loadOlder()}
+                                        olderHistoryFailed={remoteTimeline.olderHistoryFailed}
+                                        onOpenUsage={() => setRemoteUsageOpen(true)}
+                                        onRetry={() => void remoteTimeline.refresh()}
+                                        // The machine's own pointer, moved from inside the
+                                        // conversation it stopped serving: the notice there
+                                        // says another device holds it, and this is the act
+                                        // that takes it back (the same command the device
+                                        // picker and the Remote page send).
+                                        onTakeControl={activeRemotePeer
+                                          ? () => takeOverRemotePeer(activeRemote.desktopId)
                                           : undefined}
-                                        futureSessionStatus={futureSessionStatus}
-                                        futureBalance={futureBalance}
-                                        subscriptionActive={subscriptionActive}
-                                        headerAction={terminalHeaderAction}
-                                        headerMachine={localMachineBadge}
-                                        headerWorkspace={localWorkspaceBadge}
-                                        onPromptConsumed={consumePendingPrompt}
-                                        onForked={(forkedThreadId: string) => {
-                                          void refreshStore(forkedThreadId);
-                                        }}
-                                        onThreadActivity={() => {
-                                          void refreshStore(activeThread?.id ?? undefined);
-                                        }}
-                                        onRestoreArchived={handleRestoreThread}
+                                        peer={activeRemotePeer}
+                                        persistedEntryIds={remoteTimeline.persistedEntryIds}
+                                        terminalAction={terminalHeaderAction}
+                                        sessionId={activeRemote.sessionId}
+                                        streaming={remoteTimeline.streaming}
+                                        inFlightRunId={remoteTimeline.inFlightRunId}
+                                        title={remoteDraft
+                                        // A draft is named as this machine's own new
+                                        // conversation is, rather than by the empty
+                                        // session id that is about to exist.
+                                          ? tAgent("newConversation.headerTitle")
+                                          : (activeRemoteContext?.title ?? activeRemote.sessionId)}
+                                        workspaceName={activeRemoteContext?.workspaceName ?? draftWorkspace?.name ?? null}
                                       />
-                                    )}
+                                    )
+                                  : storeError
+                                    ? (
+                                        <div className="flex h-full items-center justify-center p-8 text-sm text-ink-soft">
+                                          {t("appShell.storeInitFailed")}
+                                          {storeError}
+                                        </div>
+                                      )
+                                    : (
+                                        <AgentThread
+                                          // One instance per conversation: switching threads
+                                          // remounts, so a conversation's messages, listeners and
+                                          // in-flight writes can never bleed into another.
+                                          key={activeThread?.id ?? "__none"}
+                                          activeApproval={activeApproval}
+                                          agentConnection={agentConnection}
+                                          approvalTier={approvalChipTier}
+                                          loadingStore={loadingStore}
+                                          modelId={activeThreadModelId}
+                                          modelOptions={visibleModelOptions}
+                                          onModelChange={changeModel}
+                                          onChangeApprovalTier={value => void changeSettings({ approvalTier: value })}
+                                          thinkingLevel={activeThinkingLevel}
+                                          onThinkingLevelChange={changeThinkingLevel}
+                                          pendingPrompt={pendingPrompt}
+                                          thread={activeThread}
+                                          sessionMentions={sessionMentions}
+                                          workspacePath={activeWorkspace?.path ?? null}
+                                          onApprovalDecision={handleApprovalDecision}
+                                          leftPanelExpanded={showLeftPanel}
+                                          onRetryAgentConnection={() => void refreshAgentModels()}
+                                          onOpenAccount={handleOpenAccount}
+                                          onOpenModels={handleOpenModels}
+                                          modelPickerHint={modelPickerHint}
+                                          onDismissModelPickerHint={dismissModelPickerHint}
+                                          onOpenProviders={handleOpenProviders}
+                                          onSignIn={handleSignIn}
+                                          onNeedsModel={() => setModelSetupOpen(true)}
+                                          onToggleLeftPanel={handleToggleLeftPanel}
+                                          skillRecommend={appSettings.skillRecommend}
+                                          // The store's map names only the threads the
+                                          // Agent reports as streaming, so "no entry" is
+                                          // this conversation's answer: `=== true` turns
+                                          // it into the `false` the transcript settles
+                                          // a finished reply on.
+                                          streaming={activeThread
+                                            ? threadStreamingStatuses[activeThread.id] === true
+                                            : undefined}
+                                          futureSessionStatus={futureSessionStatus}
+                                          futureBalance={futureBalance}
+                                          subscriptionActive={subscriptionActive}
+                                          headerAction={terminalHeaderAction}
+                                          headerMachine={localMachineBadge}
+                                          headerWorkspace={localWorkspaceBadge}
+                                          onPromptConsumed={consumePendingPrompt}
+                                          onForked={(forkedThreadId: string) => {
+                                            void refreshStore(forkedThreadId);
+                                          }}
+                                          onThreadActivity={() => {
+                                            void refreshStore(activeThread?.id ?? undefined);
+                                          }}
+                                          onRestoreArchived={handleRestoreThread}
+                                        />
+                                      )}
+                      {panelsMounted || section === "panels"
+                        ? (
+                            <div
+                              className={section === "panels" && centerMode !== "new-chat"
+                                ? "h-full min-h-0"
+                                : "hidden"}
+                              data-testid="panels-section"
+                            >
+                              <Suspense fallback={null}>
+                                <PanelsView
+                                  active={panelsActive}
+                                  error={panels.error}
+                                  leftPanelExpanded={showLeftPanel}
+                                  loading={panels.loading}
+                                  onCreatePanel={handleCreatePanelAction}
+                                  onSendModify={handleSendPanelModifyAction}
+                                  onReload={panels.reload}
+                                  onToggleLeftPanel={handleToggleLeftPanelAction}
+                                  snapshot={panels.snapshot}
+                                />
+                              </Suspense>
+                            </div>
+                          )
+                        : null}
                     </main>
                     {/* Views without thread context hide the right panel entirely, including
           the collapsed expand affordance. */}
@@ -2816,6 +2993,13 @@ function ReadyAppShell({
         <Suspense fallback={null}>
           <SettingsDialog
             appSettings={appSettings}
+            panelsSetup={{
+              status: panelsSetup.status,
+              busy: panelsSetup.busy,
+              error: panelsSetup.error,
+              onRecheck: panelsSetup.recheck,
+              onStartRuntimeSetup: startPanelsRuntimeSetup,
+            }}
             cachedUpdateStatus={cachedStatus}
             cachedUpdateCheckedAt={cachedCheckedAt}
             futureBalance={futureBalance}

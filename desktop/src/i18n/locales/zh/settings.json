@@ -83,15 +83,6 @@
     "large": "大",
     "xlarge": "特大"
   },
-  "replyDetail": {
-    "title": "模型输出展示",
-    "default": "默认",
-    "detailed": "详细",
-    "description": {
-      "default": "回答完成后只保留最终回答，思考、工具调用和中间说明收起到一行，可随时展开；生成过程中仍完整显示。",
-      "detailed": "回答完成后保留完整过程：思考、工具调用和中间说明按发生顺序与正文一起显示。"
-    }
-  },
   "approvalTier": {
     "title": "审批模式",
     "manual": "手动审批",
@@ -240,7 +231,9 @@
       "permission": "权限",
       "reply": "回复",
       "storage": "存储",
-      "skills": "技能"
+      "skills": "技能",
+      "panels": "应用",
+      "computerUse": "电脑操作"
     },
     "search": "搜索设置",
     "searchPlaceholder": "搜索设置",
@@ -296,6 +289,11 @@
   "models": {
     "searchPlaceholder": "搜索模型…",
     "pickerHint": "开启后该模型出现在选择器中。",
+    "defaultModel": {
+      "title": "默认模型",
+      "hint": "新对话和应用对话默认使用这个模型。",
+      "placeholder": "选择默认模型"
+    },
     "noModels": "未从 Agent 读取到模型。请确认 Agent 已启动并完成登录。",
     "noMatch": "没有匹配的模型。",
     "modality": {
@@ -522,7 +520,79 @@
     "discard": "放弃修改",
     "cancel": "继续编辑"
   },
+  "railNav": {
+    "title": "左侧导航入口",
+    "description": "选择左上角导航栏显示哪些功能入口，并调整它们的顺序。新对话始终显示并保持在第一位。",
+    "fixed": "固定",
+    "fixedDescription": "始终显示并保持在第一位",
+    "panelsRequires": "需先在「本地应用」设置中开启应用功能",
+    "visible": "显示{{name}}",
+    "moveUp": "上移{{name}}",
+    "moveDown": "下移{{name}}"
+  },
   "alerts": {
     "section": "提示"
+  },
+  "panels": {
+    "title": "本地应用",
+    "description": "应用是 FutureOS 里的本地小工具：把常看的信息放在一页，从左侧栏一点就能打开，也能让 Agent 帮你做新的。开启后自带四个应用：系统资源、Token 消耗、扫雷、常用小工具。",
+    "statusTitle": "应用状态",
+    "loading": "正在读取状态…",
+    "error": "应用设置没有生效：{{message}}",
+    "runtime": {
+      "present": "{{kind}} {{version}}",
+      "missing": "还没装好运行应用所需的小工具",
+      "missingDescription": "缺少 Node.js 22.6+ 或 Bun；点右边的按钮，让 Agent 帮你装上并检查一遍。",
+      "install": "新建对话安装",
+      "program": "位置：{{program}}"
+    },
+    "skill": {
+      "title": "future-app 技能",
+      "installed": "已安装：Agent 可以创建和修改应用",
+      "missing": "未安装"
+    },
+    "starters": {
+      "title": "默认应用",
+      "installed": "已安装 {{installed}} / {{total}} 个默认应用 · 共 {{count}} 个应用"
+    },
+    "recheck": {
+      "title": "重新检测",
+      "description": "重新检查小工具、技能和应用是不是都就绪",
+      "action": "重新检测",
+      "busy": "正在处理…"
+    }
+  },
+  "computerUse": {
+    "title": "电脑操作",
+    "description": "允许助手查看屏幕并控制鼠标和键盘。默认关闭；关闭时不会启动辅助服务，工具和系统提示词与现在完全一致。",
+    "enabledNote": "开启后，支持图像输入的模型会获得 computer 工具和 Computer Use 提示词；首次控制某个应用前会请求你的批准。",
+    "loading": "正在读取状态…",
+    "error": "电脑操作设置没有生效：{{message}}",
+    "platformUnsupported": {
+      "title": "当前平台尚未提供后端",
+      "description": "当前平台没有可用的 Computer Use 辅助服务后端。"
+    },
+    "permissionsTitle": "系统权限",
+    "permissionsDescription": "macOS 上权限授予独立辅助服务身份 FutureOS Computer Use，而不是终端或 future 命令；Windows 和 Linux X11 不需要单独的进程授权，Wayland 原生会话由桌面门户确认。",
+    "screenRecording": "屏幕录制",
+    "accessibility": "辅助功能",
+    "granted": "已授权",
+    "notGranted": "未授权",
+    "openSettings": "打开系统设置",
+    "permissionRequest": "请求权限",
+    "requesting": "正在请求…",
+    "requestPermissions": "系统权限弹窗",
+    "requestPermissionsDescription": "触发系统权限提示（macOS 为屏幕录制和辅助功能；Windows 和 Linux X11 无需额外授权）。",
+    "statusTitle": "辅助服务状态",
+    "helper": "操作辅助服务",
+    "installed": "已安装",
+    "notInstalled": "未安装",
+    "helperMissing": "尚未安装辅助服务。请运行 make install 或 future computer-use install。",
+    "running": "运行状态",
+    "runningValue": "运行中",
+    "notRunning": "未运行",
+    "frontmost": "前台应用",
+    "recheck": "重新检查",
+    "note": "备注"
   }
 }

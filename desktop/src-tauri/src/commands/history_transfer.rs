@@ -422,6 +422,50 @@ mod tests {
     /// remote, `Webview::on_message` refuses the call in its ACL check and answers
     /// `"begin_session_history_transfer not allowed. Plugin not found"` — a reply that
     /// proves nothing about deserialization, which is how this case failed on Windows.
+    /// The `#[tauri::command]` attribute line is the macro's dispatch wrapper, and it is counted
+    /// only when a request *reaches* it with arguments that deserialize — which is why the
+    /// raw-bytes case below (refused during deserialization) cannot light it. A well-formed body
+    /// for a descriptor that does not exist reaches the wrapper and then fails inside the command:
+    /// the cheapest honest way to exercise the wrapper, and it needs no live agent because the
+    /// chunk cache is process-local.
+    #[test]
+    fn the_read_command_is_dispatched_through_its_attribute_line() {
+        use crate::commands::ipc_harness::local_invoke_url;
+        use tauri::ipc::{CallbackFn, InvokeBody};
+        use tauri::test::{get_ipc_response, INVOKE_KEY};
+        use tauri::webview::InvokeRequest;
+        let app = tauri::test::mock_builder()
+            .invoke_handler(tauri::generate_handler![read_session_history_transfer])
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .expect("build mock app");
+        let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+            .build()
+            .expect("build webview");
+        let response = get_ipc_response(
+            &window,
+            InvokeRequest {
+                cmd: "read_session_history_transfer".into(),
+                callback: CallbackFn(0),
+                error: CallbackFn(1),
+                url: local_invoke_url().parse().expect("url"),
+                body: InvokeBody::Json(serde_json::json!({
+                    "transferId": "no-such-transfer",
+                    "offset": 0,
+                })),
+                headers: Default::default(),
+                invoke_key: INVOKE_KEY.to_string(),
+            },
+        );
+        let error = response.expect_err("an unknown descriptor is not readable");
+        assert!(
+            error
+                .as_str()
+                .unwrap_or_default()
+                .contains("history_transfer_expired"),
+            "the refusal must come from the command body, so the wrapper ran: {error}"
+        );
+    }
+
     #[test]
     fn the_transfer_command_refuses_a_raw_bytes_payload() {
         use crate::commands::ipc_harness::local_invoke_url;

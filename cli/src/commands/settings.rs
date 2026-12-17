@@ -377,6 +377,7 @@ mod tests {
         assert!(parse_value("defaultPermissionLevel", "sometimes").is_err());
         assert!(parse_value("defaultModel", "two words").is_err());
         assert!(parse_value("notAKey", "1").is_err());
+        assert!(parse_value("computerUse.enabled", "true").is_err());
         // The camelCase spelling of a nested key is not the file's spelling.
         assert!(parse_value("compaction.reserveTokens", "1").is_err());
         assert_eq!(parse_value("maxTurns", "0").unwrap(), json!(0));

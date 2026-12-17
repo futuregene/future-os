@@ -1660,6 +1660,16 @@ mod tests {
         assert!(stderr.contains("re-run with --yes"), "{stderr}");
         assert_title(&home, "new title");
 
+        let (code, stdout, stderr) =
+            run(&["restore", archive.to_str().unwrap(), "--yes", "unexpected"]).await;
+        assert_eq!(code, crate::axi::EXIT_USAGE, "{stderr}");
+        assert_eq!(stdout, "");
+        assert!(
+            stderr.contains("Usage: future data restore <backup-directory> --yes"),
+            "{stderr}"
+        );
+        assert_title(&home, "new title");
+
         // With it, both databases and the managed files come back.
         let (code, stdout, stderr) = run(&["restore", archive.to_str().unwrap(), "--yes"]).await;
         assert_eq!(code, 0, "{stderr}");

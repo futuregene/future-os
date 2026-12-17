@@ -27,7 +27,6 @@ import { copyText } from "../../lib/clipboard";
 import { cn } from "../../lib/cn";
 import { errorMessage } from "../../lib/errors";
 import { emitFutureEvent, onFutureEvent } from "../../lib/futureEvents";
-import { foldsSettledReply, useReplyDetail } from "../../lib/replyDisplay";
 import { useCommittedRef } from "../../lib/useCommittedRef";
 import { useFloatingScrollbar } from "../../lib/useFloatingScrollbar";
 import { useCommand } from "../keyboard/commands";
@@ -408,9 +407,6 @@ export function AgentThread({
       break;
     }
   }
-  // The reading setting the reply rows themselves read, so "copy the last
-  // answer" copies what the answer is currently showing (see `replyCopyText`).
-  const replyDetail = useReplyDetail();
 
   // One answer to "can a message leave this conversation right now": no active
   // thread, no history still loading, and a history the Agent can still continue.
@@ -543,7 +539,7 @@ export function AgentThread({
    * key and the button can never copy two different things.
    */
   const lastReply = useMemo(() => {
-    const fold = foldsSettledReply(replyDetail);
+    const fold = true;
     for (let index = messages.length - 1; index >= 0; index -= 1) {
       const message = messages[index]!;
       if (message.role !== "assistant")
@@ -555,7 +551,7 @@ export function AgentThread({
       // keep walking back rather than giving up on the newest one.
     }
     return null;
-  }, [messages, replyDetail]);
+  }, [messages]);
   useCommand("thread.copyReply", () => {
     if (!lastReply)
       return;

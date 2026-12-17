@@ -273,6 +273,7 @@ mod tests {
         assert!(listed.contains("bellOnComplete = true"), "{listed}");
         assert!(listed.contains("titleLanguage = en"), "{listed}");
         assert!(listed.contains("hiddenModels = []"), "{listed}");
+        assert!(listed.contains("panelsEnabled = false"), "{listed}");
         // Reading reports the defaults; it must not create the database.
         assert!(!home.db().exists());
     }
@@ -344,6 +345,32 @@ mod tests {
             get(&args(&values), &out).unwrap();
             assert_eq!(text(captured.out), expected, "{values:?}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_long_list_is_summarised_without_losing_the_stored_members() {
+        let _guard = crate::test_env::lock_env().await;
+        let _home = Home::new();
+        let (out, _captured) = Output::memory();
+        set(
+            &args(&["hiddenModels", "a/1,b/2,c/3,d/4,e/5,f/6,g/7,h/8,i/9"]),
+            &out,
+        )
+        .unwrap();
+
+        let (out, captured) = Output::memory();
+        get(&args(&[]), &out).unwrap();
+        let listed = text(captured.out);
+        assert!(
+            listed.contains("hiddenModels = [9 items — add --full to see them]"),
+            "{listed}"
+        );
+
+        let (out, captured) = Output::memory();
+        get(&args(&["hiddenModels"]), &out).unwrap();
+        let single = text(captured.out);
+        assert!(single.starts_with("[\"a/1\""), "{single}");
+        assert!(single.contains("i/9"), "{single}");
     }
 
     #[tokio::test]

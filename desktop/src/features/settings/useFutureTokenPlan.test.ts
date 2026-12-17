@@ -121,4 +121,42 @@ describe("useFutureTokenPlan", () => {
     expect(harness.current.tokenPlan?.usedCredits).toBe(2);
     harness.unmount();
   });
+
+  it("ignores a run ending while the subscription is not billed", async () => {
+    // Signed out or the community edition: the window is not read, so the end of
+    // a run is not a reason to start reading it.
+    const harness = renderHook(() => useFutureTokenPlan(false));
+    await flushAsync();
+    mocks.get.mockClear();
+
+    act(() => mocks.events.agent_end!());
+    await flushAsync();
+
+    expect(mocks.get).not.toHaveBeenCalled();
+    expect(harness.current.status).toBe("idle");
+    harness.unmount();
+  });
+
+  it("drops a failed read that belongs to a superseded request", async () => {
+    // The first read was already answered for by a newer one: its failure says
+    // nothing about the account the page is showing, and reporting it would
+    // hide a subscription that was read successfully a moment later.
+    let failFirst!: (error: Error) => void;
+    mocks.get.mockReturnValueOnce(new Promise((_resolve, reject) => {
+      failFirst = reject;
+    }));
+    const harness = renderHook(() => useFutureTokenPlan(true));
+    await flushAsync();
+
+    act(() => mocks.events.agent_end!());
+    await flushAsync();
+    await act(async () => {
+      failFirst(new Error("platform unreachable"));
+      await Promise.resolve();
+    });
+
+    expect(harness.current.status).toBe("available");
+    expect(harness.current.tokenPlan).toEqual(PLAN);
+    harness.unmount();
+  });
 });

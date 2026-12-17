@@ -275,8 +275,9 @@ fn the_idle_reclaim_reports_a_lock_it_cannot_wait_for_and_then_recovers() {
     assert_eq!(mode, 2, "the reclaim loop needs incremental auto-vacuum");
     assert!(free > 0, "the reclaim loop needs free pages to move");
 
-    // The foreign writer holds the lock while the worker's next 50 ms idle slice
-    // fires; the reclaim cannot wait it out, so the worker takes the `Err` arm.
+    // The foreign writer holds the lock while the worker's next idle slice
+    // fires — the writer polls on a 500 ms idle timeout — so the reclaim cannot
+    // wait the lock out and the worker takes the `Err` arm.
     let writer = Connection::open(&path).unwrap();
     writer.execute_batch("BEGIN IMMEDIATE").unwrap();
     // Startup reclamation may already be disarmed after read connections warm
@@ -284,9 +285,9 @@ fn the_idle_reclaim_reports_a_lock_it_cannot_wait_for_and_then_recovers() {
     // arm it while the foreign lock is held so this exercises the error/retry
     // contract rather than depending on startup scheduling speed.
     store.request_space_reclamation();
-    // Long enough for several idle slices, so "the slice happened to land after
-    // the release" cannot explain a pass.
-    std::thread::sleep(Duration::from_millis(250));
+    // Long enough for the 500 ms idle timeout to fire with the lock still held,
+    // so "the slice happened to land after the release" cannot explain a pass.
+    std::thread::sleep(Duration::from_millis(750));
     writer.execute_batch("ROLLBACK").unwrap();
 
     // The observable the arm is for: the worker survived the failure. A job after
@@ -306,11 +307,11 @@ fn the_idle_reclaim_reports_a_lock_it_cannot_wait_for_and_then_recovers() {
     // The wait must leave the worker **idle**: its reclaim runs only on a
     // `recv_timeout` expiry, so polling `freelist_count` every few milliseconds
     // would starve it forever — the check itself would be the reason the drain
-    // never happens. Each probe is a single fast call, separated by longer quiet
-    // stretches in which several 50 ms slices fire.
+    // never happens. Each probe is a single fast call, separated by quiet
+    // stretches longer than the 500 ms idle timeout.
     let mut drained = false;
-    for _ in 0..40 {
-        std::thread::sleep(Duration::from_millis(150));
+    for _ in 0..20 {
+        std::thread::sleep(Duration::from_millis(700));
         let free = store
             .call(|c| Ok(c.pragma_query_value(None, "freelist_count", |r| r.get::<_, i64>(0))?))
             .unwrap();

@@ -105,3 +105,12 @@ pub async fn publish_reply_payload(
 ) {
     super::publish_reply_payload(client, msg, bytes).await;
 }
+
+/// How many cached command replies a connection is still holding.
+///
+/// The map is the connection's, and a test can only see it through here: a
+/// retired slot is invisible to a client (the next send just executes), so
+/// "the timer removed it" needs the map read directly.
+pub fn reply_slot_count(slots: &ReplySlots) -> usize {
+    slots.0.lock().unwrap().len()
+}

@@ -41,6 +41,10 @@ const PANEL_CEILING: Duration = Duration::from_secs(30 * 60);
 const PANEL_MINIMUM_RUNTIME: Duration = Duration::from_secs(30 * 60);
 /// How often a waiting phase re-reads content progress to recompute its cutoff.
 pub(super) const PANEL_POLL: Duration = Duration::from_secs(15);
+/// How often a panel re-reads a budget a test is holding: a release happens
+/// between waits, so it has to be observed at the next one.
+#[cfg(test)]
+pub(super) const HELD_POLL: Duration = Duration::from_millis(25);
 
 #[derive(Default)]
 struct PanelProgress {
@@ -88,6 +92,15 @@ impl PanelDeadline {
         self.first_finished.get_or_insert(now);
     }
 
+    /// Replace the configured expiry with a held budget's (see [`HeldBudget`]).
+    ///
+    /// Test-only: a held budget rewrites the deadline on every wait, so a panel
+    /// under test is not stopped by a clock its own session setup has spent.
+    #[cfg(test)]
+    pub fn adopt(&mut self, expiry: Option<tokio::time::Instant>) {
+        self.phase_deadline = expiry;
+    }
+
     pub fn is_armed(&self) -> bool {
         self.phase_deadline.is_some() || self.first_finished.is_some()
     }
@@ -122,6 +135,67 @@ impl PanelDeadline {
             (anchor + window).min(first + PANEL_CEILING)
         })
     }
+}
+
+/// A panel budget a test holds in place of the wall clock.
+///
+/// A configured `--panel-timeout` is measured from the panel's start, and the
+/// panel's own workers create their child sessions inside that budget: a runner
+/// that pays a pipe handshake per RPC (Windows) can spend the whole budget on
+/// that setup, so every participant is stopped before it is asked anything and
+/// the run reports "All Fusion participants failed". A test that needs the
+/// survivor's answer already durable when the deadline passes therefore holds
+/// the budget until it has seen both participants in the durable steps, and
+/// releases it then; the expiry is re-read on every wait, so the stop lands
+/// right after that. Production reads the wall clock, unchanged.
+#[cfg(test)]
+#[derive(Clone)]
+pub(super) struct HeldBudget(Arc<Mutex<Option<tokio::time::Instant>>>);
+
+#[cfg(test)]
+impl HeldBudget {
+    fn new() -> Self {
+        Self(Arc::new(Mutex::new(None)))
+    }
+
+    /// Let the held budget pass, so the panel stops at its next wait.
+    pub fn release(&self) {
+        *self.lock() = Some(tokio::time::Instant::now());
+    }
+
+    /// The expiry this hold stands for, or `None` while the test holds it back.
+    pub fn expiry(&self) -> Option<tokio::time::Instant> {
+        *self.lock()
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Option<tokio::time::Instant>> {
+        self.0.lock().unwrap_or_else(|error| error.into_inner())
+    }
+}
+
+/// Holds by run id, so one a test leaves behind cannot reach another run.
+#[cfg(test)]
+static HELD_BUDGETS: LazyLock<Mutex<BTreeMap<String, HeldBudget>>> =
+    LazyLock::new(|| Mutex::new(BTreeMap::new()));
+
+/// Suspend `run_id`'s configured panel budget until the returned hold releases it.
+#[cfg(test)]
+pub(super) fn hold_panel_budget(run_id: &str) -> HeldBudget {
+    let budget = HeldBudget::new();
+    HELD_BUDGETS
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .insert(run_id.to_owned(), budget.clone());
+    budget
+}
+
+/// The hold placed on `run_id`, if any; the panel takes it when it opens.
+#[cfg(test)]
+pub(super) fn take_held_budget(run_id: &str) -> Option<HeldBudget> {
+    HELD_BUDGETS
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .remove(run_id)
 }
 
 pub(super) fn panel_timeout() -> anyhow::Error {
@@ -534,6 +608,30 @@ mod tests {
         );
         progress.lock().last_content = Some(now + Duration::from_secs(899));
         assert_eq!(deadline.cutoff(2, &progress), Some(limit));
+    }
+
+    #[test]
+    fn a_held_budget_suspends_the_configured_deadline_until_it_is_released() {
+        let now = tokio::time::Instant::now();
+        let progress = ProgressClock::default();
+        let budget = hold_panel_budget("run-held");
+        let held = take_held_budget("run-held").expect("the hold is registered");
+        // The panel takes the hold when it opens, and one hold arms one panel.
+        assert!(take_held_budget("run-held").is_none());
+
+        let mut deadline = PanelDeadline::new(Some(now + Duration::from_secs(1)));
+        deadline.adopt(held.expiry());
+        assert!(!deadline.is_armed(), "a held budget does not arm the panel");
+        assert_eq!(deadline.cutoff(2, &progress), None);
+
+        budget.release();
+        deadline.adopt(held.expiry());
+        assert!(deadline.is_armed());
+        assert_eq!(
+            deadline.cutoff(2, &progress),
+            held.expiry(),
+            "the released expiry is what the panel stops on"
+        );
     }
 
     #[test]

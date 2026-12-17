@@ -1,0 +1,11 @@
+# Slow-test termination for `cargo nextest run`, injected by
+# scripts/run-rust-tests.mjs through --tool-config-file (so it applies by
+# default without touching the repo's own nextest config). A workspace
+# .config/nextest.toml or a user profile still takes precedence.
+#
+# 120 s is ~35x the slowest test in this workspace (3.4 s) and below the ~140 s
+# the whole agent suite needs, so it only bites a test that never returns.
+# terminate-after = 1 kills at 120 s (not 240 s); nextest sends SIGTERM and
+# SIGKILLs after grace-period. Disable with RUST_TEST_SLOW_TERMINATE=0.
+[profile.default]
+slow-timeout = { period = "120s", terminate-after = 1, grace-period = "10s" }

@@ -11,8 +11,10 @@
 //! * **Busy** — the lock is held but nothing answers yet: another process is
 //!   starting (or serving on an endpoint this client cannot see). The only
 //!   correct move is to wait; starting a second Agent is what the lock forbids.
-//! * **Blocked** — a refusal no wait repairs (version/protocol mismatch, an
-//!   explicit TCP endpoint that is unreachable, a shutdown in progress).
+//! * **Incompatible** — the Agent answered but its version/protocol does not
+//!   match; a local owner can stop and replace it instead of waiting forever.
+//! * **Blocked** — a refusal no wait repairs (an explicit TCP endpoint that is
+//!   unreachable, a shutdown in progress).
 //!
 //! Nothing here launches anything: it classifies, and it bounds the waiting and
 //! the restart rate so the three entries cannot storm a misbehaving Agent.
@@ -45,6 +47,10 @@ pub enum LocalAgentState {
     /// The endpoint exists but connection/readiness did not complete. An owner
     /// may repair its service after a grace window; attach-only clients retry.
     Unresponsive(String),
+    /// A compatible Agent is not there: the version/protocol mismatch (or
+    /// other readiness refusal) is not repaired by waiting, but a local owner
+    /// can replace the stale process and retry.
+    Incompatible(String),
     /// A refusal no amount of waiting repairs; the message is user-facing.
     Blocked(String),
 }
@@ -160,6 +166,9 @@ fn classify_selection(outcome: Result<AgentSelection, ConnectionError>) -> Local
             LocalAgentState::Startable
         }
         Err(error) if error.is_instance_busy() => LocalAgentState::Busy(error.to_string()),
+        Err(error @ ConnectionError::Incompatible { .. }) => {
+            LocalAgentState::Incompatible(error.to_string())
+        }
         Err(error @ (ConnectionError::Transport(_) | ConnectionError::Unverified(_))) => {
             LocalAgentState::Unresponsive(error.to_string())
         }
@@ -592,6 +601,19 @@ mod tests {
             .await;
         assert!(matches!(outcome, Err(ConnectionError::Incompatible { .. })));
         assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn classify_selection_splits_incompatible_from_blocked() {
+        let states = [
+            classify_selection(Err(ConnectionError::Incompatible {
+                agent_version: Some("2.1.2".into()),
+                reason: "version mismatch".into(),
+            })),
+            classify_selection(Err(ConnectionError::StartupBlocked("unreachable".into()))),
+        ];
+        assert!(matches!(states[0], LocalAgentState::Incompatible(_)));
+        assert!(matches!(states[1], LocalAgentState::Blocked(_)));
     }
 
     #[tokio::test]

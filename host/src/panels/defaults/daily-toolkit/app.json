@@ -1,0 +1,10 @@
+{
+  "id": "daily-toolkit",
+  "title": "常用小工具",
+  "description": "计算器、便签与番茄钟三合一的小工具应用",
+  "icon": "wrench",
+  "entry": "index.html",
+  "backend": "server.ts",
+  "draft": false,
+  "version": 1
+}

@@ -1,5 +1,6 @@
 .PHONY: help version \
 	build build-cli build-cli-local build-desktop build-desktop-local build-local build-desktop-headless desktop-frontend build-mobile-android build-mobile-ios desktop-sidecars \
+	build-computer-use-helper build-computer-use-helper-android install-computer-use-helper \
 	test test-agent test-channels test-cli test-app-settings test-config test-http test-tui test-cli-diff \
 	test-desktop test-desktop-rust test-mobile \
 	lint lint-rust lint-desktop stylelint-desktop lint-mobile check-desktop check-mobile fmt \
@@ -61,6 +62,32 @@ setup:
 	git submodule update --init skills
 	$(call npm-install-if-needed,desktop)
 	$(call npm-install-if-needed,mobile)
+
+# Computer Use is hidden and disabled in this build. Its helper source stays in
+# the tree, but no install or package target builds or installs it by default;
+# the build-*/install-computer-use-helper targets below are explicit developer
+# opt-ins only. Keep the helper build in its own target directory: sharing
+# target/ with the release desktop build made `make install-local` sit on
+# Cargo's directory lock for the whole thin-LTO build even though the helper has
+# no shared artifacts.
+COMPUTER_USE_HELPER_TARGET_DIR := target/computer-use-helper
+
+build-computer-use-helper:
+ifeq ($(OS),darwin)
+	./scripts/build/build-computer-use-helper.sh
+else
+	$(CARGO_PINNED) build --release -p future-computer-use-helper --target-dir $(COMPUTER_USE_HELPER_TARGET_DIR)
+endif
+
+build-computer-use-helper-android:
+	./scripts/build/build-computer-use-helper-android.sh
+
+install-computer-use-helper: build-computer-use-helper
+ifeq ($(OS),windows)
+	@node scripts/install/install-computer-use-helper.mjs
+else
+	./scripts/install/install-computer-use-helper.sh
+endif
 
 install: install-desktop install-skills
 
@@ -157,6 +184,18 @@ else
 	$(SUDO) rm -f $(addprefix $(PREFIX)/,future futureos future-desktop futureos-headless future-agent future-tui future-channel)
 endif
 	@echo "Removed installed binaries from $(PREFIX)"
+ifeq ($(OS),darwin)
+	@rm -rf "$$HOME/Library/Application Support/FutureOS/Helpers/FutureOS Computer Use.app"
+	@echo "Removed Computer Use helper from ~/Library/Application Support/FutureOS/Helpers"
+endif
+ifeq ($(OS),linux)
+	@rm -f "$$HOME/.local/libexec/futureos/future-computer-use-helper"
+	@echo "Removed Computer Use helper from ~/.local/libexec/futureos"
+endif
+ifeq ($(OS),windows)
+	@node -e "const fs=require('fs'),p=require('path');const base=process.env.LOCALAPPDATA||p.join(require('os').homedir(),'AppData','Local');try{fs.rmSync(p.join(base,'FutureOS','Helpers','future-computer-use-helper.exe'))}catch(e){if(e.code!=='ENOENT')console.error(e.message)}"
+	@echo "Removed Computer Use helper from LocalAppData\\FutureOS\\Helpers"
+endif
 
 # Symlink the built-in skill bundles (skills/builtin/*, incl. future-goal)
 # into the agent's skills directory. Only *orphaned* links are pruned: a link

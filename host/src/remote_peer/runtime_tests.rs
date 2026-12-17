@@ -11,9 +11,9 @@ use super::creds;
 use super::runtime::{
     close_socket_for_test, connect, connect_all, connect_with_emitter, disconnect,
     ensure_connected, forget_connection_for_test, install_supervisor_for_test, list, live_count,
-    pair_with_emitter, request, sessions, set_label, set_visible_session, spawn_supervisor,
-    stream_count, supervisor_attempts, supervisor_count, unpair, workspaces, Emitter, PeerEvent,
-    PeerSummary, INJECT_CONNECTION_LOST,
+    pair_with_emitter, request, request_within, sessions, sessions_page, set_label,
+    set_visible_session, spawn_supervisor, stream_count, supervisor_attempts, supervisor_count,
+    unpair, workspaces, Emitter, PeerEvent, PeerSummary, INJECT_CONNECTION_LOST,
 };
 use super::testing::{fixture, teardown, Fixture};
 use crate::remote::test_support::{HomeGuard, MockPlatform};
@@ -89,6 +89,29 @@ async fn wait_for_the_events_lane(fx: &Fixture) {
         .await;
 }
 
+/// [`wait_for_the_events_lane`] for a lane a *reconnect* has to install.
+///
+/// `wait_for_the_events_lane` asks whether **any** connection is subscribed,
+/// which is enough for a first connect (the fixture's broker holds nothing
+/// older) and wrong after a supervisor reconnect: the dropped session's `SUB`
+/// row stays in the broker's table until its socket is reaped, so an
+/// any-connection wait can return on the dead lane, the one-shot publish then
+/// reaches only that lane, and NATS Core has no replay — 15 s later the test
+/// reads as "the recovered host's event never reached the emitter"
+/// (2026-12-11 Linux, and the stale rows are visible in the fixture's connection
+/// table at the moment the supervisor returns). `dropped` is the broker's
+/// connection epoch taken before the drop, so the wait names the connection the
+/// runtime now holds rather than the one it let go.
+async fn wait_for_the_events_lane_on_a_recovered_connection(fx: &Fixture, dropped: u64) {
+    fx.nats
+        .wait_for_sub_on_connection_after(
+            &format!("p.{}.evt.>", fx.pair_id),
+            dropped,
+            std::time::Duration::from_secs(10),
+        )
+        .await;
+}
+
 /// Every catalogue packet this peer emitted under `domain`, oldest first.
 ///
 /// The domain is the reader's own tag for a packet's *shape*, so filtering on
@@ -156,6 +179,15 @@ async fn pairing_a_link_connects_and_reports_the_host() {
     );
     fx.platform.respond_refresh(fx.nats.url());
 
+    // The advertised feature list is part of the connection diagnostic. Enable
+    // a subscriber so the field expressions are evaluated, not just the branch
+    // that emits the event.
+    let _subscriber = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_test_writer()
+            .with_ansi(false)
+            .finish(),
+    );
     let summary = pair_with_emitter(&invitation, None)
         .await
         .expect("pairing a valid link");
@@ -541,6 +573,17 @@ async fn catalogue_reads_are_stamped_with_the_host_and_its_pair() {
     let rows = sessions["sessions"].as_array().expect("rows");
     assert!(rows.iter().any(|row| row["sessionId"] == "sess_rt_catalog"));
 
+    let first_page = sessions_page(&desktop_id, None)
+        .await
+        .expect("the cursor-based first page");
+    assert_eq!(first_page["desktopId"], serde_json::json!(desktop_id));
+    assert_eq!(first_page["pairId"], serde_json::json!(fx.pair_id));
+    assert!(first_page["sessions"]
+        .as_array()
+        .expect("page rows")
+        .iter()
+        .any(|row| row["sessionId"] == "sess_rt_catalog"));
+
     let workspaces = workspaces(&desktop_id).await.expect("workspaces");
     assert_eq!(workspaces["desktopId"], serde_json::json!(desktop_id));
     assert_eq!(workspaces["pairId"], serde_json::json!(fx.pair_id));
@@ -675,13 +718,15 @@ async fn a_command_connects_on_demand_and_returns_the_payload() {
     let (_home, fx) = start("peer-rt-command").await;
     let desktop_id = fx.paired.creds.desktop_id.clone();
 
-    let data = request(
+    let subject = format!("p.{}.cmd.list", fx.pair_id);
+    let data = request_within(
         &desktop_id,
         serde_json::json!({ "type": "list_workspaces" }),
-        "list",
+        &subject,
+        std::time::Duration::from_secs(30),
     )
     .await
-    .expect("list_workspaces");
+    .expect("list_workspaces within its explicit round-trip budget");
     assert!(data["workspaces"].is_array(), "{data}");
 
     teardown(&fx.pair_id).await;
@@ -1765,6 +1810,9 @@ async fn a_supervisor_reconnect_keeps_delivering_to_the_registered_emitter() {
         .await
         .expect("connect with a stream");
 
+    // The connection this test is about to lose is the newest the broker has, so
+    // the lane that matters afterwards must be registered by a later one.
+    let dropped = fx.nats.connection_epoch();
     // The drop, without the command path noticing.
     forget_connection_for_test(&desktop_id).await;
     let handle = spawn_supervisor(desktop_id.clone(), None);
@@ -1781,10 +1829,10 @@ async fn a_supervisor_reconnect_keeps_delivering_to_the_registered_emitter() {
     // The recovered connection's `SUB` has left the client (`stream_count` is
     // client-side); `connect_with_emitter` flushes without awaiting an
     // acknowledgement, so the broker may not have applied it yet and NATS Core
-    // does not replay. Same race as the 2026-10-29 macOS red ("the burst never
-    // fully arrived"), so wait for the lane like the siblings that assert on a
-    // delivered event do.
-    wait_for_the_events_lane(&fx).await;
+    // does not replay. Wait for the broker's table — and for the *recovered*
+    // connection's row in it, because the dropped connection's row is still
+    // there until its socket is reaped.
+    wait_for_the_events_lane_on_a_recovered_connection(&fx, dropped).await;
     crate::remote::publish_event(
         "sess_rt_after_reconnect",
         "agent_text",
@@ -1935,16 +1983,18 @@ async fn a_stream_ends_when_the_socket_closes() {
 /// Only the declared expiry moves: the JWT on disk is the one the live socket is
 /// authorized by, which is exactly the state the runtime has to detect —
 /// `needs_refresh` reads this field, and the socket keeps the grant it was
-/// opened with.
-fn lapse_stored_grant(desktop_id: &str) {
+/// opened with. The expiry is inside the live 240 s rotation window but outside
+/// the 60 s connect-time refresh margin, so a worker that only reconnected would
+/// rebuild the socket on the same grant and pass without renewing anything.
+fn enter_rotation_window(desktop_id: &str) {
     let mut book = creds::load().expect("read the peer book");
     let record = book
         .peers
         .iter_mut()
         .find(|peer| peer.creds.desktop_id == desktop_id)
         .expect("the fixture is paired");
-    record.creds.jwt_expires_at = crate::remote::test_support::now_secs() - 1;
-    creds::upsert(record.creds.clone()).expect("store the lapsed grant");
+    record.creds.jwt_expires_at = crate::remote::test_support::now_secs() + 120;
+    creds::upsert(record.creds.clone()).expect("store the rotating grant");
 }
 
 /// A grant the relay refuses must end its generation, not be retried forever.
@@ -2000,6 +2050,147 @@ async fn a_refused_grant_ends_its_generation_instead_of_looping() {
     teardown(&fx.pair_id).await;
 }
 
+/// A grant the relay refuses is replaced by a fresh mint, and the link comes
+/// back with no restart and no user action.
+///
+/// The other half of `a_refused_grant_ends_its_generation_instead_of_looping`:
+/// bounding the retries is right, but the 2026-12-14 desktop log showed that
+/// ending the generation was *all* that happened. The relay closed the socket
+/// whose grant expired, `async-nats` presented the same lapsed JWT and reported
+/// `max reconnection attempts reached (attempts=2, max_reconnects=1)`, and the
+/// client went silent while `future remote status` still said it was serving.
+/// The stored expiry still looked live (the relay ended the grant before our
+/// copy said it would), so no pre-emptive rotation was due and nothing else ever
+/// asked for a mint — the refusal itself has to. Reverting the renewal makes
+/// this test fail with the host still disconnected and no replacement grant
+/// presented.
+#[tokio::test]
+async fn a_refused_grant_is_renewed_and_the_link_comes_back() {
+    let (_home, fx) = start("peer-rt-refused-grant-renewed").await;
+    let desktop_id = fx.paired.creds.desktop_id.clone();
+    let old_jwt = fx.paired.creds.user_jwt.clone();
+    let (emitter, _seen) = counting_emitter();
+    connect_with_emitter(&desktop_id, Some(emitter))
+        .await
+        .expect("connect");
+    assert_eq!(fx.nats.jwt_attempts(&old_jwt), 1);
+    // The stored grant is comfortably inside its lifetime, so the renewal this
+    // test proves cannot come from `needs_refresh`: only the refusal can ask.
+    assert!(
+        fx.paired.creds.jwt_expires_at > crate::remote::test_support::now_secs() + 60,
+        "the fixture grant must not be inside the refresh window"
+    );
+
+    // The relay ends the socket that grant authorized and refuses it from now
+    // on; the platform answers the renewal with a *different* grant. A payload
+    // minted in the same second is the same string, which a revoked grant would
+    // refuse again and this test would read as "no recovery".
+    let replacement =
+        crate::remote::test_support::jwt(crate::remote::test_support::now_secs() + 7_200);
+    assert_ne!(replacement, old_jwt);
+    fx.platform.push(
+        "/client/v1/remote/auth/token",
+        200,
+        json!({
+            "user_jwt": replacement,
+            "nats_url": fx.nats.url(),
+            "nats_ws_url": fx.nats.url().replace("nats://", "ws://"),
+        }),
+    );
+    fx.nats.revoke_jwt(&old_jwt);
+    fx.nats.expire_jwt(&old_jwt);
+
+    // The link comes back under the *renewed* grant, not the refused one.
+    wait_for("the renewed grant was never presented", || {
+        fx.nats.jwt_attempts(&replacement) >= 1
+    })
+    .await;
+    wait_for("the link did not come back after the renewal", || {
+        futures::executor::block_on(async {
+            find(&list().await.expect("list"), &desktop_id).connected
+        })
+    })
+    .await;
+    assert_eq!(
+        fx.nats.presented_jwts().last().map(String::as_str),
+        Some(replacement.as_str()),
+        "the live connection presents the renewed grant"
+    );
+
+    // The renewal is persisted, so a restart presents it instead of minting
+    // again from a grant the relay has already thrown away.
+    let stored = creds::load().expect("the peer book reads");
+    let record = stored
+        .peers
+        .iter()
+        .find(|peer| peer.creds.desktop_id == desktop_id)
+        .expect("the paired host is in the book");
+    assert_eq!(
+        record.creds.user_jwt, replacement,
+        "the renewed grant must be what the next launch presents"
+    );
+
+    // And the superseded grant is not presented again after the renewal, which
+    // is what the library's own reconnect loop would have kept doing.
+    let refused_attempts = fx.nats.jwt_attempts(&old_jwt);
+    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+    assert_eq!(
+        fx.nats.jwt_attempts(&old_jwt),
+        refused_attempts,
+        "the grant the relay refused is still being presented"
+    );
+
+    teardown(&fx.pair_id).await;
+}
+
+/// The stored grant can be dead before this process ever presents it: the relay
+/// ended it while the app was closed, or another client of the same pairing
+/// rotated it away. That is the *first* connect, so no supervisor exists yet to
+/// renew anything — `connect_attempt` has to, or the user is told to re-pair a
+/// device whose pairing is fine.
+///
+/// This is the half a recovery loop cannot cover: `should_retry_connect` does
+/// not schedule a retry for an authorization verdict, precisely because the
+/// renewal is supposed to have happened inside the attempt. Reverting it leaves
+/// this test failing on the connect with no replacement grant presented.
+#[tokio::test]
+async fn a_stored_grant_the_relay_has_already_refused_is_renewed_on_connect() {
+    let (_home, fx) = start("peer-rt-stored-grant-refused").await;
+    let desktop_id = fx.paired.creds.desktop_id.clone();
+    let old_jwt = fx.paired.creds.user_jwt.clone();
+    let replacement =
+        crate::remote::test_support::jwt(crate::remote::test_support::now_secs() + 7_200);
+    assert_ne!(replacement, old_jwt);
+    // The relay refuses the grant on disk before this process presents anything,
+    // and the platform answers the renewal with a grant it has not seen.
+    fx.nats.revoke_jwt(&old_jwt);
+    fx.platform.push(
+        "/client/v1/remote/auth/token",
+        200,
+        json!({
+            "user_jwt": replacement,
+            "nats_url": fx.nats.url(),
+            "nats_ws_url": fx.nats.url().replace("nats://", "ws://"),
+        }),
+    );
+
+    connect_with_emitter(&desktop_id, Some(counting_emitter().0))
+        .await
+        .expect("the connect renews the refused grant instead of failing");
+    assert_eq!(
+        fx.nats.jwt_attempts(&old_jwt),
+        1,
+        "the grant the relay refused is presented once, not retried"
+    );
+    assert_eq!(
+        fx.nats.presented_jwts().last().map(String::as_str),
+        Some(replacement.as_str()),
+        "the live connection presents the renewed grant"
+    );
+
+    teardown(&fx.pair_id).await;
+}
+
 /// A live generation is rotated before its grant lapses.
 ///
 /// The socket can only reconnect with the JWT it was opened with, so a
@@ -2029,9 +2220,9 @@ async fn a_live_generation_rotates_its_grant_before_it_lapses() {
         }),
     );
 
-    // The grant enters the refresh window: this is the quantity the runtime
+    // The grant enters the rotation window: this is the quantity the runtime
     // decides on, not elapsed time.
-    lapse_stored_grant(&desktop_id);
+    enter_rotation_window(&desktop_id);
 
     wait_for(
         "no replacement generation presented the renewed grant",

@@ -93,9 +93,9 @@ pub async fn update_settings(patch: Value) -> Result<Value, crate::Error> {
 async fn serve_until(stop: &AtomicBool) -> Result<()> {
     let store = Store::open(&crate::future_home_root())?;
     // Old child requests may outlive a Host crash. Fence their consultation
-    // before admission, then stop only internal Fusion sessions.
-    let unfinished = store.unfinished_steps()?;
-    store.reconcile()?;
+    // before admission, then stop only internal Fusion sessions. Reconcile
+    // returns the old steps so startup need not open another connection to list them.
+    let unfinished = store.reconcile()?;
     for step in unfinished {
         if !step.session_id.is_empty() {
             let _ = abort(&step).await;
@@ -687,6 +687,19 @@ async fn panel(
             .panel_timeout_secs
             .map(|seconds| tokio::time::Instant::now() + Duration::from_secs(seconds)),
     );
+    // A test can hold this phase's configured budget (see
+    // `resilience::HeldBudget`), so the expiry is re-read on every wait instead
+    // of being fixed by the wall clock the panel opened on.
+    #[cfg(test)]
+    let held_budget = resilience::take_held_budget(&ctx.run.id);
+    #[cfg(test)]
+    let poll = if held_budget.is_some() {
+        resilience::HELD_POLL
+    } else {
+        resilience::PANEL_POLL
+    };
+    #[cfg(not(test))]
+    let poll = resilience::PANEL_POLL;
     let mut pending = futures::stream::FuturesUnordered::new();
     let (stop, panel_stop) = watch::channel(false);
     let review_snapshot = review_material
@@ -726,8 +739,22 @@ async fn panel(
     // Only this phase's participants may extend this phase's wait.
     ctx.progress.reset();
     loop {
-        let next = if deadline.is_armed() && !*stop.borrow() {
-            let poll_at = tokio::time::Instant::now() + resilience::PANEL_POLL;
+        #[cfg(test)]
+        {
+            if let Some(held) = &held_budget {
+                deadline.adopt(held.expiry());
+            }
+        }
+        // A held budget suspends the configured expiry, which leaves the
+        // deadline unarmed until a participant finishes; keep polling while the
+        // hold is attached so its release is observed even when every prompt is
+        // still in flight.
+        #[cfg(test)]
+        let polling = deadline.is_armed() || held_budget.is_some();
+        #[cfg(not(test))]
+        let polling = deadline.is_armed();
+        let next = if polling && !*stop.borrow() {
+            let poll_at = tokio::time::Instant::now() + poll;
             let wake = deadline
                 .cutoff(pending.len(), &ctx.progress)
                 .map_or(poll_at, |cutoff| cutoff.min(poll_at));
@@ -1573,6 +1600,60 @@ mod tests {
         assert!(
             exhausted.is_err(),
             "a spent run budget refuses the attempt instead of shortening it to zero"
+        );
+    }
+
+    /// The wall-deadline arms in this file are dead production code, and this
+    /// is the control that says so rather than the suite missing them: a policy
+    /// with no inactivity timeout is only expressible in an older generation,
+    /// and `execute` validates the snapshot before any model request. Every
+    /// reachable policy therefore carries an inactivity timeout, so
+    /// `phase_timeout_ms` answers `Ok(None)` and each attempt runs under
+    /// `IdleProgress` instead of a wall clock.
+    #[test]
+    fn no_reachable_policy_runs_without_an_inactivity_timeout() {
+        let mut config = Configuration {
+            version: future_fusion::GENERATION_POLICY_VERSION - 1,
+            step_timeout_secs: 300,
+            run_timeout_secs: 2_700,
+            idle_timeout_secs: None,
+            ..Default::default()
+        };
+        // The old shape: a wall deadline and no inactivity timer at all.
+        assert!(
+            config.inactivity_timeout_secs().is_none(),
+            "a pre-change policy has no inactivity timeout"
+        );
+        // It is the only shape that would ask for a wall deadline instead: the
+        // legacy budget is what every timeout arm in this file reads.
+        assert!(
+            future_fusion::phase_timeout_ms(&config, "issue_mapping", 0)
+                .expect("a legacy phase budget")
+                .is_some(),
+            "a legacy policy bounds a phase by the run budget, not the clock"
+        );
+        let error = config.validate().expect_err("the executor refuses it");
+        assert!(
+            format!("{error}").contains("Unsupported Fusion generation policy"),
+            "{error}"
+        );
+
+        // The current generation always has one, whatever the row stores: a
+        // saved policy has no step or run deadline, and an unset inactivity
+        // timeout means the default rather than none.
+        config.version = future_fusion::GENERATION_POLICY_VERSION;
+        config.step_timeout_secs = 0;
+        config.run_timeout_secs = 0;
+        config.validate().expect("a current policy is acceptable");
+        assert_eq!(
+            config.inactivity_timeout_secs(),
+            Some(future_fusion::IDLE_TIMEOUT_SECS),
+            "a current policy without a stored value takes the default"
+        );
+        assert_eq!(
+            future_fusion::phase_timeout_ms(&config, "issue_mapping", 0).expect("a phase budget"),
+            None,
+            "the inactivity timeout, not a wall deadline, bounds every phase"
         );
     }
 

@@ -29,17 +29,6 @@ export const resources = {
           large: "Large",
           xlarge: "Extra large",
         },
-        reply: "Model output",
-        replyDetail: {
-          default: "Default",
-          detailed: "Detailed",
-        },
-        replyDetailHint: {
-          default:
-            "A finished reply shows its final answer, with the reasoning, tool calls and notes that produced it folded into one row. Work is still shown while it streams. Applies to every computer this phone is paired with.",
-          detailed:
-            "A finished reply keeps everything: its reasoning, tool calls and notes stay in place, in the order they happened. Applies to every computer this phone is paired with.",
-        },
         saveFailed: "Could not save the appearance setting. Please try again.",
       },
       language: {
@@ -75,6 +64,7 @@ export const resources = {
         hideHidden: "Hide hidden files",
         openFolder: "Open folder {{name}}",
         openFile: "Open file {{name}}",
+        loadMore: "Load more files",
       },
       git: {
         title: "Git history",
@@ -88,6 +78,7 @@ export const resources = {
         loadingMore: "Reading older commits…",
         loadMoreFailed: "Could not read older commits. Tap to try again.",
         historyEnd: "This is the oldest commit.",
+        morePatchLines: "Show more diff lines",
         /** The paired desktop is too old to read past the first page. */
         truncated: "The oldest commits are not shown.",
         back: "Back to commits",
@@ -1438,17 +1429,6 @@ export const resources = {
           large: "大",
           xlarge: "特大",
         },
-        reply: "模型输出展示",
-        replyDetail: {
-          default: "默认",
-          detailed: "详细",
-        },
-        replyDetailHint: {
-          default:
-            "回答完成后只保留最终回答，思考、工具调用和中间说明收起到一行，可随时展开；生成过程中仍完整显示。对本手机连接的全部电脑生效。",
-          detailed:
-            "回答完成后保留完整过程：思考、工具调用和中间说明按发生顺序与正文一起显示。对本手机连接的全部电脑生效。",
-        },
         saveFailed: "无法保存外观设置，请重试。",
       },
       language: {
@@ -1482,6 +1462,7 @@ export const resources = {
         hideHidden: "不显示隐藏文件",
         openFolder: "打开文件夹 {{name}}",
         openFile: "打开文件 {{name}}",
+        loadMore: "加载更多文件",
       },
       git: {
         title: "Git 历史",
@@ -1495,6 +1476,7 @@ export const resources = {
         loadingMore: "正在读取更早的提交…",
         loadMoreFailed: "无法读取更早的提交，点击重试。",
         historyEnd: "已经是最早的提交。",
+        morePatchLines: "显示更多差异行",
         /** 配对的桌面端版本过旧，只读得到第一页。 */
         truncated: "更早的提交未显示。",
         back: "返回提交列表",

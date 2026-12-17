@@ -2000,6 +2000,13 @@ mod tests {
         }
         assert!(t.prompt.is_empty(), "a command task carries no prompt");
 
+        // `add` resolves and stores the host's zone. An older/hand-written row
+        // can still have no explicit zone; that is the row whose display must
+        // name the host default rather than implying a persisted override.
+        let mut host_default = t.clone();
+        host_default.timezone = None;
+        store.update_task(&host_default).unwrap();
+
         let (out, captured) = Output::memory();
         show(&args(&["nightly"]), &out).unwrap();
         let shown = text(captured.out);
@@ -2009,6 +2016,10 @@ mod tests {
         assert!(
             !shown.contains("model:") && !shown.contains("session:"),
             "agent settings do not apply: {shown}"
+        );
+        assert!(
+            shown.contains("(host default)"),
+            "an unset timezone should name the host default: {shown}"
         );
 
         // `show --json` names the action for a script that must branch on it.
@@ -2135,6 +2146,50 @@ mod tests {
         assert_eq!(t.action, future_tasks::TaskAction::Prompt);
         assert_eq!(t.prompt, "a new prompt");
         assert_eq!(t.prompt_version, 2, "a prompt change is a new version");
+
+        let (out, _captured) = Output::memory();
+        let error = edit(
+            &args(&["job", "--command", "true", "--prompt", "also a prompt"]),
+            &out,
+        )
+        .expect_err("an edit cannot switch to two actions at once");
+        assert!(error.contains("cannot be combined"), "{error}");
+
+        let error = edit(&args(&["job", "--command", "   "]), &out)
+            .expect_err("an empty replacement command is refused");
+        assert_eq!(error, "--command needs a non-empty line");
+
+        let error = edit(&args(&["job", "--timeout", "30"]), &out)
+            .expect_err("a prompt task has no command deadline");
+        assert_eq!(
+            error,
+            "--timeout only applies to a command task; add --command"
+        );
+
+        edit(&args(&["job", "--command", "./without-timeout"]), &out)
+            .expect("a command edit may leave the deadline unset");
+        let t = find_task(&store, "job").unwrap();
+        assert_eq!(
+            t.action,
+            future_tasks::TaskAction::Command {
+                command: "./without-timeout".to_string(),
+                timeout_secs: None,
+            }
+        );
+    }
+
+    #[test]
+    fn missing_value_detection_does_not_reject_equals_values() {
+        assert_eq!(missing_value_flags(&args(&["--session=abc"])), None);
+        assert_eq!(missing_value_flags(&args(&["positional"])), None);
+        assert_eq!(
+            missing_value_flags(&args(&["--session"])),
+            Some("--session".to_string())
+        );
+        assert_eq!(
+            missing_value_flags(&args(&["--session", "--json"])),
+            Some("--session".to_string())
+        );
     }
 
     #[test]
@@ -2592,6 +2647,14 @@ mod tests {
         let (out, _captured) = Output::memory();
         edit(&args(&["pause", "--disable"]), &out).unwrap();
         assert!(!store.find_task_by_name("pause").unwrap().unwrap().enabled);
+        let (out, captured) = Output::memory();
+        list(&args(&["--format", "toon"]), &out).unwrap();
+        let listed = text(captured.out);
+        let row = listed
+            .lines()
+            .find(|line| line.starts_with(" pause,"))
+            .unwrap_or_else(|| panic!("paused task missing from list: {listed}"));
+        assert!(row.contains(",off,"), "paused task should be off: {row}");
 
         edit(&args(&["pause", "--enable"]), &out).unwrap();
         let t = store.find_task_by_name("pause").unwrap().unwrap();
@@ -2796,6 +2859,17 @@ mod tests {
                 .iter()
                 .all(|t| t.name != "up"),
             "a plain list hides it"
+        );
+        let (out, captured) = Output::memory();
+        list(&args(&["--all", "--format", "toon"]), &out).unwrap();
+        let listed = text(captured.out);
+        let row = listed
+            .lines()
+            .find(|line| line.starts_with(" up,"))
+            .unwrap_or_else(|| panic!("deleted task missing from list --all: {listed}"));
+        assert!(
+            row.contains(",deleted,"),
+            "a tombstone is deleted, not off: {row}"
         );
 
         let (out, _c3) = Output::memory();
@@ -3372,6 +3446,17 @@ mod tests {
     async fn list_flags_are_declared_and_toon_is_data_only() {
         let _guard = crate::test_env::lock_env().await;
         let _home = Home::new();
+
+        let (out, captured) = Output::memory();
+        list(&args(&["--help"]), &out).unwrap();
+        assert_eq!(text(captured.out), format!("{}\n", help::TASK_HELP));
+
+        let (out, captured) = Output::memory();
+        let error = list(&args(&["extra"]), &out).unwrap_err();
+        assert_eq!(error, crate::HANDLED_EXIT);
+        assert_eq!(out.exit_code(), crate::axi::EXIT_USAGE);
+        assert!(text(captured.out).is_empty());
+
         add(
             &args(&[
                 "--name", "nightly", "--prompt", "p", "--cwd", "/tmp", "--every", "2h",
@@ -3760,8 +3845,8 @@ mod tests {
                 finished_at: Some(started + 1),
                 error_message: None,
                 session_deleted: false,
-                finish_reason: None,
-                finish_note: None,
+                finish_reason: Some("answer".into()),
+                finish_note: Some("answer: 12 chars".into()),
             })
             .unwrap();
 
@@ -3773,6 +3858,8 @@ mod tests {
         let printed = text(captured.out);
         assert!(printed.contains("[Completed]"), "{printed}");
         assert!(printed.contains("the summary"), "{printed}");
+        assert!(printed.contains("finish: answer"), "{printed}");
+        assert!(printed.contains("answer: 12 chars"), "{printed}");
 
         let (out, captured) = Output::memory();
         wait_for_run(&store, &task.id, request_at, 5_000, &out, true).unwrap();

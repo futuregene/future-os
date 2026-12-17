@@ -4,14 +4,12 @@ import type { Root } from "react-dom/client";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { setReplyDetail } from "../../lib/replyDisplay";
 import { MessageBlock } from "./MessageBlock";
 
 /**
- * The reading setting that keeps a settled reply to its final answer: the work
- * folds into one row above the answer, the answer stays, and the fold opens to
- * the same blocks a reader sees with the setting off. While the reply streams
- * nothing folds — the reader is watching it happen.
+ * A settled reply keeps its final answer: the work folds into one row above it,
+ * the answer stays, and the fold opens to the same blocks that produced it.
+ * While the reply streams nothing folds — the reader is watching it happen.
  */
 const mocks = vi.hoisted(() => ({
   copyText: vi.fn(async () => {}),
@@ -30,7 +28,6 @@ let root: Root;
 
 beforeEach(() => {
   vi.clearAllMocks();
-  setReplyDetail("detailed");
   container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
@@ -39,7 +36,6 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   container.remove();
-  setReplyDetail("detailed");
 });
 
 function note(id: string, text: string): MessageSegment {
@@ -99,16 +95,7 @@ function text() {
   return container.textContent ?? "";
 }
 
-it("shows the whole reply when the setting is off", () => {
-  render(workedReply);
-
-  expect(text()).toContain("I will look at the relay implementation first.");
-  expect(text()).toContain("The plaintext relay works end to end.");
-  expect(processToggle()).toBeNull();
-});
-
 it("folds the work into one row above the final answer once the reply settles", () => {
-  setReplyDetail("default");
   render(workedReply);
 
   expect(text()).not.toContain("I will look at the relay implementation first.");
@@ -122,7 +109,6 @@ it("folds the work into one row above the final answer once the reply settles", 
 });
 
 it("opens to the same blocks the setting hides, and closes again", () => {
-  setReplyDetail("default");
   render(workedReply);
 
   const toggle = processToggle()!;
@@ -137,7 +123,6 @@ it("opens to the same blocks the setting hides, and closes again", () => {
 });
 
 it("keeps the live reply whole while it streams", () => {
-  setReplyDetail("default");
   render(reply(workedReply.segments!, { status: "streaming" }));
 
   expect(text()).toContain("I will look at the relay implementation first.");
@@ -147,17 +132,14 @@ it("keeps the live reply whole while it streams", () => {
 it("never folds a reply that has no answer to isolate", () => {
   const worked = reply([thought("thought"), call("call")]);
   render(worked);
-  const unfolded = text();
-
-  // Nothing to keep, so the reply stays exactly as the setting-off render left it.
-  act(() => setReplyDetail("default"));
-  render(worked);
   expect(processToggle()).toBeNull();
-  expect(text()).toBe(unfolded);
+  // With no answer to isolate the work stays where it is, behind its own
+  // step-run summary.
+  expect(text()).toContain("×1");
+  expect(text()).not.toContain("weighing the options");
 });
 
 it("copies the answer the row shows, not the prose the fold hides", async () => {
-  setReplyDetail("default");
   render(workedReply);
 
   await act(async () => {
@@ -165,4 +147,73 @@ it("copies the answer the row shows, not the prose the fold hides", async () => 
     await Promise.resolve();
   });
   expect(mocks.copyText).toHaveBeenCalledWith("The plaintext relay works end to end.");
+});
+
+it("fetches a server-folded reply's process only when its row opens", async () => {
+  const historyFold = {
+    startOrdinal: 5,
+    endOrdinal: 20,
+    toolCalls: 1,
+    thinking: 1,
+    hasProcess: true,
+  };
+  const onResolveProcess = vi.fn(async () => [
+    { kind: "segment" as const, segment: note("draft", "I will look at the relay implementation first.") },
+    { kind: "segment" as const, segment: thought("thought") },
+    { kind: "segment" as const, segment: call("call") },
+  ]);
+  render(
+    reply([note("answer", "The plaintext relay works end to end.")], { historyFold }),
+    { onResolveProcess },
+  );
+
+  expect(text()).toContain("The plaintext relay works end to end.");
+  expect(text()).not.toContain("I will look at the relay implementation first.");
+  const toggle = processToggle()!;
+  expect(toggle.textContent).toContain("Tool calls 1×");
+  expect(toggle.textContent).toContain("Thought 1×");
+  expect(onResolveProcess).not.toHaveBeenCalled();
+
+  await act(async () => {
+    toggle.click();
+    await Promise.resolve();
+  });
+  expect(onResolveProcess).toHaveBeenCalledWith(5, 20);
+  expect(text()).toContain("I will look at the relay implementation first.");
+});
+
+it("keeps a server-folded reply's process summary reachable while it streams", async () => {
+  const historyFold = {
+    startOrdinal: 5,
+    endOrdinal: 20,
+    toolCalls: 339,
+    thinking: 309,
+    hasProcess: true,
+  };
+  const onResolveProcess = vi.fn(async () => [
+    { kind: "segment" as const, segment: note("draft", "I will look at the relay implementation first.") },
+  ]);
+  render(
+    reply([
+      note("preamble", "Working through the relay now."),
+      note("live", "Still writing the answer."),
+    ], { historyFold, status: "streaming" }),
+    { onResolveProcess },
+  );
+
+  // The live tail stays visible; the record's fold makes the earlier work
+  // reachable rather than hiding it behind the streaming status.
+  expect(text()).toContain("Working through the relay now.");
+  expect(text()).toContain("Still writing the answer.");
+  const toggle = processToggle()!;
+  expect(toggle.textContent).toContain("Tool calls 339×");
+  expect(toggle.textContent).toContain("Thought 309×");
+  expect(onResolveProcess).not.toHaveBeenCalled();
+
+  await act(async () => {
+    toggle.click();
+    await Promise.resolve();
+  });
+  expect(onResolveProcess).toHaveBeenCalledWith(5, 20);
+  expect(text()).toContain("I will look at the relay implementation first.");
 });

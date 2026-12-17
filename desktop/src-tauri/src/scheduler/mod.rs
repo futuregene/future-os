@@ -216,6 +216,33 @@ mod tests {
         models_round().await;
     }
 
+    /// Signed in, the catalogue round is the other half of the same job: it asks the bridge and
+    /// reports what came back.
+    ///
+    /// The case above drives the round **signed out**, which returns before the connection —
+    /// that early return is the branch its comment names. The two lines after it
+    /// (`sync_future_models` and its projection) need a stored Future key, and the read is the
+    /// host's own `future_signed_in` (`host/src/scheduler.rs:151`): a key written into this
+    /// case's isolated home is what makes it answer true, the same mechanism
+    /// `commands/login.rs` uses. The bridge is not mocked, on purpose — no Agent runs in this
+    /// process, so `sync_future_models` takes its documented "unavailable yields a zeroed
+    /// result" path (`host/src/agent_bridge/queries.rs:986-993`) and the projection is what the
+    /// case exercises, both of its outcomes coming from one call.
+    #[cfg(feature = "gui")]
+    #[tokio::test]
+    async fn a_signed_in_catalogue_round_asks_the_bridge_and_reports_its_answer() {
+        let _home = crate::auth_store::test_support::HomeGuard::new("scheduler-models-signed-in");
+        let app = tauri::test::mock_app();
+        crate::auth_store::set_future_login("sekret", "http://127.0.0.1:1/api")
+            .expect("store a Future credential");
+        assert!(
+            future_signed_in(),
+            "the round's own gate has to read the key this case wrote, or it is not the signed-in half"
+        );
+        let mut models_round = repeat(app.handle().clone(), run_models_job);
+        models_round().await;
+    }
+
     /// The three job bodies project their outcome onto the window. Driven from a
     /// mock app because the projection, not the check, is what the loop does
     /// after the network — and the loop itself cannot be awaited.

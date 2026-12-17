@@ -508,6 +508,22 @@ describe("fileTreePanel context menu", () => {
     expect(openPath).toHaveBeenCalledWith(`${rootPath}/src`);
   });
 
+  it("reveals a directory's own folder from the row menu", async () => {
+    const rootPath = freshRoot("menu-reveal-dir");
+    listDirectory.mockResolvedValue([entry("src", true, rootPath)]);
+    await mount({ rootPath });
+    await openRowMenu("src");
+
+    await act(async () => {
+      menuItem("Show in folder")?.click();
+    });
+    await flush();
+    // The folder itself, not its parent: the tree lists what is inside it, and
+    // the reader asked to see that folder in the file manager.
+    expect(revealPath).toHaveBeenCalledWith(`${rootPath}/src`);
+    expect(openPath).not.toHaveBeenCalled();
+  });
+
   /// The `...` menu is where a user lands when they are looking at a file name
   /// and want to find the file on disk — the one action the row menu was missing
   /// (the header's "Open Folder" only reaches the workspace root). It must not

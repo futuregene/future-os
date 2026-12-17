@@ -9,7 +9,7 @@ import { createImageGallery, ImageGalleryContext } from "../../../components/ima
 import { ChoiceCardAnswerProvider } from "../../../components/ChoiceCard";
 import { splitChoiceAnswerEcho } from "@future-os/markdown";
 import { canRecoverMessage } from "@future-os/remote-client/recovery";
-import { useAppearance, useTheme } from "../../../theme/ThemeContext";
+import { useTheme } from "../../../theme/ThemeContext";
 import { spacing } from "../../../theme/tokens";
 import { Button } from "../../../components/Button";
 import { useStyles } from "./messageStyles";
@@ -53,6 +53,7 @@ function TimelineCardView({
   onFork,
   onResolveToolTarget,
   onResolveReasoning,
+  onResolveProcess,
 }: TimelineCardProps) {
   const styles = useStyles();
   const { colors, chat } = useTheme();
@@ -60,10 +61,6 @@ function TimelineCardView({
   // steps through these (and wraps at both ends) instead of showing one picture
   // in isolation, so a reply with several is a sequence to read.
   const imageGallery = useMemo(() => createImageGallery(), []);
-  // This phone's own reading preference, not the desktop's: the same choice
-  // shapes every paired machine's conversation, because the transcript is drawn
-  // here from the slices the desktop sends.
-  const { replyDetail } = useAppearance();
   const { t, i18n } = useTranslation();
   const { copied, copy } = useCopyState();
   // The reader's own window: a collapsed prompt's cap is bounded by it (see
@@ -73,6 +70,37 @@ function TimelineCardView({
   // the state lives here rather than in a wrapper component so the row keeps
   // its memoized identity.
   const [promptOpen, setPromptOpen] = useState(false);
+  // Expanded process of a server-folded first-paint reply (and its loading flag).
+  const [processBlocks, setProcessBlocks] = useState<ReplyBlock[] | null>(null);
+  const [processLoading, setProcessLoading] = useState(false);
+  const historyFold = item.kind === "message" && item.role === "assistant" ? item.historyFold : undefined;
+  const assistantMessage = item.kind === "message" && item.role === "assistant";
+  // A server-folded reply keeps its summary reachable while the run is still
+  // streaming: the bounded first paint carries only the tail, so the record's
+  // fold is the only place the earlier calls and reasoning can be loaded from.
+  const foldSummary = useMemo(
+    () => assistantMessage && historyFold?.hasProcess
+      ? { toolCalls: historyFold.toolCalls, thinking: historyFold.thinking }
+      : undefined,
+    [assistantMessage, historyFold],
+  );
+  const loadProcess = useMemo(() => {
+    if (!foldSummary || !historyFold || !onResolveProcess) return undefined;
+    return () => {
+      if (processBlocks !== null || processLoading) return;
+      setProcessLoading(true);
+      void onResolveProcess(historyFold.startOrdinal, historyFold.endOrdinal)
+        .then(segments => {
+          const loaded = splitFinalAnswer(buildReplyBlocks(segments, false));
+          setProcessBlocks(loaded.process.length > 0 ? loaded.process : loaded.answer);
+        })
+        .catch(error => {
+          console.error("[mobile] folded process load failed", error);
+          setProcessBlocks([]);
+        })
+        .finally(() => setProcessLoading(false));
+    };
+  }, [foldSummary, historyFold, onResolveProcess, processBlocks, processLoading]);
   // Reasoning bodies are fetched when a row is opened (the lean lanes send the
   // boundaries only), so this maps a segment back to its position among the
   // reply's reasoning blocks — the identity the host resolves the body by. Built
@@ -137,7 +165,7 @@ function TimelineCardView({
       // above it. Nothing folds while the reply streams — the reader is
       // watching it happen — and a reply with no prose has no answer to
       // isolate, so it stays whole.
-      const folded = replyDetail === "default" && !item.streaming && blocks.length > 0
+      const folded = !item.streaming && blocks.length > 0
         ? splitFinalAnswer(blocks)
         : null;
       const visibleBlocks = folded ? folded.answer : blocks;
@@ -182,10 +210,13 @@ function TimelineCardView({
           <View style={styles.assistantMessage}>
           {item.segments && item.segments.length > 0 ? (
             <View style={styles.segmentList}>
-              {hiddenWork
+              {foldSummary || hiddenWork
                 ? (
                     <ProcessFold
-                      blocks={hiddenWork}
+                      blocks={processBlocks ?? hiddenWork ?? []}
+                      foldSummary={foldSummary}
+                      loading={processLoading}
+                      onExpand={foldSummary && processBlocks === null ? loadProcess : undefined}
                       onOpenFile={onOpenFile}
                       onResolveToolTarget={onResolveToolTarget}
                       onResolveReasoning={resolveReasoning}

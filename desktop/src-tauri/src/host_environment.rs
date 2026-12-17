@@ -20,7 +20,10 @@ pub(crate) fn initialize() -> Result<(), crate::AppError> {
 pub(crate) fn start_logging() -> Result<future_logging::FileGuard, crate::AppError> {
     let logging = future_host::environment::start_logging()?;
     if let Err(error) = crate::cli_tool::resolve() {
-        report(&error.to_string());
+        // `Warn`: the bundled CLI serves the maintenance commands and the skill
+        // bootstrap, so a launch that cannot resolve it is missing work it would
+        // have run — a fault to read about, not the narration of a normal start.
+        report(future_host::environment::Level::Warn, &error.to_string());
     }
     Ok(logging)
 }

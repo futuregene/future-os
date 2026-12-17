@@ -308,3 +308,133 @@ async fn unpairing_from_the_phone_removes_only_that_device() {
     }
     server.shutdown(Duration::from_secs(2)).await.unwrap();
 }
+
+/// A cached reply is retired when its TTL elapses, and the retry then executes.
+///
+/// The TTL is a property of the entry — a read past it replaces the slot on the
+/// spot — *and* a background timer reclaims it. This drives the timer: the TTL is
+/// short enough to watch, the map is read on the connection the command loop is
+/// serving, and nothing but that timer can empty it (the phone does not send a
+/// second command until the map is already empty).
+#[tokio::test]
+async fn a_cached_reply_is_retired_when_its_ttl_elapses() {
+    use crate::commands::test_support::reply_slot_count;
+
+    let broker = FakeBroker::start().await;
+    let (creds, identity) = pairing(&broker, "pair_ttl", "desktop_ttl");
+    let host = Arc::new(MemoryHost::default());
+    host.slots.lock().unwrap().push(creds.clone());
+    *host.active.lock().unwrap() = Some("pair_ttl".to_string());
+    let server = Supervisor::new(
+        host.clone(),
+        Arc::new(super::test_support::QuickReplyExecutor(
+            Duration::from_millis(150),
+        )),
+    );
+    server.start().await.expect("the bridge starts");
+    let mut phone = Phone::paired(&broker, "pair_ttl", "desktop_ttl", &identity).await;
+
+    let slots = server
+        .bridge_shared
+        .lock()
+        .unwrap()
+        .get("pair_ttl")
+        .expect("the connection keeps its reply slots")
+        .reply_slots
+        .clone();
+    let command = json!({
+        "type": "prompt",
+        "id": "cmd_ttl",
+        "pairId": "pair_ttl",
+        "sessionId": "s1",
+        "message": "hello",
+    });
+    let first = phone.request("cmd", command.clone()).await;
+    // The fixture host answers this command with its own refusal, which is all
+    // this test needs: what matters is *how often* it was asked.
+    assert_eq!(
+        first["error"],
+        json!("unused fixture business"),
+        "got: {first}"
+    );
+    assert_eq!(host.business_calls.load(Ordering::Acquire), 1);
+    assert_eq!(
+        reply_slot_count(&slots),
+        1,
+        "the executing delivery owns the slot's expiry"
+    );
+
+    wait_true("the reply TTL retires the slot", || {
+        reply_slot_count(&slots) == 0
+    })
+    .await;
+
+    // The same id now has to execute again: the cached answer is gone, so the
+    // phone's retry reaches the host a second time.
+    let second = phone.request("cmd", command).await;
+    assert_eq!(
+        second, first,
+        "the answer is the host's own, whether it came from the cache or a second run"
+    );
+    assert_eq!(
+        host.business_calls.load(Ordering::Acquire),
+        2,
+        "a retry past the TTL executes instead of receiving the retired answer"
+    );
+    server.shutdown(Duration::from_secs(2)).await.unwrap();
+}
+
+/// A plaintext command on a sealed connection is refused by the handshake stage,
+/// not served, and the refusal is recorded once and sent back to the client.
+///
+/// This is the client that speaks the wrong lane: it holds a current pairing but
+/// sends a bare JSON document where the bridge expects a Noise message. The
+/// refusal is the one fact this path leaves behind — the phone only knows the
+/// desktop would not authenticate.
+#[tokio::test]
+async fn a_plaintext_command_on_a_sealed_connection_is_refused_by_the_handshake() {
+    let broker = FakeBroker::start().await;
+    let (creds, identity) = pairing(&broker, "pair_plain", "desktop_plain");
+    let host = Arc::new(MemoryHost::default());
+    host.slots.lock().unwrap().push(creds.clone());
+    *host.active.lock().unwrap() = Some("pair_plain".to_string());
+    let server = Supervisor::new(host.clone(), Arc::new(super::test_support::BridgeExecutor));
+    server.start().await.expect("the bridge starts");
+    let _phone = Phone::paired(&broker, "pair_plain", "desktop_plain", &identity).await;
+
+    let reply_subject = "reply.plaintext_refused";
+    let client = async_nats::connect(broker.url())
+        .await
+        .expect("the fixture broker accepts a second client");
+    let reply = client
+        .request(
+            "p.pair_plain.cmd.handshake".to_string(),
+            serde_json::to_vec(&json!({
+                "type": "secure_open",
+                "pairing": true,
+                // Not a Noise message: the stage that reads it refuses here.
+                "message": "AAAA",
+            }))
+            .expect("the command serializes")
+            .into(),
+        )
+        .await
+        .expect("the desktop answers a refusal");
+    let body: Value = serde_json::from_slice(&reply.payload).expect("a JSON reply");
+    assert_eq!(body["success"], json!(false), "got: {body}");
+    assert!(
+        body["error"]
+            .as_str()
+            .is_some_and(|error| !error.is_empty()),
+        "the refusal names its cause: {body}"
+    );
+    assert_eq!(
+        body["data"],
+        Value::Null,
+        "a refused handshake mints nothing: {body}"
+    );
+    // Nothing reached the host: the command lane never routed it as business.
+    assert_eq!(host.business_calls.load(Ordering::Acquire), 0);
+    let _ = reply_subject;
+    server.shutdown(Duration::from_secs(2)).await.unwrap();
+}

@@ -14,6 +14,11 @@
 //! process whether hostnames go through the system resolver or a configured
 //! nameserver, and every builder below attaches that decision. A component that
 //! built its own client would silently resolve the other way.
+//!
+//! Trust follows the same rule, through [`tls`]: Reqwest's own default is
+//! `rustls-platform-verifier`, which panics inside the handshake on a target
+//! that never initialized it (Android, from a native process). Builders here
+//! therefore pin the trust source instead of inheriting that default.
 
 /// Install Ring unless an entry point already selected a process provider.
 pub fn install_tls_provider() {
@@ -24,7 +29,28 @@ pub fn install_tls_provider() {
 /// authentication and timeout settings.
 pub fn client_builder() -> reqwest::ClientBuilder {
     install_tls_provider();
-    dns::attach(reqwest::Client::builder())
+    pin_trust(dns::attach(reqwest::Client::builder()))
+}
+
+/// Pin the trust source Reqwest's default would otherwise pick, when that
+/// default is unusable.
+///
+/// Where the platform store is available this is a no-op: Reqwest already
+/// verifies through it and grows it with `add_root_certificate`, which a
+/// preconfigured config would replace wholesale (the relay CA is added that
+/// way). Where it is not — Android from a native process — the default is the
+/// platform verifier, which panics on first use, so the configuration is fixed
+/// here instead. Decided at run time from [`tls::trust_source`] rather than by
+/// `cfg`, so the same code is type-checked and tested on every target.
+///
+/// Public because a crate that builds its own `reqwest` client outside this
+/// module (the channel bridge does, for its own timeouts and user agent) would
+/// otherwise inherit the default and hit the same panic.
+pub fn pin_trust(builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
+    match tls::trust_source() {
+        tls::TrustSource::Platform => builder,
+        tls::TrustSource::BundledRoots => builder.use_preconfigured_tls(tls::client_tls_config()),
+    }
 }
 
 /// Construct a client with Reqwest's default settings.
@@ -41,7 +67,23 @@ pub mod blocking {
     /// Start a blocking HTTP client builder with the process provider ready.
     pub fn client_builder() -> reqwest::blocking::ClientBuilder {
         super::install_tls_provider();
-        super::dns::attach_blocking(reqwest::blocking::Client::builder())
+        pin_trust(super::dns::attach_blocking(
+            reqwest::blocking::Client::builder(),
+        ))
+    }
+
+    /// Pin the trust source, exactly as the async builder does. Public for the
+    /// same reason: a blocking client built elsewhere in the tree must not
+    /// inherit Reqwest's default verifier.
+    pub fn pin_trust(
+        builder: reqwest::blocking::ClientBuilder,
+    ) -> reqwest::blocking::ClientBuilder {
+        match super::tls::trust_source() {
+            super::tls::TrustSource::Platform => builder,
+            super::tls::TrustSource::BundledRoots => {
+                builder.use_preconfigured_tls(super::tls::client_tls_config())
+            }
+        }
     }
 
     /// Construct a blocking client with Reqwest's default settings.
@@ -53,3 +95,4 @@ pub mod blocking {
 }
 
 pub mod dns;
+pub mod tls;

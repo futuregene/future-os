@@ -10,7 +10,6 @@ import { useTranslation } from "react-i18next";
 import { CopyButton } from "../../components/ui/CopyButton";
 import { useCopyState } from "../../components/ui/useCopyState";
 import { cn } from "../../lib/cn";
-import { foldsSettledReply, useReplyDetail } from "../../lib/replyDisplay";
 import { createImageGallery, ImageGalleryContext } from "../markdown/imageGallery";
 import { STREAMED_BLOCK_CONTAINMENT } from "../markdown/LiveMarkdownContext";
 import { MarkdownContent, StreamingMarkdownContent } from "../markdown/MarkdownContent";
@@ -67,6 +66,8 @@ interface MessageBlockProps {
    * Unset for a local run, whose reasoning is already here.
    */
   onResolveReasoning?: (runId: string, index: number, settled?: boolean) => Promise<string | null>;
+  /** Fetch a server-folded reply's process blocks when the reader opens them. */
+  onResolveProcess?: (startOrdinal: number, endOrdinal: number) => Promise<ReplyBlock[]>;
 }
 
 // Memoized: pushed streaming deltas re-render MessageList frequently and any hover
@@ -89,17 +90,18 @@ function MessageBlockImpl({
   onLeave,
   onRetry,
   onResolveReasoning,
+  onResolveProcess,
   resolveActivityTarget,
   workspaceId,
   workspacePath,
 }: MessageBlockProps) {
   const { t } = useTranslation("agent");
   const { copiedKey, copy } = useCopyState();
-  // Reading preference: the `default` level keeps a settled reply to the answer
-  // it ends on, with the work that produced it folded into one row above it.
-  // Expansion is the reader's, per reply — each row owns its own.
-  const finalAnswerOnly = foldsSettledReply(useReplyDetail());
+  // A settled reply keeps only the answer it ends on, with the work that
+  // produced it folded into one row above it. Expansion is per reply.
   const [processExpanded, setProcessExpanded] = useState(false);
+  const [processBlocks, setProcessBlocks] = useState<ReplyBlock[] | null>(null);
+  const [processLoading, setProcessLoading] = useState(false);
   // Reasoning bodies are read when a row is opened (the trimmed lane sends the
   // boundaries only), so a segment maps back to its position among this reply's
   // reasoning blocks — the identity the host resolves the text by. Built from the
@@ -126,6 +128,22 @@ function MessageBlockImpl({
     };
   }, [message.runId, message.status, onResolveReasoning, reasoningIndex]);
   const isUser = message.role === "user";
+  // A server-folded reply carries the work behind it as counts and an ordinal
+  // range, and that summary stays available while the run is still streaming:
+  // the bounded first paint only carries the run's tail, so the record's fold is
+  // the only place the earlier calls and reasoning are still reachable.
+  const historyFold = !isUser && message.historyFold?.hasProcess
+    ? message.historyFold
+    : undefined;
+  const loadProcess = () => {
+    if (processBlocks !== null || processLoading || !historyFold || !onResolveProcess)
+      return;
+    setProcessLoading(true);
+    void onResolveProcess(historyFold.startOrdinal, historyFold.endOrdinal)
+      .then(blocks => setProcessBlocks(blocks))
+      .catch(() => setProcessBlocks([]))
+      .finally(() => setProcessLoading(false));
+  };
   // A reply's pictures are one drawing even when its prose is split by tool
   // calls: the store spans every block this message renders, and the lightbox
   // pages across all of them. A user prompt keeps per-document galleries.
@@ -169,12 +187,12 @@ function MessageBlockImpl({
   // Fold the work only once the reply settles: while it streams the reader is
   // watching it happen, and every live block stays on screen. A reply with no
   // prose of its own has no answer to isolate, so nothing folds.
-  const folded = blocks && finalAnswerOnly && !streaming ? splitFinalAnswer(blocks) : null;
+  const folded = blocks && !streaming ? splitFinalAnswer(blocks) : null;
   const visibleBlocks = folded ? folded.answer : blocks;
   const hiddenWork = folded && folded.process.length > 0 ? folded.process : null;
   const hiddenSteps = hiddenWork ? replySteps(hiddenWork) : [];
-  const hiddenTools = hiddenSteps.reduce((total, segment) => segment.kind === "activity" ? total + (segment.item.count ?? 1) : total, 0);
-  const hiddenThoughts = hiddenSteps.filter(segment => segment.kind === "thinking").length;
+  const hiddenTools = historyFold ? historyFold.toolCalls : hiddenSteps.reduce((total, segment) => segment.kind === "activity" ? total + (segment.item.count ?? 1) : total, 0);
+  const hiddenThoughts = historyFold ? historyFold.thinking : hiddenSteps.filter(segment => segment.kind === "thinking").length;
   // The reply's final slice, whatever kind it is — what "this reply is still
   // being written" means for a reasoning block.
   const lastSegmentId = segments ? (segments[segments.length - 1]?.id ?? null) : null;
@@ -286,15 +304,20 @@ function MessageBlockImpl({
       {segments && visibleBlocks
         ? (
             <div className="space-y-3">
-              {hiddenWork
+              {historyFold || hiddenWork
                 ? (
                     <ReplyProcess
                       expanded={processExpanded}
                       thoughts={hiddenThoughts}
                       tools={hiddenTools}
-                      onToggle={() => setProcessExpanded(value => !value)}
+                      onToggle={() => {
+                        if (!processExpanded)
+                          loadProcess();
+                        setProcessExpanded(value => !value);
+                      }}
                     >
-                      {renderBlocks(hiddenWork)}
+                      {renderBlocks(processBlocks ?? hiddenWork ?? [])}
+                      {processLoading ? <span className="text-xs text-ink-muted">…</span> : null}
                     </ReplyProcess>
                   )
                 : null}

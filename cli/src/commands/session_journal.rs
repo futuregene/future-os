@@ -458,6 +458,7 @@ pub(super) async fn run(args: &[String], out: &Output) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     fn args(values: &[&str]) -> Vec<String> {
         values.iter().map(|value| value.to_string()).collect()
@@ -594,6 +595,39 @@ mod tests {
             "{printed}"
         );
         assert!(!printed.contains("quick_check"), "{printed}");
+    }
+
+    #[tokio::test]
+    async fn a_dry_run_names_every_kind_of_work_the_plan_found() {
+        let mut plan = serde_json::from_str::<Value>(reclaim_report()).unwrap();
+        plan["snapshotBodies"] = json!({"pendingRuns": 2, "pendingBytes": 2_048});
+        plan["settledFolds"] = json!({"pendingRows": 3});
+        plan["bodySegments"] = json!({"pendingRows": 4});
+        plan["bodyEncoding"] = json!({"pendingBytes": 5_120});
+        plan["blockEncoding"] = json!({"pendingBytes": 6_144});
+        plan["entryEncoding"] = json!({"pendingBytes": 7_168});
+        plan["settledStreams"] = json!({"pendingRows": 5});
+        plan["historyProjections"] = json!({"pendingRows": 6});
+        plan["legacySessions"] = json!({"pendingSessions": 7});
+
+        let (result, printed, _) = dispatch_report(&plan.to_string(), args(&["--reclaim"])).await;
+        result.unwrap();
+        for expected in [
+            "2 published folds still plain JSON · 2.0 KiB to encode",
+            "3 settled-run journal rows to coalesce into ranges",
+            "4 body fragments to repack into one row each",
+            "5.0 KiB of sealed body text to compress",
+            "6.0 KiB of legacy block text to store compressed",
+            "7.0 KiB of entry metadata to store compressed",
+            "5 settled-run stream rows to retire (no token replay afterwards)",
+            "6 derived display rows to drop (rebuilt on next open)",
+            "7 legacy sessions to convert into the canonical body store",
+        ] {
+            assert!(
+                printed.contains(expected),
+                "missing {expected:?}:\n{printed}"
+            );
+        }
     }
 
     #[tokio::test]

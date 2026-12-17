@@ -206,6 +206,32 @@ describe("remoteRunStreams", () => {
     expect(streams.replies()[0]!.message.content).toBe("the log");
   });
 
+  /**
+   * A bounded first paint is authoritative about its tail even though it cannot
+   * hide the record's head: replace the projection instead of ingesting it on top
+   * of pushes, and replay frames that arrived after its watermark.
+   */
+  it("replaces a bounded first-paint tail and keeps pushes that raced its read", () => {
+    const streams = new RemoteRunStreams();
+    streams.apply(event("r1", "text_chunk", { text: "后续" }, { idx: 13 }));
+    streams.restore("r1", {
+      events: [
+        { type: "text_chunk", data: JSON.stringify({ text: "开头" }), runId: "r1", idx: 10 },
+        { type: "text_chunk", data: JSON.stringify({ text: "中段" }), runId: "r1", idx: 11 },
+        { type: "text_chunk", data: JSON.stringify({ text: "结尾" }), runId: "r1", idx: 12 },
+      ],
+      watermark: 12,
+      startIdx: 10,
+      completePrefix: false,
+    });
+
+    const [reply] = streams.replies();
+    expect(reply!.fromReplay).toBe(false);
+    expect(reply!.message.content).toBe("开头中段结尾后续");
+    expect(streams.replies()).toHaveLength(1);
+    expect(streams.cursorFor("r1")?.highWater).toBe(13);
+  });
+
   /** Pushes after a rebuild continue it in place, without a second row. */
   it("continues a rebuilt reply with the frames that follow it", () => {
     const streams = new RemoteRunStreams();
@@ -455,6 +481,47 @@ describe("remoteRunStreams", () => {
     // And a frame with no index is not projected: the projector orders by the
     // event's own sequence, so there is no bubble to draw from this read.
     expect(streams.replies()).toEqual([]);
+  });
+
+  /**
+   * An empty bounded first paint still moves the cursor to its watermark.
+   *
+   * A lean host can drop every event of a bounded first paint and still prove
+   * coverage through its watermark and raw count. The cursor has to say so:
+   * stopping at the last surviving event (or at nothing at all) leaves the next
+   * pushed frame looking like a gap forever.
+   */
+  it("advances the cursor to the watermark when a bounded first paint carries no events", () => {
+    const streams = new RemoteRunStreams();
+    streams.restore("r1", {
+      events: [],
+      watermark: 100,
+      startIdx: 90,
+      rawEvents: 11,
+      completePrefix: false,
+    });
+
+    expect(streams.cursorFor("r1")).toEqual({ highWater: 100, prefixComplete: false });
+    expect(streams.replies()).toEqual([]);
+    expect(streams.apply(event("r1", "text_chunk", { text: "tail" }, { idx: 101 }))).toBe("applied");
+    expect(streams.replies()[0]!.message.content).toBe("tail");
+  });
+
+  it("advances the cursor to the watermark when a trimmed tail drops trailing events", () => {
+    const streams = new RemoteRunStreams();
+    streams.restore("r1", {
+      events: [
+        { type: "text_chunk", data: JSON.stringify({ text: "kept" }), runId: "r1", idx: 100 },
+      ],
+      watermark: 105,
+      startIdx: 100,
+      rawEvents: 6,
+      completePrefix: false,
+    });
+
+    expect(streams.cursorFor("r1")).toEqual({ highWater: 105, prefixComplete: false });
+    expect(streams.apply(event("r1", "text_chunk", { text: " next" }, { idx: 106 }))).toBe("applied");
+    expect(streams.replies()[0]!.message.content).toBe("kept next");
   });
 
   /**

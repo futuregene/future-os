@@ -6,11 +6,10 @@ import { act, create, type ReactTestInstance, type ReactTestRenderer } from "rea
 import { TimelineCard } from "../TimelineCard";
 import type { TimelineCardProps } from "../TimelineCard";
 import type { TimelineItem, TimelineSegment, TimelineToolRow } from "../../remote/types";
-import { setAppearance } from "../../theme/preferences";
 
 jest.mock("../MarkdownText", () => ({ MarkdownText: "MarkdownText" }));
 jest.mock("lucide-react-native", () => Object.fromEntries([
-  "AlertTriangle", "Brain", "Check", "ChevronDown", "ChevronUp", "CircleAlert", "Copy", "FileText", "GitBranch", "Paperclip", "Pencil", "TerminalSquare", "TriangleAlert", "Wrench", "X",
+  "AlertTriangle", "Brain", "Check", "ChevronDown", "ChevronUp", "CircleAlert", "Copy", "FileText", "GitBranch", "ListTree", "Paperclip", "Pencil", "TerminalSquare", "TriangleAlert", "Wrench", "X",
 ].map(name => [name, name])));
 // The mock mirrors the real templates for the keys the folded summary uses, and
 // returns every other key bare — so the summary's rendered shape is assertable
@@ -44,11 +43,7 @@ jest.mock("react-i18next", () => {
 });
 
 let tree: ReactTestRenderer;
-beforeEach(async () => {
-  // These cases describe a reply's blocks as a whole. The shipped default folds
-  // a settled reply onto its answer, which has its own suite
-  // (`TimelineCardFinalAnswer.test.ts`); here the reply stays unfolded.
-  await setAppearance({ replyDetail: "detailed" });
+beforeEach(() => {
   (AppState.addEventListener as jest.Mock).mockReturnValue({ remove: jest.fn() });
 });
 afterEach(() => { if (tree) act(() => tree.unmount()); });
@@ -73,6 +68,17 @@ function countText(text: string) {
   return tree.root.findAll(node => typeof node.type === "string" && node.props.children === text).length;
 }
 /** The tappable row whose own label is exactly `text` (never a reworded parent). */
+
+/** Settled replies ship folded onto their answer; expand that outer fold so a
+ * case about the reply's own block layout can inspect its rows. */
+function showProcess() {
+  const button = tree.root.findAll(node =>
+    typeof node.props.onPress === "function"
+    && typeof node.props.accessibilityLabel === "string"
+    && node.props.accessibilityLabel.startsWith("chat.processShow"))[0];
+  if (button) act(() => button.props.onPress());
+}
+
 function rowButton(text: string) {
   return tree.root.findAll(node =>
     typeof node.props.onPress === "function"
@@ -155,6 +161,7 @@ test("a run of thinking and tool rows folds into one icon-count summary line", (
       thinking("k3"), tool("c3"),
     ],
   }));
+  showProcess();
   // Prose splits the reply into one folded run per stretch of activity.
   expect(summaryRow(THINK_RUN)).toBeTruthy();
   expect(summaryRow({ tools: 2, thinking: 2 })).toBeTruthy();
@@ -450,6 +457,7 @@ test("an unfolded step row aligns with the folded summary on the left", () => {
   render(reply({
     segments: [tool("c1", { detail: "ls -la" }), prose("p1"), thinking("k1", "why")],
   }));
+  showProcess();
   for (const label of ["chat.runCompleted", "chat.thoughtCompleted"])
     expect(railOf(rowButton(label))).toBe("flex-start");
   // A collapsed reasoning row reads exactly like the tool row beside it — glyph,
@@ -466,6 +474,7 @@ test("an unfolded step row aligns with the folded summary on the left", () => {
 // 44px floor leaves over.
 test("every step row extends its touch area beyond its drawn line", () => {
   render(reply({ segments: [tool("c1"), tool("c2"), prose("p1"), thinking("k1", "why")] }));
+  showProcess();
   const slop = { top: (layout.touchTarget - 20) / 2, bottom: (layout.touchTarget - 20) / 2 };
   expect(summaryRow({ tools: 2 }).props.hitSlop).toEqual(slop);
   // Expanded rows and the lone reasoning slice carry it too.
@@ -824,6 +833,7 @@ describe("a tool row whose target the lean page omitted", () => {
     render(reply({ segments: [trimmedShell(), prose("t1", "answer")] }), {
       onResolveToolTarget: resolveToolTarget,
     });
+    showProcess();
     await act(async () => { rowButton("chat.runCompleted").props.onPress(); });
     expect(resolveToolTarget).toHaveBeenCalledTimes(1);
     // The row is still the collapsed badge it was, with no invented target, and

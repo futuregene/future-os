@@ -1,6 +1,6 @@
 // Client-owned credentials and projection data; wire DTOs come from Protocol.
 import type { HistoryAttachment, ApprovalPayload, RpcResponse } from "@future-os/remote-protocol";
-import type { ShellResult } from "@future-os/thread-projection";
+import type { HistoryFold, ShellResult } from "@future-os/thread-projection";
 export * from "@future-os/remote-protocol";
 
 /**
@@ -146,6 +146,8 @@ export type TimelineItem =
       /** The stream ended before the model finished (agent_end reason
        *  "incomplete") — the text is a truncated prefix, not a clean answer. */
       truncated?: boolean;
+      /** Folded first-paint reply: process lazy-loaded from this ordinal range. */
+      historyFold?: HistoryFold;
     }
   | {
       id: string;

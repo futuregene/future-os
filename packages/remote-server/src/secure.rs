@@ -587,15 +587,67 @@ pub async fn publish_json(
     subject: String,
     bytes: Vec<u8>,
 ) -> Result<Pushed, crate::Error> {
+    let sealed = seal_json(transport, &subject, bytes)?;
+    publish_sealed(client, subject, sealed).await
+}
+
+/// A JSON push that has been compressed and sealed, waiting for the endpoint.
+///
+/// [`publish_json`] is the two halves back to back. They are separable because
+/// sealing is the moment a packet becomes something a connection can decrypt —
+/// and the only moment at which a change-driven publisher can still decide not
+/// to send it. The catalogue lane uses that to drop a packet whose rows were
+/// read under a declaration the connection has since replaced.
+pub struct SealedJson {
+    /// `None` is the pre-handshake drop [`Pushed::delivered`] reports: the
+    /// secure channel had no key, so there is nothing to hand to the endpoint —
+    /// now or later.
+    wire: Option<Vec<u8>>,
+    plain_bytes: usize,
+    compressed_bytes: usize,
+}
+
+/// Compress and seal one JSON push. [`publish_sealed`] hands it to the endpoint.
+pub fn seal_json(
+    transport: &Transport,
+    subject: &str,
+    bytes: Vec<u8>,
+) -> Result<SealedJson, crate::Error> {
     let plain_bytes = bytes.len();
     let compressed = crate::reply::compress_json_from(bytes, crate::reply::PUSH_FLOOR_BYTES);
     let compressed_bytes = compressed.len();
-    let wire_bytes = deliver(client, transport, subject, compressed).await?;
-    Ok(Pushed {
-        delivered: wire_bytes.is_some(),
+    let wire = transport.seal(subject, &compressed)?;
+    Ok(SealedJson {
+        wire,
         plain_bytes,
         compressed_bytes,
-        wire_bytes: wire_bytes.unwrap_or(0),
+    })
+}
+
+/// Publish what [`seal_json`] sealed, reporting the sizes a reader cares about.
+pub async fn publish_sealed(
+    client: &async_nats::Client,
+    subject: String,
+    sealed: SealedJson,
+) -> Result<Pushed, crate::Error> {
+    let Some(wire) = sealed.wire else {
+        return Ok(Pushed {
+            delivered: false,
+            plain_bytes: sealed.plain_bytes,
+            compressed_bytes: sealed.compressed_bytes,
+            wire_bytes: 0,
+        });
+    };
+    let wire_bytes = wire.len();
+    client
+        .publish(subject, wire.into())
+        .await
+        .map_err(|e| crate::Error::RemoteTransport(e.to_string()))?;
+    Ok(Pushed {
+        delivered: true,
+        plain_bytes: sealed.plain_bytes,
+        compressed_bytes: sealed.compressed_bytes,
+        wire_bytes,
     })
 }
 
@@ -1170,6 +1222,32 @@ mod tests {
                 .unwrap_err()
                 .to_string(),
             "remote_secure_channel_invalid"
+        );
+    }
+
+    /// The raw opening body is bounded before it is parsed: a payload past the
+    /// 16 KiB cap is refused by size, and one byte under the cap is parsed and
+    /// refused for its contents — the two reasons stay distinguishable.
+    #[test]
+    fn an_oversized_opening_is_refused_before_parsing() {
+        let transport = make_transport(&creds());
+        let oversized = vec![b' '; 16_385];
+        assert_eq!(
+            transport
+                .handshake(&oversized, "bridge_secure")
+                .unwrap_err()
+                .to_string(),
+            format!("{REFUSED} (oversized)")
+        );
+        // One byte under the cap is parsed: its refusal is about the contents,
+        // not the size, so the two reasons stay distinguishable.
+        let under = vec![b' '; 16_384];
+        assert_eq!(
+            transport
+                .handshake(&under, "bridge_secure")
+                .unwrap_err()
+                .to_string(),
+            format!("{REFUSED} (malformed)")
         );
     }
 

@@ -334,11 +334,18 @@ export function ReplyBlockRow({
  */
 export function ProcessFold({
   blocks,
+  foldSummary,
+  loading,
+  onExpand,
   onOpenFile,
   onResolveToolTarget,
   onResolveReasoning,
 }: {
   blocks: ReplyBlock[];
+  /** Counts for a server-folded reply whose rows have not been fetched yet. */
+  foldSummary?: { toolCalls: number; thinking: number };
+  loading?: boolean;
+  onExpand?(): void;
   onOpenFile?(path: string): void;
   onResolveToolTarget?: ToolTargetResolver;
   onResolveReasoning?: ReasoningLoader;
@@ -347,7 +354,11 @@ export function ProcessFold({
   const { colors } = useTheme();
   const { t } = useTranslation();
   const [expanded, setExpanded] = useState(false);
-  const counts = stepRunCounts(blockSteps(blocks));
+  const counts = foldSummary
+    ? STEP_RUN_ORDER
+        .map(kind => ({ kind, count: kind === "thinking" ? foldSummary.thinking : foldSummary.toolCalls }))
+        .filter(entry => entry.count > 0)
+    : stepRunCounts(blockSteps(blocks));
   const spoken = stepRunSummary(t, counts);
   const label = expanded ? t("chat.processHide") : t("chat.processShow");
   return (
@@ -357,7 +368,7 @@ export function ProcessFold({
         accessibilityRole="button"
         accessibilityState={{ expanded }}
         hitSlop={ROW_HIT_SLOP}
-        onPress={() => setExpanded(value => !value)}
+        onPress={() => { onExpand?.(); setExpanded(value => !value); }}
         style={[styles.toolHeader, styles.stepSummaryRow]}
       >
         <ListTree color={colors.inkMuted} size={14} />
@@ -391,6 +402,7 @@ export function ProcessFold({
               />
             ),
           )}
+          {loading ? <Text style={styles.toolText}>…</Text> : null}
         </View>
       ) : null}
     </View>

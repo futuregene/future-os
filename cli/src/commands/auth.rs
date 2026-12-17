@@ -746,6 +746,22 @@ mod tests {
             stdout,
             "Platform: https://future-os.cn\nAPI: https://future-os.cn/api/v1\n"
         );
+
+        let (code, stdout, stderr) = run(&["auth", "status", "--json"]).await;
+        assert_eq!(code, 0, "{stderr}");
+        let document: Value = serde_json::from_str(&stdout).expect("one status document");
+        assert_eq!(document["loggedIn"], true);
+        assert_eq!(document["platform"], "https://future-os.cn");
+        assert_eq!(document["api"], "https://future-os.cn/api/v1");
+        assert!(
+            document.get("auth_file").is_none(),
+            "the JSON key should remain camelCase: {document}"
+        );
+        assert_eq!(
+            document["authFile"],
+            auth_file().display().to_string(),
+            "{document}"
+        );
     }
 
     #[tokio::test]
@@ -1389,12 +1405,48 @@ mod tests {
         server.await.unwrap();
 
         let polls = polls.lock().await;
-        assert_eq!(polls.len(), 4);
+        assert_eq!(
+            polls.len(),
+            4,
+            "transport, malformed and pending retries: {polls:?}"
+        );
         assert!(
             polls
                 .iter()
                 .all(|request| request.contains("\"device_code\":\"dc-retry\"")),
             "every retry must reuse the original device code: {polls:?}"
+        );
+    }
+
+    #[cfg(not(windows))]
+    #[tokio::test]
+    async fn a_retryable_poll_status_keeps_the_same_device_authorization_alive() {
+        let base = crate::test_server::spawn_http(vec![
+            crate::test_server::HttpRoute::json(
+                "/client/v1/oauth/device/code",
+                200,
+                "{\"device_code\":\"dc-503\",\"user_code\":\"U\",\"verification_uri\":\"https://x\",\"expires_in\":30,\"interval\":0}",
+            ),
+            crate::test_server::HttpRoute::sequence(
+                "/client/v1/oauth/device/token",
+                vec![
+                    (503, "{\"error\":\"temporarily unavailable\"}"),
+                    (200, "{\"api_key\":\"sk-after-503\"}"),
+                ],
+            ),
+        ])
+        .await;
+        let _guard = crate::test_env::lock_env().await;
+        let _home = EnvGuard::temp_home();
+        let opener = fake_opener_dir();
+        let _env = EnvGuard::set(&[("PATH", opener.path().as_os_str().to_os_string())]);
+
+        let (code, _, stderr) = run(&["auth", "login", "--url", &base]).await;
+        assert_eq!(code, 0, "a 503 followed by a grant must succeed: {stderr}");
+        let auth = load_auth_file().await.expect("saved auth");
+        assert_eq!(
+            get_future_auth_entry(&auth).and_then(|entry| entry.key),
+            Some("sk-after-503".to_string())
         );
     }
 
@@ -1666,9 +1718,25 @@ mod tests {
             format!("{prefix}{}", "x".repeat(UNSPAWNABLE_URL_LEN))
         }
 
-        /// A temp HOME holding `auth.json` with `body`.
-        async fn seeded_home(body: &str) -> tempfile::TempDir {
+        /// A temp HOME holding `auth.json` with `body`, with `HOME` and
+        /// `USERPROFILE` pointed at it for as long as the guard lives.
+        ///
+        /// Without the redirect `auth_file()` resolves to the real user's
+        /// `~/.future/agent/auth.json`: nextest runs each test in its own
+        /// process, so the in-process env lock does not serialize these tests,
+        /// and their `write` truncations race with each other's `login()`
+        /// reading the file.
+        struct SeededHome {
+            _env: EnvGuard,
+            _dir: tempfile::TempDir,
+        }
+
+        async fn seeded_home(body: &str) -> SeededHome {
             let dir = tempfile::tempdir().expect("tempdir");
+            let env = EnvGuard::set(&[
+                ("HOME", dir.path().as_os_str().to_owned()),
+                ("USERPROFILE", dir.path().as_os_str().to_owned()),
+            ]);
             let path = auth_file();
             tokio::fs::create_dir_all(path.parent().expect("parent"))
                 .await
@@ -1676,7 +1744,10 @@ mod tests {
             tokio::fs::write(&path, body)
                 .await
                 .expect("write auth.json");
-            dir
+            SeededHome {
+                _env: env,
+                _dir: dir,
+            }
         }
 
         /// The happy path: the granted key is saved into the existing entry
@@ -1752,7 +1823,7 @@ mod tests {
         #[tokio::test]
         async fn an_empty_complete_uri_falls_back_to_the_plain_one() {
             let _guard = crate::test_env::lock_env().await;
-            let _dir = seeded_home(r#"{"future":{"key":"old"}}"#).await;
+            let _home = seeded_home(r#"{"future":{"key":"old"}}"#).await;
             let plain = unspawnable_url("https://x/plain?");
             let device = format!(
                 r#"{{"device_code":"dc-2","user_code":"WXYZ","verification_uri":"{plain}","verification_uri_complete":"","expires_in":60,"interval":0}}"#
@@ -1780,7 +1851,7 @@ mod tests {
         #[tokio::test]
         async fn expiry_guards_are_enforced_before_polling() {
             let _guard = crate::test_env::lock_env().await;
-            let _dir = seeded_home(r#"{"future":{"key":"old"}}"#).await;
+            let _home = seeded_home(r#"{"future":{"key":"old"}}"#).await;
             let huge = crate::test_server::spawn_http(vec![crate::test_server::HttpRoute::json(
                 "/client/v1/oauth/device/code",
                 200,
@@ -1814,7 +1885,7 @@ mod tests {
         #[tokio::test]
         async fn http_and_grant_failures_are_reported() {
             let _guard = crate::test_env::lock_env().await;
-            let _dir = seeded_home(r#"{"future":{"key":"old"}}"#).await;
+            let _home = seeded_home(r#"{"future":{"key":"old"}}"#).await;
 
             // device/code: message field, then the status fallback, then a
             // non-JSON body.

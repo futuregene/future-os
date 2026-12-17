@@ -178,3 +178,68 @@ fn compaction_hashes_are_canonical_and_change_with_the_value() {
     .expect("a digest");
     assert_ne!(first, changed, "a changed value must change the key");
 }
+
+/// A compaction whose process died before it committed anything leaves a
+/// `started` row. On a pre-canonical conversation that row also held the
+/// history conversion forever (the conversion refuses while a compaction reads
+/// as in flight), so the conversation could not be opened or read again on any
+/// later start. The startup pass keeps the receipt and marks it failed: no
+/// result was ever committed, and the next claim refuses honestly instead of
+/// repeating a model call whose outcome is unknown.
+#[test]
+fn a_compaction_abandoned_by_a_dead_process_stops_blocking_the_conversation() {
+    let (_dir, manager) = legacy_session("compaction-abandoned", vec![user_entry("hello")]);
+    let store = manager.storage().unwrap().clone();
+    assert_eq!(
+        store.storage_format("s").unwrap(),
+        1,
+        "a legacy conversation"
+    );
+    store
+        .db
+        .call(|db| {
+            db.execute(
+                "INSERT INTO compaction_operations(session_id,input_key,input_digest,operation_id,state) VALUES ('s','key','digest','operation-1','started')",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+    let error = manager.load("s").unwrap_err().to_string();
+    assert!(
+        error.contains("busy or requires recovery"),
+        "expected the reported wedge, got: {error}"
+    );
+
+    manager.settle_abandoned_work_on_start().unwrap();
+
+    // Readable again, converted, and the prompt is still there.
+    let loaded = manager.load("s").unwrap();
+    assert_eq!(store.storage_format("s").unwrap(), 2);
+    assert!(loaded
+        .entries
+        .iter()
+        .any(|entry| serde_json::to_string(&entry.content)
+            .unwrap_or_default()
+            .contains("hello")));
+    let receipt: (String, String) = store
+        .db
+        .read(|db| {
+            Ok(db.query_row(
+                "SELECT state,result_json FROM compaction_operations WHERE session_id='s' AND input_key='key'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?)
+        })
+        .unwrap();
+    assert_eq!(
+        receipt.0, "failed",
+        "an abandoned claim is never left pending"
+    );
+    assert!(
+        receipt.1.contains("interrupted by a restart"),
+        "the receipt says why: {}",
+        receipt.1
+    );
+}

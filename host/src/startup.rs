@@ -14,6 +14,8 @@
 use std::sync::{Arc, Condvar, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
+use future_remote_protocol::diagnostics::Level;
+
 /// How long a launch may run before the watchdog calls it stalled.
 pub const STALL_AFTER: Duration = Duration::from_secs(20);
 
@@ -36,8 +38,10 @@ pub struct Where {
 pub struct Tracker(Arc<Shared>);
 
 /// One report sink, shared between the tracked launch, the watchdog thread and
-/// the entry's error path.
-type Report = Arc<dyn Fn(&str) + Send + Sync + 'static>;
+/// the entry's error path. The level rides with the line because the sink
+/// carries two kinds of them: the step a launch reached (narration) and a
+/// launch that stopped moving (the one worth acting on).
+type Report = Arc<dyn Fn(Level, &str) + Send + Sync + 'static>;
 
 struct Shared {
     state: Mutex<State>,
@@ -93,10 +97,14 @@ impl Tracker {
         drop(state);
         self.0.changed.notify_all();
         if let Some(report) = reporter {
-            report(&format!(
-                "startup step '{step}' reached after {:.1}s",
-                total.as_secs_f64()
-            ));
+            // `Info`: a step being reached is what a healthy launch says.
+            report(
+                Level::Info,
+                &format!(
+                    "startup step '{step}' reached after {:.1}s",
+                    total.as_secs_f64()
+                ),
+            );
         }
     }
 
@@ -137,7 +145,7 @@ impl Tracker {
     /// [`Tracker::ready`] or [`Tracker::failed`] runs.
     pub fn arm(
         &self,
-        report: impl Fn(&str) + Send + Sync + 'static,
+        report: impl Fn(Level, &str) + Send + Sync + 'static,
         after: Duration,
         repeat: Duration,
     ) {
@@ -189,12 +197,17 @@ impl Tracker {
                     };
                     if due {
                         reported = Some((at.step, Instant::now()));
-                        (*for_thread)(&format!(
-                            "startup has not finished after {}s; it is at step '{}' ({}s)",
-                            at.total.as_secs(),
-                            at.step,
-                            at.step_elapsed.as_secs()
-                        ));
+                        // `Warn`: the launch is over its budget and a reader has
+                        // to know where it stopped.
+                        (*for_thread)(
+                            Level::Warn,
+                            &format!(
+                                "startup has not finished after {}s; it is at step '{}' ({}s)",
+                                at.total.as_secs(),
+                                at.step,
+                                at.step_elapsed.as_secs()
+                            ),
+                        );
                     }
                     // Sleep until the step changes or the repeat interval is due.
                     let deadline = Instant::now() + repeat;
@@ -213,7 +226,11 @@ impl Tracker {
                 }
             });
         if let Err(error) = spawned {
-            (*report)(&format!("startup watchdog could not start: {error}"));
+            // `Warn`: no watchdog means a stalled launch goes unreported.
+            (*report)(
+                Level::Warn,
+                &format!("startup watchdog could not start: {error}"),
+            );
         }
     }
 
@@ -272,7 +289,7 @@ mod tests {
         tracker.enter("window build");
         let (tx, rx) = std::sync::mpsc::channel();
         tracker.arm(
-            move |message| {
+            move |_level, message| {
                 let _ = tx.send(message.to_string());
             },
             Duration::from_millis(20),
@@ -288,12 +305,38 @@ mod tests {
         assert!(late.is_err(), "a ready launch must not keep reporting");
     }
 
+    /// The sink carries two kinds of line, so the level is what tells a reader
+    /// which one arrived: a step being reached is narration, a launch over its
+    /// budget is the one to act on.
+    #[test]
+    fn a_step_is_reported_at_info_and_a_stalled_launch_at_warn() {
+        let tracker = Tracker::new();
+        let (tx, rx) = std::sync::mpsc::channel();
+        tracker.arm(
+            move |level, message| {
+                let _ = tx.send((level, message.to_string()));
+            },
+            Duration::from_millis(20),
+            Duration::from_millis(20),
+        );
+        tracker.enter("app store");
+        let (step_level, step) = rx.recv_timeout(Duration::from_secs(5)).expect("the step");
+        assert_eq!(step_level, Level::Info, "{step}");
+        assert!(step.contains("app store"), "{step}");
+        let (stall_level, stall) = rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the stall report");
+        assert_eq!(stall_level, Level::Warn, "{stall}");
+        assert!(stall.contains("app store"), "{stall}");
+        tracker.ready();
+    }
+
     #[test]
     fn a_step_is_reported_as_it_is_entered_before_the_stall_budget_expires() {
         let tracker = Tracker::new();
         let (tx, rx) = std::sync::mpsc::channel();
         tracker.arm(
-            move |message| {
+            move |_level, message| {
                 let _ = tx.send(message.to_string());
             },
             Duration::from_secs(3600),
@@ -314,7 +357,7 @@ mod tests {
         tracker.enter("window build");
         let (tx, rx) = std::sync::mpsc::channel();
         tracker.arm(
-            move |message| {
+            move |_level, message| {
                 let _ = tx.send(message.to_string());
             },
             Duration::from_millis(20),
@@ -342,7 +385,7 @@ mod tests {
         tracker.enter("app store");
         let (tx, rx) = std::sync::mpsc::channel();
         tracker.arm(
-            move |message| {
+            move |_level, message| {
                 let _ = tx.send(message.to_string());
             },
             Duration::from_millis(10),
@@ -362,7 +405,7 @@ mod tests {
         let tracker = Tracker::new();
         let (tx, rx) = std::sync::mpsc::channel();
         tracker.arm(
-            move |message| {
+            move |_level, message| {
                 let _ = tx.send(message.to_string());
             },
             Duration::from_millis(10),

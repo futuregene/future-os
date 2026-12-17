@@ -1986,6 +1986,23 @@ mod tests {
         lean_replay_page(&mut page, true);
         assert_eq!(page, before);
     }
+
+    /// A projection event whose `data` is not a string is forwarded in place:
+    /// the trim cannot rewrite an opaque payload, and dropping it would change
+    /// the projection's `idx` sequence the client validates.
+    #[test]
+    fn a_projection_event_whose_data_is_not_a_string_is_left_in_place() {
+        let mut page = json!({
+            "projection": {"events": [
+                {"type": "agent_message", "data": 7, "idx": 1},
+                {"type": "agent_message", "data": "{\"text\":\"kept\"}", "idx": 2},
+            ]},
+        });
+        lean_replay_page(&mut page, true);
+        let events = page["projection"]["events"].as_array().unwrap();
+        assert_eq!(events[0]["data"], json!(7));
+        assert_eq!(events[1]["data"], json!("{\"text\":\"kept\"}"));
+    }
 }
 
 #[cfg(test)]
@@ -2056,6 +2073,44 @@ mod shell_attempts_tests {
         // `is_error`, no failing result block, so the row would read the same
         // from the block alone.
         assert_eq!(entries[4]["metadata"], json!({}));
+    }
+
+    /// A `tool_end` payload that names a command but cannot be parsed is
+    /// forwarded byte-for-byte; one that parses but carries no
+    /// `shell_result.command` loses only the duplicate text body.
+    #[test]
+    fn a_command_bearing_payload_that_cannot_be_reshaped_is_forwarded() {
+        // Truncated JSON that still contains `"command"`: the old shell shape a
+        // client may receive mid-write. It must not be dropped or repaired.
+        let truncated = r#"{"command":"ls"#;
+        assert_eq!(
+            lean_event_data("tool_end", truncated).as_deref(),
+            Some(truncated)
+        );
+        // Valid JSON whose only `command` is not inside `shell_result`: parsing
+        // succeeds, there is nothing for the reshape to remove, and the trim
+        // still drops the duplicated text.
+        let top_level = r#"{"command":"ls","text":"dropped body"}"#;
+        assert_eq!(
+            lean_event_data("tool_end", top_level).as_deref(),
+            Some(r#"{"command":"ls"}"#)
+        );
+    }
+
+    /// A non-object entry in `attempts` is left where it is: the trim rewrites
+    /// only the objects it recognises and must not drop or reshape the rest.
+    #[test]
+    fn a_shell_attempt_that_is_not_an_object_is_kept_verbatim() {
+        let mut entries = json!([{
+            "metadata": {"shell_result": {"status": "exited", "is_error": true,
+                "command": "action", "attempts": [7, {"output": "body"}]}},
+            "blocks": [{"kind": "tool_result", "isError": true}],
+        }]);
+        lean_entries(&mut entries);
+        let narrowed = &entries[0]["metadata"]["shell_result"];
+        assert_eq!(narrowed["attempts"][0], json!(7));
+        assert_eq!(narrowed["attempts"][1]["output"], json!(""));
+        assert!(narrowed.get("command").is_none());
     }
 
     /// The two cases the page must still carry: a failed shell call (whose

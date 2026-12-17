@@ -1091,6 +1091,10 @@ describe("RemoteProvider over several desktops", () => {
     await expect(remote.loadOlderTimeline()).resolves.toBe(false);
     await expect(remote.awaitCompactionOutcome("a-1", "op")).resolves.toEqual({ status: "timeout" });
     await expect(remote.listSkills()).resolves.toEqual([]);
+    // Files added to a waiting message: with no machine to take the bytes there
+    // is nothing uploaded, so the answer is an empty list and not a rejection —
+    // the caller keeps its own copy as the only record of what it picked.
+    await expect(remote.uploadPromptAttachments([])).resolves.toEqual([]);
     await expect(remote.resolveToolCallTarget("call", "run")).resolves.toBeNull();
     expect(remote.cachedAttachment({} as HistoryAttachment)).toBeNull();
 

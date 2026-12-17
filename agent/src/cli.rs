@@ -724,11 +724,12 @@ mod tests {
     #[test]
     fn unusable_inherited_future_home_is_ignored() {
         let _guard = crate::test_support::home_env_lock();
-        let previous = std::env::var_os(future_rpc::home::FUTURE_HOME_ENV);
-        std::env::set_var(future_rpc::home::FUTURE_HOME_ENV, "relative/future-home");
+        let _redirect = crate::test_support::EnvVar::set(
+            future_rpc::home::FUTURE_HOME_ENV,
+            "relative/future-home",
+        );
         apply_future_home().unwrap();
         assert_eq!(future_rpc::home::future_home_override(), None);
-        crate::test_support::restore_env(future_rpc::home::FUTURE_HOME_ENV, &previous);
     }
 
     /// An inherited absolute `FUTURE_HOME` is applied (and created), so a
@@ -736,14 +737,13 @@ mod tests {
     #[test]
     fn inherited_future_home_is_applied() {
         let _guard = crate::test_support::home_env_lock();
-        let previous = std::env::var_os(future_rpc::home::FUTURE_HOME_ENV);
         let dir = tempfile::tempdir().unwrap();
         let inherited = dir.path().join("instance-b");
-        std::env::set_var(future_rpc::home::FUTURE_HOME_ENV, &inherited);
+        let _redirect =
+            crate::test_support::EnvVar::set(future_rpc::home::FUTURE_HOME_ENV, &inherited);
         apply_future_home().unwrap();
         assert!(inherited.is_dir());
         assert_eq!(crate::utils::future_home(), inherited);
-        crate::test_support::restore_env(future_rpc::home::FUTURE_HOME_ENV, &previous);
     }
 
     /// `FUTURE_HOME` moves every FutureOS path of the process (lock, database,
@@ -753,13 +753,12 @@ mod tests {
     #[test]
     fn future_home_selects_an_isolated_futureos_root() {
         let _guard = crate::test_support::home_env_lock();
-        let previous_home = std::env::var_os(future_rpc::home::FUTURE_HOME_ENV);
-        let previous_socket = std::env::var_os("FUTURE_AGENT_SOCKET");
-        std::env::remove_var("FUTURE_AGENT_SOCKET");
+        let _socket = crate::test_support::EnvVar::remove("FUTURE_AGENT_SOCKET");
 
         let dir = tempfile::tempdir().unwrap();
         let isolated = dir.path().join("instance-b");
-        std::env::set_var(future_rpc::home::FUTURE_HOME_ENV, &isolated);
+        let _redirect =
+            crate::test_support::EnvVar::set(future_rpc::home::FUTURE_HOME_ENV, &isolated);
         apply_future_home().unwrap();
 
         assert_eq!(crate::utils::future_home(), isolated);
@@ -777,16 +776,12 @@ mod tests {
             future_rpc::transport::local_socket_path(),
             isolated.join("run").join("agent.sock")
         );
-
-        crate::test_support::restore_env(future_rpc::home::FUTURE_HOME_ENV, &previous_home);
-        crate::test_support::restore_env("FUTURE_AGENT_SOCKET", &previous_socket);
     }
 
     #[test]
     fn without_a_home_override_the_root_is_dot_future_under_the_user_home() {
         let _home = crate::test_support::TestHome::new();
-        let previous = std::env::var_os(future_rpc::home::FUTURE_HOME_ENV);
-        std::env::remove_var(future_rpc::home::FUTURE_HOME_ENV);
+        let _redirect = crate::test_support::EnvVar::remove(future_rpc::home::FUTURE_HOME_ENV);
         // Compare against the resolved home (TestHome canonicalizes it) rather
         // than the raw temp path, which is a symlink on macOS.
         assert_eq!(
@@ -797,7 +792,6 @@ mod tests {
             crate::utils::default_config_dir(),
             crate::utils::future_home().join("agent")
         );
-        crate::test_support::restore_env(future_rpc::home::FUTURE_HOME_ENV, &previous);
     }
 
     #[test]
@@ -867,6 +861,37 @@ mod tests {
         .unwrap_err();
         assert!(
             error.to_string().contains("--migrate-sessions"),
+            "unexpected error: {error}"
+        );
+    }
+
+    /// The sandbox probe flags are sessionless maintenance commands: each one
+    /// answers and returns before the instance lock or the server exists, which
+    /// is what lets Settings and the installer ask a running Agent's home for a
+    /// probe result.
+    #[test]
+    fn sessionless_sandbox_probes_answer_without_starting_the_agent() {
+        let _home = crate::test_support::TestHome::new();
+        run_from_args(&["--probe-sandbox".to_string()])
+            .expect("the platform probe prints its product and returns");
+        // A host without the Windows restricted runner reports
+        // `platform_not_windows` and still succeeds: "this host cannot run it"
+        // is a result, not a failure of the command.
+        run_from_args(&["--probe-windows-sandbox".to_string()])
+            .expect("an unavailable Windows host probe is still a printed result");
+    }
+
+    /// Resetting Windows capability state is a Windows command. Elsewhere the
+    /// flag must fail rather than print a count it never revoked — the count is
+    /// what the installer reports to the user.
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn resetting_windows_capabilities_is_refused_off_windows() {
+        let _home = crate::test_support::TestHome::new();
+        let error = run_from_args(&["--reset-windows-sandbox".to_string()])
+            .expect_err("this host has no Windows capability state to revoke");
+        assert!(
+            error.to_string().contains("only available on Windows"),
             "unexpected error: {error}"
         );
     }

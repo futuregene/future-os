@@ -13,6 +13,27 @@ use super::reply;
 
 pub(super) async fn execute(cmd: &IncomingCmd, sink: &dyn ReplySink) {
     match cmd.cmd_type.as_str() {
+        "probe_git_repo" => {
+            let session_id = cmd.session_id.clone();
+            let result = crate::runtime::run_blocking(move || {
+                let workspace = workspace_of(&session_id)?;
+                crate::git_history::probe(&workspace).map_err(|error| error.to_string())
+            })
+            .await;
+            match result {
+                Ok(Ok(data)) => {
+                    reply(
+                        sink,
+                        true,
+                        serde_json::to_value(data).unwrap_or(Value::Null),
+                        None,
+                    )
+                    .await
+                }
+                Ok(Err(error)) => reply(sink, false, Value::Null, Some(&error)).await,
+                Err(error) => reply(sink, false, Value::Null, Some(&error.to_string())).await,
+            }
+        }
         "list_git_commits" => {
             let session_id = cmd.session_id.clone();
             // Where the caller's last page stopped: the cursor it answered with,

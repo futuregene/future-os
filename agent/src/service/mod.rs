@@ -123,7 +123,7 @@ pub struct AgentService<'lock> {
     startup_cleanup_started: AtomicBool,
     work: Arc<work::ServiceWork>,
     handle: parking_lot::Mutex<Option<AgentHandle>>,
-    _instance: instance::InstanceGuard<'lock>,
+    instance: instance::InstanceGuard<'lock>,
 }
 
 /// Evidence that a particular service drained its work and retired its storage.
@@ -208,7 +208,7 @@ impl AgentService<'_> {
             startup_cleanup_started: AtomicBool::new(false),
             work: Arc::new(work::ServiceWork::default()),
             handle: parking_lot::Mutex::new(None),
-            _instance: guard,
+            instance: guard,
         };
         work::install(&service.work, &service.config.future_home)?;
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| host(&service)));
@@ -361,10 +361,15 @@ impl<'owner, 'lock> PreparedAgent<'owner, 'lock> {
             self.synced_state,
         )
         .await?;
+        let endpoint = listener.endpoint();
+        // Discovery: a client that knows only this FutureOS home reads the
+        // bound address from `agent-instance.json` — a TCP Agent binds nothing
+        // else, so without this it is unreachable by address-less discovery.
+        self.owner.instance.publish_endpoint(&endpoint.advertised());
         let ready = AgentReady {
             agent_instance_id: state.agent_instance_id.clone(),
             version: state.welcome_version.clone(),
-            endpoint: listener.endpoint(),
+            endpoint,
         };
         let handle = AgentHandle {
             state: state.clone(),
@@ -387,6 +392,18 @@ impl<'owner, 'lock> PreparedAgent<'owner, 'lock> {
 pub enum AgentEndpoint {
     Local(String),
     Tcp(std::net::SocketAddr),
+}
+
+impl AgentEndpoint {
+    /// The address clients connect to, in the form they accept as
+    /// `FUTURE_AGENT_GRPC_ADDR`: `host:port` (IPv6 bracketed) for TCP, the
+    /// `unix://` / `npipe://` label for the per-user IPC endpoint.
+    pub fn advertised(&self) -> String {
+        match self {
+            Self::Local(label) => label.clone(),
+            Self::Tcp(address) => address.to_string(),
+        }
+    }
 }
 
 /// Startup identity notification; the business readiness RPC remains unchanged.
@@ -472,6 +489,17 @@ impl RunningAgent<'_, '_> {
         let server = self.listener.serve(self.state, shutdown);
         tokio::pin!(server);
         tokio::pin!(abandoned);
+        // A long-lived host must eventually pick up catalog corrections without
+        // relying on restart or a model-picker RPC. Start after one full hour;
+        // startup keeps its existing refresh path, and the refresh's own 30 s
+        // backoff/single-flight gate makes this tick cheap when work is already
+        // running. Delay rather than burst after a suspended/loaded host wakes.
+        let maintenance_period = std::time::Duration::from_secs(60 * 60);
+        let mut catalog_maintenance = tokio::time::interval_at(
+            tokio::time::Instant::now() + maintenance_period,
+            maintenance_period,
+        );
+        catalog_maintenance.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         drop(admission);
         let mut ready = ready.map(|sender| (sender, self.ready));
         let mut server_completed = false;
@@ -486,6 +514,10 @@ impl RunningAgent<'_, '_> {
                     "Agent shutdown: dropping the RPC server instead of waiting for its clients"
                 );
                 return std::task::Poll::Ready(Ok(()));
+            }
+            if catalog_maintenance.poll_tick(cx).is_ready() {
+                let started = crate::models::request_future_models_refresh();
+                tracing::debug!(started, "periodic Future model catalog maintenance tick");
             }
             let result = std::future::Future::poll(server.as_mut(), cx);
             server_completed = result.is_ready();

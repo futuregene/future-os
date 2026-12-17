@@ -1,11 +1,12 @@
 import type { AgentMessage, ContentPage, SessionEntry } from "@future-os/thread-projection";
 import type { RemotePeerEvent } from "./remotePeerClient";
 import type { RemoteLiveReply } from "./remoteRunStreams";
-import { copyEventPayload, createContentEventLane, entriesToMessages, eventPayload, HISTORY_PAGE_USER_EXCHANGES, HISTORY_TAIL_CURSOR } from "@future-os/thread-projection";
+import { copyEventPayload, createContentEventLane, entriesToMessages, eventPayload, HISTORY_TAIL_CURSOR } from "@future-os/thread-projection";
 import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { forgetRemoteLaneWarnings, warnRemoteLane } from "./remoteLaneWarnings";
 import { requestRemotePeer } from "./remotePeerClient";
+import { forgetRemoteProcesses, requestRemoteHistoryPage } from "./remoteProcess";
 import { forgetRemoteReasonings } from "./remoteReasoning";
 import { fetchRunReplay, replayTailCovers, replayUnsupported } from "./remoteRunReplay";
 import { RemoteRunStreams } from "./remoteRunStreams";
@@ -243,12 +244,6 @@ export interface RemoteSessionStateReading {
   state: RemoteSessionState | null;
 }
 
-interface EntriesPage {
-  entries?: unknown[];
-  hasMore?: boolean;
-  nextOffset?: number;
-}
-
 /**
  * What was last read for one conversation, kept across opens.
  *
@@ -459,9 +454,16 @@ export function useRemoteTimeline(
       // A read that carries no events is not evidence about the run: it is what a
       // host answers when there is nothing new, and what a reply that is not a
       // log at all looks like from here. Restoring it would replace the reply
-      // this client has already folded with an empty one.
-      if (replay.projection?.events?.length === 0 || (replay.events.length === 0 && !replay.projection))
+      // this client has already folded with an empty one. A bounded first paint
+      // whose trimmed feed kept no events is the exception: it names where its
+      // tail begins and proved the range through its watermark, so restoring it
+      // advances the cursor even though it has nothing renderable to fold.
+      const provenEmptyTail = replay.events.length === 0 && !replay.projection
+        && replay.startIdx !== undefined && replay.startIdx > 0;
+      if (replay.projection?.events?.length === 0
+        || (replay.events.length === 0 && !replay.projection && !provenEmptyTail)) {
         return;
+      }
       // A host that states a pre-trim count on its pages is a host whose pushes
       // are trimmed too (`remote_host::lean` is one switch for both lanes).
       if (replay.rawEvents !== undefined)
@@ -528,13 +530,15 @@ export function useRemoteTimeline(
       // `nextOffset` for a scrolled-up one. The host counts user exchanges, so
       // a cursor it produced is the only valid one — and the tail cursor is the
       // only value that means "not a scrolled-up read" to it.
-      const before = side === "older" ? cursorRef.current : HISTORY_TAIL_CURSOR;
-      const page = await requestRemotePeer<EntriesPage>(desktop, {
-        type: "get_session_entries",
-        sessionId: session,
-        limit: HISTORY_PAGE_USER_EXCHANGES,
-        ...(before !== null && before !== undefined ? { before } : {}),
-      }, session, () => epoch === epochRef.current);
+      const before = side === "older" && cursorRef.current !== null && cursorRef.current !== undefined
+        ? cursorRef.current
+        : HISTORY_TAIL_CURSOR;
+      const page = await requestRemoteHistoryPage(
+        desktop,
+        session,
+        before,
+        () => epoch === epochRef.current,
+      );
       if (epoch !== epochRef.current)
         return [];
       const parsed = normaliseEntries(page?.entries);
@@ -775,6 +779,7 @@ export function useRemoteTimeline(
     return () => {
       forgetRemoteToolTargets(desktopId, sessionId);
       forgetRemoteReasonings(desktopId, sessionId);
+      forgetRemoteProcesses(desktopId, sessionId);
     };
   }, [enabled, desktopId, sessionId, readPage, reconcileActiveRun, applyInFlightRun]);
 

@@ -89,9 +89,51 @@ pub(crate) struct Desktop {
     /// When set, a pull is answered with a refusal instead of bytes: the host
     /// declining to serve, which is what a transfer's release path exists for.
     pub pull_refusal: StdMutex<Option<String>>,
+    /// When set, an *upload* chunk is answered with a refusal instead of being
+    /// stored: the host declining the write (a full disk, a transfer it already
+    /// released). The bytes are dropped rather than kept, so a test that asserts
+    /// on what arrived cannot be fooled by a chunk the host refused.
+    pub chunk_refusal: StdMutex<Option<String>>,
+    /// An upload chunk index the host accepts and then never answers.
+    ///
+    /// A host that is busy (or a relay that is dying) is not a host that
+    /// refused: the chunk reached *something* and no answer is coming back, so
+    /// the caller waits out its budget. That is the state a transport failure —
+    /// and the failure bookkeeping behind it — exists for.
+    pub stall_chunk: StdMutex<Option<u64>>,
+    /// Command types this host accepts and then never answers.
+    ///
+    /// A host that is busy is not a host that is gone: the command is served by
+    /// the *connection*, and only the answer is missing. That is the state a
+    /// request deadline exists for, and the one a fixture that always replies
+    /// cannot produce.
+    pub silent: StdMutex<Vec<String>>,
+    /// Answers carried as a negotiated binary frame instead of a JSON document.
+    ///
+    /// This client declares `read_binary_v1` on every connection it opens
+    /// (`session::declared_features`), so a host with a page to send puts the
+    /// chunk's bytes *behind* the reply's header rather than base64 inside it.
+    /// The rest of this fixture answers JSON, which is the legacy carrier; a
+    /// hook here is what makes the negotiated one exist in a test at all.
+    pub frames: StdMutex<Option<FrameAnswer>>,
 }
 
+/// A command answered as `(header, body)`, or `None` to fall through to JSON.
+pub(crate) type FrameAnswer = Box<dyn Fn(&Value) -> Option<(Value, Vec<u8>)> + Send + Sync>;
+
 impl Desktop {
+    /// Answer commands with a binary frame rather than a JSON document.
+    ///
+    /// The frame is built exactly the way the host builds one
+    /// (`commands::encode_page_frame` is the shipping shape): a complete reply
+    /// envelope as the header, the carried bytes after it.
+    pub fn serve_frames(
+        &self,
+        answer: impl Fn(&Value) -> Option<(Value, Vec<u8>)> + Send + Sync + 'static,
+    ) {
+        *self.frames.lock().unwrap() = Some(Box::new(answer));
+    }
+
     /// Publish `payload` on `subject`, sealed for this pairing.
     ///
     /// This is the production push path (`Transport::seal` is what the bridge's
@@ -195,6 +237,10 @@ impl Fixture {
             served: StdMutex::new(HashMap::new()),
             uploaded: StdMutex::new(HashMap::new()),
             pull_refusal: StdMutex::new(None),
+            chunk_refusal: StdMutex::new(None),
+            stall_chunk: StdMutex::new(None),
+            silent: StdMutex::new(Vec::new()),
+            frames: StdMutex::new(None),
         });
 
         let mut lane = nats
@@ -245,6 +291,11 @@ impl Fixture {
                             failure = Some(reason);
                         }
                     }
+                    if failure.is_none() && *direction == "chunk" {
+                        if let Some(reason) = file.chunk_refusal.lock().unwrap().clone() {
+                            failure = Some(reason);
+                        }
+                    }
                     if failure.is_none() && *direction == "pull" {
                         // The host publishes the chunk *before* it acknowledges the
                         // pull — and publishes nothing at all when it has no such
@@ -258,7 +309,7 @@ impl Fixture {
                             file.chunk(transfer, index, &file.served_chunk(transfer, index))
                                 .await;
                         }
-                    } else if *direction == "chunk" {
+                    } else if failure.is_none() && *direction == "chunk" {
                         file.uploaded
                             .lock()
                             .unwrap()
@@ -268,6 +319,14 @@ impl Fixture {
                         .lock()
                         .unwrap()
                         .push((subject.clone(), json!({ "lane": "transfer" })));
+                    // A chunk this host is told to hold: it is recorded (the test
+                    // waits on that) and then nothing leaves, which is a caller
+                    // that must wait out its budget.
+                    if *direction == "chunk"
+                        && file.stall_chunk.lock().unwrap().as_ref() == Some(&index)
+                    {
+                        continue;
+                    }
                     let body = match failure {
                         Some(reason) => json!({ "success": false, "error": reason }),
                         None => json!({ "success": true, "data": {} }),
@@ -312,6 +371,48 @@ impl Fixture {
                 // else, which is why it is answered with a plain acknowledgement.
                 if command["type"] == "secure_ready" {
                     let _ = answering.activate(&reply);
+                }
+                // A host this fixture was told to leave unanswered: the command
+                // reached it (it is recorded above) and no reply leaves.
+                if recorded
+                    .silent
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|silent| command["type"].as_str() == Some(silent.as_str()))
+                {
+                    continue;
+                }
+                // A page this host sends on the carrier the client negotiated:
+                // the reply's header is JSON, the chunk's bytes follow it
+                // outside the document. Built the way `commands::encode_page_frame`
+                // builds one, so the reader is handed what production hands it.
+                let frame = recorded
+                    .frames
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .and_then(|answer| answer(&command));
+                if let Some((header, body)) = frame {
+                    let document = json!({
+                        "type": "response",
+                        "success": true,
+                        "data": header,
+                        "error": Value::Null,
+                    });
+                    let encoded = serde_json::to_vec(&document).expect("the header encodes");
+                    let frame = future_remote_protocol::json::encode_binary_frame(&encoded, &body)
+                        .expect("the frame fits the reply bound");
+                    let payload =
+                        future_remote_server::reply::encode_binary_reply_payload_with_gzip(
+                            frame, false,
+                        );
+                    if let Some(reply_to) = reply_to {
+                        if let Ok(sealed) = reply.seal(&payload) {
+                            let _ = nats.publish(reply_to, sealed.into()).await;
+                        }
+                    }
+                    continue;
                 }
                 let served = host(&recorded, &subject, &command)
                     .unwrap_or_else(|| json!({ "served": true }));
@@ -384,9 +485,26 @@ pub(crate) struct BrokerHost {
     pub upserted: AtomicUsize,
     /// A store that refuses the rotated grant: the retry rung's subject.
     pub refuse_updates: std::sync::atomic::AtomicBool,
+    /// A store that cannot write the rotated grant at all. Separate from
+    /// [`Self::refuse_updates`] because the two are different answers: `false`
+    /// is "another writer got there first" (the ordinary `Ok(_)` arm), and an
+    /// `Err` is a disk that could not be written — the arm that has to defer and
+    /// keep serving the old grant.
+    pub fail_updates: std::sync::atomic::AtomicBool,
+    /// A platform that cannot answer a mint. `None` is a platform that works,
+    /// which is every test that is not about the failure arm.
+    pub refresh_error: StdMutex<Option<String>>,
     /// Where a refresh says the relay is. The book's own address is not used:
     /// a fresh pairing refreshes *before* anything is stored.
     pub nats_url: StdMutex<String>,
+    /// A store that cannot be read at all, and how many reads were asked for.
+    ///
+    /// A locked or half-written credential file answers `Err` from `load`, and
+    /// the offline renewal pass is the one caller whose whole input is that
+    /// read: it has no grant to renew and nothing to compute from. The counter
+    /// is what tells "it looked and could not read" from "it never looked".
+    pub fail_load: std::sync::atomic::AtomicBool,
+    pub load_attempts: AtomicUsize,
 }
 
 impl BrokerHost {
@@ -410,7 +528,11 @@ impl BrokerHost {
             claimed: StdMutex::new(None),
             upserted: AtomicUsize::new(0),
             refuse_updates: std::sync::atomic::AtomicBool::new(false),
+            fail_updates: std::sync::atomic::AtomicBool::new(false),
+            refresh_error: StdMutex::new(None),
             nats_url: StdMutex::new(creds_url),
+            fail_load: std::sync::atomic::AtomicBool::new(false),
+            load_attempts: AtomicUsize::new(0),
         })
     }
 
@@ -437,6 +559,12 @@ impl ClientHost for BrokerHost {
         "cmd_fixture".into()
     }
     fn load(&self) -> Result<PeerBook, crate::Error> {
+        self.load_attempts.fetch_add(1, Ordering::SeqCst);
+        if self.fail_load.load(Ordering::SeqCst) {
+            return Err(crate::Error::Message(
+                "the fixture store cannot be read".into(),
+            ));
+        }
         Ok(self.book.lock().unwrap().clone())
     }
     fn upsert(&self, creds: PeerCreds) -> Result<(), crate::Error> {
@@ -454,6 +582,11 @@ impl ClientHost for BrokerHost {
     ) -> Result<bool, crate::Error> {
         self.updates.fetch_add(1, Ordering::SeqCst);
         *self.refreshed.lock().unwrap() = Some(fresh.clone());
+        if self.fail_updates.load(Ordering::SeqCst) {
+            return Err(crate::Error::Message(
+                "the fixture store cannot be written".into(),
+            ));
+        }
         if self.refuse_updates.load(Ordering::SeqCst) {
             return Ok(false);
         }
@@ -534,6 +667,9 @@ impl ClientHost for BrokerHost {
     fn refresh<'a>(&'a self, _: &'a PeerCreds) -> BoxFuture<'a, Result<Refreshed, crate::Error>> {
         async move {
             self.refreshes.fetch_add(1, Ordering::SeqCst);
+            if let Some(error) = self.refresh_error.lock().unwrap().clone() {
+                return Err(crate::Error::RemoteTransport(error));
+            }
             if let Some(answer) = self.refreshed_answer.lock().unwrap().clone() {
                 return Ok(answer);
             }
@@ -634,4 +770,34 @@ pub(crate) struct Connect {
     pub host: Arc<BrokerHost>,
     pub seen: Arc<StdMutex<Vec<PeerEvent>>>,
     pub summary: crate::PeerSummary,
+}
+
+/// A self-hosted relay whose pairing token URL is plaintext connects over
+/// plaintext; a platform pairing (https) still demands TLS, and says so.
+#[tokio::test]
+async fn a_plaintext_token_url_connects_without_tls_and_an_https_one_requires_it() {
+    let fixture = Fixture::start().await;
+    let plain = crate::session::connect(
+        &fixture.phone,
+        &ConnectionOptions::new("Fixture Phone", "computer"),
+    )
+    .await
+    .map(|_| ());
+    assert!(
+        plain.is_ok(),
+        "a plaintext pairing's token URL is what permits an unencrypted relay: {plain:?}"
+    );
+
+    let mut tls = fixture.phone.clone();
+    tls.token_url = "https://127.0.0.1:1/client/v1/remote/auth/token".to_string();
+    let refused =
+        crate::session::connect(&tls, &ConnectionOptions::new("Fixture Phone", "computer"))
+            .await
+            .map(|_| ());
+    assert!(
+        refused.is_err(),
+        "the same plaintext relay is refused once the pairing demands TLS"
+    );
+
+    fixture.broker.shutdown();
 }

@@ -94,6 +94,47 @@ describe("remoteLiveReplies", () => {
     expect(folded[1]!.runStartedAt).toBe(1_700_000_000_123);
   });
 
+  it("does not duplicate text shared by the record and a bounded replay tail", () => {
+    const sentence = "数据齐了。线上 1214 仍在加载，等它就绪。";
+    const transcript = [message({
+      runId: "run_1",
+      content: sentence,
+      segments: [text(sentence, "seg_head")],
+    })];
+    const live = message({
+      id: "stream_run_1",
+      runId: "run_1",
+      content: sentence,
+      status: "streaming",
+      segments: [text(sentence, "seg_live")],
+    });
+
+    const [folded] = foldLiveReply(transcript, live);
+
+    expect(folded!.content).toBe(sentence);
+    expect(folded!.segments).toEqual([text(sentence, "seg_head")]);
+  });
+
+  it("merges partially overlapping head and replay text without dropping the suffix", () => {
+    const transcript = [message({
+      runId: "run_1",
+      content: "数据齐了。线上 1214 仍在加载，",
+      segments: [text("数据齐了。线上 1214 仍在加载，", "seg_head")],
+    })];
+    const live = message({
+      id: "stream_run_1",
+      runId: "run_1",
+      content: "线上 1214 仍在加载，等它就绪。",
+      status: "streaming",
+      segments: [text("线上 1214 仍在加载，等它就绪。", "seg_live")],
+    });
+
+    const [folded] = foldLiveReply(transcript, live);
+
+    expect(folded!.content).toBe("数据齐了。线上 1214 仍在加载，等它就绪。");
+    expect(folded!.segments).toEqual([text("数据齐了。线上 1214 仍在加载，等它就绪。", "seg_head")]);
+  });
+
   it("keeps a call the record already shows from being drawn twice", () => {
     const transcript = [message({ runId: "run_1", segments: [call("call_1"), text("done")] })];
     const live = message({
@@ -107,6 +148,24 @@ describe("remoteLiveReplies", () => {
     const calls = (folded!.segments ?? []).filter(segment => segment.kind === "activity");
     expect(calls.map(segment => (segment.kind === "activity" ? segment.item.toolCallId : "")))
       .toEqual(["call_1", "call_2"]);
+  });
+
+  it("drops only the overlapping text segment while keeping later activity and text", () => {
+    const transcript = [message({ runId: "run_1", content: "先看看结果", segments: [text("先看看结果", "seg_head")] })];
+    const live = message({
+      id: "stream_run_1",
+      runId: "run_1",
+      content: "先看看结果\n\n后面的内容",
+      status: "streaming",
+      segments: [text("先看看结果", "seg_live_1"), call("call_1"), text("后面的内容", "seg_live_2")],
+    });
+
+    const [folded] = foldLiveReply(transcript, live);
+
+    const rows = folded!.segments ?? [];
+    expect(rows.filter(segment => segment.kind === "text").map(segment => (segment.kind === "text" ? segment.text : "")))
+      .toEqual(["先看看结果", "后面的内容"]);
+    expect(rows.filter(segment => segment.kind === "activity")).toHaveLength(1);
   });
 
   it("keeps a checkpoint the record already carries from being drawn twice", () => {

@@ -30,7 +30,6 @@ export interface MobileSettingsEntry {
 export const PHONE_SETTINGS_ENTRIES: readonly MobileSettingsEntry[] = [
   { scope: "phone", page: "appearance", labelKey: "appearance.theme" },
   { scope: "phone", page: "appearance", labelKey: "appearance.fontSize" },
-  { scope: "phone", page: "appearance", labelKey: "appearance.reply" },
   { scope: "phone", page: "language", labelKey: "desktopSettings.language" },
   { scope: "phone", page: "followAccount", labelKey: "desktopSettings.followAccount" },
 ];

@@ -517,6 +517,36 @@ mod tests {
         assert!(error.contains("still degraded"), "{error}");
     }
 
+    #[tokio::test]
+    async fn recover_reports_a_clean_journal_and_can_return_json() {
+        let _guard = crate::test_env::lock_env().await;
+        let mut agent = MockAgent::default();
+        agent.responses.insert(
+            "recover_session".into(),
+            json!({"recovered": true, "was_degraded": false, "journal_error": null}).to_string(),
+        );
+        let (_agent, _env) = spawn(agent).await;
+
+        let (out, cap) = Output::memory();
+        run(Action::Recover, &args(&["s1"]), &out)
+            .await
+            .expect("recover a clean journal");
+        let stdout = String::from_utf8(cap.out.lock().unwrap().clone()).unwrap();
+        assert!(
+            stdout.contains("had no recorded journal failure"),
+            "{stdout}"
+        );
+
+        let (out, cap) = Output::memory();
+        run(Action::Recover, &args(&["s1", "--json"]), &out)
+            .await
+            .expect("recover as JSON");
+        let stdout = String::from_utf8(cap.out.lock().unwrap().clone()).unwrap();
+        let document: Value = serde_json::from_str(&stdout).expect("one JSON document");
+        assert_eq!(document["recovered"], true);
+        assert_eq!(document["was_degraded"], false);
+    }
+
     #[test]
     fn recover_takes_only_a_session() {
         let parsed = parse(Action::Recover, &args(&["s1"])).unwrap();

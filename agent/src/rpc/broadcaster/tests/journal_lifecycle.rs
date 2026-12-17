@@ -759,17 +759,35 @@ fn a_settled_run_keeps_the_same_projection_the_journal_folds_to() {
     );
 }
 
-/// Wait for a condition the writer reports from its own thread. Bounded well
-/// above the retry interval, because a fully parallel suite competes with the
-/// worker for CPU.
+/// How long `eventually` tolerates no progress before it calls the writer
+/// wedged.
+///
+/// This is a stall-versus-wedge bound, not a latency assertion: the storage lane
+/// has no latency contract, and a commit is durable only after its WAL fsync, so
+/// a contended host disk sets that latency. Measured on the Windows agent lane
+/// (run 48790756625, 2026-12-11): the sibling
+/// `flush_journal_puts_the_buffered_batch_in_the_store` — an event-driven wait
+/// with no polling at all — needed 53 s there, while the previous lane run of
+/// the same code committed this test's own write in 0.8 s. The budget has to
+/// clear a stall the lane has already shown, so it is stated in wall time.
+const WRITER_STALL_BUDGET: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// Wait for a condition the writer reports from its own thread, giving up only
+/// once the writer has made no progress for `WRITER_STALL_BUDGET` of real time.
+///
+/// A counted loop of sleeps is not a budget: a starved runner stretches each
+/// sleep, so the old 600 × 10 ms either promised 6 s it never delivered or
+/// tolerated a stall it never meant to (the same failure measured ~50 s in the
+/// run above). Wall time is the quantity that says "the writer is wedged".
 fn eventually(what: &str, mut check: impl FnMut() -> bool) {
-    for _ in 0..600 {
-        if check() {
-            return;
-        }
+    let deadline = std::time::Instant::now() + WRITER_STALL_BUDGET;
+    while !check() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for {what}"
+        );
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    panic!("timed out waiting for {what}");
 }
 
 /// A storage failure is usually contention on a shared SQLite database — another
@@ -843,4 +861,178 @@ fn journal_health_is_not_carried_into_a_new_broadcaster() {
     eventually("the restarted journal to accept a write", || {
         restarted.journal_commit_count() == 1
     });
+}
+
+/// Reasoning text is blanked in a projection meant for a client, while the two
+/// payloads that carry an outcome keep their shape: a tool row keeps its
+/// structured fields and loses only the captured text, and a legacy tool result
+/// — the one with no outcome field — keeps its text because the client derives
+/// pass/fail by parsing it.
+#[test]
+fn a_projection_blanks_reasoning_and_keeps_what_a_client_still_reads() {
+    let mut events = vec![
+        SseEvent::new(
+            "thinking_delta",
+            serde_json::json!({"text": "considering the options"}),
+        ),
+        SseEvent::new("thinking_delta", serde_json::json!({"text": ""})),
+        SseEvent::new(
+            "tool_end",
+            serde_json::json!({"tool_name": "shell", "text": "captured", "exit_code": 0}),
+        ),
+        SseEvent::new(
+            "tool_end",
+            serde_json::json!({"tool_name": "shell", "text": "[exit: 0] transcript"}),
+        ),
+        // A payload the writer could not have produced as an object: the
+        // projection leaves it alone instead of dropping the row.
+        SseEvent::new("tool_end", serde_json::json!(["not", "an", "object"])),
+        SseEvent::new("thinking_delta", serde_json::json!("bare text")),
+    ];
+    crate::rpc::broadcaster::trim_projection(&mut events);
+
+    let thinking: Vec<_> = events[0..2]
+        .iter()
+        .map(|event| event.data.clone())
+        .collect();
+    assert!(
+        !thinking[0].contains("considering the options"),
+        "a reasoning block must not reach a client in the projection: {thinking:?}"
+    );
+    assert_eq!(
+        thinking[1],
+        serde_json::json!({"text": ""}).to_string(),
+        "an empty reasoning delta is left exactly as it was"
+    );
+    assert!(
+        !events[2].data.contains("captured"),
+        "a tool row with an outcome keeps only the fields the reader renders: {}",
+        events[2].data
+    );
+    assert!(events[2].data.contains("exit_code"));
+    assert!(
+        events[3].data.contains("[exit: 0] transcript"),
+        "a legacy tool result keeps its text — the client reads the outcome out of it: {}",
+        events[3].data
+    );
+    assert_eq!(
+        events[4].data,
+        serde_json::json!(["not", "an", "object"]).to_string(),
+        "a row whose payload is not an object is kept as it stands"
+    );
+    assert_eq!(
+        events[5].data,
+        serde_json::json!("bare text").to_string(),
+        "the same for a reasoning delta, which must not vanish from the record"
+    );
+}
+
+/// Blanking a canonical reasoning delta drops the byte range that described its
+/// body: keeping the range beside an empty text makes the client reject the
+/// snapshot (`content length mismatch`) and the whole projected run is lost.
+#[test]
+fn a_projection_blanking_canonical_reasoning_drops_its_byte_range() {
+    let mut events = vec![SseEvent::new(
+        "thinking_delta",
+        serde_json::json!({
+            "text": "reasoning body",
+            "type": "thinking_delta",
+            "entry_id": "entry-1",
+            "block_id": "reasoning",
+            "content_key": "entry-1:thinking:reasoning",
+            "content_offset": 4,
+            "content_bytes": 14,
+            "content_first_idx": 7,
+            "content_format": 2,
+        }),
+    )];
+    crate::rpc::broadcaster::trim_projection(&mut events);
+
+    let value: serde_json::Value = serde_json::from_str(&events[0].data).unwrap();
+    assert_eq!(value["text"], "");
+    for key in [
+        "content_key",
+        "content_offset",
+        "content_bytes",
+        "content_first_idx",
+    ] {
+        assert!(
+            value.get(key).is_none(),
+            "{key} must not outlive the blanked body: {value}"
+        );
+    }
+    assert_eq!(value["entry_id"], "entry-1");
+    assert_eq!(value["block_id"], "reasoning");
+    assert_eq!(value["content_format"], 2);
+}
+
+/// A fold kept beside the journal is what makes the *next* open of a finished
+/// run cheap. The write is deliberately off the request, so the contract is
+/// observable only after it lands: the stored fold must be the one this reply
+/// served — same cursor, same trimmed events.
+#[tokio::test]
+async fn the_first_snapshot_of_a_stored_run_keeps_its_fold_for_the_next_open() {
+    let directory = tempfile::tempdir().unwrap();
+    let manager = crate::session::Manager::new(directory.path().to_path_buf());
+    let broadcaster = SseBroadcaster::new();
+    broadcaster
+        .configure_legacy_journal("session-kept", &manager)
+        .unwrap();
+    broadcaster.start_run("run-early".to_string(), 1);
+    broadcaster.broadcast(SseEvent::new("agent_start", serde_json::json!({})));
+    broadcaster.broadcast(SseEvent::new(
+        "thinking_delta",
+        serde_json::json!({"text": "private reasoning"}),
+    ));
+    broadcaster.broadcast(SseEvent::new(
+        "tool_end",
+        serde_json::json!({"tool_name": "shell", "text": "captured", "exit_code": 0}),
+    ));
+
+    // A later run takes the live slot, so "run-early" is read the historical way.
+    broadcaster.start_run("run-later".to_string(), 2);
+    broadcaster.retire_journal_writer().unwrap();
+    let store = manager.storage().unwrap();
+    assert!(
+        store
+            .cached_run_snapshot("session-kept", "run-early", 1)
+            .unwrap()
+            .is_none(),
+        "the fixture must start without a kept fold, or the read answers from it"
+    );
+
+    let served = broadcaster.run_snapshot("run-early").unwrap();
+    assert!(
+        served
+            .events
+            .iter()
+            .any(|event| event.event_type == "tool_end"),
+        "the snapshot must carry the run's own fold: {:?}",
+        served.events
+    );
+
+    let mut kept = None;
+    for _ in 0..300 {
+        kept = store
+            .cached_run_snapshot("session-kept", "run-early", served.epoch)
+            .unwrap();
+        if kept.is_some() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let kept = kept.expect("serving a stored run must keep its fold for the next open");
+    assert_eq!(kept.cursor, served.cursor);
+    assert_eq!(kept.run_sequence, served.run_sequence);
+    assert_eq!(
+        serde_json::to_string(&kept.events).unwrap(),
+        serde_json::to_string(&served.events).unwrap(),
+        "the kept fold is the one this reply served, not a fatter copy"
+    );
+    assert!(
+        !serde_json::to_string(&kept.events)
+            .unwrap()
+            .contains("private reasoning"),
+        "the kept fold is trimmed before it is stored"
+    );
 }
