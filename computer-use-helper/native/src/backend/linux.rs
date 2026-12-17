@@ -380,7 +380,7 @@ impl X11Backend {
             }
             if let Ok((_, _, w, h)) = self.window_geometry_root(win) {
                 let area = w as u64 * h as u64;
-                if area > 0 && best.map_or(true, |(_, best_area)| area > best_area) {
+                if area > 0 && best.is_none_or(|(_, best_area)| area > best_area) {
                     best = Some((win, area));
                 }
             }
@@ -1231,7 +1231,7 @@ fn mask_channel(pixel: u32, mask: u32) -> u8 {
 /// Linux backend wrapper: X11/XWayland first, then a best-effort Wayland
 /// native fallback driven by `grim`/`gnome-screenshot`, `wtype` and `ydotool`.
 pub enum LinuxBackend {
-    X11(X11Backend),
+    X11(Box<X11Backend>),
     Wayland(WaylandBackend),
 }
 
@@ -1239,7 +1239,7 @@ impl LinuxBackend {
     pub fn new() -> Self {
         let x11 = X11Backend::new();
         if x11.connection.is_some() {
-            return Self::X11(x11);
+            return Self::X11(Box::new(x11));
         }
         let wayland = std::env::var("WAYLAND_DISPLAY")
             .ok()
@@ -1247,7 +1247,7 @@ impl LinuxBackend {
         if wayland.is_some() {
             Self::Wayland(WaylandBackend::new())
         } else {
-            Self::X11(x11)
+            Self::X11(Box::new(x11))
         }
     }
 }
