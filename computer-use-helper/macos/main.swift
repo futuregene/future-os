@@ -12,7 +12,7 @@ import Darwin
 // newline-delimited JSON. It deliberately does not depend on AppleScript /
 // Automation permissions: screenshot + AX + CGEvent cover the contract.
 
-let helperVersion = "1.0.0"
+let helperVersion = "1.1.0"
 let protocolVersion = 1
 
 struct HelperError: Error {
@@ -91,6 +91,10 @@ struct ScreenFrame {
 }
 
 var currentFrame: ScreenFrame?
+/// Pixels of the frame the model is working against. `zoom` crops these
+/// directly so a per-window frame stays window-scoped even when another window
+/// covers it.
+var currentImage: CGImage?
 
 func frontmostInfo() -> [String: Any] {
     let app = NSWorkspace.shared.frontmostApplication
@@ -180,25 +184,28 @@ func captureJpeg(maxEdge: CGFloat) throws -> (Data, Int, Int, ScreenFrame) {
     let jpeg = try encodeJpeg(scaled)
     let frame = ScreenFrame(imageWidth: CGFloat(scaled.width), imageHeight: CGFloat(scaled.height), screenBounds: bounds)
     currentFrame = frame
+    currentImage = scaled
     return (jpeg, scaled.width, scaled.height, frame)
 }
 
 /// Crop the region (given as x/y/w/h in the currently active frame pixels)
-/// from a fresh capture and upscale it so small controls are easier to see.
+/// from the latest captured image and upscale it so small controls are easier
+/// to see. Cropping the stored frame (instead of taking a fresh full-screen
+/// capture) keeps a per-window screenshot window-scoped while another window
+/// covers it, and keeps the zoomed frame aligned with the base frame.
 func captureZoomJpeg(base: ScreenFrame, x: Double, y: Double, w: Double, h: Double, maxEdge: CGFloat) throws -> (Data, Int, Int, ScreenFrame) {
     guard w > 0, h > 0, x >= 0, y >= 0,
           x + w <= Double(base.imageWidth), y + h <= Double(base.imageHeight) else {
         throw HelperError(code: "bad_request", message: "zoom region x/y/w/h must lie inside the latest screenshot \(Int(base.imageWidth))x\(Int(base.imageHeight)) pixels")
     }
-    let (scaled, bounds) = try captureScaledImage(maxEdge: 1280)
-    let sx = x / Double(base.imageWidth) * Double(scaled.width)
-    let sy = y / Double(base.imageHeight) * Double(scaled.height)
-    let sw = w / Double(base.imageWidth) * Double(scaled.width)
-    let sh = h / Double(base.imageHeight) * Double(scaled.height)
-    let cropRect = CGRect(x: sx.rounded(), y: sy.rounded(), width: max(1, sw.rounded()), height: max(1, sh.rounded()))
-        .intersection(CGRect(x: 0, y: 0, width: scaled.width, height: scaled.height))
+    guard let source = currentImage,
+          source.width == Int(base.imageWidth), source.height == Int(base.imageHeight) else {
+        throw HelperError(code: "no_screenshot", message: "The latest screenshot is no longer available. Call action=screenshot first.")
+    }
+    let cropRect = CGRect(x: x.rounded(), y: y.rounded(), width: max(1, w.rounded()), height: max(1, h.rounded()))
+        .intersection(CGRect(x: 0, y: 0, width: source.width, height: source.height))
     guard !cropRect.isNull, cropRect.width >= 1, cropRect.height >= 1,
-          let cropped = scaled.cropping(to: cropRect) else {
+          let cropped = source.cropping(to: cropRect) else {
         throw HelperError(code: "capture_failed", message: "could not crop zoom region")
     }
     guard let zoomed = scaleImage(cropped, maxEdge: maxEdge, allowUpscale: true) else {
@@ -206,13 +213,14 @@ func captureZoomJpeg(base: ScreenFrame, x: Double, y: Double, w: Double, h: Doub
     }
     let jpeg = try encodeJpeg(zoomed)
     let screenBounds = CGRect(
-        x: bounds.origin.x + CGFloat(x) / base.imageWidth * bounds.width,
-        y: bounds.origin.y + CGFloat(y) / base.imageHeight * bounds.height,
-        width: CGFloat(w) / base.imageWidth * bounds.width,
-        height: CGFloat(h) / base.imageHeight * bounds.height
+        x: base.screenBounds.origin.x + cropRect.origin.x / base.imageWidth * base.screenBounds.width,
+        y: base.screenBounds.origin.y + cropRect.origin.y / base.imageHeight * base.screenBounds.height,
+        width: cropRect.width / base.imageWidth * base.screenBounds.width,
+        height: cropRect.height / base.imageHeight * base.screenBounds.height
     )
     let frame = ScreenFrame(imageWidth: CGFloat(zoomed.width), imageHeight: CGFloat(zoomed.height), screenBounds: screenBounds)
     currentFrame = frame
+    currentImage = zoomed
     return (jpeg, zoomed.width, zoomed.height, frame)
 }
 
@@ -231,6 +239,363 @@ func pointForLatestFrame(_ req: [String: Any], xKey: String = "x", yKey: String 
     let sx = frame.screenBounds.origin.x + px * frame.screenBounds.width / frame.imageWidth
     let sy = frame.screenBounds.origin.y + py * frame.screenBounds.height / frame.imageHeight
     return CGPoint(x: sx, y: sy)
+}
+
+// ─── Application resolution / AX tree / window capture ────────────────────
+
+/// Resolve a running app by localized name, bundle id, PID, or .app path.
+/// A stopped app whose bundle id (or .app path) is given is launched in the
+/// background without activating it, mirroring the object API's getApp().
+func resolveRunningApp(_ selector: String?) throws -> NSRunningApplication {
+    let apps = NSWorkspace.shared.runningApplications
+    let trimmed = selector?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    if trimmed.isEmpty {
+        guard let front = NSWorkspace.shared.frontmostApplication else {
+            throw HelperError(code: "app_not_found", message: "No frontmost application is available.")
+        }
+        return front
+    }
+    if let pid = Int32(trimmed), let app = apps.first(where: { $0.processIdentifier == pid }) {
+        return app
+    }
+    let lower = trimmed.lowercased()
+    if let app = apps.first(where: { app in
+        (app.bundleIdentifier ?? "").lowercased() == lower ||
+        (app.localizedName ?? "").lowercased() == lower ||
+        (app.executableURL?.lastPathComponent.lowercased() == lower) ||
+        ((app.bundleURL?.deletingPathExtension().lastPathComponent ?? "").lowercased() == lower)
+    }) {
+        return app
+    }
+    var url: URL?
+    if lower.hasSuffix(".app") {
+        let expanded = (trimmed as NSString).expandingTildeInPath
+        if FileManager.default.fileExists(atPath: expanded) {
+            url = URL(fileURLWithPath: expanded)
+        }
+    }
+    if url == nil {
+        url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: trimmed)
+    }
+    guard let appURL = url else {
+        throw HelperError(code: "app_not_found", message: "No running or installed application matched \"\(trimmed)\". Use its exact name, bundle id, PID, or .app path.")
+    }
+    let config = NSWorkspace.OpenConfiguration()
+    config.activates = false
+    let semaphore = DispatchSemaphore(value: 0)
+    var launched: NSRunningApplication?
+    var launchError: Error?
+    NSWorkspace.shared.openApplication(at: appURL, configuration: config) { app, error in
+        launched = app
+        launchError = error
+        semaphore.signal()
+    }
+    _ = semaphore.wait(timeout: .now() + 5.0)
+    if let launched { return launched }
+    if let launchError {
+        throw HelperError(code: "app_launch_failed", message: "Could not launch \(trimmed): \(launchError.localizedDescription)")
+    }
+    let bundleId = Bundle(url: appURL)?.bundleIdentifier
+    for _ in 0..<25 {
+        if let app = NSWorkspace.shared.runningApplications.first(where: { app in
+            (bundleId != nil && app.bundleIdentifier == bundleId) ||
+            app.bundleURL?.standardizedFileURL == appURL.standardizedFileURL
+        }) {
+            return app
+        }
+        usleep(100_000)
+    }
+    throw HelperError(code: "app_launch_failed", message: "Launched \(trimmed) but it never appeared in the running application list.")
+}
+
+func appInfo(_ app: NSRunningApplication) -> [String: Any] {
+    [
+        "app": app.localizedName ?? app.bundleIdentifier ?? "Application",
+        "bundleId": app.bundleIdentifier ?? "",
+        "pid": Int(app.processIdentifier),
+    ]
+}
+
+func asAXElement(_ value: AnyObject?) -> AXUIElement? {
+    guard let value else { return nil }
+    let cf = value as CFTypeRef
+    guard CFGetTypeID(cf) == AXUIElementGetTypeID() else { return nil }
+    return (value as! AXUIElement)
+}
+
+func axAttribute(_ element: AXUIElement, _ name: String) -> AnyObject? {
+    var value: AnyObject?
+    let error = AXUIElementCopyAttributeValue(element, name as CFString, &value)
+    return error == .success ? value : nil
+}
+
+func axString(_ element: AXUIElement, _ name: String) -> String {
+    if let value = axAttribute(element, name) as? String { return value }
+    if let number = axAttribute(element, name) as? NSNumber { return number.stringValue }
+    return ""
+}
+
+func axChildren(_ element: AXUIElement) -> [AXUIElement] {
+    guard let raw = axAttribute(element, kAXChildrenAttribute) as? [AnyObject] else { return [] }
+    return raw.compactMap { asAXElement($0) }
+}
+
+func axActionNames(_ element: AXUIElement) -> [String] {
+    var names: CFArray?
+    let error = AXUIElementCopyActionNames(element, &names)
+    guard error == .success, let names else { return [] }
+    return (names as? [String]) ?? []
+}
+
+func axRoleName(_ raw: String) -> String {
+    let stripped = raw.hasPrefix("AX") ? String(raw.dropFirst(2)) : raw
+    return stripped.lowercased()
+}
+
+func axEscape(_ text: String, limit: Int = 160) -> String {
+    var value = text
+        .replacingOccurrences(of: "\\", with: "\\\\")
+        .replacingOccurrences(of: "\"", with: "\\\"")
+        .replacingOccurrences(of: "\n", with: "\\n")
+        .replacingOccurrences(of: "\r", with: "\\r")
+        .replacingOccurrences(of: "\t", with: "\\t")
+    if value.count > limit {
+        value = String(value.prefix(limit)) + "…"
+    }
+    return value
+}
+
+struct AXBuildResult {
+    let text: String
+    let count: Int
+    let truncated: Bool
+    let windowTitle: String
+    let elements: [String: AXUIElement]
+}
+
+func buildAXTree(appElement: AXUIElement, maxElements: Int, maxDepth: Int) -> AXBuildResult {
+    var lines: [String] = []
+    var elements: [String: AXUIElement] = [:]
+    var nextId = 0
+    var truncated = false
+    var visited = Set<CFHashCode>()
+
+    let root = asAXElement(axAttribute(appElement, kAXFocusedWindowAttribute))
+        ?? asAXElement(axAttribute(appElement, kAXMainWindowAttribute))
+        ?? axChildren(appElement).first
+        ?? appElement
+    let windowTitle = axString(root, kAXTitleAttribute)
+
+    func visit(_ element: AXUIElement, depth: Int) {
+        if elements.count >= maxElements {
+            truncated = true
+            return
+        }
+        let hash = CFHash(element)
+        if visited.contains(hash) { return }
+        visited.insert(hash)
+        let id = String(nextId)
+        nextId += 1
+        elements[id] = element
+
+        let role = axRoleName(axString(element, kAXRoleAttribute))
+        var parts = ["[\(id)] \(role.isEmpty ? "element" : role)"]
+        let title = axString(element, kAXTitleAttribute)
+        if !title.isEmpty { parts.append("\"\(axEscape(title))\"") }
+        let description = axString(element, kAXDescriptionAttribute)
+        if !description.isEmpty && description != title {
+            parts.append("desc \"\(axEscape(description))\"")
+        }
+        if let avatar = axAttribute(element, kAXValueAttribute) {
+            var rendered: String?
+            if let text = avatar as? String {
+                rendered = text
+            } else if let number = avatar as? NSNumber {
+                rendered = number.stringValue
+            }
+            if let value = rendered, !value.isEmpty, value != title {
+                parts.append("= \"\(axEscape(value))\"")
+            }
+        }
+        if let enabled = axAttribute(element, kAXEnabledAttribute) as? NSNumber, !enabled.boolValue {
+            parts.append("(disabled)")
+        }
+        let indent = String(repeating: "  ", count: min(depth, 32))
+        lines.append(indent + parts.joined(separator: " "))
+
+        let children = axChildren(element)
+        if children.isEmpty { return }
+        if depth >= maxDepth {
+            truncated = true
+            return
+        }
+        for child in children {
+            visit(child, depth: depth + 1)
+        }
+    }
+
+    visit(root, depth: 0)
+    return AXBuildResult(
+        text: lines.joined(separator: "\n"),
+        count: elements.count,
+        truncated: truncated,
+        windowTitle: windowTitle,
+        elements: elements
+    )
+}
+
+var axElements: [String: AXUIElement] = [:]
+var axTargetPid: pid_t = 0
+var axTargetInfo: [String: Any] = [:]
+var axLastMaxElements = 300
+var axLastMaxDepth = 12
+
+func captureAXTree(app: NSRunningApplication, maxElements: Int, maxDepth: Int) -> [String: Any] {
+    let appElement = AXUIElementCreateApplication(app.processIdentifier)
+    _ = AXUIElementSetMessagingTimeout(appElement, 1.5)
+    let built = buildAXTree(appElement: appElement, maxElements: maxElements, maxDepth: maxDepth)
+    axElements = built.elements
+    axTargetPid = app.processIdentifier
+    axTargetInfo = appInfo(app)
+    axLastMaxElements = maxElements
+    axLastMaxDepth = maxDepth
+    let name = app.localizedName ?? app.bundleIdentifier ?? "Application"
+    let windowPart = built.windowTitle.isEmpty ? "" : ", window \"\(axEscape(built.windowTitle, limit: 120))\""
+    let countPart = built.truncated
+        ? "\(built.count) elements, truncated (raise maxElements/maxDepth for more)"
+        : "\(built.count) elements"
+    let text = "Accessibility tree for \(name) (\(app.bundleIdentifier ?? "unknown")) pid \(app.processIdentifier)\(windowPart) — \(countPart):\n\(built.text)"
+    return [
+        "ok": true,
+        "text": text,
+        "app": axTargetInfo,
+        "windowTitle": built.windowTitle,
+        "elementCount": built.count,
+        "truncated": built.truncated,
+    ]
+}
+
+func buildAXTreePayload(req: [String: Any]) throws -> [String: Any] {
+    if !AXIsProcessTrusted() {
+        throw HelperError(code: "permission_accessibility", message: "Accessibility permission is not granted to FutureOS Computer Use. Enable it in System Settings → Privacy & Security → Accessibility and retry.")
+    }
+    let selector = string(req, "app")
+    let app = try resolveRunningApp(selector)
+    let maxElements = Int(max(20.0, min(1000.0, number(req, "maxElements") ?? 300.0)))
+    let maxDepth = Int(max(1.0, min(32.0, number(req, "maxDepth") ?? 12.0)))
+    return captureAXTree(app: app, maxElements: maxElements, maxDepth: maxDepth)
+}
+
+func invokeElement(_ req: [String: Any]) throws -> [String: Any] {
+    if !AXIsProcessTrusted() {
+        throw HelperError(code: "permission_accessibility", message: "Accessibility permission is not granted to FutureOS Computer Use. Enable it in System Settings → Privacy & Security → Accessibility and retry.")
+    }
+    guard let id = string(req, "id"), !id.isEmpty else {
+        throw HelperError(code: "bad_request", message: "Action=invoke requires `id` from the latest action=tree result.")
+    }
+    guard let element = axElements[id] else {
+        throw HelperError(code: "stale_element", message: "No element id \(id) in the latest accessibility tree. Call action=tree again.")
+    }
+    let role = axRoleName(axString(element, kAXRoleAttribute))
+    let title = axString(element, kAXTitleAttribute)
+    let actions = axActionNames(element)
+    let action: String
+    if actions.contains(kAXPressAction) {
+        action = kAXPressAction
+    } else if actions.contains("AXPick") {
+        action = "AXPick"
+    } else {
+        throw HelperError(code: "no_action", message: "Element \(id) (\(role.isEmpty ? "element" : role) \"\(title)\") advertises no AXPress/AXPick action. Actions: \(actions.joined(separator: ", "))")
+    }
+    let error = AXUIElementPerformAction(element, action as CFString)
+    guard error == .success else {
+        throw HelperError(code: "ax_action_failed", message: "AX \(action) failed on element \(id) (AXError \(error.rawValue)).")
+    }
+    let label = title.isEmpty ? (role.isEmpty ? "element" : role) : "\(role.isEmpty ? "element" : role) \"\(title)\""
+    var text = "Invoked \(label) [\(id)] with \(action)."
+    var payload: [String: Any] = ["ok": true, "dispatched": true, "elementId": id, "text": text]
+    let shouldRefresh = (req["refresh"] as? Bool) ?? true
+    if shouldRefresh, axTargetPid > 0, let app = NSRunningApplication(processIdentifier: axTargetPid) {
+        let fresh = captureAXTree(app: app, maxElements: axLastMaxElements, maxDepth: axLastMaxDepth)
+        if let freshText = fresh["text"] as? String {
+            text += "\n" + freshText
+            payload["text"] = text
+        }
+        payload["elementCount"] = fresh["elementCount"]
+        payload["truncated"] = fresh["truncated"]
+        payload["app"] = axTargetInfo
+    }
+    payload["frontmost"] = frontmostInfo()
+    return payload
+}
+
+/// Largest non-zero-layer on-screen window owned by the app, from the window
+/// server list. Bounds are global points with the main display's top-left at 0,0.
+func mainWindowInfo(for app: NSRunningApplication) -> (windowID: UInt32, bounds: CGRect, title: String)? {
+    guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
+        return nil
+    }
+    var best: (windowID: UInt32, bounds: CGRect, title: String)?
+    var bestArea: CGFloat = 0
+    for window in list {
+        guard let pid = window[kCGWindowOwnerPID as String] as? Int, pid == Int(app.processIdentifier) else { continue }
+        let layer = (window[kCGWindowLayer as String] as? Int) ?? 0
+        if layer != 0 { continue }
+        if let alpha = window[kCGWindowAlpha as String] as? Double, alpha <= 0 { continue }
+        guard let boundsDict = window[kCGWindowBounds as String] as? NSDictionary,
+              let rect = CGRect(dictionaryRepresentation: boundsDict) else { continue }
+        if rect.width < 40 || rect.height < 40 { continue }
+        let area = rect.width * rect.height
+        if area > bestArea {
+            bestArea = area
+            let number = window[kCGWindowNumber as String] as? Int ?? 0
+            if number > 0 {
+                best = (UInt32(number), rect, (window[kCGWindowName as String] as? String) ?? "")
+            }
+        }
+    }
+    return best
+}
+
+/// Capture one app's main window at its native pixel size (even when another
+/// window covers it), scale only if its longest edge exceeds `maxEdge`, and
+/// record a frame whose bounds map screenshot pixels back to global points.
+func captureAppWindowJpeg(app: NSRunningApplication, maxEdge: CGFloat) throws -> (Data, Int, Int, ScreenFrame, String) {
+    if !CGPreflightScreenCaptureAccess() {
+        throw HelperError(code: "permission_screen_recording", message: "Screen Recording permission is not granted to FutureOS Computer Use. Open System Settings → Privacy & Security → Screen Recording and enable FutureOS Computer Use, then retry.")
+    }
+    guard let info = mainWindowInfo(for: app) else {
+        let name = app.localizedName ?? app.bundleIdentifier ?? "the app"
+        throw HelperError(code: "no_window", message: "No visible window for \(name). Bring its window on screen, or call action=screenshot without `app` for the full screen.")
+    }
+    let tmp = (NSTemporaryDirectory() as NSString).appendingPathComponent("future-cua-\(UUID().uuidString).png")
+    defer { try? FileManager.default.removeItem(atPath: tmp) }
+    let proc = Process()
+    proc.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+    proc.arguments = ["-x", "-o", "-t", "png", "-l", String(info.windowID), tmp]
+    let errPipe = Pipe()
+    proc.standardError = errPipe
+    do {
+        try proc.run()
+    } catch {
+        throw HelperError(code: "capture_failed", message: "Could not launch screencapture: \(error.localizedDescription)")
+    }
+    proc.waitUntilExit()
+    guard proc.terminationStatus == 0 else {
+        throw HelperError(code: "capture_failed", message: "screencapture failed with exit code \(proc.terminationStatus)")
+    }
+    guard let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: tmp) as CFURL, nil),
+          let original = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+        throw HelperError(code: "capture_failed", message: "screencapture produced no readable image")
+    }
+    guard let scaled = scaleImage(original, maxEdge: maxEdge, allowUpscale: false) else {
+        throw HelperError(code: "capture_failed", message: "could not resample window screenshot")
+    }
+    let jpeg = try encodeJpeg(scaled)
+    let frame = ScreenFrame(imageWidth: CGFloat(scaled.width), imageHeight: CGFloat(scaled.height), screenBounds: info.bounds)
+    currentFrame = frame
+    currentImage = scaled
+    return (jpeg, scaled.width, scaled.height, frame, info.title)
 }
 
 // ─── Input events ──────────────────────────────────────────────────────────
@@ -382,6 +747,62 @@ func requestPermissions() -> [String: Any] {
 
 // ─── Request dispatch ──────────────────────────────────────────────────────
 
+let maxBatchActions = 32
+let maxBatchWaitMs = 15_000.0
+
+/// Run an ordered list of input (and macOS AX invoke) commands against the
+/// current coordinate frame in one request. The whole list is validated
+/// before anything runs; on the first failure the error names the step and
+/// earlier steps have already run.
+func handleBatch(_ req: [String: Any]) throws -> [String: Any] {
+    guard let rawActions = req["actions"] as? [Any] else {
+        throw HelperError(code: "bad_request", message: "Action=batch requires an `actions` array")
+    }
+    if rawActions.isEmpty {
+        throw HelperError(code: "bad_request", message: "Action=batch requires at least one action")
+    }
+    if rawActions.count > maxBatchActions {
+        throw HelperError(code: "bad_request", message: "Action=batch accepts at most \(maxBatchActions) actions")
+    }
+    let allowed: Set<String> = ["click", "double_click", "right_click", "drag", "type", "key", "scroll", "wait", "invoke"]
+    var totalWaitMs = 0.0
+    for (index, raw) in rawActions.enumerated() {
+        let step = index + 1
+        guard let action = raw as? [String: Any] else {
+            throw HelperError(code: "bad_request", message: "Action=batch item \(step) must be an object")
+        }
+        let sub = (action["command"] as? String ?? "").lowercased()
+        if !allowed.contains(sub) {
+            throw HelperError(code: "bad_request", message: "Action=batch item \(step): `\(sub.isEmpty ? "unknown" : sub)` is not allowed inside a batch")
+        }
+        if sub == "wait" {
+            let ms = max(0.0, min(10_000.0, number(action, "ms") ?? 500.0))
+            totalWaitMs += ms
+            if totalWaitMs > maxBatchWaitMs {
+                throw HelperError(code: "bad_request", message: "Action=batch waits may total at most \(Int(maxBatchWaitMs)) ms")
+            }
+        }
+        if sub == "invoke", (string(action, "id") ?? "").isEmpty {
+            throw HelperError(code: "bad_request", message: "Action=batch item \(step): invoke requires `id`")
+        }
+    }
+    for (index, raw) in rawActions.enumerated() {
+        let step = index + 1
+        var action = raw as! [String: Any]
+        let sub = (action["command"] as? String ?? "").lowercased()
+        // Element ids refer to the tree the caller already read; do not
+        // rebuild it between invokes in the same batch.
+        if sub == "invoke" { action["refresh"] = false }
+        let response = handleRequest(action)
+        if response["ok"] as? Bool != true {
+            let code = response["code"] as? String ?? "helper_error"
+            let message = response["error"] as? String ?? "action failed"
+            throw HelperError(code: code, message: "Action=batch item \(step): \(message)")
+        }
+    }
+    return ["ok": true, "text": "ok", "actionsRun": rawActions.count]
+}
+
 func handleRequest(_ req: [String: Any]) -> [String: Any] {
     let command = (req["command"] as? String ?? "").lowercased()
     do {
@@ -398,8 +819,35 @@ func handleRequest(_ req: [String: Any]) -> [String: Any] {
             let ms = max(0.0, min(10_000.0, number(req, "ms") ?? 500.0))
             usleep(UInt32(ms * 1000.0))
             return ["ok": true, "waitedMs": Int(ms)]
+        case "tree", "ax_tree":
+            return try buildAXTreePayload(req: req)
+        case "invoke":
+            return try invokeElement(req)
+        case "batch":
+            return try handleBatch(req)
         case "screenshot", "zoom":
             let maxEdge = CGFloat(max(320.0, min(1920.0, number(req, "maxWidth") ?? 1280.0)))
+            let appSelector = string(req, "app")?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if command == "screenshot", !appSelector.isEmpty {
+                let app = try resolveRunningApp(appSelector)
+                let (jpeg, w, h, frame, title) = try captureAppWindowJpeg(app: app, maxEdge: maxEdge)
+                let name = app.localizedName ?? app.bundleIdentifier ?? "Application"
+                let windowLabel = title.isEmpty ? "" : "window \"\(title)\" owned by "
+                return [
+                    "ok": true,
+                    "text": "Screenshot attached: \(w)x\(h) pixels of \(windowLabel)\(name). Coordinates for the next action are integer pixels in THIS image, origin (0,0) at the top-left.",
+                    "image": jpeg.base64EncodedString(),
+                    "imageWidth": w,
+                    "imageHeight": h,
+                    "frontmost": frontmostInfo(),
+                    "app": appInfo(app),
+                    "windowTitle": title,
+                    "screenPoints": [
+                        "width": Int(frame.screenBounds.width),
+                        "height": Int(frame.screenBounds.height),
+                    ],
+                ]
+            }
             let (jpeg, w, h, frame): (Data, Int, Int, ScreenFrame)
             if command == "zoom" {
                 guard let base = currentFrame else {
@@ -425,7 +873,7 @@ func handleRequest(_ req: [String: Any]) -> [String: Any] {
                 ],
             ]
             if command == "zoom" {
-                payload["text"] = "Zoomed screenshot attached: \(w)x\(h) pixels. Coordinates for the next action are integer pixels in THIS zoomed image, origin (0,0) at the top-left. Action=screenshot returns the full-screen frame."
+                payload["text"] = "Zoomed screenshot attached: \(w)x\(h) pixels. Coordinates for the next action are integer pixels in THIS zoomed image, origin (0,0) at the top-left. Action=screenshot returns a fresh frame."
             }
             return payload
         case "click", "double_click", "right_click":

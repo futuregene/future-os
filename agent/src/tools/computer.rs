@@ -38,20 +38,20 @@ pub fn computer_schema() -> Value {
         "properties": {
             "action": {
                 "type": "string",
-                "enum": ["screenshot", "zoom", "click", "double_click", "right_click", "drag", "type", "key", "scroll", "wait", "batch"],
-                "description": "Action to perform. Start with `screenshot`; coordinates below always refer to the latest screenshot image. Use `batch` to run several deterministic actions in one call."
+                "enum": ["screenshot", "zoom", "tree", "invoke", "click", "double_click", "right_click", "drag", "type", "key", "scroll", "wait", "batch"],
+                "description": "Action to perform. On macOS, prefer `tree` (accessibility tree) then `invoke` for standard controls: it works in the background without moving the pointer or stealing focus. Pixel actions (`click`, `drag`, ...) use coordinates in the latest screenshot. Use `batch` to run several deterministic actions in one call."
             },
             "actions": {
                 "type": "array",
                 "minItems": 1,
                 "maxItems": MAX_BATCH_ACTIONS,
-                "description": "For action=batch only: ordered actions executed in one call against the same coordinate frame. Each item has the shape of a single action (action plus its fields). Only click, double_click, right_click, drag, type, key, scroll and wait are allowed inside; screenshot, zoom and batch are not. Total wait may not exceed 15000 ms. One fresh screenshot is returned after the whole batch.",
+                "description": "For action=batch only: ordered actions executed in one call against the same coordinate frame. Each item has the shape of a single action (action plus its fields). Only click, double_click, right_click, drag, type, key, scroll, wait and (macOS) invoke are allowed inside; screenshot, zoom, tree and batch are not. Total wait may not exceed 15000 ms. One fresh screenshot is returned after the whole batch.",
                 "items": {
                     "type": "object",
                     "properties": {
                         "action": {
                             "type": "string",
-                            "enum": ["click", "double_click", "right_click", "drag", "type", "key", "scroll", "wait"]
+                            "enum": ["click", "double_click", "right_click", "drag", "type", "key", "scroll", "wait", "invoke"]
                         },
                         "x": { "type": "integer" },
                         "y": { "type": "integer" },
@@ -61,6 +61,7 @@ pub fn computer_schema() -> Value {
                         "y2": { "type": "integer" },
                         "text": { "type": "string" },
                         "key": { "type": "string" },
+                        "id": { "type": "string" },
                         "dy": { "type": "integer" },
                         "dx": { "type": "integer" },
                         "ms": { "type": "integer" }
@@ -68,6 +69,10 @@ pub fn computer_schema() -> Value {
                     "required": ["action"]
                 }
             },
+            "app": { "type": "string", "description": "Optional app selector for action=tree and action=screenshot: an application name (e.g. Calculator / 计算器), bundle id (com.apple.calculator), running PID, or .app path. A stopped app matching a bundle id/.app path is launched in the background. Omit to use the frontmost app (tree) or the full screen (screenshot)." },
+            "id": { "type": "string", "description": "Element id from the latest action=tree result, for action=invoke (also allowed as a batch item)." },
+            "maxElements": { "type": "integer", "description": "For action=tree: maximum accessibility elements to return (default 300, max 1000)." },
+            "maxDepth": { "type": "integer", "description": "For action=tree: maximum accessibility tree depth (default 12, max 32)." },
             "x": { "type": "integer", "description": "Pointer x in pixels of the latest screenshot (0 = left edge)." },
             "y": { "type": "integer", "description": "Pointer y in pixels of the latest screenshot (0 = top edge)." },
             "w": { "type": "integer", "description": "zoom region width in latest screenshot pixels." },
@@ -102,6 +107,13 @@ fn parse_action(args: &Value) -> Result<(String, Value)> {
             if let Some(v) = args.get("maxWidth") {
                 request.insert("maxWidth".into(), v.clone());
             }
+            if action == "screenshot" {
+                if let Some(app) = args.get("app").and_then(Value::as_str) {
+                    if !app.trim().is_empty() {
+                        request.insert("app".into(), json!(app));
+                    }
+                }
+            }
             if action == "zoom" {
                 for key in ["x", "y", "w", "h"] {
                     if let Some(v) = args.get(key) {
@@ -109,6 +121,24 @@ fn parse_action(args: &Value) -> Result<(String, Value)> {
                     }
                 }
             }
+        }
+        "tree" => {
+            request.insert("command".into(), json!("tree"));
+            for key in ["app", "maxElements", "maxDepth"] {
+                if let Some(v) = args.get(key) {
+                    request.insert(key.into(), v.clone());
+                }
+            }
+        }
+        "invoke" => {
+            request.insert("command".into(), json!("invoke"));
+            let id = args
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| anyhow!("`id` is required for action=invoke"))?;
+            request.insert("id".into(), json!(id));
         }
         "click" | "double_click" | "right_click" => {
             request.insert("command".into(), json!(action));
@@ -188,7 +218,18 @@ fn parse_action(args: &Value) -> Result<(String, Value)> {
                 );
                 let (sub_action, sub_request) = parse_action(&single)
                     .map_err(|error| anyhow!("actions[{}]: {error}", index + 1))?;
-                if matches!(sub_action.as_str(), "screenshot" | "zoom" | "batch") {
+                if !matches!(
+                    sub_action.as_str(),
+                    "click"
+                        | "double_click"
+                        | "right_click"
+                        | "drag"
+                        | "type"
+                        | "key"
+                        | "scroll"
+                        | "wait"
+                        | "invoke"
+                ) {
                     return Err(anyhow!(
                         "actions[{}]: `{sub_action}` is not allowed inside action=batch",
                         index + 1
@@ -230,7 +271,11 @@ fn computer_handler(args: Value) -> Pin<Box<dyn Future<Output = Result<String>> 
             return Err(anyhow!("Computer Use is unavailable in this build."));
         }
         let (action, request) = parse_action(&args)?;
-        let refreshes = action != "screenshot" && action != "zoom";
+        // Accessibility actions return text (invoke refreshes the tree) and
+        // deliberately do not capture a screenshot: they are the cheap
+        // background path. Pixel actions refresh a fresh frame for the next
+        // model request.
+        let refreshes = !matches!(action.as_str(), "screenshot" | "zoom" | "tree" | "invoke");
         // Helper IPC and image capture are blocking; keep them off the async
         // worker threads so one action does not stall unrelated tasks.
         let (action, response) = tokio::task::spawn_blocking(move || -> Result<(String, Value)> {
@@ -265,13 +310,16 @@ fn computer_handler(args: Value) -> Pin<Box<dyn Future<Output = Result<String>> 
         }
         if action == "screenshot" || action == "zoom" {
             let mut summary = text;
-            if let Some(app) = response
-                .get("frontmost")
-                .and_then(|f| f.get("app"))
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-            {
-                summary.push_str(&format!("\nFrontmost application: {app}"));
+            let captured_app = response.get("app").is_some();
+            if !captured_app {
+                if let Some(app) = response
+                    .get("frontmost")
+                    .and_then(|f| f.get("app"))
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                {
+                    summary.push_str(&format!("\nFrontmost application: {app}"));
+                }
             }
             Ok(summary)
         } else {
@@ -283,14 +331,15 @@ fn computer_handler(args: Value) -> Pin<Box<dyn Future<Output = Result<String>> 
 pub fn computer_tool() -> AgentTool {
     make_tool(
         "computer",
-        "See the screen and control the mouse and keyboard on this computer. Call action=screenshot to get a fresh screen image; x/y coordinates are always integer pixels in the latest screenshot (origin top-left), never normalized and never screen points. Use zoom for small targets. Use action=batch with an `actions` array to run several deterministic actions (clicks, typing, keys, scrolls, waits) in ONE call and one model turn; it returns one fresh screenshot after the whole batch. Verify the result with a fresh screenshot before deciding the next step.",
+        "See the screen and control desktop apps on this computer. On macOS, prefer the accessibility path for standard controls: action=tree (optionally with app) returns the app's accessibility tree with element ids, and action=invoke (or a batch of invokes) presses a control by id without moving the pointer or stealing focus. Pixel actions (screenshot, zoom, click, double_click, right_click, drag, type, key, scroll, wait) work from the latest screenshot; x/y coordinates are always integer pixels in that image (origin top-left), never normalized and never screen points. action=screenshot with app captures just that app's window at native resolution. Use action=batch with an `actions` array to run several deterministic actions in ONE call and one model turn; it returns one fresh screenshot after the whole batch. Verify the result before deciding the next step.",
         computer_schema(),
         computer_handler,
         vec![
+            "Prefer accessibility over pixels when it works: call action=\"tree\" (pass app when the target is not frontmost) to list controls with element ids, then action=\"invoke\" with an id, or one action=\"batch\" of {\"action\":\"invoke\",\"id\":...} items. Accessibility actions run in the background without moving the pointer or relying on focus. Use a fresh screenshot/tree to verify changes; if a control is not in the tree or has no action, fall back to screenshot + click.",
             "All coordinates for the computer tool are integer pixels in the latest screenshot it returned; never normalize to 0–1 or convert to screen points yourself.",
-            "Before acting on a new screen, call action=screenshot. After an action, inspect the fresh screenshot the tool returns; use action=zoom when a target is small.",
+            "Before acting on a new screen, call action=screenshot (or action=screenshot with app for just that app's window). After a pixel action, inspect the fresh screenshot the tool returns; use action=zoom when a target is small.",
             "For a deterministic chain with no observation between steps (click a field, type, press return), send ONE computer call with action=\"batch\" and actions=[...] (1–32 items, same fields as a single action, coordinates from the latest screenshot). Never send several computer calls in one turn for that chain; the batch runs sequentially and returns one fresh screenshot at the end.",
-            "For action=zoom pass the region in the latest full screenshot pixels as x, y, w, h; coordinates in the returned zoomed image then refer to that zoomed image, and action=screenshot returns the full screen again.",
+            "For action=zoom pass the region in the latest screenshot pixels as x, y, w, h; coordinates in the returned zoomed image then refer to that zoomed image, and action=screenshot returns a fresh frame again.",
             "If the user denies access to an app, or a sensitive prompt (password, payment, 2FA, system permission dialog) appears, stop and ask the user instead of trying to bypass it.",
         ],
     )
@@ -354,7 +403,7 @@ mod tests {
         let error = parse_action(&json!({"action": "batch", "actions": too_many})).unwrap_err();
         assert!(error.to_string().contains("at most 32"), "{error}");
 
-        for forbidden in ["screenshot", "zoom", "batch", "dance"] {
+        for forbidden in ["screenshot", "zoom", "tree", "batch", "dance"] {
             let error = parse_action(&json!({
                 "action": "batch",
                 "actions": [
@@ -373,6 +422,57 @@ mod tests {
         .unwrap_err()
         .to_string();
         assert!(error.contains("actions[2]"), "{error}");
+    }
+
+    #[test]
+    fn accessibility_actions_and_app_window_parse_to_helper_commands() {
+        let schema = computer_schema();
+        let enum_values = schema["properties"]["action"]["enum"].as_array().unwrap();
+        assert!(enum_values.iter().any(|v| v == "tree"));
+        assert!(enum_values.iter().any(|v| v == "invoke"));
+        assert!(schema["properties"].get("app").is_some());
+        assert!(schema["properties"].get("id").is_some());
+
+        let (action, request) = parse_action(&json!({
+            "action": "tree", "app": "Calculator", "maxElements": 120, "maxDepth": 8
+        }))
+        .unwrap();
+        assert_eq!(action, "tree");
+        assert_eq!(request["command"], "tree");
+        assert_eq!(request["app"], "Calculator");
+        assert_eq!(request["maxElements"], 120);
+        assert_eq!(request["maxDepth"], 8);
+
+        let (action, request) = parse_action(&json!({"action": "invoke", "id": "14"})).unwrap();
+        assert_eq!(action, "invoke");
+        assert_eq!(request, json!({"command": "invoke", "id": "14"}));
+        assert!(parse_action(&json!({"action": "invoke"})).is_err());
+        assert!(parse_action(&json!({"action": "invoke", "id": "  "})).is_err());
+
+        let (_, request) = parse_action(&json!({
+            "action": "screenshot", "app": "com.apple.calculator", "maxWidth": 900
+        }))
+        .unwrap();
+        assert_eq!(request["command"], "screenshot");
+        assert_eq!(request["app"], "com.apple.calculator");
+        assert_eq!(request["maxWidth"], 900);
+
+        let (_, request) = parse_action(&json!({
+            "action": "batch",
+            "actions": [
+                {"action": "invoke", "id": "4"},
+                {"action": "invoke", "id": "5"}
+            ]
+        }))
+        .unwrap();
+        assert_eq!(
+            request["actions"][0],
+            json!({"command": "invoke", "id": "4"})
+        );
+        assert_eq!(
+            request["actions"][1],
+            json!({"command": "invoke", "id": "5"})
+        );
     }
 
     #[test]
