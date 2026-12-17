@@ -1,5 +1,5 @@
 ---
-version: 1.9.1
+version: 1.9.2
 name: future-app
 description: >
   Create or change a FutureOS app: a small local app made of HTML/JS plus an
@@ -239,6 +239,15 @@ immediately.
 
 ## Frontend rules
 
+- **Mobile-compatible, not desktop-only.** An app is opened in a narrow
+  desktop pane and on a phone, so its page must work at a phone width (~360–390
+  px) — a PC-only layout is not acceptable. Build mobile-first: fluid widths
+  (`%`, `fr`, `minmax()`, `clamp()`), wrapping flex/grid, one column and
+  stacked cards on narrow screens, tables inside a horizontally scrollable
+  wrapper or turned into stacked rows, tap targets ≥ 40 px, base text ≥ 14 px.
+  Never set a fixed page width or rely on a wide multi-column layout; add
+  `@media` breakpoints when a card grid needs them. Keep the `<meta name="viewport">`
+  tag and check the result at ~375 px wide as well as desktop width.
 - **Relative paths only.** The page lives at `/a/<id>/`, so `./app.js`,
   `./api/quotes`. `/api/quotes` is a 404, and so is `/app.js`.
 - **External scripts and styles.** The app CSP is `script-src 'self'`; inline
@@ -351,6 +360,8 @@ that renders it. Never rewrite the whole app when a comment names one element.
 The bar is "a small tool I would leave on a second monitor", not "a demo":
 
 - One screen, no navigation. If it needs pages, it is an app.
+- Fits a phone as well as the desktop pane: nothing clipped or side-scrolling
+  at ~360 px, the number and controls still first.
 - The number or the picture first, controls second, prose last.
 - Real units and real labels (`M3 Ultra · 80 核`, `10 年美债 5.01%`), never
   `value1`/`count`.
