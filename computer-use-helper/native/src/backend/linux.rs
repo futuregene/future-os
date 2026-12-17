@@ -4,6 +4,8 @@ use crate::protocol::{HelperError, Permissions};
 use image::imageops::crop_imm;
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::io::Write;
+use std::process::{Command, Stdio};
 use std::time::Duration;
 use x11rb::connection::Connection;
 use x11rb::protocol::xproto::{self, AtomEnum, ConnectionExt as XprotoExt, EventMask, ImageFormat};
@@ -16,19 +18,19 @@ use x11rb::wrapper::ConnectionExt as WrapperExt;
 /// Capture uses `GetImage`, input uses the XTEST extension. Wayland-native
 /// sessions without an X11 DISPLAY are reported as a clear unsupported error
 /// rather than silently doing nothing.
-pub struct LinuxBackend {
+pub struct X11Backend {
     connection: Option<(RustConnection, usize)>,
     init_error: Option<String>,
     ax_elements: HashMap<String, LinuxAxTarget>,
 }
 
-impl Default for LinuxBackend {
+impl Default for X11Backend {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl LinuxBackend {
+impl X11Backend {
     pub fn new() -> Self {
         match RustConnection::connect(None) {
             Ok((conn, screen_num)) => Self {
@@ -628,7 +630,7 @@ impl LinuxBackend {
     }
 }
 
-impl Backend for LinuxBackend {
+impl Backend for X11Backend {
     fn platform(&self) -> &'static str {
         "linux"
     }
@@ -1224,6 +1226,585 @@ fn mask_channel(pixel: u32, mask: u32) -> u8 {
         return 0;
     }
     ((value as u64 * 255 + (max as u64 / 2)) / max as u64) as u8
+}
+
+/// Linux backend wrapper: X11/XWayland first, then a best-effort Wayland
+/// native fallback driven by `grim`/`gnome-screenshot`, `wtype` and `ydotool`.
+pub enum LinuxBackend {
+    X11(X11Backend),
+    Wayland(WaylandBackend),
+}
+
+impl LinuxBackend {
+    pub fn new() -> Self {
+        let x11 = X11Backend::new();
+        if x11.connection.is_some() {
+            return Self::X11(x11);
+        }
+        let wayland = std::env::var("WAYLAND_DISPLAY")
+            .ok()
+            .filter(|v| !v.trim().is_empty());
+        if wayland.is_some() {
+            Self::Wayland(WaylandBackend::new())
+        } else {
+            Self::X11(x11)
+        }
+    }
+}
+
+impl Default for LinuxBackend {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Backend for LinuxBackend {
+    fn platform(&self) -> &'static str {
+        "linux"
+    }
+
+    fn status(&mut self) -> Result<StatusInfo, HelperError> {
+        match self {
+            Self::X11(b) => b.status(),
+            Self::Wayland(b) => b.status(),
+        }
+    }
+
+    fn frontmost(&mut self) -> Result<Value, HelperError> {
+        match self {
+            Self::X11(b) => b.frontmost(),
+            Self::Wayland(b) => b.frontmost(),
+        }
+    }
+
+    fn capture(&mut self) -> Result<CapturedFrame, HelperError> {
+        match self {
+            Self::X11(b) => b.capture(),
+            Self::Wayland(b) => b.capture(),
+        }
+    }
+
+    fn click(
+        &mut self,
+        x: f64,
+        y: f64,
+        button: MouseButton,
+        count: u32,
+    ) -> Result<(), HelperError> {
+        match self {
+            Self::X11(b) => b.click(x, y, button, count),
+            Self::Wayland(b) => b.click(x, y, button, count),
+        }
+    }
+
+    fn drag(&mut self, x1: f64, y1: f64, x2: f64, y2: f64) -> Result<(), HelperError> {
+        match self {
+            Self::X11(b) => b.drag(x1, y1, x2, y2),
+            Self::Wayland(b) => b.drag(x1, y1, x2, y2),
+        }
+    }
+
+    fn scroll(&mut self, point: Option<(f64, f64)>, dy: i32, dx: i32) -> Result<(), HelperError> {
+        match self {
+            Self::X11(b) => b.scroll(point, dy, dx),
+            Self::Wayland(b) => b.scroll(point, dy, dx),
+        }
+    }
+
+    fn type_text(&mut self, text: &str) -> Result<(), HelperError> {
+        match self {
+            Self::X11(b) => b.type_text(text),
+            Self::Wayland(b) => b.type_text(text),
+        }
+    }
+
+    fn key(&mut self, combo: &str) -> Result<(), HelperError> {
+        match self {
+            Self::X11(b) => b.key(combo),
+            Self::Wayland(b) => b.key(combo),
+        }
+    }
+
+    fn capture_window(&mut self, app: &str) -> Result<CapturedFrame, HelperError> {
+        match self {
+            Self::X11(b) => b.capture_window(app),
+            Self::Wayland(b) => b.capture_window(app),
+        }
+    }
+
+    fn click_directed(
+        &mut self,
+        x: f64,
+        y: f64,
+        button: MouseButton,
+        count: u32,
+        app: Option<&str>,
+    ) -> Result<bool, HelperError> {
+        match self {
+            Self::X11(b) => b.click_directed(x, y, button, count, app),
+            Self::Wayland(b) => b.click_directed(x, y, button, count, app),
+        }
+    }
+
+    fn drag_directed(
+        &mut self,
+        x1: f64,
+        y1: f64,
+        x2: f64,
+        y2: f64,
+        app: Option<&str>,
+    ) -> Result<bool, HelperError> {
+        match self {
+            Self::X11(b) => b.drag_directed(x1, y1, x2, y2, app),
+            Self::Wayland(b) => b.drag_directed(x1, y1, x2, y2, app),
+        }
+    }
+
+    fn scroll_directed(
+        &mut self,
+        point: Option<(f64, f64)>,
+        dy: i32,
+        dx: i32,
+        app: Option<&str>,
+    ) -> Result<bool, HelperError> {
+        match self {
+            Self::X11(b) => b.scroll_directed(point, dy, dx, app),
+            Self::Wayland(b) => b.scroll_directed(point, dy, dx, app),
+        }
+    }
+
+    fn type_directed(&mut self, text: &str, app: Option<&str>) -> Result<bool, HelperError> {
+        match self {
+            Self::X11(b) => b.type_directed(text, app),
+            Self::Wayland(b) => b.type_directed(text, app),
+        }
+    }
+
+    fn key_directed(&mut self, combo: &str, app: Option<&str>) -> Result<bool, HelperError> {
+        match self {
+            Self::X11(b) => b.key_directed(combo, app),
+            Self::Wayland(b) => b.key_directed(combo, app),
+        }
+    }
+
+    fn ax_available(&self) -> bool {
+        match self {
+            Self::X11(b) => b.ax_available(),
+            Self::Wayland(_) => true,
+        }
+    }
+
+    fn ax_tree(
+        &mut self,
+        app: Option<&str>,
+        max_elements: usize,
+        max_depth: usize,
+    ) -> Result<AxTree, HelperError> {
+        match self {
+            Self::X11(b) => b.ax_tree(app, max_elements, max_depth),
+            Self::Wayland(b) => b.ax_tree(app, max_elements, max_depth),
+        }
+    }
+
+    fn ax_invoke(&mut self, id: &str) -> Result<String, HelperError> {
+        match self {
+            Self::X11(b) => b.ax_invoke(id),
+            Self::Wayland(b) => b.ax_invoke(id),
+        }
+    }
+
+    fn ax_select(&mut self, id: &str) -> Result<String, HelperError> {
+        match self {
+            Self::X11(b) => b.ax_select(id),
+            Self::Wayland(b) => b.ax_select(id),
+        }
+    }
+}
+
+pub struct WaylandBackend {
+    screen: Option<(u32, u32)>,
+    ax_elements: HashMap<String, LinuxAxTarget>,
+}
+
+impl WaylandBackend {
+    fn new() -> Self {
+        Self {
+            screen: None,
+            ax_elements: HashMap::new(),
+        }
+    }
+
+    fn run_tool(program: &str, args: &[&str]) -> Result<Vec<u8>, HelperError> {
+        let output = Command::new(program).args(args).output().map_err(|error| {
+            HelperError::new(
+                "display_unavailable",
+                format!(
+                    "Wayland-native sessions require the `{program}` command (install wl-clipboard/wtype/grim/ydotool or enable XWayland): {error}"
+                ),
+            )
+        })?;
+        if !output.status.success() {
+            return Err(HelperError::new(
+                "tool_failed",
+                format!(
+                    "{program} failed: {}",
+                    String::from_utf8_lossy(&output.stderr).trim()
+                ),
+            ));
+        }
+        Ok(output.stdout)
+    }
+
+    fn ydotool(args: &[String]) -> Result<(), HelperError> {
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        Self::run_tool("ydotool", &refs).map(|_| ())
+    }
+
+    fn move_pointer(x: f64, y: f64) -> Result<(), HelperError> {
+        let xs = x.round().max(0.0) as i64;
+        let ys = y.round().max(0.0) as i64;
+        let a = vec![
+            "mousemove".to_string(),
+            "--absolute".to_string(),
+            xs.to_string(),
+            ys.to_string(),
+        ];
+        if Self::ydotool(&a).is_ok() {
+            return Ok(());
+        }
+        let b = vec![
+            "mousemove".to_string(),
+            "-a".to_string(),
+            xs.to_string(),
+            ys.to_string(),
+        ];
+        Self::ydotool(&b)
+    }
+
+    fn click_button(button: MouseButton) -> Result<(), HelperError> {
+        let code = match button {
+            MouseButton::Right => "0xC1",
+            MouseButton::Left => "0xC0",
+        };
+        Self::ydotool(&["click".to_string(), code.to_string()])
+    }
+}
+
+impl Backend for WaylandBackend {
+    fn platform(&self) -> &'static str {
+        "linux"
+    }
+
+    fn status(&mut self) -> Result<StatusInfo, HelperError> {
+        let (w, h) = self
+            .screen
+            .or_else(|| {
+                self.capture()
+                    .ok()
+                    .map(|f| (f.image.width(), f.image.height()))
+            })
+            .unwrap_or((1920, 1080));
+        Ok(StatusInfo {
+            permissions: Permissions {
+                screen_recording: true,
+                accessibility: true,
+                secure_input: false,
+            },
+            screen_width: w as i32,
+            screen_height: h as i32,
+        })
+    }
+
+    fn frontmost(&mut self) -> Result<Value, HelperError> {
+        Ok(json!({"app": "", "bundleId": "", "pid": 0}))
+    }
+
+    fn capture(&mut self) -> Result<CapturedFrame, HelperError> {
+        let bytes = Self::run_tool("grim", &["-t", "png", "-"])
+            .or_else(|_| Self::run_tool("gnome-screenshot", &["-f", "-"]))
+            .or_else(|_| Self::run_tool("spectacle", &["-b", "-n", "-o", "-"]))?;
+        let image = image::load_from_memory(&bytes)
+            .map_err(|e| {
+                HelperError::new("capture_failed", format!("decode Wayland capture: {e}"))
+            })?
+            .to_rgba8();
+        let (width, height) = (image.width(), image.height());
+        if width == 0 || height == 0 {
+            return Err(HelperError::new(
+                "capture_failed",
+                "Wayland screenshot returned an empty image",
+            ));
+        }
+        self.screen = Some((width, height));
+        Ok(CapturedFrame {
+            image,
+            bounds: ScreenBounds {
+                x: 0.0,
+                y: 0.0,
+                width: width as f64,
+                height: height as f64,
+            },
+        })
+    }
+
+    fn click(
+        &mut self,
+        x: f64,
+        y: f64,
+        button: MouseButton,
+        count: u32,
+    ) -> Result<(), HelperError> {
+        Self::move_pointer(x, y)?;
+        for i in 0..count.max(1) {
+            if i > 0 {
+                std::thread::sleep(Duration::from_millis(70));
+            }
+            Self::click_button(button)?;
+        }
+        Ok(())
+    }
+
+    fn drag(&mut self, x1: f64, y1: f64, x2: f64, y2: f64) -> Result<(), HelperError> {
+        Self::move_pointer(x1, y1)?;
+        Self::ydotool(&["mousedown".to_string(), "0x40".to_string()])?;
+        let steps = 15;
+        for i in 1..=steps {
+            let t = i as f64 / steps as f64;
+            let x = x1 + (x2 - x1) * t;
+            let y = y1 + (y2 - y1) * t;
+            std::thread::sleep(Duration::from_millis(15));
+            Self::move_pointer(x, y)?;
+        }
+        Self::ydotool(&["mouseup".to_string(), "0x80".to_string()])?;
+        Ok(())
+    }
+
+    fn scroll(&mut self, point: Option<(f64, f64)>, dy: i32, dx: i32) -> Result<(), HelperError> {
+        if let Some((x, y)) = point {
+            Self::move_pointer(x, y)?;
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let v = (dy as f64 / 100.0).round() as i32;
+        let h = (dx as f64 / 100.0).round() as i32;
+        if v != 0 || h != 0 {
+            Self::ydotool(&["wheel".to_string(), v.to_string(), h.to_string()])?;
+        }
+        Ok(())
+    }
+
+    fn type_text(&mut self, text: &str) -> Result<(), HelperError> {
+        if text.is_empty() {
+            return Ok(());
+        }
+        let child = Command::new("wtype")
+            .arg("-")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn();
+        if let Ok(mut child) = child {
+            if let Some(mut stdin) = child.stdin.take() {
+                let _ = stdin.write_all(text.as_bytes());
+            }
+            if let Ok(output) = child.wait_with_output() {
+                if output.status.success() {
+                    return Ok(());
+                }
+            }
+        }
+        Self::ydotool(&["type".to_string(), text.to_string()])
+    }
+
+    fn key(&mut self, combo: &str) -> Result<(), HelperError> {
+        let mut parts: Vec<&str> = combo.split('+').filter(|p| !p.is_empty()).collect();
+        if combo == "+" {
+            parts = vec!["shift", "="];
+        }
+        let key = parts.pop().ok_or_else(|| {
+            HelperError::new("bad_request", format!("Unknown key combo: {combo}"))
+        })?;
+        let key_name = wayland_key_name(key).ok_or_else(|| {
+            HelperError::new("bad_request", format!("Unknown key combo: {combo}"))
+        })?;
+        let mut modifiers = Vec::new();
+        for part in parts {
+            let name = match part.to_ascii_lowercase().as_str() {
+                "ctrl" | "control" => "ctrl",
+                "shift" => "shift",
+                "alt" | "option" => "alt",
+                "cmd" | "command" | "super" | "meta" | "win" => "logo",
+                _ => {
+                    return Err(HelperError::new(
+                        "bad_request",
+                        format!("Unknown key combo: {combo}"),
+                    ))
+                }
+            };
+            modifiers.push(name);
+        }
+        let mut args = Vec::new();
+        for modifier in &modifiers {
+            args.push("-M".to_string());
+            args.push((*modifier).to_string());
+        }
+        args.push("-k".to_string());
+        args.push(key_name.to_string());
+        for modifier in modifiers.iter().rev() {
+            args.push("-m".to_string());
+            args.push((*modifier).to_string());
+        }
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        Self::run_tool("wtype", &refs).map(|_| ())
+    }
+
+    fn capture_window(&mut self, app: &str) -> Result<CapturedFrame, HelperError> {
+        let _ = app;
+        self.capture()
+    }
+
+    fn click_directed(
+        &mut self,
+        _x: f64,
+        _y: f64,
+        _button: MouseButton,
+        _count: u32,
+        _app: Option<&str>,
+    ) -> Result<bool, HelperError> {
+        Ok(false)
+    }
+
+    fn drag_directed(
+        &mut self,
+        _x1: f64,
+        _y1: f64,
+        _x2: f64,
+        _y2: f64,
+        _app: Option<&str>,
+    ) -> Result<bool, HelperError> {
+        Ok(false)
+    }
+
+    fn scroll_directed(
+        &mut self,
+        _point: Option<(f64, f64)>,
+        _dy: i32,
+        _dx: i32,
+        _app: Option<&str>,
+    ) -> Result<bool, HelperError> {
+        Ok(false)
+    }
+
+    fn type_directed(&mut self, _text: &str, _app: Option<&str>) -> Result<bool, HelperError> {
+        Ok(false)
+    }
+
+    fn key_directed(&mut self, _combo: &str, _app: Option<&str>) -> Result<bool, HelperError> {
+        Ok(false)
+    }
+
+    fn ax_available(&self) -> bool {
+        true
+    }
+
+    fn ax_tree(
+        &mut self,
+        app: Option<&str>,
+        max_elements: usize,
+        max_depth: usize,
+    ) -> Result<AxTree, HelperError> {
+        let (tree, targets) = linux_ax::read_ax_tree(None, app, max_elements, max_depth)?;
+        self.ax_elements = targets;
+        Ok(tree)
+    }
+
+    fn ax_invoke(&mut self, id: &str) -> Result<String, HelperError> {
+        linux_ax::invoke(&self.ax_elements, id)
+    }
+
+    fn ax_select(&mut self, id: &str) -> Result<String, HelperError> {
+        linux_ax::select(&self.ax_elements, id)
+    }
+}
+
+fn wayland_key_name(key: &str) -> Option<&'static str> {
+    Some(match key.to_ascii_lowercase().as_str() {
+        "return" | "enter" => "Return",
+        "tab" => "Tab",
+        "escape" | "esc" => "Escape",
+        "space" => "space",
+        "delete" | "backspace" => "BackSpace",
+        "forward_delete" => "Delete",
+        "left" => "Left",
+        "right" => "Right",
+        "up" => "Up",
+        "down" => "Down",
+        "home" => "Home",
+        "end" => "End",
+        "pageup" => "Prior",
+        "pagedown" => "Next",
+        "insert" => "Insert",
+        "minus" | "-" => "minus",
+        "equal" | "=" => "equal",
+        "plus" | "+" => "plus",
+        "comma" | "," => "comma",
+        "period" | "." => "period",
+        "slash" | "/" => "slash",
+        "backslash" | "\\" => "backslash",
+        "semicolon" | ";" => "semicolon",
+        "apostrophe" | "'" => "apostrophe",
+        "grave" | "`" => "grave",
+        "[" => "bracketleft",
+        "]" => "bracketright",
+        "a" => "a",
+        "b" => "b",
+        "c" => "c",
+        "d" => "d",
+        "e" => "e",
+        "f" => "f",
+        "g" => "g",
+        "h" => "h",
+        "i" => "i",
+        "j" => "j",
+        "k" => "k",
+        "l" => "l",
+        "m" => "m",
+        "n" => "n",
+        "o" => "o",
+        "p" => "p",
+        "q" => "q",
+        "r" => "r",
+        "s" => "s",
+        "t" => "t",
+        "u" => "u",
+        "v" => "v",
+        "w" => "w",
+        "x" => "x",
+        "y" => "y",
+        "z" => "z",
+        "0" => "0",
+        "1" => "1",
+        "2" => "2",
+        "3" => "3",
+        "4" => "4",
+        "5" => "5",
+        "6" => "6",
+        "7" => "7",
+        "8" => "8",
+        "9" => "9",
+        "f1" => "F1",
+        "f2" => "F2",
+        "f3" => "F3",
+        "f4" => "F4",
+        "f5" => "F5",
+        "f6" => "F6",
+        "f7" => "F7",
+        "f8" => "F8",
+        "f9" => "F9",
+        "f10" => "F10",
+        "f11" => "F11",
+        "f12" => "F12",
+        _ => return None,
+    })
 }
 
 #[cfg(test)]

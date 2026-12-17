@@ -58,7 +58,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetSystemMetrics, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
     GetWindowThreadProcessId, IsWindowVisible, PostMessageW, SetCursorPos, WindowFromPoint,
     CWP_FLAGS, CWP_SKIPDISABLED, CWP_SKIPINVISIBLE, CWP_SKIPTRANSPARENT, GA_ROOT, GUITHREADINFO,
-    SM_CXSCREEN, SM_CYSCREEN,
+    SM_CXSCREEN, SM_CXVIRTUALSCREEN, SM_CYSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+    SM_YVIRTUALSCREEN,
 };
 
 /// Minimum number of changed grid samples required for a presented frame to
@@ -442,6 +443,31 @@ impl WindowsBackend {
         }
         Ok((width, height))
     }
+
+    fn virtual_screen() -> Result<(i32, i32, i32, i32), HelperError> {
+        let (x, y, width, height) = unsafe {
+            (
+                GetSystemMetrics(SM_XVIRTUALSCREEN),
+                GetSystemMetrics(SM_YVIRTUALSCREEN),
+                GetSystemMetrics(SM_CXVIRTUALSCREEN),
+                GetSystemMetrics(SM_CYVIRTUALSCREEN),
+            )
+        };
+        if width <= 0 || height <= 0 {
+            return Err(HelperError::new(
+                "capture_failed",
+                "Windows reported a zero-sized virtual screen",
+            ));
+        }
+        Ok((x, y, width, height))
+    }
+
+    fn clamp_to_screen(x: f64, y: f64) -> (i32, i32) {
+        let (vx, vy, vw, vh) = Self::virtual_screen().unwrap_or((0, 0, 1920, 1080));
+        let px = x.round().clamp(vx as f64, (vx + vw - 1).max(vx) as f64) as i32;
+        let py = y.round().clamp(vy as f64, (vy + vh - 1).max(vy) as f64) as i32;
+        (px, py)
+    }
 }
 
 struct ScreenDc(HDC);
@@ -756,23 +782,31 @@ impl Backend for WindowsBackend {
     }
 
     fn capture(&mut self) -> Result<CapturedFrame, HelperError> {
+        let (screen_x, screen_y, virtual_w, virtual_h) = Self::virtual_screen()?;
         if let Some(frame) = self.dxgi_frame() {
-            // Safety: the mapped staging texture is not refreshed or unmapped
-            // until the next call to `dxgi_frame` / drop, and this conversion
-            // finishes inside this call.
-            let image = dxgi::bgra_to_rgba(frame.ptr, frame.pitch, frame.width, frame.height);
-            return Ok(CapturedFrame {
-                image,
-                bounds: ScreenBounds {
-                    x: 0.0,
-                    y: 0.0,
-                    width: frame.width as f64,
-                    height: frame.height as f64,
-                },
-            });
+            if screen_x == 0
+                && screen_y == 0
+                && frame.width == virtual_w as u32
+                && frame.height == virtual_h as u32
+            {
+                // Safety: the mapped staging texture is not refreshed or unmapped
+                // until the next call to `dxgi_frame` / drop, and this conversion
+                // finishes inside this call.
+                let image = dxgi::bgra_to_rgba(frame.ptr, frame.pitch, frame.width, frame.height);
+                return Ok(CapturedFrame {
+                    image,
+                    bounds: ScreenBounds {
+                        x: 0.0,
+                        y: 0.0,
+                        width: frame.width as f64,
+                        height: frame.height as f64,
+                    },
+                });
+            }
         }
         self.current_generation = None;
-        let (width, height) = Self::screen_size()?;
+        let width = virtual_w;
+        let height = virtual_h;
         let screen_dc = unsafe { GetDC(std::ptr::null_mut()) };
         if screen_dc.is_null() {
             return Err(HelperError::new(
@@ -802,8 +836,8 @@ impl Backend for WindowsBackend {
                 width,
                 height,
                 screen_dc.0,
-                0,
-                0,
+                screen_x,
+                screen_y,
                 SRCCOPY,
             )
         };
@@ -837,8 +871,8 @@ impl Backend for WindowsBackend {
         Ok(CapturedFrame {
             image,
             bounds: ScreenBounds {
-                x: 0.0,
-                y: 0.0,
+                x: screen_x as f64,
+                y: screen_y as f64,
                 width: width as f64,
                 height: height as f64,
             },
@@ -846,7 +880,15 @@ impl Backend for WindowsBackend {
     }
 
     fn capture_scaled(&mut self, max_edge: u32) -> Option<Result<ScaledCapture, HelperError>> {
+        let (screen_x, screen_y, virtual_w, virtual_h) = Self::virtual_screen().ok()?;
         let frame = self.dxgi_frame()?;
+        if screen_x != 0
+            || screen_y != 0
+            || frame.width != virtual_w as u32
+            || frame.height != virtual_h as u32
+        {
+            return None;
+        }
         let (target_w, target_h) = scaled_dimensions(frame.width, frame.height, max_edge, false);
         // Safety: same lifetime argument as `capture` above — the converted
         // image is fully owned before any further DXGI call.
@@ -892,9 +934,7 @@ impl Backend for WindowsBackend {
         button: MouseButton,
         count: u32,
     ) -> Result<(), HelperError> {
-        let (screen_w, screen_h) = Self::screen_size()?;
-        let px = x.round().clamp(0.0, (screen_w - 1).max(0) as f64) as i32;
-        let py = y.round().clamp(0.0, (screen_h - 1).max(0) as f64) as i32;
+        let (px, py) = Self::clamp_to_screen(x, y);
         self.remember_target_at_point(px, py);
         if unsafe { SetCursorPos(px, py) } == 0 {
             return Err(HelperError::new(
@@ -922,13 +962,8 @@ impl Backend for WindowsBackend {
     }
 
     fn drag(&mut self, x1: f64, y1: f64, x2: f64, y2: f64) -> Result<(), HelperError> {
-        let (screen_w, screen_h) = Self::screen_size()?;
-        let clamp_x = |v: f64| v.round().clamp(0.0, (screen_w - 1).max(0) as f64) as i32;
-        let clamp_y = |v: f64| v.round().clamp(0.0, (screen_h - 1).max(0) as f64) as i32;
-        let start_x = clamp_x(x1);
-        let start_y = clamp_y(y1);
-        let end_x = clamp_x(x2);
-        let end_y = clamp_y(y2);
+        let (start_x, start_y) = Self::clamp_to_screen(x1, y1);
+        let (end_x, end_y) = Self::clamp_to_screen(x2, y2);
         self.remember_target_at_point(start_x, start_y);
         unsafe {
             SetCursorPos(start_x, start_y);
@@ -952,9 +987,7 @@ impl Backend for WindowsBackend {
 
     fn scroll(&mut self, point: Option<(f64, f64)>, dy: i32, dx: i32) -> Result<(), HelperError> {
         if let Some((x, y)) = point {
-            let (screen_w, screen_h) = Self::screen_size()?;
-            let px = x.round().clamp(0.0, (screen_w - 1).max(0) as f64) as i32;
-            let py = y.round().clamp(0.0, (screen_h - 1).max(0) as f64) as i32;
+            let (px, py) = Self::clamp_to_screen(x, y);
             self.remember_target_at_point(px, py);
             unsafe {
                 SetCursorPos(px, py);

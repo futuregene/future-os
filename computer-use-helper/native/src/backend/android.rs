@@ -2,6 +2,7 @@ use crate::backend::{
     ax_line, AxNode, AxTree, Backend, CapturedFrame, MouseButton, ScreenBounds, StatusInfo,
 };
 use crate::protocol::{HelperError, Permissions};
+use image::imageops::crop_imm;
 use quick_xml::events::Event;
 use quick_xml::Reader;
 use serde_json::{json, Value};
@@ -242,6 +243,117 @@ impl Backend for AndroidBackend {
             .map_err(cmd_error)?;
         }
         Ok(())
+    }
+
+    fn capture_window(&mut self, app: &str) -> Result<CapturedFrame, HelperError> {
+        let selector = app.trim();
+        if !selector.is_empty() {
+            let _ = self.ensure_android_app(selector);
+        }
+        let full = self.capture()?;
+        let active = self
+            .frontmost()
+            .ok()
+            .and_then(|v| v.get("app").and_then(Value::as_str).map(str::to_string))
+            .unwrap_or_default();
+        let target = if selector.is_empty() {
+            active.clone()
+        } else if active.eq_ignore_ascii_case(selector)
+            || active
+                .to_ascii_lowercase()
+                .contains(&selector.to_ascii_lowercase())
+        {
+            active.clone()
+        } else if selector.contains('.') {
+            selector.to_string()
+        } else {
+            active.clone()
+        };
+        let dump = run_android_command("dumpsys", &["window", "windows"])
+            .or_else(|_| run_android_command("dumpsys", &["window"]))
+            .ok();
+        let Some(frame) = dump.as_ref().and_then(|out| {
+            let text = String::from_utf8_lossy(&out.stdout);
+            parse_active_window_frame(&text, &target)
+        }) else {
+            return Ok(full);
+        };
+        let img_w = full.image.width() as i32;
+        let img_h = full.image.height() as i32;
+        let x = frame.0.clamp(0, img_w.saturating_sub(1));
+        let y = frame.1.clamp(0, img_h.saturating_sub(1));
+        let w = (frame.2 - frame.0).min(img_w - x).max(1) as u32;
+        let h = (frame.3 - frame.1).min(img_h - y).max(1) as u32;
+        let cropped = crop_imm(&full.image, x as u32, y as u32, w, h).to_image();
+        Ok(CapturedFrame {
+            image: cropped,
+            bounds: ScreenBounds {
+                x: x as f64,
+                y: y as f64,
+                width: w as f64,
+                height: h as f64,
+            },
+        })
+    }
+
+    fn click_directed(
+        &mut self,
+        x: f64,
+        y: f64,
+        button: MouseButton,
+        count: u32,
+        app: Option<&str>,
+    ) -> Result<bool, HelperError> {
+        if let Some(sel) = app.map(str::trim).filter(|s| !s.is_empty()) {
+            self.ensure_android_app(sel)?;
+        }
+        self.click(x, y, button, count)?;
+        Ok(true)
+    }
+
+    fn drag_directed(
+        &mut self,
+        x1: f64,
+        y1: f64,
+        x2: f64,
+        y2: f64,
+        app: Option<&str>,
+    ) -> Result<bool, HelperError> {
+        if let Some(sel) = app.map(str::trim).filter(|s| !s.is_empty()) {
+            self.ensure_android_app(sel)?;
+        }
+        self.drag(x1, y1, x2, y2)?;
+        Ok(true)
+    }
+
+    fn scroll_directed(
+        &mut self,
+        point: Option<(f64, f64)>,
+        dy: i32,
+        dx: i32,
+        app: Option<&str>,
+    ) -> Result<bool, HelperError> {
+        if let Some(sel) = app.map(str::trim).filter(|s| !s.is_empty()) {
+            self.ensure_android_app(sel)?;
+        }
+        self.scroll(point, dy, dx)?;
+        Ok(true)
+    }
+
+    fn type_directed(&mut self, text: &str, app: Option<&str>) -> Result<bool, HelperError> {
+        if let Some(sel) = app.map(str::trim).filter(|s| !s.is_empty()) {
+            self.ensure_android_app(sel)?;
+        }
+        self.type_text(text)?;
+        Ok(true)
+    }
+
+    fn key_directed(&mut self, combo: &str, app: Option<&str>) -> Result<bool, HelperError> {
+        if let Some(sel) = app.map(str::trim).filter(|s| !s.is_empty()) {
+            self.ensure_android_app(sel)?;
+        }
+        self.key(combo)?;
+        Ok(true)
     }
 
     fn type_text(&mut self, text: &str) -> Result<(), HelperError> {
@@ -801,6 +913,87 @@ fn android_keycode(key: &str) -> Option<&'static str> {
     })
 }
 
+fn package_from_window_line(line: &str) -> Option<String> {
+    let start = line.find("Window{")? + "Window{".len();
+    let rest = &line[start..];
+    let end = rest.find('}').unwrap_or(rest.len());
+    let inside = &rest[..end];
+    for token in inside.split_whitespace() {
+        let token = token.trim_end_matches(',');
+        if let Some((pkg, _)) = token.split_once('/') {
+            if pkg.contains('.') {
+                return Some(pkg.trim().to_string());
+            }
+        }
+    }
+    None
+}
+
+fn scan_signed_ints(text: &str) -> Vec<i32> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    for ch in text.chars() {
+        if ch.is_ascii_digit() || (ch == '-' && cur.is_empty()) {
+            cur.push(ch);
+        } else if !cur.is_empty() {
+            if let Ok(v) = cur.parse::<i32>() {
+                out.push(v);
+            }
+            cur.clear();
+        }
+    }
+    if !cur.is_empty() {
+        if let Ok(v) = cur.parse::<i32>() {
+            out.push(v);
+        }
+    }
+    out
+}
+
+fn parse_frame_from_line(line: &str) -> Option<(i32, i32, i32, i32)> {
+    if let Some(pos) = line.find("mFrame=") {
+        let nums = scan_signed_ints(&line[pos + "mFrame=".len()..]);
+        if nums.len() >= 4 {
+            return Some((nums[0], nums[1], nums[2], nums[3]));
+        }
+    }
+    if let Some(pos) = line.find("mBounds=Rect(") {
+        let start = pos + "mBounds=Rect(".len();
+        let rest = &line[start..];
+        let end = rest.find(')').unwrap_or(rest.len());
+        let content = rest[..end].replace(" - ", ",");
+        let nums = scan_signed_ints(&content);
+        if nums.len() >= 4 {
+            return Some((nums[0], nums[1], nums[2], nums[3]));
+        }
+    }
+    None
+}
+
+fn parse_active_window_frame(text: &str, target_package: &str) -> Option<(i32, i32, i32, i32)> {
+    let target = target_package.trim();
+    if target.is_empty() {
+        return None;
+    }
+    let mut current: Option<String> = None;
+    for line in text.lines() {
+        if let Some(pkg) = package_from_window_line(line) {
+            current = Some(pkg);
+        }
+        if let Some(frame) = parse_frame_from_line(line) {
+            if current
+                .as_deref()
+                .is_some_and(|cur| cur.eq_ignore_ascii_case(target))
+                && frame.2 > frame.0
+                && frame.3 > frame.1
+            {
+                return Some(frame);
+            }
+        }
+    }
+    None
+}
+
 fn parse_android_combo(combo: &str) -> Option<Vec<String>> {
     let mut parts: Vec<String> = combo
         .split('+')
@@ -837,6 +1030,23 @@ mod tests {
             Some("cn.futureos.mobile")
         );
         assert_eq!(parse_active_package("nothing"), None);
+    }
+
+    #[test]
+    fn parses_android_window_frames() {
+        let dump = "  mCurrentFocus=Window{1 u0 com.example.app/.MainActivity}\n  Window #2 Window{2 u0 com.other/.Activity}:\n    mFrame=[0,0][100,100]\n  Window #3 Window{3 u0 com.example.app/.MainActivity}:\n    mFrame=[0,120][1080,2200] last=[0,120][1080,2200]\n";
+        assert_eq!(
+            parse_active_window_frame(dump, "com.example.app"),
+            Some((0, 120, 1080, 2200))
+        );
+        assert_eq!(
+            parse_frame_from_line("    mBounds=Rect(0, 80 - 1080, 2400)"),
+            Some((0, 80, 1080, 2400))
+        );
+        assert_eq!(
+            package_from_window_line("Window #1 Window{abc u0 com.a/.B}:"),
+            Some("com.a".into())
+        );
     }
 
     #[test]
