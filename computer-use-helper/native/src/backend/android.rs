@@ -103,16 +103,26 @@ impl Backend for AndroidBackend {
     }
 
     fn frontmost(&mut self) -> Result<Value, HelperError> {
-        let output = run_android_command("dumpsys", &["window"])
-            .or_else(|_| run_android_command("dumpsys", &["activity", "activities"]))
-            .map_err(|e| HelperError::new("frontmost_failed", e.to_string()))?;
-        let text = String::from_utf8_lossy(&output.stdout);
-        let component = parse_active_component(&text);
-        let package = component
-            .as_ref()
-            .map(|(pkg, _)| pkg.clone())
-            .or_else(|| parse_active_package(&text))
-            .unwrap_or_default();
+        let mut component = None;
+        let mut package = String::new();
+        for attempt in 0..5 {
+            let output = run_android_command("dumpsys", &["window"])
+                .or_else(|_| run_android_command("dumpsys", &["activity", "activities"]))
+                .map_err(|e| HelperError::new("frontmost_failed", e.to_string()))?;
+            let text = String::from_utf8_lossy(&output.stdout);
+            component = parse_active_component(&text);
+            package = component
+                .as_ref()
+                .map(|(pkg, _)| pkg.clone())
+                .or_else(|| parse_active_package(&text))
+                .unwrap_or_default();
+            if !package.is_empty() {
+                break;
+            }
+            if attempt < 4 {
+                std::thread::sleep(std::time::Duration::from_millis(120));
+            }
+        }
         self.window_title = component
             .as_ref()
             .map(|(_, activity)| activity_simple_name(activity))
@@ -373,10 +383,24 @@ impl Backend for AndroidBackend {
         if text.is_empty() {
             return Ok(());
         }
-        if !text.is_ascii() && try_android_clipboard_paste(text) {
+        if text.is_ascii() {
+            return type_android_ascii(text);
+        }
+        if self.type_via_adb_keyboard(text)? {
             return Ok(());
         }
-        type_android_ascii(text)
+        if try_android_clipboard_paste(text) {
+            return Ok(());
+        }
+        type_android_ascii(text).map_err(|error| {
+            HelperError::new(
+                "unicode_input_unavailable",
+                format!(
+                    "Android Unicode input failed on `input text`; install and enable ADBKeyboard (com.android.adbkeyboard/.AdbIME) for reliable non-ASCII text: {}",
+                    error.message
+                ),
+            )
+        })
     }
 
     fn key(&mut self, combo: &str) -> Result<(), HelperError> {
@@ -407,10 +431,12 @@ impl Backend for AndroidBackend {
         if let Some(selector) = app.map(str::trim).filter(|s| !s.is_empty()) {
             self.ensure_android_app(selector)?;
         }
+        // Dump first: uiautomator waits for the UI to settle after input/navigation, so
+        // asking for the foreground app afterwards avoids empty transition metadata.
+        let xml = self.dump_ui_xml()?;
         let app_info = self
             .frontmost()
             .unwrap_or_else(|_| json!({"app": "", "bundleId": "", "pid": 0}));
-        let xml = self.dump_ui_xml()?;
         let mut nodes = Vec::new();
         let mut targets = HashMap::new();
         let mut next_id = 0usize;
@@ -611,6 +637,55 @@ impl AndroidBackend {
             "app_not_found",
             format!("No installed Android package matched app selector: {selector}"),
         ))
+    }
+
+    fn current_input_method(&self) -> String {
+        run_android_command("settings", &["get", "secure", "default_input_method"])
+            .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
+            .unwrap_or_default()
+    }
+
+    fn type_via_adb_keyboard(&mut self, text: &str) -> Result<bool, HelperError> {
+        if !self
+            .installed_packages()
+            .iter()
+            .any(|pkg| pkg == "com.android.adbkeyboard")
+        {
+            return Ok(false);
+        }
+        let previous = self.current_input_method();
+        let switching = !previous.contains("com.android.adbkeyboard");
+        if switching {
+            let _ = run_android_command("ime", &["enable", "com.android.adbkeyboard/.AdbIME"]);
+            let _ = run_android_command("ime", &["set", "com.android.adbkeyboard/.AdbIME"]);
+            for _ in 0..20 {
+                std::thread::sleep(Duration::from_millis(100));
+                if adb_keyboard_connected() {
+                    break;
+                }
+            }
+            // Give the new input connection a moment to become fully active
+            // before the broadcast commits text into the focused field.
+            std::thread::sleep(Duration::from_millis(120));
+        }
+        let active_adb = adb_keyboard_connected();
+        if !active_adb {
+            if switching && !previous.is_empty() && previous != "null" {
+                let _ = run_android_command("ime", &["set", &previous]);
+            }
+            return Ok(false);
+        }
+        let broadcast = run_android_command(
+            "am",
+            &["broadcast", "-a", "ADB_INPUT_TEXT", "--es", "msg", text],
+        );
+        std::thread::sleep(Duration::from_millis(180));
+        if switching && !previous.is_empty() && previous != "null" {
+            let _ = run_android_command("ime", &["set", &previous]);
+        }
+        let out = broadcast?;
+        let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+        Ok(stdout.contains("Broadcast completed"))
     }
 
     fn ensure_android_app(&mut self, selector: &str) -> Result<(), HelperError> {
@@ -837,14 +912,41 @@ fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 
+fn adb_keyboard_connected() -> bool {
+    run_android_command("dumpsys", &["input_method"])
+        .map(|out| {
+            let text = String::from_utf8_lossy(&out.stdout);
+            text.lines().any(|line| {
+                line.contains("mCurId=")
+                    && line.contains("com.android.adbkeyboard")
+                    && line.contains("mHaveConnection=true")
+            })
+        })
+        .unwrap_or(false)
+}
+
 fn try_android_clipboard_paste(text: &str) -> bool {
     for args in [
         ["clipboard", "set-primary-clip", text],
         ["clipboard", "set", text],
     ] {
-        if run_android_command("cmd", &args).is_ok()
-            && run_android_command("input", &["keyevent", "KEYCODE_PASTE"]).is_ok()
+        let Ok(set) = run_android_command("cmd", &args) else {
+            continue;
+        };
+        let output = format!(
+            "{}{}",
+            String::from_utf8_lossy(&set.stdout),
+            String::from_utf8_lossy(&set.stderr)
+        );
+        // Some Android builds register `cmd clipboard` but exit 0 while printing
+        // "No shell command implementation." — that would paste stale clipboard data.
+        if output
+            .to_ascii_lowercase()
+            .contains("no shell command implementation")
         {
+            continue;
+        }
+        if run_android_command("input", &["keyevent", "KEYCODE_PASTE"]).is_ok() {
             return true;
         }
     }
@@ -1055,10 +1157,10 @@ fn android_keycode(key: &str) -> Option<&'static str> {
         "pageup" => "KEYCODE_PAGE_UP",
         "pagedown" => "KEYCODE_PAGE_DOWN",
         "space" => "KEYCODE_SPACE",
-        "cmd" | "command" | "super" | "win" => "KEYCODE_META_LEFT",
+        "cmd" | "command" | "ctrl" | "control" => "KEYCODE_CTRL_LEFT",
+        "super" | "win" | "meta" => "KEYCODE_META_LEFT",
         "shift" => "KEYCODE_SHIFT_LEFT",
         "alt" | "option" => "KEYCODE_ALT_LEFT",
-        "ctrl" | "control" => "KEYCODE_CTRL_LEFT",
         "f1" => "KEYCODE_F1",
         "f2" => "KEYCODE_F2",
         "f3" => "KEYCODE_F3",
@@ -1123,24 +1225,62 @@ fn scan_signed_ints(text: &str) -> Vec<i32> {
     out
 }
 
-fn parse_frame_from_line(line: &str) -> Option<(i32, i32, i32, i32)> {
+fn parse_rect_bounds(line: &str, marker: &str) -> Option<(i32, i32, i32, i32)> {
+    let pos = line.find(marker)?;
+    let rest = &line[pos + marker.len()..];
+    let end = rest.find(')').unwrap_or(rest.len());
+    let content = rest[..end].replace(" - ", ",");
+    let nums = scan_signed_ints(&content);
+    (nums.len() >= 4).then(|| (nums[0], nums[1], nums[2], nums[3]))
+}
+
+fn parse_line_frame(line: &str) -> Option<(i32, i32, i32, i32)> {
     if let Some(pos) = line.find("mFrame=") {
         let nums = scan_signed_ints(&line[pos + "mFrame=".len()..]);
         if nums.len() >= 4 {
             return Some((nums[0], nums[1], nums[2], nums[3]));
         }
     }
-    if let Some(pos) = line.find("mBounds=Rect(") {
-        let start = pos + "mBounds=Rect(".len();
-        let rest = &line[start..];
-        let end = rest.find(')').unwrap_or(rest.len());
-        let content = rest[..end].replace(" - ", ",");
-        let nums = scan_signed_ints(&content);
+    if let Some(pos) = line.find("frame=[") {
+        let nums = scan_signed_ints(&line[pos + "frame=[".len()..]);
         if nums.len() >= 4 {
             return Some((nums[0], nums[1], nums[2], nums[3]));
         }
     }
     None
+}
+
+#[cfg(test)]
+fn parse_frame_from_line(line: &str) -> Option<(i32, i32, i32, i32)> {
+    parse_line_frame(line)
+        .or_else(|| parse_rect_bounds(line, "mAppBounds=Rect("))
+        .or_else(|| parse_rect_bounds(line, "mBounds=Rect("))
+}
+
+fn choose_window_frame(
+    frame: Option<(i32, i32, i32, i32)>,
+    bounds: Option<(i32, i32, i32, i32)>,
+    app_bounds: Option<(i32, i32, i32, i32)>,
+) -> Option<(i32, i32, i32, i32)> {
+    let valid = |f: (i32, i32, i32, i32)| f.2 > f.0 && f.3 > f.1;
+    let area = |f: (i32, i32, i32, i32)| i64::from(f.2 - f.0).saturating_mul(i64::from(f.3 - f.1));
+    if let Some(frame) = frame.filter(|f| valid(*f)) {
+        if let Some(bounds) = bounds.filter(|b| valid(*b)) {
+            // On Android 14+ a full-screen app window reports frame == display bounds.
+            // Prefer the smaller app-content bounds (excludes status/navigation bars).
+            if frame == bounds {
+                if let Some(app_bounds) =
+                    app_bounds.filter(|a| valid(*a) && area(*a) > 0 && area(*a) < area(frame))
+                {
+                    return Some(app_bounds);
+                }
+            }
+        }
+        return Some(frame);
+    }
+    app_bounds
+        .filter(|a| valid(*a))
+        .or_else(|| bounds.filter(|b| valid(*b)))
 }
 
 fn parse_active_window_frame(text: &str, target_package: &str) -> Option<(i32, i32, i32, i32)> {
@@ -1149,22 +1289,43 @@ fn parse_active_window_frame(text: &str, target_package: &str) -> Option<(i32, i
         return None;
     }
     let mut current: Option<String> = None;
+    let mut bounds = None;
+    let mut app_bounds = None;
+    let mut frame = None;
+    let mut result = None;
+    let is_target = |cur: &Option<String>| {
+        cur.as_deref()
+            .is_some_and(|c| c.eq_ignore_ascii_case(target))
+    };
     for line in text.lines() {
         if let Some(pkg) = package_from_window_line(line) {
+            if is_target(&current) {
+                result = choose_window_frame(frame, bounds, app_bounds);
+                if result.is_some() {
+                    break;
+                }
+            }
             current = Some(pkg);
+            bounds = None;
+            app_bounds = None;
+            frame = None;
         }
-        if let Some(frame) = parse_frame_from_line(line) {
-            if current
-                .as_deref()
-                .is_some_and(|cur| cur.eq_ignore_ascii_case(target))
-                && frame.2 > frame.0
-                && frame.3 > frame.1
-            {
-                return Some(frame);
+        if is_target(&current) {
+            if frame.is_none() {
+                frame = parse_line_frame(line);
+            }
+            if bounds.is_none() {
+                bounds = parse_rect_bounds(line, "mBounds=Rect(");
+            }
+            if app_bounds.is_none() {
+                app_bounds = parse_rect_bounds(line, "mAppBounds=Rect(");
             }
         }
     }
-    None
+    if result.is_none() && is_target(&current) {
+        result = choose_window_frame(frame, bounds, app_bounds);
+    }
+    result
 }
 
 fn parse_android_combo(combo: &str) -> Option<Vec<String>> {
@@ -1230,6 +1391,16 @@ mod tests {
         assert_eq!(
             package_from_window_line("Window #1 Window{abc u0 com.a/.B}:"),
             Some("com.a".into())
+        );
+        let android14 = "  Window #9 Window{672d576 u0 com.android.settings/com.android.settings.Settings}:\n    mFullConfiguration={1.0 winConfig={ mBounds=Rect(0, 0 - 1080, 2400) mAppBounds=Rect(0, 128 - 1080, 2337) mMaxBounds=Rect(0, 0 - 1080, 2400) }}\n    Frames: parent=[0,0][1080,2400] display=[0,0][1080,2400] frame=[0,0][1080,2400] last=[0,0][1080,2400]\n";
+        assert_eq!(
+            parse_active_window_frame(android14, "com.android.settings"),
+            Some((0, 128, 1080, 2337))
+        );
+        let dialog = "  Window #4 Window{4 u0 com.example.app/.Dialog}:\n    mBounds=Rect(0, 0 - 1080, 2400) mAppBounds=Rect(0, 128 - 1080, 2337)\n    Frames: parent=[0,0][1080,2400] display=[0,0][1080,2400] frame=[120,300][960,1500] last=[120,300][960,1500]\n";
+        assert_eq!(
+            parse_active_window_frame(dialog, "com.example.app"),
+            Some((120, 300, 960, 1500))
         );
     }
 

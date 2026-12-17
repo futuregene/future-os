@@ -92,7 +92,7 @@ pub fn computer_schema() -> Value {
             "y1": { "type": "integer", "description": "drag start y in latest screenshot pixels." },
             "x2": { "type": "integer", "description": "drag end x in latest screenshot pixels." },
             "y2": { "type": "integer", "description": "drag end y in latest screenshot pixels." },
-            "text": { "type": "string", "description": "Text to type for action=type (Unicode on macOS/Windows/Linux; Android uses clipboard paste best-effort for non-ASCII, trying cmd clipboard set-primary-clip then set, with input text fallback; newline/tab are handled on Android)." },
+            "text": { "type": "string", "description": "Text to type for action=type (Unicode on macOS/Windows/Linux; Android non-ASCII uses an installed ADBKeyboard / ADB_INPUT_TEXT broadcast when available, then working cmd clipboard paste, then input text fallback; newline/tab are handled on Android)." },
             "key": { "type": "string", "description": "Key combination for action=key, e.g. cmd+s, shift+tab, return, escape, cmd+a." },
             "dy": { "type": "integer", "description": "Vertical scroll amount for action=scroll (positive scrolls up, negative scrolls down)." },
             "dx": { "type": "integer", "description": "Horizontal scroll amount for action=scroll." },

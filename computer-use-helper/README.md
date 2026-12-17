@@ -72,7 +72,7 @@ One JSON object per line; requests are `{"command": ...}`.
 | `select` (`id`, optional `refresh`) | select a row/cell/list item (macOS AXSelected, Windows SelectionItem.Select, Linux AT-SPI Selection, Android tap); refreshing the tree by default |
 | `click` / `double_click` / `right_click` (`x`, `y`, optional `app`, `input`) | pointer click in latest screenshot pixels; app/window-directed by default on macOS and best-effort on Windows/Linux (works in the background without moving the system pointer; automatic foreground fallback), Android foreground (an `app` package is brought to the foreground first); `input: "system"` forces real HID events |
 | `drag` (`x1`, `y1`, `x2`, `y2`, optional `app`, `input`) | left-button drag, app/window-directed by default on macOS and best-effort on Windows/Linux |
-| `type` (`text`, optional `app`, `input`, `refreshTree`) | Unicode keyboard text, directed to the target app even when another app is frontmost on macOS and best-effort on Windows/Linux; Android clipboard-paste best-effort for non-ASCII with `input text` fallback; `refreshTree` returns the refreshed AX tree |
+| `type` (`text`, optional `app`, `input`, `refreshTree`) | Unicode keyboard text, directed to the target app even when another app is frontmost on macOS and best-effort on Windows/Linux; on Android non-ASCII text uses an installed ADBKeyboard (`ADB_INPUT_TEXT` broadcast with temporary IME switch/restore), then working `cmd clipboard` + paste, then `input text`; `refreshTree` returns the refreshed AX tree |
 | `key` (`key`, e.g. `cmd+s`, optional `app`, `input`, `refreshTree`) | key combination, directed to the target app on macOS and best-effort on Windows/Linux; `refreshTree` returns the refreshed AX tree |
 | `scroll` (`dy`, `dx`, optional `x`, `y`, `app`, `input`) | wheel scroll, app/window-directed by default on macOS and best-effort on Windows/Linux |
 | `wait` (`ms`, max 10000) | sleep |
@@ -249,20 +249,34 @@ platform's own shell commands — no Android app or AccessibilityService is
 required:
 
 - **Capture**: `screencap -p` (PNG decoded, scaled/JPEG-encoded in the helper).
-  `screenshot` with `app` crops the captured frame to the active/target package
-  window bounds parsed from `dumpsys window` (`mFrame`/`mBounds`), falling back
-  to the full display when no window frame is available.
+  `screenshot` with `app` resolves/launches the target package, then crops the
+  captured frame to its window bounds parsed from `dumpsys window`
+  (`mFrame=`, Android 14 `Frames: ... frame=[...]`, `mAppBounds=Rect(...)`,
+  `mBounds=Rect(...)`). Dialog windows use their actual frame; full-screen app
+  windows prefer the smaller `mAppBounds` (excluding status/navigation bars).
+  Falls back to the full display when no window frame is available.
 - **Input**: `input tap` / `input swipe` (drag and scroll), right-click mapped
   to a long press, `input text` for ASCII text (spaces encoded as `%s`, newline
   as Enter, tab as `KEYCODE_TAB`), `input keyevent` and `input keycombination`
-  (Android 12+). Non-ASCII text first attempts `cmd clipboard set-primary-clip`
-  + `KEYCODE_PASTE`, then `cmd clipboard set` + `KEYCODE_PASTE`, and falls back
-  to `input text`. Key names include `home`, `back`, `recents`, `enter`,
-  `space`, `delete`, `paste`, `copy`, `cut`, `undo`, `redo`, `refresh`, arrows,
-  volume keys and letters/digits.
+  (Android 12+). `cmd` / `command` map to Ctrl on Android (so `cmd+a` selects
+  all like on macOS); `super` / `win` / `meta` map to Meta.
+  - **Unicode text**: if ADBKeyboard (`com.android.adbkeyboard`) is installed,
+    the helper temporarily enables/selects its IME, broadcasts
+    `ADB_INPUT_TEXT --es msg <text>`, and restores the previous IME; if the IME
+    cannot be activated it falls through. Otherwise it tries `cmd clipboard`
+    (`set-primary-clip` / `set`) only when the command is implemented (Android
+    builds that print `No shell command implementation.` are skipped), then
+    falls back to `input text`. If all fail it returns
+    `unicode_input_unavailable` with an ADBKeyboard installation hint.
+  - Key names include `home`, `back`, `recents`, `enter`, `space`, `delete`,
+    `paste`, `copy`, `cut`, `undo`, `redo`, `refresh`, arrows, volume keys and
+    letters/digits.
 - **Foreground app**: `dumpsys window` (`mCurrentFocus`) with a fallback to
-  `dumpsys activity activities`; the focused activity's simple name is exposed
-  as the accessibility tree `windowTitle`.
+  `dumpsys activity activities`; empty transition results are retried for up
+  to ~600ms, and the focused activity's simple name is exposed as the
+  accessibility tree `windowTitle`. `tree` dumps the UI hierarchy first (which
+  waits for the UI to settle) and then reads `frontmost`, avoiding empty
+  app/title metadata right after back/key navigation.
 - **Accessibility (`uiautomator`)**: `tree` runs `uiautomator dump` and parses
   the compressed hierarchy XML, numbering clickable/checkable/input nodes with
   their bounds center; `invoke` and `select` tap that center with `input tap`.
@@ -280,9 +294,12 @@ required:
 - **Permissions**: `screencap` and `input` work as the `shell` user (adb
   shell). A Termux/app-UID process falls back to `su -c` when root is
   available; otherwise capture fails with an explicit `permission_denied`
-  message. Limitations: non-ASCII text depends on the device's clipboard/auth
-  allowing `cmd clipboard` + paste (falls back to ASCII `input text`), and
-  `keycombination` needs Android 12+.
+  message. Limitations: non-ASCII text works out of the box when ADBKeyboard is
+  installed (tested on an Android 14 emulator); without it, Unicode input
+  depends on `cmd clipboard` being implemented (many Android 14 builds are not)
+  or an `input text` build that accepts non-ASCII; otherwise the helper returns
+  `unicode_input_unavailable` instead of a false success. `keycombination`
+  needs Android 12+.
 
 Build the device binary with the Android NDK (default `aarch64-linux-android`,
 API 24):
