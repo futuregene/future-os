@@ -12,7 +12,7 @@ import Darwin
 // newline-delimited JSON. It deliberately does not depend on AppleScript /
 // Automation permissions: screenshot + AX + CGEvent cover the contract.
 
-let helperVersion = "1.1.0"
+let helperVersion = "1.2.0"
 let protocolVersion = 1
 
 struct HelperError: Error {
@@ -91,6 +91,9 @@ struct ScreenFrame {
 }
 
 var currentFrame: ScreenFrame?
+/// The app whose main window is the active frame. Post-action refreshes use
+/// it to stay window-scoped instead of falling back to a full-screen capture.
+var currentFrameApp: NSRunningApplication?
 /// Pixels of the frame the model is working against. `zoom` crops these
 /// directly so a per-window frame stays window-scoped even when another window
 /// covers it.
@@ -184,6 +187,7 @@ func captureJpeg(maxEdge: CGFloat) throws -> (Data, Int, Int, ScreenFrame) {
     let jpeg = try encodeJpeg(scaled)
     let frame = ScreenFrame(imageWidth: CGFloat(scaled.width), imageHeight: CGFloat(scaled.height), screenBounds: bounds)
     currentFrame = frame
+    currentFrameApp = nil
     currentImage = scaled
     return (jpeg, scaled.width, scaled.height, frame)
 }
@@ -335,6 +339,44 @@ func axString(_ element: AXUIElement, _ name: String) -> String {
     return ""
 }
 
+/// Read several attributes in one AX round trip (the same performance shape as
+/// the reference macOS helper). Returns nil so callers can fall back to single
+/// attribute reads when the batch API is unavailable or returns an error.
+func axBatchAttributes(_ element: AXUIElement, names: [String]) -> [String: AnyObject]? {
+    var output: CFArray?
+    let error = AXUIElementCopyMultipleAttributeValues(element, names as CFArray, [], &output)
+    guard error == .success, let output else { return nil }
+    let values = output as [AnyObject]
+    guard values.count == names.count else { return nil }
+    var result: [String: AnyObject] = [:]
+    for (name, raw) in zip(names, values) {
+        if CFGetTypeID(raw) == CFNullGetTypeID() { continue }
+        if CFGetTypeID(raw) == AXValueGetTypeID() {
+            let wrapped = unsafeDowncast(raw, to: AXValue.self)
+            if AXValueGetType(wrapped) == .axError {
+                var wrappedError = AXError.success
+                guard AXValueGetValue(wrapped, .axError, &wrappedError) else { return nil }
+                if wrappedError == .success { continue }
+                if wrappedError == .attributeUnsupported || wrappedError == .noValue || wrappedError == .notImplemented { continue }
+                return nil
+            }
+        }
+        result[name] = raw
+    }
+    return result
+}
+
+func axRawString(_ raw: AnyObject?) -> String {
+    if let value = raw as? String { return value }
+    if let number = raw as? NSNumber { return number.stringValue }
+    return ""
+}
+
+let axNodeAttributeNames = [
+    kAXRoleAttribute, "AXSubrole", kAXTitleAttribute, kAXDescriptionAttribute,
+    kAXValueAttribute, "AXPlaceholderValue", kAXEnabledAttribute, kAXFocusedAttribute,
+]
+
 func axChildren(_ element: AXUIElement) -> [AXUIElement] {
     guard let raw = axAttribute(element, kAXChildrenAttribute) as? [AnyObject] else { return [] }
     return raw.compactMap { asAXElement($0) }
@@ -377,51 +419,80 @@ func buildAXTree(appElement: AXUIElement, maxElements: Int, maxDepth: Int) -> AX
     var lines: [String] = []
     var elements: [String: AXUIElement] = [:]
     var nextId = 0
+    var visitedCount = 0
     var truncated = false
     var visited = Set<CFHashCode>()
 
+    let windows = (axAttribute(appElement, kAXWindowsAttribute) as? [AnyObject])?
+        .compactMap { asAXElement($0) } ?? []
+    let nonMenuChild = axChildren(appElement).first { child in
+        axRoleName(axString(child, kAXRoleAttribute)) != "menubar"
+    }
     let root = asAXElement(axAttribute(appElement, kAXFocusedWindowAttribute))
         ?? asAXElement(axAttribute(appElement, kAXMainWindowAttribute))
-        ?? axChildren(appElement).first
+        ?? windows.first
+        ?? nonMenuChild
         ?? appElement
     let windowTitle = axString(root, kAXTitleAttribute)
 
     func visit(_ element: AXUIElement, depth: Int) {
-        if elements.count >= maxElements {
+        if visitedCount >= maxElements {
             truncated = true
             return
         }
         let hash = CFHash(element)
         if visited.contains(hash) { return }
         visited.insert(hash)
-        let id = String(nextId)
-        nextId += 1
-        elements[id] = element
+        visitedCount += 1
 
-        let role = axRoleName(axString(element, kAXRoleAttribute))
-        var parts = ["[\(id)] \(role.isEmpty ? "element" : role)"]
-        let title = axString(element, kAXTitleAttribute)
-        if !title.isEmpty { parts.append("\"\(axEscape(title))\"") }
-        let description = axString(element, kAXDescriptionAttribute)
-        if !description.isEmpty && description != title {
-            parts.append("desc \"\(axEscape(description))\"")
+        let batch = axBatchAttributes(element, names: axNodeAttributeNames)
+        func attr(_ name: String) -> AnyObject? {
+            if let batch { return batch[name] }
+            return axAttribute(element, name)
         }
-        if let avatar = axAttribute(element, kAXValueAttribute) {
-            var rendered: String?
-            if let text = avatar as? String {
-                rendered = text
-            } else if let number = avatar as? NSNumber {
-                rendered = number.stringValue
+        let role = axRoleName(axRawString(attr(kAXRoleAttribute)))
+        let roleDisplay = role.isEmpty ? "element" : role
+        let title = axRawString(attr(kAXTitleAttribute))
+        let description = axRawString(attr(kAXDescriptionAttribute))
+        let value = axRawString(attr(kAXValueAttribute))
+        let placeholder = axRawString(attr("AXPlaceholderValue"))
+        let disabled = (attr(kAXEnabledAttribute) as? NSNumber)?.boolValue == false
+        let focused = (attr(kAXFocusedAttribute) as? NSNumber)?.boolValue == true
+        let actions = axActionNames(element)
+        let pressable = actions.contains(kAXPressAction) || actions.contains("AXPick")
+        let hasMeaning = !title.isEmpty || !description.isEmpty || !value.isEmpty
+            || !placeholder.isEmpty || disabled || focused
+        // Pure layout wrappers (the group/splitgroup stacks AppKit puts around
+        // every view) carry no information for the model; flatten them so only
+        // real controls and their labelled containers remain. Menu bars are
+        // skipped when the root was the application element because no window
+        // was available.
+        let transparent = (role == "group" || role == "scrollarea") && !hasMeaning && !pressable
+
+        if !transparent {
+            var parts: [String] = []
+            if pressable {
+                let id = String(nextId)
+                nextId += 1
+                elements[id] = element
+                parts.append("[\(id)]")
             }
-            if let value = rendered, !value.isEmpty, value != title {
+            parts.append(roleDisplay)
+            if !title.isEmpty { parts.append("\"\(axEscape(title))\"") }
+            if !description.isEmpty && description != title {
+                parts.append("desc \"\(axEscape(description))\"")
+            }
+            if !value.isEmpty && value != title {
                 parts.append("= \"\(axEscape(value))\"")
             }
+            if !placeholder.isEmpty {
+                parts.append("placeholder \"\(axEscape(placeholder))\"")
+            }
+            if disabled { parts.append("(disabled)") }
+            if focused { parts.append("(focused)") }
+            let indent = String(repeating: "  ", count: min(depth, 32))
+            lines.append(indent + parts.joined(separator: " "))
         }
-        if let enabled = axAttribute(element, kAXEnabledAttribute) as? NSNumber, !enabled.boolValue {
-            parts.append("(disabled)")
-        }
-        let indent = String(repeating: "  ", count: min(depth, 32))
-        lines.append(indent + parts.joined(separator: " "))
 
         let children = axChildren(element)
         if children.isEmpty { return }
@@ -429,15 +500,19 @@ func buildAXTree(appElement: AXUIElement, maxElements: Int, maxDepth: Int) -> AX
             truncated = true
             return
         }
+        let childDepth = transparent ? depth : depth + 1
         for child in children {
-            visit(child, depth: depth + 1)
+            if role == "application", axRoleName(axString(child, kAXRoleAttribute)) == "menubar" {
+                continue
+            }
+            visit(child, depth: childDepth)
         }
     }
 
     visit(root, depth: 0)
     return AXBuildResult(
         text: lines.joined(separator: "\n"),
-        count: elements.count,
+        count: visitedCount,
         truncated: truncated,
         windowTitle: windowTitle,
         elements: elements
@@ -453,6 +528,11 @@ var axLastMaxDepth = 12
 func captureAXTree(app: NSRunningApplication, maxElements: Int, maxDepth: Int) -> [String: Any] {
     let appElement = AXUIElementCreateApplication(app.processIdentifier)
     _ = AXUIElementSetMessagingTimeout(appElement, 1.5)
+    // Ask AppKit/Electron apps to expose their accessibility tree even when
+    // they are running in the background. Unsupported apps ignore it.
+    if AXUIElementSetAttributeValue(appElement, "AXManualAccessibility" as CFString, kCFBooleanTrue as CFTypeRef) == .attributeUnsupported {
+        _ = AXUIElementSetAttributeValue(appElement, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue as CFTypeRef)
+    }
     let built = buildAXTree(appElement: appElement, maxElements: maxElements, maxDepth: maxDepth)
     axElements = built.elements
     axTargetPid = app.processIdentifier
@@ -471,6 +551,7 @@ func captureAXTree(app: NSRunningApplication, maxElements: Int, maxDepth: Int) -
         "app": axTargetInfo,
         "windowTitle": built.windowTitle,
         "elementCount": built.count,
+        "actionableCount": built.elements.count,
         "truncated": built.truncated,
     ]
 }
@@ -594,8 +675,29 @@ func captureAppWindowJpeg(app: NSRunningApplication, maxEdge: CGFloat) throws ->
     let jpeg = try encodeJpeg(scaled)
     let frame = ScreenFrame(imageWidth: CGFloat(scaled.width), imageHeight: CGFloat(scaled.height), screenBounds: info.bounds)
     currentFrame = frame
+    currentFrameApp = app
     currentImage = scaled
     return (jpeg, scaled.width, scaled.height, frame, info.title)
+}
+
+func windowScreenshotPayload(app: NSRunningApplication, maxEdge: CGFloat) throws -> [String: Any] {
+    let (jpeg, w, h, frame, title) = try captureAppWindowJpeg(app: app, maxEdge: maxEdge)
+    let name = app.localizedName ?? app.bundleIdentifier ?? "Application"
+    let windowLabel = title.isEmpty ? "" : "window \"\(title)\" owned by "
+    return [
+        "ok": true,
+        "text": "Screenshot attached: \(w)x\(h) pixels of \(windowLabel)\(name). Coordinates for the next action are integer pixels in THIS image, origin (0,0) at the top-left.",
+        "image": jpeg.base64EncodedString(),
+        "imageWidth": w,
+        "imageHeight": h,
+        "frontmost": frontmostInfo(),
+        "app": appInfo(app),
+        "windowTitle": title,
+        "screenPoints": [
+            "width": Int(frame.screenBounds.width),
+            "height": Int(frame.screenBounds.height),
+        ],
+    ]
 }
 
 // ─── Input events ──────────────────────────────────────────────────────────
@@ -786,6 +888,10 @@ func handleBatch(_ req: [String: Any]) throws -> [String: Any] {
             throw HelperError(code: "bad_request", message: "Action=batch item \(step): invoke requires `id`")
         }
     }
+    let allInvoke = rawActions.allSatisfy { raw in
+        let command = ((raw as? [String: Any])?["command"] as? String ?? "").lowercased()
+        return command == "invoke"
+    }
     for (index, raw) in rawActions.enumerated() {
         let step = index + 1
         var action = raw as! [String: Any]
@@ -800,7 +906,28 @@ func handleBatch(_ req: [String: Any]) throws -> [String: Any] {
             throw HelperError(code: code, message: "Action=batch item \(step): \(message)")
         }
     }
-    return ["ok": true, "text": "ok", "actionsRun": rawActions.count]
+    // An AX-only batch refreshes the tree once at the end, so the model gets
+    // textual confirmation without paying for a full-screen screenshot. A
+    // pixel batch leaves refreshTree false and the agent captures a frame.
+    let refreshTree = (req["refreshTree"] as? Bool) ?? allInvoke
+    var payload: [String: Any] = ["ok": true, "text": "ok", "actionsRun": rawActions.count]
+    if refreshTree {
+        let target: NSRunningApplication? = axTargetPid > 0
+            ? NSRunningApplication(processIdentifier: axTargetPid)
+            : NSWorkspace.shared.frontmostApplication
+        if let app = target, app.processIdentifier != getpid() {
+            let fresh = captureAXTree(app: app, maxElements: axLastMaxElements, maxDepth: axLastMaxDepth)
+            if let freshText = fresh["text"] as? String {
+                payload["text"] = "ok (\(rawActions.count) actions)\n" + freshText
+                payload["mode"] = "ax"
+                payload["elementCount"] = fresh["elementCount"]
+                payload["truncated"] = fresh["truncated"]
+                payload["app"] = fresh["app"]
+                payload["windowTitle"] = fresh["windowTitle"]
+            }
+        }
+    }
+    return payload
 }
 
 func handleRequest(_ req: [String: Any]) -> [String: Any] {
@@ -830,23 +957,14 @@ func handleRequest(_ req: [String: Any]) -> [String: Any] {
             let appSelector = string(req, "app")?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             if command == "screenshot", !appSelector.isEmpty {
                 let app = try resolveRunningApp(appSelector)
-                let (jpeg, w, h, frame, title) = try captureAppWindowJpeg(app: app, maxEdge: maxEdge)
-                let name = app.localizedName ?? app.bundleIdentifier ?? "Application"
-                let windowLabel = title.isEmpty ? "" : "window \"\(title)\" owned by "
-                return [
-                    "ok": true,
-                    "text": "Screenshot attached: \(w)x\(h) pixels of \(windowLabel)\(name). Coordinates for the next action are integer pixels in THIS image, origin (0,0) at the top-left.",
-                    "image": jpeg.base64EncodedString(),
-                    "imageWidth": w,
-                    "imageHeight": h,
-                    "frontmost": frontmostInfo(),
-                    "app": appInfo(app),
-                    "windowTitle": title,
-                    "screenPoints": [
-                        "width": Int(frame.screenBounds.width),
-                        "height": Int(frame.screenBounds.height),
-                    ],
-                ]
+                return try windowScreenshotPayload(app: app, maxEdge: maxEdge)
+            }
+            if command == "screenshot", (req["followApp"] as? Bool) == true,
+               let app = currentFrameApp, !app.isTerminated, mainWindowInfo(for: app) != nil {
+                // Keep a post-action refresh on the same window frame the model
+                // is working with, so a covered background window stays scoped
+                // and pixel coordinates continue to map to that window.
+                return try windowScreenshotPayload(app: app, maxEdge: maxEdge)
             }
             let (jpeg, w, h, frame): (Data, Int, Int, ScreenFrame)
             if command == "zoom" {
