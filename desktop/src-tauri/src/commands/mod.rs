@@ -10,6 +10,8 @@ mod app;
 #[cfg(feature = "gui")]
 mod approvals;
 #[cfg(feature = "gui")]
+mod apps;
+#[cfg(feature = "gui")]
 mod artifacts;
 #[cfg(feature = "gui")]
 mod debug;
@@ -22,8 +24,6 @@ mod history_transfer;
 pub(crate) mod ipc_harness;
 #[cfg(feature = "gui")]
 mod login;
-#[cfg(feature = "gui")]
-mod apps;
 #[cfg(feature = "gui")]
 mod providers;
 #[cfg(feature = "gui")]
@@ -57,6 +57,8 @@ pub use self::app::*;
 #[cfg(feature = "gui")]
 pub use self::approvals::*;
 #[cfg(feature = "gui")]
+pub use self::apps::*;
+#[cfg(feature = "gui")]
 pub use self::artifacts::*;
 #[cfg(feature = "gui")]
 pub use self::debug::*;
@@ -68,8 +70,6 @@ pub use self::git_history::*;
 pub use self::history_transfer::*;
 #[cfg(feature = "gui")]
 pub use self::login::*;
-#[cfg(feature = "gui")]
-pub use self::apps::*;
 #[cfg(feature = "gui")]
 pub use self::providers::*;
 #[cfg(feature = "gui")]
