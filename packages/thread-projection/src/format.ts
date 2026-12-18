@@ -132,8 +132,16 @@ export function classifyAgentError(raw: string): FriendlyAgentError {
   }
   if (status === "429" || lower.includes("rate limit") || lower.includes("too many requests"))
     return { key: "agent:failure.rateLimited" };
-  if (status?.startsWith("5"))
+  if (status?.startsWith("5")) {
+    // A gateway that answers 5xx while naming an unreachable upstream is
+    // reporting that *its* link to the model provider failed — not this
+    // device's network or the request — so it gets its own wording instead of
+    // the generic "temporarily unavailable" copy that sends users to check
+    // their own connection.
+    if (/upstream_request_failed|upstream_error|failed to reach the upstream model provider|upstream (?:model )?provider (?:is )?(?:unreachable|unavailable)/i.test(message))
+      return { key: "agent:failure.upstreamUnavailable", params: { status } };
     return { key: "agent:failure.serverError", params: { status } };
+  }
   // A 400 means the provider refused *this request* — an unknown model id, an
   // unsupported parameter, a rejected tool schema. Only the provider's own
   // message says what to change, and "try again later" is actively misleading
@@ -142,6 +150,13 @@ export function classifyAgentError(raw: string): FriendlyAgentError {
   // above with compaction guidance instead.
   if (status === "400")
     return { key: "agent:failure.badRequest", params: { message: agentErrorDetail(message) } };
+  // The content-idle watchdog fires when a stream delivered no reasoning or
+  // text for its whole deadline — an upstream stall, or a connection that
+  // died while the machine slept — not a local setting. Carry the seconds so
+  // the copy can say what actually happened.
+  const idleSeconds = /^\[RESPONSE_TIMEOUT\] idle_timeout\b.*?no reasoning or text for (\d+) seconds/i.exec(message)?.[1];
+  if (idleSeconds)
+    return { key: "agent:failure.upstreamIdleTimeout", params: { seconds: idleSeconds } };
   const reasonKeys: Record<string, string> = {
     RESPONSE_UNCONFIRMED: "responseUnconfirmed",
     RESPONSE_TIMEOUT: "responseTimeout",

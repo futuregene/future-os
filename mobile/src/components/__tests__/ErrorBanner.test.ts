@@ -32,6 +32,8 @@ describe("friendlyRunError", () => {
     ["Authentication failed (401). Check your API key.", "failure.auth"],
     ["API request failed (HTTP 429). Too many requests.", "failure.rateLimited"],
     ["API request failed (HTTP 503).", "failure.serverError"],
+    ["LLM API request failed (HTTP 502): Failed to reach the upstream model provider. Retry may succeed.", "failure.upstreamUnavailable"],
+    ["[RESPONSE_TIMEOUT] idle_timeout: no reasoning or text for 300 seconds; kind=content_idle", "failure.upstreamIdleTimeout"],
     ["[CTX_LIMIT] context too large", "failure.contextLimit"],
     ["Unable to connect to Future Agent", "failure.agentInterrupted"],
     ["error decoding response body", "failure.upstreamDisconnected"],
