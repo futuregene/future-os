@@ -264,9 +264,13 @@ pairing instead of minting a new invitation. An explicit unpair removes both.
 ## `~/.future/apps/` — local apps
 
 Owned by `future-host`'s app supervisor (`host/src/apps/`) and the single
-TypeScript service it starts (see [apps](apps.md)). One directory per app,
-plus the service's own scratch space:
+TypeScript service it starts (see [apps](apps.md)). The root is one FutureOS
+workspace and one Git repository shared by every app; each app is a
+subdirectory, alongside shared components and the service's scratch space:
 
+- `AGENTS.md` — target-subdirectory rules for agents editing apps in this
+  shared repository; `shared/` — common page components and backend helpers
+  (pages use `_shared/<path>`, backends `../shared/<file>`).
 - `<id>/app.json` — the manifest: `id` (must equal the directory name),
   `title`, `description`, `icon`, `entry`, optional `backend`, `createdAt`,
   `version`.
@@ -283,7 +287,8 @@ plus the service's own scratch space:
   second client reuses it instead of starting a second one.
 - `logs/app-host.log` — the service's stdout and stderr, rotated at 5 MB.
 - `package.json` — `{"type":"module"}`, so Node treats every app's `.ts` file as
-  an ES module.
+  an ES module. `.gitignore` ignores `data/`, runtime scratch and the
+  generated `package.json`.
 
 ## `~/.future/run/` — transient runtime state
 

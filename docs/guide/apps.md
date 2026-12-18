@@ -27,7 +27,14 @@ http://127.0.0.1:<ephemeral>/__apps/*         supervisor control plane
 ## On disk
 
 See [directory layout](directory-layout.md#futureapps--local-apps) for the
-full map. The two files that matter:
+full map. `~/.future/apps/` itself is one FutureOS workspace and one Git
+repository shared by every app: each app is a subdirectory `<id>/`, starter
+apps live beside custom ones, and the root holds `AGENTS.md`, `shared/` for
+common page components and backend helpers, and `.gitignore`. App pages fetch
+shared assets as `_shared/<path>` (mapped to `shared/`), while a backend can
+import `../shared/<file>`.
+
+The two per-app files that matter:
 
 `~/.future/apps/<id>/app.json`
 
@@ -52,6 +59,10 @@ full map. The two files that matter:
 - `icon` is a name from a fixed list (`host/src/apps/` → `appIcons.ts`);
   unknown names fall back to the generic glyph. An unknown icon must never break
   the list.
+- `AGENTS.md` at the apps root tells the agent that every app has its own
+  subdirectory and that a modification request names the target app id, so it
+  edits only that app. `shared/` holds cross-app components and utilities used
+  through `_shared/` or `../shared/`.
 
 `~/.future/apps/apps.json` holds only UI state — pinned ids in pin order and
 each app's last-open time. Which apps exist is always the directory scan, so
@@ -230,7 +241,7 @@ future app open <id> [--theme dark]      start/reuse the service, print a tokeni
 future app api <id> [<path>] [--method M] [--data JSON] [--raw]
                                            read an app backend's data (empty path = routes)
 future app pin|unpin <id>                top of the desktop list
-future app rm <id> --yes                 remove the directory + data/, workspace, conversations, app tasks
+future app rm <id> --yes                 remove the directory + data/ and app tasks; keep the shared workspace
 future app serve [--port N]              the runtime in the foreground
 future app doctor [--json]               interpreter, runtime files, service, log path
 future app logs [--lines N] [--follow]   the service log
@@ -254,12 +265,12 @@ it.
   flag the 5-second list poll flips the snapshot and the real app opens by
   itself; `future app check` fails on a draft so the agent cannot forget.
 - Delete: each card has a delete button (visible on hover) that asks first and
-  lists what goes — the app directory with `data/`, its workspace and the
-  conversations inside it, and any scheduled task that pointed at the app —
-  then removes all of it (unloads that app from the shared service without
-  stopping it — every other open app keeps its session — deletes tasks,
-  thread trees, the workspace row, the directory, and forgets its pin/order
-  state).
+  lists what goes — the app directory with `data/` and any scheduled task that
+  pointed at the app — then removes it (unloads that app from the shared
+  service without stopping it — every other open app keeps its session —
+  deletes tasks, commits the removal to the shared apps repository, deletes
+  the directory, and forgets its pin/order state). The shared apps workspace
+  and its conversations stay.
 - First-run guides: the first visit to the app list shows a five-step tour
   (add an app, pin, rename and describe, delete, reorder); the first time a
   app is opened a four-step tour shows clicking Modify, picking an element,
@@ -279,7 +290,7 @@ it.
   Cancel leaves, an empty name is rejected). Saving rewrites `title` and
   `description` in `app.json` (other fields kept verbatim, the manifest
   re-validated) and commits `Update app name and description` in the app
-  repository; the list updates on refresh.
+  shared apps repository; the list updates on refresh.
 - The list starts with a **Create app** card (dashed border, first in the
   card area), which opens a new chat with the request prefilled
   (`Create an app that: ` / `请创建应用实现功能：`). Searching narrows the list to
@@ -343,24 +354,30 @@ it.
 
 ## App workspaces and the default model
 
-Every app directory is also a Git repository and a FutureOS workspace
-(`~/.future/apps/<id>`): when an app is installed or created the directory is
-`git init`-ed with an initial commit, and `.gitignore` keeps `data/` out of
-history.
+The whole apps root `~/.future/apps/` is one FutureOS workspace (named `应用` /
+"Apps") and one Git repository shared by every app and starter app: installing
+or creating an app commits its subdirectory to that repository, `.gitignore`
+keeps `data/` and runtime scratch files out of history, and the root
+`AGENTS.md` plus `shared/` describe and hold common components. Legacy
+per-app workspace rows and Git repositories are folded into this root workspace
+on upgrade, moving their conversations with them.
 
-A message sent from the in-page modification composer runs in that app's
-workspace: the first modification starts a conversation in it, later ones reuse
-the latest active conversation there. If that conversation has grown past 400
-display entries, a fresh conversation is started in the same workspace and the
-message goes to it. The conversation starts on the agent's default model
+A message sent from the in-page modification composer runs in the shared apps
+workspace: the prompt names the target app and its subdirectory
+(`请修改应用「…」（子目录 \`<id>/\`）` / `Modify the app "…" (subdirectory \`<id>/\`)`)
+so the agent cannot edit the wrong app. The first modification starts a
+conversation in the workspace, later ones reuse the latest active
+conversation there. If that conversation has grown past 400 display entries, a
+fresh conversation is started in the same workspace and the message goes to
+it. The conversation starts on the agent's default model
 (`defaultModel` in `~/.future/agent/settings.json`): pick it from the **Default
 model** dropdown at the top of Settings → Models (also `future config set
 defaultModel provider/model` and the TUI's model picker). A saved choice wins even
 when the platform catalogue declares its own default; only when nothing has
 been picked, or the saved choice is now unavailable or hidden, does the agent
 fall back to the platform-declared default and then the first available model.
-Changes an agent makes to an app are therefore
-reviewable commits in that repository (`git diff` / `git log`).
+Changes an agent makes to an app are therefore reviewable commits in the
+shared repository (`git diff -- <id>/`, `git log -- <id>/`).
 
 ## Remote access
 
@@ -381,12 +398,13 @@ Apps can be used from a remote client of a paired desktop (capability
   `{status, headers, body}` with the body capped at 512 KiB per reply.
 - With `apps_edit_v1`: `update_app_meta` rewrites an app's display name and
   description in `app.json` (`{title, description?}`), and
-  `prepare_app_modify` resolves the app workspace plus the latest short-enough
-  conversation to continue, or leaves the conversation for the client to
-  create.
+  `prepare_app_modify` resolves the shared apps workspace plus the latest
+  short-enough conversation to continue, or leaves the conversation for the
+  client to create.
 - With `apps_manage_v1`: `set_app_pinned` pins/unpins an app,
   `move_app` reorders it inside a pin group (`{pinned, index}`), and
-  `delete_app` removes the app's files, workspace, conversations and tasks.
+  `delete_app` removes the app's files and tasks, keeps the shared workspace and
+  conversations, and commits the removal.
 
 On the **desktop**, the Apps page always opens on this computer (even when its
 list is empty) and remembers another desktop only while the view stays
@@ -421,7 +439,7 @@ element picker as on the desktop, with an overall request and optional images.
 The modify box can be dragged up and down so it does not cover the page behind
 it. Sending asks the host
 for the app's modification target (`prepare_app_modify`), opens the existing
-conversation or starts a workspace conversation in the app workspace, sends
+conversation or starts a conversation in the shared apps workspace, sends
 the prompt through the normal outbox, and returns to the phone's conversation
 screen.
 

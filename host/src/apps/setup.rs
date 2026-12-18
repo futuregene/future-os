@@ -53,7 +53,7 @@ pub fn apply_enabled(enabled: bool) -> Result<AppsSetupStatus, String> {
     let skill_changed = if enabled {
         let (_, changed) = skill::install_skill().map_err(|error| error.to_string())?;
         defaults::install_missing().map_err(|error| error.to_string())?;
-        // Every app is also a Git-backed workspace for its own conversation.
+        // Every app is a subdirectory of the one shared Git-backed workspace.
         // Best effort: a app without a repo still opens, and the next launch
         // (or modification) retries.
         workspace::ensure_all();

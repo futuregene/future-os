@@ -1158,7 +1158,6 @@ function AppsViewInner({
       >
         <ul className="list-disc space-y-1 pl-4 text-xs leading-5 text-ink-soft">
           <li>{t("delete.files")}</li>
-          <li>{t("delete.workspace")}</li>
           <li>{t("delete.tasks")}</li>
         </ul>
         {deleteError

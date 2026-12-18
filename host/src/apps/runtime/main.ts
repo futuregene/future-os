@@ -1138,14 +1138,21 @@ async function replaceAsync(text: string, pattern: RegExp, replacer: (...match: 
   return out + text.slice(last);
 }
 
-function assetFile(appDir: string, raw: string, baseDir?: string): string | null {
+function assetFile(appDir: string, raw: string, baseDir?: string, sharedDir?: string): string | null {
   const value = raw.trim();
   if (!value || /^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/i.test(value)) return null;
   let clean = value.split("#")[0].split("?")[0];
   try { clean = decodeURIComponent(clean); } catch { return null; }
   if (!clean) return null;
+  const cleanRel = clean.replace(/^\/+/, "");
+  if (sharedDir && cleanRel.startsWith("_shared/")) {
+    const root = resolve(sharedDir);
+    const abs = resolve(root, cleanRel.slice("_shared/".length));
+    if (abs !== root && !abs.startsWith(root + sep)) return null;
+    return abs;
+  }
   const base = baseDir ? resolve(appDir, baseDir) : resolve(appDir);
-  const abs = resolve(base, clean.startsWith("/") ? clean.replace(/^\/+/, "") : clean);
+  const abs = resolve(base, cleanRel);
   const root = resolve(appDir);
   if (abs !== root && !abs.startsWith(root + sep)) return null;
   return abs;
@@ -1163,9 +1170,9 @@ async function assetDataUrl(file: string): Promise<string | null> {
   }
 }
 
-async function inlineCss(css: string, cssDir: string, appDir: string): Promise<string> {
+async function inlineCss(css: string, cssDir: string, appDir: string, sharedDir?: string): Promise<string> {
   return replaceAsync(css, /url\(\s*(['"]?)([^)'"]+)\1\s*\)/gi, async (_full, _quote, raw) => {
-    const file = assetFile(appDir, raw, cssDir);
+    const file = assetFile(appDir, raw, cssDir, sharedDir);
     if (!file) return `url(${raw})`;
     const data = await assetDataUrl(file);
     return data ? `url("${data}")` : `url(${raw})`;
@@ -1711,23 +1718,23 @@ function remoteBridgeScript(appId: string, token: string, theme: string): string
 
 async function buildRemoteBundle(id: string, manifest: AppManifest, token: string, theme: string): Promise<string> {
   const appDir = resolve(join(HOME, id));
-  const entryFile = assetFile(appDir, manifest.entry ?? "index.html");
+  const sharedDir = resolve(join(HOME, "shared"));
+  const entryFile = assetFile(appDir, manifest.entry ?? "index.html", undefined, sharedDir);
   if (!entryFile) throw new Error("app entry not found");
   let html = await readFile(entryFile, "utf8");
   html = await replaceAsync(html, /<link\b[^>]*>/gi, async (tag) => {
     const hrefMatch = /\bhref\s*=\s*["']([^"']+)["']/i.exec(tag);
     const relMatch = /\brel\s*=\s*["']([^"']*)["']/i.exec(tag);
     if (!hrefMatch || (relMatch && !/stylesheet/i.test(relMatch[1]))) return tag;
-    const file = assetFile(appDir, hrefMatch[1], dirname(entryFile).slice(appDir.length + 1));
+    const file = assetFile(appDir, hrefMatch[1], dirname(entryFile), sharedDir);
     if (!file) return tag;
     const css = await readFile(file, "utf8").catch(() => null);
     if (css === null) return tag;
-    const relDir = dirname(file).slice(appDir.length).replace(/^\/+/, "");
-    return "<style>\n" + await inlineCss(css, relDir, appDir) + "\n</style>";
+    return "<style>\n" + await inlineCss(css, dirname(file), appDir, sharedDir) + "\n</style>";
   });
   html = await replaceAsync(html, /<script\b([^>]*)\bsrc\s*=\s*["']([^"']+)["']([^>]*)>\s*<\/script>/gi, async (_tag, before, src, after) => {
     const attrs = (before + " " + after).replace(/\s+/g, " ").trim();
-    const file = assetFile(appDir, src, dirname(entryFile).slice(appDir.length + 1));
+    const file = assetFile(appDir, src, dirname(entryFile), sharedDir);
     if (!file) return _tag;
     const js = await readFile(file, "utf8").catch(() => null);
     if (js === null) return _tag;
@@ -1735,7 +1742,7 @@ async function buildRemoteBundle(id: string, manifest: AppManifest, token: strin
     return "<script" + (attrs ? " " + attrs : "") + ">" + safe + "</script>";
   });
   html = await replaceAsync(html, /(<img\b[^>]*?\bsrc\s*=\s*["'])([^"']+)(["'])/gi, async (full, before, src, quote) => {
-    const file = assetFile(appDir, src, dirname(entryFile).slice(appDir.length + 1));
+    const file = assetFile(appDir, src, dirname(entryFile), sharedDir);
     if (!file) return full;
     const data = await assetDataUrl(file);
     return data ? before + data + quote : full;
@@ -1965,12 +1972,15 @@ async function serveStatic(
     text(res, 404, "not found");
     return;
   }
-  const appDir = join(HOME, id);
-  const file = resolve(appDir, relative);
-  let root = appRoots.get(id);
+  const sharedPath = relative.startsWith("_shared/");
+  const baseDir = sharedPath ? join(HOME, "shared") : join(HOME, id);
+  const serveRelative = sharedPath ? relative.slice("_shared/".length) : relative;
+  const file = resolve(baseDir, serveRelative);
+  const rootKey = sharedPath ? `${id}:_shared` : id;
+  let root = appRoots.get(rootKey);
   if (!root) {
-    root = await realpath(appDir).catch(() => appDir);
-    appRoots.set(id, root);
+    root = await realpath(baseDir).catch(() => baseDir);
+    appRoots.set(rootKey, root);
   }
   const real = await realpath(file).catch(() => file);
   if (real !== root && !real.startsWith(root + sep)) {

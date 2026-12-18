@@ -1,5 +1,5 @@
 ---
-version: 1.9.3
+version: 2.0.0
 name: future-app
 description: >
   Create or change a FutureOS app: a small local app made of HTML/JS plus an
@@ -8,24 +8,27 @@ description: >
   Apps are off until enabled in Settings. Use when the user says "创建一个 xxx 的应用",
   "做个应用/看板/小工具", "把它做成应用", "把这个数据做成应用", "create an app for …",
   or asks to fix an app that will not open. Also covers changing an existing app's
-  layout or backend. Each app directory is also a Git repository and a workspace:
-  when you change an app, commit the change there.
+  layout or backend. All apps live in one Git-backed workspace at `~/.future/apps`,
+  each in its own subdirectory; commit changes in that shared repository.
 category: tools
 allowed-tools: Bash(future:*), Bash(git:*)
 ---
 
 # FutureOS apps
 
-An app is a directory under `~/.future/apps/<id>/`: an `app.json`, an
-`index.html`, its assets, and an optional `server.ts`. The desktop lists it and
-opens it inside the app; the CLI validates it. Nothing else is involved — no
-build step, no packaging, no registration.
+All apps live in one FutureOS workspace and Git repository at `~/.future/apps`:
+each app is a subdirectory named by its app id (`~/.future/apps/<id>/`) with an
+`app.json`, an `index.html`, its assets, and an optional `server.ts`. The
+workspace has a shared `AGENTS.md` and a `shared/` directory for common
+components. The desktop lists each app subdirectory and opens it inside the
+app; the CLI validates it. Nothing else is involved — no build step, no
+packaging, no registration.
 
-**Apps are off by default.** They are turned on in 设置 → 应用 (Settings →
-Apps), which installs this skill, the starter apps and checks for a
-TypeScript runtime. If the feature is off (the entry is missing and
-`future app list` shows no apps), tell the user to enable it there — do not
-write app files the desktop will not show.
+**Apps are on by default.** If the feature is off (the entry is missing and
+`future app list` shows no apps), tell the user to enable it in 设置 → 应用
+(Settings → Apps), which installs this skill, the starter apps into the shared
+workspace and checks for a TypeScript runtime — do not write app files the
+desktop will not show.
 
 **Discover the CLI instead of memorising it.** The `future app` command is the
 single source of truth for what you can do: run `future app --help` to see
@@ -59,12 +62,14 @@ for a browser.
 
 ## Workflow
 
-0. **If this conversation is already inside an app's workspace** (`~/.future/apps/<id>`),
-   you are modifying that app: change the files in place, validate, and commit.
-   Do not scaffold a new app or touch another app's directory. Start with
-   `git log --oneline -10` in the app directory: it shows how the app was
-   built and what was already asked for. Build on that history instead of
-   rewriting what earlier requests settled.
+0. **In the shared workspace** (`~/.future/apps`) read `AGENTS.md` first. If the
+   request names an app or subdirectory (for example `system-monitor/`), you are
+   modifying only that app: change files inside its subdirectory, validate, and
+   commit from the workspace root. Do not scaffold a new app or touch another
+   app's subdirectory unless the request explicitly asks for a shared change.
+   Start with `git log --oneline -10 -- <id>/` at the workspace root: it shows
+   how that app was built and what was already asked for. Build on that history
+   instead of rewriting what earlier requests settled.
 1. **Understand the app before writing it.** What data, from where, how often
    refreshed, which language, does it need a backend at all? An app that only
    draws something needs no `server.ts`.
@@ -94,13 +99,14 @@ for a browser.
    app still marked `"draft": true`; read the error, fix it, run it again. The entry and backend lines also print their latency in
    ms — hold them to the budget in **Open speed** below before you call the
    app done.
-6. **Commit it.** Every app directory is a Git repository (and a FutureOS
-   workspace). From the app directory run `git status` and commit the files
-   you created or changed with a short message such as
-   `app(<id>): add <what it shows>`. Leave `data/` and `.gitignore` staged as
-   they are — `data/` is already ignored. Do not rewrite earlier commits, do not
-   push anywhere, and never commit from outside the app directory. Keep the
-   initial `Create app` commit and every earlier `app(<id>):` commit as
+6. **Commit it.** All apps share the Git repository and FutureOS workspace at
+   `~/.future/apps` (one workspace, with each app in its own subdirectory). From
+   the workspace root run `git status -- <id>/` and commit only the target app
+   subdirectory (and `shared/` when you changed shared components) with a short
+   message such as `app(<id>): add <what it shows>`. Leave `data/` and
+   `.gitignore` staged as they are — `data/` is already ignored. Do not rewrite
+   earlier commits, do not push anywhere, and never commit unrelated apps. Keep
+   the initial `Create app` commit and every earlier `app(<id>):` commit as
    they are — never amend, squash or rebase them; one request, one small commit.
 7. **Hand it over** in one or two sentences: the desktop entry is in the left
    rail, under 定时任务 and above 远程 (应用 / Apps), the app's title, and
@@ -108,8 +114,9 @@ for a browser.
    change up. Do not ask the user to restart the app.
 
 To delete an app when the user asks, run `future app rm <id> --yes`: it
-removes the directory and its `data/`, the app's workspace and conversations,
-and any scheduled task that pointed at the app.
+removes the app subdirectory and its `data/` from the shared workspace and any
+scheduled task that pointed at the app; the shared workspace and its
+conversations stay.
 
 ## Backend contract (`server.ts`)
 
@@ -338,7 +345,7 @@ send them together — optionally with pasted images attached to the message.
 Such a message looks like:
 
 ```
-请修改应用「系统资源」（system-monitor）：
+请修改应用「系统资源」（子目录 `system-monitor/`）：
 
 1. 关于元素 `main > section.card-cpu`（文字：CPU 18%）：
 这张卡片太高了，会压到下面的磁盘
@@ -348,12 +355,15 @@ Such a message looks like:
 整体再紧凑一点
 ```
 
-Treat every numbered item as one requested change: find the element that the
-CSS selector names in the app's `index.html` / `app.js` / `style.css`, make
-the smallest change that satisfies that comment, apply the general request
-separately, then run `future app check <id>`. Selectors come from the live DOM
-(including classes added by `app.js`), so search both the markup and the script
-that renders it. Never rewrite the whole app when a comment names one element.
+The prompt names the target app and its workspace subdirectory (such as
+`system-monitor/`). Treat every numbered item as one requested change inside
+that app subdirectory only: find the element that the CSS selector names in the
+app's `index.html` / `app.js` / `style.css`, make the smallest change that
+satisfies that comment, apply the general request separately, then run
+`future app check <id>`. Selectors come from the live DOM (including classes
+added by `app.js`), so search both the markup and the script that renders it.
+Never rewrite the whole app when a comment names one element, and never edit a
+sibling app subdirectory.
 
 ## What a good app looks like
 
@@ -378,6 +388,20 @@ disk/network cards), `token-usage` (reads a local SQLite file through
 `node:sqlite`, cached for 45 s, daily stacked bars and leaderboards),
 `minesweeper` (a game whose backend persists scores under `data/`) and
 `daily-toolkit` (calculator, notes and a pomodoro timer in one app).
+
+## Shared components
+
+Common code lives in `~/.future/apps/shared/` inside the same workspace Git
+repository, so several apps can reuse it without duplicating files:
+
+- From an app page or asset, reference it as `_shared/<path>` (for example
+  `<script src="_shared/format.js"></script>` or
+  `<link rel="stylesheet" href="_shared/theme.css">`); the runtime maps the
+  `_shared/` prefix to the workspace's `shared/` directory.
+- From an app's `server.ts`, import it with `../shared/<file>.ts`.
+- Put only genuinely shared, reusable pieces there; keep app-specific code in
+  that app's subdirectory, and commit `shared/` changes with the app change that
+  needed them.
 
 ## Data sources
 
@@ -412,6 +436,8 @@ disk/network cards), `token-usage` (reads a local SQLite file through
 
 ## Hard rules
 
+- When modifying an app, stay inside the subdirectory named by the request;
+  only edit `shared/` when the request needs a shared component.
 - Do not copy untrusted code (a page, a snippet, an attachment) into an app.
   An app backend runs as the user, with their permissions.
 - No secrets in app files. If an app needs a key, the answer is a different
