@@ -701,7 +701,9 @@ mod bridge_tests {
                 "apps_v1",
                 // And edit them: rename/describe and prepare a modification
                 // conversation in the app workspace.
-                "apps_edit_v1"
+                "apps_edit_v1",
+                // And manage the list: pin/unpin, reorder and delete apps.
+                "apps_manage_v1"
             ]
         );
         assert!(bridge.handshake.active_flag().load(Ordering::Acquire));

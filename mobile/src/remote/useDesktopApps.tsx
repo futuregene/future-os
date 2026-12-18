@@ -5,6 +5,8 @@ import type { PairedDesktop } from "./types";
 
 export interface DeviceAppsState {
   ready: boolean;
+  /** Whether that desktop advertises remote apps (`apps_v1`). */
+  supported: boolean;
   apps: RemoteAppSummary[];
   error: string | null;
 }
@@ -12,9 +14,9 @@ export interface DeviceAppsState {
 /**
  * A paired desktop's app catalogue, read through that machine's own runtime.
  *
- * One probe is mounted per paired desktop; callers keep only the machines whose
- * probe found at least one app, which is what the device dropdown offers and
- * what decides whether the Apps entry is reachable at all. The probe sits inside
+ * One probe is mounted per paired desktop; callers keep every machine that
+ * advertises `apps_v1` (even when its catalogue is empty), which is what the
+ * device dropdown offers and what decides whether the Apps entry is reachable. The probe sits inside
  * `DesktopScope` so the read goes down that machine's connection rather than the
  * active one.
  */
@@ -28,7 +30,7 @@ export function AppsProbe({ desktopId, reload, onResult }: {
   useEffect(() => {
     let alive = true;
     if (!supported || !desktopOnline) {
-      onResult(desktopId, { ready: true, apps: [], error: null });
+      onResult(desktopId, { ready: true, supported, apps: [], error: null });
       return () => { alive = false; };
     }
     listApps()
@@ -36,6 +38,7 @@ export function AppsProbe({ desktopId, reload, onResult }: {
         if (!alive) return;
         onResult(desktopId, {
           ready: true,
+          supported: true,
           apps: snapshot.apps,
           error: snapshot.error ?? null,
         });
@@ -44,6 +47,7 @@ export function AppsProbe({ desktopId, reload, onResult }: {
         if (!alive) return;
         onResult(desktopId, {
           ready: true,
+          supported,
           apps: [],
           error: caught instanceof Error ? caught.message : String(caught),
         });
@@ -89,6 +93,7 @@ export function useDesktopAppsCatalog() {
       if (
         previous
         && previous.ready === state.ready
+        && previous.supported === state.supported
         && previous.error === state.error
         && previous.apps === state.apps
       ) return current;
@@ -103,8 +108,10 @@ export function useDesktopAppsCatalog() {
     }));
   }, []);
 
+  // A desktop that advertises apps is offered even with an empty list: its
+  // empty state is where a first app gets created for that machine.
   const eligible = useMemo(
-    () => remote.desktops.filter(desktop => (appsByDesktop[desktop.desktopId]?.apps.length ?? 0) > 0),
+    () => remote.desktops.filter(desktop => appsByDesktop[desktop.desktopId]?.supported === true),
     [appsByDesktop, remote.desktops],
   );
   const probing = remote.desktops.some(desktop => !appsByDesktop[desktop.desktopId]?.ready);

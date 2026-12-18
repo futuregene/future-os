@@ -657,6 +657,22 @@
       "default": null,
       "x-ts-type": "Record<string, unknown>",
       "description": "Remote apps: the display fields an `update_app_meta` command writes (`{title, description?}`)."
+    },
+    "appPinned": {
+      "x-rust-name": "app_pinned",
+      "x-rust-type": "bool",
+      "default": false,
+      "x-ts-type": "boolean",
+      "type": "boolean",
+      "description": "Remote apps: the target pinned group for `set_app_pinned` and `move_app`."
+    },
+    "appIndex": {
+      "x-rust-name": "app_index",
+      "x-rust-type": "u32",
+      "default": 0,
+      "x-ts-type": "number",
+      "type": "integer",
+      "description": "Remote apps: the insertion index inside the target group for `move_app`."
     }
   },
   "$defs": {

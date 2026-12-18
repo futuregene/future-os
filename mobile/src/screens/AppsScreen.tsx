@@ -23,6 +23,8 @@ import { Button } from "../components/Button";
 import { DialogSurface } from "../components/DialogSurface";
 import { useAttachmentPicker } from "../features/chat/useAttachmentPicker";
 import { deleteTemporaryAttachment } from "../remote/files";
+import { desktopDraftKey } from "../remote/desktopDraftKey";
+import { saveSessionDraft } from "../remote/draftStorage";
 import { PeerIconGlyph } from "../remote/PeerIconGlyph";
 import { readableDeviceName } from "../remote/deviceName";
 import { DesktopScope, useRemoteControls } from "../remote/RemoteContext";
@@ -179,6 +181,7 @@ function AppsPane({ desktopId, state, onReloadApps, onAppOpenChange, onModifySen
   const [modifyAttachments, setModifyAttachments] = useState<MobileAttachment[]>([]);
   const [modifySending, setModifySending] = useState(false);
   const [modifyError, setModifyError] = useState<string | null>(null);
+  const [createError, setCreateError] = useState<string | null>(null);
   const [modifyDragY, setModifyDragY] = useState(0);
   const modifyDragYRef = useRef(0);
   const modifyDragStartRef = useRef(0);
@@ -434,6 +437,21 @@ function AppsPane({ desktopId, state, onReloadApps, onAppOpenChange, onModifySen
     setAnnotations(list => [...list, { selector: "", text: "", comment }]);
     setModifyDraft("");
   }, [modifyDraft]);
+
+  const createApp = useCallback(async () => {
+    setCreateError(null);
+    try {
+      await saveSessionDraft(desktopDraftKey(desktopId), {
+        text: t("apps.createPrompt"),
+        attachments: [],
+      });
+      await newConversationOn(desktopId, "chat", "");
+      onModifySent();
+    }
+    catch (caught) {
+      setCreateError(caught instanceof Error ? caught.message : String(caught));
+    }
+  }, [desktopId, newConversationOn, onModifySent, t]);
 
   const sendModify = useCallback(async () => {
     if (!openApp || modifySending) return;
@@ -714,7 +732,20 @@ function AppsPane({ desktopId, state, onReloadApps, onAppOpenChange, onModifySen
           </View>
         : null}
       {!loading && !error && apps.length === 0
-        ? <Text style={settingsStyles.description}>{t("desktopSettings.appsEmpty")}</Text>
+        ? <View style={styles.emptyApps}>
+            <Text style={settingsStyles.description}>{t("desktopSettings.appsEmpty")}</Text>
+            {createError
+              ? <Text accessibilityRole="alert" style={settingsStyles.error}>{createError}</Text>
+              : null}
+            <View style={styles.emptyAppsAction}>
+              <Button
+                compact
+                label={t("apps.createApp")}
+                onPress={() => void createApp()}
+                variant="secondary"
+              />
+            </View>
+          </View>
         : null}
       {apps.map((app) => {
         const title = app.title || app.id;
@@ -972,6 +1003,8 @@ const useStyles = createThemedStyles(theme => StyleSheet.create({
     fontWeight: "600",
   },
   list: { flex: 1 },
+  emptyApps: { gap: spacing.sm },
+  emptyAppsAction: { flexDirection: "row" },
   listLoading: {
     flexDirection: "row",
     alignItems: "center",

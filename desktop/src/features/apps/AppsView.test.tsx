@@ -1455,7 +1455,7 @@ it("keeps the header and desktop switcher visible on a remote desktop's app list
       stopped: false,
       error: null,
       bridgeInstanceId: "bridge_studio",
-      features: ["apps_v1"],
+      features: ["apps_v1", "apps_edit_v1", "apps_manage_v1"],
       agentAvailable: true,
     }],
   });
@@ -1474,5 +1474,151 @@ it("keeps the header and desktop switcher visible on a remote desktop's app list
   const remoteSwitcher = container.querySelector<HTMLSelectElement>("[data-testid='apps-desktop-switcher']")!;
   expect(remoteSwitcher.value).toBe("desktop_studio");
   expect(container.querySelector("[data-testid='remote-app-list']")).not.toBeNull();
-  expect(container.querySelectorAll("[data-testid='remote-app-card']").length).toBe(APPS.length);
+  expect(container.querySelectorAll("[data-testid='app-card']").length).toBe(APPS.length);
+});
+
+it("always opens on this computer even when a remote desktop was chosen before", () => {
+  window.localStorage.setItem("future.apps.desktopId", "desktop_studio");
+  view(snapshot([]), {
+    remotePeers: [{
+      desktopId: "desktop_studio",
+      pairId: "pair_studio",
+      name: "Studio iMac",
+      icon: "laptop",
+      connected: true,
+      stopped: false,
+      error: null,
+      bridgeInstanceId: "bridge_studio",
+      features: ["apps_v1", "apps_edit_v1", "apps_manage_v1"],
+      agentAvailable: true,
+    }],
+  });
+  const switcher = container.querySelector<HTMLSelectElement>("[data-testid='apps-desktop-switcher']")!;
+  expect(switcher.value).toBe("local");
+  expect(container.querySelector("[data-testid='app-list']")).not.toBeNull();
+  expect(container.querySelector("[data-testid='remote-app-list']")).toBeNull();
+  expect(container.querySelector("[data-testid='app-create']")).not.toBeNull();
+});
+
+it("shows the same empty state on a supported remote desktop and creates there", async () => {
+  const requests: unknown[] = [];
+  invokeCommand.mockImplementation(async (command, args) => {
+    if (command === "remote_peer_request") {
+      const payload = args as { command: { type: string } };
+      requests.push(payload.command);
+      if (payload.command.type === "list_apps")
+        return snapshot([]);
+      return null;
+    }
+    return undefined;
+  });
+  const onCreateApp = vi.fn();
+  const onCreateAppOnRemote = vi.fn();
+  view(snapshot([]), {
+    onCreateApp,
+    onCreateAppOnRemote,
+    remotePeers: [{
+      desktopId: "desktop_studio",
+      pairId: "pair_studio",
+      name: "Studio iMac",
+      icon: "laptop",
+      connected: true,
+      stopped: false,
+      error: null,
+      bridgeInstanceId: "bridge_studio",
+      features: ["apps_v1", "apps_edit_v1", "apps_manage_v1"],
+      agentAvailable: true,
+    }],
+  });
+  const switcher = container.querySelector<HTMLSelectElement>("[data-testid='apps-desktop-switcher']")!;
+  const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!;
+  await act(async () => {
+    setter.call(switcher, "desktop_studio");
+    switcher.dispatchEvent(new Event("change", { bubbles: true }));
+    await Promise.resolve();
+  });
+  await act(async () => await Promise.resolve());
+  expect(container.querySelector("[data-testid='remote-app-list']")).not.toBeNull();
+  const create = container.querySelector<HTMLButtonElement>("[data-testid='app-create']")!;
+  expect(create).not.toBeNull();
+  await click(create);
+  expect(onCreateAppOnRemote).toHaveBeenCalledWith("desktop_studio");
+  expect(onCreateApp).not.toHaveBeenCalled();
+});
+
+it("supports rename, pin, delete and reorder on a remote desktop's app list", async () => {
+  const remoteApps = () => snapshot(APPS.map(app => ({ ...app })));
+  const sent: Record<string, unknown>[] = [];
+  invokeCommand.mockImplementation(async (command, args) => {
+    if (command === "remote_peer_request") {
+      const payload = args as { command: Record<string, unknown> };
+      sent.push(payload.command);
+      if (payload.command.type === "list_apps")
+        return remoteApps();
+      return null;
+    }
+    return undefined;
+  });
+  view(snapshot([]), {
+    remotePeers: [{
+      desktopId: "desktop_studio",
+      pairId: "pair_studio",
+      name: "Studio iMac",
+      icon: "laptop",
+      connected: true,
+      stopped: false,
+      error: null,
+      bridgeInstanceId: "bridge_studio",
+      features: ["apps_v1", "apps_edit_v1", "apps_manage_v1"],
+      agentAvailable: true,
+    }],
+  });
+  const switcher = container.querySelector<HTMLSelectElement>("[data-testid='apps-desktop-switcher']")!;
+  const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!;
+  await act(async () => {
+    setter.call(switcher, "desktop_studio");
+    switcher.dispatchEvent(new Event("change", { bubbles: true }));
+    await Promise.resolve();
+  });
+  await act(async () => await Promise.resolve());
+
+  // Drag reorder sends the same move command as the local list.
+  const source = card("Nebula");
+  const target = card("Trade OS");
+  cardBox(target, 0, 100);
+  await drag(source, target, 10);
+  expect(sent).toContainEqual({ type: "move_app", appId: "nebula", appPinned: false, appIndex: 0 });
+
+  // Pin/unpin through the card control.
+  await click(card("Trade OS").querySelector<HTMLButtonElement>("[data-app-pin]")!);
+  expect(sent).toContainEqual({ type: "set_app_pinned", appId: "trade-os", appPinned: true });
+
+  // Rename/describe inline.
+  await click(card("Trade OS").querySelector<HTMLButtonElement>("[data-app-edit]")!);
+  const editingCard = container.querySelector<HTMLElement>("[data-app-card-id='trade-os']")!;
+  const name = editingCard.querySelector<HTMLInputElement>("input[aria-label='Name']")!;
+  const desc = editingCard.querySelector<HTMLTextAreaElement>("textarea[aria-label='Description']")!;
+  const setInput = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+  const setArea = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
+  act(() => {
+    setInput.call(name, "Trade OS Pro");
+    name.dispatchEvent(new Event("input", { bubbles: true }));
+    setArea.call(desc, "New description");
+    desc.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () => {
+    editingCard.querySelector<HTMLFormElement>("form")!
+      .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await Promise.resolve();
+  });
+  expect(sent).toContainEqual({
+    type: "update_app_meta",
+    appId: "trade-os",
+    appMeta: { title: "Trade OS Pro", description: "New description" },
+  });
+
+  // Delete through the confirmation dialog.
+  await click(card("Nebula").querySelector<HTMLButtonElement>("[data-app-delete]")!);
+  await click([...container.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent === "Delete")!);
+  expect(sent).toContainEqual({ type: "delete_app", appId: "nebula" });
 });

@@ -134,6 +134,10 @@ pub struct IncomingCmd {
     pub app_request: serde_json::Value,
     /// Remote apps: the display fields an `update_app_meta` command writes (`{title, description?}`).
     pub app_meta: serde_json::Value,
+    /// Remote apps: the target pinned group for `set_app_pinned` and `move_app`.
+    pub app_pinned: bool,
+    /// Remote apps: the insertion index inside the target group for `move_app`.
+    pub app_index: u32,
 }
 impl Default for IncomingCmd {
     fn default() -> Self {
@@ -222,6 +226,8 @@ impl Default for IncomingCmd {
             app_theme: String::new(),
             app_request: serde_json::Value::Null,
             app_meta: serde_json::Value::Null,
+            app_pinned: false,
+            app_index: 0,
         }
     }
 }

@@ -35,6 +35,7 @@ import { PeerIconGlyph } from "../../features/remote-peer/PeerIconGlyph";
 import { peerBadgeText } from "../../features/remote-peer/peerIcons";
 import { peerDrivable, peerStatus } from "../../features/remote-peer/peerStatus";
 import { RemoteComposer } from "../../features/remote-peer/RemoteComposer";
+import { saveRemoteComposerDraft } from "../../features/remote-peer/remoteComposerDraft";
 import { rememberRemoteIdentities, remoteConversationIdentity } from "../../features/remote-peer/remoteConversationIdentity";
 import { RemoteConversationSettings } from "../../features/remote-peer/RemoteConversationSettings";
 import { RemoteConversationView } from "../../features/remote-peer/RemoteConversationView";
@@ -1271,6 +1272,14 @@ function ReadyAppShell({
     handleOpenNewChat();
   }
 
+  // Remote apps page 「创建应用」: open a new draft conversation on that
+  // desktop with the same prompt, so the app is created on the machine whose
+  // list the reader is looking at.
+  function handleCreateAppOnRemote(desktopId: string) {
+    saveRemoteComposerDraft(desktopId, "", { text: tApps("createPrompt") });
+    startRemoteConversation(desktopId);
+  }
+
   // Apps page in-page modification composer: an app's directory is its
   // workspace (a Git repo) and its conversation lives in it. Reuse that
   // conversation unless its context has grown too long — then open a fresh one
@@ -2076,15 +2085,21 @@ function ReadyAppShell({
   // closures, so behaviour is identical.
   const appActionsRef = useRef({
     create: handleCreateApp,
+    createOnRemote: handleCreateAppOnRemote,
     modify: handleSendAppModify,
     toggle: handleToggleLeftPanel,
   });
   appActionsRef.current = {
     create: handleCreateApp,
+    createOnRemote: handleCreateAppOnRemote,
     modify: handleSendAppModify,
     toggle: handleToggleLeftPanel,
   };
   const handleCreateAppAction = useCallback(() => appActionsRef.current.create(), []);
+  const handleCreateAppOnRemoteAction = useCallback(
+    (desktopId: string) => appActionsRef.current.createOnRemote(desktopId),
+    [],
+  );
   const handleSendAppModifyAction = useCallback(
     (appId: string, content: string, attachments?: MessageAttachment[]) =>
       appActionsRef.current.modify(appId, content, attachments),
@@ -2771,6 +2786,7 @@ function ReadyAppShell({
                                   leftPanelExpanded={showLeftPanel}
                                   loading={apps.loading}
                                   onCreateApp={handleCreateAppAction}
+                                  onCreateAppOnRemote={handleCreateAppOnRemoteAction}
                                   onSendModify={handleSendAppModifyAction}
                                   onReload={apps.reload}
                                   onToggleLeftPanel={handleToggleLeftPanelAction}

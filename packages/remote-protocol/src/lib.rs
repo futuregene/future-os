@@ -132,3 +132,8 @@ pub const APPS_FEATURE: &str = "apps_v1";
 /// lane: rename/describe it and prepare the workspace conversation used for
 /// in-app modifications (`update_app_meta` / `prepare_app_modify`).
 pub const APPS_EDIT_FEATURE: &str = "apps_edit_v1";
+
+/// Capability a host advertises when a remote client can manage its app list:
+/// pin/unpin, reorder and delete apps (`set_app_pinned` / `move_app` /
+/// `delete_app`).
+pub const APPS_MANAGE_FEATURE: &str = "apps_manage_v1";
