@@ -548,7 +548,7 @@ impl X11Backend {
         self.send_x11_event(win, ev)
     }
 
-    fn send_key_event(
+    fn send_x11_key_event(
         &self,
         win: xproto::Window,
         press: bool,
@@ -581,9 +581,9 @@ impl X11Backend {
     fn type_keysym_directed(&self, win: xproto::Window, keysym: u32) -> Result<(), HelperError> {
         if let Some((keycode, shift)) = self.find_keysym(keysym)? {
             let state = if shift { 1 } else { 0 };
-            self.send_key_event(win, true, keycode, state)?;
+            self.send_x11_key_event(win, true, keycode, state)?;
             std::thread::sleep(Duration::from_millis(15));
-            return self.send_key_event(win, false, keycode, state);
+            return self.send_x11_key_event(win, false, keycode, state);
         }
         let mapping = self.key_mapping()?;
         let spare_index = mapping
@@ -606,9 +606,9 @@ impl X11Backend {
         conn.sync()
             .map_err(|e| HelperError::new("x11_failed", format!("sync keymap: {e}")))?;
         let result = (|| {
-            self.send_key_event(win, true, keycode, 0)?;
+            self.send_x11_key_event(win, true, keycode, 0)?;
             std::thread::sleep(Duration::from_millis(15));
-            self.send_key_event(win, false, keycode, 0)
+            self.send_x11_key_event(win, false, keycode, 0)
         })();
         let _ = conn.change_keyboard_mapping(1, keycode, mapping.per_keycode as u8, &original);
         let _ = conn.sync();
@@ -1013,25 +1013,86 @@ impl Backend for X11Backend {
             state |= 1;
         }
         for code in &modifier_codes {
-            self.send_key_event(window, true, *code, 0)?;
+            self.send_x11_key_event(window, true, *code, 0)?;
         }
         if key_shift && !modifier_names.contains(&"shift") {
             if let Some((shift_code, _)) = mapping.find(0xffe1) {
-                self.send_key_event(window, true, shift_code, 0)?;
+                self.send_x11_key_event(window, true, shift_code, 0)?;
             }
         }
-        self.send_key_event(window, true, key_code, state)?;
+        self.send_x11_key_event(window, true, key_code, state)?;
         std::thread::sleep(Duration::from_millis(20));
-        self.send_key_event(window, false, key_code, state)?;
+        self.send_x11_key_event(window, false, key_code, state)?;
         if key_shift && !modifier_names.contains(&"shift") {
             if let Some((shift_code, _)) = mapping.find(0xffe1) {
-                self.send_key_event(window, false, shift_code, 0)?;
+                self.send_x11_key_event(window, false, shift_code, 0)?;
             }
         }
         for code in modifier_codes.iter().rev() {
-            self.send_key_event(window, false, *code, 0)?;
+            self.send_x11_key_event(window, false, *code, 0)?;
         }
         Ok(true)
+    }
+
+    fn send_key_event(
+        &mut self,
+        key: &str,
+        down: bool,
+        app: Option<&str>,
+    ) -> Result<(), HelperError> {
+        let combo = key.trim();
+        let (modifier_names, keysym) = parse_combo(combo).ok_or_else(|| {
+            HelperError::new(
+                "bad_request",
+                format!("Unknown key for sendKeyEvent: {key}"),
+            )
+        })?;
+        let mapping = self.key_mapping()?;
+        let (key_code, key_shift) = mapping.find(keysym).ok_or_else(|| {
+            HelperError::new(
+                "bad_request",
+                format!("Unknown key for sendKeyEvent: {key}"),
+            )
+        })?;
+        let mut state = Self::modifier_state(&modifier_names) | modifier_mask_for_keysym(keysym);
+        if key_shift && !modifier_names.contains(&"shift") {
+            state |= 1;
+        }
+        if let Some(window) = self.resolve_target_window(app, None)? {
+            return self.send_x11_key_event(window, down, key_code, state);
+        }
+        let mut active_modifiers = Vec::new();
+        for modifier in &modifier_names {
+            let modifier_keysym = keysym_for_modifier(modifier).ok_or_else(|| {
+                HelperError::new("bad_request", format!("Unknown modifier in key: {key}"))
+            })?;
+            let (code, _) = mapping.find(modifier_keysym).ok_or_else(|| {
+                HelperError::new("x11_failed", format!("X11 keymap has no {modifier} key"))
+            })?;
+            active_modifiers.push(code);
+        }
+        if key_shift && !modifier_names.contains(&"shift") && keysym != 0xffe1 {
+            if let Some((shift_code, _)) = mapping.find(0xffe1) {
+                active_modifiers.push(shift_code);
+            }
+        }
+        let event_type = if down {
+            xproto::KEY_PRESS_EVENT
+        } else {
+            xproto::KEY_RELEASE_EVENT
+        };
+        if down {
+            for code in &active_modifiers {
+                self.xtest_input(event_type, *code, 0, 0)?;
+            }
+            self.xtest_input(event_type, key_code, 0, 0)
+        } else {
+            self.xtest_input(event_type, key_code, 0, 0)?;
+            for code in active_modifiers.iter().rev() {
+                self.xtest_input(event_type, *code, 0, 0)?;
+            }
+            Ok(())
+        }
     }
 
     fn ax_available(&self) -> bool {
@@ -1119,6 +1180,16 @@ fn keysym_for_modifier(modifier: &str) -> Option<u32> {
     })
 }
 
+fn modifier_mask_for_keysym(keysym: u32) -> u16 {
+    match keysym {
+        0xffe1 => 1 << 0, // Shift_L
+        0xffe3 => 1 << 2, // Control_L
+        0xffe9 => 1 << 3, // Alt_L
+        0xffeb => 1 << 6, // Super_L
+        _ => 0,
+    }
+}
+
 fn parse_combo(combo: &str) -> Option<(Vec<&str>, u32)> {
     if combo == "+" {
         return Some((vec!["shift"], 0x2b));
@@ -1176,6 +1247,10 @@ fn key_name_to_keysym(key: &str) -> Option<u32> {
         "f10" => 0xffc7,
         "f11" => 0xffc8,
         "f12" => 0xffc9,
+        "shift" => 0xffe1,
+        "ctrl" | "control" => 0xffe3,
+        "alt" | "option" => 0xffe9,
+        "cmd" | "command" | "super" | "win" => 0xffeb,
         "-" => 0x2d,
         "=" => 0x3d,
         "[" => 0x5b,
@@ -1413,6 +1488,18 @@ impl Backend for LinuxBackend {
         match self {
             Self::X11(b) => b.key_directed(combo, app),
             Self::Wayland(b) => b.key_directed(combo, app),
+        }
+    }
+
+    fn send_key_event(
+        &mut self,
+        key: &str,
+        down: bool,
+        app: Option<&str>,
+    ) -> Result<(), HelperError> {
+        match self {
+            Self::X11(b) => b.send_key_event(key, down, app),
+            Self::Wayland(b) => b.send_key_event(key, down, app),
         }
     }
 
@@ -1931,6 +2018,10 @@ mod tests {
         );
         assert!(parse_combo("ctrl+nope").is_none());
         assert_eq!(keysym_for_modifier("super"), Some(0xffeb));
+        assert_eq!(parse_combo("shift"), Some((vec![], 0xffe1)));
+        assert_eq!(parse_combo("cmd"), Some((vec![], 0xffeb)));
+        assert_eq!(parse_combo("alt+t"), Some((vec!["alt"], b't' as u32)));
+        assert_eq!(modifier_mask_for_keysym(0xffe9), 1 << 3);
     }
 
     #[test]
