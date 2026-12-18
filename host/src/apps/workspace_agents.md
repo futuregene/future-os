@@ -24,3 +24,10 @@ app id (for example `system-monitor/`).
   heavy init. A phone renders the canvas itself, not a video stream: cap frames,
   DPR and shadows with `_shared/render-budget.js`, and park the loop when idle
   or off screen. See `shared/README.md` for the recipe and helper API.
+- **Wrapping a local web page / service:** proxy through `server.ts`, keep a
+  fallback when the upstream is down, and do not rely on Service Worker alone
+  (remote WebViews may lack it) — have an HTML-inlining/iframe fallback. The
+  remote bridge caps one app response at 512 KiB: use
+  `shared/chunked-response.ts` + `shared/chunked-fetch.js` for large payloads.
+  Recreate the iframe per navigation and inject the storage/fetch/EventSource
+  shim described in `shared/README.md`.

@@ -287,6 +287,12 @@ immediately.
   workspace `shared/render-budget.js` helper (`detectRenderBudget`,
   `createRenderLoop`, `nextPaint`) to cap fps/DPR/shadows on touch and park the
   loop when idle or off screen. See `shared/README.md` in the apps workspace.
+- **Wrapping a local web page / service.** Proxy through `server.ts` and keep a
+  fallback when the upstream is down; remote WebViews may lack Service Worker,
+  so include an HTML-inlining/iframe fallback. The remote bridge caps one app
+  response at 512 KiB — use `shared/chunked-response.ts` +
+  `shared/chunked-fetch.js` for larger payloads, recreate the iframe per
+  navigation, and see `shared/README.md` for the injection/storage recipe.
 
 ## Reading an app's data from another conversation
 

@@ -66,3 +66,82 @@ Import paths:
    honour `prefers-reduced-motion` (skip intro/auto-orbit).
 5. **Verify.** Run `future app check <id>`, test at ~375 px and in touch
    emulation, and confirm the committed bundle contains the latest source.
+
+## `chunked-response.ts` + `chunked-fetch.js` — large responses over remote
+
+The remote bridge carries one app HTTP response in a single message and caps it
+at 512 KiB raw (base64 adds a third on the wire): larger responses fail with
+`app response is ... bytes, above the ... remote limit` even though localhost
+works. These helpers split a payload into 350 KB parts and reassemble it in the
+browser.
+
+Server (`server.ts`, standard library):
+
+```ts
+import { chunkedResponse } from "../shared/chunked-response.ts";
+
+if (req.path === "/page") {
+  const html = await buildPage();
+  return chunkedResponse(Buffer.from(html, "utf8"), req.query, {
+    contentType: "text/html; charset=utf-8",
+    gzip: req.query.get("gz") === "1",
+  });
+}
+```
+
+It sets `x-app-parts` (total parts) and `x-app-gzip: 1` when compressed;
+`part=N` returns raw chunk bytes. Client:
+
+```js
+import { fetchChunkedText, fetchChunkedJson } from "../shared/chunked-fetch.js";
+// unbundled app: "./_shared/chunked-fetch.js"
+const html = await fetchChunkedText("./api/page");
+```
+
+`fetchChunkedText` tries gzip when `DecompressionStream` exists and retries
+uncompressed (some WebViews lack it), joins parts as bytes before UTF-8
+decoding, and has `fetchChunkedBytes` / `fetchChunkedJson` companions.
+
+## Wrapping an existing local web page / service
+
+Recipe for apps like “把本地 X 的管理页放进应用”:
+
+1. **Proxy through `server.ts`.** The page cannot call `127.0.0.1` directly
+   (cross-origin, CSP, upstream auth). Read the local URL/key on the server,
+   forward method/body/selected headers through `/api/proxy/*` with a timeout,
+   set upstream auth server-side, strip hop-by-hop headers (`host`, `origin`,
+   `referer`, `cookie`, `connection`, `content-length`, `transfer-encoding`,
+   `accept-encoding`, `authorization`), and return `cache-control: no-store`.
+   Add a `/api/status` health probe; poll it, show an "upstream down" fallback
+   with summary/retry, and pause polling while the app is off screen.
+2. **Always ship a no-Service-Worker path.** A Service Worker is the cleanest
+   wrapper on desktop (`/embed/*` → `/api/proxy/*`, rewrite absolute paths,
+   drop upstream `content-security-policy` / `x-frame-options`), but the remote
+   desktop WebView may not provide `navigator.serviceWorker`. Detect it and
+   fall back to backend HTML inlining: fetch the upstream page, inline CSS,
+   scripts and images, rewrite absolute paths to the proxy prefix, and write
+   the result into an iframe. Support `?inline=1` to force this path for tests.
+3. **Inlining pitfalls.** Rewrite absolute paths through a placeholder first so
+   they are not prefixed twice. Escape `</script` inside inlined JS as
+   `<\/script`. Insert deferred/async scripts before the **last** `</body>`
+   (case-insensitive) — the first match can sit inside a JS string template.
+   Skip multi-megabyte fonts (let system fonts render) and cache the built page
+   for a short time.
+4. **Give each iframe navigation a fresh realm.** Reusing one iframe with
+   `document.open()/write()` keeps the JS realm, so the page's top-level
+   `const`/`let` throw "has already been declared" on the second page (chat and
+   Markdown init break). Replace the iframe element per navigation, guard stale
+   fetches with a sequence number, and inject a small shim into `<head>` that:
+   - overrides `localStorage` with a parent-owned key/value store (remote
+     WebView storage may not persist; fall back to `sessionStorage` in the
+     shell) so keys, theme and chat history survive navigations;
+   - routes `fetch` and `EventSource` through the parent page's `fetch` (that
+     is where FutureOS injects the app Authorization header), including a
+     streaming SSE parser for EventSource;
+   - turns internal link clicks into `postMessage` navigation handled by the
+     shell;
+   - syncs the app theme (`futureapp:themechange` → frame root `data-theme`).
+5. **Test the degraded path explicitly.** Open the app with `?inline=1` (or
+   headless Chrome with `navigator.serviceWorker` hidden and
+   `DecompressionStream` deleted), and verify gzip and raw chunk loading,
+   navigation, theme persistence, storage and zero console errors.
