@@ -867,13 +867,18 @@ export const resources = {
         serverErrorTitle: "Model service is temporarily unavailable",
         rateLimited:
           "Too many requests — the model service is rate limiting. Please wait a moment and try again.",
-        serverError: "Please try again later.",
+        serverError:
+          "The model service returned an error (HTTP {{status}}). Please try again later.",
+        upstreamUnavailable:
+          "The model gateway cannot reach its upstream model provider (HTTP {{status}}). Your network and this device are not the problem — try again later, or switch to another model.",
+        upstreamUnavailableTitle: "Upstream model service is temporarily unavailable",
         badRequest: "{{message}}",
         badRequestTitle: "The model service rejected this request (HTTP 400)",
         contextLimit:
           "The conversation exceeds the model's context length limit. Start a new conversation or compact the current context, then try again.",
         network:
-          "Network error — the model service is unreachable ({{message}}). Check your connection and try again.",
+          "This device could not connect to the model service ({{message}}). Check your network connection or the provider address and try again.",
+        networkTitle: "Cannot connect to the model service",
         upstreamDisconnected:
           "Please wait, then click Continue to resume or try again.",
         upstreamDisconnectedTitle:
@@ -885,6 +890,9 @@ export const resources = {
         responseUnconfirmed:
           "Completion could not be confirmed. Continue or retry.",
         responseUnconfirmedTitle: "Response ended; cause unconfirmed",
+        upstreamIdleTimeout:
+          "The model service returned no content for {{seconds}} seconds. The upstream may be stuck, or the connection dropped while this device slept or the network changed. Continue or retry.",
+        upstreamIdleTimeoutTitle: "Model service stopped responding",
         responseTimeout: "The model service timed out. Please retry later.",
         responseTimeoutTitle: "Model response timed out",
         outputLimit: "Continue to generate more.",
@@ -2179,17 +2187,24 @@ export const resources = {
         authTitle: "模型服务验证失败",
         serverErrorTitle: "模型服务暂时不可用",
         rateLimited: "请求过于频繁，模型服务已触发限流。请稍等片刻后重试。",
-        serverError: "请稍后重试。",
+        serverError: "模型服务返回了错误（HTTP {{status}}），请稍后重试。",
+        upstreamUnavailable:
+          "模型服务网关暂时无法连接到它背后的模型提供商（HTTP {{status}}）。这不是你的网络或本机配置问题，请稍后重试，或临时换用其他模型。",
+        upstreamUnavailableTitle: "上游模型服务暂时不可用",
         badRequest: "{{message}}",
         badRequestTitle: "模型服务拒绝了本次请求（HTTP 400）",
         contextLimit: "系统未能通过自动压缩恢复本次回复。请新建对话后重试。",
-        network: "网络连接异常，无法访问模型服务（{{message}}）。请检查网络连接后重试。",
+        network: "本机无法连接到模型服务（{{message}}）。请检查网络连接或模型服务地址后重试。",
+        networkTitle: "无法连接到模型服务",
         upstreamDisconnected: "请稍后点击“继续”接着处理，或重试。",
         upstreamDisconnectedTitle: "模型服务连接中断，本次回复未能完成",
         modelResponseError: "请更换模型后点击“继续”接着处理，或重试。",
         modelResponseErrorTitle: "模型响应异常，本次回复未能完成",
         responseUnconfirmed: "未能确认回复完整。你可以继续或重试。",
         responseUnconfirmedTitle: "回复意外结束，原因暂未确认",
+        upstreamIdleTimeout:
+          "模型服务连续 {{seconds}} 秒没有返回任何内容，可能是上游服务卡住，或电脑休眠、网络中断导致连接失效。你可以继续或重试。",
+        upstreamIdleTimeoutTitle: "模型服务长时间无响应",
         responseTimeout: "等待模型服务响应超时，请稍后重试。",
         responseTimeoutTitle: "模型服务响应超时",
         outputLimit: "你可以点击“继续”接着生成。",

@@ -68,6 +68,8 @@ mod tasks;
 #[cfg(feature = "gui")]
 mod terminal;
 #[cfg(all(feature = "gui", target_os = "windows"))]
+mod tray;
+#[cfg(all(feature = "gui", target_os = "windows"))]
 mod window_caption;
 #[cfg(all(feature = "gui", target_os = "windows"))]
 mod windows_power;
@@ -163,8 +165,9 @@ mod gui {
     }
 
     /// Both the initial launch and a second-instance notification must activate
-    /// the window, including when it was created hidden for icon setup.
-    fn activate_main_window<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    /// the window, including when it was created hidden for icon setup or hidden by
+    /// a close request.
+    pub(crate) fn activate_main_window<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
         use tauri::Manager;
         let Some(window) = app.get_webview_window("main") else {
             tracing::error!(
@@ -936,7 +939,7 @@ mod gui {
     /// `Wry`-only API (the builders, the plugins and every handle the bodies touch
     /// are `R`-generic), the chain is the one `run_with` used, and `run_with` is
     /// the only production caller.
-    /// What the main window's close request must do, given the quit policy.
+    /// What the main window's close request must do.
     ///
     /// Split out of `Builder::on_window_event` because the listener itself cannot run in a
     /// test process: the mock runtime discards the per-window listener
@@ -949,14 +952,34 @@ mod gui {
     enum CloseAction {
         /// Let the window close.
         Nothing,
+        /// Hide the window and keep the app running in the background.
+        #[cfg(any(target_os = "windows", target_os = "macos"))]
+        Hide,
         /// Hold the window open with nothing else to do.
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
         Prevent,
         /// Hold it open while the ordinary quit cleanup starts.
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
         PreventAndQuit,
         /// Hold it open and ask the user, once.
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
         PreventAndConfirm,
     }
 
+    /// Windows/macOS: closing the window hides it instead of exiting. Quitting is
+    /// explicit — the Windows tray menu, or the standard macOS quit paths (⌘Q, Dock
+    /// menu, app menu) — and once that quit is authorized the close proceeds.
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    fn close_action(exit_authorized: bool) -> CloseAction {
+        if exit_authorized {
+            CloseAction::Nothing
+        } else {
+            CloseAction::Hide
+        }
+    }
+
+    /// Linux keeps quit-on-close with the guarded confirmation policy.
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     fn close_action(
         decision: agent_supervisor::QuitDecision,
         exit_authorized: bool,
@@ -969,6 +992,95 @@ mod gui {
             agent_supervisor::QuitDecision::Confirm { open_dialog: false } => CloseAction::Prevent,
             agent_supervisor::QuitDecision::Confirm { open_dialog: true } => {
                 CloseAction::PreventAndConfirm
+            }
+        }
+    }
+
+    /// What a quit request (⌘Q, the macOS menu, the Windows tray menu, or an
+    /// event-loop exit request) must do, split from its callers so the mapping is
+    /// testable without the process-global quit flags.
+    #[derive(Debug, PartialEq, Eq)]
+    enum QuitAction {
+        /// The quit is already authorized or finished; let it proceed.
+        Allow,
+        /// Start the guarded quit cleanup.
+        RequestQuit,
+        /// The confirmation dialog is already open; do not ask again.
+        AlreadyConfirming,
+        /// Ask the user, once.
+        Confirm,
+    }
+
+    fn quit_action(decision: agent_supervisor::QuitDecision, exit_authorized: bool) -> QuitAction {
+        match decision {
+            agent_supervisor::QuitDecision::Proceed if exit_authorized => QuitAction::Allow,
+            agent_supervisor::QuitDecision::Proceed => QuitAction::RequestQuit,
+            agent_supervisor::QuitDecision::Confirm { open_dialog: false } => {
+                QuitAction::AlreadyConfirming
+            }
+            agent_supervisor::QuitDecision::Confirm { open_dialog: true } => QuitAction::Confirm,
+        }
+    }
+
+    /// The tray menu's Quit item: the same guarded exit the standard quit paths take,
+    /// without an event loop `ExitRequested` to veto. A confirmation is shown over the
+    /// restored main window so the native dialog has a visible parent.
+    #[cfg(target_os = "windows")]
+    pub(crate) fn request_user_quit<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+        match quit_action(
+            agent_supervisor::on_close_requested(),
+            agent_supervisor::exit_authorized(),
+        ) {
+            QuitAction::Allow | QuitAction::AlreadyConfirming => {}
+            QuitAction::RequestQuit => agent_supervisor::request_quit(app.clone(), false),
+            QuitAction::Confirm => {
+                activate_main_window(app);
+                agent_supervisor::confirm_quit(app.clone());
+            }
+        }
+    }
+
+    /// The main window's close listener body.
+    ///
+    /// Windows/macOS hold the window and hide it: the app stays alive, Windows in
+    /// the tray and macOS in the Dock. An authorized exit lets the window close.
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    fn handle_main_window_close<R: tauri::Runtime>(
+        window: &tauri::Window<R>,
+        api: &tauri::CloseRequestApi,
+    ) {
+        match close_action(agent_supervisor::exit_authorized()) {
+            CloseAction::Nothing => {}
+            CloseAction::Hide => {
+                api.prevent_close();
+                if let Err(error) = window.hide() {
+                    tracing::warn!(event = "on_window_event", error = %error, "main window could not be hidden: {error}");
+                }
+            }
+        }
+    }
+
+    /// Linux keeps the guarded quit-on-close policy.
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    fn handle_main_window_close<R: tauri::Runtime>(
+        window: &tauri::Window<R>,
+        api: &tauri::CloseRequestApi,
+    ) {
+        use tauri::Manager;
+        let action = close_action(
+            agent_supervisor::on_close_requested(),
+            agent_supervisor::exit_authorized(),
+        );
+        match action {
+            CloseAction::Nothing => {}
+            CloseAction::Prevent => api.prevent_close(),
+            CloseAction::PreventAndQuit => {
+                api.prevent_close();
+                agent_supervisor::request_quit(window.app_handle().clone(), false);
+            }
+            CloseAction::PreventAndConfirm => {
+                api.prevent_close();
+                agent_supervisor::confirm_quit(window.app_handle().clone());
             }
         }
     }
@@ -1034,30 +1146,11 @@ mod gui {
                 let _ = (app, event);
             })
             .on_window_event(|window, event| {
-                // Guard quit: if a conversation is still generating, warn before we
-                // tear the agent down. The confirmation is a native dialog (see
-                // agent_supervisor) so it survives even a hung webview.
                 if window.label() != "main" {
                     return;
                 }
                 if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                    use tauri::Manager;
-                    let action = close_action(
-                        agent_supervisor::on_close_requested(),
-                        agent_supervisor::exit_authorized(),
-                    );
-                    match action {
-                        CloseAction::Nothing => {}
-                        CloseAction::Prevent => api.prevent_close(),
-                        CloseAction::PreventAndQuit => {
-                            api.prevent_close();
-                            agent_supervisor::request_quit(window.app_handle().clone(), false);
-                        }
-                        CloseAction::PreventAndConfirm => {
-                            api.prevent_close();
-                            agent_supervisor::confirm_quit(window.app_handle().clone());
-                        }
-                    }
+                    handle_main_window_close(window, api);
                 }
             })
     }
@@ -1130,6 +1223,13 @@ mod gui {
                 // size — the ICO contains 16,20,24,30,32,36,40,48,64,72,96,128,256.
                 #[cfg(target_os = "windows")]
                 set_windows_taskbar_icon(app);
+                // Windows: the tray icon is how the app is reached after the main
+                // window is closed (closing hides instead of exiting) and how the
+                // explicit Quit is reached when there is no window menu.
+                #[cfg(target_os = "windows")]
+                if let Err(error) = tray::create(app) {
+                    tracing::warn!(event = "run_with", error = %error,"FutureOS tray setup failed: {error}");
+                }
                 // Windows: the frame is DWM's, so color its caption like the app's
                 // own surface — otherwise the title bar is a visibly different band
                 // at the top of the window. The webview re-sends the rendered
@@ -1546,24 +1646,36 @@ mod gui {
                     tracing::error!(event = "dispatch_run_event_with_confirmation", error = %error,"FutureOS terminal server failed to start: {error}");
                 }
             }
-            // ⌘Q / the menu's "Quit FutureOS" / a programmatic `app.exit()` come
-            // through here, NOT the window's `CloseRequested`. Guard them the same
-            // way so a running conversation can't be torn down without warning.
+            // ⌘Q / the menu's "Quit FutureOS" / the Dock menu / the Windows tray
+            // menu / a programmatic `app.exit()` come through here, NOT the
+            // window's `CloseRequested`. Guard them the same way so a running
+            // conversation can't be torn down without warning.
             tauri::RunEvent::ExitRequested { api, .. } => {
-                match agent_supervisor::on_close_requested() {
-                    agent_supervisor::QuitDecision::Proceed => {
-                        if !agent_supervisor::exit_authorized() {
-                            api.prevent_exit();
-                            agent_supervisor::request_quit(app_handle.clone(), false);
-                        }
-                    }
-                    agent_supervisor::QuitDecision::Confirm { open_dialog } => {
+                match quit_action(
+                    agent_supervisor::on_close_requested(),
+                    agent_supervisor::exit_authorized(),
+                ) {
+                    QuitAction::Allow => {}
+                    QuitAction::RequestQuit => {
                         api.prevent_exit();
-                        if open_dialog {
-                            confirm_quit(app_handle.clone());
-                        }
+                        agent_supervisor::request_quit(app_handle.clone(), false);
+                    }
+                    QuitAction::AlreadyConfirming => api.prevent_exit(),
+                    QuitAction::Confirm => {
+                        api.prevent_exit();
+                        // ⌘Q can arrive while the window is hidden by a close
+                        // request; show it so the confirmation dialog has a
+                        // visible parent (a hidden parent's sheet may never show).
+                        activate_main_window(app_handle);
+                        confirm_quit(app_handle.clone());
                     }
                 }
+            }
+            // Clicking the Dock icon after a close request hid the window must
+            // bring it back (macOS only; the variant does not exist elsewhere).
+            #[cfg(target_os = "macos")]
+            tauri::RunEvent::Reopen { .. } => {
+                activate_main_window(app_handle);
             }
             tauri::RunEvent::Exit => {
                 // The ordinary exit path already waited outside the UI thread.
@@ -2306,12 +2418,31 @@ mod gui {
             );
         }
 
-        /// The close policy, every combination the listener can hand it.
+        /// The close policy on Windows/macOS: closing hides the window unless a
+        /// quit has already been authorized, in which case the close proceeds.
+        #[cfg(any(target_os = "windows", target_os = "macos"))]
+        #[test]
+        fn a_close_request_hides_the_window_unless_exit_is_already_authorized() {
+            assert_eq!(
+                close_action(false),
+                CloseAction::Hide,
+                "an ordinary close request must hide the window instead of quitting"
+            );
+            assert_eq!(
+                close_action(true),
+                CloseAction::Nothing,
+                "an authorized quit must let the window close"
+            );
+        }
+
+        /// On Linux the close policy is unchanged: every combination the listener
+        /// can hand it.
         ///
         /// `exit_authorized` and the `QuitDecision` are the two inputs `on_close_requested`
         /// and `exit_authorized` produce; taking them as arguments is what keeps this case
         /// off the process-global quit flags (`QUIT_CONFIRMED`, `QUIT_DIALOG_OPEN`) that
         /// `agent_supervisor`'s own cases move.
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
         #[test]
         fn a_close_request_is_held_open_exactly_when_the_quit_policy_says_so() {
             use agent_supervisor::QuitDecision;
@@ -2334,6 +2465,33 @@ mod gui {
                 close_action(QuitDecision::Confirm { open_dialog: true }, false),
                 CloseAction::PreventAndConfirm,
                 "work in flight must hold the window open and ask once"
+            );
+        }
+
+        /// Every quit path (⌘Q, the macOS menu, the Windows tray menu and an
+        /// event-loop exit request) maps the same decision + authorization pair.
+        #[test]
+        fn the_quit_action_maps_the_decision_and_authorization() {
+            use agent_supervisor::QuitDecision;
+            assert_eq!(
+                quit_action(QuitDecision::Proceed, true),
+                QuitAction::Allow,
+                "an already authorized exit must proceed"
+            );
+            assert_eq!(
+                quit_action(QuitDecision::Proceed, false),
+                QuitAction::RequestQuit,
+                "an unauthorized exit must start the guarded quit cleanup"
+            );
+            assert_eq!(
+                quit_action(QuitDecision::Confirm { open_dialog: false }, false),
+                QuitAction::AlreadyConfirming,
+                "a question that is already open must not be asked twice"
+            );
+            assert_eq!(
+                quit_action(QuitDecision::Confirm { open_dialog: true }, false),
+                QuitAction::Confirm,
+                "work in flight must ask once"
             );
         }
     }
