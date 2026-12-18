@@ -260,13 +260,31 @@ impl<B: Backend> App<B> {
             }
             "paste" => {
                 let text = string_value(req, "text").unwrap_or_default();
+                let format = string_value(req, "format")
+                    .unwrap_or_else(|| "text".into())
+                    .to_ascii_lowercase();
+                if format != "text" && format != "html" {
+                    return Err(HelperError::new(
+                        "bad_request",
+                        format!("paste format must be text or html, got {format}"),
+                    ));
+                }
                 let app = self.input_target_app(req);
                 let window_id = self.input_target_window(req);
-                self.backend
-                    .paste_window(&text, app.as_deref(), window_id.as_deref())?;
+                self.backend.paste_window_format(
+                    &text,
+                    app.as_deref(),
+                    window_id.as_deref(),
+                    &format,
+                )?;
                 self.record_input_target(req);
                 let count = text.chars().count();
-                self.input_response(req, format!("Pasted {count} characters."))
+                let unit = if format == "html" {
+                    "characters of HTML"
+                } else {
+                    "characters"
+                };
+                self.input_response(req, format!("Pasted {count} {unit}."))
             }
             "mouse_move" => {
                 let (x, y) = self.point_for_latest_frame(req, "x", "y")?;
@@ -800,7 +818,7 @@ impl<B: Backend> App<B> {
             "toggleMouse",
             "typeText",
         ];
-        Ok(json!({
+        let mut payload = json!({
             "ok": true,
             "platform": self.backend.platform(),
             "permissions": status.permissions,
@@ -813,18 +831,32 @@ impl<B: Backend> App<B> {
             "methods": methods,
             "coordinateSpace": "screenshot-pixels",
             "browser": false,
-        }))
+        });
+        self.add_platform_availability(&mut payload);
+        Ok(payload)
     }
 
     fn state_payload(&mut self) -> Result<Value, HelperError> {
         let mut payload = self.status_payload()?;
         payload["sessionLocked"] = json!(self.backend.session_locked());
+        self.add_platform_availability(&mut payload);
         payload["apps"] = self.backend.list_apps().unwrap_or_else(|_| json!([]));
         payload["windows"] = self
             .backend
             .list_windows(None)
             .unwrap_or_else(|_| json!([]));
         Ok(payload)
+    }
+
+    /// Platform availability details (Windows elevation/capture state) are
+    /// included only when the backend can answer them.
+    fn add_platform_availability(&self, payload: &mut Value) {
+        if let Some(elevated) = self.backend.elevated() {
+            payload["elevated"] = json!(elevated);
+        }
+        if let Some(capture_available) = self.backend.capture_available() {
+            payload["captureAvailable"] = json!(capture_available);
+        }
     }
 
     fn status_payload(&mut self) -> Result<Value, HelperError> {
@@ -1556,6 +1588,7 @@ mod tests {
         window_titles: Vec<(Option<String>, Option<String>)>,
         ax_tree_targets: Vec<(Option<String>, Option<String>)>,
         pasted: Vec<(String, Option<String>, Option<String>)>,
+        pasted_formats: Vec<String>,
         key_events: Vec<(String, bool, Option<String>, Option<String>)>,
         mouse_moves: Vec<(f64, f64)>,
         mouse_toggles: Vec<(bool, MouseButton)>,
@@ -1565,6 +1598,8 @@ mod tests {
         listed_windows: Vec<Value>,
         directed_clicks: Vec<(Option<String>, Option<String>, f64, f64)>,
         session_locked: bool,
+        elevated: Option<bool>,
+        capture_available: Option<bool>,
     }
 
     impl FakeBackend {
@@ -1594,6 +1629,7 @@ mod tests {
                 window_titles: Vec::new(),
                 ax_tree_targets: Vec::new(),
                 pasted: Vec::new(),
+                pasted_formats: Vec::new(),
                 key_events: Vec::new(),
                 mouse_moves: Vec::new(),
                 mouse_toggles: Vec::new(),
@@ -1603,6 +1639,8 @@ mod tests {
                 listed_windows: Vec::new(),
                 directed_clicks: Vec::new(),
                 session_locked: false,
+                elevated: None,
+                capture_available: None,
             }
         }
     }
@@ -1868,11 +1906,22 @@ mod tests {
             app: Option<&str>,
             window_id: Option<&str>,
         ) -> Result<(), HelperError> {
+            self.paste_window_format(text, app, window_id, "text")
+        }
+
+        fn paste_window_format(
+            &mut self,
+            text: &str,
+            app: Option<&str>,
+            window_id: Option<&str>,
+            format: &str,
+        ) -> Result<(), HelperError> {
             self.pasted.push((
                 text.to_string(),
                 app.map(str::to_string),
                 window_id.map(str::to_string),
             ));
+            self.pasted_formats.push(format.to_string());
             Ok(())
         }
 
@@ -1907,6 +1956,14 @@ mod tests {
 
         fn session_locked(&self) -> bool {
             self.session_locked
+        }
+
+        fn elevated(&self) -> Option<bool> {
+            self.elevated
+        }
+
+        fn capture_available(&self) -> Option<bool> {
+            self.capture_available
         }
 
         fn send_key_event_window(
@@ -2734,9 +2791,45 @@ mod tests {
         // A locked desktop must be reported by both state and capabilities
         // (hard-coding false leaves agents sending input into a lock screen).
         app.backend.session_locked = true;
+        app.backend.elevated = Some(true);
+        app.backend.capture_available = Some(false);
         let locked_state = app.handle_request(&json!({"command": "state"}));
         assert_eq!(locked_state["sessionLocked"], true, "{locked_state}");
+        assert_eq!(locked_state["elevated"], true, "{locked_state}");
+        assert_eq!(locked_state["captureAvailable"], false, "{locked_state}");
         let locked_caps = app.handle_request(&json!({"command": "capabilities"}));
         assert_eq!(locked_caps["sessionLocked"], true, "{locked_caps}");
+        assert_eq!(locked_caps["elevated"], true, "{locked_caps}");
+        assert_eq!(locked_caps["captureAvailable"], false, "{locked_caps}");
+    }
+
+    #[test]
+    fn paste_validates_format_and_forwards_html_to_the_backend() {
+        let mut app = App::new(FakeBackend::new());
+        let html = app.handle_request(&json!({
+            "command": "paste", "text": "<b>hi</b>", "format": "html", "windowId": "42"
+        }));
+        assert_eq!(html["ok"], true, "{html}");
+        assert_eq!(
+            app.backend.pasted.last(),
+            Some(&("<b>hi</b>".to_string(), None, Some("42".to_string())))
+        );
+        assert_eq!(app.backend.pasted_formats, vec!["html"]);
+
+        let plain = app.handle_request(&json!({"command": "paste", "text": "hi"}));
+        assert_eq!(plain["ok"], true, "{plain}");
+        assert_eq!(
+            app.backend.pasted_formats.last().map(String::as_str),
+            Some("text")
+        );
+
+        let bad = app.handle_request(&json!({"command": "paste", "text": "hi", "format": "rtf"}));
+        assert_eq!(bad["ok"], false, "{bad}");
+        assert_eq!(bad["code"], "bad_request", "{bad}");
+        assert_eq!(
+            app.backend.pasted.len(),
+            2,
+            "invalid format must not dispatch a paste"
+        );
     }
 }

@@ -611,20 +611,22 @@ func mouseMovePoint(_ req: [String: Any]) throws -> [String: Any] {
 
 func toggleMouseButton(_ req: [String: Any]) throws -> [String: Any] {
     let down = (req["down"] as? Bool) ?? true
-    let buttonName = (string(req, "button") ?? "left").lowercased()
-    let button: CGMouseButton = buttonName == "right" ? .right : .left
+    let buttonName = (string(req, "button") ?? "left").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    let button: CGMouseButton
+    switch buttonName {
+    case "right": button = .right
+    case "middle": button = .center
+    case "left": button = .left
+    default:
+        throw HelperError(code: "bad_request", message: "toggle_mouse button must be left, right or middle, got \(buttonName)")
+    }
     let point: CGPoint
     if number(req, "x") != nil && number(req, "y") != nil {
         point = try pointForLatestFrame(req)
     } else {
         point = CGEvent(source: nil)?.location ?? .zero
     }
-    let type: CGEventType
-    if button == .right {
-        type = down ? .rightMouseDown : .rightMouseUp
-    } else {
-        type = down ? .leftMouseDown : .leftMouseUp
-    }
+    let type: CGEventType = down ? mouseDownType(button) : mouseUpType(button)
     let src = CGEventSource(stateID: .hidSystemState)
     if let event = CGEvent(mouseEventSource: src, mouseType: type, mouseCursorPosition: point, mouseButton: button) {
         event.post(tap: .cghidEventTap)
@@ -1502,8 +1504,8 @@ func clickAt(_ point: CGPoint, button: CGMouseButton, count: Int) {
     guard let move = CGEvent(mouseEventSource: src, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: button) else { return }
     move.post(tap: .cghidEventTap)
     usleep(60000)
-    let downType: CGEventType = button == .right ? .rightMouseDown : .leftMouseDown
-    let upType: CGEventType = button == .right ? .rightMouseUp : .leftMouseUp
+    let downType: CGEventType = mouseDownType(button)
+    let upType: CGEventType = mouseUpType(button)
     for c in 1...max(1, count) {
         guard let down = CGEvent(mouseEventSource: src, mouseType: downType, mouseCursorPosition: point, mouseButton: button),
               let up = CGEvent(mouseEventSource: src, mouseType: upType, mouseCursorPosition: point, mouseButton: button) else { return }
@@ -2077,7 +2079,20 @@ func handleRequest(_ req: [String: Any]) -> [String: Any] {
             return payload
         case "click", "double_click", "right_click":
             let point = try pointForLatestFrame(req)
-            let button: CGMouseButton = command == "right_click" ? .right : .left
+            let requestedButton: String? = (string(req, "button") ?? string(req, "mouseButton"))?
+                .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let button: CGMouseButton
+            if let requestedButton = requestedButton, !requestedButton.isEmpty {
+                switch requestedButton {
+                case "middle": button = .center
+                case "right": button = .right
+                case "left": button = .left
+                default:
+                    throw HelperError(code: "bad_request", message: "click button must be left, right or middle, got \(requestedButton)")
+                }
+            } else {
+                button = command == "right_click" ? .right : .left
+            }
             let count = command == "double_click" ? 2 : 1
             let mode = inputMode(req)
             if mode != "system", directedInputAvailable(),

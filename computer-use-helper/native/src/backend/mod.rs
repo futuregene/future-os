@@ -600,6 +600,24 @@ pub trait Backend {
         self.paste(text, app)
     }
 
+    /// Paste `text` as plain text (`format == "text"`) or HTML (`"html"`).
+    /// Backends that only implement plain-text paste reject HTML explicitly.
+    fn paste_window_format(
+        &mut self,
+        text: &str,
+        app: Option<&str>,
+        window_id: Option<&str>,
+        format: &str,
+    ) -> Result<(), HelperError> {
+        match format {
+            "text" => self.paste_window(text, app, window_id),
+            other => Err(HelperError::new(
+                "unsupported_action",
+                format!("paste format {other} is not supported by this platform backend"),
+            )),
+        }
+    }
+
     fn mouse_move(&mut self, _x: f64, _y: f64) -> Result<(), HelperError> {
         Err(HelperError::new(
             "unsupported_action",
@@ -618,6 +636,18 @@ pub trait Backend {
     /// platforms/backends that cannot determine it).
     fn session_locked(&self) -> bool {
         false
+    }
+
+    /// Whether the helper process runs with elevated privileges. `None` on
+    /// platforms without an elevation concept.
+    fn elevated(&self) -> Option<bool> {
+        None
+    }
+
+    /// Whether screen capture is currently available. `None` on platforms
+    /// without a platform-specific capture gate.
+    fn capture_available(&self) -> Option<bool> {
+        None
     }
 
     fn send_key_event(
