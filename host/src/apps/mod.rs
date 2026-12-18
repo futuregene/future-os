@@ -38,6 +38,17 @@ pub struct AppsSnapshot {
 /// Everything the list needs: directories, pins, runtime discovery, and the
 /// live service's per-app status when it happens to be running.
 pub fn list() -> AppsSnapshot {
+    // The desktop applies the apps switch from its window; a headless host (and
+    // the phone reading its catalogue over the remote lane) has no window, so
+    // the first read reconciles the disk with the stored switch. Idempotent and
+    // best effort: a setup failure must never hide the catalogue.
+    if let Err(reconcile_error) = setup::reconcile() {
+        tracing::warn!(
+            event = "apps_reconcile_failed",
+            %reconcile_error,
+            "FutureOS: could not reconcile the apps setup files"
+        );
+    }
     let root = manifest::root();
     let state = state::read(&root);
     let mut error = None;

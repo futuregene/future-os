@@ -417,6 +417,21 @@ async fn session(agent: &mut agent::Agent) -> Result<(), AppError> {
     // Built-in skills are installed by the window's post-login onboarding. A
     // server never renders that flow, so it runs the same CLI step itself.
     future_host::runtime::spawn(bootstrap_builtin_skills());
+    // The window runs the Apps setup screen when it opens; a host without a
+    // window reconciles the same files here so the `future-app` skill and the
+    // starter apps exist on a headless machine too (idempotent, and obeys the
+    // stored apps switch).
+    future_host::runtime::spawn(async {
+        match future_host::runtime::run_blocking(future_host::apps::setup::reconcile).await {
+            Ok(Ok(status)) => {
+                if status.skill_changed {
+                    future_host::agent_bridge::refresh_skills().await;
+                }
+            }
+            Ok(Err(error)) => console::eprintln!("FutureOS: apps setup did not complete: {error}"),
+            Err(error) => console::eprintln!("FutureOS: apps setup did not complete: {error}"),
+        }
+    });
     // Same background projections, approvals and persistence paths as Desktop.
     // Headless has no active-thread UI hint, so its compatibility monitor
     // observes only sessions the Agent reports as actively streaming.

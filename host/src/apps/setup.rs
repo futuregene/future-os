@@ -46,6 +46,19 @@ pub fn status(enabled: bool) -> AppsSetupStatus {
     }
 }
 
+/// Apply the switch as it is stored in the app settings. Entry points without
+/// the desktop window — the headless host and a phone reading the catalogue —
+/// never call `apps_apply_enabled`, so this is how they put the `future-app`
+/// skill and the starter apps on disk (or remove the skill when the user turned
+/// apps off). Unreadable settings fall back to the document's default (on).
+/// Idempotent in both directions: existing app directories are never touched.
+pub fn reconcile() -> Result<AppsSetupStatus, String> {
+    let enabled = crate::store::get_app_settings()
+        .map(|settings| settings.apps_enabled)
+        .unwrap_or(true);
+    apply_enabled(enabled)
+}
+
 /// Apply the switch. Enabling installs the skill (when missing or changed) and
 /// any starter app whose directory does not exist yet; disabling stops the
 /// app service and uninstalls the skill. Both directions are idempotent.
