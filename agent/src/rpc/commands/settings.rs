@@ -18,6 +18,92 @@ fn windows_probe_unavailable() -> serde_json::Value {
     serde_json::json!({"available": false, "code": "serialization_failed"})
 }
 
+const COMPUTER_USE_STATUS: &str = "get_computer_use_status";
+
+pub(crate) fn handle_get_computer_use_status(id: &str) -> String {
+    // Reading a disabled switch must never spawn the helper or touch OS
+    // permissions. Only an enabled switch probes the live helper.
+    let value = if crate::computer_use::settings_enabled() {
+        crate::computer_use::status_json()
+    } else {
+        crate::computer_use::passive_status_json()
+    };
+    RpcResponse::ok(id, COMPUTER_USE_STATUS, value)
+}
+
+pub(crate) fn handle_set_computer_use_enabled(cmd: &RpcCommand, id: &str) -> String {
+    let settings_path = std::path::PathBuf::from(crate::models::settings_path());
+    let mut settings = match crate::config::load_settings(&settings_path) {
+        Ok(settings) => settings,
+        Err(error) => {
+            return RpcResponse::build_fail(
+                id,
+                "set_computer_use_enabled",
+                &format!("failed to load settings: {error}"),
+            )
+        }
+    };
+    settings.computer_use = Some(crate::config::ComputerUseSettings {
+        enabled: cmd.enabled,
+    });
+    if let Err(error) = settings.save(&settings_path) {
+        return RpcResponse::build_fail(
+            id,
+            "set_computer_use_enabled",
+            &format!("failed to save settings: {error}"),
+        );
+    }
+    let value = if cmd.enabled {
+        crate::computer_use::status_json()
+    } else {
+        crate::computer_use::passive_status_json()
+    };
+    RpcResponse::ok(id, "set_computer_use_enabled", value)
+}
+
+pub(crate) fn handle_request_computer_use_permissions(id: &str) -> String {
+    if !crate::computer_use::settings_enabled() {
+        return RpcResponse::build_fail(
+            id,
+            "request_computer_use_permissions",
+            "Computer Use is turned off; enable it before requesting system permissions.",
+        );
+    }
+    if let Err(error) =
+        crate::computer_use::request(&serde_json::json!({"command": "request_permissions"}))
+    {
+        return RpcResponse::build_fail(id, "request_computer_use_permissions", &error.to_string());
+    }
+    RpcResponse::ok(
+        id,
+        "request_computer_use_permissions",
+        crate::computer_use::status_json(),
+    )
+}
+
+pub(crate) fn handle_open_computer_use_settings(cmd: &RpcCommand, id: &str) -> String {
+    if !crate::computer_use::settings_enabled() {
+        return RpcResponse::build_fail(
+            id,
+            "open_computer_use_settings",
+            "Computer Use is turned off; enable it before opening its system permission settings.",
+        );
+    }
+    let pane = match cmd.mode.trim() {
+        "accessibility" => "accessibility",
+        _ => "screen_recording",
+    };
+    match crate::computer_use::call(&serde_json::json!({"command": "open_settings", "pane": pane}))
+    {
+        Ok(_) => RpcResponse::ok(
+            id,
+            "open_computer_use_settings",
+            serde_json::json!({"pane": pane}),
+        ),
+        Err(error) => RpcResponse::build_fail(id, "open_computer_use_settings", &error.to_string()),
+    }
+}
+
 pub(crate) fn handle_probe_sandbox(id: &str) -> String {
     match crate::sandbox::platform_sandbox_probe_product() {
         Ok(result) => RpcResponse::ok(

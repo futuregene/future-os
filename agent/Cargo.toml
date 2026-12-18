@@ -42,6 +42,7 @@ futures.workspace = true
 futures-util.workspace = true
 tokio-stream = { workspace = true, features = ["sync"] }
 anyhow.workspace = true
+boa_engine = { version = "0.22", default-features = false, features = ["annex-b"] }
 thiserror.workspace = true
 clap = { version = "4", features = ["derive", "env"] }
 dirs = "7"

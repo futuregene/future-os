@@ -481,7 +481,9 @@ impl Loop {
         // single-call delivery semantics. Computer Use calls also force the
         // sequential path: desktop actions share one mouse/keyboard and one
         // latest-screenshot coordinate frame, so a batch must execute in order.
-        let has_computer_call = tool_calls.iter().any(|tc| tc.function.name == "computer");
+        let has_computer_call = tool_calls
+            .iter()
+            .any(|tc| crate::computer_use::is_tool_name(&tc.function.name));
         if has_computer_call {
             // Drop the previous frame before this batch runs. If every action
             // is denied or fails before capturing, the model must not receive
@@ -912,7 +914,7 @@ impl Loop {
             if tool.def.function.name == tool_name {
                 let handler_call = (tool.handler)(effective_args.clone());
                 let call = async {
-                    if tool_name == "computer" {
+                    if crate::computer_use::is_tool_name(&tool_name) {
                         crate::tools::computer::with_observation_slot(
                             cua_slot.unwrap_or_default(),
                             handler_call,

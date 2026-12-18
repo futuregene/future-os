@@ -4,7 +4,7 @@ import type { AgentModelOption } from "../../integrations/agent/agentClient";
 import type { AppSettings } from "../../integrations/storage/appSettings";
 import type { AppsSetupView } from "./AppsPage";
 import type { SettingsEntry } from "./settingsIndex";
-import { Boxes, FlaskConical, HardDrive, Info, Keyboard, MessageSquareText, Palette, PanelsTopLeft, Puzzle, RefreshCw, RotateCcw, ShieldCheck, Sparkles, UserRound, UserRoundGroup } from "lucide-react";
+import { Boxes, FlaskConical, HardDrive, Info, Keyboard, MessageSquareText, MousePointer2, Palette, PanelsTopLeft, Puzzle, RefreshCw, RotateCcw, ShieldCheck, Sparkles, UserRound, UserRoundGroup } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Overlay } from "../../components/ui/Overlay";
@@ -16,6 +16,7 @@ import { AccountPage } from "./AccountPage";
 import { AppearancePage } from "./AppearancePage";
 import { AppsPage } from "./AppsPage";
 import { CommunityEditionSection } from "./CommunityEditionSection";
+import { ComputerUsePage } from "./ComputerUsePage";
 import { EnvironmentPage } from "./EnvironmentPage";
 import { FusionSettingsPage } from "./FusionSettingsPage";
 import { ModelsPage } from "./ModelsPage";
@@ -30,7 +31,7 @@ import { StoragePage } from "./StoragePage";
 import { useUnsavedGuardHost } from "./unsavedGuard";
 import { UpdatePage } from "./UpdatePage";
 
-export type SettingsTab = "appearance" | "shortcuts" | "permission" | "reply" | "storage" | "providers" | "models" | "fusion" | "skills" | "apps" | "account" | "update" | "about" | "reset" | "environment";
+export type SettingsTab = "appearance" | "shortcuts" | "permission" | "reply" | "storage" | "providers" | "models" | "fusion" | "skills" | "apps" | "computerUse" | "account" | "update" | "about" | "reset" | "environment";
 
 // `devOnly` items are only shown on non-release builds.
 const NAV_GROUPS = [
@@ -55,6 +56,7 @@ const NAV_GROUPS = [
       { icon: Sparkles, labelKey: "dialog.tabs.models", value: "models" as const },
       { icon: Puzzle, labelKey: "dialog.tabs.skills", value: "skills" as const },
       { icon: PanelsTopLeft, labelKey: "dialog.tabs.apps", value: "apps" as const },
+      { icon: MousePointer2, labelKey: "dialog.tabs.computerUse", value: "computerUse" as const },
       { icon: UserRoundGroup, labelKey: "dialog.tabs.fusion", value: "fusion" as const },
     ],
     labelKey: "dialog.nav.models",
@@ -87,6 +89,7 @@ const TAB_TITLE_KEYS: Record<SettingsTab, string> = {
   providers: "dialog.tabs.providers",
   skills: "dialog.tabs.skills",
   apps: "dialog.tabs.apps",
+  computerUse: "dialog.tabs.computerUse",
   environment: "dialog.tabs.environment",
   reset: "dialog.tabs.reset",
   account: "dialog.tabs.account",
@@ -372,6 +375,7 @@ export function SettingsDialog({
                   />
                 )
               : null}
+            {tab === "computerUse" ? <ComputerUsePage /> : null}
             {tab === "fusion" ? <FusionSettingsPage guard={guard.api} /> : null}
             {tab === "shortcuts" ? <ShortcutsPage /> : null}
             {tab === "account"

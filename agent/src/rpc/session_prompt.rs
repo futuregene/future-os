@@ -1639,10 +1639,10 @@ impl ServerSession {
                     }
                 });
             }
-            if tool_name == "computer" {
+            if crate::computer_use::is_tool_name(tool_name) {
                 // Belt-and-suspenders for old callers or replayed tool calls:
-                // the hidden build never exposes `computer`, and even a direct
-                // call must fail before touching the helper or asking consent.
+                // a direct call must fail before touching the helper or asking
+                // consent when the feature is switched off.
                 if !crate::computer_use::settings_enabled() {
                     return Some(crate::types::ToolCallResult {
                         result: "Computer Use is unavailable in this build.".to_string(),
@@ -1654,8 +1654,12 @@ impl ServerSession {
                     .and_then(serde_json::Value::as_str)
                     .unwrap_or("")
                     .to_ascii_lowercase();
-                // Observation and waiting have no side effect on an app.
-                if matches!(action.as_str(), "screenshot" | "zoom" | "wait") {
+                // Observation and waiting on the `computer` tool have no side
+                // effect on an app. `computer_run_code` can mutate at any step,
+                // so it always goes through the app permission/consent gate.
+                if tool_name == crate::computer_use::TOOL_NAME
+                    && matches!(action.as_str(), "screenshot" | "zoom" | "wait")
+                {
                     return None;
                 }
                 if permission_level == "none" {
@@ -2536,7 +2540,10 @@ impl ServerSession {
                     loop_
                         .tools
                         .iter()
-                        .filter(|tool| tool.def.function.name != "computer" || cua_enabled)
+                        .filter(|tool| {
+                            !crate::computer_use::is_tool_name(&tool.def.function.name)
+                                || cua_enabled
+                        })
                         .cloned()
                         .collect()
                 })
@@ -2558,13 +2565,15 @@ impl ServerSession {
             let cua_enabled = crate::computer_use::settings_enabled()
                 && current
                     .iter()
-                    .any(|tool| tool.def.function.name == "computer")
+                    .any(|tool| crate::computer_use::is_tool_name(&tool.def.function.name))
                 && effective_default
                     .iter()
-                    .any(|tool| tool.def.function.name == "computer");
+                    .any(|tool| crate::computer_use::is_tool_name(&tool.def.function.name));
             current
                 .iter()
-                .filter(|tool| tool.def.function.name != "computer" || cua_enabled)
+                .filter(|tool| {
+                    !crate::computer_use::is_tool_name(&tool.def.function.name) || cua_enabled
+                })
                 .cloned()
                 .collect()
         } else {

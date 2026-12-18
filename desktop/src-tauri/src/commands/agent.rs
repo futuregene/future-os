@@ -51,6 +51,28 @@ pub async fn probe_windows_sandbox(
 }
 
 #[tauri::command]
+pub async fn get_computer_use_status() -> Result<serde_json::Value, crate::AppError> {
+    agent_bridge::get_computer_use_status().await
+}
+
+#[tauri::command]
+pub async fn set_computer_use_enabled(enabled: bool) -> Result<serde_json::Value, crate::AppError> {
+    agent_bridge::set_computer_use_enabled(enabled).await
+}
+
+#[tauri::command]
+pub async fn request_computer_use_permissions() -> Result<serde_json::Value, crate::AppError> {
+    agent_bridge::request_computer_use_permissions().await
+}
+
+#[tauri::command]
+pub async fn open_computer_use_settings(
+    pane: String,
+) -> Result<serde_json::Value, crate::AppError> {
+    agent_bridge::open_computer_use_settings(pane).await
+}
+
+#[tauri::command]
 pub async fn reset_windows_sandbox() -> Result<usize, crate::AppError> {
     agent_bridge::reset_windows_sandbox().await
 }

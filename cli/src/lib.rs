@@ -164,6 +164,15 @@ pub async fn dispatch(args: &[String], out: &Output) -> i32 {
         }
     }
 
+    // `future computer-use` — helper install, permissions and diagnostics.
+    if group == Some("computer-use") {
+        return catch(
+            out,
+            commands::computer_use::computer_use(command, rest, out),
+        )
+        .await;
+    }
+
     // if (group === "desktop") — the desktop app's own settings document.
     if group == Some("desktop") {
         return catch(out, async {
@@ -506,6 +515,7 @@ fn help_page(group: &str, command: Option<&str>) -> Option<&'static str> {
         ("task", _) => Some(help::TASK_HELP),
         ("mcp", _) => Some(help::MCP_GROUP_HELP),
         ("workspace", _) => Some(help::WORKSPACE_HELP),
+        ("computer-use", _) => Some(commands::computer_use::HELP),
         ("data", _) => Some(commands::data::HELP),
         ("fusion", _) => Some(commands::fusion::HELP),
         ("logs", _) => Some(commands::logs::HELP),

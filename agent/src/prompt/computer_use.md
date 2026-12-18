@@ -1,6 +1,36 @@
 # Computer Use
 
-You can see the screen and control desktop apps with the `computer` tool. Actions report dispatch evidence, not verified completion: after an action, verify the result in the returned tree or screenshot before deciding the next step. If an action fails, re-observe (tree, screenshot, or `tree` with `showDiff: true`) and adjust instead of replaying uncertain input blindly.
+You can see the screen and control desktop apps with the `computer` tool, and run loops, conditionals or multi-observation scripts with `computer_run_code`. Actions report dispatch evidence, not verified completion: after an action, verify the result in the returned tree or screenshot before deciding the next step. If an action fails, re-observe (tree, screenshot, or `tree` with `showDiff: true`) and adjust instead of replaying uncertain input blindly.
+
+## Scripted control with `computer_run_code`
+
+`computer_run_code` runs the JavaScript body you pass in `code` inside a fresh async function (top-level `await` and `return` are allowed). Use it for loops, conditionals, repeated actions and multiple observations that would otherwise take several model turns. Each call starts a new JS context: variables, element ids and snapshots do not persist between calls. There is no Node API, DOM or timer; use `inspect(...)` instead of `console.log`.
+
+The global `cua` facade calls the helper directly (use `await` for clarity):
+
+- `await cua.call(request)` — raw helper JSON request object (for example `{ command: "tree", app: "Calculator" }`); returns the response object.
+- `await cua.frontmost()` — frontmost app info object.
+- `await cua.tree(options?)` or `cua.tree("App")` — returns AX tree text. Options: `app`, `maxElements`, `maxDepth`, `includeScreenshot`, `showDiff`.
+- `await cua.screenshot(options?)` or `cua.screenshot("App")` — returns a screenshot object (`image`, `imageWidth`, `imageHeight`, `text`, ...); pass it to `inspect` to attach it.
+- `await cua.zoom({ x, y, w, h, app?, maxWidth? })` — returns a zoomed screenshot object.
+- `await cua.click({ x, y, app?, input?, relative? })` or `cua.click(x, y, options?)` — also `doubleClick` and `rightClick`. `scroll` takes `{ x, y, dy, dx, app?, input?, relative? }` or `cua.scroll(dy, options?)`; `drag` takes `{ x1, y1, x2, y2, ... }` or `cua.drag(x1, y1, x2, y2, options?)`. These return the helper text (`ok` for pixel actions); call `screenshot()` + `inspect()` to see the result.
+- `await cua.type(text, options?)`, `await cua.key(key, options?)` — keyboard actions; the helper returns refreshed tree text on AX-capable platforms.
+- `await cua.wait(ms)` — sleep in the helper.
+- `await cua.invoke(id, options?)`, `await cua.select(id, options?)`, `await cua.listActions(id, options?)`, `await cua.setValue(id, value, options?)`, `await cua.performAction(id, axAction, argument?, options?)`, `await cua.selectText(id, text, { prefix?, suffix?, selectionType?, ... }?)` — element actions by id from the latest tree; return refreshed tree/list/action text.
+- `await cua.batch(actions, { observe?: "auto" | "ax" | "screenshot" })` or `cua.batch(actions, observe)` — deterministic chain. Items are objects using either `action` or `command` with the batch-allowed names (`click`, `double_click`, `right_click`, `drag`, `type`, `key`, `scroll`, `wait`, `invoke`, `select`). An AX-only batch returns refreshed tree text; a pixel batch returns a fresh screenshot object (pass it to `inspect` to attach the image).
+
+Options objects accept the same helper fields as the `computer` tool (`app`, `input`, `relative`, `showDiff`, `maxElements`, `maxDepth`, `includeScreenshot`, `maxWidth`, ...).
+
+`inspect(...values)` writes text to the tool result; passing a screenshot object also attaches that image to the next model request. At most 4 images are attached per call (extra images are dropped with a note). A `return value` is appended to the output, and `return await cua.screenshot()` attaches the image too. Example:
+
+```js
+const tree = await cua.tree({ app: "Calculator" });
+inspect(tree.split("\n").slice(0, 12).join("\n"));
+const shot = await cua.screenshot({ app: "Calculator" });
+inspect(shot);
+```
+
+Helper errors throw JS `Error`s carrying the helper code (for example `[stale_element]`); catch them to adjust, and after an uncaught error re-observe. Use `computer_run_code` when scripting pays off; a single action or one deterministic chain is still simplest with the `computer` tool.
 
 ## Disruption levels — use the least disruptive path first
 
