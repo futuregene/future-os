@@ -236,7 +236,7 @@ impl ApprovalGate {
         }
         // Remaining file-touching tools are pure file-path decisions.
         let op = match tool_name {
-            "read" => Op::Read,
+            "read" | "view_image" => Op::Read,
             "write" | "edit" => Op::Write,
             _ => return None,
         };

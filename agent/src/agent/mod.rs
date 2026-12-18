@@ -94,6 +94,9 @@ pub struct StreamContext {
     /// they are attached to the next model request as a synthetic multimodal
     /// user message and never written into the session journal.
     pub cua_observation: Arc<crate::computer_use::ObservationSlot>,
+    /// Images produced by `view_image` for the next model request only,
+    /// keyed by tool call id and never written into the session journal.
+    pub view_image: Arc<crate::tools::view_image::ImageSlot>,
     /// Session-scoped persistent JS runtime for `computer_run_code`.
     pub cua_program: Arc<crate::computer_use::program::ProgramSession>,
 }
@@ -144,7 +147,7 @@ fn tool_call_resources(
     prepare: Option<&PrepareToolCall>,
 ) -> Vec<ToolResourceAccess> {
     let name = tc.function.name.as_str();
-    if !matches!(name, "read" | "write" | "edit") {
+    if !matches!(name, "read" | "view_image" | "write" | "edit") {
         return Vec::new();
     }
     let normalized = match &tc.function.arguments {
@@ -172,7 +175,7 @@ fn tool_call_resources(
     let key = crate::sandbox::paths::canonicalize_lenient(&absolute)
         .to_string_lossy()
         .to_lowercase();
-    if name == "read" {
+    if matches!(name, "read" | "view_image") {
         vec![ToolResourceAccess::ReadPath(key)]
     } else {
         vec![ToolResourceAccess::WritePath(key)]
@@ -492,6 +495,9 @@ impl Loop {
             // a stale screenshot that looks like the action succeeded.
             ctx.cua_observation.clear();
         }
+        // Viewed images serve only the request immediately following their
+        // call; a newer tool batch replaces them.
+        ctx.view_image.clear();
         if self.parallel_tools && tool_calls.len() > 1 && !has_computer_call {
             self.execute_tools_parallel(turn, tool_calls, messages, on_event, ctx)
                 .await
@@ -912,11 +918,19 @@ impl Loop {
             tool_name
         ));
         let cua_context = ctx.map(|c| (c.cua_observation.clone(), c.cua_program.clone()));
+        let view_image_slot = ctx.map(|c| c.view_image.clone());
         for tool in tools {
             if tool.def.function.name == tool_name {
                 let handler_call = (tool.handler)(effective_args.clone());
                 let call = async {
-                    if crate::computer_use::is_tool_name(&tool_name) {
+                    if crate::tools::view_image::is_tool_name(&tool_name) {
+                        match view_image_slot.clone() {
+                            Some(slot) => {
+                                crate::tools::view_image::with_image_slot(slot, handler_call).await
+                            }
+                            None => handler_call.await,
+                        }
+                    } else if crate::computer_use::is_tool_name(&tool_name) {
                         let (slot, program) = cua_context.clone().unwrap_or_default();
                         crate::tools::computer::with_computer_context(slot, program, handler_call)
                             .await

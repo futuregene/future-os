@@ -1414,7 +1414,7 @@ impl ServerSession {
         self.approval_gate.invalidate();
         self.tools_customized = true;
         let cua_enabled = crate::computer_use::settings_enabled();
-        let all_tools = crate::tools::all_tools_with(cua_enabled);
+        let all_tools = crate::tools::all_tools_for(cua_enabled, true);
         let selected: Vec<_> = all_tools
             .into_iter()
             .filter(|t| tool_names.contains(&t.def.function.name))

@@ -122,6 +122,25 @@ fn test_path(name: &str) -> PathBuf {
     crate::test_support::unique_temp_path(&format!("session-{name}"))
 }
 
+#[test]
+fn view_image_tool_is_only_offered_to_vision_models() {
+    let provider = ScriptedProvider::new(vec![]);
+    let fixture = run_fixture(provider, "view-image-gate");
+    let names = |tools: Vec<crate::types::AgentTool>| {
+        tools
+            .into_iter()
+            .map(|tool| tool.def.function.name)
+            .collect::<Vec<_>>()
+    };
+    let text_only = names(fixture.session.effective_run_tools(false));
+    let vision = names(fixture.session.effective_run_tools(true));
+    assert!(
+        !text_only.iter().any(|name| name == "view_image"),
+        "{text_only:?}"
+    );
+    assert!(vision.iter().any(|name| name == "view_image"), "{vision:?}");
+}
+
 #[tokio::test]
 async fn loop_workspace_scope_blocks_unapproved_absolute_write_from_model_tool_call() {
     let workspace = test_path("workspace");
