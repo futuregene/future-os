@@ -1,18 +1,29 @@
-//! One-shot JavaScript runtime for `computer_run_code`.
+//! Persistent JavaScript runtime for `computer_run_code`.
 //!
-//! Each call creates a fresh Boa context, exposes a small `cua` facade over
-//! the Computer Use helper and a global `inspect(...)` function, and evaluates
-//! the model's code as the body of an async function (top-level `await` and
-//! `return` work). Nothing persists between calls: ids, snapshots and JS
-//! variables are all recomputed from the helper's latest state.
+//! Each session owns a worker thread with one Boa `Context`, so top-level
+//! bindings, functions and app/window handles survive across calls. The runtime
+//! exposes a `cua` facade over the Computer Use helper (including DSH-style app
+//! and window objects), timers, `console`, `process` and a tiny `require` for
+//! `fs` / `path` / `os`.
 
 use anyhow::{anyhow, Result};
-use boa_engine::object::builtins::JsPromise;
-use boa_engine::object::ObjectInitializer;
-use boa_engine::property::Attribute;
+use boa_engine::ast::declaration::{Binding, VariableList};
+use boa_engine::ast::pattern::{ArrayPatternElement, ObjectPatternElement, Pattern};
+use boa_engine::ast::{Declaration, Statement, StatementListItem};
+use boa_engine::interner::ToIndentedString;
+use boa_engine::object::builtins::{JsArray, JsPromise};
+use boa_engine::object::{JsObject, ObjectInitializer};
+use boa_engine::parser::Parser;
+use boa_engine::property::{Attribute, PropertyDescriptor};
 use boa_engine::{js_string, Context, JsNativeError, JsResult, JsValue, NativeFunction, Source};
+use regex::Regex;
 use serde_json::{json, Map, Value};
 use std::cell::RefCell;
+use std::path::Path;
+use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 /// Screenshots attached from one program call. Kept small so a loop that
 /// inspects every frame cannot blow up the next model request.
@@ -24,17 +35,21 @@ const MAX_OUTPUT_CHARS: usize = 12_000;
 /// Guard against accidental infinite loops inside a one-shot program.
 const MAX_LOOP_ITERATIONS: u64 = 5_000_000;
 
+/// Maximum wall-clock time a single call may spend waiting on JS timers.
+const MAX_TIMER_WAIT: Duration = Duration::from_secs(30);
+
 #[derive(Debug, Clone)]
 pub struct ProgramResult {
     pub text: String,
     pub images: Vec<String>,
 }
 
-type HelperCall = Box<dyn Fn(&Value) -> Result<Value>>;
+pub type HelperCall = Arc<dyn Fn(&Value) -> Result<Value> + Send + Sync>;
 
 struct ProgramEnv {
     call: HelperCall,
     output: RefCell<ProgramOutput>,
+    timers: RefCell<TimerState>,
 }
 
 #[derive(Default)]
@@ -89,83 +104,464 @@ impl ProgramOutput {
     }
 }
 
-/// Execute a one-shot program against the live Computer Use helper.
+#[derive(Default)]
+struct TimerState {
+    next_id: u64,
+    entries: Vec<TimerEntry>,
+}
+
+struct TimerEntry {
+    id: u64,
+    due: Instant,
+    interval: Option<Duration>,
+}
+
+impl TimerState {
+    fn next_due(&self) -> Option<Instant> {
+        self.entries.iter().map(|entry| entry.due).min()
+    }
+
+    fn remove(&mut self, id: u64) -> bool {
+        let before = self.entries.len();
+        self.entries.retain(|entry| entry.id != id);
+        self.entries.len() != before
+    }
+}
+
+/// Persistent JS runtime owned by one agent session. Calls are serialized by
+/// the worker thread; a new session starts with fresh globals.
+pub struct ProgramSession {
+    inner: Mutex<Option<Worker>>,
+    call: HelperCall,
+}
+
+struct Worker {
+    tx: Sender<WorkerCommand>,
+    _join: Option<JoinHandle<()>>,
+}
+
+struct WorkerCommand {
+    code: String,
+    reply: Sender<Result<ProgramResult>>,
+}
+
+impl Default for ProgramSession {
+    fn default() -> Self {
+        Self::new(Arc::new(crate::computer_use::call))
+    }
+}
+
+impl ProgramSession {
+    pub fn new(call: HelperCall) -> Self {
+        Self {
+            inner: Mutex::new(None),
+            call,
+        }
+    }
+
+    /// Run one program on this session's persistent JS context.
+    pub fn run(&self, code: &str) -> Result<ProgramResult> {
+        for _ in 0..2 {
+            let tx = {
+                let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                if guard.is_none() {
+                    *guard = Some(Worker::spawn(self.call.clone())?);
+                }
+                guard.as_ref().expect("worker initialized").tx.clone()
+            };
+            let (reply_tx, reply_rx) = mpsc::channel();
+            if tx
+                .send(WorkerCommand {
+                    code: code.to_string(),
+                    reply: reply_tx,
+                })
+                .is_err()
+            {
+                // The worker died between calls; drop it and start a new one.
+                *self.inner.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                continue;
+            }
+            return reply_rx
+                .recv()
+                .map_err(|_| anyhow!("computer_run_code worker exited unexpectedly"))?;
+        }
+        Err(anyhow!("computer_run_code worker could not be started"))
+    }
+}
+
+impl Drop for ProgramSession {
+    fn drop(&mut self) {
+        if let Some(worker) = self.inner.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            drop(worker.tx);
+        }
+    }
+}
+
+impl Worker {
+    fn spawn(call: HelperCall) -> Result<Self> {
+        let (tx, rx) = mpsc::channel::<WorkerCommand>();
+        let join = std::thread::Builder::new()
+            .name("future-cua-program".to_string())
+            .spawn(move || {
+                let mut runtime = Runtime::new(call);
+                while let Ok(command) = rx.recv() {
+                    let result = match runtime.as_mut() {
+                        Ok(runtime) => runtime.execute(&command.code),
+                        Err(error) => Err(anyhow!("JS runtime setup failed: {error}")),
+                    };
+                    let _ = command.reply.send(result);
+                }
+            })
+            .map_err(|error| anyhow!("could not start computer_run_code worker: {error}"))?;
+        Ok(Self {
+            tx,
+            _join: Some(join),
+        })
+    }
+}
+
+/// One-shot convenience used by tests and standalone callers.
 pub fn run(code: &str) -> Result<ProgramResult> {
-    execute_with(code, crate::computer_use::call)
+    let call: HelperCall = Arc::new(crate::computer_use::call);
+    execute_with(code, call)
 }
 
-fn execute_with<F>(code: &str, call: F) -> Result<ProgramResult>
-where
-    F: Fn(&Value) -> Result<Value> + 'static,
-{
-    let mut context = Context::default();
-    context
-        .runtime_limits_mut()
-        .set_loop_iteration_limit(MAX_LOOP_ITERATIONS);
-    context.insert_data(ProgramEnv {
-        call: Box::new(call),
-        output: RefCell::new(ProgramOutput::default()),
-    });
-    install_globals(&mut context).map_err(|error| anyhow!("JS runtime setup failed: {error}"))?;
+fn execute_with(code: &str, call: HelperCall) -> Result<ProgramResult> {
+    let mut runtime = Runtime::new(call)?;
+    runtime.execute(code)
+}
 
-    let source = format!("(async () => {{\n{code}\n}})()");
-    let value = context
-        .eval(Source::from_bytes(source.as_bytes()))
-        .map_err(|error| anyhow!("JavaScript error: {error}"))?;
-    let object = value
-        .as_object()
-        .ok_or_else(|| anyhow!("JavaScript program did not return a Promise"))?;
-    let promise = JsPromise::from_object(object)
-        .map_err(|error| anyhow!("JavaScript program did not return a Promise: {error}"))?;
-    context
-        .run_jobs()
-        .map_err(|error| anyhow!("JavaScript error: {error}"))?;
+struct Runtime {
+    context: Context,
+}
 
-    let returned = match promise.state() {
-        boa_engine::builtins::promise::PromiseState::Fulfilled(value) => value,
-        boa_engine::builtins::promise::PromiseState::Rejected(reason) => {
-            let (text, _) = inspect_value(&reason, &mut context)
+impl Runtime {
+    fn new(call: HelperCall) -> Result<Self> {
+        let mut context = Context::default();
+        context
+            .runtime_limits_mut()
+            .set_loop_iteration_limit(MAX_LOOP_ITERATIONS);
+        context.insert_data(ProgramEnv {
+            call,
+            output: RefCell::new(ProgramOutput::default()),
+            timers: RefCell::new(TimerState::default()),
+        });
+        install_globals(&mut context)
+            .map_err(|error| anyhow!("JS runtime setup failed: {error}"))?;
+        context
+            .eval(Source::from_bytes(BOOTSTRAP_JS.as_bytes()))
+            .map_err(|error| anyhow!("JS runtime bootstrap failed: {error}"))?;
+        Ok(Self { context })
+    }
+
+    fn execute(&mut self, code: &str) -> Result<ProgramResult> {
+        {
+            let env = self
+                .context
+                .get_data::<ProgramEnv>()
+                .ok_or_else(|| anyhow!("JS runtime state disappeared"))?;
+            *env.output.borrow_mut() = ProgramOutput::default();
+            *env.timers.borrow_mut() = TimerState::default();
+        }
+        // Reset the callback registry while keeping the persistent globals.
+        self.context
+            .eval(Source::from_bytes("globalThis.__cua_timers = {};"))
+            .map_err(|error| anyhow!("JS runtime setup failed: {error}"))?;
+
+        let body = prepare_body(code, &mut self.context)?;
+        let source = format!("(async () => {{\n{body}\n}})()");
+        let value = self
+            .context
+            .eval(Source::from_bytes(source.as_bytes()))
+            .map_err(|error| anyhow!("JavaScript error: {error}"))?;
+        let object = value
+            .as_object()
+            .ok_or_else(|| anyhow!("JavaScript program did not return a Promise"))?;
+        let promise = JsPromise::from_object(object)
+            .map_err(|error| anyhow!("JavaScript program did not return a Promise: {error}"))?;
+
+        let started = Instant::now();
+        let mut rounds = 0usize;
+        loop {
+            self.context
+                .run_jobs()
                 .map_err(|error| anyhow!("JavaScript error: {error}"))?;
-            return Err(anyhow!("{text}"));
+            if !matches!(
+                promise.state(),
+                boa_engine::builtins::promise::PromiseState::Pending
+            ) {
+                break;
+            }
+            let next_due = self
+                .context
+                .get_data::<ProgramEnv>()
+                .ok_or_else(|| anyhow!("JS runtime state disappeared"))?
+                .timers
+                .borrow()
+                .next_due();
+            let Some(next_due) = next_due else {
+                break;
+            };
+            if started.elapsed() >= MAX_TIMER_WAIT {
+                return Err(anyhow!(
+                    "JavaScript timers did not let the program finish within {}s",
+                    MAX_TIMER_WAIT.as_secs()
+                ));
+            }
+            let now = Instant::now();
+            if next_due > now {
+                let wait = next_due
+                    .duration_since(now)
+                    .min(Duration::from_millis(100))
+                    .min(MAX_TIMER_WAIT.saturating_sub(started.elapsed()));
+                std::thread::sleep(wait);
+                continue;
+            }
+            fire_due_timers(&mut self.context, Instant::now())
+                .map_err(|error| anyhow!("JavaScript error: {error}"))?;
+            rounds += 1;
+            if rounds > 100_000 {
+                return Err(anyhow!("JavaScript timer loop did not settle"));
+            }
         }
-        boa_engine::builtins::promise::PromiseState::Pending => {
-            return Err(anyhow!(
-                "JavaScript program left an unawaited Promise pending; await it or return"
-            ));
-        }
-    };
 
-    let mut output = {
-        let env = context
-            .get_data::<ProgramEnv>()
-            .ok_or_else(|| anyhow!("JS runtime state disappeared"))?;
-        let current = env.output.borrow();
-        ProgramOutput {
-            lines: current.lines.clone(),
-            chars: current.chars,
-            truncated: current.truncated,
-            images: current.images.clone(),
-            images_truncated: current.images_truncated,
+        let returned = match promise.state() {
+            boa_engine::builtins::promise::PromiseState::Fulfilled(value) => value,
+            boa_engine::builtins::promise::PromiseState::Rejected(reason) => {
+                let (text, _) = inspect_value(&reason, &mut self.context)
+                    .map_err(|error| anyhow!("JavaScript error: {error}"))?;
+                return Err(anyhow!("{text}"));
+            }
+            boa_engine::builtins::promise::PromiseState::Pending => {
+                return Err(anyhow!(
+                    "JavaScript program left an unawaited Promise pending; await it or return"
+                ));
+            }
+        };
+
+        let mut output = {
+            let env = self
+                .context
+                .get_data::<ProgramEnv>()
+                .ok_or_else(|| anyhow!("JS runtime state disappeared"))?;
+            let current = env.output.borrow();
+            ProgramOutput {
+                lines: current.lines.clone(),
+                chars: current.chars,
+                truncated: current.truncated,
+                images: current.images.clone(),
+                images_truncated: current.images_truncated,
+            }
+        };
+        if !returned.is_undefined() && !returned.is_null() {
+            let (line, image) = inspect_value(&returned, &mut self.context)
+                .map_err(|error| anyhow!("JavaScript result could not be rendered: {error}"))?;
+            output.push(line);
+            if let Some(image) = image {
+                output.push_image(image);
+            }
         }
-    };
-    // Append a returned value (or screenshot object) after inspected lines.
-    if !returned.is_undefined() && !returned.is_null() {
-        let (line, image) = inspect_value(&returned, &mut context)
-            .map_err(|error| anyhow!("JavaScript result could not be rendered: {error}"))?;
-        output.push(line);
-        if let Some(image) = image {
-            output.push_image(image);
+        let mut text = output.finish_text();
+        if text.trim().is_empty() {
+            text = "Program completed with no inspected output.".to_string();
         }
+        Ok(ProgramResult {
+            text,
+            images: output.images,
+        })
     }
-    let mut text = output.finish_text();
-    if text.trim().is_empty() {
-        text = "Program completed with no inspected output.".to_string();
-    }
-    Ok(ProgramResult {
-        text,
-        images: output.images,
-    })
 }
+
+/// Rewrite top-level declarations so bindings assigned in this call become
+/// globals that later calls can read, without losing top-level `await` or
+/// `return`. Falls back to a light TypeScript annotation strip when the first
+/// parse fails.
+fn prepare_body(code: &str, context: &mut Context) -> Result<String> {
+    match rewrite_top_level(code, context) {
+        Ok(body) => Ok(body),
+        Err(first_error) => {
+            let stripped = strip_typescript(code);
+            if stripped.trim() != code.trim() {
+                if let Ok(body) = rewrite_top_level(&stripped, context) {
+                    return Ok(body);
+                }
+            }
+            Err(anyhow!("JavaScript error: {first_error}"))
+        }
+    }
+}
+
+fn rewrite_top_level(code: &str, context: &mut Context) -> std::result::Result<String, String> {
+    let synthetic = format!("async function __future_repl__() {{\n{code}\n}}");
+    let mut parser = Parser::new(Source::from_bytes(synthetic.as_bytes()));
+    let scope = context.realm().scope().clone();
+    let list = parser
+        .parse_script(&scope, context.interner_mut())
+        .map_err(|error| error.to_string())?;
+    let Some(StatementListItem::Declaration(declaration)) = list.statements().first() else {
+        return Ok(code.to_string());
+    };
+    let Declaration::AsyncFunctionDeclaration(function) = declaration.as_ref() else {
+        return Ok(code.to_string());
+    };
+    let interner = context.interner();
+    let mut chunks = Vec::new();
+    let mut any_declaration = false;
+    for item in function.body().statements() {
+        let mut names = Vec::new();
+        let mut rewrite = false;
+        let mut var_to_let = false;
+        match item {
+            StatementListItem::Declaration(declaration) => match declaration.as_ref() {
+                Declaration::FunctionDeclaration(f) => names.push(ident_name(f.name(), interner)),
+                Declaration::GeneratorDeclaration(f) => names.push(ident_name(f.name(), interner)),
+                Declaration::AsyncFunctionDeclaration(f) => {
+                    names.push(ident_name(f.name(), interner))
+                }
+                Declaration::AsyncGeneratorDeclaration(f) => {
+                    names.push(ident_name(f.name(), interner))
+                }
+                Declaration::ClassDeclaration(f) => names.push(ident_name(f.name(), interner)),
+                Declaration::Lexical(lexical) => {
+                    collect_variable_list(lexical.variable_list(), interner, &mut names)
+                }
+            },
+            StatementListItem::Statement(statement) => {
+                if let Statement::Var(var) = statement.as_ref() {
+                    collect_variable_list(&var.0, interner, &mut names);
+                    var_to_let = true;
+                }
+            }
+        }
+        if !names.is_empty() {
+            rewrite = true;
+            any_declaration = true;
+        }
+        let mut text = item.to_indented_string(interner, 0);
+        if var_to_let {
+            if let Some(stripped) = text.strip_prefix("var ") {
+                text = format!("let {stripped}");
+            }
+        }
+        if rewrite {
+            let mut wrapped = String::from("{\n");
+            wrapped.push_str(&text);
+            if !text.ends_with('\n') {
+                wrapped.push('\n');
+            }
+            for name in &names {
+                wrapped.push_str(&format!("globalThis[{name:?}] = {name};\n"));
+            }
+            wrapped.push('}');
+            chunks.push(wrapped);
+        } else {
+            chunks.push(text);
+        }
+    }
+    if any_declaration {
+        Ok(chunks.join("\n"))
+    } else {
+        Ok(code.to_string())
+    }
+}
+
+fn ident_name(
+    ident: boa_engine::ast::expression::Identifier,
+    interner: &boa_engine::interner::Interner,
+) -> String {
+    interner.resolve_expect(ident.sym()).to_string()
+}
+
+fn collect_variable_list(
+    list: &VariableList,
+    interner: &boa_engine::interner::Interner,
+    names: &mut Vec<String>,
+) {
+    for variable in list.as_ref() {
+        collect_binding(variable.binding(), interner, names);
+    }
+}
+
+fn collect_binding(
+    binding: &Binding,
+    interner: &boa_engine::interner::Interner,
+    names: &mut Vec<String>,
+) {
+    match binding {
+        Binding::Identifier(ident) => names.push(interner.resolve_expect(ident.sym()).to_string()),
+        Binding::Pattern(pattern) => collect_pattern(pattern, interner, names),
+    }
+}
+
+fn collect_pattern(
+    pattern: &Pattern,
+    interner: &boa_engine::interner::Interner,
+    names: &mut Vec<String>,
+) {
+    match pattern {
+        Pattern::Object(object) => {
+            for element in object.bindings() {
+                match element {
+                    ObjectPatternElement::SingleName { ident, .. } => {
+                        names.push(interner.resolve_expect(ident.sym()).to_string());
+                    }
+                    ObjectPatternElement::RestProperty { ident } => {
+                        names.push(interner.resolve_expect(ident.sym()).to_string());
+                    }
+                    ObjectPatternElement::Pattern { pattern, .. } => {
+                        collect_pattern(pattern, interner, names)
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Pattern::Array(array) => {
+            for element in array.bindings() {
+                match element {
+                    ArrayPatternElement::SingleName { ident, .. } => {
+                        names.push(interner.resolve_expect(ident.sym()).to_string());
+                    }
+                    ArrayPatternElement::SingleNameRest { ident } => {
+                        names.push(interner.resolve_expect(ident.sym()).to_string());
+                    }
+                    ArrayPatternElement::Pattern { pattern, .. } => {
+                        collect_pattern(pattern, interner, names)
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+}
+
+/// Light TypeScript erasure used only when plain JavaScript parsing fails.
+/// Handles the annotations models commonly write in `cua_run_code` snippets.
+fn strip_typescript(code: &str) -> String {
+    let annotation = Regex::new(
+        r"(?m)([A-Za-z_$][A-Za-z0-9_$]*)\s*\??\s*:\s*(?:string|number|boolean|any|unknown|void|never|object|bigint|symbol)(?:\[\])?",
+    )
+    .expect("valid TS annotation regex");
+    let cast = Regex::new(
+        r"\s+as\s+(?:string|number|boolean|any|unknown|void|never|object|bigint|symbol)(?:\[\])?",
+    )
+    .expect("valid TS cast regex");
+    let return_type = Regex::new(
+        r"\)\s*:\s*(?:string|number|boolean|any|unknown|void|never|object|bigint|symbol)(?:\[\])?",
+    )
+    .expect("valid TS return type regex");
+    let stripped = annotation.replace_all(code, "$1");
+    let stripped = return_type.replace_all(&stripped, ")");
+    cast.replace_all(&stripped, "").to_string()
+}
+
+const BOOTSTRAP_JS: &str = r#"
+globalThis.window = globalThis;
+globalThis.self = globalThis;
+globalThis.global = globalThis;
+globalThis.queueMicrotask = (fn, ...args) => Promise.resolve().then(() => fn(...args));
+globalThis.setImmediate = (fn, ...args) => setTimeout(fn, 0, ...args);
+globalThis.clearImmediate = (id) => clearTimeout(id);
+"#;
 
 fn install_globals(context: &mut Context) -> JsResult<()> {
     let mut cua = ObjectInitializer::new(context);
@@ -240,15 +636,177 @@ fn install_globals(context: &mut Context) -> JsResult<()> {
             NativeFunction::from_fn_ptr(js_batch),
             js_string!("batch"),
             2,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(js_get_capabilities),
+            js_string!("getCapabilities"),
+            0,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(js_get_state),
+            js_string!("getState"),
+            0,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(js_list_apps),
+            js_string!("listApps"),
+            0,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(js_find_apps),
+            js_string!("findApps"),
+            1,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(js_get_app),
+            js_string!("getApp"),
+            1,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(js_list_windows),
+            js_string!("listWindows"),
+            1,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(js_get_window),
+            js_string!("getWindow"),
+            2,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(js_activate),
+            js_string!("activate"),
+            1,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(js_launch_app),
+            js_string!("launchApp"),
+            1,
+        )
+        .function(NativeFunction::from_fn_ptr(js_show), js_string!("show"), 1)
+        .function(
+            NativeFunction::from_fn_ptr(js_paste),
+            js_string!("paste"),
+            2,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(js_mouse_move),
+            js_string!("mouseMove"),
+            3,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(js_toggle_mouse),
+            js_string!("toggleMouse"),
+            2,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(js_send_key_event),
+            js_string!("sendKeyEvent"),
+            2,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(js_get_action_schema),
+            js_string!("getActionSchema"),
+            1,
         );
     let cua = cua.build();
     context.register_global_property(js_string!("cua"), cua, Attribute::all())?;
+
     context.register_global_builtin_callable(
         js_string!("inspect"),
         1,
         NativeFunction::from_fn_ptr(js_inspect),
     )?;
+    context.register_global_builtin_callable(
+        js_string!("setTimeout"),
+        2,
+        NativeFunction::from_fn_ptr(js_set_timeout),
+    )?;
+    context.register_global_builtin_callable(
+        js_string!("setInterval"),
+        2,
+        NativeFunction::from_fn_ptr(js_set_interval),
+    )?;
+    context.register_global_builtin_callable(
+        js_string!("clearTimeout"),
+        1,
+        NativeFunction::from_fn_ptr(js_clear_timeout),
+    )?;
+    context.register_global_builtin_callable(
+        js_string!("clearInterval"),
+        1,
+        NativeFunction::from_fn_ptr(js_clear_timeout),
+    )?;
+    context.register_global_builtin_callable(
+        js_string!("require"),
+        1,
+        NativeFunction::from_fn_ptr(js_require),
+    )?;
+    context.register_global_builtin_callable(
+        js_string!("__cua_console"),
+        1,
+        NativeFunction::from_fn_ptr(js_console_log),
+    )?;
+
+    let mut console = ObjectInitializer::new(context);
+    for name in ["log", "info", "warn", "error", "debug"] {
+        console.function(
+            NativeFunction::from_fn_ptr(js_console_log),
+            js_string!(name),
+            1,
+        );
+    }
+    let console = console.build();
+    context.register_global_property(js_string!("console"), console, Attribute::all())?;
+
+    let mut process = ObjectInitializer::new(context);
+    process
+        .property(
+            js_string!("platform"),
+            js_string!(runtime_platform()),
+            Attribute::all(),
+        )
+        .property(
+            js_string!("arch"),
+            js_string!(runtime_arch()),
+            Attribute::all(),
+        )
+        .property(
+            js_string!("pid"),
+            js_string!(std::process::id().to_string()),
+            Attribute::all(),
+        )
+        .property(
+            js_string!("version"),
+            js_string!("futureos-cua"),
+            Attribute::all(),
+        )
+        .function(
+            NativeFunction::from_fn_ptr(js_process_cwd),
+            js_string!("cwd"),
+            0,
+        );
+    let process = process.build();
+    context.register_global_property(js_string!("process"), process, Attribute::all())?;
     Ok(())
+}
+
+fn runtime_platform() -> &'static str {
+    match std::env::consts::OS {
+        "macos" => "macos",
+        "windows" => "win32",
+        "linux" => "linux",
+        "android" => "android",
+        other => other,
+    }
+}
+
+fn runtime_arch() -> &'static str {
+    match std::env::consts::ARCH {
+        "aarch64" => "arm64",
+        "x86_64" => "x64",
+        "x86" => "ia32",
+        other => other,
+    }
 }
 
 fn js_error(message: impl Into<String>) -> boa_engine::JsError {
@@ -302,11 +860,53 @@ fn arg_number(
     Ok(number.trunc() as i64)
 }
 
+fn number_arg_or(
+    args: &[JsValue],
+    index: usize,
+    default: f64,
+    context: &mut Context,
+) -> JsResult<f64> {
+    let Some(value) = arg_value(args, index) else {
+        return Ok(default);
+    };
+    let number = value.to_number(context)?;
+    if !number.is_finite() {
+        return Err(type_error("number argument must be finite"));
+    }
+    Ok(number)
+}
+
+fn normalize_json_numbers(value: Value) -> Value {
+    match value {
+        Value::Number(number) => {
+            if let Some(float) = number.as_f64() {
+                if float.is_finite()
+                    && float.fract() == 0.0
+                    && float >= i64::MIN as f64
+                    && float <= i64::MAX as f64
+                {
+                    return Value::Number((float as i64).into());
+                }
+            }
+            Value::Number(number)
+        }
+        Value::Array(items) => {
+            Value::Array(items.into_iter().map(normalize_json_numbers).collect())
+        }
+        Value::Object(map) => Value::Object(
+            map.into_iter()
+                .map(|(key, value)| (key, normalize_json_numbers(value)))
+                .collect(),
+        ),
+        other => other,
+    }
+}
+
 fn arg_json(args: &[JsValue], index: usize, context: &mut Context) -> JsResult<Option<Value>> {
     let Some(value) = arg_value(args, index) else {
         return Ok(None);
     };
-    value.to_json(context)
+    Ok(value.to_json(context)?.map(normalize_json_numbers))
 }
 
 fn arg_object(
@@ -319,7 +919,11 @@ fn arg_object(
         return Ok(None);
     };
     match value.to_json(context)? {
-        Some(Value::Object(map)) => Ok(Some(map)),
+        Some(Value::Object(map)) => Ok(Some(
+            map.into_iter()
+                .map(|(k, v)| (k, normalize_json_numbers(v)))
+                .collect(),
+        )),
         Some(Value::Null) | None => Ok(None),
         Some(other) => Err(type_error(format!(
             "cua.{method}: argument {} must be a plain object, got {other}",
@@ -359,6 +963,14 @@ fn call_json(context: &mut Context, request: &Value) -> JsResult<JsValue> {
     JsValue::from_json(&response, context)
 }
 
+fn stripped_response(context: &mut Context, request: &Value) -> JsResult<JsValue> {
+    let mut response = call_raw(context, request)?;
+    if let Some(object) = response.as_object_mut() {
+        object.remove("ok");
+    }
+    JsValue::from_json(&response, context)
+}
+
 fn text_request(
     context: &mut Context,
     command: &str,
@@ -378,9 +990,28 @@ fn text_request(
     call_text(context, &Value::Object(request))
 }
 
-fn pointer_request(context: &mut Context, command: &str, args: &[JsValue]) -> JsResult<JsValue> {
+fn pointer_request_map(
+    context: &mut Context,
+    command: &str,
+    args: &[JsValue],
+) -> JsResult<Map<String, Value>> {
     let mut request = Map::new();
-    if let Some(Value::Object(map)) = arg_json(args, 0, context)? {
+    if let Some(Value::Array(items)) = arg_json(args, 0, context)? {
+        if items.len() != 2 {
+            return Err(type_error(format!(
+                "cua.{command}([x, y]): array must contain exactly two numbers"
+            )));
+        }
+        let x = items[0]
+            .as_i64()
+            .ok_or_else(|| type_error(format!("cua.{command}: x must be a number")))?;
+        let y = items[1]
+            .as_i64()
+            .ok_or_else(|| type_error(format!("cua.{command}: y must be a number")))?;
+        merge_options(&mut request, arg_object(args, 1, command, context)?);
+        request.insert("x".into(), json!(x));
+        request.insert("y".into(), json!(y));
+    } else if let Some(Value::Object(map)) = arg_json(args, 0, context)? {
         request.extend(map);
         merge_options(&mut request, arg_object(args, 1, command, context)?);
     } else {
@@ -391,7 +1022,72 @@ fn pointer_request(context: &mut Context, command: &str, args: &[JsValue]) -> Js
         request.insert("y".into(), json!(y));
     }
     request.insert("command".into(), json!(command));
+    Ok(request)
+}
+
+fn pointer_request(context: &mut Context, command: &str, args: &[JsValue]) -> JsResult<JsValue> {
+    let request = pointer_request_map(context, command, args)?;
     call_text(context, &Value::Object(request))
+}
+
+fn drag_request_map(context: &mut Context, args: &[JsValue]) -> JsResult<Map<String, Value>> {
+    let mut request = Map::new();
+    if let Some(Value::Object(map)) = arg_json(args, 0, context)? {
+        request.extend(map);
+        merge_options(&mut request, arg_object(args, 1, "drag", context)?);
+    } else {
+        let x1 = arg_number(args, 0, "drag", "x1", context)?;
+        let y1 = arg_number(args, 1, "drag", "y1", context)?;
+        let x2 = arg_number(args, 2, "drag", "x2", context)?;
+        let y2 = arg_number(args, 3, "drag", "y2", context)?;
+        merge_options(&mut request, arg_object(args, 4, "drag", context)?);
+        request.insert("x1".into(), json!(x1));
+        request.insert("y1".into(), json!(y1));
+        request.insert("x2".into(), json!(x2));
+        request.insert("y2".into(), json!(y2));
+    }
+    request.insert("command".into(), json!("drag"));
+    Ok(request)
+}
+
+fn scroll_request_map(context: &mut Context, args: &[JsValue]) -> JsResult<Map<String, Value>> {
+    let mut request = Map::new();
+    if let Some(Value::Object(map)) = arg_json(args, 0, context)? {
+        request.extend(map);
+        merge_options(&mut request, arg_object(args, 1, "scroll", context)?);
+    } else {
+        let dy = arg_number(args, 0, "scroll", "dy", context)?;
+        merge_options(&mut request, arg_object(args, 1, "scroll", context)?);
+        request.insert("dy".into(), json!(dy));
+    }
+    request.insert("command".into(), json!("scroll"));
+    Ok(request)
+}
+
+fn type_request_map(
+    _context: &mut Context,
+    text: String,
+    options: Option<Map<String, Value>>,
+) -> Map<String, Value> {
+    let mut request = Map::new();
+    merge_options(&mut request, options);
+    request.insert("command".into(), json!("type"));
+    request.insert("text".into(), json!(text));
+    request.insert("refreshTree".into(), json!(true));
+    request
+}
+
+fn key_request_map(
+    _context: &mut Context,
+    key: String,
+    options: Option<Map<String, Value>>,
+) -> Map<String, Value> {
+    let mut request = Map::new();
+    merge_options(&mut request, options);
+    request.insert("command".into(), json!("key"));
+    request.insert("key".into(), json!(key));
+    request.insert("refreshTree".into(), json!(true));
+    request
 }
 
 fn js_call(_this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
@@ -464,56 +1160,26 @@ fn js_right_click(_this: &JsValue, args: &[JsValue], context: &mut Context) -> J
 }
 
 fn js_drag(_this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let mut request = Map::new();
-    if let Some(Value::Object(map)) = arg_json(args, 0, context)? {
-        request.extend(map);
-        merge_options(&mut request, arg_object(args, 1, "drag", context)?);
-    } else {
-        let x1 = arg_number(args, 0, "drag", "x1", context)?;
-        let y1 = arg_number(args, 1, "drag", "y1", context)?;
-        let x2 = arg_number(args, 2, "drag", "x2", context)?;
-        let y2 = arg_number(args, 3, "drag", "y2", context)?;
-        merge_options(&mut request, arg_object(args, 4, "drag", context)?);
-        request.insert("x1".into(), json!(x1));
-        request.insert("y1".into(), json!(y1));
-        request.insert("x2".into(), json!(x2));
-        request.insert("y2".into(), json!(y2));
-    }
-    request.insert("command".into(), json!("drag"));
+    let request = drag_request_map(context, args)?;
     call_text(context, &Value::Object(request))
 }
 
 fn js_scroll(_this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let mut request = Map::new();
-    if let Some(Value::Object(map)) = arg_json(args, 0, context)? {
-        request.extend(map);
-        merge_options(&mut request, arg_object(args, 1, "scroll", context)?);
-    } else {
-        let dy = arg_number(args, 0, "scroll", "dy", context)?;
-        merge_options(&mut request, arg_object(args, 1, "scroll", context)?);
-        request.insert("dy".into(), json!(dy));
-    }
-    request.insert("command".into(), json!("scroll"));
+    let request = scroll_request_map(context, args)?;
     call_text(context, &Value::Object(request))
 }
 
 fn js_type(_this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let text = arg_string(args, 0, "type", "text", context)?;
-    let mut request = Map::new();
-    merge_options(&mut request, arg_object(args, 1, "type", context)?);
-    request.insert("command".into(), json!("type"));
-    request.insert("text".into(), json!(text));
-    request.insert("refreshTree".into(), json!(true));
+    let options = arg_object(args, 1, "type", context)?;
+    let request = type_request_map(context, text, options);
     call_text(context, &Value::Object(request))
 }
 
 fn js_key(_this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let key = arg_string(args, 0, "key", "key", context)?;
-    let mut request = Map::new();
-    merge_options(&mut request, arg_object(args, 1, "key", context)?);
-    request.insert("command".into(), json!("key"));
-    request.insert("key".into(), json!(key));
-    request.insert("refreshTree".into(), json!(true));
+    let options = arg_object(args, 1, "key", context)?;
+    let request = key_request_map(context, key, options);
     call_text(context, &Value::Object(request))
 }
 
@@ -654,9 +1320,6 @@ fn js_batch(_this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResul
     if refresh_tree {
         call_text(context, &Value::Object(request))
     } else {
-        // Mirror the `computer` tool's action=batch: run the pixel chain, then
-        // capture one fresh frame. Returning the screenshot object lets the
-        // script pass it to `inspect` to attach the image.
         call_raw(context, &Value::Object(request))?;
         call_json(
             context,
@@ -691,9 +1354,19 @@ fn js_inspect(_this: &JsValue, args: &[JsValue], context: &mut Context) -> JsRes
     Ok(JsValue::undefined())
 }
 
-/// Render one JS value for `inspect` / a returned value. A screenshot object
-/// (from `cua.screenshot`/`cua.zoom`) becomes its caption plus an attachment
-/// instead of dumping base64 into the text output.
+fn js_console_log(_this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let mut parts = Vec::with_capacity(args.len());
+    for arg in args {
+        let (text, _) = inspect_value(arg, context)?;
+        parts.push(text);
+    }
+    let env = context
+        .get_data::<ProgramEnv>()
+        .ok_or_else(|| js_error("internal error: program runtime missing"))?;
+    env.output.borrow_mut().push(parts.join(" "));
+    Ok(JsValue::undefined())
+}
+
 fn inspect_value(value: &JsValue, context: &mut Context) -> JsResult<(String, Option<String>)> {
     let json = value.to_json(context).ok().flatten();
     if let Some(json) = &json {
@@ -724,21 +1397,1774 @@ fn stringify_js(value: &JsValue, context: &mut Context) -> String {
         .unwrap_or_else(|_| format!("{}", value.display()))
 }
 
+// ─── DSH-style app / window objects and new cua methods ────────────────────
+
+struct Bound {
+    app: String,
+    window_id: Option<String>,
+}
+
+impl Bound {
+    fn insert(&self, request: &mut Map<String, Value>) {
+        request.insert("app".into(), json!(self.app));
+        if let Some(window_id) = &self.window_id {
+            request.insert("windowId".into(), json!(window_id));
+        }
+    }
+}
+
+fn define_hidden(obj: &JsObject, key: &str, value: JsValue, context: &mut Context) -> JsResult<()> {
+    let descriptor = PropertyDescriptor::builder()
+        .value(value)
+        .writable(false)
+        .enumerable(false)
+        .configurable(false)
+        .build();
+    obj.define_property_or_throw(js_string!(key), descriptor, context)
+        .map(|_| ())
+}
+
+fn hidden_string(this: &JsValue, key: &str, context: &mut Context) -> JsResult<Option<String>> {
+    let Some(obj) = this.as_object() else {
+        return Ok(None);
+    };
+    let value = obj.get(js_string!(key), context)?;
+    if value.is_undefined() || value.is_null() {
+        return Ok(None);
+    }
+    Ok(Some(value.to_string(context)?.to_std_string_escaped()))
+}
+
+fn bound_from_this(this: &JsValue, context: &mut Context) -> JsResult<Bound> {
+    let app = hidden_string(this, "__cua_app", context)?
+        .ok_or_else(|| type_error("this is not a cua app/window handle"))?;
+    let window_id = hidden_string(this, "__cua_window", context)?;
+    Ok(Bound { app, window_id })
+}
+
+fn app_selector_from_value(
+    value: &JsValue,
+    method: &str,
+    context: &mut Context,
+) -> JsResult<Option<String>> {
+    if value.is_undefined() || value.is_null() {
+        return Ok(None);
+    }
+    if let Some(obj) = value.as_object() {
+        if let Ok(hidden) = hidden_string(value, "__cua_app", context) {
+            if hidden.is_some() {
+                return Ok(hidden);
+            }
+        }
+        let _ = obj;
+        if let Ok(Some(json)) = value.to_json(context) {
+            if let Some(id) = json
+                .get("bundleId")
+                .or_else(|| json.get("id"))
+                .and_then(Value::as_str)
+            {
+                if !id.is_empty() {
+                    return Ok(Some(id.to_string()));
+                }
+            }
+        }
+    }
+    let text = value
+        .to_string(context)
+        .map(|s| s.to_std_string_escaped())
+        .map_err(|_| {
+            type_error(format!(
+                "cua.{method}: app selector must be a string or app object"
+            ))
+        })?;
+    if text.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(text))
+    }
+}
+
+fn js_string_array(values: &[Value], context: &mut Context) -> JsResult<JsValue> {
+    JsValue::from_json(&Value::Array(values.to_vec()), context)
+}
+
+fn make_app_object(info: &Value, selector: &str, context: &mut Context) -> JsResult<JsValue> {
+    let bundle_id = info
+        .get("bundleId")
+        .or_else(|| info.get("id"))
+        .and_then(Value::as_str)
+        .unwrap_or(selector)
+        .to_string();
+    let display_name = info
+        .get("displayName")
+        .or_else(|| info.get("app"))
+        .or_else(|| info.get("name"))
+        .and_then(Value::as_str)
+        .unwrap_or(selector)
+        .to_string();
+    let pid = info.get("pid").cloned().unwrap_or(Value::Null);
+    let identity = info
+        .get("identity")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let is_running = info
+        .get("isRunning")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    let pid_value = JsValue::from_json(&pid, context)?;
+    let mut builder = ObjectInitializer::new(context);
+    builder
+        .property(
+            js_string!("id"),
+            js_string!(bundle_id.clone()),
+            Attribute::all(),
+        )
+        .property(
+            js_string!("bundleId"),
+            js_string!(bundle_id.clone()),
+            Attribute::all(),
+        )
+        .property(
+            js_string!("name"),
+            js_string!(display_name.clone()),
+            Attribute::all(),
+        )
+        .property(
+            js_string!("displayName"),
+            js_string!(display_name),
+            Attribute::all(),
+        )
+        .property(
+            js_string!("identity"),
+            js_string!(identity),
+            Attribute::all(),
+        )
+        .property(
+            js_string!("isRunning"),
+            JsValue::from(is_running),
+            Attribute::all(),
+        )
+        .property(js_string!("pid"), pid_value, Attribute::all())
+        .function(
+            NativeFunction::from_fn_ptr(js_app_get_windows),
+            js_string!("getWindows"),
+            0,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(js_app_get_window),
+            js_string!("getWindow"),
+            1,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(js_app_tree),
+            js_string!("getAccessibilityTree"),
+            1,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(js_app_screenshot),
+            js_string!("getScreenshot"),
+            1,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(js_app_invoke),
+            js_string!("invoke"),
+            2,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(js_app_select),
+            js_string!("select"),
+            2,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(js_app_set_value),
+            js_string!("setValue"),
+            3,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(js_app_perform_action),
+            js_string!("performAction"),
+            4,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(js_app_select_text),
+            js_string!("selectText"),
+            3,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(js_app_list_actions),
+            js_string!("listActions"),
+            2,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(js_app_click),
+            js_string!("click"),
+            3,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(js_app_double_click),
+            js_string!("doubleClick"),
+            3,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(js_app_right_click),
+            js_string!("rightClick"),
+            3,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(js_app_drag),
+            js_string!("drag"),
+            5,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(js_app_scroll),
+            js_string!("scroll"),
+            2,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(js_app_type_text),
+            js_string!("typeText"),
+            2,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(js_app_press_key),
+            js_string!("pressKey"),
+            2,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(js_app_paste),
+            js_string!("paste"),
+            2,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(js_app_send_key_event),
+            js_string!("sendKeyEvent"),
+            3,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(js_app_mouse_move),
+            js_string!("mouseMove"),
+            3,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(js_app_toggle_mouse),
+            js_string!("toggleMouse"),
+            3,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(js_get_action_schema),
+            js_string!("getActionSchema"),
+            1,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(js_app_activate),
+            js_string!("activate"),
+            0,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(js_app_launch),
+            js_string!("launch"),
+            0,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(js_app_show),
+            js_string!("show"),
+            0,
+        );
+    let object = builder.build();
+    let selector = if bundle_id.is_empty() {
+        selector.to_string()
+    } else {
+        bundle_id
+    };
+    define_hidden(
+        &object,
+        "__cua_app",
+        JsValue::from(js_string!(selector)),
+        context,
+    )?;
+    Ok(JsValue::from(object))
+}
+
+fn make_window_object(
+    info: &Value,
+    app: &str,
+    fallback_id: &str,
+    context: &mut Context,
+) -> JsResult<JsValue> {
+    let window_id = info
+        .get("windowId")
+        .or_else(|| info.get("id"))
+        .and_then(|value| match value {
+            Value::String(text) => Some(text.clone()),
+            Value::Number(number) => Some(number.to_string()),
+            _ => None,
+        })
+        .unwrap_or_else(|| fallback_id.to_string());
+    let title = info
+        .get("title")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let app_name = info
+        .get("appName")
+        .and_then(Value::as_str)
+        .unwrap_or(app)
+        .to_string();
+    let bounds = info.get("bounds").cloned().unwrap_or(Value::Null);
+    let is_on_screen = info
+        .get("isOnScreen")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    let bounds_value = JsValue::from_json(&bounds, context)?;
+    let mut builder = ObjectInitializer::new(context);
+    builder
+        .property(
+            js_string!("windowId"),
+            js_string!(window_id.clone()),
+            Attribute::all(),
+        )
+        .property(
+            js_string!("id"),
+            js_string!(window_id.clone()),
+            Attribute::all(),
+        )
+        .property(
+            js_string!("appName"),
+            js_string!(app_name),
+            Attribute::all(),
+        )
+        .property(js_string!("title"), js_string!(title), Attribute::all())
+        .property(js_string!("bounds"), bounds_value, Attribute::all())
+        .property(
+            js_string!("isOnScreen"),
+            JsValue::from(is_on_screen),
+            Attribute::all(),
+        )
+        .function(
+            NativeFunction::from_fn_ptr(js_window_tree),
+            js_string!("getAccessibilityTree"),
+            1,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(js_window_screenshot),
+            js_string!("getScreenshot"),
+            1,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(js_window_invoke),
+            js_string!("invoke"),
+            2,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(js_window_select),
+            js_string!("select"),
+            2,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(js_window_set_value),
+            js_string!("setValue"),
+            3,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(js_window_perform_action),
+            js_string!("performAction"),
+            4,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(js_window_select_text),
+            js_string!("selectText"),
+            3,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(js_window_list_actions),
+            js_string!("listActions"),
+            2,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(js_window_click),
+            js_string!("click"),
+            3,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(js_window_double_click),
+            js_string!("doubleClick"),
+            3,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(js_window_right_click),
+            js_string!("rightClick"),
+            3,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(js_window_drag),
+            js_string!("drag"),
+            5,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(js_window_scroll),
+            js_string!("scroll"),
+            2,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(js_window_type_text),
+            js_string!("typeText"),
+            2,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(js_window_press_key),
+            js_string!("pressKey"),
+            2,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(js_window_paste),
+            js_string!("paste"),
+            2,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(js_window_send_key_event),
+            js_string!("sendKeyEvent"),
+            3,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(js_window_mouse_move),
+            js_string!("mouseMove"),
+            3,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(js_window_toggle_mouse),
+            js_string!("toggleMouse"),
+            3,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(js_get_action_schema),
+            js_string!("getActionSchema"),
+            1,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(js_window_show),
+            js_string!("show"),
+            0,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(js_window_activate),
+            js_string!("activate"),
+            0,
+        );
+    let object = builder.build();
+    define_hidden(
+        &object,
+        "__cua_app",
+        JsValue::from(js_string!(app)),
+        context,
+    )?;
+    define_hidden(
+        &object,
+        "__cua_window",
+        JsValue::from(js_string!(window_id)),
+        context,
+    )?;
+    Ok(JsValue::from(object))
+}
+
+fn apps_from_response(response: &Value) -> Vec<Value> {
+    response
+        .get("apps")
+        .and_then(Value::as_array)
+        .cloned()
+        .or_else(|| response.as_array().cloned())
+        .unwrap_or_default()
+}
+
+fn windows_from_response(response: &Value) -> Vec<Value> {
+    response
+        .get("windows")
+        .and_then(Value::as_array)
+        .cloned()
+        .or_else(|| response.as_array().cloned())
+        .unwrap_or_default()
+}
+
+fn app_info_for_selector(selector: &str, context: &mut Context) -> JsResult<Value> {
+    let response = call_raw(context, &json!({"command": "find_apps", "query": selector}))
+        .unwrap_or_else(|_| json!({"ok": true, "apps": []}));
+    let apps = apps_from_response(&response);
+    let lower = selector.to_lowercase();
+    let matched = apps
+        .iter()
+        .find(|app| {
+            ["id", "bundleId", "displayName", "app", "identity"]
+                .iter()
+                .filter_map(|key| app.get(*key).and_then(Value::as_str))
+                .any(|value| value.to_lowercase() == lower)
+        })
+        .or_else(|| apps.first())
+        .cloned();
+    Ok(matched.unwrap_or_else(|| {
+        json!({
+            "id": selector,
+            "bundleId": selector,
+            "displayName": selector,
+            "app": selector,
+            "isRunning": false,
+            "pid": null,
+            "identity": ""
+        })
+    }))
+}
+
+fn js_get_capabilities(
+    _this: &JsValue,
+    _args: &[JsValue],
+    context: &mut Context,
+) -> JsResult<JsValue> {
+    stripped_response(context, &json!({"command": "capabilities"}))
+}
+
+fn js_get_state(_this: &JsValue, _args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    stripped_response(context, &json!({"command": "state"}))
+}
+
+fn js_list_apps(_this: &JsValue, _args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let response = call_raw(context, &json!({"command": "list_apps"}))?;
+    js_string_array(&apps_from_response(&response), context)
+}
+
+fn js_find_apps(_this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let query = args
+        .first()
+        .filter(|value| !value.is_undefined() && !value.is_null())
+        .map(|value| value.to_string(context).map(|s| s.to_std_string_escaped()))
+        .transpose()?
+        .unwrap_or_default();
+    let response = call_raw(context, &json!({"command": "find_apps", "query": query}))?;
+    js_string_array(&apps_from_response(&response), context)
+}
+
+fn js_get_app(_this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let selector = app_selector_from_value(
+        args.first().unwrap_or(&JsValue::undefined()),
+        "getApp",
+        context,
+    )?
+    .ok_or_else(|| type_error("cua.getApp(identifier): identifier is required"))?;
+    let info = app_info_for_selector(&selector, context)?;
+    make_app_object(&info, &selector, context)
+}
+
+fn js_list_windows(_this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let app = app_selector_from_value(
+        args.first().unwrap_or(&JsValue::undefined()),
+        "listWindows",
+        context,
+    )?;
+    let mut request = json!({"command": "list_windows"});
+    if let Some(app) = &app {
+        request["app"] = json!(app);
+    }
+    let response = call_raw(context, &request)?;
+    js_string_array(&windows_from_response(&response), context)
+}
+
+fn js_get_window(_this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let window_id = arg_string(args, 0, "getWindow", "windowId", context)?;
+    let app = if let Some(options) = arg_object(args, 1, "getWindow", context)? {
+        options
+            .get("app")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+    } else {
+        app_selector_from_value(
+            args.get(1).unwrap_or(&JsValue::undefined()),
+            "getWindow",
+            context,
+        )?
+    };
+    let mut request = json!({"command": "list_windows"});
+    if let Some(app) = &app {
+        request["app"] = json!(app);
+    }
+    let response =
+        call_raw(context, &request).unwrap_or_else(|_| json!({"ok": true, "windows": []}));
+    let info = windows_from_response(&response).into_iter().find(|window| {
+        window
+            .get("windowId")
+            .and_then(|value| match value {
+                Value::String(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .is_some_and(|id| id == window_id)
+    });
+    let resolved_app = app
+        .or_else(|| {
+            info.as_ref()
+                .and_then(|window| window.get("appName"))
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+        .unwrap_or_default();
+    make_window_object(
+        &info.unwrap_or_else(|| json!({"windowId": window_id, "appName": resolved_app})),
+        &resolved_app,
+        &window_id,
+        context,
+    )
+}
+
+fn js_activate(_this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let app = app_selector_from_value(
+        args.first().unwrap_or(&JsValue::undefined()),
+        "activate",
+        context,
+    )?
+    .ok_or_else(|| type_error("cua.activate(app): app is required"))?;
+    call_json(context, &json!({"command": "activate", "app": app}))
+}
+
+fn js_launch_app(_this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let app = app_selector_from_value(
+        args.first().unwrap_or(&JsValue::undefined()),
+        "launchApp",
+        context,
+    )?
+    .ok_or_else(|| type_error("cua.launchApp(app): app is required"))?;
+    let response = call_raw(context, &json!({"command": "launch_app", "app": app}))?;
+    let info = response
+        .get("app")
+        .cloned()
+        .unwrap_or_else(|| response.clone());
+    make_app_object(&info, &app, context)
+}
+
+fn js_show(_this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let undefined = JsValue::undefined();
+    let argument = args.first().unwrap_or(&undefined);
+    let app = app_selector_from_value(argument, "show", context)?
+        .ok_or_else(|| type_error("cua.show(app): app or window is required"))?;
+    let mut request = json!({"command": "show", "app": app});
+    if let Some(window_id) = hidden_string(argument, "__cua_window", context)? {
+        request["windowId"] = json!(window_id);
+    }
+    call_json(context, &request)
+}
+
+fn js_paste(_this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let text = arg_string(args, 0, "paste", "text", context)?;
+    let mut request = Map::new();
+    merge_options(&mut request, arg_object(args, 1, "paste", context)?);
+    request.insert("command".into(), json!("paste"));
+    request.insert("text".into(), json!(text));
+    call_text(context, &Value::Object(request))
+}
+
+fn direction_from_str(direction: &str, method: &str) -> JsResult<bool> {
+    match direction.to_ascii_lowercase().as_str() {
+        "down" => Ok(true),
+        "up" => Ok(false),
+        other => Err(type_error(format!(
+            "{method}: direction must be \"down\" or \"up\", got {other:?}"
+        ))),
+    }
+}
+
+fn direction_from_json(value: &Value, method: &str) -> JsResult<bool> {
+    match value {
+        Value::Bool(down) => Ok(*down),
+        Value::String(text) => direction_from_str(text, method),
+        _ => Err(type_error(format!(
+            "{method}: direction must be a boolean or \"down\"/\"up\""
+        ))),
+    }
+}
+
+fn mouse_move_request_map(
+    context: &mut Context,
+    args: &[JsValue],
+    method: &str,
+) -> JsResult<Map<String, Value>> {
+    let mut request = Map::new();
+    match arg_json(args, 0, context)? {
+        Some(Value::Object(map)) => {
+            request.extend(map);
+            merge_options(&mut request, arg_object(args, 1, method, context)?);
+        }
+        Some(Value::Array(items)) => {
+            if items.len() != 2 {
+                return Err(type_error(format!(
+                    "{method}([x, y]): array must contain exactly two numbers"
+                )));
+            }
+            let x = items[0]
+                .as_i64()
+                .ok_or_else(|| type_error(format!("{method}: x must be a number")))?;
+            let y = items[1]
+                .as_i64()
+                .ok_or_else(|| type_error(format!("{method}: y must be a number")))?;
+            merge_options(&mut request, arg_object(args, 1, method, context)?);
+            request.insert("x".into(), json!(x));
+            request.insert("y".into(), json!(y));
+        }
+        _ => {
+            let x = arg_number(args, 0, method, "x", context)?;
+            let y = arg_number(args, 1, method, "y", context)?;
+            merge_options(&mut request, arg_object(args, 2, method, context)?);
+            request.insert("x".into(), json!(x));
+            request.insert("y".into(), json!(y));
+        }
+    }
+    request.insert("command".into(), json!("mouse_move"));
+    Ok(request)
+}
+
+fn normalize_toggle_mouse_map(
+    request: &mut Map<String, Value>,
+    method: &str,
+    context: &mut Context,
+) -> JsResult<()> {
+    if let Some(button) = request.remove("mouseButton") {
+        request.entry("button".to_string()).or_insert(button);
+    }
+    if let Some(direction) = request.remove("direction") {
+        let down = direction_from_json(&direction, method)?;
+        request.insert("down".into(), json!(down));
+    }
+    if let Some(Value::String(direction)) = request.get("down").cloned() {
+        let down = direction_from_str(&direction, method)?;
+        request.insert("down".into(), json!(down));
+    }
+    if !request.contains_key("down") {
+        request.insert("down".into(), json!(true));
+    }
+    if !request.contains_key("button") {
+        request.insert("button".into(), json!("left"));
+    }
+    let _ = context;
+    Ok(())
+}
+
+fn toggle_mouse_request_map(
+    context: &mut Context,
+    args: &[JsValue],
+    method: &str,
+) -> JsResult<Map<String, Value>> {
+    let mut request = Map::new();
+    match arg_json(args, 0, context)? {
+        Some(Value::Object(map)) => {
+            request.extend(map);
+            merge_options(&mut request, arg_object(args, 1, method, context)?);
+        }
+        Some(Value::String(button)) => {
+            request.insert("button".into(), json!(button));
+            if let Some(Value::String(direction)) = arg_json(args, 1, context)? {
+                request.insert(
+                    "down".into(),
+                    json!(direction_from_str(&direction, method)?),
+                );
+                merge_options(&mut request, arg_object(args, 2, method, context)?);
+            } else {
+                merge_options(&mut request, arg_object(args, 1, method, context)?);
+            }
+        }
+        Some(Value::Bool(down)) => {
+            request.insert("down".into(), json!(down));
+            merge_options(&mut request, arg_object(args, 1, method, context)?);
+        }
+        _ => {
+            merge_options(&mut request, arg_object(args, 0, method, context)?);
+        }
+    }
+    normalize_toggle_mouse_map(&mut request, method, context)?;
+    request.insert("command".into(), json!("toggle_mouse"));
+    Ok(request)
+}
+
+fn send_key_event_request_map(
+    context: &mut Context,
+    args: &[JsValue],
+    method: &str,
+) -> JsResult<Map<String, Value>> {
+    let key = arg_string(args, 0, method, "key", context)?;
+    let mut request = Map::new();
+    request.insert("key".into(), json!(key));
+    match arg_json(args, 1, context)? {
+        Some(Value::String(direction)) => {
+            request.insert(
+                "down".into(),
+                json!(direction_from_str(&direction, method)?),
+            );
+            merge_options(&mut request, arg_object(args, 2, method, context)?);
+        }
+        Some(Value::Object(mut map)) => {
+            if let Some(direction) = map.remove("direction") {
+                map.insert(
+                    "down".into(),
+                    json!(direction_from_json(&direction, method)?),
+                );
+            }
+            request.extend(map);
+            merge_options(&mut request, arg_object(args, 2, method, context)?);
+        }
+        Some(Value::Bool(down)) => {
+            request.insert("down".into(), json!(down));
+            merge_options(&mut request, arg_object(args, 2, method, context)?);
+        }
+        _ => {
+            merge_options(&mut request, arg_object(args, 1, method, context)?);
+        }
+    }
+    if let Some(Value::String(direction)) = request.get("down").cloned() {
+        let down = direction_from_str(&direction, method)?;
+        request.insert("down".into(), json!(down));
+    }
+    if !request.contains_key("down") {
+        request.insert("down".into(), json!(true));
+    }
+    request.insert("command".into(), json!("send_key_event"));
+    Ok(request)
+}
+
+fn js_mouse_move(_this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let request = mouse_move_request_map(context, args, "mouseMove")?;
+    call_text(context, &Value::Object(request))
+}
+
+fn js_toggle_mouse(_this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let request = toggle_mouse_request_map(context, args, "toggleMouse")?;
+    call_text(context, &Value::Object(request))
+}
+
+fn js_send_key_event(
+    _this: &JsValue,
+    args: &[JsValue],
+    context: &mut Context,
+) -> JsResult<JsValue> {
+    let request = send_key_event_request_map(context, args, "sendKeyEvent")?;
+    call_text(context, &Value::Object(request))
+}
+
+fn js_get_action_schema(
+    _this: &JsValue,
+    args: &[JsValue],
+    context: &mut Context,
+) -> JsResult<JsValue> {
+    let schema = action_schema();
+    let selected = if let Some(name) = args
+        .first()
+        .filter(|value| !value.is_undefined() && !value.is_null())
+    {
+        let name = name.to_string(context)?.to_std_string_escaped();
+        schema.get(&name).cloned().unwrap_or(Value::Null)
+    } else {
+        schema
+    };
+    JsValue::from_json(&selected, context)
+}
+
+fn action_schema() -> Value {
+    json!({
+        "getCapabilities": {"returns": "platform, permissions, systemInput, sessionLocked, methods"},
+        "getState": {"returns": "capabilities plus frontmost application and screen"},
+        "listApps": {"returns": "running applications"},
+        "findApps": {"args": ["query"], "returns": "matching running or installed applications"},
+        "getApp": {"args": ["identifier"], "returns": "app handle with getWindows/getWindow/getAccessibilityTree/getScreenshot/invoke/select/setValue/performAction/selectText/listActions/click/typeText/pressKey/paste/sendKeyEvent/mouseMove/toggleMouse/activate/launch/show/getActionSchema"},
+        "listWindows": {"args": ["app?"], "returns": "window info list"},
+        "getWindow": {"args": ["windowId", "app?"], "returns": "window handle with getAccessibilityTree/getScreenshot/invoke/select/setValue/performAction/selectText/listActions/click/typeText/pressKey/paste/sendKeyEvent/mouseMove/toggleMouse/scroll/drag/show/activate/getActionSchema"},
+        "activate": {"args": ["app"], "note": "brings the app to the foreground"},
+        "launchApp": {"args": ["app"], "returns": "app handle"},
+        "show": {"args": ["app or window"], "note": "restores a minimized window"},
+        "click": {"args": ["x, y, options?", "object", "[x, y]"], "note": "coordinates in the latest screenshot; relative:true uses 0..999"},
+        "type": {"args": ["text", "options?"]},
+        "key": {"args": ["combo", "options?"]},
+        "paste": {"args": ["text", "options?"]},
+        "mouseMove": {"args": ["x, y, options?", "[x, y]", "object"]},
+        "toggleMouse": {"args": ["button, direction, options?", "down, options?", "object"]},
+        "sendKeyEvent": {"args": ["key, \"down\"|\"up\", options?", "key, boolean"]},
+        "tree": {"args": ["app? or options"], "options": ["app", "maxElements", "maxDepth", "includeScreenshot", "showDiff"]},
+        "screenshot": {"args": ["app? or options"], "options": ["app", "maxWidth"]},
+        "zoom": {"args": ["x, y, w, h, options?"]},
+        "batch": {"args": ["actions", "options?"], "options": ["observe: auto|ax|screenshot"]},
+        "wait": {"args": ["ms"]},
+        "frontmost": {"returns": "frontmost application"},
+        "call": {"args": ["raw helper request object"]}
+    })
+}
+
+// ─── App handle methods ────────────────────────────────────────────────────
+
+fn bound_options(
+    this: &JsValue,
+    args: &[JsValue],
+    index: usize,
+    method: &str,
+    context: &mut Context,
+) -> JsResult<(Bound, Map<String, Value>)> {
+    let bound = bound_from_this(this, context)?;
+    let mut request = arg_object(args, index, method, context)?.unwrap_or_default();
+    bound.insert(&mut request);
+    Ok((bound, request))
+}
+
+fn js_app_get_windows(
+    this: &JsValue,
+    _args: &[JsValue],
+    context: &mut Context,
+) -> JsResult<JsValue> {
+    let bound = bound_from_this(this, context)?;
+    let response = call_raw(
+        context,
+        &json!({"command": "list_windows", "app": bound.app}),
+    )?;
+    js_string_array(&windows_from_response(&response), context)
+}
+
+fn js_app_get_window(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let bound = bound_from_this(this, context)?;
+    let window_id = arg_string(args, 0, "getWindow", "windowId", context)?;
+    let response = call_raw(
+        context,
+        &json!({"command": "list_windows", "app": bound.app}),
+    )
+    .unwrap_or_else(|_| json!({"ok": true, "windows": []}));
+    let info = windows_from_response(&response)
+        .into_iter()
+        .find(|window| {
+            window
+                .get("windowId")
+                .and_then(|value| match value {
+                    Value::String(text) => Some(text.clone()),
+                    Value::Number(number) => Some(number.to_string()),
+                    _ => None,
+                })
+                .is_some_and(|id| id == window_id)
+        })
+        .unwrap_or_else(|| json!({"windowId": window_id, "appName": bound.app}));
+    make_window_object(&info, &bound.app, &window_id, context)
+}
+
+fn js_app_tree(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let (_, request) = bound_options(this, args, 0, "getAccessibilityTree", context)?;
+    let mut request = request;
+    request.insert("command".into(), json!("tree"));
+    call_text(context, &Value::Object(request))
+}
+
+fn js_app_screenshot(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let (_, request) = bound_options(this, args, 0, "getScreenshot", context)?;
+    let mut request = request;
+    request.insert("command".into(), json!("screenshot"));
+    call_json(context, &Value::Object(request))
+}
+
+fn js_app_invoke(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let (_, mut request) = bound_options(this, args, 1, "invoke", context)?;
+    let id = arg_string(args, 0, "invoke", "id", context)?;
+    request.insert("command".into(), json!("invoke"));
+    request.insert("id".into(), json!(id));
+    call_text(context, &Value::Object(request))
+}
+
+fn js_app_select(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let (_, mut request) = bound_options(this, args, 1, "select", context)?;
+    let id = arg_string(args, 0, "select", "id", context)?;
+    request.insert("command".into(), json!("select"));
+    request.insert("id".into(), json!(id));
+    call_text(context, &Value::Object(request))
+}
+
+fn js_app_list_actions(
+    this: &JsValue,
+    args: &[JsValue],
+    context: &mut Context,
+) -> JsResult<JsValue> {
+    let (_, mut request) = bound_options(this, args, 1, "listActions", context)?;
+    let id = arg_string(args, 0, "listActions", "id", context)?;
+    request.insert("command".into(), json!("list_actions"));
+    request.insert("id".into(), json!(id));
+    call_text(context, &Value::Object(request))
+}
+
+fn js_app_set_value(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let (_, mut request) = bound_options(this, args, 2, "setValue", context)?;
+    let id = arg_string(args, 0, "setValue", "id", context)?;
+    let value = arg_json(args, 1, context)?
+        .ok_or_else(|| type_error("app.setValue(id, value): argument 2 is required"))?;
+    request.insert("command".into(), json!("set_value"));
+    request.insert("id".into(), json!(id));
+    request.insert("value".into(), value);
+    call_text(context, &Value::Object(request))
+}
+
+fn js_app_perform_action(
+    this: &JsValue,
+    args: &[JsValue],
+    context: &mut Context,
+) -> JsResult<JsValue> {
+    let (_, mut request) = bound_options(this, args, 3, "performAction", context)?;
+    let id = arg_string(args, 0, "performAction", "id", context)?;
+    let action = arg_string(args, 1, "performAction", "axAction", context)?;
+    let argument = arg_json(args, 2, context)?;
+    request.insert("command".into(), json!("perform_action"));
+    request.insert("id".into(), json!(id));
+    request.insert("axAction".into(), json!(action));
+    if let Some(argument) = argument {
+        request.insert("argument".into(), argument);
+    }
+    call_text(context, &Value::Object(request))
+}
+
+fn js_app_select_text(
+    this: &JsValue,
+    args: &[JsValue],
+    context: &mut Context,
+) -> JsResult<JsValue> {
+    let (_, mut request) = bound_options(this, args, 2, "selectText", context)?;
+    let id = arg_string(args, 0, "selectText", "id", context)?;
+    let text = arg_string(args, 1, "selectText", "text", context)?;
+    request.insert("command".into(), json!("select_text"));
+    request.insert("id".into(), json!(id));
+    request.insert("text".into(), json!(text));
+    call_text(context, &Value::Object(request))
+}
+
+fn js_app_click(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let bound = bound_from_this(this, context)?;
+    let mut request = pointer_request_map(context, "click", args)?;
+    bound.insert(&mut request);
+    call_text(context, &Value::Object(request))
+}
+
+fn js_app_double_click(
+    this: &JsValue,
+    args: &[JsValue],
+    context: &mut Context,
+) -> JsResult<JsValue> {
+    let bound = bound_from_this(this, context)?;
+    let mut request = pointer_request_map(context, "double_click", args)?;
+    bound.insert(&mut request);
+    call_text(context, &Value::Object(request))
+}
+
+fn js_app_right_click(
+    this: &JsValue,
+    args: &[JsValue],
+    context: &mut Context,
+) -> JsResult<JsValue> {
+    let bound = bound_from_this(this, context)?;
+    let mut request = pointer_request_map(context, "right_click", args)?;
+    bound.insert(&mut request);
+    call_text(context, &Value::Object(request))
+}
+
+fn js_app_drag(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let bound = bound_from_this(this, context)?;
+    let mut request = drag_request_map(context, args)?;
+    bound.insert(&mut request);
+    call_text(context, &Value::Object(request))
+}
+
+fn js_app_scroll(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let bound = bound_from_this(this, context)?;
+    let mut request = scroll_request_map(context, args)?;
+    bound.insert(&mut request);
+    call_text(context, &Value::Object(request))
+}
+
+fn js_app_type_text(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let bound = bound_from_this(this, context)?;
+    let text = arg_string(args, 0, "typeText", "text", context)?;
+    let options = arg_object(args, 1, "typeText", context)?;
+    let mut request = type_request_map(context, text, options);
+    bound.insert(&mut request);
+    call_text(context, &Value::Object(request))
+}
+
+fn js_app_press_key(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let bound = bound_from_this(this, context)?;
+    let mut key = arg_string(args, 0, "pressKey", "key", context)?;
+    let mut options = None;
+    if let Some(value) = arg_value(args, 1) {
+        if let Some(Value::Array(mods)) = value.to_json(context)?.map(normalize_json_numbers) {
+            let mut parts: Vec<String> = mods
+                .into_iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect();
+            parts.push(key);
+            key = parts.join("+");
+        } else {
+            options = arg_object(args, 1, "pressKey", context)?;
+        }
+    }
+    let mut request = key_request_map(context, key, options);
+    bound.insert(&mut request);
+    call_text(context, &Value::Object(request))
+}
+
+fn js_app_paste(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let (_, mut request) = bound_options(this, args, 1, "paste", context)?;
+    let text = arg_string(args, 0, "paste", "text", context)?;
+    request.insert("command".into(), json!("paste"));
+    request.insert("text".into(), json!(text));
+    call_text(context, &Value::Object(request))
+}
+
+fn js_app_mouse_move(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let bound = bound_from_this(this, context)?;
+    let mut request = mouse_move_request_map(context, args, "mouseMove")?;
+    bound.insert(&mut request);
+    call_text(context, &Value::Object(request))
+}
+
+fn js_app_toggle_mouse(
+    this: &JsValue,
+    args: &[JsValue],
+    context: &mut Context,
+) -> JsResult<JsValue> {
+    let bound = bound_from_this(this, context)?;
+    let mut request = toggle_mouse_request_map(context, args, "toggleMouse")?;
+    bound.insert(&mut request);
+    call_text(context, &Value::Object(request))
+}
+
+fn js_app_send_key_event(
+    this: &JsValue,
+    args: &[JsValue],
+    context: &mut Context,
+) -> JsResult<JsValue> {
+    let bound = bound_from_this(this, context)?;
+    let mut request = send_key_event_request_map(context, args, "sendKeyEvent")?;
+    bound.insert(&mut request);
+    call_text(context, &Value::Object(request))
+}
+
+fn js_app_activate(this: &JsValue, _args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let bound = bound_from_this(this, context)?;
+    call_json(context, &json!({"command": "activate", "app": bound.app}))
+}
+
+fn js_app_launch(this: &JsValue, _args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let bound = bound_from_this(this, context)?;
+    let response = call_raw(context, &json!({"command": "launch_app", "app": bound.app}))?;
+    let info = response
+        .get("app")
+        .cloned()
+        .unwrap_or_else(|| response.clone());
+    make_app_object(&info, &bound.app, context)
+}
+
+fn js_app_show(this: &JsValue, _args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let bound = bound_from_this(this, context)?;
+    call_json(context, &json!({"command": "show", "app": bound.app}))
+}
+
+// ─── Window handle methods ────────────────────────────────────────────────
+
+fn js_window_tree(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let (_, mut request) = bound_options(this, args, 0, "getAccessibilityTree", context)?;
+    request.insert("command".into(), json!("tree"));
+    call_text(context, &Value::Object(request))
+}
+
+fn js_window_screenshot(
+    this: &JsValue,
+    args: &[JsValue],
+    context: &mut Context,
+) -> JsResult<JsValue> {
+    let (_, mut request) = bound_options(this, args, 0, "getScreenshot", context)?;
+    request.insert("command".into(), json!("screenshot"));
+    call_json(context, &Value::Object(request))
+}
+
+fn js_window_invoke(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let (_, mut request) = bound_options(this, args, 1, "invoke", context)?;
+    let id = arg_string(args, 0, "invoke", "id", context)?;
+    request.insert("command".into(), json!("invoke"));
+    request.insert("id".into(), json!(id));
+    call_text(context, &Value::Object(request))
+}
+
+fn js_window_select(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let (_, mut request) = bound_options(this, args, 1, "select", context)?;
+    let id = arg_string(args, 0, "select", "id", context)?;
+    request.insert("command".into(), json!("select"));
+    request.insert("id".into(), json!(id));
+    call_text(context, &Value::Object(request))
+}
+
+fn js_window_list_actions(
+    this: &JsValue,
+    args: &[JsValue],
+    context: &mut Context,
+) -> JsResult<JsValue> {
+    let (_, mut request) = bound_options(this, args, 1, "listActions", context)?;
+    let id = arg_string(args, 0, "listActions", "id", context)?;
+    request.insert("command".into(), json!("list_actions"));
+    request.insert("id".into(), json!(id));
+    call_text(context, &Value::Object(request))
+}
+
+fn js_window_set_value(
+    this: &JsValue,
+    args: &[JsValue],
+    context: &mut Context,
+) -> JsResult<JsValue> {
+    let (_, mut request) = bound_options(this, args, 2, "setValue", context)?;
+    let id = arg_string(args, 0, "setValue", "id", context)?;
+    let value = arg_json(args, 1, context)?
+        .ok_or_else(|| type_error("window.setValue(id, value): argument 2 is required"))?;
+    request.insert("command".into(), json!("set_value"));
+    request.insert("id".into(), json!(id));
+    request.insert("value".into(), value);
+    call_text(context, &Value::Object(request))
+}
+
+fn js_window_perform_action(
+    this: &JsValue,
+    args: &[JsValue],
+    context: &mut Context,
+) -> JsResult<JsValue> {
+    let (_, mut request) = bound_options(this, args, 3, "performAction", context)?;
+    let id = arg_string(args, 0, "performAction", "id", context)?;
+    let action = arg_string(args, 1, "performAction", "axAction", context)?;
+    let argument = arg_json(args, 2, context)?;
+    request.insert("command".into(), json!("perform_action"));
+    request.insert("id".into(), json!(id));
+    request.insert("axAction".into(), json!(action));
+    if let Some(argument) = argument {
+        request.insert("argument".into(), argument);
+    }
+    call_text(context, &Value::Object(request))
+}
+
+fn js_window_select_text(
+    this: &JsValue,
+    args: &[JsValue],
+    context: &mut Context,
+) -> JsResult<JsValue> {
+    let (_, mut request) = bound_options(this, args, 2, "selectText", context)?;
+    let id = arg_string(args, 0, "selectText", "id", context)?;
+    let text = arg_string(args, 1, "selectText", "text", context)?;
+    request.insert("command".into(), json!("select_text"));
+    request.insert("id".into(), json!(id));
+    request.insert("text".into(), json!(text));
+    call_text(context, &Value::Object(request))
+}
+
+fn js_window_click(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let bound = bound_from_this(this, context)?;
+    let mut request = pointer_request_map(context, "click", args)?;
+    bound.insert(&mut request);
+    call_text(context, &Value::Object(request))
+}
+
+fn js_window_double_click(
+    this: &JsValue,
+    args: &[JsValue],
+    context: &mut Context,
+) -> JsResult<JsValue> {
+    let bound = bound_from_this(this, context)?;
+    let mut request = pointer_request_map(context, "double_click", args)?;
+    bound.insert(&mut request);
+    call_text(context, &Value::Object(request))
+}
+
+fn js_window_right_click(
+    this: &JsValue,
+    args: &[JsValue],
+    context: &mut Context,
+) -> JsResult<JsValue> {
+    let bound = bound_from_this(this, context)?;
+    let mut request = pointer_request_map(context, "right_click", args)?;
+    bound.insert(&mut request);
+    call_text(context, &Value::Object(request))
+}
+
+fn js_window_drag(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let bound = bound_from_this(this, context)?;
+    let mut request = drag_request_map(context, args)?;
+    bound.insert(&mut request);
+    call_text(context, &Value::Object(request))
+}
+
+fn js_window_scroll(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let bound = bound_from_this(this, context)?;
+    let mut request = scroll_request_map(context, args)?;
+    bound.insert(&mut request);
+    call_text(context, &Value::Object(request))
+}
+
+fn js_window_type_text(
+    this: &JsValue,
+    args: &[JsValue],
+    context: &mut Context,
+) -> JsResult<JsValue> {
+    let bound = bound_from_this(this, context)?;
+    let text = arg_string(args, 0, "typeText", "text", context)?;
+    let options = arg_object(args, 1, "typeText", context)?;
+    let mut request = type_request_map(context, text, options);
+    bound.insert(&mut request);
+    call_text(context, &Value::Object(request))
+}
+
+fn js_window_press_key(
+    this: &JsValue,
+    args: &[JsValue],
+    context: &mut Context,
+) -> JsResult<JsValue> {
+    let bound = bound_from_this(this, context)?;
+    let mut key = arg_string(args, 0, "pressKey", "key", context)?;
+    let mut options = None;
+    if let Some(value) = arg_value(args, 1) {
+        if let Some(Value::Array(mods)) = value.to_json(context)?.map(normalize_json_numbers) {
+            let mut parts: Vec<String> = mods
+                .into_iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect();
+            parts.push(key);
+            key = parts.join("+");
+        } else {
+            options = arg_object(args, 1, "pressKey", context)?;
+        }
+    }
+    let mut request = key_request_map(context, key, options);
+    bound.insert(&mut request);
+    call_text(context, &Value::Object(request))
+}
+
+fn js_window_paste(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let (_, mut request) = bound_options(this, args, 1, "paste", context)?;
+    let text = arg_string(args, 0, "paste", "text", context)?;
+    request.insert("command".into(), json!("paste"));
+    request.insert("text".into(), json!(text));
+    call_text(context, &Value::Object(request))
+}
+
+fn js_window_mouse_move(
+    this: &JsValue,
+    args: &[JsValue],
+    context: &mut Context,
+) -> JsResult<JsValue> {
+    let bound = bound_from_this(this, context)?;
+    let mut request = mouse_move_request_map(context, args, "mouseMove")?;
+    bound.insert(&mut request);
+    call_text(context, &Value::Object(request))
+}
+
+fn js_window_toggle_mouse(
+    this: &JsValue,
+    args: &[JsValue],
+    context: &mut Context,
+) -> JsResult<JsValue> {
+    let bound = bound_from_this(this, context)?;
+    let mut request = toggle_mouse_request_map(context, args, "toggleMouse")?;
+    bound.insert(&mut request);
+    call_text(context, &Value::Object(request))
+}
+
+fn js_window_send_key_event(
+    this: &JsValue,
+    args: &[JsValue],
+    context: &mut Context,
+) -> JsResult<JsValue> {
+    let bound = bound_from_this(this, context)?;
+    let mut request = send_key_event_request_map(context, args, "sendKeyEvent")?;
+    bound.insert(&mut request);
+    call_text(context, &Value::Object(request))
+}
+
+fn js_window_show(this: &JsValue, _args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let bound = bound_from_this(this, context)?;
+    let mut request = json!({"command": "show", "app": bound.app});
+    if let Some(window_id) = bound.window_id {
+        request["windowId"] = json!(window_id);
+    }
+    call_json(context, &request)
+}
+
+fn js_window_activate(
+    this: &JsValue,
+    _args: &[JsValue],
+    context: &mut Context,
+) -> JsResult<JsValue> {
+    let bound = bound_from_this(this, context)?;
+    call_json(context, &json!({"command": "activate", "app": bound.app}))
+}
+
+// ─── Timers, process and minimal Node globals ──────────────────────────────
+
+fn schedule_timer(args: &[JsValue], repeat: bool, context: &mut Context) -> JsResult<JsValue> {
+    let callback = args
+        .first()
+        .cloned()
+        .ok_or_else(|| type_error("setTimeout/setInterval requires a callback"))?;
+    if callback.as_callable().is_none() {
+        return Err(type_error(
+            "setTimeout/setInterval callback must be a function",
+        ));
+    }
+    let delay_ms = number_arg_or(args, 1, 0.0, context)?.clamp(0.0, 60_000.0);
+    let delay = Duration::from_millis(if repeat && delay_ms < 1.0 {
+        1
+    } else {
+        delay_ms as u64
+    });
+    let id = {
+        let env = context
+            .get_data::<ProgramEnv>()
+            .ok_or_else(|| js_error("internal error: program runtime missing"))?;
+        let mut timers = env.timers.borrow_mut();
+        let id = timers.next_id + 1;
+        timers.next_id = id;
+        timers.entries.push(TimerEntry {
+            id,
+            due: Instant::now() + delay,
+            interval: repeat.then_some(delay),
+        });
+        id
+    };
+    let extra = JsArray::from_iter(args.iter().skip(2).cloned(), context);
+    let registry = context
+        .global_object()
+        .get(js_string!("__cua_timers"), context)?;
+    let Some(registry) = registry.as_object() else {
+        return Err(js_error("timer registry is missing"));
+    };
+    let entry = ObjectInitializer::new(context)
+        .property(js_string!("fn"), callback, Attribute::all())
+        .property(js_string!("args"), JsValue::from(extra), Attribute::all())
+        .build();
+    registry.set(js_string!(id.to_string()), entry, true, context)?;
+    Ok(JsValue::from(id as i32))
+}
+
+fn js_set_timeout(_this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    schedule_timer(args, false, context)
+}
+
+fn js_set_interval(_this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    schedule_timer(args, true, context)
+}
+
+fn js_clear_timeout(_this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let id = number_arg_or(args, 0, -1.0, context)?;
+    if id >= 0.0 {
+        let id = id as u64;
+        if let Some(env) = context.get_data::<ProgramEnv>() {
+            env.timers.borrow_mut().remove(id);
+        }
+        if let Ok(registry) = context
+            .global_object()
+            .get(js_string!("__cua_timers"), context)
+        {
+            if let Some(registry) = registry.as_object() {
+                let _ = registry.set(
+                    js_string!(id.to_string()),
+                    JsValue::undefined(),
+                    true,
+                    context,
+                );
+            }
+        }
+    }
+    Ok(JsValue::undefined())
+}
+
+fn fire_due_timers(context: &mut Context, now: Instant) -> JsResult<()> {
+    let due_ids: Vec<u64> = {
+        let Some(env) = context.get_data::<ProgramEnv>() else {
+            return Ok(());
+        };
+        let timers = env.timers.borrow();
+        timers
+            .entries
+            .iter()
+            .filter(|entry| entry.due <= now)
+            .map(|entry| entry.id)
+            .collect()
+    };
+    for id in due_ids {
+        let interval = {
+            let Some(env) = context.get_data::<ProgramEnv>() else {
+                return Ok(());
+            };
+            let mut timers = env.timers.borrow_mut();
+            if let Some(entry) = timers.entries.iter_mut().find(|entry| entry.id == id) {
+                if let Some(interval) = entry.interval {
+                    entry.due = Instant::now() + interval;
+                    Some(interval)
+                } else {
+                    timers.remove(id);
+                    None
+                }
+            } else {
+                None
+            }
+        };
+        let key = js_string!(id.to_string());
+        let creation = context
+            .global_object()
+            .get(js_string!("__cua_timers"), context)?;
+        let Some(registry) = creation.as_object() else {
+            continue;
+        };
+        let entry = registry.get(js_string!(key.clone()), context)?;
+        let Some(entry_obj) = entry.as_object() else {
+            continue;
+        };
+        let callback = entry_obj.get(js_string!("fn"), context)?;
+        let args_value = entry_obj.get(js_string!("args"), context)?;
+        let mut call_args = Vec::new();
+        if let Some(array) = args_value.as_object() {
+            let len = array.get(js_string!("length"), context)?.to_u32(context)?;
+            for index in 0..len {
+                call_args.push(array.get(js_string!(index.to_string()), context)?);
+            }
+        }
+        if interval.is_none() {
+            let _ = registry.set(js_string!(key.clone()), JsValue::undefined(), true, context);
+        }
+        if let Some(callback) = callback.as_callable() {
+            callback.call(&JsValue::undefined(), &call_args, context)?;
+        }
+    }
+    Ok(())
+}
+
+fn js_process_cwd(_this: &JsValue, _args: &[JsValue], _context: &mut Context) -> JsResult<JsValue> {
+    let cwd = std::env::current_dir()
+        .map(|path| path.display().to_string())
+        .unwrap_or_default();
+    Ok(JsValue::from(js_string!(cwd)))
+}
+
+fn js_require(_this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let name = arg_string(args, 0, "require", "module", context)?;
+    let normalised = name.strip_prefix("node:").unwrap_or(&name);
+    match normalised {
+        "fs" => {
+            let mut builder = ObjectInitializer::new(context);
+            builder
+                .function(
+                    NativeFunction::from_fn_ptr(js_fs_read_file_sync),
+                    js_string!("readFileSync"),
+                    2,
+                )
+                .function(
+                    NativeFunction::from_fn_ptr(js_fs_write_file_sync),
+                    js_string!("writeFileSync"),
+                    2,
+                )
+                .function(
+                    NativeFunction::from_fn_ptr(js_fs_exists_sync),
+                    js_string!("existsSync"),
+                    1,
+                )
+                .function(
+                    NativeFunction::from_fn_ptr(js_fs_readdir_sync),
+                    js_string!("readdirSync"),
+                    1,
+                )
+                .function(
+                    NativeFunction::from_fn_ptr(js_fs_mkdir_sync),
+                    js_string!("mkdirSync"),
+                    2,
+                );
+            Ok(JsValue::from(builder.build()))
+        }
+        "path" => {
+            let mut builder = ObjectInitializer::new(context);
+            builder
+                .function(
+                    NativeFunction::from_fn_ptr(js_path_join),
+                    js_string!("join"),
+                    2,
+                )
+                .function(
+                    NativeFunction::from_fn_ptr(js_path_basename),
+                    js_string!("basename"),
+                    1,
+                )
+                .function(
+                    NativeFunction::from_fn_ptr(js_path_dirname),
+                    js_string!("dirname"),
+                    1,
+                )
+                .function(
+                    NativeFunction::from_fn_ptr(js_path_extname),
+                    js_string!("extname"),
+                    1,
+                )
+                .property(
+                    js_string!("sep"),
+                    js_string!(std::path::MAIN_SEPARATOR.to_string()),
+                    Attribute::all(),
+                );
+            Ok(JsValue::from(builder.build()))
+        }
+        "os" => {
+            let mut builder = ObjectInitializer::new(context);
+            builder
+                .function(
+                    NativeFunction::from_fn_ptr(js_os_homedir),
+                    js_string!("homedir"),
+                    0,
+                )
+                .function(
+                    NativeFunction::from_fn_ptr(js_os_tmpdir),
+                    js_string!("tmpdir"),
+                    0,
+                )
+                .function(
+                    NativeFunction::from_fn_ptr(js_os_platform),
+                    js_string!("platform"),
+                    0,
+                );
+            Ok(JsValue::from(builder.build()))
+        }
+        other => Err(js_error(format!(
+            "require: module '{other}' is not available (supported: fs, path, os)"
+        ))),
+    }
+}
+
+fn js_fs_read_file_sync(
+    _this: &JsValue,
+    args: &[JsValue],
+    context: &mut Context,
+) -> JsResult<JsValue> {
+    let path = arg_string(args, 0, "fs.readFileSync", "path", context)?;
+    std::fs::read_to_string(&path)
+        .map(|s| JsValue::from(js_string!(s)))
+        .map_err(|error| js_error(format!("fs.readFileSync({path}): {error}")))
+}
+
+fn js_fs_write_file_sync(
+    _this: &JsValue,
+    args: &[JsValue],
+    context: &mut Context,
+) -> JsResult<JsValue> {
+    let path = arg_string(args, 0, "fs.writeFileSync", "path", context)?;
+    let data = arg_string(args, 1, "fs.writeFileSync", "data", context)?;
+    std::fs::write(&path, data)
+        .map_err(|error| js_error(format!("fs.writeFileSync({path}): {error}")))?;
+    Ok(JsValue::undefined())
+}
+
+fn js_fs_exists_sync(
+    _this: &JsValue,
+    args: &[JsValue],
+    context: &mut Context,
+) -> JsResult<JsValue> {
+    let path = arg_string(args, 0, "fs.existsSync", "path", context)?;
+    Ok(JsValue::from(Path::new(&path).exists()))
+}
+
+fn js_fs_readdir_sync(
+    _this: &JsValue,
+    args: &[JsValue],
+    context: &mut Context,
+) -> JsResult<JsValue> {
+    let path = arg_string(args, 0, "fs.readdirSync", "path", context)?;
+    let mut names: Vec<String> = std::fs::read_dir(&path)
+        .map_err(|error| js_error(format!("fs.readdirSync({path}): {error}")))?
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    let array = JsArray::from_iter(
+        names.into_iter().map(|s| JsValue::from(js_string!(s))),
+        context,
+    );
+    Ok(JsValue::from(array))
+}
+
+fn js_fs_mkdir_sync(_this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let path = arg_string(args, 0, "fs.mkdirSync", "path", context)?;
+    std::fs::create_dir_all(&path)
+        .map_err(|error| js_error(format!("fs.mkdirSync({path}): {error}")))?;
+    Ok(JsValue::undefined())
+}
+
+fn js_path_join(_this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let mut path = String::new();
+    for (index, value) in args.iter().enumerate() {
+        let part = value.to_string(context)?.to_std_string_escaped();
+        if index == 0 {
+            path = part;
+        } else {
+            path = Path::new(&path).join(part).display().to_string();
+        }
+    }
+    Ok(JsValue::from(js_string!(path)))
+}
+
+fn js_path_basename(_this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let path = arg_string(args, 0, "path.basename", "path", context)?;
+    Ok(JsValue::from(js_string!(Path::new(&path)
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default())))
+}
+
+fn js_path_dirname(_this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let path = arg_string(args, 0, "path.dirname", "path", context)?;
+    Ok(JsValue::from(js_string!(Path::new(&path)
+        .parent()
+        .map(|parent| parent.display().to_string())
+        .unwrap_or_default())))
+}
+
+fn js_path_extname(_this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let path = arg_string(args, 0, "path.extname", "path", context)?;
+    let ext = Path::new(&path)
+        .extension()
+        .map(|ext| format!(".{}", ext.to_string_lossy()))
+        .unwrap_or_default();
+    Ok(JsValue::from(js_string!(ext)))
+}
+
+fn js_os_homedir(_this: &JsValue, _args: &[JsValue], _context: &mut Context) -> JsResult<JsValue> {
+    let home = std::env::var("HOME")
+        .or_else(|_| std::env::var("USERPROFILE"))
+        .unwrap_or_default();
+    Ok(JsValue::from(js_string!(home)))
+}
+
+fn js_os_tmpdir(_this: &JsValue, _args: &[JsValue], _context: &mut Context) -> JsResult<JsValue> {
+    Ok(JsValue::from(js_string!(std::env::temp_dir()
+        .display()
+        .to_string())))
+}
+
+fn js_os_platform(_this: &JsValue, _args: &[JsValue], _context: &mut Context) -> JsResult<JsValue> {
+    Ok(JsValue::from(js_string!(runtime_platform())))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
 
-    fn run_mock<F>(code: &str, handler: F) -> (Result<ProgramResult>, Vec<Value>)
+    fn mock_call<F>(handler: F) -> (HelperCall, Arc<Mutex<Vec<Value>>>)
     where
-        F: Fn(&Value) -> Result<Value> + 'static,
+        F: Fn(&Value) -> Result<Value> + Send + Sync + 'static,
     {
         let requests = Arc::new(Mutex::new(Vec::new()));
         let seen = requests.clone();
-        let result = execute_with(code, move |request| {
+        let call: HelperCall = Arc::new(move |request| {
             seen.lock().unwrap().push(request.clone());
             handler(request)
         });
+        (call, requests)
+    }
+
+    fn run_mock<F>(code: &str, handler: F) -> (Result<ProgramResult>, Vec<Value>)
+    where
+        F: Fn(&Value) -> Result<Value> + Send + Sync + 'static,
+    {
+        let (call, requests) = mock_call(handler);
+        let result = execute_with(code, call);
         let recorded = requests.lock().unwrap().clone();
         (result, recorded)
     }
@@ -782,6 +3208,41 @@ mod tests {
     }
 
     #[test]
+    fn state_persists_across_session_calls() {
+        let (call, _) = mock_call(ok_text);
+        let session = ProgramSession::new(call);
+        let first = session
+            .run(
+                r#"
+                const app = await cua.getApp("com.apple.calculator");
+                let count = 1;
+                function bump(n) { count += n; return count; }
+                inspect("first", count);
+                "#,
+            )
+            .unwrap();
+        assert!(first.text.contains("first 1"), "{}", first.text);
+        let second = session
+            .run(
+                r#"
+                inspect("app", app.id, typeof app.invoke);
+                inspect("count", bump(2), count);
+                "#,
+            )
+            .unwrap();
+        assert!(
+            second.text.contains("app com.apple.calculator function"),
+            "{}",
+            second.text
+        );
+        assert!(second.text.contains("count 3 3"), "{}", second.text);
+        let third = session
+            .run("inspect(typeof app.getWindow, typeof bump);")
+            .unwrap();
+        assert!(third.text.contains("function function"), "{}", third.text);
+    }
+
+    #[test]
     fn inspect_attaches_screenshot_objects_and_caps_images() {
         let (result, requests) = run_mock(
             r#"
@@ -791,8 +3252,7 @@ mod tests {
             inspect(await cua.screenshot());
             inspect(await cua.screenshot());
             "#,
-            |request| {
-                let _ = request;
+            |_request| {
                 Ok(json!({
                     "ok": true,
                     "text": "Screenshot 10x10",
@@ -830,6 +3290,7 @@ mod tests {
             r#"
             inspect(await cua.click(10, 20, { app: "Calculator" }));
             inspect(await cua.click({ x: 500, y: 250, relative: true }));
+            inspect(await cua.click([12, 34]));
             inspect(await cua.doubleClick(1, 2));
             inspect(await cua.rightClick(3, 4));
             inspect(await cua.drag(1, 2, 3, 4, { relative: true }));
@@ -871,44 +3332,46 @@ mod tests {
         );
         let result = result.unwrap();
         assert!(result.text.contains("Calculator"), "{}", result.text);
-        assert_eq!(requests.len(), 20);
+        assert_eq!(requests.len(), 21);
         assert_eq!(result.images.len(), 1);
 
         assert_eq!(requests[0]["command"], "click");
         assert_eq!(requests[0]["x"], 10);
         assert_eq!(requests[0]["app"], "Calculator");
         assert_eq!(requests[1]["relative"], true);
-        assert_eq!(requests[2]["command"], "double_click");
-        assert_eq!(requests[3]["command"], "right_click");
-        assert_eq!(requests[4]["command"], "drag");
-        assert_eq!(requests[4]["x2"], 3);
-        assert_eq!(requests[4]["relative"], true);
-        assert_eq!(requests[5]["command"], "scroll");
-        assert_eq!(requests[5]["dy"], -2);
+        assert_eq!(requests[2]["x"], 12);
+        assert_eq!(requests[2]["y"], 34);
+        assert_eq!(requests[3]["command"], "double_click");
+        assert_eq!(requests[4]["command"], "right_click");
+        assert_eq!(requests[5]["command"], "drag");
+        assert_eq!(requests[5]["x2"], 3);
         assert_eq!(requests[5]["relative"], true);
-        assert_eq!(requests[6]["refreshTree"], true);
+        assert_eq!(requests[6]["command"], "scroll");
+        assert_eq!(requests[6]["dy"], -2);
+        assert_eq!(requests[6]["relative"], true);
         assert_eq!(requests[7]["refreshTree"], true);
-        assert_eq!(requests[8]["ms"], 50);
-        assert_eq!(requests[9]["command"], "invoke");
-        assert_eq!(requests[9]["app"], "Calc");
-        assert_eq!(requests[10]["command"], "select");
-        assert_eq!(requests[11]["command"], "set_value");
-        assert_eq!(requests[12]["argument"]["key"], "value");
-        assert_eq!(requests[13]["command"], "select_text");
-        assert_eq!(requests[13]["prefix"], "N");
-        assert_eq!(requests[14]["command"], "list_actions");
+        assert_eq!(requests[8]["refreshTree"], true);
+        assert_eq!(requests[9]["ms"], 50);
+        assert_eq!(requests[10]["command"], "invoke");
+        assert_eq!(requests[10]["app"], "Calc");
+        assert_eq!(requests[11]["command"], "select");
+        assert_eq!(requests[12]["command"], "set_value");
+        assert_eq!(requests[13]["argument"]["key"], "value");
+        assert_eq!(requests[14]["command"], "select_text");
+        assert_eq!(requests[14]["prefix"], "N");
+        assert_eq!(requests[15]["command"], "list_actions");
 
-        let pixel_batch = &requests[15];
+        let pixel_batch = &requests[16];
         assert_eq!(pixel_batch["command"], "batch");
         assert_eq!(pixel_batch["refreshTree"], false);
         assert_eq!(pixel_batch["actions"][0]["command"], "click");
         assert_eq!(pixel_batch["actions"][1]["command"], "type");
-        assert_eq!(requests[16]["command"], "screenshot");
-        assert_eq!(requests[16]["followApp"], true);
-        assert_eq!(requests[18]["command"], "tree");
-        assert_eq!(requests[18]["app"], "Notes");
-        assert_eq!(requests[19]["command"], "frontmost");
-        let ax_batch = &requests[17];
+        assert_eq!(requests[17]["command"], "screenshot");
+        assert_eq!(requests[17]["followApp"], true);
+        assert_eq!(requests[19]["command"], "tree");
+        assert_eq!(requests[19]["app"], "Notes");
+        assert_eq!(requests[20]["command"], "frontmost");
+        let ax_batch = &requests[18];
         assert_eq!(ax_batch["refreshTree"], true);
         assert_eq!(ax_batch["observe"], "ax");
     }
@@ -966,5 +3429,178 @@ mod tests {
     fn infinite_loops_hit_the_runtime_limit() {
         let (result, _) = run_mock("while (true) {}", ok_text);
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn app_and_window_objects_map_methods_and_capabilities() {
+        let (result, requests) = run_mock(
+            r#"
+            const caps = await cua.getCapabilities();
+            inspect(caps.platform, caps.methods.length);
+            const apps = await cua.listApps();
+            inspect(apps.length, apps[0].displayName);
+            const calc = await cua.getApp("com.apple.calculator");
+            const wins = await calc.getWindows();
+            inspect(wins.length);
+            const win = await calc.getWindow("15604");
+            inspect(win.windowId, win.title);
+            inspect(await calc.getAccessibilityTree({ details: true }));
+            inspect(await win.getScreenshot());
+            await win.invoke("3");
+            await win.typeText("hi");
+            await win.pressKey("s", ["cmd"]);
+            await calc.activate();
+            inspect((await cua.findApps("Calculator"))[0].id);
+            inspect(await cua.getActionSchema("getApp"));
+            await win.paste("bye");
+            await win.sendKeyEvent("s", "up");
+            await win.sendKeyEvent("s", { direction: "down" });
+            await win.mouseMove([12, 34]);
+            await win.toggleMouse("left", "down");
+            await calc.paste("calc");
+            "#,
+            |request| match request["command"].as_str() {
+                Some("capabilities") => Ok(json!({
+                    "ok": true, "platform": "macos",
+                    "permissions": {"accessibility": true, "screenRecording": true},
+                    "methods": ["activate", "click", "getCapabilities"]
+                })),
+                Some("list_apps") => Ok(json!({"ok": true, "apps": [{
+                    "id": "com.apple.calculator", "displayName": "Calculator", "pid": 42, "isRunning": true
+                }]})),
+                Some("find_apps") => Ok(json!({"ok": true, "apps": [{
+                    "id": "com.apple.calculator", "displayName": "Calculator", "pid": 42, "isRunning": true
+                }]})),
+                Some("list_windows") => Ok(json!({"ok": true, "windows": [{
+                    "windowId": "15604", "appName": "Calculator", "title": "Calculator",
+                    "bounds": {"x": 0, "y": 0, "width": 200, "height": 300}, "isOnScreen": true
+                }]})),
+                Some("screenshot") => Ok(json!({
+                    "ok": true, "text": "Screenshot 10x10", "image": "aGVsbG8=",
+                    "imageWidth": 10, "imageHeight": 10
+                })),
+                Some("activate") => Ok(json!({"ok": true, "activated": true})),
+                _ => ok_text(request),
+            },
+        );
+        let result = result.unwrap();
+        assert!(result.text.contains("macos 3"), "{}", result.text);
+        assert!(result.text.contains("1 Calculator"), "{}", result.text);
+        assert!(result.text.contains("15604"), "{}", result.text);
+        assert!(result.text.contains("Screenshot 10x10"), "{}", result.text);
+        assert!(
+            result.text.contains("com.apple.calculator"),
+            "{}",
+            result.text
+        );
+        assert_eq!(result.images.len(), 1);
+
+        let tree = requests
+            .iter()
+            .find(|r| r["command"] == "tree")
+            .expect("tree request");
+        assert_eq!(tree["app"], "com.apple.calculator");
+        let invoke = requests
+            .iter()
+            .find(|r| r["command"] == "invoke")
+            .expect("invoke request");
+        assert_eq!(invoke["id"], "3");
+        assert_eq!(invoke["app"], "com.apple.calculator");
+        assert_eq!(invoke["windowId"], "15604");
+        let key = requests
+            .iter()
+            .find(|r| r["command"] == "key")
+            .expect("key request");
+        assert_eq!(key["key"], "cmd+s");
+        assert_eq!(key["app"], "com.apple.calculator");
+        assert!(requests.iter().any(|r| r["command"] == "activate"));
+
+        let pastes: Vec<_> = requests
+            .iter()
+            .filter(|r| r["command"] == "paste")
+            .collect();
+        assert_eq!(pastes.len(), 2);
+        assert_eq!(pastes[0]["text"], "bye");
+        assert_eq!(pastes[0]["app"], "com.apple.calculator");
+        assert_eq!(pastes[0]["windowId"], "15604");
+        assert_eq!(pastes[1]["text"], "calc");
+        assert!(pastes[1].get("windowId").is_none());
+
+        let key_events: Vec<_> = requests
+            .iter()
+            .filter(|r| r["command"] == "send_key_event")
+            .collect();
+        assert_eq!(key_events.len(), 2);
+        assert_eq!(key_events[0]["down"], false);
+        assert_eq!(key_events[1]["down"], true);
+        assert_eq!(key_events[1]["windowId"], "15604");
+
+        let mouse_move = requests
+            .iter()
+            .find(|r| r["command"] == "mouse_move")
+            .expect("mouse move request");
+        assert_eq!(mouse_move["x"], 12);
+        assert_eq!(mouse_move["y"], 34);
+        assert_eq!(mouse_move["windowId"], "15604");
+        let toggle = requests
+            .iter()
+            .find(|r| r["command"] == "toggle_mouse")
+            .expect("toggle mouse request");
+        assert_eq!(toggle["button"], "left");
+        assert_eq!(toggle["down"], true);
+        assert_eq!(toggle["windowId"], "15604");
+    }
+
+    #[test]
+    fn timers_console_process_and_require_work() {
+        let (result, _) = run_mock(
+            r#"
+            console.log("hello", 42);
+            await new Promise((resolve) => setTimeout(resolve, 15));
+            inspect("timer done");
+            inspect(process.platform, process.arch, typeof process.cwd());
+            const fs = require("fs");
+            const path = require("path");
+            const os = require("os");
+            inspect(typeof fs.readFileSync, typeof path.join, typeof os.homedir);
+            inspect(path.basename("/tmp/a.txt"), path.extname("/tmp/a.txt"));
+            "#,
+            ok_text,
+        );
+        let result = result.unwrap();
+        assert!(result.text.contains("hello 42"), "{}", result.text);
+        assert!(result.text.contains("timer done"), "{}", result.text);
+        assert!(
+            result.text.contains("function function function"),
+            "{}",
+            result.text
+        );
+        assert!(result.text.contains("a.txt .txt"), "{}", result.text);
+    }
+
+    #[test]
+    fn typescript_annotations_are_tolerated() {
+        let (result, _) = run_mock(
+            r#"
+            const label = (t: string): string => t.toUpperCase();
+            const value: number = 41;
+            inspect(label("ok"), value as number + 1);
+            "#,
+            ok_text,
+        );
+        let result = result.unwrap();
+        assert!(result.text.contains("OK 42"), "{}", result.text);
+    }
+
+    #[test]
+    fn top_level_return_still_saves_declared_binding() {
+        let (call, _) = mock_call(ok_text);
+        let session = ProgramSession::new(call);
+        let first = session
+            .run("const answer = 40; return answer + 2;")
+            .unwrap();
+        assert!(first.text.contains("42"), "{}", first.text);
+        let second = session.run("inspect(answer);").unwrap();
+        assert!(second.text.contains("40"), "{}", second.text);
     }
 }

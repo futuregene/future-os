@@ -160,6 +160,8 @@ pub struct ServerSession {
     /// Computer Use gate on every run; custom lists are left alone except that
     /// the `computer` tool is still stripped whenever the gate is off.
     pub tools_customized: bool,
+    /// Session-local persistent JS runtime for `computer_run_code`.
+    pub cua_program: Arc<crate::computer_use::program::ProgramSession>,
     /// Whole-prompt replacement for this session (empty = use the built-in
     /// prompt). Persisted in `session_info` and fed to `build_prompt` as its
     /// `custom_prompt` on every run, for the same reason as
@@ -477,6 +479,7 @@ impl ServerSession {
             no_context_files: false,
             choice_cards: false,
             tools_customized: false,
+            cua_program: Default::default(),
             custom_system_prompt: String::new(),
             append_system_prompt: String::new(),
             compaction_in_progress: Arc::new(std::sync::atomic::AtomicBool::new(false)),

@@ -94,6 +94,8 @@ pub struct StreamContext {
     /// they are attached to the next model request as a synthetic multimodal
     /// user message and never written into the session journal.
     pub cua_observation: Arc<crate::computer_use::ObservationSlot>,
+    /// Session-scoped persistent JS runtime for `computer_run_code`.
+    pub cua_program: Arc<crate::computer_use::program::ProgramSession>,
 }
 
 impl StreamContext {
@@ -909,17 +911,15 @@ impl Loop {
              This may happen if the model is not compatible with the tool set.",
             tool_name
         ));
-        let cua_slot = ctx.map(|c| c.cua_observation.clone());
+        let cua_context = ctx.map(|c| (c.cua_observation.clone(), c.cua_program.clone()));
         for tool in tools {
             if tool.def.function.name == tool_name {
                 let handler_call = (tool.handler)(effective_args.clone());
                 let call = async {
                     if crate::computer_use::is_tool_name(&tool_name) {
-                        crate::tools::computer::with_observation_slot(
-                            cua_slot.unwrap_or_default(),
-                            handler_call,
-                        )
-                        .await
+                        let (slot, program) = cua_context.clone().unwrap_or_default();
+                        crate::tools::computer::with_computer_context(slot, program, handler_call)
+                            .await
                     } else {
                         handler_call.await
                     }

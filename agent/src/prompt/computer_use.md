@@ -4,30 +4,40 @@ You can see the screen and control desktop apps with the `computer` tool, and ru
 
 ## Scripted control with `computer_run_code`
 
-`computer_run_code` runs the JavaScript body you pass in `code` inside a fresh async function (top-level `await` and `return` are allowed). Use it for loops, conditionals, repeated actions and multiple observations that would otherwise take several model turns. Each call starts a new JS context: variables, element ids and snapshots do not persist between calls. There is no Node API, DOM or timer; use `inspect(...)` instead of `console.log`.
+`computer_run_code` runs the JavaScript body you pass in `code` inside an async function (top-level `await` and `return` are allowed). It uses a persistent per-session JS context: top-level `const`/`let`/`var`/`function`/`class` bindings, app/window objects, and functions you define survive across calls, so you can inspect one call, then reuse variables in the next. Element ids still belong to the helper's latest accessibility tree — re-observe with `cua.tree` before reusing an id after the UI may have changed.
 
 The global `cua` facade calls the helper directly (use `await` for clarity):
 
+- `await cua.getCapabilities()` — platform, permissions, app-level accessibility, system-input availability, lock state, method list and coordinate space.
+- `await cua.getState()` — current frontmost app, permissions, screen/frame info, running apps and windows.
 - `await cua.call(request)` — raw helper JSON request object (for example `{ command: "tree", app: "Calculator" }`); returns the response object.
 - `await cua.frontmost()` — frontmost app info object.
+- `await cua.listApps()`, `await cua.findApps(query?)` — running/installed application info objects; `cua.getApp(selector)` returns an app handle.
+- `await cua.getApp(selector)` — persistent app handle with `getWindows()`, `getWindow(windowId)`, `getAccessibilityTree(options?)`, `getScreenshot(options?)`, `invoke(id, options?)`, `select(id, options?)`, `listActions(id, options?)`, `setValue(id, value, options?)`, `performAction(id, axAction, argument?, options?)`, `selectText(id, text, options?)`, `getActionSchema(action?)`, `click/doubleClick/rightClick/scroll/drag/typeText/pressKey/paste/mouseMove/toggleMouse/sendKeyEvent`, `activate()`, `launch()`, `show()`. `selector` accepts app name, bundle id, PID, or `.app` path; `pressKey` also accepts modifier arrays such as `app.pressKey("s", ["cmd"])`.
+- `await cua.listWindows(app?)`, `await cua.getWindow(windowId, app?)` — window info objects (`windowId`, `appName`, `title`, `bounds`, `isOnScreen`, `onCurrentSpace`) and window handles with `getAccessibilityTree/getScreenshot/invoke/select/listActions/setValue/performAction/selectText/click/scroll/drag/typeText/pressKey/paste/mouseMove/toggleMouse/sendKeyEvent/getActionSchema/show/activate`. Use `await cua.show(appOrWindow)` to restore a minimized window. Window screenshots use `windowId` when the helper supports it.
+- `await cua.activate(app)`, `await cua.launchApp(selector)` — foreground activation (more disruptive; use only when needed) and launching an app into an app handle.
 - `await cua.tree(options?)` or `cua.tree("App")` — returns AX tree text. Options: `app`, `maxElements`, `maxDepth`, `includeScreenshot`, `showDiff`.
-- `await cua.screenshot(options?)` or `cua.screenshot("App")` — returns a screenshot object (`image`, `imageWidth`, `imageHeight`, `text`, ...); pass it to `inspect` to attach it.
+- `await cua.screenshot(options?)` or `cua.screenshot("App")` — returns a screenshot object (`image`, `imageWidth`, `imageHeight`, `text`, ...); pass it to `inspect` to attach it. Accepts `app`, `windowId`, `maxWidth`.
 - `await cua.zoom({ x, y, w, h, app?, maxWidth? })` — returns a zoomed screenshot object.
-- `await cua.click({ x, y, app?, input?, relative? })` or `cua.click(x, y, options?)` — also `doubleClick` and `rightClick`. `scroll` takes `{ x, y, dy, dx, app?, input?, relative? }` or `cua.scroll(dy, options?)`; `drag` takes `{ x1, y1, x2, y2, ... }` or `cua.drag(x1, y1, x2, y2, options?)`. These return the helper text (`ok` for pixel actions); call `screenshot()` + `inspect()` to see the result.
-- `await cua.type(text, options?)`, `await cua.key(key, options?)` — keyboard actions; the helper returns refreshed tree text on AX-capable platforms.
+- `await cua.click({ x, y, app?, input?, relative? })`, `cua.click(x, y, options?)` or `cua.click([x, y], options?)` — also `doubleClick` and `rightClick`. `scroll` takes `{ x, y, dy, dx, app?, input?, relative? }` or `cua.scroll(dy, options?)`; `drag` takes `{ x1, y1, x2, y2, ... }` or `cua.drag(x1, y1, x2, y2, options?)`. These return the helper text (`ok` for pixel actions); call `screenshot()` + `inspect()` to see the result.
+- `await cua.type(text, options?)`, `await cua.key(key, options?)`, `await cua.pressKey` on handles — keyboard actions; the helper returns refreshed tree text on AX-capable platforms. `await cua.paste(text, options?)` writes the clipboard and sends paste; `await cua.mouseMove(x, y, options?)` also accepts `[x, y]`, `await cua.toggleMouse("left", "down"|"up", options?)` or `toggleMouse(down?, options?)`, and `await cua.sendKeyEvent(key, "down"|"up", options?)` (or a boolean) expose pointer movement and held input (always pair a down with an up).
 - `await cua.wait(ms)` — sleep in the helper.
-- `await cua.invoke(id, options?)`, `await cua.select(id, options?)`, `await cua.listActions(id, options?)`, `await cua.setValue(id, value, options?)`, `await cua.performAction(id, axAction, argument?, options?)`, `await cua.selectText(id, text, { prefix?, suffix?, selectionType?, ... }?)` — element actions by id from the latest tree; return refreshed tree/list/action text.
+- `await cua.invoke(id, options?)`, `await cua.select(id, options?)`, `await cua.listActions(id, options?)`, `await cua.setValue(id, value, options?)`, `await cua.performAction(id, axAction, argument?, options?)`, `await cua.selectText(id, text, { prefix?, suffix?, selectionType?, ... }?)` — element actions by id from the latest tree; return refreshed tree/list/action text. `await cua.getActionSchema(name?)` returns the facade API schema.
 - `await cua.batch(actions, { observe?: "auto" | "ax" | "screenshot" })` or `cua.batch(actions, observe)` — deterministic chain. Items are objects using either `action` or `command` with the batch-allowed names (`click`, `double_click`, `right_click`, `drag`, `type`, `key`, `scroll`, `wait`, `invoke`, `select`). An AX-only batch returns refreshed tree text; a pixel batch returns a fresh screenshot object (pass it to `inspect` to attach the image).
 
 Options objects accept the same helper fields as the `computer` tool (`app`, `input`, `relative`, `showDiff`, `maxElements`, `maxDepth`, `includeScreenshot`, `maxWidth`, ...).
 
+Runtime compatibility: `setTimeout`/`setInterval`/`clearTimeout`/`clearInterval`, `queueMicrotask`, `setImmediate`/`clearImmediate` and top-level `await` work inside a call (timers may not let a call exceed 30s); `console.log/info/warn/error/debug` write to the tool result; `process.platform/arch/pid/version/cwd()` and `require("fs" | "path" | "os")` cover common Node helpers (`readFileSync`, `writeFileSync`, `existsSync`, `readdirSync`, `mkdirSync`; `join`, `basename`, `dirname`, `extname`, `sep`; `homedir`, `tmpdir`, `platform`). `window`, `self` and `global` alias `globalThis`; there is no browser DOM.
+
 `inspect(...values)` writes text to the tool result; passing a screenshot object also attaches that image to the next model request. At most 4 images are attached per call (extra images are dropped with a note). A `return value` is appended to the output, and `return await cua.screenshot()` attaches the image too. Example:
 
 ```js
-const tree = await cua.tree({ app: "Calculator" });
+const calc = await cua.getApp("Calculator");
+const wins = await calc.getWindows();
+inspect(wins);
+const tree = await calc.getAccessibilityTree();
 inspect(tree.split("\n").slice(0, 12).join("\n"));
-const shot = await cua.screenshot({ app: "Calculator" });
-inspect(shot);
+await calc.setValue("2", "64");
 ```
 
 Helper errors throw JS `Error`s carrying the helper code (for example `[stale_element]`); catch them to adjust, and after an uncaught error re-observe. Use `computer_run_code` when scripting pays off; a single action or one deterministic chain is still simplest with the `computer` tool.

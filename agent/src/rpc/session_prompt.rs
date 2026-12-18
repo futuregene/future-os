@@ -1607,6 +1607,7 @@ impl ServerSession {
             save_callback: Some(save_closure),
             on_checkpoint: (!is_ephemeral).then_some(checkpoint_callback),
             cua_observation: Default::default(),
+            cua_program: self.cua_program.clone(),
             compaction_journal: (!is_ephemeral).then(|| crate::compaction::CompactionJournal::new(
                 self.session_manager.clone(),self.persistence.clone(),self.session_id.clone(),
                 serde_json::json!({"model":run_model,"thinking":run_thinking_level,"cwd":session_cwd,

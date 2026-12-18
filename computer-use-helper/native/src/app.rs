@@ -181,6 +181,77 @@ impl<B: Backend> App<B> {
                 Ok(json!({"ok": true, "text": "ok"}))
             }
             "batch" => self.batch_command(req),
+            "capabilities" => self.capabilities_payload(),
+            "state" => self.state_payload(),
+            "list_apps" => Ok(json!({"ok": true, "apps": self.backend.list_apps()?})),
+            "find_apps" => {
+                let query = string_value(req, "query").unwrap_or_default();
+                Ok(json!({"ok": true, "apps": self.backend.find_apps(&query)?}))
+            }
+            "list_windows" => {
+                let app = string_value(req, "app");
+                Ok(json!({"ok": true, "windows": self.backend.list_windows(app.as_deref())?}))
+            }
+            "activate" => {
+                let selector = string_value(req, "app")
+                    .filter(|app| !app.trim().is_empty())
+                    .ok_or_else(|| HelperError::new("bad_request", "activate requires `app`"))?;
+                let info = self.backend.activate_app(&selector)?;
+                Ok(json!({
+                    "ok": true,
+                    "text": format!("Activated {selector}."),
+                    "activated": true,
+                    "app": info,
+                }))
+            }
+            "launch_app" => {
+                let selector = string_value(req, "app")
+                    .filter(|app| !app.trim().is_empty())
+                    .ok_or_else(|| HelperError::new("bad_request", "launch_app requires `app`"))?;
+                let info = self.backend.launch_app(&selector)?;
+                Ok(json!({
+                    "ok": true,
+                    "text": format!("Launched {selector}."),
+                    "app": info,
+                }))
+            }
+            "show" => {
+                let app = string_value(req, "app");
+                let window_id = string_value(req, "windowId");
+                let info = self
+                    .backend
+                    .show_window(app.as_deref(), window_id.as_deref())?;
+                Ok(json!({
+                    "ok": true,
+                    "text": "Showed window.",
+                    "app": info,
+                }))
+            }
+            "paste" => {
+                let text = string_value(req, "text").unwrap_or_default();
+                self.backend
+                    .paste(&text, string_value(req, "app").as_deref())?;
+                let count = text.chars().count();
+                self.input_response(req, format!("Pasted {count} characters."))
+            }
+            "mouse_move" => {
+                let (x, y) = self.point_for_latest_frame(req, "x", "y")?;
+                self.backend.mouse_move(x, y)?;
+                Ok(json!({"ok": true, "text": "ok"}))
+            }
+            "toggle_mouse" => {
+                let down = req.get("down").and_then(Value::as_bool).unwrap_or(true);
+                self.backend.toggle_mouse(down)?;
+                Ok(json!({"ok": true, "text": "ok"}))
+            }
+            "send_key_event" => {
+                let key = string_value(req, "key").unwrap_or_default();
+                let down = req.get("down").and_then(Value::as_bool).unwrap_or(true);
+                let app = self.input_target_app(req);
+                self.backend.send_key_event(&key, down, app.as_deref())?;
+                let verb = if down { "down" } else { "up" };
+                self.input_response(req, format!("Key {key} {verb}."))
+            }
             "shutdown" => {
                 self.exit_requested = true;
                 Ok(json!({"ok": true, "text": "shutting down"}))
@@ -604,6 +675,60 @@ impl<B: Backend> App<B> {
             payload["changed"] = json!(changed);
         }
         payload
+    }
+
+    fn capabilities_payload(&mut self) -> Result<Value, HelperError> {
+        let status = self.backend.status()?;
+        let methods = [
+            "activate",
+            "click",
+            "drag",
+            "findApps",
+            "getActionSchema",
+            "getApp",
+            "getCapabilities",
+            "getState",
+            "invoke",
+            "launchApp",
+            "listActions",
+            "listApps",
+            "listWindows",
+            "mouseMove",
+            "paste",
+            "performAction",
+            "pressKey",
+            "screenshot",
+            "scroll",
+            "selectText",
+            "sendKeyEvent",
+            "setValue",
+            "show",
+            "toggleMouse",
+            "typeText",
+        ];
+        Ok(json!({
+            "ok": true,
+            "platform": self.backend.platform(),
+            "permissions": status.permissions,
+            "appLevelAccessibility": self.backend.ax_available(),
+            "systemInput": true,
+            "keyboard": ["app"],
+            "sessionLocked": false,
+            "methods": methods,
+            "coordinateSpace": "screenshot-pixels",
+            "browser": false,
+        }))
+    }
+
+    fn state_payload(&mut self) -> Result<Value, HelperError> {
+        let mut payload = self.status_payload()?;
+        payload["sessionLocked"] = json!(false);
+        payload["apps"] = self.backend.list_apps().unwrap_or_else(|_| json!([]));
+        payload["windows"] = self
+            .backend
+            .list_windows(None)
+            .unwrap_or_else(|_| json!([]));
+        Ok(payload)
     }
 
     fn status_payload(&mut self) -> Result<Value, HelperError> {

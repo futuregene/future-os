@@ -424,4 +424,101 @@ pub trait Backend {
             "list_actions is not implemented on this platform.",
         ))
     }
+
+    /// Running applications as `[{id, bundleId, displayName, isRunning, pid, identity}]`.
+    /// Backends with richer app enumeration override this; the default reports
+    /// the frontmost application so `listApps`/`findApps` still work.
+    fn list_apps(&mut self) -> Result<Value, HelperError> {
+        let front = self.frontmost()?;
+        let name = front.get("app").and_then(Value::as_str).unwrap_or("");
+        let bundle = front.get("bundleId").and_then(Value::as_str).unwrap_or("");
+        let id = if bundle.is_empty() { name } else { bundle };
+        Ok(json!([{
+            "id": id,
+            "bundleId": bundle,
+            "displayName": name,
+            "name": name,
+            "app": name,
+            "pid": front.get("pid").cloned().unwrap_or(Value::Null),
+            "isRunning": true,
+            "identity": "",
+        }]))
+    }
+
+    fn find_apps(&mut self, query: &str) -> Result<Value, HelperError> {
+        let apps = self.list_apps()?;
+        let needle = query.trim().to_lowercase();
+        if needle.is_empty() {
+            return Ok(apps);
+        }
+        let filtered: Vec<Value> = apps
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|app| {
+                ["displayName", "name", "bundleId", "id", "identity"]
+                    .iter()
+                    .filter_map(|key| app.get(*key).and_then(Value::as_str))
+                    .any(|value| value.to_lowercase().contains(&needle))
+            })
+            .cloned()
+            .collect();
+        Ok(Value::Array(filtered))
+    }
+
+    fn list_windows(&mut self, _app: Option<&str>) -> Result<Value, HelperError> {
+        Ok(json!([]))
+    }
+
+    fn activate_app(&mut self, _app: &str) -> Result<Value, HelperError> {
+        self.frontmost()
+    }
+
+    fn launch_app(&mut self, app: &str) -> Result<Value, HelperError> {
+        Err(HelperError::new(
+            "unsupported_action",
+            format!("launch_app({app}) is not implemented by this platform backend"),
+        ))
+    }
+
+    fn show_window(
+        &mut self,
+        _app: Option<&str>,
+        _window_id: Option<&str>,
+    ) -> Result<Value, HelperError> {
+        Ok(json!({"shown": false}))
+    }
+
+    fn paste(&mut self, text: &str, app: Option<&str>) -> Result<(), HelperError> {
+        if !self.type_directed(text, app)? {
+            self.type_text(text)?;
+        }
+        Ok(())
+    }
+
+    fn mouse_move(&mut self, _x: f64, _y: f64) -> Result<(), HelperError> {
+        Err(HelperError::new(
+            "unsupported_action",
+            "mouse_move is not implemented by this platform backend",
+        ))
+    }
+
+    fn toggle_mouse(&mut self, _down: bool) -> Result<(), HelperError> {
+        Err(HelperError::new(
+            "unsupported_action",
+            "toggle_mouse is not implemented by this platform backend",
+        ))
+    }
+
+    fn send_key_event(
+        &mut self,
+        _key: &str,
+        _down: bool,
+        _app: Option<&str>,
+    ) -> Result<(), HelperError> {
+        Err(HelperError::new(
+            "unsupported_action",
+            "send_key_event is not implemented by this platform backend",
+        ))
+    }
 }
