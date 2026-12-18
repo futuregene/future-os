@@ -120,6 +120,30 @@ describe("classifyAgentError", () => {
     });
   });
 
+  it("separates a gateway's unreachable-upstream 5xx from its own failures", () => {
+    const raw = "LLM API request failed (HTTP 502): Failed to reach the upstream model provider. Retry may succeed.";
+    expect(classifyAgentError(raw)).toEqual({
+      key: "agent:failure.upstreamUnavailable",
+      params: { status: "502" },
+    });
+    expect(classifyAgentError('LLM API request failed (HTTP 503): {"error":{"code":"upstream_request_failed","type":"upstream_error"}}')).toEqual({
+      key: "agent:failure.upstreamUnavailable",
+      params: { status: "503" },
+    });
+    // A 5xx that does not blame the upstream keeps the generic service copy.
+    expect(classifyAgentError("API request failed (HTTP 502). Bad gateway").key).toBe("agent:failure.serverError");
+  });
+
+  it("names a content-idle timeout with its deadline in seconds", () => {
+    const raw = "[RESPONSE_TIMEOUT] idle_timeout: no reasoning or text for 300 seconds; kind=content_idle, chunks=295, bytes=81546";
+    expect(classifyAgentError(raw)).toEqual({
+      key: "agent:failure.upstreamIdleTimeout",
+      params: { seconds: "300" },
+    });
+    // A timeout without the watchdog's wording keeps the generic copy.
+    expect(classifyAgentError("[RESPONSE_TIMEOUT] gave up waiting").key).toBe("agent:failure.responseTimeout");
+  });
+
   it("carries the provider's own wording for a rejected (HTTP 400) request", () => {
     // Retrying cannot fix a request the provider refused, so the detail is the
     // only actionable part — it must reach the user, with the diagnostic tail
