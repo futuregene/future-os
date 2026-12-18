@@ -18,11 +18,18 @@ import { ImagePreview } from "./ImagePreview";
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
 const mocks = vi.hoisted(() => ({
+  exportArtifactFile: vi.fn<(input: { destinationPath: string; sourcePath?: string | null }) => Promise<void>>(),
   prepare: vi.fn<(path: string) => Promise<string | null>>(),
+  save: vi.fn<(options: { defaultPath?: string; title?: string }) => Promise<string | null>>(),
 }));
 
 vi.mock("../../integrations/storage/files", () => ({
+  exportArtifactFile: (input: { destinationPath: string; sourcePath?: string | null }) => mocks.exportArtifactFile(input),
   prepareImagePreviewUrl: (path: string) => mocks.prepare(path),
+}));
+
+vi.mock("@tauri-apps/plugin-dialog", () => ({
+  save: (options: { defaultPath?: string; title?: string }) => mocks.save(options),
 }));
 
 /** The stubbed container box. Tests mutate it and then fire the resize seams. */
@@ -66,6 +73,8 @@ beforeEach(() => {
   disconnects = 0;
   box = { height: 300, width: 400 };
   mocks.prepare.mockReset().mockResolvedValue("asset://localhost/image.png");
+  mocks.exportArtifactFile.mockReset().mockResolvedValue(undefined);
+  mocks.save.mockReset().mockResolvedValue("/out/shot-copy.png");
   vi.stubGlobal("ResizeObserver", ResizeObserverStub);
   vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(() => rectOf());
 });
@@ -512,4 +521,23 @@ it("ignores the arrows when there is no folder to walk", async () => {
   // Nothing moved and nothing was reported: this image is the whole set.
   expect(view.onError).not.toHaveBeenCalled();
   expect(view.container.querySelector("img")).not.toBeNull();
+});
+
+describe("imagePreview save menu", () => {
+  it("replaces the native menu on the previewed image and copies the original file", async () => {
+    const { image } = await mountReady();
+    const event = new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 20, clientY: 20 });
+    await act(async () => {
+      image.dispatchEvent(event);
+    });
+    expect(event.defaultPrevented).toBe(true);
+    const item = [...document.querySelectorAll<HTMLButtonElement>("button")].find(node => node.textContent === "Save Image…");
+    expect(item).toBeTruthy();
+    await act(async () => {
+      item!.click();
+    });
+    await flush();
+    expect(mocks.save).toHaveBeenCalledWith({ defaultPath: "shot.png", title: "Save Image" });
+    expect(mocks.exportArtifactFile).toHaveBeenCalledWith({ destinationPath: "/out/shot-copy.png", sourcePath: "/tmp/shot.png" });
+  });
 });
