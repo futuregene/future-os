@@ -17,6 +17,7 @@ import {
   listRemoteApps,
   moveRemoteApp,
   setRemoteAppPinned,
+  takeoverRemotePeer,
   updateRemoteAppMeta,
 } from "../remote-peer/remotePeerClient";
 import { AppFrame } from "./AppFrame";
@@ -167,10 +168,7 @@ function AppsViewInner({
   const { t } = useTranslation("apps");
   const [query, setQuery] = useState("");
   const capablePeers = useMemo(
-    // A self-pairing is the local desktop under another name; offering it in
-    // the switcher would show a remote list of the same machine. The local
-    // option is the one that owns that list.
-    () => remotePeers.filter(peer => peer.features.includes("apps_v1") && !peer.isSelf),
+    () => remotePeers.filter(peer => peer.features.includes("apps_v1")),
     [remotePeers],
   );
   const [desktopId, setDesktopId] = useState<string>("local");
@@ -178,6 +176,10 @@ function AppsViewInner({
     ? capablePeers.find(peer => peer.desktopId === desktopId)
     : undefined;
   const remoteTarget = remotePeer?.desktopId ?? null;
+  // A standby host refuses app commands with `superseded` until this client
+  // takes control. Opening the apps page is an explicit request to use that
+  // desktop, so take control before asking it for its list.
+  const remoteStandby = remotePeer?.control === "standby";
   const [remoteSnapshot, setRemoteSnapshot] = useState<AppsSnapshot | null>(null);
   const [remoteLoading, setRemoteLoading] = useState(false);
   const [remoteError, setRemoteError] = useState<string | null>(null);
@@ -317,6 +319,8 @@ function AppsViewInner({
     setRemoteLoading(true);
     setRemoteError(null);
     try {
+      if (remoteStandby)
+        await takeoverRemotePeer(remoteTarget);
       const next = await listRemoteApps(remoteTarget);
       setRemoteSnapshot(next);
       setRemoteError(next.error ?? null);
@@ -327,7 +331,7 @@ function AppsViewInner({
     finally {
       setRemoteLoading(false);
     }
-  }, [remoteTarget]);
+  }, [remoteTarget, remoteStandby]);
 
   useEffect(() => {
     if (!active || !remoteTarget)

@@ -168,8 +168,15 @@ main { flex: 1; min-height: 0; }
 .sub { font: 11px/1.4 var(--mono); color: var(--ink-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mono { font-family: var(--mono); }
 
-.kpi .metric { margin: 12px 0 6px; }
-.value { font: 600 34px/1.05 var(--mono); letter-spacing: -0.03em; font-variant-numeric: tabular-nums; }
+.kpi .metric { margin: 12px 0 6px; min-width: 0; }
+.value { display: block; font: 600 34px/1.05 var(--mono); letter-spacing: -0.03em; font-variant-numeric: tabular-nums; }
+
+/* Let KPI numbers shrink to the card's own width so long values such as
+   3,086.70 credits never spill past the edge on narrow screens. */
+@supports (container-type: inline-size) {
+  .kpi { container-type: inline-size; }
+  .value { font-size: clamp(16px, calc((100cqw - 36px) / 5.2), 34px); }
+}
 .kpi-sub { margin: 0; font: 11px/1.5 var(--mono); color: var(--ink-muted); }
 
 .legend { display: flex; gap: 14px; margin-top: 8px; font-size: 11px; color: var(--ink-muted); }

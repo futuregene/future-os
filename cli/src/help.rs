@@ -267,7 +267,7 @@ Settable keys (camelCase, as the desktop API spells them):
   communityEdition        true|false         Use the community-edition UI
   skillRecommend          true|false         Recommend one uninstalled skill
   choiceCards             true|false         Let replies close with a card of options
-  appsEnabled           true|false         Turn on local apps (off by default)
+  appsEnabled           true|false         Turn on local apps (on by default)
 
 A list value is a JSON array or a comma-separated list; an empty value clears it."#;
 

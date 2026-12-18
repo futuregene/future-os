@@ -93,7 +93,10 @@ development and distribution maintenance.
   that actually have apps, prefers the active desktop, and auto-selects the only
   app-capable desktop so its list opens without an extra tap. An app opens in a
   WebView showing the bundled remote app page; system back first leaves the app
-  for its list, then leaves the Apps screen. Desktops advertising `apps_edit_v1`
+  for its list, then leaves the Apps screen. Desktops advertising
+  `apps_manage_v1` also get each app's pin/unpin button and a drag handle to
+  reorder it within its pinned or unpinned group (`set_app_pinned` /
+  `move_app`). Desktops advertising `apps_edit_v1`
   also get a small pencil beside each app title (edit name/description) and
   **Modify** in the open app: annotation mode in the WebView, a vertically
   draggable modify box with an overall-request composer and attachments, and a

@@ -1624,8 +1624,19 @@ it("supports rename, pin, delete and reorder on a remote desktop's app list", as
   expect(sent).toContainEqual({ type: "delete_app", appId: "nebula" });
 });
 
-it("does not offer a self-paired desktop as a separate apps target", () => {
-  view(snapshot(APPS), {
+it("keeps a self-paired desktop in the switcher and takes over before listing its apps", async () => {
+  const requests: string[] = [];
+  invokeCommand.mockImplementation(async (command, args) => {
+    if (command === "remote_peer_request") {
+      const payload = args as { command: { type: string } };
+      requests.push(payload.command.type);
+      if (payload.command.type === "list_apps")
+        return snapshot(APPS);
+      return { control: "active" };
+    }
+    return undefined;
+  });
+  view(snapshot([]), {
     remotePeers: [
       {
         desktopId: "desktop_self",
@@ -1639,6 +1650,7 @@ it("does not offer a self-paired desktop as a separate apps target", () => {
         bridgeInstanceId: "bridge_self",
         features: ["apps_v1", "apps_edit_v1", "apps_manage_v1"],
         agentAvailable: true,
+        control: "standby",
       },
       {
         desktopId: "desktop_studio",
@@ -1654,9 +1666,18 @@ it("does not offer a self-paired desktop as a separate apps target", () => {
       },
     ],
   });
-  const options = [...container.querySelectorAll<HTMLOptionElement>("[data-testid='apps-desktop-switcher'] option")]
-    .map(option => option.value);
-  expect(options).toEqual(["local", "desktop_studio"]);
-  expect(container.querySelector("[data-testid='app-list']")).not.toBeNull();
+  const switcher = container.querySelector<HTMLSelectElement>("[data-testid='apps-desktop-switcher']")!;
+  const options = [...switcher.querySelectorAll<HTMLOptionElement>("option")].map(option => option.value);
+  expect(options).toEqual(["local", "desktop_self", "desktop_studio"]);
+  const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!;
+  await act(async () => {
+    setter.call(switcher, "desktop_self");
+    switcher.dispatchEvent(new Event("change", { bubbles: true }));
+    await Promise.resolve();
+  });
+  await act(async () => await Promise.resolve());
+  expect(requests[0]).toBe("takeover");
+  expect(requests).toContain("list_apps");
+  expect(container.querySelector("[data-testid='remote-app-list']")).not.toBeNull();
   expect(container.querySelectorAll("[data-testid='app-card']").length).toBe(APPS.length);
 });

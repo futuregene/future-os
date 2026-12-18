@@ -100,10 +100,10 @@ pub struct AppSettings {
     /// writer again without a new agent-side implementation.
     pub auto_resume_interrupted: bool,
     /// Local apps: the rail entry, the `future-app` skill and the shared app
-    /// service. **Off by default** — a user turns it on in Settings, which
-    /// installs the skill and the starter apps. Turning it off hides the
-    /// entry, stops the shared service and removes the skill from the agent's
-    /// skill directory (so the agent stops offering to create apps).
+    /// service. **On by default** — a fresh install opens with apps enabled,
+    /// installing the skill and starter apps. Turning it off hides the entry,
+    /// stops the shared service and removes the skill from the agent's skill
+    /// directory (so the agent stops offering to create apps).
     pub apps_enabled: bool,
 }
 
@@ -595,7 +595,7 @@ pub fn defaults() -> AppSettings {
         skill_recommend: false,
         choice_cards: true,
         auto_resume_interrupted: true,
-        apps_enabled: false,
+        apps_enabled: true,
     }
 }
 
@@ -688,7 +688,8 @@ pub fn read(conn: &Connection) -> Result<AppSettings, Error> {
     let apps_enabled = read_value(conn, KEY_APPS_ENABLED)?
         .or(read_value(conn, LEGACY_KEY_APPS_ENABLED)?)
         .map(|value| value == "true")
-        .unwrap_or(false); // Off by default: a fresh install has no rail entry and no app skill.
+        .unwrap_or(true); // On by default: a fresh install has the rail entry, app skill and starters.
+                          // Rows written while the switch shipped off keep their stored "false".
     Ok(AppSettings {
         approval_tier,
         hidden_models,
@@ -1121,6 +1122,37 @@ mod tests {
             .expect("unrelated write");
             assert_eq!(after.choice_cards, enabled);
         }
+    }
+
+    /// Apps ship on: a fresh install has the rail entry, app skill and
+    /// starters. A row stored while the switch shipped off keeps its `false`.
+    #[test]
+    fn apps_enabled_defaults_on_and_round_trips() {
+        let conn = conn();
+        assert!(read(&conn).expect("defaults").apps_enabled);
+        assert!(defaults().apps_enabled);
+        let off = apply(
+            &conn,
+            &UpdateAppSettingsInput {
+                apps_enabled: Some(false),
+                ..Default::default()
+            },
+            2,
+        )
+        .expect("turn apps off");
+        assert!(!off.apps_enabled);
+        assert!(!read(&conn).expect("stored off survives").apps_enabled);
+        let on = apply(
+            &conn,
+            &UpdateAppSettingsInput {
+                apps_enabled: Some(true),
+                ..Default::default()
+            },
+            3,
+        )
+        .expect("turn apps on");
+        assert!(on.apps_enabled);
+        assert!(read(&conn).expect("stored on survives").apps_enabled);
     }
 
     #[test]
