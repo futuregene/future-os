@@ -78,8 +78,11 @@ code, and `future app new` scaffolds against the same runtime the desktop uses.
 **Interpreter.** Node ≥ 22.6 (type stripping; 22.6–23.5 needs
 `--experimental-strip-types`, which the supervisor adds) or Bun. The supervisor
 probes `PATH` *and* absolute locations (`/opt/homebrew/bin`, `/usr/local/bin`,
-`~/.bun/bin`, `~/.volta/bin`, `~/.asdf/shims`), because a GUI-launched app gets a
-short `PATH`. `FUTURE_APPS_RUNTIME` overrides the choice. Nothing found is the
+`~/.bun/bin`, `~/.local/bin`, `~/.volta/bin`, `~/.asdf/shims`, version managers,
+and common Android/Termux paths: `$PREFIX/bin`, `$TERMUX_PREFIX/bin`,
+`/data/data/com.termux/files/usr/bin`, `/data/local/tmp/usr/bin`,
+`/data/local/tmp/futureos`), because a GUI-launched app gets a short `PATH`.
+`FUTURE_APPS_RUNTIME` overrides the choice. Nothing found is the
 one failure that stops every backend; `future app doctor` says so and the
 desktop shows the same message.
 
@@ -221,6 +224,12 @@ runs this setup; turning the switch on in Settings → Apps after it was off:
    opens a new conversation that asks the agent to install Node ≥ 22.6 or Bun
    and verify with `future app doctor` and `future app list` (the prompt
    says to tell the user before installing system software).
+
+A headless host (`future host`, for example a phone or TV box) runs the same
+setup at startup; when apps are enabled but no runtime is available it opens a
+setup conversation for the agent exactly once and records the marker in
+`~/.future/apps/.state/runtime-setup.json` so restarts do not create a new chat
+each time. The marker clears once a runtime is detected.
 
 The entry follows the switch alone, not how many apps exist: once enabled the
 rail entry is there even with zero apps, and the list page has its own empty

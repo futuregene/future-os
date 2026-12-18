@@ -66,8 +66,10 @@ http://127.0.0.1:<临时端口>/__apps/*         应用监督器控制面
 **解释器。** Node ≥ 22.6（类型擦除；22.6–23.5 需要 `--experimental-strip-types`，
 23.4 以下读 SQLite 还要 `--experimental-sqlite`，监督器会补上）或 Bun。监督器既查
 `PATH`，也查绝对位置与版本管理器：`/opt/homebrew/bin`、`/usr/local/bin`、
-`~/.bun/bin`、`~/.volta/bin`、`~/.asdf/shims`、`~/.nvm/versions/node` 里最新的一个、
-fnm / mise 的默认目录，Windows 上还查 `Program Files\nodejs` 与 `%APPDATA%\nvm`——
+`~/.bun/bin`、`~/.local/bin`、`~/.volta/bin`、`~/.asdf/shims`、`~/.nvm/versions/node`
+里最新的一个、fnm / mise 的默认目录，以及 Android/Termux 常见位置（`$PREFIX/bin`、
+`$TERMUX_PREFIX/bin`、`/data/data/com.termux/files/usr/bin`、`/data/local/tmp/usr/bin`、
+`/data/local/tmp/futureos`）——Windows 上还查 `Program Files\nodejs` 与 `%APPDATA%\nvm`——
 由 GUI 启动的进程拿到的是很短的 `PATH`，而它是长驻的，用户后来装的 Node 不会出现在
 它的环境里。`FUTURE_APPS_RUNTIME` 可以指定。找不到解释器是唯一会让所有后端一起
 失效的问题：`future app doctor` 会说明，桌面也显示同一句话。
@@ -184,6 +186,11 @@ API 请求都按耗时与缓存状态记一行日志（`[app:<id>] GET /overview
 3. 探测 TypeScript 运行时。找到了就完成；没找到时设置页显示缺失，并新建一个对话，
    由 Agent 安装 Node ≥ 22.6 或 Bun、再跑 `future app doctor` 与
    `future app list` 验收（对话里写明「安装系统软件前先告诉用户」）。
+
+无窗口的宿主机（`future host`，例如手机或电视盒子）启动时也会执行同一套初始化；
+如果开关开着但仍没有可用运行时，它会自动新建一个对话请 Agent 安装运行时，并在
+`~/.future/apps/.state/runtime-setup.json` 记下标记，避免每次重启都重复开会话；检测到
+运行时后标记自动清除。
 
 开关只跟随设置：入口显示与否看开关，不看在盘的应用数量——开启后即使一个应用都没有，
 入口也在，列表页有自己的空态与引导。关掉开关会停止应用服务并卸载技能（目录空了就

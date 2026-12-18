@@ -176,20 +176,21 @@ fn candidate_paths() -> Vec<PathBuf> {
         }
     }
     if let Some(home) = crate::home_dir().map(PathBuf::from) {
-        for path in [
-            home.join(".bun/bin").join(exe("bun")),
-            home.join(".volta/bin").join(exe("node")),
-            home.join(".asdf/shims").join(exe("node")),
-            home.join(".local/bin").join(exe("node")),
+        for dir in [
+            ".bun/bin",
+            ".volta/bin",
+            ".asdf/shims",
+            ".local/bin",
             // Version managers: the desktop is long-lived and its PATH never
             // sees a Node installed while it runs, so look inside them too.
-            home.join(".local/share/fnm/aliases/default/bin")
-                .join(exe("node")),
-            home.join("Library/Application Support/fnm/aliases/default/bin")
-                .join(exe("node")),
+            ".local/share/fnm/aliases/default/bin",
+            "Library/Application Support/fnm/aliases/default/bin",
         ] {
-            if path.is_file() {
-                push(path);
+            for name in [exe("node"), exe("bun")] {
+                let path = home.join(dir).join(&name);
+                if path.is_file() {
+                    push(path);
+                }
             }
         }
         for (parent, suffix) in [
@@ -230,6 +231,18 @@ fn candidate_paths() -> Vec<PathBuf> {
             }
         }
     }
+    // Termux / proot prefixes are often not on a system service's PATH even
+    // when the user installed Node or Bun there.
+    for variable in ["PREFIX", "TERMUX_PREFIX"] {
+        if let Some(prefix) = std::env::var_os(variable) {
+            for name in [exe("node"), exe("bun")] {
+                let path = PathBuf::from(&prefix).join("bin").join(&name);
+                if path.is_file() {
+                    push(path);
+                }
+            }
+        }
+    }
     #[cfg(not(windows))]
     {
         for path in [
@@ -239,6 +252,14 @@ fn candidate_paths() -> Vec<PathBuf> {
             "/usr/local/bin/bun",
             "/usr/bin/node",
             "/home/linuxbrew/.linuxbrew/bin/node",
+            "/data/data/com.termux/files/usr/bin/node",
+            "/data/data/com.termux/files/usr/bin/bun",
+            "/data/local/tmp/usr/bin/node",
+            "/data/local/tmp/usr/bin/bun",
+            "/data/local/tmp/futureos/node",
+            "/data/local/tmp/futureos/bun",
+            "/data/local/tmp/futureos/tools/bin/node",
+            "/data/local/tmp/futureos/tools/bin/bun",
         ] {
             let path = PathBuf::from(path);
             if path.is_file() {

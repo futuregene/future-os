@@ -431,6 +431,17 @@ async fn session(agent: &mut agent::Agent) -> Result<(), AppError> {
                 if status.skill_changed {
                     future_host::agent_bridge::refresh_skills().await;
                 }
+                if status.enabled && status.runtime.is_none() {
+                    match future_host::apps::setup::ensure_runtime_setup_conversation().await {
+                        Ok(Some(thread_id)) => console::eprintln!(
+                            "FutureOS: no app runtime found; started a setup conversation ({thread_id})."
+                        ),
+                        Ok(None) => {}
+                        Err(error) => console::eprintln!(
+                            "FutureOS: could not start the apps runtime setup conversation: {error}"
+                        ),
+                    }
+                }
             }
             Ok(Err(error)) => console::eprintln!("FutureOS: apps setup did not complete: {error}"),
             Err(error) => console::eprintln!("FutureOS: apps setup did not complete: {error}"),
