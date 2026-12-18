@@ -108,9 +108,9 @@ export function SessionsScreen({ onManageDesktops, onOpenApps = () => {}, active
   const Alert = useAppDialog(active);
   const { t, i18n } = useTranslation();
   const remote = useRemote();
-  // The More menu's Apps entry is only useful when some paired desktop
-  // actually has an app; probing here keeps the empty destination out of the
-  // menu rather than opening a page with nothing on it.
+  // The More menu's Apps entry is offered once some paired desktop advertises
+  // remote apps (`apps_v1`); an empty catalogue still has its own empty state
+  // where a first app can be created.
   const {
     refreshVersions: appsRefreshVersions,
     handleProbeResult: handleAppsProbeResult,

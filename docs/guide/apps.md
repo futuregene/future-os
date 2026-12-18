@@ -401,10 +401,12 @@ a sandboxed iframe that relays bridge requests through `app_http`.
 On the **mobile**, the conversation list's **More** menu (`⋯`) has an **Apps**
 destination, shown when at least one paired desktop advertises `apps_v1` —
 even if its app list is empty. It probes every paired desktop that advertises
-`apps_v1` and the device dropdown lists all of them; the active desktop (or
-the first) is selected automatically. A desktop with no apps shows the empty
-state with a **Create app with Agent** action, which opens a new draft
-conversation on that desktop with the create-app prompt. Tapping an app opens
+`apps_v1` and the device dropdown lists all of them; a desktop that currently
+has apps is selected automatically (the active one first), while no desktop
+is selected when all are empty or disconnected, showing a blank no-apps page
+instead of an error. Selecting an empty desktop shows its empty state with a
+**Create app with Agent** action, which opens a new draft conversation on that
+desktop with the create-app prompt. Tapping an app opens
 the bundle in a WebView whose bridge messages go through `app_http`, with the
 token renewed on `future-app:unauthorized` and the theme kept in step with the
 phone. Swipe/back first leaves the open app for that desktop's app list, and

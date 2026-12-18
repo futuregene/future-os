@@ -365,6 +365,8 @@ export const resources = {
         lookingForApps: "Looking for apps on your desktops…",
         noDesktopApps:
           "None of your paired desktops supports apps yet. Update FutureOS Desktop to use apps from your phone.",
+        noAppsAnywhere:
+          "No apps yet. Choose a desktop above to create one with its agent.",
         loadingApps: "Loading apps…",
         createApp: "Create app with Agent",
         createPrompt: "Create an app that: ",
@@ -1770,6 +1772,7 @@ export const resources = {
         deviceMenuTitle: "支持应用的设备",
         lookingForApps: "正在查找各设备上的应用…",
         noDesktopApps: "配对的桌面端还不支持应用。请升级桌面端后在手机上使用应用。",
+        noAppsAnywhere: "还没有应用。选择上方的一台桌面端，让它的 Agent 创建一个。",
         loadingApps: "正在加载应用…",
         createApp: "让 Agent 创建应用",
         createPrompt: "请创建应用实现功能：",

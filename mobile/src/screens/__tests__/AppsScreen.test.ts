@@ -213,12 +213,30 @@ test("prefers the active desktop among several with apps, and switches from the 
     .toBeGreaterThan(0);
 });
 
-test("shows the empty state and create action on an app-capable desktop with no apps", async () => {
+test("shows a blank no-apps page when every app-capable desktop is empty", async () => {
   mockScoped = new Map([
     ["d1", remoteWithApps([])],
     ["d2", remoteWithApps([])],
   ]);
   await act(async () => { tree = create(createElement(AppsScreen, { onBack })); });
+  await flush();
+
+  // No empty desktop is auto-selected: the page starts blank with only the
+  // desktop picker, while the empty desktop stays offered in the menu.
+  expect(button("apps.chooseDesktop")).toBeDefined();
+  expect(tree.root.findAll(node =>
+    String(node.props.accessibilityLabel ?? "").startsWith("apps.chooseDesktop: "),
+  )).toHaveLength(0);
+  expect(tree.root.findAllByType(Text).map(node => node.props.children))
+    .toContain("apps.noAppsAnywhere");
+  expect(tree.root.findAll(node => node.props.accessibilityLabel === "apps.createApp"))
+    .toHaveLength(0);
+
+  act(() => button("apps.chooseDesktop").props.onPress());
+  expect(deviceMenu().props.actions.map((action: { label: string }) => action.label))
+    .toEqual(["书房电视", "公司电脑"]);
+  const pick = deviceMenu().props.actions.find((action: { label: string }) => action.label === "书房电视");
+  await act(async () => pick.onPress());
   await flush();
 
   expect(button("apps.chooseDesktop: 书房电视")).toBeDefined();
@@ -230,6 +248,24 @@ test("shows the empty state and create action on an app-capable desktop with no 
   await flush();
   expect(mockScoped.get("d1")!.newConversationOn).toHaveBeenCalledWith("d1", "chat", "");
   expect(onBack).toHaveBeenCalledTimes(1);
+});
+
+test("shows the blank no-apps page when the app-capable desktop went offline", async () => {
+  mockScoped = new Map([
+    ["d1", { ...remoteWithApps([app("watchlist", "Watchlist")]), desktopOnline: false }],
+    ["d2", { ...remoteWithApps([app("notes", "Notes")]), desktopOnline: false }],
+  ]);
+  await act(async () => { tree = create(createElement(AppsScreen, { onBack })); });
+  await flush();
+
+  expect(button("apps.chooseDesktop")).toBeDefined();
+  expect(tree.root.findAll(node =>
+    String(node.props.accessibilityLabel ?? "").startsWith("apps.chooseDesktop: "),
+  )).toHaveLength(0);
+  expect(tree.root.findAllByType(Text).map(node => node.props.children))
+    .toContain("apps.noAppsAnywhere");
+  expect(tree.root.findAllByType(Text).map(node => node.props.children))
+    .not.toContain("superseded");
 });
 
 test("shows the unsupported-device empty state when no paired desktop advertises apps", async () => {
