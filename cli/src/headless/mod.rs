@@ -422,7 +422,11 @@ async fn session(agent: &mut agent::Agent) -> Result<(), AppError> {
     // starter apps exist on a headless machine too (idempotent, and obeys the
     // stored apps switch).
     future_host::runtime::spawn(async {
-        match future_host::runtime::run_blocking(future_host::apps::setup::reconcile).await {
+        // Plain `spawn_blocking`, not `run_blocking`: this seed is best-effort
+        // startup work whose Git/runtime probes can outlast the shutdown
+        // barrier, and a tracked blocking closure cannot be cancelled once
+        // started — an in-flight seed would turn SIGINT into a cleanup failure.
+        match tokio::task::spawn_blocking(future_host::apps::setup::reconcile).await {
             Ok(Ok(status)) => {
                 if status.skill_changed {
                     future_host::agent_bridge::refresh_skills().await;
