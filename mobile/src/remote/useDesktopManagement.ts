@@ -218,6 +218,10 @@ export function useDesktopManagement(clientRef: RefObject<RemoteClient | null>) 
           ...(meta.description !== undefined ? { description: meta.description } : {}),
         },
       }, true),
+    setAppPinned: (appId: string, pinned: boolean) =>
+      request<void>({ type: "set_app_pinned", appId, appPinned: pinned }, true),
+    moveApp: (appId: string, pinned: boolean, index: number) =>
+      request<void>({ type: "move_app", appId, appPinned: pinned, appIndex: index }, true),
     prepareAppModify: async (appId: string): Promise<RemoteAppModifyTarget> => {
       const raw = await request<Record<string, unknown> | null>({ type: "prepare_app_modify", appId });
       const workspace = raw && typeof raw.workspace === "object" && raw.workspace !== null

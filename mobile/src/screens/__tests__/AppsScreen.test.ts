@@ -18,7 +18,7 @@ const app = (id: string, title: string): RemoteAppSummary => ({
   draft: false,
 });
 
-function remoteWithApps(apps: RemoteAppSummary[], capabilities = ["apps_v1", "apps_edit_v1"]) {
+function remoteWithApps(apps: RemoteAppSummary[], capabilities = ["apps_v1", "apps_edit_v1", "apps_manage_v1"]) {
   return {
     capabilities: new Set(capabilities),
     desktopOnline: true,
@@ -37,6 +37,8 @@ function remoteWithApps(apps: RemoteAppSummary[], capabilities = ["apps_v1", "ap
       body: "e30",
     })),
     updateAppMeta: jest.fn(async () => ({})),
+    setAppPinned: jest.fn(async () => undefined),
+    moveApp: jest.fn(async () => undefined),
     prepareAppModify: jest.fn(async () => ({
       workspace: { id: "ws-watchlist", name: "Watchlist", path: "/apps/watchlist" },
       sessionId: "sess-1",
@@ -83,8 +85,11 @@ jest.mock("lucide-react-native", () => ({
   ArrowLeft: "ArrowLeft",
   Check: "Check",
   ChevronDown: "ChevronDown",
+  GripVertical: "GripVertical",
   ImagePlus: "ImagePlus",
   Pencil: "Pencil",
+  Pin: "Pin",
+  PinOff: "PinOff",
   RefreshCw: "RefreshCw",
   Search: "Search",
   TriangleAlert: "TriangleAlert",
@@ -512,7 +517,46 @@ test("starts a new workspace conversation when the app has no reusable one", asy
   );
 });
 
-test("hides app editing on a desktop that only advertises apps_v1", async () => {
+test("pins and unpins a remote app and refreshes that desktop's list", async () => {
+  await act(async () => { tree = create(createElement(AppsScreen, { onBack })); });
+  await flush();
+
+  await act(async () => {
+    button("apps.pinAction: Watchlist").props.onPress({ stopPropagation: jest.fn() });
+  });
+  await flush();
+  expect(mockScoped.get("d1")!.setAppPinned).toHaveBeenCalledWith("watchlist", true);
+  expect(mockScoped.get("d1")!.listApps).toHaveBeenCalledTimes(2);
+  expect(mockScoped.get("d1")!.openApp).not.toHaveBeenCalled();
+});
+
+test("drags a remote app handle to reorder within its group", async () => {
+  mockScoped.set("d1", remoteWithApps([app("watchlist", "Watchlist"), app("notes", "Notes")]));
+  await act(async () => { tree = create(createElement(AppsScreen, { onBack })); });
+  await flush();
+
+  const first = button(appHint("Watchlist"));
+  const second = button(appHint("Notes"));
+  act(() => {
+    first.props.onLayout({ nativeEvent: { layout: { y: 0, height: 60 } } });
+    second.props.onLayout({ nativeEvent: { layout: { y: 60, height: 60 } } });
+  });
+  const handle = tree.root.findAll(node =>
+    node.props.accessibilityLabel === "apps.moveAction: Watchlist"
+    && typeof node.props.onResponderGrant === "function",
+  )[0]!;
+  act(() => {
+    handle.props.onResponderGrant({ nativeEvent: { pageY: 100 } });
+    handle.props.onResponderMove({ nativeEvent: { pageY: 170 } });
+  });
+  await act(async () => handle.props.onResponderRelease());
+  await flush();
+
+  expect(mockScoped.get("d1")!.moveApp).toHaveBeenCalledWith("watchlist", false, 1);
+  expect(mockScoped.get("d1")!.listApps).toHaveBeenCalledTimes(2);
+});
+
+test("hides app editing and management on a desktop that only advertises apps_v1", async () => {
   mockScoped = new Map([
     ["d1", remoteWithApps([app("watchlist", "Watchlist")], ["apps_v1"])],
     ["d2", remoteWithApps([])],
@@ -520,6 +564,10 @@ test("hides app editing on a desktop that only advertises apps_v1", async () => 
   await act(async () => { tree = create(createElement(AppsScreen, { onBack })); });
   await flush();
   expect(tree.root.findAll(node => node.props.accessibilityLabel === "apps.editAction: Watchlist"))
+    .toHaveLength(0);
+  expect(tree.root.findAll(node => node.props.accessibilityLabel === "apps.pinAction: Watchlist"))
+    .toHaveLength(0);
+  expect(tree.root.findAll(node => node.props.accessibilityLabel === "apps.moveAction: Watchlist"))
     .toHaveLength(0);
 
   await act(async () => button(appHint("Watchlist")).props.onPress());

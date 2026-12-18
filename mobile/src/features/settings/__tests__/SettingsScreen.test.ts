@@ -68,6 +68,8 @@ const mockRemote = {
   openApp: jest.fn(async (appId: string) => ({ appId, title: appId, token: "t", html: "<html></html>" })),
   renewAppToken: jest.fn(async () => "t2"),
   requestAppHttp: jest.fn(async () => ({ status: 200, headers: {}, body: "" })),
+  setAppPinned: jest.fn(async () => undefined),
+  moveApp: jest.fn(async () => undefined),
 };
 jest.mock("../../../remote/RemoteContext", () => ({ useRemoteControls: () => mockRemote }));
 // The phone's own id: minted at pairing and kept in the system keychain, so a
