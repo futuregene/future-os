@@ -102,7 +102,9 @@ pub fn status(enabled: bool) -> AppsSetupStatus {
 /// never call `apps_apply_enabled`, so this is how they put the `future-app`
 /// skill and the starter apps on disk (or remove the skill when the user turned
 /// apps off). Unreadable settings fall back to the document's default (on).
-/// Idempotent in both directions: existing app directories are never touched.
+/// Idempotent in both directions: an existing app directory at its current
+/// manifest version is never touched; an outdated starter app's bundled files
+/// are refreshed in place.
 pub fn reconcile() -> Result<AppsSetupStatus, String> {
     let enabled = crate::store::get_app_settings()
         .map(|settings| settings.apps_enabled)

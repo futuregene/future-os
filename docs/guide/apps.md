@@ -219,7 +219,10 @@ runs this setup; turning the switch on in Settings → Apps after it was off:
    immediately;
 2. writes the four starter apps (`system-monitor`, `token-usage`, `minesweeper`, `daily-toolkit`) — only the
    directories that do not exist yet, so a starter app the user or agent
-   edited is kept; they are embedded in the binary and install offline;
+   edited is kept; a starter app whose installed `app.json` version is older
+   than the bundled version has its bundled files refreshed in place (keeping
+   `data/` and extra files) so built-in fixes reach existing installs; they are
+   embedded in the binary and install offline;
 3. probes the TypeScript runtime. Found: done. Missing: Settings reports it and
    opens a new conversation that asks the agent to install Node ≥ 22.6 or Bun
    and verify with `future app doctor` and `future app list` (the prompt
@@ -509,7 +512,9 @@ agent the numbers, not a reason to edit the app. Apps without a backend
   entry's visibility rule (follows the settings switch), pinning, and the
   frame's sandbox attributes.
 - Settings: `host/src/apps/setup.rs` and `defaults/mod.rs` cover installing
-  the skill and starter apps on enable, never overwriting an existing
-  directory, and removing the skill while keeping apps on disable.
+  the skill and starter apps on enable, refreshing outdated starter apps when
+  their bundled version is newer while keeping edits at the current version
+  and `data/`/extra files during an update, and removing the skill while
+  keeping apps on disable.
 - Screenshots: `scripts/screenshots/scenarios.d/apps.json` captures the entry,
   the list and all three example apps against the real app service.
