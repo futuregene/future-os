@@ -496,7 +496,7 @@ pub(super) fn prepare_session_tool_call(
     };
 
     match tool_name {
-        "read" | "write" | "edit" => {
+        "read" | "view_image" | "write" | "edit" => {
             rewrite_path_field(cwd, &mut normalized, "path");
         }
         _ => {}
@@ -848,6 +848,20 @@ mod tests {
         assert!(path.is_absolute(), "{path:?}");
         assert!(path.starts_with(&cwd), "{path:?}");
         assert!(path.ends_with("relative.txt"), "{path:?}");
+    }
+
+    #[test]
+    fn prepare_session_tool_call_rewrites_view_image_path() {
+        let cwd = workspace();
+        let args = prepare_session_tool_call(
+            cwd.to_str().unwrap(),
+            "view_image",
+            &serde_json::json!({"path": "shot.png"}),
+        );
+        let path = PathBuf::from(args["path"].as_str().unwrap());
+        assert!(path.is_absolute(), "{path:?}");
+        assert!(path.starts_with(&cwd), "{path:?}");
+        assert!(path.ends_with("shot.png"), "{path:?}");
     }
 
     #[test]

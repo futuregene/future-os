@@ -1011,7 +1011,7 @@ impl ServerSession {
         self.ensure_checkpoint_loaded()?;
         let (verbose, mut run_loop) = if let Some(snapshot) = accepted_snapshot {
             let mut run_loop = snapshot.run_loop;
-            run_loop.tools = self.apply_computer_use_gate(effective_tools.clone(), &run_loop.tools);
+            run_loop.tools = self.apply_model_tool_gate(effective_tools.clone(), &run_loop.tools);
             self.swap_token_counters_into_loop(&mut run_loop);
             self.wire_auto_compaction(&mut run_loop, run_auto_compaction, &run_model);
             let (system_prompt, _) = self.build_system_prompt(
@@ -1039,7 +1039,7 @@ impl ServerSession {
                 .update_thinking(&self.thinking_level, thinking_budget);
             self.swap_token_counters_into_loop(&mut shared);
             self.wire_auto_compaction(&mut shared, run_auto_compaction, &run_model);
-            shared.tools = self.apply_computer_use_gate(effective_tools, &shared.tools);
+            shared.tools = self.apply_model_tool_gate(effective_tools, &shared.tools);
             let (system_prompt, _) = self.build_system_prompt(
                 &run_cwd,
                 shared.tools.clone(),
@@ -1613,6 +1613,7 @@ impl ServerSession {
             save_callback: Some(save_closure),
             on_checkpoint: (!is_ephemeral).then_some(checkpoint_callback),
             cua_observation: Default::default(),
+            view_image: Default::default(),
             cua_program: self.cua_program.clone(),
             compaction_journal: (!is_ephemeral).then(|| crate::compaction::CompactionJournal::new(
                 self.session_manager.clone(),self.persistence.clone(),self.session_id.clone(),
@@ -2556,39 +2557,50 @@ impl ServerSession {
                         .tools
                         .iter()
                         .filter(|tool| {
-                            !crate::computer_use::is_tool_name(&tool.def.function.name)
-                                || cua_enabled
+                            let name = &tool.def.function.name;
+                            (!crate::computer_use::is_tool_name(name) || cua_enabled)
+                                && (!crate::tools::view_image::is_tool_name(name)
+                                    || model_supports_images)
                         })
                         .cloned()
                         .collect()
                 })
-                .unwrap_or_else(|_| crate::tools::all_tools_with(cua_enabled))
+                .unwrap_or_else(|_| crate::tools::all_tools_for(cua_enabled, model_supports_images))
         } else {
-            crate::tools::coding_tools_with(cua_enabled)
+            crate::tools::coding_tools_for(cua_enabled, model_supports_images)
         }
     }
 
     /// Merge the globally computed default tools into a run snapshot while
-    /// keeping a custom session tool list authoritative (except for stripping
-    /// `computer` whenever the gate is off).
-    fn apply_computer_use_gate(
+    /// keeping a custom session tool list authoritative (except stripping
+    /// model-gated tools when the model does not qualify).
+    fn apply_model_tool_gate(
         &self,
         effective_default: Vec<crate::types::AgentTool>,
         current: &[crate::types::AgentTool],
     ) -> Vec<crate::types::AgentTool> {
         if self.tools_customized {
-            let cua_enabled = crate::computer_use::settings_enabled()
-                && current
-                    .iter()
-                    .any(|tool| crate::computer_use::is_tool_name(&tool.def.function.name))
-                && effective_default
-                    .iter()
-                    .any(|tool| crate::computer_use::is_tool_name(&tool.def.function.name));
+            let enabled = |tool: &crate::types::AgentTool| {
+                let name = &tool.def.function.name;
+                if crate::computer_use::is_tool_name(name) {
+                    return crate::computer_use::settings_enabled()
+                        && current
+                            .iter()
+                            .any(|t| crate::computer_use::is_tool_name(&t.def.function.name))
+                        && effective_default
+                            .iter()
+                            .any(|t| crate::computer_use::is_tool_name(&t.def.function.name));
+                }
+                if crate::tools::view_image::is_tool_name(name) {
+                    return effective_default
+                        .iter()
+                        .any(|t| crate::tools::view_image::is_tool_name(&t.def.function.name));
+                }
+                true
+            };
             current
                 .iter()
-                .filter(|tool| {
-                    !crate::computer_use::is_tool_name(&tool.def.function.name) || cua_enabled
-                })
+                .filter(|tool| enabled(tool))
                 .cloned()
                 .collect()
         } else {
