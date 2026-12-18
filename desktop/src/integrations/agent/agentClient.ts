@@ -1,5 +1,6 @@
 import type { ChoiceAnswer } from "../../features/agent/composer/choiceAnswer";
 import { Channel } from "@tauri-apps/api/core";
+import { reportUserMessage } from "../../lib/telemetry";
 import { invokeCommand } from "../tauri/invoke";
 
 /**
@@ -187,6 +188,7 @@ export async function sendPromptToFutureAgent({
       ...(choice ? { choice } : {}),
     },
   });
+  reportUserMessage();
   return {
     content: response.content,
     complete: response.complete !== false,

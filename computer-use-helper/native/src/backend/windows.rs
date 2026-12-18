@@ -15,20 +15,21 @@ use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
 };
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationInvokePattern,
-    IUIAutomationSelectionItemPattern, IUIAutomationTogglePattern, IUIAutomationTreeWalker,
-    IUIAutomationValuePattern, UIA_ButtonControlTypeId, UIA_CalendarControlTypeId,
-    UIA_CheckBoxControlTypeId, UIA_ComboBoxControlTypeId, UIA_CustomControlTypeId,
-    UIA_DataGridControlTypeId, UIA_DataItemControlTypeId, UIA_DocumentControlTypeId,
-    UIA_EditControlTypeId, UIA_GroupControlTypeId, UIA_HeaderControlTypeId,
+    CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationExpandCollapsePattern,
+    IUIAutomationInvokePattern, IUIAutomationRangeValuePattern, IUIAutomationSelectionItemPattern,
+    IUIAutomationTogglePattern, IUIAutomationTreeWalker, IUIAutomationValuePattern,
+    UIA_ButtonControlTypeId, UIA_CalendarControlTypeId, UIA_CheckBoxControlTypeId,
+    UIA_ComboBoxControlTypeId, UIA_CustomControlTypeId, UIA_DataGridControlTypeId,
+    UIA_DataItemControlTypeId, UIA_DocumentControlTypeId, UIA_EditControlTypeId,
+    UIA_ExpandCollapsePatternId, UIA_GroupControlTypeId, UIA_HeaderControlTypeId,
     UIA_HeaderItemControlTypeId, UIA_HyperlinkControlTypeId, UIA_ImageControlTypeId,
     UIA_InvokePatternId, UIA_ListControlTypeId, UIA_ListItemControlTypeId,
     UIA_MenuBarControlTypeId, UIA_MenuControlTypeId, UIA_MenuItemControlTypeId,
     UIA_PaneControlTypeId, UIA_ProgressBarControlTypeId, UIA_RadioButtonControlTypeId,
-    UIA_ScrollBarControlTypeId, UIA_SelectionItemPatternId, UIA_SemanticZoomControlTypeId,
-    UIA_SeparatorControlTypeId, UIA_SliderControlTypeId, UIA_SpinnerControlTypeId,
-    UIA_SplitButtonControlTypeId, UIA_StatusBarControlTypeId, UIA_TabControlTypeId,
-    UIA_TabItemControlTypeId, UIA_TableControlTypeId, UIA_TextControlTypeId,
+    UIA_RangeValuePatternId, UIA_ScrollBarControlTypeId, UIA_SelectionItemPatternId,
+    UIA_SemanticZoomControlTypeId, UIA_SeparatorControlTypeId, UIA_SliderControlTypeId,
+    UIA_SpinnerControlTypeId, UIA_SplitButtonControlTypeId, UIA_StatusBarControlTypeId,
+    UIA_TabControlTypeId, UIA_TabItemControlTypeId, UIA_TableControlTypeId, UIA_TextControlTypeId,
     UIA_ThumbControlTypeId, UIA_TitleBarControlTypeId, UIA_TogglePatternId,
     UIA_ToolBarControlTypeId, UIA_ToolTipControlTypeId, UIA_TreeControlTypeId,
     UIA_TreeItemControlTypeId, UIA_ValuePatternId, UIA_WindowControlTypeId, UIA_CONTROLTYPE_ID,
@@ -1509,6 +1510,231 @@ impl Backend for WindowsBackend {
             )
         })?;
         Ok(format!("{} [{}]", target.role, id))
+    }
+
+    fn ax_set_value(&mut self, id: &str, value: &Value) -> Result<String, HelperError> {
+        let target = self.ax_elements.get(id).cloned().ok_or_else(|| {
+            HelperError::new(
+                "unknown_element",
+                format!("Element id {id} is not in the latest accessibility tree. Call action=tree first."),
+            )
+        })?;
+        let text = match value {
+            Value::String(text) => text.clone(),
+            Value::Number(number) => number.to_string(),
+            Value::Bool(flag) => flag.to_string(),
+            _ => {
+                return Err(HelperError::new(
+                    "bad_request",
+                    "set_value on Windows expects a string, number, or boolean",
+                ));
+            }
+        };
+        if let Ok(pattern) = unsafe {
+            target
+                .element
+                .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+        } {
+            let value = windows::core::BSTR::from(text);
+            unsafe { pattern.SetValue(&value) }.map_err(|error| {
+                HelperError::new(
+                    "action_failed",
+                    format!("UI Automation Value.SetValue failed: {error}"),
+                )
+            })?;
+            return Ok(format!("{} [{}] with UIA Value.SetValue", target.role, id));
+        }
+        if let Some(number) = value.as_f64() {
+            if let Ok(pattern) = unsafe {
+                target
+                    .element
+                    .GetCurrentPatternAs::<IUIAutomationRangeValuePattern>(UIA_RangeValuePatternId)
+            } {
+                unsafe { pattern.SetValue(number) }.map_err(|error| {
+                    HelperError::new(
+                        "action_failed",
+                        format!("UI Automation RangeValue.SetValue failed: {error}"),
+                    )
+                })?;
+                return Ok(format!(
+                    "{} [{}] with UIA RangeValue.SetValue",
+                    target.role, id
+                ));
+            }
+        }
+        Err(HelperError::new(
+            "unsupported_action",
+            format!(
+                "{} [{}] exposes no settable Value or RangeValue pattern",
+                target.role, id
+            ),
+        ))
+    }
+
+    fn ax_perform_action(
+        &mut self,
+        id: &str,
+        action: &str,
+        argument: Option<&Value>,
+    ) -> Result<String, HelperError> {
+        let target = self.ax_elements.get(id).cloned().ok_or_else(|| {
+            HelperError::new(
+                "unknown_element",
+                format!("Element id {id} is not in the latest accessibility tree. Call action=tree first."),
+            )
+        })?;
+        let normalized = action.trim().to_ascii_lowercase();
+        match normalized.as_str() {
+            "invoke" => {
+                let pattern = unsafe {
+                    target
+                        .element
+                        .GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
+                }
+                .map_err(|_| {
+                    HelperError::new(
+                        "unsupported_action",
+                        format!("{} [{}] exposes no Invoke pattern", target.role, id),
+                    )
+                })?;
+                unsafe { pattern.Invoke() }.map_err(|error| {
+                    HelperError::new(
+                        "action_failed",
+                        format!("UI Automation Invoke failed: {error}"),
+                    )
+                })?;
+            }
+            "toggle" => {
+                let pattern = unsafe {
+                    target
+                        .element
+                        .GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId)
+                }
+                .map_err(|_| {
+                    HelperError::new(
+                        "unsupported_action",
+                        format!("{} [{}] exposes no Toggle pattern", target.role, id),
+                    )
+                })?;
+                unsafe { pattern.Toggle() }.map_err(|error| {
+                    HelperError::new(
+                        "action_failed",
+                        format!("UI Automation Toggle failed: {error}"),
+                    )
+                })?;
+            }
+            "select" => {
+                let pattern = unsafe {
+                    target
+                        .element
+                        .GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(
+                            UIA_SelectionItemPatternId,
+                        )
+                }
+                .map_err(|_| {
+                    HelperError::new(
+                        "unsupported_action",
+                        format!("{} [{}] exposes no SelectionItem pattern", target.role, id),
+                    )
+                })?;
+                unsafe { pattern.Select() }.map_err(|error| {
+                    HelperError::new(
+                        "action_failed",
+                        format!("UI Automation SelectionItem.Select failed: {error}"),
+                    )
+                })?;
+            }
+            "expand" | "collapse" => {
+                let pattern = unsafe {
+                    target
+                        .element
+                        .GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(
+                            UIA_ExpandCollapsePatternId,
+                        )
+                }
+                .map_err(|_| {
+                    HelperError::new(
+                        "unsupported_action",
+                        format!("{} [{}] exposes no ExpandCollapse pattern", target.role, id),
+                    )
+                })?;
+                let result = if normalized == "expand" {
+                    unsafe { pattern.Expand() }
+                } else {
+                    unsafe { pattern.Collapse() }
+                };
+                result.map_err(|error| {
+                    HelperError::new(
+                        "action_failed",
+                        format!("UI Automation ExpandCollapse failed: {error}"),
+                    )
+                })?;
+            }
+            "set_value" => {
+                let value = argument.ok_or_else(|| {
+                    HelperError::new(
+                        "bad_request",
+                        "perform_action set_value requires an `argument`",
+                    )
+                })?;
+                return self.ax_set_value(id, value);
+            }
+            other => {
+                return Err(HelperError::new(
+                    "unsupported_action",
+                    format!(
+                        "Unsupported UI Automation action `{other}`; use action=list_actions for supported names"
+                    ),
+                ));
+            }
+        }
+        Ok(format!(
+            "{} [{}] with UIA {}",
+            target.role,
+            id,
+            action.trim()
+        ))
+    }
+
+    fn ax_list_actions(&mut self, id: &str) -> Result<Vec<String>, HelperError> {
+        let target = self.ax_elements.get(id).cloned().ok_or_else(|| {
+            HelperError::new(
+                "unknown_element",
+                format!("Element id {id} is not in the latest accessibility tree. Call action=tree first."),
+            )
+        })?;
+        let mut actions = Vec::new();
+        macro_rules! has_pattern {
+            ($ty:ty, $id:expr, $name:literal) => {
+                if unsafe { target.element.GetCurrentPatternAs::<$ty>($id).is_ok() } {
+                    actions.push($name.to_string());
+                }
+            };
+        }
+        has_pattern!(IUIAutomationInvokePattern, UIA_InvokePatternId, "invoke");
+        has_pattern!(IUIAutomationTogglePattern, UIA_TogglePatternId, "toggle");
+        has_pattern!(
+            IUIAutomationSelectionItemPattern,
+            UIA_SelectionItemPatternId,
+            "select"
+        );
+        has_pattern!(
+            IUIAutomationExpandCollapsePattern,
+            UIA_ExpandCollapsePatternId,
+            "expand"
+        );
+        has_pattern!(
+            IUIAutomationExpandCollapsePattern,
+            UIA_ExpandCollapsePatternId,
+            "collapse"
+        );
+        has_pattern!(IUIAutomationValuePattern, UIA_ValuePatternId, "set_value");
+        has_pattern!(
+            IUIAutomationRangeValuePattern,
+            UIA_RangeValuePatternId,
+            "range_value"
+        );
+        Ok(actions)
     }
 }
 

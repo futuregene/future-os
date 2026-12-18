@@ -23,6 +23,7 @@ const TABS = [
   "models",
   "skills",
   "apps",
+  "computerUse",
   "account",
   "update",
   "about",
@@ -74,12 +75,12 @@ describe("settingsIndex", () => {
     expect(searchSettings(translate, "没有这一项")).toEqual([]);
   });
 
-  it("does not expose the hidden Computer Use page through search", () => {
+  it("exposes the Computer Use page through search", () => {
     for (const locale of Object.values(LOCALES)) {
       const translate = (key: string) => String(lookup(locale, key));
       const label = translate("computerUse.title");
       expect(label.length).toBeGreaterThan(0);
-      expect(searchSettings(translate, label)).toEqual([]);
+      expect(searchSettings(translate, label).map(hit => hit.tab)).toContain("computerUse");
     }
   });
 

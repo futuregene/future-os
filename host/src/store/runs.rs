@@ -511,6 +511,12 @@ pub fn update_run_status_if_active(input: UpdateRunStatusInput) -> Result<bool, 
     if changed {
         mark_catalog_dirty();
         emit_run_status_update(&input.run_id, &input.status);
+        crate::telemetry::on_run_terminal(
+            &input.run_id,
+            &input.status,
+            input.error_message.as_deref(),
+            input.error_type.as_deref(),
+        );
     }
     Ok(changed)
 }
@@ -584,6 +590,7 @@ pub fn fail_run_if_active(
     if changed {
         mark_catalog_dirty();
         emit_run_status_update(run_id, "failed");
+        crate::telemetry::on_run_terminal(run_id, "failed", Some(error_message), Some(error_type));
     }
     Ok(changed)
 }

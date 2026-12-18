@@ -485,6 +485,7 @@ pub fn coding_tools_with(computer_use: bool) -> Vec<AgentTool> {
     let mut tools = coding_tools();
     if computer_use {
         tools.push(computer::computer_tool());
+        tools.push(computer::computer_run_code_tool());
     }
     tools
 }
@@ -499,6 +500,7 @@ pub fn all_tools_with(computer_use: bool) -> Vec<AgentTool> {
     let mut tools = all_tools();
     if computer_use {
         tools.push(computer::computer_tool());
+        tools.push(computer::computer_run_code_tool());
     }
     tools
 }
@@ -2638,7 +2640,7 @@ mod tests {
     }
 
     #[test]
-    fn computer_tool_only_appears_when_gated_on() {
+    fn computer_tools_only_appear_when_gated_on() {
         let off: Vec<_> = coding_tools_with(false)
             .iter()
             .map(|tool| tool.def.function.name.clone())
@@ -2650,7 +2652,7 @@ mod tests {
         assert_eq!(off, baseline);
 
         let on = coding_tools_with(true);
-        assert_eq!(on.len(), baseline.len() + 1);
+        assert_eq!(on.len(), baseline.len() + 2);
         let computer = on
             .iter()
             .find(|tool| tool.def.function.name == "computer")
@@ -2664,8 +2666,13 @@ mod tests {
         assert!(computer.def.function.parameters["properties"]
             .get("w")
             .is_some());
+        let run_code = on
+            .iter()
+            .find(|tool| tool.def.function.name == "computer_run_code")
+            .expect("computer_run_code tool present");
+        assert_eq!(run_code.def.function.parameters["required"][0], "code");
         assert_eq!(all_tools_with(false).len(), all_tools().len());
-        assert_eq!(all_tools_with(true).len(), all_tools().len() + 1);
+        assert_eq!(all_tools_with(true).len(), all_tools().len() + 2);
     }
 
     // ── coverage batch: shell timeouts, truncation, edit/write errors ──────

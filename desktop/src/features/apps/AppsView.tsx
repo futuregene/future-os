@@ -10,6 +10,7 @@ import { Button } from "../../components/ui/Button";
 import { Dialog } from "../../components/ui/Dialog";
 import { TextInput } from "../../components/ui/TextInput";
 import { cn } from "../../lib/cn";
+import { noteModule } from "../../lib/telemetry";
 import { useCommand } from "../keyboard/commands";
 import { useShortcutScope } from "../keyboard/scopes";
 import {
@@ -166,6 +167,10 @@ function AppsViewInner({
   remotePeers,
 }: AppsViewProps) {
   const { t } = useTranslation("apps");
+  useEffect(() => {
+    if (active)
+      noteModule("apps");
+  }, [active]);
   const [query, setQuery] = useState("");
   const capablePeers = useMemo(
     () => remotePeers.filter(peer => peer.features.includes("apps_v1")),
@@ -1153,7 +1158,6 @@ function AppsViewInner({
       >
         <ul className="list-disc space-y-1 pl-4 text-xs leading-5 text-ink-soft">
           <li>{t("delete.files")}</li>
-          <li>{t("delete.workspace")}</li>
           <li>{t("delete.tasks")}</li>
         </ul>
         {deleteError

@@ -1,12 +1,10 @@
 # FutureOS Computer Use helper
 
-Computer Use is currently **hidden and disabled by default** in FutureOS. The
-implementation remains in the source tree for development, but the product gate
-(`computer_use::AVAILABLE`) is off: there is no settings page, CLI command,
-RPC/Tauri command, `computer` tool, or prompt section, and a legacy
-`computerUse.enabled: true` in settings.json is ignored. When unavailable, no
-helper is launched, no OS permission is queried, and the tool list and system
-prompt are unchanged.
+Computer Use is enabled in FutureOS. Its settings page, CLI command, RPC/Tauri
+commands, `computer` and `computer_run_code` tools, and prompt section are
+available, although the feature stays off until `computerUse.enabled` is turned
+on. When disabled, no helper is launched, no OS permission is queried, and the
+tool list and system prompt are unchanged.
 
 The helper is a **separate process with its own OS identity** on macOS, and a
 separate native binary on Windows, Linux and Android. It is never compiled into
@@ -40,8 +38,8 @@ scripts/install/install-computer-use-helper.sh      macOS / Linux install
 scripts/install/install-computer-use-helper.mjs     Windows install
 ```
 
-Canonical per-user install locations, used only when a developer explicitly
-builds and installs the helper with the opt-in Make targets:
+Canonical per-user install locations, installed by the regular `make install*`
+targets:
 
 | Platform | Installed helper |
 |---|---|
@@ -50,10 +48,10 @@ builds and installs the helper with the opt-in Make targets:
 | Linux / Android Termux | `~/.local/libexec/futureos/future-computer-use-helper` |
 
 `make install`, `make install-cli`, `make install-desktop`, `make install-local`
-and `make install-desktop-headless` do **not** build or install the helper.
-For local development only, run `make build-computer-use-helper` and then
-`make install-computer-use-helper` explicitly; `make uninstall` still removes
-an already installed helper.
+and `make install-desktop-headless` build and install the helper before the
+main binaries. `make build-computer-use-helper` and
+`make install-computer-use-helper` remain available on their own; `make
+uninstall` removes an installed helper.
 
 ## Protocol (v1)
 
@@ -67,14 +65,18 @@ One JSON object per line; requests are `{"command": ...}`.
 | `frontmost` | `{app, bundleId, pid}` for the frontmost application / foreground package |
 | `screenshot` (`maxWidth` default 1280, optional `app`, internal `followApp`) | JPEG, image width/height, transform back to screen coordinates; with `app` captures that app's main window at native resolution instead of the whole display (macOS window server, Windows `PrintWindow`/screen crop, Linux X11 root crop to window bounds or Wayland full capture; Android crops the active/target package window from `dumpsys window` bounds with full-display fallback); `followApp` keeps a post-action refresh on the active window frame |
 | `zoom` (`x`, `y`, `w`, `h`, `maxWidth`) | enlarged crop of the latest screenshot frame (full screen or per-window); coordinates then refer to the zoomed image |
-| `tree` (`app` optional, `maxElements`, `maxDepth`) | accessibility tree of the app (frontmost/active window when `app` omitted): macOS AX, Windows UI Automation, Linux AT-SPI (when the accessibility bus is available), Android `uiautomator` hierarchy. Actionable controls and selectable rows get `[id] role ...`, pure layout groups are flattened, and the payload reports `actionableCount`; replaces the current element-id map |
+| `tree` (`app` optional, `maxElements`, `maxDepth`, `showDiff`) | accessibility tree of the app (frontmost/active window when `app` omitted): macOS AX, Windows UI Automation, Linux AT-SPI (when the accessibility bus is available), Android `uiautomator` hierarchy. Actionable controls and selectable rows get `[id] role ...`, pure layout groups are flattened, and the payload reports `actionableCount`; replaces the current element-id map. `showDiff: true` returns only `+ added` / `- removed` lines (element ids ignored) since the previous comparable tree, or a note when nothing changed |
 | `invoke` (`id`) | perform the element's default accessibility action in the background (macOS AXPress/AXPick/AXOpen/AXConfirm, Windows Invoke/Toggle/SelectionItem, Linux AT-SPI action, Android tap at the control center); standalone calls refresh and return the tree |
 | `select` (`id`, optional `refresh`) | select a row/cell/list item (macOS AXSelected, Windows SelectionItem.Select, Linux AT-SPI Selection, Android tap); refreshing the tree by default |
-| `click` / `double_click` / `right_click` (`x`, `y`, optional `app`, `input`) | pointer click in latest screenshot pixels; app/window-directed by default on macOS and best-effort on Windows/Linux (works in the background without moving the system pointer; automatic foreground fallback), Android foreground (an `app` package is brought to the foreground first); `input: "system"` forces real HID events |
-| `drag` (`x1`, `y1`, `x2`, `y2`, optional `app`, `input`) | left-button drag, app/window-directed by default on macOS and best-effort on Windows/Linux |
+| `set_value` (`id`, `value`) | write a string/number/bool value to a control (macOS AXValue, Windows UI Automation Value/RangeValue, Linux AT-SPI EditableText); refreshing the tree by default |
+| `perform_action` (`id`, `axAction`, optional `argument`) | perform an advertised accessibility action by name (macOS AX action, Windows UIA pattern action invoke/toggle/select/expand/collapse, Linux AT-SPI Action, Android `tap`); refreshing the tree by default |
+| `select_text` (`id`, `text`, optional `prefix`, `suffix`, `selectionType`) | select a literal occurrence (`selectionType: text`, default) or place a collapsed caret (`cursor_before`/`cursor_after`) in a text control (macOS AXSelectedTextRange, Linux AT-SPI Text); refreshing the tree by default |
+| `list_actions` (`id`) | return the accessible action names advertised by an element from the latest tree |
+| `click` / `double_click` / `right_click` (`x`, `y`, optional `app`, `input`, `relative`) | pointer click in latest screenshot pixels, or 0..999 frame thousandths when `relative: true`; app/window-directed by default on macOS and best-effort on Windows/Linux (works in the background without moving the system pointer; automatic foreground fallback), Android foreground (an `app` package is brought to the foreground first); `input: "system"` forces real HID events |
+| `drag` (`x1`, `y1`, `x2`, `y2`, optional `app`, `input`, `relative`) | left-button drag, app/window-directed by default on macOS and best-effort on Windows/Linux; `relative: true` uses 0..999 thousandths |
 | `type` (`text`, optional `app`, `input`, `refreshTree`) | Unicode keyboard text, directed to the target app even when another app is frontmost on macOS and best-effort on Windows/Linux; on Android non-ASCII text uses an installed ADBKeyboard (`ADB_INPUT_TEXT` broadcast with temporary IME switch/restore), then working `cmd clipboard` + paste, then `input text`; `refreshTree` returns the refreshed AX tree |
 | `key` (`key`, e.g. `cmd+s`, optional `app`, `input`, `refreshTree`) | key combination, directed to the target app on macOS and best-effort on Windows/Linux; `refreshTree` returns the refreshed AX tree |
-| `scroll` (`dy`, `dx`, optional `x`, `y`, `app`, `input`) | wheel scroll, app/window-directed by default on macOS and best-effort on Windows/Linux |
+| `scroll` (`dy`, `dx`, optional `x`, `y`, `app`, `input`, `relative`) | wheel scroll, app/window-directed by default on macOS and best-effort on Windows/Linux; with `relative: true`, `x`/`y` are 0..999 thousandths and both are required |
 | `wait` (`ms`, max 10000) | sleep |
 | `batch` (`actions: [...]`, optional `refreshTree`) | run 1–32 sequential single actions (click/double_click/right_click/drag/type/key/scroll/wait and `invoke`/`select`) in one request; validation is upfront, total wait capped at 15000 ms; returns `actionsRun`; with `refreshTree: true` (default for AX-like batches: invoke/select/type/key/wait) it also returns the refreshed accessibility tree (falls back to a screenshot when AX is unavailable) |
 | `shutdown` | stop the helper |
@@ -194,9 +196,9 @@ Implemented in `native/src/backend/windows.rs`:
   do not kill the helper.
 - **Build / install**: `make build-computer-use-helper` runs
   `cargo build --release -p future-computer-use-helper --target-dir target/computer-use-helper`;
-  `make install-computer-use-helper` (explicit developer opt-in) copies the
-  `.exe` to `%LOCALAPPDATA%\FutureOS\Helpers`. Standard `make install*` targets
-  do not build or install it. The
+  `make install-computer-use-helper` copies the `.exe` to
+  `%LOCALAPPDATA%\FutureOS\Helpers`; standard `make install*` targets build and
+  install it first. The
   dedicated target directory keeps helper builds off the main release build's
   Cargo lock. Release packaging should Authenticode-sign the built executable
   before distribution.
@@ -237,9 +239,9 @@ Implemented in `native/src/backend/linux.rs` for **X11/XWayland and a best-effor
   fallback.
 - **Permissions**: none required on X11; the desktop must be reachable by the
   helper process (same user/session as the display).
-- **Build / install**: `make build-computer-use-helper` (native release
-  binary); `make install-computer-use-helper` (explicit developer opt-in)
-  copies it to `~/.local/libexec/futureos/future-computer-use-helper`.
+- **Build / install**: `make build-computer-use-helper` builds the native
+  release binary; `make install-computer-use-helper` copies it to
+  `~/.local/libexec/futureos/future-computer-use-helper`.
 
 ## Android backend
 

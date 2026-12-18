@@ -16,7 +16,7 @@ import {
   View,
 } from "react-native";
 import { WebView, type WebViewMessageEvent } from "react-native-webview";
-import { ArrowLeft, Check, ChevronDown, GripVertical, ImagePlus, Pencil, Pin, PinOff, RefreshCw, TriangleAlert, X } from "lucide-react-native";
+import { ArrowLeft, Check, ChevronDown, GripVertical, ImagePlus, Pencil, Pin, PinOff, Plus, RefreshCw, TriangleAlert, X } from "lucide-react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { ActionMenu } from "../components/ActionMenu";
 import { Button } from "../components/Button";
@@ -814,12 +814,28 @@ function AppsPane({ desktopId, state, onReloadApps, onAppOpenChange, onModifySen
             <Button compact label={t("common.retry")} onPress={onReloadApps} variant="secondary" />
           </View>
         : null}
+      {!loading && !error && apps.length > 0
+        ? <Pressable
+            accessibilityLabel={t("apps.createAppCard")}
+            accessibilityRole="button"
+            onPress={() => void createApp()}
+            style={({ pressed }) => [styles.createCard, pressed && styles.pressed]}
+          >
+            <View style={styles.createCardIcon}>
+              <Plus size={18} color={colors.accent} />
+            </View>
+            <View style={styles.createCardText}>
+              <Text style={styles.createCardTitle}>{t("apps.createAppCard")}</Text>
+              <Text style={styles.createCardHint}>{t("apps.createAppHint")}</Text>
+            </View>
+          </Pressable>
+        : null}
+      {createError && !loading && !error
+        ? <Text accessibilityRole="alert" style={settingsStyles.error}>{createError}</Text>
+        : null}
       {!loading && !error && apps.length === 0
         ? <View style={styles.emptyApps}>
             <Text style={settingsStyles.description}>{t("desktopSettings.appsEmpty")}</Text>
-            {createError
-              ? <Text accessibilityRole="alert" style={settingsStyles.error}>{createError}</Text>
-              : null}
             <View style={styles.emptyAppsAction}>
               <Button
                 compact
@@ -978,8 +994,16 @@ export function AppsScreen({ onBack }: { onBack(): void }) {
   const desktopName = useCallback((desktop: PairedDesktop) =>
     readableDeviceName(desktop.name) ?? desktop.desktopId, []);
 
-  const preferredDesktopId = eligible.find(desktop => desktop.desktopId === remote.activeDesktopId)?.desktopId
-    ?? eligible[0]?.desktopId
+  // Only desktops that currently have apps are picked for the reader. Empty
+  // or disconnected desktops stay selectable in the dropdown, but when none
+  // has an app the destination opens on a blank no-apps page instead of
+  // auto-selecting a desktop (which used to show an empty/offline error).
+  const desktopsWithApps = useMemo(
+    () => eligible.filter(desktop => (appsByDesktop[desktop.desktopId]?.apps.length ?? 0) > 0),
+    [appsByDesktop, eligible],
+  );
+  const preferredDesktopId = desktopsWithApps.find(desktop => desktop.desktopId === remote.activeDesktopId)?.desktopId
+    ?? desktopsWithApps[0]?.desktopId
     ?? null;
   const effectiveDesktopId = selectedDesktopId && eligible.some(desktop => desktop.desktopId === selectedDesktopId)
     ? selectedDesktopId
@@ -1039,14 +1063,17 @@ export function AppsScreen({ onBack }: { onBack(): void }) {
             <Pressable
               accessibilityLabel={t("desktopSettings.refresh")}
               accessibilityRole="button"
-              accessibilityState={{ disabled: !selectedDesktop || !selectedState?.ready }}
-              disabled={!selectedDesktop || !selectedState?.ready}
+              accessibilityState={{ disabled: eligible.length === 0 }}
+              disabled={eligible.length === 0}
               hitSlop={8}
-              onPress={() => { if (selectedDesktop) refreshDesktop(selectedDesktop.desktopId); }}
+              onPress={() => {
+                if (selectedDesktop) refreshDesktop(selectedDesktop.desktopId);
+                else for (const desktop of eligible) refreshDesktop(desktop.desktopId);
+              }}
               style={({ pressed }) => [
                 styles.iconButton,
                 pressed && styles.pressed,
-                (!selectedDesktop || !selectedState?.ready) && styles.disabled,
+                eligible.length === 0 && styles.disabled,
               ]}
             >
               <RefreshCw size={19} color={colors.ink} />
@@ -1054,17 +1081,21 @@ export function AppsScreen({ onBack }: { onBack(): void }) {
           </View>
         : null}
 
-      {!fullScreenApp && selectedDesktop
+      {!fullScreenApp && eligible.length > 0
         ? <View style={styles.deviceRow}>
             <Pressable
-              accessibilityLabel={`${t("apps.chooseDesktop")}: ${selectedName}`}
+              accessibilityLabel={selectedDesktop
+                ? `${t("apps.chooseDesktop")}: ${selectedName}`
+                : t("apps.chooseDesktop")}
               accessibilityRole="button"
               accessibilityState={{ expanded: pickerOpen }}
               onPress={() => setPickerOpen(true)}
               style={({ pressed }) => [styles.deviceTrigger, pressed && styles.pressed]}
             >
-              <PeerIconGlyph id={selectedDesktop.icon} size={20} />
-              <Text numberOfLines={1} style={styles.deviceName}>{selectedName}</Text>
+              <PeerIconGlyph id={selectedDesktop?.icon} size={20} />
+              <Text numberOfLines={1} style={[styles.deviceName, !selectedDesktop && styles.devicePlaceholder]}>
+                {selectedDesktop ? selectedName : t("apps.chooseDesktop")}
+              </Text>
               <ChevronDown size={18} color={colors.inkMuted} />
             </Pressable>
           </View>
@@ -1094,7 +1125,9 @@ export function AppsScreen({ onBack }: { onBack(): void }) {
                   <ActivityIndicator color={colors.accent} />
                   <Text style={styles.loadingText}>{t("apps.lookingForApps")}</Text>
                 </>
-              : <Text style={[styles.emptyText, styles.statusText]}>{t("apps.noDesktopApps")}</Text>}
+              : <Text style={[styles.emptyText, styles.statusText]}>
+                  {eligible.length > 0 ? t("apps.noAppsAnywhere") : t("apps.noDesktopApps")}
+                </Text>}
           </View>}
     </View>
   </SafeAreaView>;
@@ -1145,7 +1178,40 @@ const useStyles = createThemedStyles(theme => StyleSheet.create({
     fontSize: theme.font(15),
     fontWeight: "600",
   },
+  devicePlaceholder: { color: theme.colors.inkMuted, fontWeight: "500" },
   list: { flex: 1 },
+  createCard: {
+    minHeight: layout.touchTarget,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: spacing.md,
+    padding: spacing.md,
+    borderWidth: 1,
+    borderStyle: "dashed",
+    borderColor: theme.colors.line,
+    borderRadius: radius.lg,
+    backgroundColor: theme.colors.surfaceSubtle,
+    marginBottom: spacing.sm,
+  },
+  createCardIcon: {
+    width: 36,
+    height: 36,
+    borderRadius: radius.md,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: theme.colors.accentSoft,
+  },
+  createCardText: { flex: 1, minWidth: 0, gap: 2 },
+  createCardTitle: {
+    color: theme.colors.ink,
+    fontSize: theme.font(15),
+    fontWeight: "600",
+  },
+  createCardHint: {
+    color: theme.colors.inkMuted,
+    fontSize: theme.font(12),
+    lineHeight: theme.leading(17),
+  },
   emptyApps: { gap: spacing.sm },
   emptyAppsAction: { flexDirection: "row" },
   listLoading: {

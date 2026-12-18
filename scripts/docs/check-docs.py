@@ -111,6 +111,11 @@ WHITELIST = {
     # ~/.future/agent/skills/future-app/SKILL.md by `future app skill`; it is
     # a runtime asset of the app module, not user documentation.
     "host/src/apps/skill.md",
+    # Written into ~/.future/apps/ on first use through include_str!: the shared
+    # apps workspace instructions and its shared/ README, runtime assets rather
+    # than user documentation.
+    "host/src/apps/workspace_agents.md",
+    "host/src/apps/workspace_shared_readme.md",
     # Release-pipeline dependency: build-macos-signed.yml, build-windows-signed.yml
     # and build-linux.yaml copy this provenance notice into the shipped
     # licenses/goal/ directory. It cannot move under docs/ without editing those

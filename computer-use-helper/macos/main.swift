@@ -12,7 +12,7 @@ import Darwin
 // newline-delimited JSON. It deliberately does not depend on AppleScript /
 // Automation permissions: screenshot + AX + CGEvent cover the contract.
 
-let helperVersion = "1.3.0"
+let helperVersion = "1.4.0"
 let protocolVersion = 1
 
 struct HelperError: Error {
@@ -239,8 +239,17 @@ func pointForLatestFrame(_ req: [String: Any], xKey: String = "x", yKey: String 
     guard let x = number(req, xKey), let y = number(req, yKey) else {
         throw HelperError(code: "bad_request", message: "\(xKey) and \(yKey) are required pixels in the latest screenshot")
     }
-    let px = CGFloat(x)
-    let py = CGFloat(y)
+    var px = CGFloat(x)
+    var py = CGFloat(y)
+    if (req["relative"] as? Bool) == true {
+        let wholeX = px.rounded()
+        let wholeY = py.rounded()
+        guard px == wholeX, py == wholeY, px >= 0, py >= 0, px <= 999, py <= 999 else {
+            throw HelperError(code: "bad_request", message: "Relative \(xKey)/\(yKey) must be integers in 0..999 (thousandths of the latest frame).")
+        }
+        px = frame.imageWidth <= 1 ? 0 : (px / 999.0 * (frame.imageWidth - 1)).rounded()
+        py = frame.imageHeight <= 1 ? 0 : (py / 999.0 * (frame.imageHeight - 1)).rounded()
+    }
     guard px >= 0, py >= 0, px <= frame.imageWidth, py <= frame.imageHeight else {
         throw HelperError(code: "coords_out_of_bounds", message: "Coordinates (\(Int(px)),\(Int(py))) are outside the latest screenshot \(Int(frame.imageWidth))x\(Int(frame.imageHeight)) pixels.")
     }
@@ -541,8 +550,70 @@ var axTargetPid: pid_t = 0
 var axTargetInfo: [String: Any] = [:]
 var axLastMaxElements = 300
 var axLastMaxDepth = 12
+var axLastTreeKey: String?
+var axLastTreeLines: [String] = []
 
-func captureAXTree(app: NSRunningApplication, maxElements: Int, maxDepth: Int) -> [String: Any] {
+func axNormalizedLineForDiff(_ line: String) -> String {
+    let trimmed = line.drop(while: { $0 == " " })
+    let indent = String(line.prefix(line.count - trimmed.count))
+    var rest = String(trimmed)
+    if rest.hasPrefix("["), let close = rest.range(of: "] ") {
+        rest = String(rest[close.upperBound...])
+    }
+    return indent + rest
+}
+
+func diffAXLines(previous: [String], current: [String]) -> [String] {
+    let prevNorm = previous.map(axNormalizedLineForDiff)
+    let currNorm = current.map(axNormalizedLineForDiff)
+    var out: [String] = []
+    if prevNorm.count * currNorm.count > 1_000_000 {
+        let prevSet = Set(prevNorm)
+        let currSet = Set(currNorm)
+        for line in prevNorm where !currSet.contains(line) { out.append("- " + line) }
+        for (index, line) in currNorm.enumerated() where !prevSet.contains(line) {
+            out.append("+ " + current[index])
+        }
+        return out
+    }
+    let m = prevNorm.count
+    let n = currNorm.count
+    var dp = Array(repeating: Array(repeating: 0, count: n + 1), count: m + 1)
+    if m > 0 && n > 0 {
+        for i in stride(from: m - 1, through: 0, by: -1) {
+            for j in stride(from: n - 1, through: 0, by: -1) {
+                dp[i][j] = prevNorm[i] == currNorm[j]
+                    ? dp[i + 1][j + 1] + 1
+                    : max(dp[i + 1][j], dp[i][j + 1])
+            }
+        }
+    }
+    var i = 0
+    var j = 0
+    while i < m && j < n {
+        if prevNorm[i] == currNorm[j] {
+            i += 1
+            j += 1
+        } else if dp[i + 1][j] >= dp[i][j + 1] {
+            out.append("- " + prevNorm[i])
+            i += 1
+        } else {
+            out.append("+ " + current[j])
+            j += 1
+        }
+    }
+    while i < m {
+        out.append("- " + prevNorm[i])
+        i += 1
+    }
+    while j < n {
+        out.append("+ " + current[j])
+        j += 1
+    }
+    return out
+}
+
+func captureAXTree(app: NSRunningApplication, maxElements: Int, maxDepth: Int, showDiff: Bool = false) -> [String: Any] {
     let appElement = AXUIElementCreateApplication(app.processIdentifier)
     _ = AXUIElementSetMessagingTimeout(appElement, 1.5)
     // Ask AppKit/Electron apps to expose their accessibility tree even when
@@ -557,13 +628,33 @@ func captureAXTree(app: NSRunningApplication, maxElements: Int, maxDepth: Int) -
     lastObservedApp = app
     axLastMaxElements = maxElements
     axLastMaxDepth = maxDepth
+    let lines = built.text.isEmpty ? [] : built.text.components(separatedBy: "\n")
+    let key = "\(app.processIdentifier)|\(app.bundleIdentifier ?? "")|\(app.localizedName ?? "")|\(built.windowTitle)|\(maxElements)|\(maxDepth)"
+    let body: String
+    var changed = true
+    if showDiff {
+        if axLastTreeKey == key {
+            let diff = diffAXLines(previous: axLastTreeLines, current: lines)
+            changed = !diff.isEmpty
+            body = changed
+                ? "Changes since the previous accessibility tree (+ added, - removed):\n" + diff.joined(separator: "\n")
+                : "No accessibility tree changes since the previous comparable observation."
+        } else {
+            body = "No comparable previous tree; showing full tree.\n" + built.text
+        }
+    } else {
+        body = built.text
+    }
+    axLastTreeKey = key
+    axLastTreeLines = lines
     let name = app.localizedName ?? app.bundleIdentifier ?? "Application"
     let windowPart = built.windowTitle.isEmpty ? "" : ", window \"\(axEscape(built.windowTitle, limit: 120))\""
     let countPart = built.truncated
         ? "\(built.count) elements, truncated (raise maxElements/maxDepth for more)"
         : "\(built.count) elements"
-    let text = "Accessibility tree for \(name) (\(app.bundleIdentifier ?? "unknown")) pid \(app.processIdentifier)\(windowPart) — \(countPart):\n\(built.text)"
-    return [
+    let header = "Accessibility tree for \(name) (\(app.bundleIdentifier ?? "unknown")) pid \(app.processIdentifier)\(windowPart) — \(countPart):"
+    let text = body.isEmpty ? header : header + "\n" + body
+    var payload: [String: Any] = [
         "ok": true,
         "text": text,
         "app": axTargetInfo,
@@ -572,6 +663,11 @@ func captureAXTree(app: NSRunningApplication, maxElements: Int, maxDepth: Int) -
         "actionableCount": built.elements.count,
         "truncated": built.truncated,
     ]
+    if showDiff {
+        payload["diff"] = true
+        payload["changed"] = changed
+    }
+    return payload
 }
 
 func buildAXTreePayload(req: [String: Any]) throws -> [String: Any] {
@@ -582,7 +678,8 @@ func buildAXTreePayload(req: [String: Any]) throws -> [String: Any] {
     let app = try resolveRunningApp(selector)
     let maxElements = Int(max(20.0, min(1000.0, number(req, "maxElements") ?? 300.0)))
     let maxDepth = Int(max(1.0, min(32.0, number(req, "maxDepth") ?? 12.0)))
-    return captureAXTree(app: app, maxElements: maxElements, maxDepth: maxDepth)
+    let showDiff = (req["showDiff"] as? Bool) ?? false
+    return captureAXTree(app: app, maxElements: maxElements, maxDepth: maxDepth, showDiff: showDiff)
 }
 
 func invokeElement(_ req: [String: Any]) throws -> [String: Any] {
@@ -678,6 +775,160 @@ func selectElement(_ req: [String: Any]) throws -> [String: Any] {
     }
     payload["frontmost"] = frontmostInfo()
     return payload
+}
+
+func axElementForAction(_ req: [String: Any], action: String) throws -> (String, AXUIElement) {
+    if !AXIsProcessTrusted() {
+        throw HelperError(code: "permission_accessibility", message: "Accessibility permission is not granted to FutureOS Computer Use. Enable it in System Settings → Privacy & Security → Accessibility and retry.")
+    }
+    guard let id = string(req, "id"), !id.isEmpty else {
+        throw HelperError(code: "bad_request", message: "Action=\(action) requires `id` from the latest action=tree result.")
+    }
+    guard let element = axElements[id] else {
+        throw HelperError(code: "stale_element", message: "No element id \(id) in the latest accessibility tree. Call action=tree again.")
+    }
+    return (id, element)
+}
+
+func axElementLabel(_ element: AXUIElement, _ id: String) -> String {
+    let role = axRoleName(axString(element, kAXRoleAttribute))
+    let title = axString(element, kAXTitleAttribute)
+    let base = role.isEmpty ? "element" : role
+    return title.isEmpty ? "\(base) [\(id)]" : "\(base) \"\(title)\" [\(id)]"
+}
+
+func axValueFromJSON(_ raw: Any) -> CFTypeRef? {
+    if let value = raw as? String { return value as CFString }
+    if let value = raw as? NSNumber { return value }
+    if let value = raw as? Bool { return NSNumber(value: value) }
+    return nil
+}
+
+func refreshAXAfterAction(_ req: [String: Any], prefix: String) -> [String: Any] {
+    let refresh = (req["refreshTree"] as? Bool) ?? true
+    var payload: [String: Any] = ["ok": true, "dispatched": true, "text": prefix]
+    if refresh {
+        let target: NSRunningApplication? = lastObservedApp
+            ?? (axTargetPid > 0 ? NSRunningApplication(processIdentifier: axTargetPid) : nil)
+            ?? NSWorkspace.shared.frontmostApplication
+        if let app = target, !app.isTerminated {
+            let fresh = captureAXTree(app: app, maxElements: axLastMaxElements, maxDepth: axLastMaxDepth)
+            if let freshText = fresh["text"] as? String {
+                payload["text"] = prefix + "\n" + freshText
+            }
+            for key in ["elementCount", "actionableCount", "truncated", "app", "windowTitle"] {
+                if let value = fresh[key] { payload[key] = value }
+            }
+        }
+    }
+    payload["frontmost"] = frontmostInfo()
+    return payload
+}
+
+func setValueElement(_ req: [String: Any]) throws -> [String: Any] {
+    let (id, element) = try axElementForAction(req, action: "set_value")
+    guard let raw = req["value"] else {
+        throw HelperError(code: "bad_request", message: "Action=set_value requires a `value`.")
+    }
+    guard let cfValue = axValueFromJSON(raw) else {
+        throw HelperError(code: "bad_request", message: "Action=set_value expects a string, number, or boolean value.")
+    }
+    var attribute = kAXValueAttribute
+    if !axIsSettable(element, attribute) {
+        if axIsSettable(element, "AXSelectedText") && raw is String {
+            attribute = "AXSelectedText"
+        } else {
+            throw HelperError(code: "no_action", message: "Element \(axElementLabel(element, id)) is not settable (AXValue is not settable).")
+        }
+    }
+    let error = AXUIElementSetAttributeValue(element, attribute as CFString, cfValue)
+    guard error == .success else {
+        throw HelperError(code: "ax_action_failed", message: "AX \(attribute) set failed on element \(id) (AXError \(error.rawValue)).")
+    }
+    return refreshAXAfterAction(req, prefix: "Set value of \(axElementLabel(element, id)).")
+}
+
+func performActionElement(_ req: [String: Any]) throws -> [String: Any] {
+    let (id, element) = try axElementForAction(req, action: "perform_action")
+    guard let requested = (string(req, "axAction") ?? string(req, "action_name"))?.trimmingCharacters(in: .whitespacesAndNewlines), !requested.isEmpty else {
+        throw HelperError(code: "bad_request", message: "Action=perform_action requires `axAction` from action=list_actions.")
+    }
+    let actions = axActionNames(element)
+    guard let action = actions.first(where: { $0 == requested })
+        ?? actions.first(where: { $0.caseInsensitiveCompare(requested) == .orderedSame }) else {
+        throw HelperError(code: "no_action", message: "Element \(axElementLabel(element, id)) does not advertise action `\(requested)`. Actions: \(actions.isEmpty ? "(none)" : actions.joined(separator: ", "))")
+    }
+    let error = AXUIElementPerformAction(element, action as CFString)
+    guard error == .success else {
+        throw HelperError(code: "ax_action_failed", message: "AX \(action) failed on element \(id) (AXError \(error.rawValue)).")
+    }
+    return refreshAXAfterAction(req, prefix: "Performed \(action) on \(axElementLabel(element, id)).")
+}
+
+func selectTextElement(_ req: [String: Any]) throws -> [String: Any] {
+    let (id, element) = try axElementForAction(req, action: "select_text")
+    guard let needle = string(req, "text"), !needle.isEmpty else {
+        throw HelperError(code: "bad_request", message: "Action=select_text requires non-empty `text`.")
+    }
+    let selectionType = (string(req, "selectionType") ?? "text").lowercased()
+    guard ["text", "cursor_before", "cursor_after"].contains(selectionType) else {
+        throw HelperError(code: "bad_request", message: "`selectionType` must be text, cursor_before, or cursor_after.")
+    }
+    let value = axRawString(axAttribute(element, kAXValueAttribute))
+    let ns = value as NSString
+    let prefix = string(req, "prefix")
+    let suffix = string(req, "suffix")
+    var search = NSRange(location: 0, length: ns.length)
+    var found: NSRange?
+    while search.length > 0 {
+        let candidate = ns.range(of: needle, options: [.literal], range: search)
+        if candidate.location == NSNotFound { break }
+        let before = ns.substring(to: candidate.location)
+        let after = ns.substring(from: NSMaxRange(candidate))
+        let prefixOK = prefix == nil || before.hasSuffix(prefix!)
+        let suffixOK = suffix == nil || after.hasPrefix(suffix!)
+        if prefixOK && suffixOK {
+            found = candidate
+            break
+        }
+        let next = NSMaxRange(candidate)
+        if next >= ns.length { break }
+        search = NSRange(location: next, length: ns.length - next)
+    }
+    guard let occurrence = found else {
+        throw HelperError(code: "text_not_found", message: "Text `\(needle)` was not found in element \(axElementLabel(element, id)).")
+    }
+    guard axIsSettable(element, "AXSelectedTextRange") else {
+        throw HelperError(code: "no_action", message: "Element \(axElementLabel(element, id)) does not support AXSelectedTextRange.")
+    }
+    let selected: NSRange
+    switch selectionType {
+    case "cursor_before":
+        selected = NSRange(location: occurrence.location, length: 0)
+    case "cursor_after":
+        selected = NSRange(location: NSMaxRange(occurrence), length: 0)
+    default:
+        selected = occurrence
+    }
+    var cfRange = CFRange(location: selected.location, length: selected.length)
+    guard let axRange = AXValueCreate(.cfRange, &cfRange) else {
+        throw HelperError(code: "ax_action_failed", message: "Could not create AX range value.")
+    }
+    let error = AXUIElementSetAttributeValue(element, "AXSelectedTextRange" as CFString, axRange as CFTypeRef)
+    guard error == .success else {
+        throw HelperError(code: "ax_action_failed", message: "AXSelectedTextRange failed on element \(id) (AXError \(error.rawValue)).")
+    }
+    let verb = selectionType == "text" ? "Selected text on" : "Placed cursor on"
+    return refreshAXAfterAction(req, prefix: "\(verb) \(axElementLabel(element, id)).")
+}
+
+func listActionsElement(_ req: [String: Any]) throws -> [String: Any] {
+    let (id, element) = try axElementForAction(req, action: "list_actions")
+    let actions = axActionNames(element)
+    let text = actions.isEmpty
+        ? "Element [\(id)] advertises no accessibility actions."
+        : "Actions for element [\(id)]: " + actions.joined(separator: ", ")
+    return ["ok": true, "text": text, "elementId": id, "actions": actions]
 }
 
 /// Largest non-zero-layer on-screen window owned by the app, from the window
@@ -1318,6 +1569,14 @@ func handleRequest(_ req: [String: Any]) -> [String: Any] {
             return try invokeElement(req)
         case "select":
             return try selectElement(req)
+        case "set_value":
+            return try setValueElement(req)
+        case "perform_action":
+            return try performActionElement(req)
+        case "select_text":
+            return try selectTextElement(req)
+        case "list_actions":
+            return try listActionsElement(req)
         case "batch":
             return try handleBatch(req)
         case "screenshot", "zoom":
@@ -1461,6 +1720,9 @@ func handleRequest(_ req: [String: Any]) -> [String: Any] {
             let dy = Int32(max(-20000.0, min(20000.0, number(req, "dy") ?? 0)))
             let dx = Int32(max(-20000.0, min(20000.0, number(req, "dx") ?? 0)))
             var point: CGPoint? = nil
+            if (req["relative"] as? Bool) == true && (number(req, "x") == nil || number(req, "y") == nil) {
+                throw HelperError(code: "bad_request", message: "Relative scroll requires x and y in 0..999.")
+            }
             if number(req, "x") != nil && number(req, "y") != nil {
                 point = try pointForLatestFrame(req)
             }

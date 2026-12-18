@@ -2,7 +2,7 @@ import { useTranslation } from "react-i18next";
 import { Badge } from "../../components/ui/Badge";
 import { openExternalUrl } from "../../integrations/storage/files";
 import { useBuildInfo } from "../../integrations/tauri/useBuildInfo";
-import { SettingsList, SettingsRow, SettingsSection } from "./SettingsPrimitives";
+import { SettingsList, SettingsRow, SettingsSection, Switch } from "./SettingsPrimitives";
 import { WechatFollowCard } from "./WechatFollowCard";
 
 const APP_NAME = "FutureOS";
@@ -23,7 +23,15 @@ function ExternalLink({ label, url }: { label: string; url: string }) {
   );
 }
 
-export function AboutPage({ communityEdition }: { communityEdition: boolean }) {
+export function AboutPage({
+  communityEdition,
+  telemetryEnabled = true,
+  onChangeTelemetryEnabled,
+}: {
+  communityEdition: boolean;
+  telemetryEnabled?: boolean;
+  onChangeTelemetryEnabled?: (value: boolean) => Promise<void>;
+}) {
   const { t } = useTranslation("settings");
   const build = useBuildInfo();
   const isTestBuild = Boolean(build.data && !build.data.isRelease);
@@ -61,6 +69,18 @@ export function AboutPage({ communityEdition }: { communityEdition: boolean }) {
           {t("about.builtWith", { projects: OPEN_SOURCE })}
         </p>
       </SettingsSection>
+
+      <SettingsList>
+        <SettingsRow
+          title={t("about.telemetry")}
+          description={t("about.telemetryDescription")}
+        >
+          <Switch
+            checked={telemetryEnabled}
+            onChange={value => void onChangeTelemetryEnabled?.(value)}
+          />
+        </SettingsRow>
+      </SettingsList>
     </div>
   );
 }

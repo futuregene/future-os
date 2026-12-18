@@ -403,7 +403,11 @@ mod tests {
         execute(&cmd, &sink).await;
         let (success, data, error) = sink.last();
         assert!(success, "prepare failed: {error:?}");
-        assert_eq!(data["workspace"]["name"], json!("Demo"));
+        assert_eq!(data["workspace"]["name"], json!("应用"));
+        let root = crate::apps::manifest::root();
+        let expected = std::fs::canonicalize(&root).unwrap_or(root);
+        let actual = std::path::PathBuf::from(data["workspace"]["path"].as_str().unwrap());
+        assert_eq!(std::fs::canonicalize(&actual).unwrap_or(actual), expected);
         assert!(data["sessionId"].is_null());
     }
 
@@ -480,5 +484,78 @@ mod tests {
         let (success, _data, error) = sink.last();
         assert!(!success);
         assert!(error.unwrap_or_default().contains("token"));
+    }
+
+    /// A headless host has no window running the Apps setup screen. Its first
+    /// `list_apps` (the phone opening the Apps page) must therefore seed the
+    /// skill and the four starter apps, and a second list must keep the user's
+    /// edits instead of overwriting the directories.
+    #[tokio::test]
+    async fn listing_apps_seeds_the_starter_apps_and_skill_in_a_headless_home() {
+        let _home = HomeGuard::new("business-apps-headless-seed");
+        crate::remote::test_support::init_store();
+        let sink = RecordingSink::default();
+        execute(&command("list_apps"), &sink).await;
+        let (success, data, error) = sink.last();
+        assert!(success, "list_apps failed: {error:?}");
+        let ids: Vec<&str> = data["apps"]
+            .as_array()
+            .expect("apps array")
+            .iter()
+            .filter_map(|app| app["id"].as_str())
+            .collect();
+        for app in crate::apps::defaults::DEFAULT_APPS {
+            assert!(
+                ids.contains(&app.id),
+                "missing starter app {} in {ids:?}",
+                app.id
+            );
+        }
+        assert!(
+            crate::apps::skill::is_installed(),
+            "future-app skill missing"
+        );
+
+        let root = crate::apps::manifest::root();
+        let edited =
+            crate::apps::manifest::app_dir(&root, crate::apps::defaults::DEFAULT_APPS[0].id)
+                .join("index.html");
+        std::fs::write(&edited, "edited by the user").unwrap();
+        let second = RecordingSink::default();
+        execute(&command("list_apps"), &second).await;
+        assert!(second.last().0, "second list_apps failed");
+        assert_eq!(
+            std::fs::read_to_string(&edited).unwrap(),
+            "edited by the user"
+        );
+    }
+
+    /// With the switch off the same headless path removes the skill but never
+    /// deletes the app directories the user may still have files in.
+    #[tokio::test]
+    async fn listing_apps_with_apps_disabled_removes_only_the_skill() {
+        let _home = HomeGuard::new("business-apps-headless-off");
+        crate::remote::test_support::init_store();
+        crate::apps::setup::apply_enabled(true).expect("seed starter apps");
+        assert!(crate::apps::skill::is_installed());
+        crate::store::update_app_settings(crate::store::UpdateAppSettingsInput {
+            apps_enabled: Some(false),
+            ..Default::default()
+        })
+        .expect("turn apps off");
+
+        let sink = RecordingSink::default();
+        execute(&command("list_apps"), &sink).await;
+        let (success, _data, error) = sink.last();
+        assert!(success, "list_apps failed: {error:?}");
+        assert!(
+            !crate::apps::skill::is_installed(),
+            "skill should be removed"
+        );
+        let root = crate::apps::manifest::root();
+        assert_eq!(
+            crate::apps::defaults::installed(&root).len(),
+            crate::apps::defaults::DEFAULT_APPS.len()
+        );
     }
 }

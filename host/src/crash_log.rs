@@ -55,16 +55,33 @@ pub fn install() {
             if reporting_armed() && !REPORTING.swap(true, Ordering::SeqCst) {
                 let payload = payload_text(info.payload());
                 let location = info.location().map(ToString::to_string);
+                let startup = crate::startup::global().current();
+                let backtrace = std::backtrace::Backtrace::force_capture();
                 let text = render(
                     &chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
                     std::process::id(),
                     std::thread::current().name(),
                     location.as_deref(),
                     &payload,
-                    crate::startup::global().current(),
-                    &std::backtrace::Backtrace::force_capture(),
+                    startup,
+                    &backtrace,
                 );
                 append(&crash_log_path(), &text);
+                if let Some(startup) = startup {
+                    crate::telemetry::queue_host_panic(
+                        location.as_deref(),
+                        &payload,
+                        Some((startup.step, startup.total.as_secs_f64())),
+                        &backtrace,
+                    );
+                } else {
+                    crate::telemetry::queue_host_panic(
+                        location.as_deref(),
+                        &payload,
+                        None,
+                        &backtrace,
+                    );
+                }
                 REPORTING.store(false, Ordering::SeqCst);
             }
             // The default text stays on stderr, so a launch from a terminal

@@ -41,10 +41,14 @@ pub fn build_prompt(opts: &PromptOptions) -> String {
         sections.push(build_sessions_section(opts.is_subsession));
     }
 
-    // Computer Use — loaded only when the tool is actually offered. With the
-    // setting off the section is never read, so the prompt is byte-identical
-    // to the pre-feature prompt.
-    if has_tool(&opts.tools, "computer") {
+    // Computer Use — loaded only when a Computer Use tool is actually offered.
+    // With the setting off the section is never read, so the prompt is
+    // byte-identical to the pre-feature prompt.
+    if opts
+        .tools
+        .iter()
+        .any(|tool| crate::computer_use::is_tool_name(&tool.def.function.name))
+    {
         sections.push(include_str!("computer_use.md").trim().to_owned());
     }
 

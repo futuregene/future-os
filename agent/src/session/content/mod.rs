@@ -141,7 +141,8 @@ pub(crate) fn append(
         offset >= 0 && text.len() <= WRITE_BYTES,
         "invalid content append budget"
     );
-    let (length, sealed) = tx.query_row(OBJECT_ROW, [id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    let (length, sealed): (i64, bool) =
+        tx.query_row(OBJECT_ROW, [id], |r| Ok((r.get(0)?, r.get(1)?)))?;
     let added = i64::try_from(text.len())?;
     let end = offset
         .checked_add(added)

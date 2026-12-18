@@ -104,6 +104,8 @@ export interface AppSettings {
    * turning it off hides the entry, stops the service and removes the skill.
    */
   appsEnabled: boolean;
+  /** Send privacy-minimal usage statistics and crash reports while signed in. On by default. */
+  telemetryEnabled: boolean;
 }
 
 /** Fallback used before the persisted settings load. */
@@ -129,6 +131,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   skillRecommend: false,
   choiceCards: true,
   appsEnabled: true,
+  telemetryEnabled: true,
 };
 
 export async function getAppSettings() {
@@ -157,6 +160,7 @@ export async function updateAppSettings(input: {
   skillRecommend?: boolean;
   choiceCards?: boolean;
   appsEnabled?: boolean;
+  telemetryEnabled?: boolean;
 }) {
   return invokeCommand<AppSettings>("update_app_settings", { input });
 }

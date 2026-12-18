@@ -91,11 +91,11 @@ pub async fn update_settings(patch: Value) -> Result<Value, crate::Error> {
 /// service's own switch, which would end the loop for every other test in the
 /// binary — the reason this body could not be exercised at all before.
 async fn serve_until(stop: &AtomicBool) -> Result<()> {
-    let store = Store::open(&crate::future_home_root())?;
     // Old child requests may outlive a Host crash. Fence their consultation
     // before admission, then stop only internal Fusion sessions. Reconcile
-    // returns the old steps so startup need not open another connection to list them.
-    let unfinished = store.reconcile()?;
+    // returns the old steps; sharing the opening connection keeps startup to
+    // one SQLite connection (the stopped-loop test bounds its latency).
+    let (store, unfinished) = Store::open_and_reconcile(&crate::future_home_root())?;
     for step in unfinished {
         if !step.session_id.is_empty() {
             let _ = abort(&step).await;

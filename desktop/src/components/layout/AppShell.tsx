@@ -85,6 +85,7 @@ import {
 import { invokeCommand } from "../../integrations/tauri/invoke";
 import { errorMessage } from "../../lib/errors";
 import { emitFutureEvent, onFutureEvent } from "../../lib/futureEvents";
+import { reportUpgradePromptClicked, reportUpgradeTarget } from "../../lib/telemetry";
 import { useTauriEvent } from "../../lib/useTauriEvent";
 import { ToastHost } from "../ui/ToastHost";
 import { ActivityRail } from "./ActivityRail";
@@ -757,6 +758,8 @@ function ReadyAppShell({
   }, [futureSessionStatus, remoteStatus?.phase, remoteStatus?.reason, remoteStatus?.pairId, refreshRemote]);
 
   const handleRecharge = () => {
+    reportUpgradePromptClicked();
+    reportUpgradeTarget("recharge");
     getFutureEnvironment().then(env => openExternalUrl(`${env.platformUrl}/platform/#recharge`)).catch(() => {});
   };
 

@@ -20,7 +20,7 @@
   "modify": "修改",
   "modifyNamed": "修改应用 {{title}}",
   "createPrompt": "请创建应用实现功能：",
-  "modifyPromptTitle": "请修改应用「{{title}}」（{{id}}）：",
+  "modifyPromptTitle": "请修改应用「{{title}}」（子目录 `{{id}}/`）：",
   "modifyElementLine": "关于元素 `{{selector}}`{{hint}}：",
   "modifyElementText": "（文字：{{text}}）",
   "modifyGeneralLine": "整体：",
@@ -84,7 +84,6 @@
     "title": "删除应用「{{title}}」？",
     "body": "这会把应用从这台电脑上彻底删除，无法撤销。",
     "files": "应用的页面、后端和数据文件（包括 data/）",
-    "workspace": "它为修改而创建的工作区和其中的对话",
     "tasks": "它创建的定时任务",
     "confirm": "删除",
     "cancel": "取消",
@@ -115,7 +114,7 @@
       },
       "delete": {
         "title": "删除应用",
-        "body": "点垃圾桶可以彻底删除应用，连同它的数据、工作区对话和定时任务；删除前还会再确认一次。"
+        "body": "点垃圾桶可以删除应用目录、数据和定时任务，删除前会再确认一次；共享的应用工作区和其中的对话会保留。"
       },
       "move": {
         "title": "调整顺序",

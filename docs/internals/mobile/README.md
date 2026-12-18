@@ -87,11 +87,16 @@ development and distribution maintenance.
   the machines again. Two controls beside each other meant the header paid two
   touch targets and the reader had to guess which one to tap when something was
   wrong, when both were answers to the same question.
-- **Apps** in the More menu opens a dedicated Apps destination, and appears only
-  when at least one paired desktop actually has an app. It probes every paired
-  desktop that advertises `apps_v1`; the device dropdown lists only desktops
-  that actually have apps, prefers the active desktop, and auto-selects the only
-  app-capable desktop so its list opens without an extra tap. An app opens in a
+- **Apps** in the More menu opens a dedicated Apps destination, and appears when
+  at least one paired desktop advertises `apps_v1` (even when its app list is
+  empty). It probes every paired desktop that advertises `apps_v1`; the device
+  dropdown lists all of them, prefers the active desktop among those that
+  currently have apps, and auto-selects only a desktop with apps so a populated
+  list opens without an extra tap. When no connected desktop has apps (all empty
+  or the previously populated desktop disconnected), the page starts on a blank
+  no-apps state with the desktop picker; selecting an empty desktop shows its
+  empty state and Create app action; a non-empty desktop's app list opens with a
+  dashed Create app card that starts the same draft conversation. An app opens in a
   WebView showing the bundled remote app page; system back first leaves the app
   for its list, then leaves the Apps screen. Desktops advertising
   `apps_manage_v1` also get each app's pin/unpin button and a drag handle to
@@ -100,8 +105,9 @@ development and distribution maintenance.
   also get a small pencil beside each app title (edit name/description) and
   **Modify** in the open app: annotation mode in the WebView, a vertically
   draggable modify box with an overall-request composer and attachments, and a
-  send that resolves the app workspace/conversation via
-  `prepare_app_modify` before opening it and sending the prompt.
+  send that resolves the shared apps workspace/conversation via
+  `prepare_app_modify` before opening it and sending the prompt naming the
+  target app subdirectory.
 - The workspace picker in the new-conversation dialog can register a directory
   on the connected desktop as a workspace. The user types the host path (the
   phone has no folder picker for the desktop); the directory must already exist,

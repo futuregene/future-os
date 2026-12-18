@@ -34,6 +34,11 @@ struct CachedScreenshot {
     frame: Frame,
 }
 
+struct TreeSnapshot {
+    key: String,
+    lines: Vec<String>,
+}
+
 pub struct App<B: Backend> {
     backend: B,
     frame: Option<Frame>,
@@ -46,6 +51,7 @@ pub struct App<B: Backend> {
     ax_app: Option<String>,
     ax_max_elements: usize,
     ax_max_depth: usize,
+    last_tree: Option<TreeSnapshot>,
     pub exit_requested: bool,
 }
 
@@ -59,6 +65,7 @@ impl<B: Backend> App<B> {
             ax_app: None,
             ax_max_elements: 300,
             ax_max_depth: 12,
+            last_tree: None,
             exit_requested: false,
         }
     }
@@ -118,6 +125,10 @@ impl<B: Backend> App<B> {
             "tree" => self.tree_command(req),
             "invoke" => self.ax_action_command(req, false),
             "select" => self.ax_action_command(req, true),
+            "set_value" => self.ax_element_command(req, "set_value"),
+            "perform_action" => self.ax_element_command(req, "perform_action"),
+            "select_text" => self.ax_element_command(req, "select_text"),
+            "list_actions" => self.list_actions_command(req),
             "click" | "double_click" | "right_click" => {
                 let (x, y) = self.point_for_latest_frame(req, "x", "y")?;
                 let button = if command == "right_click" {
@@ -153,8 +164,15 @@ impl<B: Backend> App<B> {
                 let dx = number_value(req, "dx")
                     .unwrap_or(0.0)
                     .clamp(-20000.0, 20000.0) as i32;
-                let point = if number_value(req, "x").is_some() && number_value(req, "y").is_some()
-                {
+                let has_point =
+                    number_value(req, "x").is_some() && number_value(req, "y").is_some();
+                if bool_value(req, "relative") && !has_point {
+                    return Err(HelperError::new(
+                        "bad_request",
+                        "Relative scroll requires x and y in 0..999.",
+                    ));
+                }
+                let point = if has_point {
                     Some(self.point_for_latest_frame(req, "x", "y")?)
                 } else {
                     None
@@ -306,8 +324,11 @@ impl<B: Backend> App<B> {
                 .ax_tree(app.as_deref(), max_elements, max_depth)
             {
                 Ok(tree) => {
-                    response = self
-                        .ax_tree_response(&tree, Some(&format!("ok ({} actions).", actions.len())));
+                    response = self.ax_tree_response(
+                        &tree,
+                        Some(&format!("ok ({} actions).", actions.len())),
+                        false,
+                    );
                     response["actionsRun"] = json!(actions.len());
                 }
                 Err(error) => {
@@ -332,7 +353,11 @@ impl<B: Backend> App<B> {
         self.ax_app = app;
         self.ax_max_elements = max_elements;
         self.ax_max_depth = max_depth;
-        Ok(self.ax_tree_response(&tree, None))
+        let show_diff = req
+            .get("showDiff")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        Ok(self.ax_tree_response(&tree, None, show_diff))
     }
 
     fn ax_action_command(&mut self, req: &Value, select: bool) -> Result<Value, HelperError> {
@@ -353,12 +378,111 @@ impl<B: Backend> App<B> {
             ("Invoked", self.backend.ax_invoke(&id)?)
         };
         let prefix = format!("{verb} {desc}.");
+        self.ax_refresh_response(req, prefix)
+    }
+
+    fn ax_element_command(&mut self, req: &Value, command: &str) -> Result<Value, HelperError> {
+        let id = string_value(req, "id")
+            .filter(|id| !id.trim().is_empty())
+            .ok_or_else(|| {
+                HelperError::new(
+                    "bad_request",
+                    format!("Action={command} requires an `id` from the latest tree"),
+                )
+            })?;
+        let prefix = match command {
+            "set_value" => {
+                let value = req.get("value").ok_or_else(|| {
+                    HelperError::new("bad_request", "Action=set_value requires a `value`")
+                })?;
+                let desc = self.backend.ax_set_value(&id, value)?;
+                format!("Set value of {desc}.")
+            }
+            "perform_action" => {
+                let action = string_value(req, "axAction")
+                    .or_else(|| string_value(req, "action_name"))
+                    .map(|value| value.trim().to_string())
+                    .filter(|value| !value.is_empty())
+                    .ok_or_else(|| {
+                        HelperError::new(
+                            "bad_request",
+                            "Action=perform_action requires `axAction` from action=list_actions",
+                        )
+                    })?;
+                let desc = self
+                    .backend
+                    .ax_perform_action(&id, &action, req.get("argument"))?;
+                format!("Performed {action} on {desc}.")
+            }
+            "select_text" => {
+                let text = string_value(req, "text")
+                    .filter(|value| !value.is_empty())
+                    .ok_or_else(|| {
+                        HelperError::new("bad_request", "Action=select_text requires `text`")
+                    })?;
+                let prefix = string_value(req, "prefix");
+                let suffix = string_value(req, "suffix");
+                let selection_type = string_value(req, "selectionType")
+                    .unwrap_or_else(|| "text".to_string())
+                    .to_ascii_lowercase();
+                if !matches!(
+                    selection_type.as_str(),
+                    "text" | "cursor_before" | "cursor_after"
+                ) {
+                    return Err(HelperError::new(
+                        "bad_request",
+                        "`selectionType` must be text, cursor_before, or cursor_after",
+                    ));
+                }
+                let desc = self.backend.ax_select_text(
+                    &id,
+                    &text,
+                    prefix.as_deref(),
+                    suffix.as_deref(),
+                    &selection_type,
+                )?;
+                format!("Selected text on {desc}.")
+            }
+            other => {
+                return Err(HelperError::new(
+                    "unknown_command",
+                    format!("Unknown AX action: {other}"),
+                ));
+            }
+        };
+        self.ax_refresh_response(req, prefix)
+    }
+
+    fn list_actions_command(&mut self, req: &Value) -> Result<Value, HelperError> {
+        let id = string_value(req, "id")
+            .filter(|id| !id.trim().is_empty())
+            .ok_or_else(|| {
+                HelperError::new(
+                    "bad_request",
+                    "Action=list_actions requires an `id` from the latest tree",
+                )
+            })?;
+        let actions = self.backend.ax_list_actions(&id)?;
+        let text = if actions.is_empty() {
+            format!("Element [{id}] advertises no accessibility actions.")
+        } else {
+            format!("Actions for element [{id}]: {}", actions.join(", "))
+        };
+        Ok(json!({
+            "ok": true,
+            "text": text,
+            "elementId": id,
+            "actions": actions,
+        }))
+    }
+
+    fn ax_refresh_response(&mut self, req: &Value, prefix: String) -> Result<Value, HelperError> {
         let refresh = req
             .get("refreshTree")
             .and_then(Value::as_bool)
             .unwrap_or(true);
         if !refresh {
-            return Ok(json!({"ok": true, "text": prefix}));
+            return Ok(json!({"ok": true, "dispatched": true, "text": prefix}));
         }
         let app = string_value(req, "app").or_else(|| self.ax_app.clone());
         let max_elements = number_value(req, "maxElements")
@@ -371,9 +495,10 @@ impl<B: Backend> App<B> {
             .backend
             .ax_tree(app.as_deref(), max_elements, max_depth)
         {
-            Ok(tree) => Ok(self.ax_tree_response(&tree, Some(&prefix))),
+            Ok(tree) => Ok(self.ax_tree_response(&tree, Some(&prefix), false)),
             Err(error) => Ok(json!({
                 "ok": true,
+                "dispatched": true,
                 "text": prefix,
                 "axUnavailable": error.message,
             })),
@@ -406,7 +531,7 @@ impl<B: Backend> App<B> {
                 if req_app.is_some() {
                     self.ax_app = req_app;
                 }
-                Ok(self.ax_tree_response(&tree, Some(&action_text)))
+                Ok(self.ax_tree_response(&tree, Some(&action_text), false))
             }
             Err(error) => Ok(json!({
                 "ok": true,
@@ -416,7 +541,7 @@ impl<B: Backend> App<B> {
         }
     }
 
-    fn ax_tree_response(&self, tree: &AxTree, prefix: Option<&str>) -> Value {
+    fn ax_tree_response(&mut self, tree: &AxTree, prefix: Option<&str>, show_diff: bool) -> Value {
         let mut text = String::new();
         if let Some(prefix) = prefix {
             text.push_str(prefix);
@@ -428,12 +553,44 @@ impl<B: Backend> App<B> {
             tree.element_count,
             tree.truncated,
         ));
-        let body = tree.render();
+        let key = tree_comparison_key(tree, self.ax_max_elements, self.ax_max_depth);
+        let mut changed = true;
+        let body = if show_diff {
+            match self
+                .last_tree
+                .as_ref()
+                .filter(|snapshot| snapshot.key == key)
+            {
+                Some(previous) => {
+                    let diff = diff_ax_lines(&previous.lines, &tree.lines);
+                    changed = !diff.is_empty();
+                    if changed {
+                        format!(
+                            "Changes since the previous accessibility tree (+ added, - removed):\n{}",
+                            diff.join("\n")
+                        )
+                    } else {
+                        "No accessibility tree changes since the previous comparable observation."
+                            .to_string()
+                    }
+                }
+                None => format!(
+                    "No comparable previous tree; showing full tree.\n{}",
+                    tree.render()
+                ),
+            }
+        } else {
+            tree.render()
+        };
+        self.last_tree = Some(TreeSnapshot {
+            key,
+            lines: tree.lines.clone(),
+        });
         if !body.is_empty() {
             text.push('\n');
             text.push_str(&body);
         }
-        json!({
+        let mut payload = json!({
             "ok": true,
             "text": text,
             "app": tree.app,
@@ -441,7 +598,12 @@ impl<B: Backend> App<B> {
             "elementCount": tree.element_count,
             "actionableCount": tree.actionable_count,
             "truncated": tree.truncated,
-        })
+        });
+        if show_diff {
+            payload["diff"] = json!(true);
+            payload["changed"] = json!(changed);
+        }
+        payload
     }
 
     fn status_payload(&mut self) -> Result<Value, HelperError> {
@@ -821,18 +983,34 @@ impl<B: Backend> App<B> {
                 "No screenshot frame is active. Call action=screenshot before sending pointer coordinates.",
             )
         })?;
-        let x = number_value(req, x_key).ok_or_else(|| {
+        let mut x = number_value(req, x_key).ok_or_else(|| {
             HelperError::new(
                 "bad_request",
                 format!("{x_key} and {y_key} are required pixels in the latest screenshot"),
             )
         })?;
-        let y = number_value(req, y_key).ok_or_else(|| {
+        let mut y = number_value(req, y_key).ok_or_else(|| {
             HelperError::new(
                 "bad_request",
                 format!("{x_key} and {y_key} are required pixels in the latest screenshot"),
             )
         })?;
+        if bool_value(req, "relative") {
+            if x.fract() != 0.0
+                || y.fract() != 0.0
+                || !(0.0..=999.0).contains(&x)
+                || !(0.0..=999.0).contains(&y)
+            {
+                return Err(HelperError::new(
+                    "bad_request",
+                    format!(
+                        "Relative {x_key}/{y_key} must be integers in 0..999 (thousandths of the latest frame)."
+                    ),
+                ));
+            }
+            x = relative_to_pixels(x, frame.image_width);
+            y = relative_to_pixels(y, frame.image_height);
+        }
         if x < 0.0 || y < 0.0 || x > frame.image_width + 0.001 || y > frame.image_height + 0.001 {
             return Err(HelperError::new(
                 "coords_out_of_bounds",
@@ -906,6 +1084,110 @@ fn string_value(req: &Value, key: &str) -> Option<String> {
     }
 }
 
+fn bool_value(req: &Value, key: &str) -> bool {
+    req.get(key).and_then(Value::as_bool).unwrap_or(false)
+}
+
+fn relative_to_pixels(value: f64, extent: f64) -> f64 {
+    if extent <= 1.0 {
+        0.0
+    } else {
+        (value / 999.0 * (extent - 1.0)).round()
+    }
+}
+
+fn tree_comparison_key(tree: &AxTree, max_elements: usize, max_depth: usize) -> String {
+    let pid = tree.app.get("pid").and_then(Value::as_i64).unwrap_or(0);
+    let bundle = tree
+        .app
+        .get("bundleId")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let app_name = tree.app.get("app").and_then(Value::as_str).unwrap_or("");
+    format!(
+        "{pid}|{bundle}|{app_name}|{}|{max_elements}|{max_depth}",
+        tree.window_title
+    )
+}
+
+/// Compare accessibility lines while ignoring transient element ids. Returns
+/// only changed lines (`- old` / `+ current`); unchanged nodes are omitted.
+fn diff_ax_lines(previous: &[String], current: &[String]) -> Vec<String> {
+    let previous_norm: Vec<String> = previous
+        .iter()
+        .map(|line| normalize_ax_line_for_diff(line))
+        .collect();
+    let current_norm: Vec<String> = current
+        .iter()
+        .map(|line| normalize_ax_line_for_diff(line))
+        .collect();
+    let mut out = Vec::new();
+    if previous_norm.len().saturating_mul(current_norm.len()) > 1_000_000 {
+        let prev_set: std::collections::HashSet<&String> = previous_norm.iter().collect();
+        let curr_set: std::collections::HashSet<&String> = current_norm.iter().collect();
+        for line in &previous_norm {
+            if !curr_set.contains(line) {
+                out.push(format!("- {line}"));
+            }
+        }
+        for (index, line) in current_norm.iter().enumerate() {
+            if !prev_set.contains(line) {
+                out.push(format!("+ {}", current[index]));
+            }
+        }
+        return out;
+    }
+    let m = previous_norm.len();
+    let n = current_norm.len();
+    let mut dp = vec![vec![0u32; n + 1]; m + 1];
+    for i in (0..m).rev() {
+        for j in (0..n).rev() {
+            dp[i][j] = if previous_norm[i] == current_norm[j] {
+                dp[i + 1][j + 1] + 1
+            } else {
+                dp[i + 1][j].max(dp[i][j + 1])
+            };
+        }
+    }
+    let (mut i, mut j) = (0usize, 0usize);
+    while i < m && j < n {
+        if previous_norm[i] == current_norm[j] {
+            i += 1;
+            j += 1;
+        } else if dp[i + 1][j] >= dp[i][j + 1] {
+            out.push(format!("- {}", previous_norm[i]));
+            i += 1;
+        } else {
+            out.push(format!("+ {}", current[j]));
+            j += 1;
+        }
+    }
+    while i < m {
+        out.push(format!("- {}", previous_norm[i]));
+        i += 1;
+    }
+    while j < n {
+        out.push(format!("+ {}", current[j]));
+        j += 1;
+    }
+    out
+}
+
+fn normalize_ax_line_for_diff(line: &str) -> String {
+    let trimmed = line.trim_start_matches(' ');
+    let indent_len = line.len() - trimmed.len();
+    let indent = &line[..indent_len];
+    let rest = if let Some(after_open) = trimmed.strip_prefix('[') {
+        after_open
+            .find("] ")
+            .map(|idx| &after_open[idx + 2..])
+            .unwrap_or(trimmed)
+    } else {
+        trimmed
+    };
+    format!("{indent}{rest}")
+}
+
 /// Whether a frontmost-application payload identifies FutureOS or this helper,
 /// which must never be controlled by Computer Use.
 fn app_selector_is_futureos(app: &str) -> bool {
@@ -962,6 +1244,10 @@ mod tests {
         waits: Vec<u32>,
         ax_invoked: Vec<String>,
         ax_selected: Vec<String>,
+        ax_values: Vec<(String, Value)>,
+        ax_performed: Vec<(String, String)>,
+        ax_selected_text: Vec<(String, String, String)>,
+        ax_lines: Vec<String>,
     }
 
     impl FakeBackend {
@@ -980,6 +1266,13 @@ mod tests {
                 waits: Vec::new(),
                 ax_invoked: Vec::new(),
                 ax_selected: Vec::new(),
+                ax_values: Vec::new(),
+                ax_performed: Vec::new(),
+                ax_selected_text: Vec::new(),
+                ax_lines: vec![
+                    "window \"Fake Window\"".into(),
+                    "  [0] button \"OK\"".into(),
+                ],
             }
         }
     }
@@ -1092,11 +1385,8 @@ mod tests {
             Ok(AxTree {
                 app: json!({"app": "Fake", "bundleId": "fake", "pid": 7}),
                 window_title: "Fake Window".into(),
-                lines: vec![
-                    "window \"Fake Window\"".into(),
-                    "  [0] button \"OK\"".into(),
-                ],
-                element_count: 2,
+                lines: self.ax_lines.clone(),
+                element_count: self.ax_lines.len(),
                 actionable_count: 1,
                 truncated: false,
             })
@@ -1110,6 +1400,41 @@ mod tests {
         fn ax_select(&mut self, id: &str) -> Result<String, HelperError> {
             self.ax_selected.push(id.to_string());
             Ok(format!("row [{id}]"))
+        }
+
+        fn ax_set_value(&mut self, id: &str, value: &Value) -> Result<String, HelperError> {
+            self.ax_values.push((id.to_string(), value.clone()));
+            Ok(format!("textfield [{id}]"))
+        }
+
+        fn ax_perform_action(
+            &mut self,
+            id: &str,
+            action: &str,
+            _argument: Option<&Value>,
+        ) -> Result<String, HelperError> {
+            self.ax_performed.push((id.to_string(), action.to_string()));
+            Ok(format!("button [{id}]"))
+        }
+
+        fn ax_select_text(
+            &mut self,
+            id: &str,
+            text: &str,
+            _prefix: Option<&str>,
+            _suffix: Option<&str>,
+            selection_type: &str,
+        ) -> Result<String, HelperError> {
+            self.ax_selected_text.push((
+                id.to_string(),
+                text.to_string(),
+                selection_type.to_string(),
+            ));
+            Ok(format!("textfield [{id}]"))
+        }
+
+        fn ax_list_actions(&mut self, id: &str) -> Result<Vec<String>, HelperError> {
+            Ok(vec!["AXPress".into(), format!("AXShowMenu[{id}]")])
         }
     }
 
@@ -1252,6 +1577,129 @@ mod tests {
             .unwrap()
             .starts_with("Pressed return."));
         assert!(pressed["text"].as_str().unwrap().contains("[0] button"));
+    }
+
+    #[test]
+    fn relative_pointer_coordinates_map_thousandths_across_latest_frame() {
+        let mut app = App::new(FakeBackend::new());
+        let _ = app.handle_request(&json!({"command": "screenshot", "maxWidth": 200}));
+        let out = app.handle_request(&json!({
+            "command": "click", "x": 999, "y": 999, "relative": true
+        }));
+        assert_eq!(out["ok"], true, "{out}");
+        let (x, y, _, _) = app.backend.clicks[0];
+        // 200x100 screenshot of a 400x200 screen: 999 maps to the last pixel (199,99).
+        assert_eq!((x, y), (398.0, 198.0));
+
+        let out = app.handle_request(&json!({
+            "command": "click", "x": 500, "y": 500, "relative": true
+        }));
+        assert_eq!(out["ok"], true, "{out}");
+        let (x, y, _, _) = app.backend.clicks[1];
+        assert_eq!((x, y), (200.0, 100.0));
+
+        let bad = app.handle_request(&json!({
+            "command": "click", "x": 1000, "y": 1, "relative": true
+        }));
+        assert_eq!(bad["code"], "bad_request");
+        let relative_scroll = app.handle_request(&json!({
+            "command": "scroll", "dy": 1, "relative": true
+        }));
+        assert_eq!(relative_scroll["code"], "bad_request");
+    }
+
+    #[test]
+    fn tree_show_diff_reports_only_changed_lines_with_current_ids() {
+        let mut app = App::new(FakeBackend::new());
+        let first = app.handle_request(&json!({"command": "tree", "showDiff": true}));
+        assert_eq!(first["ok"], true, "{first}");
+        assert_eq!(first["changed"], true);
+        assert!(first["text"]
+            .as_str()
+            .unwrap()
+            .contains("No comparable previous tree"));
+        assert!(first["text"].as_str().unwrap().contains("[0] button"));
+
+        let unchanged = app.handle_request(&json!({"command": "tree", "showDiff": true}));
+        assert_eq!(unchanged["ok"], true, "{unchanged}");
+        assert_eq!(unchanged["changed"], false);
+        assert!(unchanged["text"]
+            .as_str()
+            .unwrap()
+            .contains("No accessibility tree changes"));
+
+        app.backend.ax_lines = vec![
+            "window \"Fake Window\"".into(),
+            "  [0] button \"OK\"".into(),
+            "  [1] textfield \"Name\" = \"Ada\"".into(),
+        ];
+        let changed = app.handle_request(&json!({"command": "tree", "showDiff": true}));
+        assert_eq!(changed["ok"], true, "{changed}");
+        assert_eq!(changed["changed"], true);
+        let text = changed["text"].as_str().unwrap();
+        assert!(
+            text.contains("Changes since the previous accessibility tree"),
+            "{text}"
+        );
+        assert!(
+            text.contains("+   [1] textfield \"Name\" = \"Ada\""),
+            "{text}"
+        );
+        assert!(!text.lines().any(|line| line.starts_with("- ")), "{text}");
+        assert!(!text.contains("button \"OK\""), "{text}");
+    }
+
+    #[test]
+    fn element_commands_write_values_perform_actions_select_text_and_list_actions() {
+        let mut app = App::new(FakeBackend::new());
+        let set = app.handle_request(&json!({
+            "command": "set_value", "id": "0", "value": "Ada"
+        }));
+        assert_eq!(set["ok"], true, "{set}");
+        assert_eq!(app.backend.ax_values, vec![("0".to_string(), json!("Ada"))]);
+        assert!(set["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("Set value of textfield [0]."));
+        assert!(set["text"].as_str().unwrap().contains("[0] button"));
+
+        let performed = app.handle_request(&json!({
+            "command": "perform_action", "id": "0", "axAction": "AXShowMenu"
+        }));
+        assert_eq!(performed["ok"], true, "{performed}");
+        assert_eq!(
+            app.backend.ax_performed,
+            vec![("0".to_string(), "AXShowMenu".to_string())]
+        );
+        assert!(performed["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("Performed AXShowMenu on button [0]."));
+
+        let selected = app.handle_request(&json!({
+            "command": "select_text",
+            "id": "0",
+            "text": "Ada",
+            "prefix": "Name ",
+            "selectionType": "cursor_after"
+        }));
+        assert_eq!(selected["ok"], true, "{selected}");
+        assert_eq!(
+            app.backend.ax_selected_text,
+            vec![(
+                "0".to_string(),
+                "Ada".to_string(),
+                "cursor_after".to_string()
+            )]
+        );
+
+        let listed = app.handle_request(&json!({"command": "list_actions", "id": "0"}));
+        assert_eq!(listed["ok"], true, "{listed}");
+        assert_eq!(listed["actions"], json!(["AXPress", "AXShowMenu[0]"]));
+        assert!(listed["text"]
+            .as_str()
+            .unwrap()
+            .contains("Actions for element [0]: AXPress, AXShowMenu[0]"));
     }
 
     #[test]
