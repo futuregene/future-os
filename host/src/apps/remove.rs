@@ -1,20 +1,16 @@
-//! Removing a app thoroughly.
+//! Removing an app thoroughly.
 //!
-//! A app is more than a directory: its folder is also a Git repository and a
-//! workspace row, that workspace holds conversations (with agent sessions and
-//! scratch folders), and a scheduled task may have been created to run inside
-//! it. Deleting only the directory would leave a dangling workspace in the
-//! sidebar, conversations that keep their history, and a task that fires
-//! against a folder that no longer exists. This module removes all of it, using
-//! the same deletion paths the workspace list and the tasks page use.
+//! All apps live as subdirectories of one shared Git-backed workspace, so
+//! deleting an app removes its subdirectory and data, its slice of the shared
+//! repository's history, and any scheduled task that pointed at it. The shared
+//! workspace itself and conversations in it are kept: they may cover other
+//! apps too.
 
 use std::path::Path;
 
 use serde::Serialize;
 
-use crate::store;
-
-use super::{manifest, server, state};
+use super::{git, manifest, server, state};
 
 #[derive(Clone, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -22,17 +18,17 @@ pub struct RemoveReport {
     pub id: String,
     /// The directory that was removed.
     pub directory: String,
-    /// Whether a workspace row was found and deleted with the app.
+    /// The shared workspace row is kept, so this stays `false`; the field is
+    /// retained for wire compatibility with older desktop/mobile clients.
     pub workspace_deleted: bool,
-    /// Conversations (threads) deleted from that workspace.
+    /// Conversations in the shared workspace are kept, so this stays `0`.
     pub conversations_deleted: usize,
     /// Scheduled tasks deleted because they belonged to the app.
     pub tasks_deleted: usize,
 }
 
-/// Delete a app and everything attached to it: its scheduled tasks, its
-/// workspace and conversations (with their agent sessions), its UI state, and
-/// finally its directory (files + `data/`).
+/// Delete one app: its scheduled tasks, its UI state, and its subdirectory
+/// (files + `data/`). The shared apps workspace and its conversations remain.
 ///
 /// The app is unloaded from the shared service (its module, caches and
 /// sessions) but the service itself keeps running: stopping it would drop every
@@ -63,45 +59,18 @@ pub async fn remove(id: &str) -> Result<RemoveReport, String> {
     // Tasks first: a tick must not fire against a half-deleted app.
     report.tasks_deleted = remove_tasks(id, &dir);
 
-    // The directory is also a workspace row; delete the workspace and every
-    // conversation in it with the same cleanup path the workspace list uses.
-    // A home without a desktop store (pure CLI use) has no workspace row to
-    // remove; the rest of the cleanup still runs.
-    let workspace = match store::find_workspace_by_path(&dir) {
-        Ok(workspace) => workspace,
-        Err(error) => {
-            tracing::warn!(
-                event = "app_remove_workspace_lookup_failed",
-                app = id,
-                %error,
-                "FutureOS: could not look up a app's workspace before removing it"
-            );
-            None
-        }
-    };
-    if let Some(workspace) = workspace {
-        let threads: Vec<_> = store::list_threads()
-            .map_err(|error| error.to_string())?
-            .into_iter()
-            .filter(|thread| thread.workspace_id == workspace.id)
-            .collect();
-        for thread in &threads {
-            if crate::events::has_presentation() {
-                crate::events::publish(crate::events::Event::CloseThreadTerminals(&thread.id));
-            }
-            store::delete_thread(&thread.id).map_err(|error| error.to_string())?;
-            report.conversations_deleted += 1;
-        }
-        crate::workspaces::delete_workspace(workspace.id.clone(), store::DeleteScope::Active)
-            .await
-            .map_err(|error| error.to_string())?;
-        report.workspace_deleted = true;
-    }
-
     let _ = state::forget(&root, id);
     remove_dir_with_retry(&dir)
         .await
         .map_err(|error| format!("{}: {error}", dir.display()))?;
+    if let Err(error) = git::commit_paths(&root, &[id], &format!("Remove app {id}")) {
+        tracing::warn!(
+            event = "app_remove_commit_failed",
+            app = id,
+            %error,
+            "FutureOS: could not commit the removed app to the shared workspace"
+        );
+    }
     // Deliver queued agent-session deletions; best effort like any other delete.
     let _ = crate::agent_bridge::reconcile_delete_outbox().await;
     Ok(report)
@@ -226,7 +195,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn removing_a_app_takes_workspace_conversations_tasks_and_files() {
+    async fn removing_an_app_takes_tasks_and_files_but_keeps_the_shared_workspace() {
         let _home = init("app_remove");
         let dir = crate::apps::create("demo", "Demo app", None).expect("create");
         std::fs::write(dir.join("data").join("app.db"), b"data").unwrap();
@@ -249,17 +218,17 @@ mod tests {
 
         let report = remove("demo").await.expect("remove");
         assert_eq!(report.tasks_deleted, 1);
-        assert!(report.workspace_deleted);
-        assert_eq!(report.conversations_deleted, 1);
+        assert!(!report.workspace_deleted);
+        assert_eq!(report.conversations_deleted, 0);
         assert!(!dir.exists(), "app directory still exists");
         assert!(
             crate::store::list_workspaces()
                 .unwrap()
                 .iter()
-                .all(|row| row.id != workspace.id),
-            "workspace row survived"
+                .any(|row| row.id == workspace.id),
+            "the shared workspace row was removed with one app"
         );
-        assert!(crate::store::list_threads().unwrap().is_empty());
+        assert_eq!(crate::store::list_threads().unwrap().len(), 1);
         let tasks = crate::tasks::service::list_tasks().unwrap();
         assert_eq!(tasks.len(), 1);
         assert_eq!(tasks[0].name, "unrelated");

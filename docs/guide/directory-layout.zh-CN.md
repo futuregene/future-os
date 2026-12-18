@@ -217,9 +217,12 @@ agent 解析 `auth.json` 时会先读 `~/.future/agent/auth.json`，只有该文
 ## `~/.future/apps/` — 本地应用
 
 由 `future-host` 的应用监督器（`host/src/apps/`）和它启动的唯一一个
-TypeScript 服务管理（见[应用](apps.zh-CN.md)）。一个应用一个目录，外加服务自己的
+TypeScript 服务管理（见[应用](apps.zh-CN.md)）。根目录是所有应用共用的一个
+FutureOS 工作区和一个 Git 仓库；每个应用是它的子目录，旁边还有公共组件和服务自己的
 临时空间：
 
+- `AGENTS.md` — 共享仓库里改应用时按子目录定位的规则；`shared/` — 跨应用公共页面组件与
+  后端辅助代码（页面用 `_shared/<path>`，后端用 `../shared/<file>`）。
 - `<id>/app.json` — 清单：`id`（必须等于目录名）、`title`、`description`、
   `icon`、`entry`、可选的 `backend`、`createdAt`、`version`。
 - `<id>/index.html` 及资源 — 应用页面。所有 URL 都是相对的，因为页面挂在
@@ -233,7 +236,8 @@ TypeScript 服务管理（见[应用](apps.zh-CN.md)）。一个应用一个目�
 - `.state/server.json` — 运行中服务的 pid、端口和控制 token，第二个客户端据此复用，
   而不是再起一个服务。
 - `logs/app-host.log` — 服务的 stdout 与 stderr，5 MB 轮转。
-- `package.json` — `{"type":"module"}`，让 Node 把每个应用的 `.ts` 当 ES 模块。
+- `package.json` — `{"type":"module"}`，让 Node 把每个应用的 `.ts` 当 ES 模块；
+  `.gitignore` 排除 `data/`、运行时临时文件和生成的 `package.json`。
 
 ## `~/.future/run/` — 瞬态运行时状态
 

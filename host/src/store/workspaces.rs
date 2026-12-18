@@ -70,6 +70,49 @@ pub fn create_workspace(input: CreateWorkspaceInput) -> Result<WorkspaceRecord, 
     Ok(workspace)
 }
 
+/// Fold one workspace into another: every conversation and workspace-scoped
+/// row moves to `target_id`, then the source workspace row is removed. Used
+/// when legacy per-app workspaces collapse into the single shared apps
+/// workspace.
+pub fn fold_workspace_into(source_id: &str, target_id: &str) -> Result<bool, crate::Error> {
+    if source_id == target_id {
+        return Ok(false);
+    }
+    let mut conn = connect()?;
+    let tx = conn.transaction()?;
+    if get_workspace_in(&tx, source_id)?.is_none() {
+        return Ok(false);
+    }
+    if get_workspace_in(&tx, target_id)?.is_none() {
+        return Err(crate::Error::Message(format!(
+            "target workspace {target_id} does not exist"
+        )));
+    }
+    tx.execute(
+        "UPDATE threads SET workspace_id = ?1 WHERE workspace_id = ?2",
+        params![target_id, source_id],
+    )?;
+    for table in ["review_snapshots", "review_changesets", "artifacts"] {
+        tx.execute(
+            &format!("UPDATE {table} SET workspace_id = ?1 WHERE workspace_id = ?2"),
+            params![target_id, source_id],
+        )?;
+    }
+    tx.execute(
+        "DELETE FROM workspaces WHERE id = ?1 AND kind = 'user'",
+        params![source_id],
+    )?;
+    tx.commit()?;
+    mark_catalog_dirty();
+    Ok(true)
+}
+
+/// The normalised spelling of a workspace path, exposed so the apps workspace
+/// migration can compare legacy rows the same way workspace lookup does.
+pub fn normalize_workspace_path(path: &Path) -> PathBuf {
+    future_app_workspaces::normalize_path(path)
+}
+
 /// Connection-injecting variant so a composite write (e.g. `create_thread`) can
 /// resolve/create the workspace and insert its own row in one transaction.
 pub(super) fn get_or_create_user_workspace_in(

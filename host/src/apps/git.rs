@@ -1,15 +1,17 @@
-//! App directories are Git repositories.
+//! The apps workspace is one Git repository.
 //!
-//! A app's directory is also its workspace, so the modification conversation
-//! runs with the app's own files as its working tree. This module only
-//! initialises the repository (with the first commit); the agent commits its
-//! own edits from the skill's workflow, leaving a history the user can review.
+//! All apps share the single workspace at the apps root, with each app in its
+//! own subdirectory. Modification conversations run from that root, so its
+//! history covers every app; the agent commits its own edits from the skill's
+//! workflow, leaving a history the user can review.
 
 use std::path::Path;
 use std::process::Command;
 
-/// Files a app owns that must never enter its history.
-const GITIGNORE: &str = "data/\n.DS_Store\n";
+/// Files the workspace owns that must never enter its history. `data/` has no
+/// leading slash, so Git ignores every app's `data/` directory too.
+const GITIGNORE: &str =
+    "data/\n.DS_Store\n.runtime/\n.state/\nlogs/\napps.json\npackage.json\n*.log\n";
 
 /// Passed on every command so a user's global Git identity or signing rule can
 /// never block a app commit.
@@ -42,9 +44,38 @@ fn failure(action: &str, output: &std::process::Output) -> String {
     format!("git {action} failed: {}", stderr.trim())
 }
 
-/// Initialise `dir` as a Git repository with an initial commit. Returns `true`
-/// when a repository was created, `false` when one already existed — an
-/// existing repository is never touched.
+/// Remove legacy per-app `.git` directories under `dir` before creating the
+/// one shared root repository. Their history is folded into the root's initial
+/// commit from the current working tree, so nested repositories cannot turn
+/// app directories into gitlinks.
+fn remove_legacy_nested_repos(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_dir() || !path.join("app.json").is_file() {
+            continue;
+        }
+        let nested = path.join(".git");
+        if nested.is_dir() {
+            if let Err(error) = std::fs::remove_dir_all(&nested) {
+                tracing::warn!(
+                    event = "app_legacy_git_cleanup_failed",
+                    path = %nested.display(),
+                    %error,
+                    "FutureOS: could not remove a legacy app Git directory"
+                );
+            }
+        } else if nested.is_file() {
+            let _ = std::fs::remove_file(&nested);
+        }
+    }
+}
+
+/// Initialise `dir` as the shared Git repository with an initial commit.
+/// Returns `true` when a repository was created, `false` when one already
+/// existed — an existing repository is never touched.
 pub fn ensure_repo(dir: &Path) -> Result<bool, String> {
     if !dir.is_dir() {
         return Err(format!("{} is not a directory", dir.display()));
@@ -52,6 +83,7 @@ pub fn ensure_repo(dir: &Path) -> Result<bool, String> {
     if is_repo(dir) {
         return Ok(false);
     }
+    remove_legacy_nested_repos(dir);
     let ignore = dir.join(".gitignore");
     if !ignore.exists() {
         std::fs::write(&ignore, GITIGNORE)
@@ -72,26 +104,37 @@ pub fn ensure_repo(dir: &Path) -> Result<bool, String> {
     Ok(true)
 }
 
-/// Commit one path in an existing app repository. Returns `true` when a commit
-/// was created, `false` when the directory is not a repository or the path has
-/// no changes. Callers treat a Git failure as non-fatal.
-pub fn commit_path(dir: &Path, path: &str, message: &str) -> Result<bool, String> {
-    if !is_repo(dir) {
+/// Commit paths in an existing workspace repository. Returns `true` when a
+/// commit was created, `false` when the directory is not a repository or the
+/// paths have no changes. Callers treat a Git failure as non-fatal.
+pub fn commit_paths(dir: &Path, paths: &[&str], message: &str) -> Result<bool, String> {
+    if !is_repo(dir) || paths.is_empty() {
         return Ok(false);
     }
-    let add = git(dir, &["add", "--", path])?;
+    let mut add_args = vec!["add", "-A", "--"];
+    add_args.extend_from_slice(paths);
+    let add = git(dir, &add_args)?;
     if !add.status.success() {
         return Err(failure("add", &add));
     }
-    let diff = git(dir, &["diff", "--cached", "--quiet", "--", path])?;
+    let mut diff_args = vec!["diff", "--cached", "--quiet", "--"];
+    diff_args.extend_from_slice(paths);
+    let diff = git(dir, &diff_args)?;
     if diff.status.success() {
         return Ok(false);
     }
-    let commit = git(dir, &["commit", "-q", "-m", message, "--", path])?;
+    let mut commit_args = vec!["commit", "-q", "-m", message, "--"];
+    commit_args.extend_from_slice(paths);
+    let commit = git(dir, &commit_args)?;
     if !commit.status.success() {
         return Err(failure("commit", &commit));
     }
     Ok(true)
+}
+
+/// Commit one path in an existing workspace repository.
+pub fn commit_path(dir: &Path, path: &str, message: &str) -> Result<bool, String> {
+    commit_paths(dir, &[path], message)
 }
 
 #[cfg(test)]
@@ -132,6 +175,28 @@ mod tests {
         let log = git(&dir, &["log", "--format=%s"]).expect("git log");
         let log = String::from_utf8_lossy(&log.stdout);
         assert!(log.lines().any(|line| line == "Update app"), "{log}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn folds_legacy_per_app_repositories_into_the_shared_root() {
+        let dir =
+            std::env::temp_dir().join(format!("futureos-app-git-legacy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let app = dir.join("demo");
+        std::fs::create_dir_all(app.join(".git")).expect("legacy git dir");
+        std::fs::write(app.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        std::fs::write(app.join("app.json"), r#"{"id":"demo","title":"Demo"}"#).unwrap();
+
+        assert!(ensure_repo(&dir).expect("init"));
+        assert!(
+            !app.join(".git").exists(),
+            "legacy nested repo should be removed"
+        );
+        let tracked = git(&dir, &["ls-files"]).expect("git ls-files");
+        let tracked = String::from_utf8_lossy(&tracked.stdout);
+        assert!(tracked.contains("demo/app.json"), "{tracked}");
+        assert!(tracked.contains(".gitignore"), "{tracked}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -2,12 +2,14 @@
 //!
 //! They ship inside the binary rather than the catalogue: enabling apps in
 //! Settings must work offline and on a machine that has never seen the skill.
-//! Installation is by id directory: an existing directory is never overwritten,
-//! so a user (or the agent) who edited a starter app keeps their version.
+//! All starter apps install as subdirectories of the single apps workspace at
+//! the root, sharing its one Git repository and `AGENTS.md`. Installation is by
+//! id directory: an existing directory is never overwritten, so a user (or the
+//! agent) who edited a starter app keeps their version.
 
 use std::path::Path;
 
-use super::{git, manifest};
+use super::{git, manifest, workspace};
 use crate::Error;
 
 pub struct DefaultApp {
@@ -73,14 +75,6 @@ fn install_one(root: &Path, app: &DefaultApp) -> Result<bool, Error> {
         }
         std::fs::write(&path, contents)?;
     }
-    if let Err(error) = git::ensure_repo(&dir) {
-        tracing::warn!(
-            event = "app_git_init_failed",
-            app = app.id,
-            %error,
-            "FutureOS: could not initialise the starter app's Git repository"
-        );
-    }
     Ok(true)
 }
 
@@ -96,6 +90,29 @@ pub fn install_missing_at(root: &Path) -> Result<Vec<String>, Error> {
     for app in DEFAULT_APPS {
         if install_one(root, app)? {
             installed.push(app.id.to_string());
+        }
+    }
+    match workspace::prepare_root(root) {
+        Ok(_) => {
+            for id in &installed {
+                let path = format!("{id}/");
+                if let Err(error) = git::commit_paths(root, &[path.as_str()], "Install starter app")
+                {
+                    tracing::warn!(
+                        event = "app_git_commit_failed",
+                        app = %id,
+                        %error,
+                        "FutureOS: could not commit a starter app"
+                    );
+                }
+            }
+        }
+        Err(error) => {
+            tracing::warn!(
+                event = "app_workspace_prepare_failed",
+                %error,
+                "FutureOS: could not prepare the shared apps workspace"
+            );
         }
     }
     Ok(installed)

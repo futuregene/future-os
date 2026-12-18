@@ -111,6 +111,10 @@ mod tests {
         assert!(!SKILL_MD.contains("scheduled job"));
         assert!(SKILL_MD.contains("future app api <id> /overview"));
         assert!(SKILL_MD.contains("## Reading an app's data from another conversation"));
+        // All apps share one workspace repository and name the app subdirectory.
+        assert!(SKILL_MD.contains("AGENTS.md"));
+        assert!(SKILL_MD.contains("_shared/"));
+        assert!(SKILL_MD.contains("子目录 `system-monitor/`"));
         // The generated page must be mobile-compatible, not desktop-only.
         assert!(SKILL_MD.contains("Mobile-compatible, not desktop-only"));
     }

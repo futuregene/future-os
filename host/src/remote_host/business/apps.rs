@@ -403,7 +403,11 @@ mod tests {
         execute(&cmd, &sink).await;
         let (success, data, error) = sink.last();
         assert!(success, "prepare failed: {error:?}");
-        assert_eq!(data["workspace"]["name"], json!("Demo"));
+        assert_eq!(data["workspace"]["name"], json!("应用"));
+        let root = crate::apps::manifest::root();
+        let expected = std::fs::canonicalize(&root).unwrap_or(root);
+        let actual = std::path::PathBuf::from(data["workspace"]["path"].as_str().unwrap());
+        assert_eq!(std::fs::canonicalize(&actual).unwrap_or(actual), expected);
         assert!(data["sessionId"].is_null());
     }
 

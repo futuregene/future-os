@@ -799,7 +799,7 @@ describe("opening a app", () => {
     expect(onSendModify).toHaveBeenCalledTimes(1);
     expect(onSendModify.mock.calls[0]?.[0]).toBe("system-monitor");
     const prompt = String(onSendModify.mock.calls[0]?.[1] ?? "");
-    expect(prompt).toContain("Modify the app \"System monitor\" (system-monitor):");
+    expect(prompt).toContain("Modify the app \"System monitor\" (subdirectory `system-monitor/`):");
     expect(prompt).toContain("Element `main > section.card-cpu` (text: CPU 12%):");
     expect(prompt).toContain("Make this card taller");
     expect(prompt).toContain("Element `.card-gpu` (text: GPU 0%):");
