@@ -17,3 +17,10 @@ app id (for example `system-monitor/`).
   app service — do not edit them by hand.
 - Validate with `future app check <id>` and commit with an `app(<id>): ...`
   message. Do not rewrite earlier commits.
+- **Heavy canvas / 3D apps** have no runtime build step: keep large libraries
+  in `vendor/` (the CSP blocks CDNs), bundle `src/` into one committed ESM file
+  (for example `dist/app.js` via `build.sh` + esbuild), and link it with
+  `rel="modulepreload"`. Show a loading veil and `await nextPaint()` before
+  heavy init. A phone renders the canvas itself, not a video stream: cap frames,
+  DPR and shadows with `_shared/render-budget.js`, and park the loop when idle
+  or off screen. See `shared/README.md` for the recipe and helper API.

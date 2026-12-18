@@ -282,6 +282,11 @@ immediately.
   `setTimeout` loops and audio do not.
 - `prefers-reduced-motion` is honoured by the app's own chrome — respect it in
   animation too (drop particle counts or stop the animation).
+- **Canvas / 3D apps.** Bundle large libraries into one committed ESM file
+  (keep the library under the app's `vendor/`, build with esbuild) and use the
+  workspace `shared/render-budget.js` helper (`detectRenderBudget`,
+  `createRenderLoop`, `nextPaint`) to cap fps/DPR/shadows on touch and park the
+  loop when idle or off screen. See `shared/README.md` in the apps workspace.
 
 ## Reading an app's data from another conversation
 
