@@ -736,21 +736,28 @@ export class SyncEngine {
           logUnfinished,
           items: base.items,
         })
-          ? base
+          ? markRunStreaming(base, targetRunId)
           : settledTimeline(base);
         this.commit(lane);
       } else {
         enterStage("replay");
         await this.tailReconcile(lane, targetRunId);
-        if (lane.timeline?.streaming && !runInFlight({
+        const inFlight = runInFlight({
           runId: targetRunId,
           activeRunId,
           interruptedRunId: interruptedRunId(state),
           // A tail read proves a suffix, never the run's end: it cannot keep a
           // flag alive here, so silence settles as it always has.
           logUnfinished: false,
-          items: lane.timeline.items,
-        })) {
+          items: lane.timeline?.items ?? [],
+        });
+        if (inFlight && lane.timeline) {
+          const marked = markRunStreaming(lane.timeline, targetRunId);
+          if (marked !== lane.timeline) {
+            lane.timeline = marked;
+            this.commit(lane);
+          }
+        } else if (lane.timeline?.streaming) {
           lane.timeline = settledTimeline(lane.timeline);
           this.commit(lane);
         }
@@ -1254,6 +1261,25 @@ function runInFlight(args: {
 /** The host's report of a run that ended without a terminal. */
 function interruptedRunId(state: RemoteSessionState): string {
   return state.interruptedRun?.runId ?? "";
+}
+
+/** Keep the in-flight run's rows consistent with the lane's own flag. A
+ * durable folded row carries no `streaming` flag of its own, so a reconcile
+ * whose replay contributed nothing for it (an empty bounded first paint) could
+ * leave the lane streaming (composer: stop button) while the reply row read
+ * settled (footer: "completed"). Liveness decided by `runInFlight` owns both. */
+function markRunStreaming(timeline: TimelineState, runId: string): TimelineState {
+  if (!runId) return timeline;
+  let changed = timeline.streaming !== true;
+  const items = timeline.items.map(item => {
+    if (item.kind === "message" && item.role === "assistant" && item.runId === runId
+      && item.streaming !== true) {
+      changed = true;
+      return { ...item, streaming: true };
+    }
+    return item;
+  });
+  return changed ? { ...timeline, streaming: true, items } : timeline;
 }
 
 /** A timeline with nothing in flight: what a session with no live run shows. */
