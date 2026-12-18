@@ -51,6 +51,10 @@ use windows_sys::Win32::System::Registry::{
     RegCloseKey, RegEnumKeyExW, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER,
     HKEY_LOCAL_MACHINE, KEY_READ, REG_SZ,
 };
+use windows_sys::Win32::System::RemoteDesktop::{
+    WTSFreeMemory, WTSQuerySessionInformationW, WTSSessionInfoEx, WTSINFOEXW,
+    WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION, WTS_SESSIONSTATE_LOCK,
+};
 use windows_sys::Win32::System::Threading::{
     AttachThreadInput, GetCurrentThreadId, OpenProcess, QueryFullProcessImageNameW,
     PROCESS_QUERY_LIMITED_INFORMATION,
@@ -61,10 +65,11 @@ use windows_sys::Win32::UI::HiDpi::{
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     MapVirtualKeyW, SendInput, VkKeyScanW, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT,
     KEYBD_EVENT_FLAGS, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MAPVK_VK_TO_VSC,
-    MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_RIGHTDOWN,
-    MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL, MOUSEINPUT, MOUSE_EVENT_FLAGS, VK_BACK, VK_CONTROL,
-    VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_F1, VK_HOME, VK_INSERT, VK_LEFT, VK_LMENU, VK_LSHIFT,
-    VK_LWIN, VK_MENU, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
+    MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN,
+    MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL,
+    MOUSEINPUT, MOUSE_EVENT_FLAGS, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE,
+    VK_F1, VK_HOME, VK_INSERT, VK_LEFT, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_NEXT, VK_PRIOR,
+    VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
 };
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -75,6 +80,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     CWP_FLAGS, CWP_SKIPDISABLED, CWP_SKIPINVISIBLE, CWP_SKIPTRANSPARENT, GA_ROOT, GUITHREADINFO,
     SM_CXSCREEN, SM_CXVIRTUALSCREEN, SM_CYSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
     SM_YVIRTUALSCREEN, SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE, SW_SHOWNORMAL, WINDOWPLACEMENT,
+    WM_MBUTTONDBLCLK, WM_MBUTTONDOWN, WM_MBUTTONUP,
 };
 
 /// Minimum number of changed grid samples required for a presented frame to
@@ -662,8 +668,8 @@ fn virtual_key_for_name(key: &str) -> Option<(u16, bool)> {
         "return" | "enter" => (VK_RETURN, false),
         "tab" => (VK_TAB, false),
         "escape" | "esc" => (VK_ESCAPE, false),
-        "delete" | "backspace" => (VK_BACK, false),
-        "forwarddelete" | "deleteforward" => (VK_DELETE, true),
+        "delete" | "forwarddelete" | "deleteforward" => (VK_DELETE, true),
+        "backspace" => (VK_BACK, false),
         "insert" => (VK_INSERT, true),
         "left" => (VK_LEFT, true),
         "right" => (VK_RIGHT, true),
@@ -711,9 +717,40 @@ fn char_virtual_key(ch: char) -> Option<(u16, bool, bool, bool)> {
     ))
 }
 
+/// Normalize newline sequences the way a textarea expects: Windows text
+/// (files, clipboard content) often carries CRLF, and treating `\r` and `\n`
+/// as two keystrokes would insert two newlines. Every `\r\n`, lone `\r` and
+/// lone `\n` becomes exactly one `\n`. Tabs and all other characters pass
+/// through unchanged.
+fn normalized_typed_chars(text: &str) -> Vec<char> {
+    let mut out = Vec::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\r' {
+            if chars.peek() == Some(&'\n') {
+                chars.next();
+            }
+            out.push('\n');
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
 fn parse_combo(combo: &str) -> Option<(Vec<&str>, &str)> {
     if combo == "+" {
-        return Some((vec!["shift"], "+"));
+        return Some((Vec::new(), "+"));
+    }
+    // A literal plus key is written as `+` or as a chord ending in `++`
+    // (`ctrl++`), which plain splitting would drop as empty segments.
+    if let Some(prefix) = combo.strip_suffix("++") {
+        let modifiers: Vec<&str> = prefix.split('+').filter(|p| !p.is_empty()).collect();
+        return Some((modifiers, "+"));
+    }
+    // A dangling trailing `+` (`ctrl+`) names no key.
+    if combo.ends_with('+') {
+        return None;
     }
     let mut parts: Vec<&str> = combo.split('+').filter(|p| !p.is_empty()).collect();
     let key = parts.pop()?;
@@ -722,7 +759,7 @@ fn parse_combo(combo: &str) -> Option<(Vec<&str>, &str)> {
 
 fn modifier_vk(modifier: &str) -> Option<u16> {
     Some(match modifier.to_ascii_lowercase().as_str() {
-        "cmd" | "command" | "super" | "win" | "windows" => VK_LWIN,
+        "cmd" | "command" | "super" | "meta" | "win" | "windows" => VK_LWIN,
         "shift" => VK_LSHIFT,
         "alt" | "option" => VK_LMENU,
         "ctrl" | "control" => VK_CONTROL,
@@ -966,6 +1003,7 @@ impl Backend for WindowsBackend {
         let (down, up) = match button {
             MouseButton::Left => (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
             MouseButton::Right => (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
+            MouseButton::Middle => (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP),
         };
         for i in 0..count.max(1) {
             if i > 0 {
@@ -1032,9 +1070,9 @@ impl Backend for WindowsBackend {
 
     fn type_text(&mut self, text: &str) -> Result<(), HelperError> {
         self.remember_foreground_target();
-        for ch in text.chars() {
+        for ch in normalized_typed_chars(text) {
             match ch {
-                '\n' | '\r' => {
+                '\n' => {
                     tap_key(VK_RETURN, false)?;
                     std::thread::sleep(Duration::from_millis(10));
                 }
@@ -1062,53 +1100,22 @@ impl Backend for WindowsBackend {
 
     fn key(&mut self, combo: &str) -> Result<(), HelperError> {
         self.remember_foreground_target();
-        let (modifier_names, key) = parse_combo(combo).ok_or_else(|| {
+        let chord = resolve_key_chord(combo).ok_or_else(|| {
             HelperError::new("bad_request", format!("Unknown key combo: {combo}"))
         })?;
-        let mut modifiers = Vec::new();
-        for name in modifier_names {
-            let vk = modifier_vk(name).ok_or_else(|| {
-                HelperError::new("bad_request", format!("Unknown modifier in combo: {combo}"))
-            })?;
-            if !modifiers.contains(&vk) {
-                modifiers.push(vk);
-            }
-        }
-        let lower = key.to_ascii_lowercase();
-        let (vk, extended, shift, ctrl, alt) =
-            if let Some((vk, extended)) = virtual_key_for_name(&lower) {
-                (vk, extended, false, false, false)
-            } else if key.chars().count() == 1 {
-                let ch = key.chars().next().unwrap();
-                let (vk, shift, ctrl, alt) = char_virtual_key(ch).ok_or_else(|| {
-                    HelperError::new("bad_request", format!("Unsupported key in combo: {combo}"))
-                })?;
-                (vk, false, shift, ctrl, alt)
-            } else {
-                return Err(HelperError::new(
-                    "bad_request",
-                    format!("Unknown key combo: {combo}"),
-                ));
-            };
-        // Ensure modifiers required by the keyboard layout are held too.
-        if shift && !modifiers.contains(&(VK_LSHIFT)) && !modifiers.contains(&(VK_SHIFT)) {
-            modifiers.push(VK_LSHIFT);
-        }
-        if ctrl && !modifiers.contains(&(VK_CONTROL)) {
-            modifiers.push(VK_CONTROL);
-        }
-        if alt && !modifiers.contains(&(VK_MENU)) && !modifiers.contains(&(VK_LMENU)) {
-            modifiers.push(VK_LMENU);
-        }
 
         let mut inputs = Vec::new();
-        for modifier in &modifiers {
+        for modifier in &chord.modifiers {
             inputs.push(key_input(*modifier, 0, 0));
         }
-        let key_flags = if extended { KEYEVENTF_EXTENDEDKEY } else { 0 };
-        inputs.push(key_input(vk, 0, key_flags));
-        inputs.push(key_input(vk, 0, key_flags | KEYEVENTF_KEYUP));
-        for modifier in modifiers.iter().rev() {
+        let key_flags = if chord.extended {
+            KEYEVENTF_EXTENDEDKEY
+        } else {
+            0
+        };
+        inputs.push(key_input(chord.vk, 0, key_flags));
+        inputs.push(key_input(chord.vk, 0, key_flags | KEYEVENTF_KEYUP));
+        for modifier in chord.modifiers.iter().rev() {
             inputs.push(key_input(*modifier, 0, KEYEVENTF_KEYUP));
         }
         send_inputs(&inputs)
@@ -1263,6 +1270,7 @@ impl Backend for WindowsBackend {
         let (down, up, dbl, mk) = match button {
             MouseButton::Left => (WM_LBUTTONDOWN, WM_LBUTTONUP, WM_LBUTTONDBLCLK, MK_LBUTTON),
             MouseButton::Right => (WM_RBUTTONDOWN, WM_RBUTTONUP, WM_RBUTTONDBLCLK, MK_RBUTTON),
+            MouseButton::Middle => (WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MBUTTONDBLCLK, MK_MBUTTON),
         };
         let mut ok = post_windows_message(target, WM_MOUSEMOVE, 0, lparam);
         for i in 0..count.max(1) {
@@ -1384,7 +1392,7 @@ impl Backend for WindowsBackend {
         };
         let target = focused_child_window(hwnd);
         let mut ok = true;
-        for ch in text.chars() {
+        for ch in normalized_typed_chars(text) {
             let ch = if ch == '\n' { '\r' } else { ch };
             let mut buf = [0u16; 2];
             for unit in ch.encode_utf16(&mut buf) {
@@ -1409,56 +1417,18 @@ impl Backend for WindowsBackend {
             return Ok(false);
         };
         let target = focused_child_window(hwnd);
-        let (modifier_names, key) = parse_combo(combo).ok_or_else(|| {
+        let chord = resolve_key_chord(combo).ok_or_else(|| {
             HelperError::new("bad_request", format!("Unknown key combo: {combo}"))
         })?;
-        let mut modifiers = Vec::new();
-        for name in modifier_names {
-            let vk = modifier_vk(name).ok_or_else(|| {
-                HelperError::new("bad_request", format!("Unknown modifier in combo: {combo}"))
-            })?;
-            if !modifiers.contains(&vk) {
-                modifiers.push(vk);
-            }
-        }
-        let lower = key.to_ascii_lowercase();
-        let (vk, shift, ctrl, alt) = if let Some((vk, _)) = virtual_key_for_name(&lower) {
-            (vk, false, false, false)
-        } else if key.chars().count() == 1 {
-            let ch = key.chars().next().unwrap();
-            let (vk, shift, ctrl, alt) = char_virtual_key(ch).ok_or_else(|| {
-                HelperError::new("bad_request", format!("Unsupported key in combo: {combo}"))
-            })?;
-            (vk, shift, ctrl, alt)
-        } else {
-            return Err(HelperError::new(
-                "bad_request",
-                format!("Unknown key combo: {combo}"),
-            ));
-        };
-        if shift && !modifiers.contains(&VK_LSHIFT) && !modifiers.contains(&VK_SHIFT) {
-            modifiers.push(VK_LSHIFT);
-        }
-        if ctrl && !modifiers.contains(&VK_CONTROL) {
-            modifiers.push(VK_CONTROL);
-        }
-        if alt && !modifiers.contains(&VK_MENU) && !modifiers.contains(&VK_LMENU) {
-            modifiers.push(VK_LMENU);
-        }
         let mut ok = true;
-        for modifier in &modifiers {
-            ok &= post_windows_message(target, WM_KEYDOWN, *modifier as usize, 1);
+        for modifier in &chord.modifiers {
+            ok &= post_key_message(target, *modifier, false, false);
         }
-        ok &= post_windows_message(target, WM_KEYDOWN, vk as usize, 1);
+        ok &= post_key_message(target, chord.vk, chord.extended, false);
         std::thread::sleep(Duration::from_millis(25));
-        ok &= post_windows_message(target, WM_KEYUP, vk as usize, 0xC000_0001u32 as isize);
-        for modifier in modifiers.iter().rev() {
-            ok &= post_windows_message(
-                target,
-                WM_KEYUP,
-                *modifier as usize,
-                0xC000_0001u32 as isize,
-            );
+        ok &= post_key_message(target, chord.vk, chord.extended, true);
+        for modifier in chord.modifiers.iter().rev() {
+            ok &= post_key_message(target, *modifier, false, true);
         }
         self.remember_window_rect(hwnd);
         Ok(ok)
@@ -2061,18 +2031,23 @@ impl Backend for WindowsBackend {
         window_id: Option<&str>,
     ) -> Result<Value, HelperError> {
         let hwnd = find_window_for_target(app, window_id)?;
-        let minimized = unsafe { IsIconic(hwnd) } != 0;
-        let ok = unsafe {
-            if minimized {
-                ShowWindow(hwnd, SW_RESTORE)
-            } else {
-                ShowWindow(hwnd, SW_SHOWNOACTIVATE)
+        let was_minimized = unsafe { IsIconic(hwnd) } != 0;
+        let visible = unsafe { IsWindowVisible(hwnd) } != 0;
+        // Restore/show in the background without stealing foreground focus:
+        // SW_SHOWNOACTIVATE also restores a minimized window without
+        // activating it (SW_RESTORE would bring it to the foreground).
+        if was_minimized || !visible {
+            unsafe {
+                let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
             }
-        };
+        }
+        let is_minimized = unsafe { IsIconic(hwnd) } != 0;
+        let now_visible = unsafe { IsWindowVisible(hwnd) } != 0;
+        let (shown, restored) = show_window_outcome(was_minimized, is_minimized, now_visible);
         let title = windows_window_title(hwnd);
         Ok(json!({
-            "shown": true,
-            "restored": minimized && ok != 0,
+            "shown": shown,
+            "restored": restored,
             "windowId": hwnd_to_id(hwnd),
             "windowTitle": title,
             "app": windows_app_info_for_hwnd(hwnd),
@@ -2099,6 +2074,18 @@ impl Backend for WindowsBackend {
         }
         let directed = self.key_directed_window("ctrl+v", app, window_id)?;
         if !directed {
+            // The directed path failed (e.g. the target rejects posted
+            // messages): bring the requested target to the foreground before
+            // the system Ctrl+V, otherwise the pasted text would land in
+            // whichever app happens to be foreground.
+            let has_target = app.is_some_and(|value| !value.trim().is_empty())
+                || window_id.is_some_and(|value| !value.trim().is_empty());
+            if has_target {
+                if let Ok(hwnd) = find_window_for_target(app, window_id) {
+                    force_foreground_window(hwnd);
+                    std::thread::sleep(Duration::from_millis(80));
+                }
+            }
             self.ensure_paste_foreground_safe()?;
             self.key("ctrl+v")?;
         }
@@ -2128,6 +2115,8 @@ impl Backend for WindowsBackend {
             (MouseButton::Left, false) => MOUSEEVENTF_LEFTUP,
             (MouseButton::Right, true) => MOUSEEVENTF_RIGHTDOWN,
             (MouseButton::Right, false) => MOUSEEVENTF_RIGHTUP,
+            (MouseButton::Middle, true) => MOUSEEVENTF_MIDDLEDOWN,
+            (MouseButton::Middle, false) => MOUSEEVENTF_MIDDLEUP,
         };
         self.remember_foreground_target();
         send_inputs(&[mouse_input(0, 0, 0, flag)])
@@ -2209,6 +2198,49 @@ impl Backend for WindowsBackend {
     fn keyboard_scopes(&self) -> Vec<&'static str> {
         vec!["app", "window"]
     }
+
+    fn session_locked(&self) -> bool {
+        windows_session_locked()
+    }
+}
+
+/// Query the interactive session's lock flag (`WTSSessionInfoEx`).
+/// Returns `false` when the state cannot be determined so callers keep the
+/// previous "unknown = unlocked" behaviour rather than blocking all input.
+fn windows_session_locked() -> bool {
+    let mut buffer: *mut u16 = std::ptr::null_mut();
+    let mut bytes: u32 = 0;
+    let ok = unsafe {
+        WTSQuerySessionInformationW(
+            WTS_CURRENT_SERVER_HANDLE,
+            WTS_CURRENT_SESSION,
+            WTSSessionInfoEx,
+            &mut buffer,
+            &mut bytes,
+        )
+    };
+    if ok == 0 || buffer.is_null() {
+        return false;
+    }
+    let mut locked = false;
+    unsafe {
+        if bytes as usize >= size_of::<WTSINFOEXW>() {
+            let info = &*(buffer as *const WTSINFOEXW);
+            if info.Level == 1 {
+                locked = info.Data.WTSInfoExLevel1.SessionFlags as u32 == WTS_SESSIONSTATE_LOCK;
+            }
+        }
+        WTSFreeMemory(buffer as *mut core::ffi::c_void);
+    }
+    locked
+}
+
+/// Reported fields after a background `show`: `(shown, restored)`.
+/// `shown` requires the window to be visible and not minimized (restore may
+/// fail); `restored` is only true when a minimized window actually left the
+/// minimized state.
+fn show_window_outcome(was_minimized: bool, is_minimized: bool, is_visible: bool) -> (bool, bool) {
+    (is_visible && !is_minimized, was_minimized && !is_minimized)
 }
 
 impl WindowsBackend {
@@ -2435,6 +2467,7 @@ const WM_KEYUP: u32 = 0x0101;
 const WM_CHAR: u32 = 0x0102;
 const MK_LBUTTON: usize = 0x0001;
 const MK_RBUTTON: usize = 0x0002;
+const MK_MBUTTON: usize = 0x0010;
 
 fn resolve_windows_target_window_full(
     app: Option<&str>,
@@ -3460,8 +3493,11 @@ struct KeyEventSpec {
     modifiers: Vec<u16>,
 }
 
-fn parse_key_event_spec(key: &str) -> Option<KeyEventSpec> {
-    let trimmed = key.trim();
+/// Resolve a key or chord (`ctrl+shift+delete`, `win`, `ctrl++`) to the final
+/// virtual key, whether it is an extended key, and any modifiers (including
+/// layout-required Shift/Ctrl/Alt) that must be held with it.
+fn resolve_key_chord(combo: &str) -> Option<KeyEventSpec> {
+    let trimmed = combo.trim();
     if trimmed.is_empty() {
         return None;
     }
@@ -3485,6 +3521,9 @@ fn parse_key_event_spec(key: &str) -> Option<KeyEventSpec> {
     let (vk, extended, shift, ctrl, alt) =
         if let Some((vk, extended)) = virtual_key_for_name(&key_lower) {
             (vk, extended, false, false, false)
+        } else if let Some(vk) = modifier_vk(&key_lower) {
+            // `ctrl+shift`, `ctrl+win`: the chord ends on a modifier key.
+            (vk, vk == VK_LWIN, false, false, false)
         } else if key_part.chars().count() == 1 {
             let ch = key_part.chars().next()?;
             let (vk, shift, ctrl, alt) = char_virtual_key(ch)?;
@@ -3506,6 +3545,10 @@ fn parse_key_event_spec(key: &str) -> Option<KeyEventSpec> {
         extended,
         modifiers,
     })
+}
+
+fn parse_key_event_spec(key: &str) -> Option<KeyEventSpec> {
+    resolve_key_chord(key)
 }
 
 fn build_key_lparam(scan: u16, extended: bool, up: bool) -> isize {
@@ -3560,8 +3603,85 @@ mod tests {
         );
         assert_eq!(modifier_vk("control"), Some(VK_CONTROL));
         assert_eq!(modifier_vk("option"), Some(VK_LMENU));
+        assert_eq!(modifier_vk("meta"), Some(VK_LWIN));
         assert!(modifier_vk("nope").is_none());
         assert_eq!(virtual_key_for_name("f12"), Some((VK_F1 + 11, false)));
+        assert_eq!(virtual_key_for_name("delete"), Some((VK_DELETE, true)));
+        assert_eq!(virtual_key_for_name("backspace"), Some((VK_BACK, false)));
+        // A literal plus key survives chord splitting (`ctrl++` zoom in).
+        assert_eq!(parse_combo("+"), Some((vec![], "+")));
+        assert_eq!(parse_combo("ctrl++"), Some((vec!["ctrl"], "+")));
+        assert_eq!(
+            parse_combo("cmd+shift++"),
+            Some((vec!["cmd", "shift"], "+"))
+        );
+    }
+
+    #[test]
+    fn delete_and_backspace_map_to_distinct_windows_keys() {
+        // On Windows "delete" is the forward Delete key, not Backspace.
+        let delete = parse_key_event_spec("delete").expect("delete");
+        assert_eq!(delete.vk, VK_DELETE);
+        assert!(delete.extended, "Delete is an extended key");
+        assert!(delete.modifiers.is_empty());
+
+        let backspace = parse_key_event_spec("backspace").expect("backspace");
+        assert_eq!(backspace.vk, VK_BACK);
+        assert!(!backspace.extended);
+
+        let chord = parse_key_event_spec("ctrl+shift+delete").expect("chord");
+        assert_eq!(chord.vk, VK_DELETE);
+        assert!(chord.extended);
+        assert!(chord.modifiers.contains(&VK_CONTROL));
+        assert!(chord.modifiers.contains(&VK_LSHIFT));
+
+        let plus = parse_key_event_spec("ctrl++").expect("ctrl++");
+        let (plus_vk, _, _, _) = char_virtual_key('+').expect("+");
+        assert_eq!(plus.vk, plus_vk);
+        assert!(!plus.extended);
+        assert!(plus.modifiers.contains(&VK_CONTROL));
+
+        let ctrl_shift = parse_key_event_spec("ctrl+shift").expect("ctrl+shift");
+        assert_eq!(ctrl_shift.vk, VK_LSHIFT);
+        assert!(ctrl_shift.modifiers.contains(&VK_CONTROL));
+
+        // `key`/`pressKey` also accept single modifier keys (e.g. pressKey("win")).
+        let win = resolve_key_chord("win").expect("win");
+        assert_eq!(win.vk, VK_LWIN);
+        assert!(win.extended);
+    }
+
+    #[test]
+    fn normalized_typed_chars_collapse_crlf_and_cr_to_one_newline() {
+        assert_eq!(
+            normalized_typed_chars("one\r\ntwo\rthree\nfour"),
+            vec![
+                'o', 'n', 'e', '\n', 't', 'w', 'o', '\n', 't', 'h', 'r', 'e', 'e', '\n', 'f', 'o',
+                'u', 'r'
+            ]
+        );
+        // Trailing CRLF yields exactly one Enter, not two.
+        assert_eq!(normalized_typed_chars("a\r\n"), vec!['a', '\n']);
+        assert_eq!(
+            normalized_typed_chars("a\r\r\n\n"),
+            vec!['a', '\n', '\n', '\n']
+        );
+        assert_eq!(
+            normalized_typed_chars("tab\there"),
+            vec!['t', 'a', 'b', '\t', 'h', 'e', 'r', 'e']
+        );
+        assert_eq!(normalized_typed_chars("中文\r\n"), vec!['中', '文', '\n']);
+        assert!(normalized_typed_chars("").is_empty());
+    }
+
+    #[test]
+    fn show_window_outcome_requires_visible_unminimized_state() {
+        assert_eq!(show_window_outcome(false, false, true), (true, false));
+        assert_eq!(show_window_outcome(true, false, true), (true, true));
+        // Restore failed: still minimized is not "shown" or "restored".
+        assert_eq!(show_window_outcome(true, true, true), (false, false));
+        // Hidden window that ShowWindow failed to reveal is not "shown".
+        assert_eq!(show_window_outcome(false, false, false), (false, false));
     }
 
     #[test]

@@ -140,10 +140,22 @@ impl<B: Backend> App<B> {
             "list_actions" => self.list_actions_command(req),
             "click" | "double_click" | "right_click" => {
                 let (x, y) = self.point_for_latest_frame(req, "x", "y")?;
-                let button = if command == "right_click" {
-                    MouseButton::Right
-                } else {
-                    MouseButton::Left
+                let requested = string_value(req, "button")
+                    .or_else(|| string_value(req, "mouseButton"))
+                    .map(|name| name.trim().to_ascii_lowercase())
+                    .filter(|name| !name.is_empty());
+                let button = match requested.as_deref() {
+                    Some("middle") => MouseButton::Middle,
+                    Some("right") => MouseButton::Right,
+                    Some("left") => MouseButton::Left,
+                    Some(other) => {
+                        return Err(HelperError::new(
+                            "bad_request",
+                            format!("click button must be left, right or middle, got {other}"),
+                        ));
+                    }
+                    None if command == "right_click" => MouseButton::Right,
+                    None => MouseButton::Left,
                 };
                 let count = if command == "double_click" { 2 } else { 1 };
                 self.click_command(req, x, y, button, count)?;
@@ -271,15 +283,18 @@ impl<B: Backend> App<B> {
                 let button_name = string_value(req, "button")
                     .unwrap_or_else(|| "left".into())
                     .to_ascii_lowercase();
-                let button = if button_name == "right" {
-                    MouseButton::Right
-                } else if button_name == "left" {
-                    MouseButton::Left
-                } else {
-                    return Err(HelperError::new(
-                        "bad_request",
-                        format!("toggle_mouse button must be left or right, got {button_name}"),
-                    ));
+                let button = match button_name.as_str() {
+                    "right" => MouseButton::Right,
+                    "left" => MouseButton::Left,
+                    "middle" => MouseButton::Middle,
+                    _ => {
+                        return Err(HelperError::new(
+                            "bad_request",
+                            format!(
+                                "toggle_mouse button must be left, right or middle, got {button_name}"
+                            ),
+                        ));
+                    }
                 };
                 if number_value(req, "x").is_some() && number_value(req, "y").is_some() {
                     let (x, y) = self.point_for_latest_frame(req, "x", "y")?;
@@ -794,7 +809,7 @@ impl<B: Backend> App<B> {
             "systemPointer": true,
             "keyboard": self.backend.keyboard_scopes(),
             "windowTargeting": true,
-            "sessionLocked": false,
+            "sessionLocked": self.backend.session_locked(),
             "methods": methods,
             "coordinateSpace": "screenshot-pixels",
             "browser": false,
@@ -803,7 +818,7 @@ impl<B: Backend> App<B> {
 
     fn state_payload(&mut self) -> Result<Value, HelperError> {
         let mut payload = self.status_payload()?;
-        payload["sessionLocked"] = json!(false);
+        payload["sessionLocked"] = json!(self.backend.session_locked());
         payload["apps"] = self.backend.list_apps().unwrap_or_else(|_| json!([]));
         payload["windows"] = self
             .backend
@@ -1549,6 +1564,7 @@ mod tests {
         listed_apps: Vec<Value>,
         listed_windows: Vec<Value>,
         directed_clicks: Vec<(Option<String>, Option<String>, f64, f64)>,
+        session_locked: bool,
     }
 
     impl FakeBackend {
@@ -1586,6 +1602,7 @@ mod tests {
                 listed_apps: Vec::new(),
                 listed_windows: Vec::new(),
                 directed_clicks: Vec::new(),
+                session_locked: false,
             }
         }
     }
@@ -1886,6 +1903,10 @@ mod tests {
         fn toggle_mouse(&mut self, down: bool, button: MouseButton) -> Result<(), HelperError> {
             self.mouse_toggles.push((down, button));
             Ok(())
+        }
+
+        fn session_locked(&self) -> bool {
+            self.session_locked
         }
 
         fn send_key_event_window(
@@ -2600,11 +2621,37 @@ mod tests {
         );
 
         let bad = app.handle_request(&json!({
-            "command": "toggle_mouse", "down": true, "button": "middle"
+            "command": "toggle_mouse", "down": true, "button": "side"
         }));
         assert_eq!(bad["ok"], false);
         assert_eq!(bad["code"], "bad_request");
-        assert!(bad["error"].as_str().unwrap().contains("left or right"));
+        assert!(bad["error"]
+            .as_str()
+            .unwrap()
+            .contains("left, right or middle"));
+
+        let middle_down = app.handle_request(&json!({
+            "command": "toggle_mouse", "down": true, "button": "middle"
+        }));
+        assert_eq!(middle_down["ok"], true, "{middle_down}");
+        assert_eq!(
+            app.backend.mouse_toggles.last(),
+            Some(&(true, MouseButton::Middle))
+        );
+
+        let middle_click = app.handle_request(&json!({
+            "command": "click", "x": 10, "y": 20, "button": "middle"
+        }));
+        assert_eq!(middle_click["ok"], true, "{middle_click}");
+        assert_eq!(
+            app.backend.clicks.last().map(|click| click.2),
+            Some(MouseButton::Middle)
+        );
+
+        let invalid_click = app.handle_request(&json!({
+            "command": "click", "x": 10, "y": 20, "button": "back"
+        }));
+        assert_eq!(invalid_click["code"], "bad_request");
 
         let without_frame = App::new(FakeBackend::new())
             .handle_request(&json!({"command": "mouse_move", "x": 1, "y": 1}));
@@ -2683,5 +2730,13 @@ mod tests {
                 "methods missing {expected}: {methods:?}"
             );
         }
+
+        // A locked desktop must be reported by both state and capabilities
+        // (hard-coding false leaves agents sending input into a lock screen).
+        app.backend.session_locked = true;
+        let locked_state = app.handle_request(&json!({"command": "state"}));
+        assert_eq!(locked_state["sessionLocked"], true, "{locked_state}");
+        let locked_caps = app.handle_request(&json!({"command": "capabilities"}));
+        assert_eq!(locked_caps["sessionLocked"], true, "{locked_caps}");
     }
 }

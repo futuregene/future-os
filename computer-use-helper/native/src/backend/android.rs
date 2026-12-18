@@ -187,7 +187,9 @@ impl Backend for AndroidBackend {
                 )
                 .map_err(cmd_error)?;
             }
-            MouseButton::Left => {
+            // A touchscreen has no middle button; a tap is the closest
+            // equivalent, same as a left click.
+            MouseButton::Left | MouseButton::Middle => {
                 for i in 0..count.max(1) {
                     if i > 0 {
                         std::thread::sleep(Duration::from_millis(90));
