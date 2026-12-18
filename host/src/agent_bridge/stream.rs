@@ -281,7 +281,12 @@ pub(super) async fn collect_agent_response(
             // for its next run-scoped event. In particular, changing model or
             // thinking level applies to the session's next LLM request without
             // interrupting the response already streaming.
-            if event.run_id.is_empty() && event.session_idx >= 0 {
+            //
+            // Keepalive `ping` frames are session-scoped too, but carry
+            // `session_idx == -1` because they are not recorded in the session
+            // event log. They exist only to keep an idle stream alive and must
+            // not reach the run-id check below.
+            if event.r#type == "ping" || (event.run_id.is_empty() && event.session_idx >= 0) {
                 continue;
             }
 
@@ -890,6 +895,35 @@ mod tests {
         let response = collect_agent_response(None, "run-1", "sess-1", "thread-1")
             .await
             .expect("session settings must not interrupt the active run");
+
+        assert_eq!(response.content, "before after");
+        assert!(response.complete);
+    }
+
+    #[tokio::test]
+    async fn collect_ignores_session_stream_heartbeat_pings() {
+        let mock = mock_agent();
+        let ping = future_rpc::proto::StreamEvent {
+            r#type: "ping".to_string(),
+            data: r#"{"type":"ping"}"#.to_string(),
+            run_id: String::new(),
+            idx: 0,
+            session_idx: -1,
+            ..Default::default()
+        };
+        mock.push_stream(StreamScript::Events(
+            vec![
+                stream_event("run-1", 0, "text_chunk", r#"{"text":"before"}"#),
+                ping,
+                stream_event("run-1", 1, "text_chunk", r#"{"text":" after"}"#),
+                stream_event("run-1", 2, "agent_end", r#"{"reason":"complete"}"#),
+            ],
+            None,
+        ));
+
+        let response = collect_agent_response(None, "run-1", "sess-1", "thread-1")
+            .await
+            .expect("heartbeat ping must not interrupt the active run");
 
         assert_eq!(response.content, "before after");
         assert!(response.complete);
