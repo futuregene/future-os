@@ -50,12 +50,17 @@ export function RemoteAppFrame({
   const renewingRef = useRef(false);
   const lastRenewRef = useRef(0);
   const hasBundle = bundle !== null;
+  // A draft app is still the scaffold `future app new` wrote: show the
+  // building placeholder and wait for the list snapshot to clear the flag.
+  const building = app.draft === true;
 
   useEffect(() => {
     let alive = true;
     setBundle(null);
     setError(null);
     setLoaded(false);
+    if (building)
+      return () => { alive = false; };
     openRemoteApp(desktopId, app.id, themeRef.current)
       .then((next) => {
         if (alive)
@@ -68,7 +73,7 @@ export function RemoteAppFrame({
     return () => {
       alive = false;
     };
-  }, [desktopId, app.id, app.draft, nonce]);
+  }, [desktopId, app.id, app.draft, building, nonce]);
 
   const postToFrame = useCallback((message: unknown) => {
     const frame = iframeRef.current;
@@ -235,7 +240,19 @@ export function RemoteAppFrame({
             </header>
           )}
       <div className="relative min-h-0 flex-1" data-testid="remote-app-frame-area">
-        {error
+        {building
+          ? (
+              <div
+                className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center"
+                data-testid="remote-app-building"
+              >
+                <Loader2 className="size-5 animate-spin text-accent" />
+                <p className="text-sm font-medium text-ink">{t("building.title")}</p>
+                <p className="max-w-sm text-xs leading-5 text-ink-muted">{t("building.body")}</p>
+              </div>
+            )
+          : null}
+        {!building && error
           ? (
               <div className="flex h-full items-center justify-center p-8">
                 <div className="max-w-md space-y-2 text-center">
@@ -248,7 +265,7 @@ export function RemoteAppFrame({
               </div>
             )
           : null}
-        {!error && !bundle
+        {!building && !error && !bundle
           ? (
               <div className="absolute inset-0 flex items-center justify-center gap-2 text-xs text-ink-muted">
                 <Loader2 className="size-3.5 animate-spin" />
@@ -256,7 +273,7 @@ export function RemoteAppFrame({
               </div>
             )
           : null}
-        {!error && bundle
+        {!building && !error && bundle
           ? (
               <iframe
                 className="size-full border-0 bg-surface"
