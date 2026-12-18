@@ -297,6 +297,30 @@ pub trait Backend {
         self.capture()
     }
 
+    /// Capture a specific window when the caller passes a platform window id,
+    /// falling back to the app selector or full display on backends without
+    /// explicit window targeting.
+    fn capture_window_target(
+        &mut self,
+        app: Option<&str>,
+        _window_id: Option<&str>,
+    ) -> Result<CapturedFrame, HelperError> {
+        match app.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(app) => self.capture_window(app),
+            None => self.capture(),
+        }
+    }
+
+    /// Title of the window a targeted capture/AX request resolved to, when
+    /// the platform can report it (used to annotate window screenshots).
+    fn window_title_for_target(
+        &mut self,
+        _app: Option<&str>,
+        _window_id: Option<&str>,
+    ) -> Option<String> {
+        None
+    }
+
     /// Best-effort window-directed input. Return `Ok(true)` when the event was
     /// delivered to the resolved window without moving the system pointer or
     /// requiring foreground focus; `Ok(false)` asks the shared layer to fall
@@ -341,6 +365,63 @@ pub trait Backend {
         Ok(false)
     }
 
+    /// Window-aware directed input variants. Backends that track explicit
+    /// window handles (windowId) override these and prefer the window id over
+    /// the app selector; the defaults ignore the id and keep the app-level
+    /// behaviour.
+    fn click_directed_window(
+        &mut self,
+        x: f64,
+        y: f64,
+        button: MouseButton,
+        count: u32,
+        app: Option<&str>,
+        _window_id: Option<&str>,
+    ) -> Result<bool, HelperError> {
+        self.click_directed(x, y, button, count, app)
+    }
+
+    fn drag_directed_window(
+        &mut self,
+        x1: f64,
+        y1: f64,
+        x2: f64,
+        y2: f64,
+        app: Option<&str>,
+        _window_id: Option<&str>,
+    ) -> Result<bool, HelperError> {
+        self.drag_directed(x1, y1, x2, y2, app)
+    }
+
+    fn scroll_directed_window(
+        &mut self,
+        point: Option<(f64, f64)>,
+        dy: i32,
+        dx: i32,
+        app: Option<&str>,
+        _window_id: Option<&str>,
+    ) -> Result<bool, HelperError> {
+        self.scroll_directed(point, dy, dx, app)
+    }
+
+    fn type_directed_window(
+        &mut self,
+        text: &str,
+        app: Option<&str>,
+        _window_id: Option<&str>,
+    ) -> Result<bool, HelperError> {
+        self.type_directed(text, app)
+    }
+
+    fn key_directed_window(
+        &mut self,
+        combo: &str,
+        app: Option<&str>,
+        _window_id: Option<&str>,
+    ) -> Result<bool, HelperError> {
+        self.key_directed(combo, app)
+    }
+
     /// Whether this backend implements the accessibility-tree commands.
     fn ax_available(&self) -> bool {
         false
@@ -362,6 +443,19 @@ pub trait Backend {
 
     /// Activate an element by the id from the latest [`Backend::ax_tree`].
     /// Returns a short description such as `button [3] with AXPress`.
+    /// Window-aware accessibility tree: override on backends that can target
+    /// an explicit window id (so background windows of the same app stay
+    /// distinguishable). Defaults to the app-level tree.
+    fn ax_tree_window(
+        &mut self,
+        app: Option<&str>,
+        _window_id: Option<&str>,
+        max_elements: usize,
+        max_depth: usize,
+    ) -> Result<AxTree, HelperError> {
+        self.ax_tree(app, max_elements, max_depth)
+    }
+
     fn ax_invoke(&mut self, _id: &str) -> Result<String, HelperError> {
         Err(HelperError::new(
             "ax_unavailable",
@@ -496,6 +590,15 @@ pub trait Backend {
         Ok(())
     }
 
+    fn paste_window(
+        &mut self,
+        text: &str,
+        app: Option<&str>,
+        _window_id: Option<&str>,
+    ) -> Result<(), HelperError> {
+        self.paste(text, app)
+    }
+
     fn mouse_move(&mut self, _x: f64, _y: f64) -> Result<(), HelperError> {
         Err(HelperError::new(
             "unsupported_action",
@@ -503,7 +606,7 @@ pub trait Backend {
         ))
     }
 
-    fn toggle_mouse(&mut self, _down: bool) -> Result<(), HelperError> {
+    fn toggle_mouse(&mut self, _down: bool, _button: MouseButton) -> Result<(), HelperError> {
         Err(HelperError::new(
             "unsupported_action",
             "toggle_mouse is not implemented by this platform backend",
@@ -520,5 +623,22 @@ pub trait Backend {
             "unsupported_action",
             "send_key_event is not implemented by this platform backend",
         ))
+    }
+
+    fn send_key_event_window(
+        &mut self,
+        key: &str,
+        down: bool,
+        app: Option<&str>,
+        _window_id: Option<&str>,
+    ) -> Result<(), HelperError> {
+        self.send_key_event(key, down, app)
+    }
+
+    /// Keyboard scopes the platform actually supports: `"app"` for
+    /// app-directed input, `"window"` when an explicit window handle can
+    /// receive directed key events without foreground focus.
+    fn keyboard_scopes(&self) -> Vec<&'static str> {
+        vec!["app"]
     }
 }
