@@ -5,6 +5,7 @@ import { ActivityIndicator, Animated, Easing, StyleSheet, View } from "react-nat
 import { SafeAreaProvider, initialWindowMetrics } from "react-native-safe-area-context";
 import { ChatScreen } from "./src/features/chat/ChatScreen";
 import { PairingScreen } from "./src/screens/PairingScreen";
+import { AppsScreen } from "./src/screens/AppsScreen";
 import { SessionsScreen } from "./src/screens/SessionsScreen";
 import { DesktopsScreen } from "./src/screens/DesktopsScreen";
 import { RemoteProvider, useRemoteControls as useRemote } from "./src/remote/RemoteContext";
@@ -47,7 +48,7 @@ function AppContent() {
   const styles = useStyles();
   const { colors } = useTheme();
   const remote = useRemote();
-  const [screen, setScreen] = useState<"main" | "desktops" | "pair">("main");
+  const [screen, setScreen] = useState<"main" | "desktops" | "pair" | "apps">("main");
   const showDesktops = () => setScreen("desktops");
   // A device page's task runs can link to the conversation they ran in: the chat
   // belongs to this app, so leave the list and open the session there.
@@ -81,6 +82,7 @@ function AppContent() {
   }
   if (screen === "desktops") return <DesktopsScreen onAdd={() => setScreen("pair")} onBack={() => setScreen("main")} onOpenConversation={openFromDevices} />;
   if (screen === "pair") return <PairingScreen onBack={showDesktops} onPaired={() => setScreen("main")} />;
+  if (screen === "apps") return <AppsScreen onBack={() => setScreen("main")} />;
   // No saved pair starts pairing. A phone with machines always has one open
   // (see `usePairedDesktops`), so the chooser is left to the one state that is
   // genuinely about choosing: nothing selected at all. Deciding this from the
@@ -104,6 +106,7 @@ function AppContent() {
         <SessionsScreen
           active={!inChat}
           onManageDesktops={showDesktops}
+          onOpenApps={() => setScreen("apps")}
         />
       </View>
       {inChat && (

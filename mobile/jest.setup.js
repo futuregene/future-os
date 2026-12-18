@@ -13,3 +13,24 @@
 jest.mock("@react-native-async-storage/async-storage", () =>
   require("@react-native-async-storage/async-storage/jest"),
 );
+
+/**
+ * `react-native-webview` loads its native TurboModule at import time, which no
+ * Jest test has. Render a plain View and provide the imperative ref methods the
+ * apps page calls. A test that asserts bridge traffic mocks it itself.
+ */
+jest.mock("react-native-webview", () => {
+  const React = require("react");
+  const { View } = require("react-native");
+  const WebView = React.forwardRef((props, ref) => {
+    React.useImperativeHandle(ref, () => ({
+      injectJavaScript: () => {},
+      reload: () => {},
+      postMessage: () => {},
+    }));
+    return React.createElement(View, props);
+  });
+  WebView.isFileUploadSupported = async () => true;
+  WebView.displayName = "WebView";
+  return { __esModule: true, WebView, default: WebView };
+});

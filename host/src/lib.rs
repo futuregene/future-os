@@ -76,8 +76,8 @@ pub mod environment;
 pub mod agent_bridge;
 pub mod agent_providers;
 
+pub mod apps;
 pub mod conversations;
-pub mod panels;
 pub mod tasks;
 
 pub mod future_login;

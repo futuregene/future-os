@@ -32,26 +32,32 @@ fn store_observation(caption: String, image_data_url: String) {
     let _ = OBSERVATION_SLOT.try_with(|slot| slot.store(caption, image_data_url));
 }
 
+/// An AX-only result is a complete observation. Drop any older screenshot so
+/// the run loop does not reattach a stale image to the next model request.
+fn clear_observation() {
+    let _ = OBSERVATION_SLOT.try_with(|slot| slot.clear());
+}
+
 pub fn computer_schema() -> Value {
     json!({
         "type": "object",
         "properties": {
             "action": {
                 "type": "string",
-                "enum": ["screenshot", "zoom", "click", "double_click", "right_click", "drag", "type", "key", "scroll", "wait", "batch"],
-                "description": "Action to perform. Start with `screenshot`; coordinates below always refer to the latest screenshot image. Use `batch` to run several deterministic actions in one call."
+                "enum": ["screenshot", "zoom", "tree", "invoke", "select", "click", "double_click", "right_click", "drag", "type", "key", "scroll", "wait", "batch"],
+                "description": "Action to perform. Prefer `tree` (accessibility tree) then `invoke`/`select` for standard controls: it works in the background without moving the pointer or stealing focus (macOS AX, Windows UI Automation, Linux AT-SPI when available, Android uiautomator). Pixel actions (`click`, `drag`, ...) use coordinates in the latest screenshot. Keyboard and pointer input is app/window-directed by default on macOS and best-effort on Windows/Linux, so it reaches the observed app even when another app is frontmost (pass input=\"system\" to force real system events); Android pixel input uses the foreground input path after resolving/bringing an `app` name or package to the foreground. Use `batch` to run several deterministic actions in one call."
             },
             "actions": {
                 "type": "array",
                 "minItems": 1,
                 "maxItems": MAX_BATCH_ACTIONS,
-                "description": "For action=batch only: ordered actions executed in one call against the same coordinate frame. Each item has the shape of a single action (action plus its fields). Only click, double_click, right_click, drag, type, key, scroll and wait are allowed inside; screenshot, zoom and batch are not. Total wait may not exceed 15000 ms. One fresh screenshot is returned after the whole batch.",
+                "description": "For action=batch only: ordered actions executed in one call against the same coordinate frame. Each item has the shape of a single action (action plus its fields). Only click, double_click, right_click, drag, type, key, scroll, wait, invoke and select are allowed inside; screenshot, zoom, tree and batch are not. Total wait may not exceed 15000 ms. With observe=auto (default), a batch of only AX-like items (invoke, select, type, key, wait) returns a refreshed accessibility tree with no screenshot, while any pixel batch (click/double_click/right_click/drag/scroll) returns one fresh screenshot after the whole batch. Pass app/input on items when targeting a specific app or forcing system input.",
                 "items": {
                     "type": "object",
                     "properties": {
                         "action": {
                             "type": "string",
-                            "enum": ["click", "double_click", "right_click", "drag", "type", "key", "scroll", "wait"]
+                            "enum": ["click", "double_click", "right_click", "drag", "type", "key", "scroll", "wait", "invoke", "select"]
                         },
                         "x": { "type": "integer" },
                         "y": { "type": "integer" },
@@ -61,6 +67,9 @@ pub fn computer_schema() -> Value {
                         "y2": { "type": "integer" },
                         "text": { "type": "string" },
                         "key": { "type": "string" },
+                        "id": { "type": "string" },
+                        "app": { "type": "string" },
+                        "input": { "type": "string", "enum": ["auto", "app", "system"] },
                         "dy": { "type": "integer" },
                         "dx": { "type": "integer" },
                         "ms": { "type": "integer" }
@@ -68,6 +77,13 @@ pub fn computer_schema() -> Value {
                     "required": ["action"]
                 }
             },
+            "observe": { "type": "string", "enum": ["auto", "ax", "screenshot"], "description": "For action=batch only: how to observe after the batch. auto (default) = refreshed accessibility tree when every item is AX-like (invoke, select, type, key, wait), otherwise one fresh screenshot; ax = refreshed tree and no image; screenshot = force one fresh screenshot (prefer a window screenshot via action=screenshot app=... when you need visuals)." },
+            "app": { "type": "string", "description": "Optional app selector: an application name (e.g. Calculator / 计算器), bundle id (com.apple.calculator), running PID, or .app path; executable/app name on Windows; accessible app name on Linux; package name or installed application/package name fragment (e.g. Chrome, settings) on Android. For action=tree/screenshot it selects the inspected/captured app (a stopped app matching a bundle id/.app path is launched in the background on macOS; on Android a non-active matching package is launched and polled). For click/type/key/drag/scroll it is the target app for app-directed input, so the action reaches that app even when another app is frontmost. Omit to use the frontmost app (tree) or the full screen (screenshot)." },
+            "input": { "type": "string", "enum": ["auto", "app", "system"], "description": "Input delivery mode for click/double_click/right_click/drag/type/key/scroll: auto/app (default) = app/window-directed events on macOS and best-effort on Windows/Linux that work in the background without moving the system pointer or stealing focus; Android uses foreground input after bringing an app-selected target to the foreground. system = real system-level pointer/keyboard events (use only if a background-directed event is ignored)." },
+            "id": { "type": "string", "description": "Element id from the latest action=tree result, for action=invoke, action=select, and inside a batch. select sets AXSelected on a selectable row/cell/list item (Finder file rows, outlines); invoke performs AXPress/AXPick/AXOpen/AXConfirm." },
+            "maxElements": { "type": "integer", "description": "For action=tree: maximum accessibility elements to return (default 300, max 1000)." },
+            "maxDepth": { "type": "integer", "description": "For action=tree: maximum accessibility tree depth (default 12, max 32)." },
+            "includeScreenshot": { "type": "boolean", "description": "For action=tree only: when true, attach that app's window screenshot alongside the accessibility tree in the same call (AX + visual context). Use when you need element ids plus layout/color/image state." },
             "x": { "type": "integer", "description": "Pointer x in pixels of the latest screenshot (0 = left edge)." },
             "y": { "type": "integer", "description": "Pointer y in pixels of the latest screenshot (0 = top edge)." },
             "w": { "type": "integer", "description": "zoom region width in latest screenshot pixels." },
@@ -76,7 +92,7 @@ pub fn computer_schema() -> Value {
             "y1": { "type": "integer", "description": "drag start y in latest screenshot pixels." },
             "x2": { "type": "integer", "description": "drag end x in latest screenshot pixels." },
             "y2": { "type": "integer", "description": "drag end y in latest screenshot pixels." },
-            "text": { "type": "string", "description": "Text to type for action=type (Unicode on macOS/Windows/Linux; Android input text is ASCII-only)." },
+            "text": { "type": "string", "description": "Text to type for action=type (Unicode on macOS/Windows/Linux; Android non-ASCII uses an installed ADBKeyboard / ADB_INPUT_TEXT broadcast when available, then working cmd clipboard paste, then input text fallback; newline/tab are handled on Android)." },
             "key": { "type": "string", "description": "Key combination for action=key, e.g. cmd+s, shift+tab, return, escape, cmd+a." },
             "dy": { "type": "integer", "description": "Vertical scroll amount for action=scroll (positive scrolls up, negative scrolls down)." },
             "dx": { "type": "integer", "description": "Horizontal scroll amount for action=scroll." },
@@ -85,6 +101,16 @@ pub fn computer_schema() -> Value {
         },
         "required": ["action"]
     })
+}
+
+fn copy_target_options(args: &Value, request: &mut serde_json::Map<String, Value>) {
+    for key in ["app", "input"] {
+        if let Some(value) = args.get(key).and_then(Value::as_str).map(str::trim) {
+            if !value.is_empty() {
+                request.insert(key.into(), json!(value));
+            }
+        }
+    }
 }
 
 fn parse_action(args: &Value) -> Result<(String, Value)> {
@@ -102,6 +128,13 @@ fn parse_action(args: &Value) -> Result<(String, Value)> {
             if let Some(v) = args.get("maxWidth") {
                 request.insert("maxWidth".into(), v.clone());
             }
+            if action == "screenshot" {
+                if let Some(app) = args.get("app").and_then(Value::as_str) {
+                    if !app.trim().is_empty() {
+                        request.insert("app".into(), json!(app));
+                    }
+                }
+            }
             if action == "zoom" {
                 for key in ["x", "y", "w", "h"] {
                     if let Some(v) = args.get(key) {
@@ -109,6 +142,37 @@ fn parse_action(args: &Value) -> Result<(String, Value)> {
                     }
                 }
             }
+        }
+        "tree" => {
+            request.insert("command".into(), json!("tree"));
+            for key in ["app", "maxElements", "maxDepth"] {
+                if let Some(v) = args.get(key) {
+                    request.insert(key.into(), v.clone());
+                }
+            }
+            if let Some(include) = args.get("includeScreenshot").and_then(Value::as_bool) {
+                request.insert("includeScreenshot".into(), json!(include));
+            }
+        }
+        "invoke" => {
+            request.insert("command".into(), json!("invoke"));
+            let id = args
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| anyhow!("`id` is required for action=invoke"))?;
+            request.insert("id".into(), json!(id));
+        }
+        "select" => {
+            request.insert("command".into(), json!("select"));
+            let id = args
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| anyhow!("`id` is required for action=select"))?;
+            request.insert("id".into(), json!(id));
         }
         "click" | "double_click" | "right_click" => {
             request.insert("command".into(), json!(action));
@@ -118,6 +182,7 @@ fn parse_action(args: &Value) -> Result<(String, Value)> {
                     .ok_or_else(|| anyhow!("`{key}` is required for action={action}"))?;
                 request.insert(key.into(), value.clone());
             }
+            copy_target_options(args, &mut request);
         }
         "drag" => {
             request.insert("command".into(), json!("drag"));
@@ -127,6 +192,7 @@ fn parse_action(args: &Value) -> Result<(String, Value)> {
                     .ok_or_else(|| anyhow!("`{key}` is required for action=drag"))?;
                 request.insert(key.into(), value.clone());
             }
+            copy_target_options(args, &mut request);
         }
         "type" => {
             request.insert("command".into(), json!("type"));
@@ -135,6 +201,9 @@ fn parse_action(args: &Value) -> Result<(String, Value)> {
                 .and_then(Value::as_str)
                 .ok_or_else(|| anyhow!("`text` is required for action=type"))?;
             request.insert("text".into(), json!(text));
+            // Typing is verified from the AX value text, not an image.
+            request.insert("refreshTree".into(), json!(true));
+            copy_target_options(args, &mut request);
         }
         "key" => {
             request.insert("command".into(), json!("key"));
@@ -143,6 +212,8 @@ fn parse_action(args: &Value) -> Result<(String, Value)> {
                 .and_then(Value::as_str)
                 .ok_or_else(|| anyhow!("`key` is required for action=key"))?;
             request.insert("key".into(), json!(key));
+            request.insert("refreshTree".into(), json!(true));
+            copy_target_options(args, &mut request);
         }
         "scroll" => {
             request.insert("command".into(), json!("scroll"));
@@ -151,6 +222,7 @@ fn parse_action(args: &Value) -> Result<(String, Value)> {
                     request.insert(key.into(), v.clone());
                 }
             }
+            copy_target_options(args, &mut request);
             if args.get("dy").is_none() && args.get("dx").is_none() {
                 return Err(anyhow!("`dy` or `dx` is required for action=scroll"));
             }
@@ -162,6 +234,15 @@ fn parse_action(args: &Value) -> Result<(String, Value)> {
             }
         }
         "batch" => {
+            let observe = args
+                .get("observe")
+                .and_then(Value::as_str)
+                .unwrap_or("auto")
+                .trim()
+                .to_ascii_lowercase();
+            if !matches!(observe.as_str(), "auto" | "ax" | "screenshot") {
+                return Err(anyhow!("`observe` must be one of auto, ax, screenshot"));
+            }
             let items = args
                 .get("actions")
                 .and_then(Value::as_array)
@@ -186,9 +267,25 @@ fn parse_action(args: &Value) -> Result<(String, Value)> {
                         })?
                         .clone(),
                 );
-                let (sub_action, sub_request) = parse_action(&single)
+                let (sub_action, mut sub_request) = parse_action(&single)
                     .map_err(|error| anyhow!("actions[{}]: {error}", index + 1))?;
-                if matches!(sub_action.as_str(), "screenshot" | "zoom" | "batch") {
+                if let Some(object) = sub_request.as_object_mut() {
+                    // A batch refreshes once at the end, not after each item.
+                    object.remove("refreshTree");
+                }
+                if !matches!(
+                    sub_action.as_str(),
+                    "click"
+                        | "double_click"
+                        | "right_click"
+                        | "drag"
+                        | "type"
+                        | "key"
+                        | "scroll"
+                        | "wait"
+                        | "invoke"
+                        | "select"
+                ) {
                     return Err(anyhow!(
                         "actions[{}]: `{sub_action}` is not allowed inside action=batch",
                         index + 1
@@ -196,8 +293,17 @@ fn parse_action(args: &Value) -> Result<(String, Value)> {
                 }
                 requests.push(sub_request);
             }
+            let all_ax = requests.iter().all(|item| {
+                matches!(
+                    item.get("command").and_then(Value::as_str),
+                    Some("invoke" | "select" | "type" | "key" | "wait")
+                )
+            });
+            let refresh_tree = observe == "ax" || (observe == "auto" && all_ax);
             request.insert("command".into(), json!("batch"));
             request.insert("actions".into(), Value::Array(requests));
+            request.insert("observe".into(), json!(observe));
+            request.insert("refreshTree".into(), json!(refresh_tree));
         }
         other => return Err(anyhow!("unknown computer action: {other}")),
     }
@@ -215,11 +321,12 @@ const MAX_BATCH_ACTIONS: usize = 32;
 
 fn post_action_screenshot_request(action: &str) -> Value {
     if action == "wait" {
-        json!({"command": "screenshot"})
+        json!({"command": "screenshot", "followApp": true})
     } else {
         json!({
             "command": "screenshot",
-            "waitForNewFrameMs": POST_ACTION_NEW_FRAME_WAIT_MS
+            "waitForNewFrameMs": POST_ACTION_NEW_FRAME_WAIT_MS,
+            "followApp": true
         })
     }
 }
@@ -230,11 +337,86 @@ fn computer_handler(args: Value) -> Pin<Box<dyn Future<Output = Result<String>> 
             return Err(anyhow!("Computer Use is unavailable in this build."));
         }
         let (action, request) = parse_action(&args)?;
-        let refreshes = action != "screenshot" && action != "zoom";
+        // Accessibility actions return text (tree/invoke/select, and an
+        // AX-only batch refreshes the tree) and deliberately do not capture a
+        // screenshot: they are the cheap background path. Every platform now
+        // implements the same AX protocol; if a platform reports AX
+        // unavailable at runtime (e.g. AT-SPI bus missing on Linux), fall back
+        // to a screenshot observation below.
+        let refreshes = match action.as_str() {
+            "screenshot" | "zoom" | "tree" | "invoke" | "select" | "type" | "key" => false,
+            "batch" => !request
+                .get("refreshTree")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            _ => true,
+        };
         // Helper IPC and image capture are blocking; keep them off the async
         // worker threads so one action does not stall unrelated tasks.
         let (action, response) = tokio::task::spawn_blocking(move || -> Result<(String, Value)> {
+            let mut refreshes = refreshes;
             let mut response = computer_use::call(&request)?;
+            // If an accessibility tree exposes no actionable control (canvas,
+            // custom-drawn or image UI), the text tree alone cannot be acted
+            // on. Attach that app's window screenshot in the same call so the
+            // model gets AX context plus pixels without a second round trip.
+            let include_tree_screenshot = request
+                .get("includeScreenshot")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let no_actionable = response.get("actionableCount").and_then(Value::as_u64) == Some(0);
+            if action == "tree" && (include_tree_screenshot || no_actionable) {
+                let tree_text = response
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let note = if no_actionable {
+                    "AX tree exposes no actionable controls; attached a visual fallback."
+                } else {
+                    "Attached a window screenshot alongside the AX tree."
+                };
+                let mut shot_request = json!({"command": "screenshot"});
+                let requested_app = request
+                    .get("app")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|app| !app.is_empty());
+                let target_app = requested_app.map(str::to_string).or_else(|| {
+                    // No explicit app: resolve the same app the tree inspected
+                    // so the fallback captures its window, not the whole screen.
+                    let info = response.get("app")?;
+                    let bundle = info.get("bundleId").and_then(Value::as_str).unwrap_or("");
+                    if !bundle.is_empty() {
+                        return Some(bundle.to_string());
+                    }
+                    let name = info.get("app").and_then(Value::as_str).unwrap_or("");
+                    (!name.is_empty() && name != "Application").then(|| name.to_string())
+                });
+                if let Some(app) = target_app {
+                    shot_request["app"] = json!(app);
+                }
+                if let Ok(mut shot) = computer_use::call(&shot_request) {
+                    let shot_text = shot
+                        .get("text")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    if let Some(object) = shot.as_object_mut() {
+                        object.insert(
+                            "text".into(),
+                            json!(format!("{tree_text}\n\n{note}\n{shot_text}")),
+                        );
+                    }
+                    response = shot;
+                }
+            }
+            // If the helper had an action succeed but could not refresh its
+            // accessibility tree (for example AT-SPI is absent on Linux), do
+            // not drop the visual observation: fall back to a screenshot.
+            if response.get("axUnavailable").is_some() {
+                refreshes = true;
+            }
             // After a mutating action, capture a fresh frame so the next
             // model request sees what changed. screenshot/zoom already
             // return an image.
@@ -262,16 +444,21 @@ fn computer_handler(args: Value) -> Pin<Box<dyn Future<Output = Result<String>> 
             // Screenshot observations are attached to the next model request
             // by the run loop; this tool result stays short and text-only.
             store_observation(observation.caption, observation.image_data_url);
+        } else {
+            clear_observation();
         }
         if action == "screenshot" || action == "zoom" {
             let mut summary = text;
-            if let Some(app) = response
-                .get("frontmost")
-                .and_then(|f| f.get("app"))
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-            {
-                summary.push_str(&format!("\nFrontmost application: {app}"));
+            let captured_app = response.get("app").is_some();
+            if !captured_app {
+                if let Some(app) = response
+                    .get("frontmost")
+                    .and_then(|f| f.get("app"))
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                {
+                    summary.push_str(&format!("\nFrontmost application: {app}"));
+                }
             }
             Ok(summary)
         } else {
@@ -283,14 +470,17 @@ fn computer_handler(args: Value) -> Pin<Box<dyn Future<Output = Result<String>> 
 pub fn computer_tool() -> AgentTool {
     make_tool(
         "computer",
-        "See the screen and control the mouse and keyboard on this computer. Call action=screenshot to get a fresh screen image; x/y coordinates are always integer pixels in the latest screenshot (origin top-left), never normalized and never screen points. Use zoom for small targets. Use action=batch with an `actions` array to run several deterministic actions (clicks, typing, keys, scrolls, waits) in ONE call and one model turn; it returns one fresh screenshot after the whole batch. Verify the result with a fresh screenshot before deciding the next step.",
+        "See the screen and control desktop apps on this computer. Prefer the accessibility path for standard controls: action=tree (optionally with app; includeScreenshot=true also attaches that app's window screenshot where window capture is supported: macOS/Windows/Linux; Android crops the target package window when bounds are available, else full display) returns the app's accessibility tree with element ids (if no actionable controls exist, a window screenshot is attached automatically), action=invoke (or a batch of invokes) presses a control by id, and action=select selects a row/cell/list item (for file lists, then use a directed key such as return or cmd+o). AX is platform-native on macOS (AX), Windows (UI Automation), Linux (AT-SPI when available) and Android (uiautomator); invoke/select run in the background without moving the pointer. Pixel actions (screenshot, zoom, click, double_click, right_click, drag, type, key, scroll, wait) work from the latest screenshot; x/y coordinates are always integer pixels in that image (origin top-left), never normalized and never screen points. On macOS click/type/key/drag/scroll are app/window-directed by default; Windows/Linux use best-effort window/app-directed PostMessage/XSendEvent with system fallback; Android pixel input uses the foreground input path and an app name/package is resolved and brought to the foreground first. Pass app or input=\"system\" to override. action=screenshot with app captures just that app's window at native resolution on macOS/Windows/Linux (Android crops the target package window from dumpsys bounds, falling back to full display). On AX-capable platforms type and key return a refreshed accessibility tree (no screenshot) so text/value changes can be verified cheaply. Use action=batch with an `actions` array to run several deterministic actions in ONE call and one model turn; a batch of only AX-like items (invoke, select, type, key, wait) returns a refreshed tree (no screenshot), while a batch with pixel actions returns one fresh screenshot after the whole batch (observe=ax or screenshot overrides); if AX is unavailable the tool falls back to a screenshot. Verify from the returned tree or screenshot before deciding the next step.",
         computer_schema(),
         computer_handler,
         vec![
+            "Prefer accessibility over pixels when it works: call action=\"tree\" (pass app when the target is not frontmost on macOS/Windows/Linux; Android resolves an app name or package and launches the target if needed, otherwise reads the active window) to list controls with element ids, then action=\"invoke\" with an id (or action=\"select\" for a selectable row such as a Finder/Explorer file row), or one action=\"batch\" of ids. A batch of only invoke/select/type/key/wait items returns a refreshed accessibility tree instead of a screenshot: use that text to verify the change, and skip an extra screenshot when the tree already shows the result. On AX-capable platforms type/key also return a refreshed tree; do not call screenshot just to confirm text already visible there. Accessibility invoke/select actions run through the platform accessibility API without moving the pointer. If a control is not in the tree, has no action, is custom-drawn, or you need to see layout/visual state (bold, color, image, canvas), fall back to screenshot + click, or use observe=\"screenshot\" / includeScreenshot=true.",
+            "Keyboard and pointer input is app/window-directed by default on macOS and best-effort on Windows/Linux: pass app (or rely on the app from the latest tree/screenshot) and it reaches that app even when another app is frontmost; Windows/Linux use PostMessage/XSendEvent with fallback to foreground events. Use input=\"system\" only when a directed event is ignored or a system-level gesture is needed. On Android, AX invoke/select work in the background but pixel click/type/key go to the foreground app; when app is set to a package or application name, the backend resolves it from installed packages and brings it to the foreground first (returning app_not_found if launch fails).",
+            "Finder file lists have selectable rows and textfields but rows do not advertise AXPress: action=\"select\" the row id, then action=\"key\" with return or cmd+o (app-directed) opens it. Rename with select/field id or directed cmd+a + type while the row is selected.",
             "All coordinates for the computer tool are integer pixels in the latest screenshot it returned; never normalize to 0–1 or convert to screen points yourself.",
-            "Before acting on a new screen, call action=screenshot. After an action, inspect the fresh screenshot the tool returns; use action=zoom when a target is small.",
-            "For a deterministic chain with no observation between steps (click a field, type, press return), send ONE computer call with action=\"batch\" and actions=[...] (1–32 items, same fields as a single action, coordinates from the latest screenshot). Never send several computer calls in one turn for that chain; the batch runs sequentially and returns one fresh screenshot at the end.",
-            "For action=zoom pass the region in the latest full screenshot pixels as x, y, w, h; coordinates in the returned zoomed image then refer to that zoomed image, and action=screenshot returns the full screen again.",
+            "Before acting on a new screen, call action=screenshot (or action=screenshot with app for just that app's window on macOS/Windows/Linux; Android crops the target package window when bounds are available, else full display). After a pixel action, inspect the fresh screenshot the tool returns; use action=zoom when a target is small.",
+            "For a deterministic chain with no observation between steps (click a field, type, press return), send ONE computer call with action=\"batch\" and actions=[...] (1–32 items, same fields as a single action, coordinates from the latest screenshot). Never send several computer calls in one turn for that chain; the batch runs sequentially and returns one fresh screenshot at the end (an invoke/select/type/key/wait-only batch returns a refreshed tree instead; observe=\"ax\" or \"screenshot\" overrides).",
+            "For action=zoom pass the region in the latest screenshot pixels as x, y, w, h; coordinates in the returned zoomed image then refer to that zoomed image, and action=screenshot returns a fresh frame again.",
             "If the user denies access to an app, or a sensitive prompt (password, payment, 2FA, system permission dialog) appears, stop and ask the user instead of trying to bypass it.",
         ],
     )
@@ -354,7 +544,7 @@ mod tests {
         let error = parse_action(&json!({"action": "batch", "actions": too_many})).unwrap_err();
         assert!(error.to_string().contains("at most 32"), "{error}");
 
-        for forbidden in ["screenshot", "zoom", "batch", "dance"] {
+        for forbidden in ["screenshot", "zoom", "tree", "batch", "dance"] {
             let error = parse_action(&json!({
                 "action": "batch",
                 "actions": [
@@ -376,6 +566,95 @@ mod tests {
     }
 
     #[test]
+    fn accessibility_actions_and_app_window_parse_to_helper_commands() {
+        let schema = computer_schema();
+        let enum_values = schema["properties"]["action"]["enum"].as_array().unwrap();
+        assert!(enum_values.iter().any(|v| v == "tree"));
+        assert!(enum_values.iter().any(|v| v == "invoke"));
+        assert!(schema["properties"].get("app").is_some());
+        assert!(schema["properties"].get("id").is_some());
+
+        let (action, request) = parse_action(&json!({
+            "action": "tree", "app": "Calculator", "maxElements": 120, "maxDepth": 8
+        }))
+        .unwrap();
+        assert_eq!(action, "tree");
+        assert_eq!(request["command"], "tree");
+        assert_eq!(request["app"], "Calculator");
+        assert_eq!(request["maxElements"], 120);
+        assert_eq!(request["maxDepth"], 8);
+
+        let (_, request) = parse_action(&json!({
+            "action": "tree", "app": "Calculator", "includeScreenshot": true
+        }))
+        .unwrap();
+        assert_eq!(request["command"], "tree");
+        assert_eq!(request["includeScreenshot"], true);
+        assert!(schema["properties"].get("includeScreenshot").is_some());
+
+        let (action, request) = parse_action(&json!({"action": "invoke", "id": "14"})).unwrap();
+        assert_eq!(action, "invoke");
+        assert_eq!(request, json!({"command": "invoke", "id": "14"}));
+        assert!(parse_action(&json!({"action": "invoke"})).is_err());
+        assert!(parse_action(&json!({"action": "invoke", "id": "  "})).is_err());
+
+        let (action, request) = parse_action(&json!({"action": "select", "id": "44"})).unwrap();
+        assert_eq!(action, "select");
+        assert_eq!(request, json!({"command": "select", "id": "44"}));
+        assert!(parse_action(&json!({"action": "select"})).is_err());
+
+        let (action, request) = parse_action(&json!({
+            "action": "type", "text": "hello", "app": "TextEdit", "input": "system"
+        }))
+        .unwrap();
+        assert_eq!(action, "type");
+        assert_eq!(request["command"], "type");
+        assert_eq!(request["refreshTree"], true);
+        assert_eq!(request["app"], "TextEdit");
+        assert_eq!(request["input"], "system");
+
+        let (_, request) = parse_action(&json!({
+            "action": "key", "key": "cmd+o", "app": "Finder"
+        }))
+        .unwrap();
+        assert_eq!(request["command"], "key");
+        assert_eq!(request["refreshTree"], true);
+        assert_eq!(request["app"], "Finder");
+
+        let (_, request) = parse_action(&json!({
+            "action": "click", "x": 1, "y": 2, "app": "Calculator", "input": "app"
+        }))
+        .unwrap();
+        assert_eq!(request["app"], "Calculator");
+        assert_eq!(request["input"], "app");
+
+        let (_, request) = parse_action(&json!({
+            "action": "screenshot", "app": "com.apple.calculator", "maxWidth": 900
+        }))
+        .unwrap();
+        assert_eq!(request["command"], "screenshot");
+        assert_eq!(request["app"], "com.apple.calculator");
+        assert_eq!(request["maxWidth"], 900);
+
+        let (_, request) = parse_action(&json!({
+            "action": "batch",
+            "actions": [
+                {"action": "invoke", "id": "4"},
+                {"action": "invoke", "id": "5"}
+            ]
+        }))
+        .unwrap();
+        assert_eq!(
+            request["actions"][0],
+            json!({"command": "invoke", "id": "4"})
+        );
+        assert_eq!(
+            request["actions"][1],
+            json!({"command": "invoke", "id": "5"})
+        );
+    }
+
+    #[test]
     fn post_action_refresh_waits_for_new_frame_except_explicit_wait() {
         let click = post_action_screenshot_request("click");
         assert_eq!(click["command"], "screenshot");
@@ -387,5 +666,75 @@ mod tests {
         let waited = post_action_screenshot_request("wait");
         assert_eq!(waited["command"], "screenshot");
         assert!(waited.get("waitForNewFrameMs").is_none());
+        assert_eq!(click["followApp"], true);
+        assert_eq!(waited["followApp"], true);
+    }
+
+    #[test]
+    fn batch_observation_defaults_to_ax_for_invoke_only_and_screenshot_for_pixels() {
+        let (_, ax_batch) = parse_action(&json!({
+            "action": "batch",
+            "actions": [{"action": "invoke", "id": "1"}, {"action": "invoke", "id": "2"}]
+        }))
+        .unwrap();
+        assert_eq!(ax_batch["observe"], "auto");
+        assert_eq!(ax_batch["refreshTree"], true);
+
+        let (_, pixel_batch) = parse_action(&json!({
+            "action": "batch",
+            "actions": [{"action": "click", "x": 1, "y": 2}]
+        }))
+        .unwrap();
+        assert_eq!(pixel_batch["observe"], "auto");
+        assert_eq!(pixel_batch["refreshTree"], false);
+
+        let (_, text_batch) = parse_action(&json!({
+            "action": "batch",
+            "actions": [
+                {"action": "select", "id": "4"},
+                {"action": "key", "key": "cmd+o", "app": "Finder"}
+            ]
+        }))
+        .unwrap();
+        assert_eq!(text_batch["observe"], "auto");
+        assert_eq!(text_batch["refreshTree"], true);
+        assert_eq!(text_batch["actions"][0]["command"], "select");
+        assert_eq!(text_batch["actions"][1]["command"], "key");
+        assert_eq!(text_batch["actions"][1]["app"], "Finder");
+
+        let (_, force_ax) = parse_action(&json!({
+            "action": "batch",
+            "observe": "ax",
+            "actions": [{"action": "click", "x": 1, "y": 2}]
+        }))
+        .unwrap();
+        assert_eq!(force_ax["observe"], "ax");
+        assert_eq!(force_ax["refreshTree"], true);
+
+        let (_, force_shot) = parse_action(&json!({
+            "action": "batch",
+            "observe": "screenshot",
+            "actions": [{"action": "invoke", "id": "1"}]
+        }))
+        .unwrap();
+        assert_eq!(force_shot["observe"], "screenshot");
+        assert_eq!(force_shot["refreshTree"], false);
+
+        let error = parse_action(&json!({
+            "action": "batch",
+            "observe": "both",
+            "actions": [{"action": "invoke", "id": "1"}]
+        }))
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("observe"), "{error}");
+        assert!(schema_has_observe());
+    }
+
+    fn schema_has_observe() -> bool {
+        let schema = computer_schema();
+        schema["properties"]["observe"]["enum"]
+            .as_array()
+            .is_some_and(|values| values.iter().any(|v| v == "auto"))
     }
 }

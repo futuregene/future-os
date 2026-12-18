@@ -2,7 +2,7 @@ import type { FutureBalanceStatus, FutureSessionStatus } from "../../components/
 import type { UpdateStatus } from "../../components/layout/hooks/useUpdateChecker";
 import type { AgentModelOption } from "../../integrations/agent/agentClient";
 import type { AppSettings } from "../../integrations/storage/appSettings";
-import type { PanelsSetupView } from "./PanelsPage";
+import type { AppsSetupView } from "./AppsPage";
 import type { SettingsEntry } from "./settingsIndex";
 import { Boxes, FlaskConical, HardDrive, Info, Keyboard, MessageSquareText, Palette, PanelsTopLeft, Puzzle, RefreshCw, RotateCcw, ShieldCheck, Sparkles, UserRound, UserRoundGroup } from "lucide-react";
 import { useEffect, useState } from "react";
@@ -14,11 +14,11 @@ import { cn } from "../../lib/cn";
 import { AboutPage } from "./AboutPage";
 import { AccountPage } from "./AccountPage";
 import { AppearancePage } from "./AppearancePage";
+import { AppsPage } from "./AppsPage";
 import { CommunityEditionSection } from "./CommunityEditionSection";
 import { EnvironmentPage } from "./EnvironmentPage";
 import { FusionSettingsPage } from "./FusionSettingsPage";
 import { ModelsPage } from "./ModelsPage";
-import { PanelsPage } from "./PanelsPage";
 import { PermissionPage } from "./PermissionPage";
 import { ProvidersPage } from "./ProvidersPage";
 import { ReplyPage } from "./ReplyPage";
@@ -30,7 +30,7 @@ import { StoragePage } from "./StoragePage";
 import { useUnsavedGuardHost } from "./unsavedGuard";
 import { UpdatePage } from "./UpdatePage";
 
-export type SettingsTab = "appearance" | "shortcuts" | "permission" | "reply" | "storage" | "providers" | "models" | "fusion" | "skills" | "panels" | "account" | "update" | "about" | "reset" | "environment";
+export type SettingsTab = "appearance" | "shortcuts" | "permission" | "reply" | "storage" | "providers" | "models" | "fusion" | "skills" | "apps" | "account" | "update" | "about" | "reset" | "environment";
 
 // `devOnly` items are only shown on non-release builds.
 const NAV_GROUPS = [
@@ -54,7 +54,7 @@ const NAV_GROUPS = [
       { icon: Boxes, labelKey: "dialog.tabs.providers", value: "providers" as const },
       { icon: Sparkles, labelKey: "dialog.tabs.models", value: "models" as const },
       { icon: Puzzle, labelKey: "dialog.tabs.skills", value: "skills" as const },
-      { icon: PanelsTopLeft, labelKey: "dialog.tabs.panels", value: "panels" as const },
+      { icon: PanelsTopLeft, labelKey: "dialog.tabs.apps", value: "apps" as const },
       { icon: UserRoundGroup, labelKey: "dialog.tabs.fusion", value: "fusion" as const },
     ],
     labelKey: "dialog.nav.models",
@@ -86,7 +86,7 @@ const TAB_TITLE_KEYS: Record<SettingsTab, string> = {
   fusion: "dialog.tabs.fusion",
   providers: "dialog.tabs.providers",
   skills: "dialog.tabs.skills",
-  panels: "dialog.tabs.panels",
+  apps: "dialog.tabs.apps",
   environment: "dialog.tabs.environment",
   reset: "dialog.tabs.reset",
   account: "dialog.tabs.account",
@@ -119,7 +119,7 @@ export function SettingsDialog({
   onChangeSettings,
   onClose,
   onProvidersChanged,
-  panelsSetup,
+  appsSetup,
   onUpdateSeen,
   open,
 }: {
@@ -146,8 +146,8 @@ export function SettingsDialog({
   onClose: () => void;
   /** Refresh the available model list after a provider mutation. */
   onProvidersChanged?: () => void;
-  /** The panels switch's server side: runtime, skill and starter panels. */
-  panelsSetup?: PanelsSetupView;
+  /** The apps switch's server side: runtime, skill and starter apps. */
+  appsSetup?: AppsSetupView;
   /** Called when the user navigates to the "Check for updates" tab. */
   onUpdateSeen?: () => void;
   open: boolean;
@@ -363,12 +363,12 @@ export function SettingsDialog({
                   />
                 )
               : null}
-            {tab === "panels"
+            {tab === "apps"
               ? (
-                  <PanelsPage
-                    enabled={appSettings.panelsEnabled}
-                    onToggle={value => onChangeSettings({ panelsEnabled: value })}
-                    setup={panelsSetup}
+                  <AppsPage
+                    enabled={appSettings.appsEnabled}
+                    onToggle={value => onChangeSettings({ appsEnabled: value })}
+                    setup={appsSetup}
                   />
                 )
               : null}

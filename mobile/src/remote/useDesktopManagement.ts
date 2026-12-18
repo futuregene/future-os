@@ -8,6 +8,12 @@ import type {
   RemoteTaskRun,
 } from "./taskTypes";
 import type {
+  RemoteAppBundle,
+  RemoteAppHttpRequest,
+  RemoteAppHttpResponse,
+  RemoteAppSnapshot,
+} from "./appTypes";
+import type {
   AvailableSkill,
   BuiltinProviderUpdate,
   CustomProviderUpsert,
@@ -161,5 +167,39 @@ export function useDesktopManagement(clientRef: RefObject<RemoteClient | null>) 
     runTask: (taskId: string) => request<RemoteTaskDetail>({ type: "run_task", taskId }, true),
     listTaskRuns: async (taskId: string, limit = 20) =>
       (await request<{ runs: RemoteTaskRun[] }>({ type: "list_task_runs", taskId, limit })).runs,
+    // Remote apps: the catalogue and the self-contained pages the paired
+    // desktop's app runtime serves over its loopback endpoint. The page's own
+    // API calls come back through `requestAppHttp`.
+    listApps: async () => {
+      const raw = await request<Record<string, unknown> | null>({ type: "list_apps" });
+      if (!raw || typeof raw !== "object") throw new Error("remote apps list was empty");
+      const rows = Array.isArray(raw.apps) ? raw.apps : [];
+      const apps = rows.flatMap((entry): RemoteAppSnapshot["apps"] => {
+        if (typeof entry !== "object" || entry === null) return [];
+        const row = entry as Record<string, unknown>;
+        if (typeof row.id !== "string" || !row.id) return [];
+        return [{
+          id: row.id,
+          title: typeof row.title === "string" && row.title ? row.title : row.id,
+          description: typeof row.description === "string" ? row.description : null,
+          icon: typeof row.icon === "string" ? row.icon : null,
+          hasBackend: row.hasBackend === true,
+          pinned: row.pinned === true,
+          status: row.status === "ok" || row.status === "invalid" || row.status === "backendError" ? row.status : "ok",
+          error: typeof row.error === "string" ? row.error : null,
+          lastOpened: typeof row.lastOpened === "number" ? row.lastOpened : null,
+          draft: row.draft === true,
+        }];
+      });
+      return {
+        apps,
+        serverRunning: raw.serverRunning === true,
+        error: typeof raw.error === "string" ? raw.error : null,
+      };
+    },
+    openApp: (appId: string, theme: "dark" | "light") =>
+      request<RemoteAppBundle>({ type: "open_app", appId, appTheme: theme }),
+    requestAppHttp: (appId: string, appToken: string, appRequest: RemoteAppHttpRequest) =>
+      request<RemoteAppHttpResponse>({ type: "app_http", appId, appToken, appRequest: { ...appRequest } }),
   }), [clientRef, invalidateSkills, request, skillCache]);
 }

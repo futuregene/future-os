@@ -232,7 +232,7 @@
       "reply": "回复",
       "storage": "存储",
       "skills": "技能",
-      "panels": "应用",
+      "apps": "应用",
       "computerUse": "电脑操作"
     },
     "search": "搜索设置",
@@ -525,7 +525,7 @@
     "description": "选择左上角导航栏显示哪些功能入口，并调整它们的顺序。新对话始终显示并保持在第一位。",
     "fixed": "固定",
     "fixedDescription": "始终显示并保持在第一位",
-    "panelsRequires": "需先在「本地应用」设置中开启应用功能",
+    "appsRequires": "需先在「本地应用」设置中开启应用功能",
     "visible": "显示{{name}}",
     "moveUp": "上移{{name}}",
     "moveDown": "下移{{name}}"
@@ -533,7 +533,7 @@
   "alerts": {
     "section": "提示"
   },
-  "panels": {
+  "apps": {
     "title": "本地应用",
     "description": "应用是 FutureOS 里的本地小工具：把常看的信息放在一页，从左侧栏一点就能打开，也能让 Agent 帮你做新的。开启后自带四个应用：系统资源、Token 消耗、扫雷、常用小工具。",
     "statusTitle": "应用状态",

@@ -37,7 +37,7 @@ const mockRemote = {
   },
   presence: null as { control?: "active" | "standby"; holder?: { name?: string } | null } | null,
   takeControl: jest.fn(async () => {}),
-  capabilities: new Set(["desktop_settings_v1", "skill_management_v1", "tasks_v1"]),
+  capabilities: new Set(["desktop_settings_v1", "skill_management_v1", "tasks_v1", "apps_v1"]),
   desktopSettingsRevision: 0,
   skillsRevision: 0,
   approvalTier: "manual",
@@ -64,6 +64,9 @@ const mockRemote = {
   listAvailableSkills: jest.fn(async () => [{ id: "skill", name: "Skill", description: "", latestVersion: "1.2.0" }, { id: "new", name: "New", description: "", latestVersion: "1.0" }]),
   installSkill: jest.fn(async () => {}),
   uninstallSkill: jest.fn(async () => true),
+  listApps: jest.fn(async () => ({ apps: [], serverRunning: true })),
+  openApp: jest.fn(async (appId: string) => ({ appId, title: appId, token: "t", html: "<html></html>" })),
+  requestAppHttp: jest.fn(async () => ({ status: 200, headers: {}, body: "" })),
 };
 jest.mock("../../../remote/RemoteContext", () => ({ useRemoteControls: () => mockRemote }));
 // The phone's own id: minted at pairing and kept in the system keychain, so a
@@ -138,7 +141,7 @@ beforeEach(async () => {
   mockRemote.sandboxCode = undefined;
   mockRemote.presence = null;
   mockRemote.takeControl = jest.fn(async () => {});
-  mockRemote.capabilities = new Set(["desktop_settings_v1", "skill_management_v1", "tasks_v1"]);
+  mockRemote.capabilities = new Set(["desktop_settings_v1", "skill_management_v1", "tasks_v1", "apps_v1"]);
   tasksPageProps = null;
   mockRemote.desktopSettingsRevision = 0;
   mockRemote.skillsRevision = 0;

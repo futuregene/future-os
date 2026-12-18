@@ -232,7 +232,7 @@
       "reply": "Replies",
       "storage": "Storage",
       "skills": "Skills",
-      "panels": "Apps",
+      "apps": "Apps",
       "computerUse": "Computer Use"
     },
     "search": "Search settings",
@@ -528,7 +528,7 @@
     "description": "Choose which feature entries appear in the top-left navigation and in what order. New Chat always stays visible in the first position.",
     "fixed": "Fixed",
     "fixedDescription": "Always visible and kept in the first position",
-    "panelsRequires": "Shown only while Local apps are enabled in Settings",
+    "appsRequires": "Shown only while Local apps are enabled in Settings",
     "visible": "Show {{name}}",
     "moveUp": "Move {{name}} up",
     "moveDown": "Move {{name}} down"
@@ -536,7 +536,7 @@
   "alerts": {
     "section": "Alerts"
   },
-  "panels": {
+  "apps": {
     "title": "Local apps",
     "description": "Apps are local tools in FutureOS: keep the information you check often on one page and open it from the left rail, or ask the agent to build a new one. Turning this on includes four ready-made apps: System resources, Token usage, Minesweeper and Daily toolkit.",
     "statusTitle": "Apps status",
