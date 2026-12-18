@@ -158,8 +158,14 @@ pub struct ServerSession {
     /// True once a caller explicitly selected this session's tool list via
     /// `set_tools` / `disable_tools`. Default-tool sessions follow the global
     /// Computer Use gate on every run; custom lists are left alone except that
-    /// the `computer` tool is still stripped whenever the gate is off.
+    /// the `computer` and `view_image` tools are still stripped whenever their
+    /// model gate is off.
     pub tools_customized: bool,
+    /// Canonical names selected by `set_tools` / `disable_tools`. Kept apart
+    /// from the live loop's currently gated tool list so a temporary model gate
+    /// (for example a text-only model hiding `view_image`) cannot erase the
+    /// user's selection for the next run.
+    pub custom_tool_names: Option<Vec<String>>,
     /// Session-local persistent JS runtime for `computer_run_code`.
     pub cua_program: Arc<crate::computer_use::program::ProgramSession>,
     /// Whole-prompt replacement for this session (empty = use the built-in
@@ -484,6 +490,7 @@ impl ServerSession {
             no_context_files: false,
             choice_cards: false,
             tools_customized: false,
+            custom_tool_names: None,
             cua_program: Default::default(),
             custom_system_prompt: String::new(),
             append_system_prompt: String::new(),
@@ -1419,18 +1426,26 @@ impl ServerSession {
             .into_iter()
             .filter(|t| tool_names.contains(&t.def.function.name))
             .collect();
+        self.custom_tool_names = Some(
+            selected
+                .iter()
+                .map(|tool| tool.def.function.name.clone())
+                .collect(),
+        );
         self.agent_loop.try_write().unwrap().tools = selected;
     }
 
     pub fn disable_tools(&mut self) {
         self.approval_gate.invalidate();
         self.tools_customized = true;
+        self.custom_tool_names = Some(Vec::new());
         self.agent_loop.try_write().unwrap().tools = vec![];
     }
 
     pub fn disable_builtin_tools(&mut self) {
         self.approval_gate.invalidate();
         self.tools_customized = true;
+        self.custom_tool_names = Some(Vec::new());
         self.agent_loop.try_write().unwrap().tools = vec![];
     }
 

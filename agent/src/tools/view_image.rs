@@ -135,9 +135,10 @@ fn view_image_handler(args: Value) -> Pin<Box<dyn Future<Output = Result<String>
                     "Cannot view image {path_text}: unsupported image, invalid crop, or too large"
                 )
             })?;
+            let (width, height) = image.crop.unwrap_or((image.width, image.height));
             let caption = format!(
                 "{path_text} (crop x={}, y={}, width={}, height={} of {}x{})",
-                crop.x, crop.y, crop.width, crop.height, image.width, image.height
+                crop.x, crop.y, width, height, image.width, image.height
             );
             (image.data_url, caption)
         } else {
@@ -284,6 +285,29 @@ mod tests {
             .unwrap();
         let decoded = image::load_from_memory(&bytes).unwrap();
         assert_eq!((decoded.width(), decoded.height()), (10, 8));
+    }
+
+    #[tokio::test]
+    async fn clamped_crop_reports_the_actual_region() {
+        let (dir, path) = png_fixture("clamped-crop", 40, 30);
+        let slot = Arc::new(ImageSlot::default());
+        let (result, slot) = run_tool(
+            &dir,
+            json!({
+                "path": path.to_string_lossy(),
+                "crop": {"x": 35, "y": 25, "width": 20, "height": 20}
+            }),
+            slot,
+        )
+        .await;
+        let text = result.unwrap();
+        assert!(
+            text.contains("crop x=35, y=25, width=5, height=5 of 40x30"),
+            "{text}"
+        );
+        let viewed = slot.matching(&["call-1".to_string()]);
+        assert_eq!(viewed.len(), 1);
+        assert!(viewed[0].caption.contains("width=5, height=5 of 40x30"));
     }
 
     #[tokio::test]
