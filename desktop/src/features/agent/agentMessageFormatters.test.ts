@@ -77,6 +77,23 @@ describe("classifyAgentError", () => {
       .toBe("agent:failure.upstreamDisconnected");
   });
 
+  it("names the upstream provider when the gateway reports it unreachable", () => {
+    const raw = "LLM API request failed (HTTP 502): Failed to reach the upstream model provider. Retry may succeed.";
+    expect(classifyAgentError(raw)).toEqual({
+      key: "agent:failure.upstreamUnavailable",
+      params: { status: "502" },
+    });
+    expect(buildAgentFailureTitle(raw)).toBe("Upstream model service is temporarily unavailable");
+    expect(friendlyAgentError(raw)).toContain("HTTP 502");
+    expect(friendlyAgentError(raw)).toContain("not the problem");
+  });
+
+  it("tells the user how long an idle timeout waited", () => {
+    const raw = "[RESPONSE_TIMEOUT] idle_timeout: no reasoning or text for 300 seconds; kind=content_idle";
+    expect(buildAgentFailureTitle(raw)).toBe("Model service stopped responding");
+    expect(friendlyAgentError(raw)).toContain("300 seconds");
+  });
+
   it("maps malformed or incomplete model responses to model guidance", () => {
     expect(classifyAgentError("[MODEL_RESPONSE_ERROR] malformed frame").key)
       .toBe("agent:failure.modelResponseError");
