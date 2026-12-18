@@ -6,6 +6,7 @@
 //! image, and the tool result never echoes a second coordinate system.
 
 use super::make_tool;
+use crate::computer_use::program::ProgramSession;
 use crate::computer_use::{self, ObservationSlot};
 use crate::types::AgentTool;
 use anyhow::{anyhow, Result};
@@ -16,6 +17,7 @@ use std::sync::Arc;
 
 tokio::task_local! {
     static OBSERVATION_SLOT: Arc<ObservationSlot>;
+    static PROGRAM_SESSION: Arc<ProgramSession>;
 }
 
 /// Run a computer tool invocation with the current run's observation slot.
@@ -26,6 +28,20 @@ where
     F: Future,
 {
     OBSERVATION_SLOT.scope(slot, future).await
+}
+
+/// Bind both the run observation slot and the session's persistent program.
+pub async fn with_computer_context<F>(
+    slot: Arc<ObservationSlot>,
+    program: Arc<ProgramSession>,
+    future: F,
+) -> F::Output
+where
+    F: Future,
+{
+    OBSERVATION_SLOT
+        .scope(slot, PROGRAM_SESSION.scope(program, future))
+        .await
 }
 
 fn store_observations(caption: String, image_data_urls: Vec<String>) {
@@ -117,7 +133,7 @@ pub fn computer_run_code_schema() -> Value {
         "properties": {
             "code": {
                 "type": "string",
-                "description": "JavaScript body executed inside an async function (top-level `await` and `return` are allowed). State does not persist between calls: each call starts with a fresh JS context and the helper's latest state. Use the global `cua` facade (for example `await cua.tree({ app: \"Calculator\" })`, `await cua.click({ x, y, app })`, `await cua.type(\"text\")`, `await cua.batch([...])`, `await cua.screenshot()`) and `inspect(value, ...)` to emit text or attach screenshot objects (at most 4 images per call). No Node/DOM/timers; use `inspect` instead of `console.log`."
+                "description": "JavaScript body executed inside an async function (top-level `await` and `return` are allowed) in a persistent per-session JS context. Top-level const/let/var/function/class bindings, app/window objects and functions survive across calls; an idle context is recycled after 30 minutes without a call; helper element ids still belong to the latest tree, so re-observe before reusing ids. Use the global `cua` facade: tree/screenshot/zoom/click/doubleClick/rightClick/drag/scroll/type/key/wait/invoke/select/setValue/performAction/selectText/listActions/batch/frontmost/call plus DSH-style getCapabilities/getState/listApps/findApps/getApp/listWindows/getWindow/activate/launchApp/show/paste/mouseMove/toggleMouse/sendKeyEvent/getActionSchema. App and window handles carry methods such as getWindows/getAccessibilityTree/getScreenshot/invoke/setValue/click/typeText/pressKey/activate/show. `inspect(...)` emits text and attaches screenshot objects (max 4 images per call). Timers (setTimeout/setInterval/queueMicrotask), console.*, process.platform/arch/pid/cwd and require(\"fs\"|\"path\"|\"os\") are available; timers may not let one call exceed 30s. No browser DOM."
             }
         },
         "required": ["code"]
@@ -137,7 +153,10 @@ fn computer_run_code_handler(args: Value) -> Pin<Box<dyn Future<Output = Result<
         if code.trim().is_empty() {
             return Err(anyhow!("`code` must not be empty"));
         }
-        let result = tokio::task::spawn_blocking(move || computer_use::program::run(&code))
+        let program = PROGRAM_SESSION
+            .try_with(Clone::clone)
+            .unwrap_or_else(|_| Arc::new(ProgramSession::default()));
+        let result = tokio::task::spawn_blocking(move || program.run(&code))
             .await
             .map_err(|error| anyhow!("computer_run_code task failed: {error}"))?
             .map_err(|error| anyhow!("computer_run_code failed: {error}"))?;
@@ -156,13 +175,14 @@ fn computer_run_code_handler(args: Value) -> Pin<Box<dyn Future<Output = Result<
 pub fn computer_run_code_tool() -> AgentTool {
     make_tool(
         computer_use::RUN_CODE_TOOL_NAME,
-        "Run a one-shot JavaScript program that controls desktop apps through the `cua` helper facade. Use it for loops, conditionals, repeated actions, or multiple observations inside ONE model turn (a single action or deterministic chain is usually simpler with `computer`). The script runs inside an async function with top-level await/return; each call starts fresh, so JS state and element ids do not persist across calls. `cua` exposes tree/screenshot/zoom/click/doubleClick/rightClick/drag/scroll/type/key/wait/invoke/select/setValue/performAction/selectText/listActions/batch/frontmost/call. `inspect(...)` writes text into the tool result and attaches screenshot objects as images (max 4 per call); a returned screenshot object attaches too. No Node/DOM/timers; use inspect instead of console.log. Actions report dispatch, not verified completion: inspect the returned tree or screenshot before deciding the next step.",
+        "Run a JavaScript program in a persistent per-session context that controls desktop apps through the `cua` facade. Use it for loops, conditionals, repeated actions, multi-observation scripts, or app/window handle workflows that would otherwise take several model turns (a single action or deterministic chain is usually simpler with `computer`). Top-level await/return are allowed and top-level bindings, app/window objects and functions persist across calls in the same session; an idle worker is recycled after 30 minutes without a call. `cua` exposes tree/screenshot/zoom/click/doubleClick/rightClick/drag/scroll/type/key/wait/invoke/select/setValue/performAction/selectText/listActions/batch/frontmost/call plus getCapabilities/getState/listApps/findApps/getApp/listWindows/getWindow/activate/launchApp/show/paste/mouseMove/toggleMouse/sendKeyEvent/getActionSchema; app/window handles carry getWindows/getAccessibilityTree/getScreenshot/invoke/setValue/click/typeText/pressKey/activate/show. Timers, console.*, process info and require(fs/path/os) are available. `inspect(...)` writes text into the tool result and attaches screenshot objects as images (max 4 per call); a returned screenshot object attaches too. Helper element ids belong to the latest tree and do not survive a refreshed UI — re-observe before reusing them. Actions report dispatch, not verified completion: inspect the returned tree or screenshot before deciding the next step.",
         computer_run_code_schema(),
         computer_run_code_handler,
         vec![
             "Use `computer_run_code` when the next steps depend on each other in a loop or condition, or when you need several observations in one turn. Use the ordinary `computer` tool for a single action or a deterministic no-observation chain via action=\"batch\".",
-            "Each call is a fresh async JavaScript function: `await cua.tree(...)`, `await cua.invoke(...)`, etc. all call the helper immediately. Variables and element ids do not persist between calls; observe again when you need a new snapshot.",
-            "Prefer accessibility text inside scripts: `const tree = await cua.tree({ app: \"...\" });` and inspect filtered lines. Call `await cua.screenshot()` or `cua.zoom(...)` only when layout/pixels matter, then `inspect(shot)` so the screenshot attaches to the next request (at most 4 images per call). Use `cua.batch([...], { observe: \"auto\"|\"ax\"|\"screenshot\" })` for deterministic sub-chains; action items use the same names as `computer` batch actions.",
+            "The JS context is persistent per session: top-level bindings, functions and app/window objects (`const calc = await cua.getApp(\"Calculator\")`) stay available in later calls. An idle worker is recycled after 30 minutes without a call, so the next call starts with a fresh JS context; write important state to a file if you may resume much later. Element ids belong to the latest helper tree; observe again (`cua.tree`) after the UI changes before reusing an id.",
+            "Prefer accessibility text inside scripts: `const tree = await cua.tree({ app: \"...\" });` and inspect filtered lines. Use app/window handles (`getApp`, `getWindows`, `getWindow`) to keep a target and call `getAccessibilityTree`/`invoke`/`setValue`/`typeText` on it; `cua.listWindows`/`getWindow(id)` can capture/act on a specific window. Call `await cua.screenshot()` or `cua.zoom(...)` only when layout/pixels matter, then `inspect(shot)` so the screenshot attaches to the next request (at most 4 images per call). Use `cua.batch([...], { observe: \"auto\"|\"ax\"|\"screenshot\" })` for deterministic sub-chains; action items use the same names as `computer` batch actions.",
+            "Runtime amenities: `setTimeout`/`setInterval`/`clearTimeout`/`clearInterval`/`queueMicrotask`/`setImmediate` + top-level await, `console.log/info/warn/error/debug`, `process.platform/arch/pid/version/cwd()`, and `require(\"fs\"|\"path\"|\"os\")` (readFileSync/writeFileSync/existsSync/readdirSync/mkdirSync; join/basename/dirname/extname/sep; homedir/tmpdir/platform). Timers may not let a call exceed 30s; there is no browser DOM (`window`/`self`/`global` alias globalThis). Use `cua.getCapabilities()`/`cua.getState()` for capability and lock state and `cua.getActionSchema()` for the facade API.",
             "Helper errors throw JavaScript Errors (for example `[stale_element]`); catch them to retry or inspect the message, and after an uncaught error re-observe before acting. Verify outcomes from the returned tree/screenshot instead of assuming a successful dispatch completed the change.",
             "The same permission, disruption-order and app-consent rules apply as the `computer` tool: prefer background accessibility actions, keep the target app frontmost for per-app consent, and stop for passwords, payments, 2FA and system dialogs.",
         ],

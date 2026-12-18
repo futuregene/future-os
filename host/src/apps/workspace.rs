@@ -18,6 +18,9 @@ pub const WORKSPACE_DESCRIPTION: &str = "FutureOS 应用";
 pub const WORKSPACE_NAME: &str = "应用";
 const AGENTS_MD: &str = include_str!("workspace_agents.md");
 const SHARED_README: &str = include_str!("workspace_shared_readme.md");
+const SHARED_RENDER_BUDGET_JS: &str = include_str!("workspace_render_budget.js");
+const SHARED_CHUNKED_RESPONSE_TS: &str = include_str!("workspace_chunked_response.ts");
+const SHARED_CHUNKED_FETCH_JS: &str = include_str!("workspace_chunked_fetch.js");
 
 fn write_if_missing(path: &Path, contents: &str) -> Result<(), String> {
     if path.is_file() {
@@ -41,6 +44,18 @@ pub fn prepare_root(root: &Path) -> Result<bool, String> {
     std::fs::create_dir_all(root).map_err(|error| format!("{}: {error}", root.display()))?;
     write_if_missing(&root.join("AGENTS.md"), AGENTS_MD)?;
     write_if_missing(&root.join("shared").join("README.md"), SHARED_README)?;
+    write_if_missing(
+        &root.join("shared").join("render-budget.js"),
+        SHARED_RENDER_BUDGET_JS,
+    )?;
+    write_if_missing(
+        &root.join("shared").join("chunked-response.ts"),
+        SHARED_CHUNKED_RESPONSE_TS,
+    )?;
+    write_if_missing(
+        &root.join("shared").join("chunked-fetch.js"),
+        SHARED_CHUNKED_FETCH_JS,
+    )?;
     git::ensure_repo(root)
 }
 
@@ -163,6 +178,9 @@ mod tests {
         let root = manifest::root();
         assert!(root.join("AGENTS.md").is_file());
         assert!(root.join("shared").join("README.md").is_file());
+        assert!(root.join("shared").join("render-budget.js").is_file());
+        assert!(root.join("shared").join("chunked-response.ts").is_file());
+        assert!(root.join("shared").join("chunked-fetch.js").is_file());
         assert!(root.join(".git").exists(), "one root Git repository");
         assert!(!root.join("first-app").join(".git").exists());
         assert!(!root.join("second-app").join(".git").exists());
@@ -174,6 +192,9 @@ mod tests {
         let tracked = String::from_utf8_lossy(&output.stdout);
         assert!(tracked.contains("AGENTS.md"), "{tracked}");
         assert!(tracked.contains("shared/README.md"), "{tracked}");
+        assert!(tracked.contains("shared/render-budget.js"), "{tracked}");
+        assert!(tracked.contains("shared/chunked-response.ts"), "{tracked}");
+        assert!(tracked.contains("shared/chunked-fetch.js"), "{tracked}");
         assert!(tracked.contains("first-app/app.json"), "{tracked}");
         assert!(tracked.contains("second-app/app.json"), "{tracked}");
     }

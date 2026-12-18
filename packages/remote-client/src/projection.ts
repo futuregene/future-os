@@ -368,12 +368,23 @@ function mergeAssistantItems(
 ): Extract<TimelineItem, { kind: "message" }> {
   const headSegments = head.segments
     ?? (head.text ? [{ id: `${head.id}:text`, kind: "text" as const, text: head.text }] : []);
-  const segments = head.segments || live.segments
-    ? mergeTimelineSegments(headSegments, live.segments ?? [])
-    : [];
+  const liveSegments = live.segments
+    ?? (live.text ? [{ id: `${live.id}:text`, kind: "text" as const, text: live.text }] : []);
+  const folded = head.historyFold !== undefined;
+  const segments = folded
+    ? mergeFoldedAssistantSegments(head, headSegments, liveSegments)
+    : head.segments || live.segments
+      ? mergeTimelineSegments(headSegments, live.segments ?? [])
+      : [];
+  const text = folded && segments.length > 0
+    ? segments
+        .filter(segment => segment.kind === "text")
+        .map(segment => (segment.kind === "text" ? segment.text : ""))
+        .join("\n\n")
+    : mergeReplyText(head.text, live.text);
   return {
     ...head,
-    text: mergeReplyText(head.text, live.text),
+    text,
     ...(segments.length > 0 ? { segments } : {}),
     ...(live.streaming !== undefined ? { streaming: live.streaming } : {}),
     ...(live.startedAt !== undefined ? { startedAt: live.startedAt } : {}),
@@ -386,6 +397,46 @@ function mergeAssistantItems(
     ...(live.truncated ? { truncated: true } : {}),
     ...(live.error !== undefined ? { error: live.error } : {}),
   };
+}
+
+/**
+ * Merge a folded first-paint reply's head with the replayed run tail.
+ *
+ * Folded history carries only the run's last answer text, while the replay tail
+ * carries the chronological steps that produced it — including that same answer
+ * again at the end. Treating the head as a prefix would put the answer above
+ * the earlier steps and repeat it below them; match it to its live text slice
+ * and let the replay order stand instead.
+ */
+function mergeFoldedAssistantSegments(
+  head: Extract<TimelineItem, { kind: "message" }>,
+  headSegments: readonly TimelineSegment[],
+  liveSegments: readonly TimelineSegment[],
+): TimelineSegment[] {
+  if (liveSegments.length === 0) return mergeTimelineSegments(headSegments, liveSegments);
+  const headText = [...headSegments].reverse().find(
+    (segment): segment is Extract<TimelineSegment, { kind: "text" }> => segment.kind === "text",
+  )?.text ?? head.text;
+  if (!headText) return mergeTimelineSegments(headSegments, liveSegments);
+  let matchIndex = -1;
+  let bestOverlap = 0;
+  for (let index = 0; index < liveSegments.length; index += 1) {
+    const segment = liveSegments[index];
+    if (segment?.kind !== "text" || !segment.text) continue;
+    const overlap = Math.max(overlapLength(headText, segment.text), overlapLength(segment.text, headText));
+    if (overlap > 0 && overlap >= bestOverlap) {
+      bestOverlap = overlap;
+      matchIndex = index;
+    }
+  }
+  if (matchIndex < 0) return mergeTimelineSegments(headSegments, liveSegments);
+  return liveSegments.map((segment, index) => {
+    if (index !== matchIndex || segment.kind !== "text") return segment;
+    const text = overlapLength(headText, segment.text) > 0
+      ? mergeReplyText(headText, segment.text)
+      : mergeReplyText(segment.text, headText);
+    return { ...segment, text };
+  });
 }
 
 function mergeReplyText(head: string, live: string): string {

@@ -1,5 +1,5 @@
 //! Computer Use runtime support: helper discovery, IPC, settings gate and
-//! the one-shot JavaScript program runtime.
+//! the persistent JavaScript program runtime.
 //!
 //! [`AVAILABLE`] gates the product surface: when it is false no helper process
 //! is launched, no socket is opened, and no OS permission is queried. The build

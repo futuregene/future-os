@@ -89,7 +89,10 @@ pub fn ensure_repo(dir: &Path) -> Result<bool, String> {
         std::fs::write(&ignore, GITIGNORE)
             .map_err(|error| format!("{}: {error}", ignore.display()))?;
     }
-    let init = git(dir, &["init", "-q"])?;
+    // The Android/TV dulwich git shim parses `commit` with an argparse that
+    // rejects `-q`, `--allow-empty` and `--` (it accepts no pathspec at all),
+    // so use the flags both it and standard Git understand.
+    let init = git(dir, &["init"])?;
     if !init.status.success() {
         return Err(failure("init", &init));
     }
@@ -97,7 +100,8 @@ pub fn ensure_repo(dir: &Path) -> Result<bool, String> {
     if !add.status.success() {
         return Err(failure("add", &add));
     }
-    let commit = git(dir, &["commit", "-q", "--allow-empty", "-m", "Create app"])?;
+    // `.gitignore` was just created, so there is always something to commit.
+    let commit = git(dir, &["commit", "-m", "Create app"])?;
     if !commit.status.success() {
         return Err(failure("commit", &commit));
     }
@@ -111,20 +115,26 @@ pub fn commit_paths(dir: &Path, paths: &[&str], message: &str) -> Result<bool, S
     if !is_repo(dir) || paths.is_empty() {
         return Ok(false);
     }
-    let mut add_args = vec!["add", "-A", "--"];
+    // Paths on every command are app ids, so the `--` separator is not needed
+    // and is rejected by the TV's dulwich git shim.
+    let mut add_args = vec!["add", "-A"];
     add_args.extend_from_slice(paths);
     let add = git(dir, &add_args)?;
     if !add.status.success() {
         return Err(failure("add", &add));
     }
-    let mut diff_args = vec!["diff", "--cached", "--quiet", "--"];
+    let mut diff_args = vec!["diff", "--cached", "--quiet"];
     diff_args.extend_from_slice(paths);
     let diff = git(dir, &diff_args)?;
     if diff.status.success() {
         return Ok(false);
     }
-    let mut commit_args = vec!["commit", "-q", "-m", message, "--"];
-    commit_args.extend_from_slice(paths);
+    // The dulwich shim's `commit` accepts only `-m`/`--message` (no `-q`, no
+    // pathspec), so commit the index we just staged. This differs from
+    // `commit -- <paths>` only if the caller had other content already staged:
+    // that content joins this commit too. All callers stage and commit one app
+    // right after another, so the index holds only these paths.
+    let commit_args = ["commit", "-m", message];
     let commit = git(dir, &commit_args)?;
     if !commit.status.success() {
         return Err(failure("commit", &commit));
@@ -175,6 +185,76 @@ mod tests {
         let log = git(&dir, &["log", "--format=%s"]).expect("git log");
         let log = String::from_utf8_lossy(&log.stdout);
         assert!(log.lines().any(|line| line == "Update app"), "{log}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The TV's dulwich shim rejects `-q` and `--` as unrecognized arguments
+    /// (its `commit` argparse takes no pathspec either). A strict wrapper on
+    /// PATH proves every workspace Git call avoids them.
+    #[cfg(unix)]
+    #[test]
+    fn works_with_a_git_shim_that_rejects_q_and_double_dash() {
+        if crate::test_support::reexec_test() {
+            return;
+        }
+        use std::os::unix::fs::PermissionsExt;
+
+        let real_git = Command::new("sh")
+            .args(["-c", "command -v git"])
+            .output()
+            .expect("locate real git");
+        assert!(real_git.status.success(), "git must be on PATH");
+        let real_git = String::from_utf8(real_git.stdout)
+            .expect("git path is utf-8")
+            .trim()
+            .to_owned();
+
+        let dir =
+            std::env::temp_dir().join(format!("futureos-app-git-shim-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).expect("make shim dir");
+        let shim = bin.join("git");
+        std::fs::write(
+            &shim,
+            format!(
+                "#!/bin/sh\n\
+                 for arg in \"$@\"; do\n\
+                   case \"$arg\" in\n\
+                     -q|--) echo \"git: error: unrecognized arguments: $arg\" >&2; exit 2;;\n\
+                   esac\n\
+                 done\n\
+                 exec {real_git} \"$@\"\n"
+            ),
+        )
+        .expect("write shim");
+        std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod shim");
+
+        let repo = dir.join("apps");
+        std::fs::create_dir_all(repo.join("demo/data")).expect("make app dir");
+        std::fs::write(repo.join("demo/index.html"), "<h1>one</h1>").expect("write app");
+        std::fs::write(repo.join("demo/data/state.json"), "{}").expect("write data");
+
+        let prev_path = std::env::var("PATH").unwrap_or_default();
+        let path = format!("{}:{prev_path}", bin.display());
+        let _path = crate::test_support::EnvGuard::set("PATH", std::ffi::OsStr::new(&path));
+
+        assert!(ensure_repo(&repo).expect("init through shim"));
+        std::fs::write(repo.join("demo/index.html"), "<h1>two</h1>").expect("edit app");
+        assert!(
+            commit_path(&repo, "demo", "Update app").expect("commit through shim"),
+            "changed app commits"
+        );
+        assert!(
+            !commit_path(&repo, "demo", "Update app").expect("no-op through shim"),
+            "unchanged app is a no-op"
+        );
+
+        let log = git(&repo, &["log", "--format=%s"]).expect("git log");
+        let log = String::from_utf8_lossy(&log.stdout);
+        assert!(log.lines().any(|line| line == "Update app"), "{log}");
+        assert!(log.lines().any(|line| line == "Create app"), "{log}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

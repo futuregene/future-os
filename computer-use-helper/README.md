@@ -63,22 +63,33 @@ One JSON object per line; requests are `{"command": ...}`.
 | `request_permissions` | trigger OS permission prompts where they exist (macOS) |
 | `open_settings` (`pane`: `screen_recording` \| `accessibility`) | open the macOS System Settings pane; other platforms return `opened: "none"` |
 | `frontmost` | `{app, bundleId, pid}` for the frontmost application / foreground package |
-| `screenshot` (`maxWidth` default 1280, optional `app`, internal `followApp`) | JPEG, image width/height, transform back to screen coordinates; with `app` captures that app's main window at native resolution instead of the whole display (macOS window server, Windows `PrintWindow`/screen crop, Linux X11 root crop to window bounds or Wayland full capture; Android crops the active/target package window from `dumpsys window` bounds with full-display fallback); `followApp` keeps a post-action refresh on the active window frame |
-| `zoom` (`x`, `y`, `w`, `h`, `maxWidth`) | enlarged crop of the latest screenshot frame (full screen or per-window); coordinates then refer to the zoomed image |
-| `tree` (`app` optional, `maxElements`, `maxDepth`, `showDiff`) | accessibility tree of the app (frontmost/active window when `app` omitted): macOS AX, Windows UI Automation, Linux AT-SPI (when the accessibility bus is available), Android `uiautomator` hierarchy. Actionable controls and selectable rows get `[id] role ...`, pure layout groups are flattened, and the payload reports `actionableCount`; replaces the current element-id map. `showDiff: true` returns only `+ added` / `- removed` lines (element ids ignored) since the previous comparable tree, or a note when nothing changed |
+| `screenshot` (`maxWidth` default 1280, optional `app`, `windowId`, internal `followApp`) | JPEG, image width/height and `pixelWidth`/`pixelHeight` of the captured frame, transform back to screen coordinates; with `app` or `windowId` captures that window at native resolution instead of the whole display (including background/covered windows: macOS window server, Windows `PrintWindow(PW_RENDERFULLCONTENT)`/screen crop, Linux X11 root crop to window bounds or Wayland full capture; Android crops the active/target package window from `dumpsys window` bounds with full-display fallback) and reports `windowId`/`windowTitle`; `followApp` keeps a post-action refresh on the active window frame |
+| `zoom` (`x`, `y`, `w`, `h`, `maxWidth`, optional `app`, `windowId`) | enlarged crop of the latest screenshot frame (full screen or per-window), keeping the frame's `windowId`/`windowTitle`/`pixelWidth`/`pixelHeight`; coordinates then refer to the zoomed image |
+| `tree` (`app` optional, `windowId` optional, `maxElements`, `maxDepth`, `showDiff`) | accessibility tree of the app (frontmost/active window when `app` omitted; an explicit `windowId` targets that window, including a background window of a multi-window app): macOS AX, Windows UI Automation, Linux AT-SPI (when the accessibility bus is available), Android `uiautomator` hierarchy. Actionable controls and selectable rows get `[id] role ...`, pure layout groups are flattened, and the payload reports `actionableCount`; replaces the current element-id map and records the target window for later directed input. `showDiff: true` returns only `+ added` / `- removed` lines (element ids ignored) since the previous comparable tree, or a note when nothing changed |
 | `invoke` (`id`) | perform the element's default accessibility action in the background (macOS AXPress/AXPick/AXOpen/AXConfirm, Windows Invoke/Toggle/SelectionItem, Linux AT-SPI action, Android tap at the control center); standalone calls refresh and return the tree |
 | `select` (`id`, optional `refresh`) | select a row/cell/list item (macOS AXSelected, Windows SelectionItem.Select, Linux AT-SPI Selection, Android tap); refreshing the tree by default |
 | `set_value` (`id`, `value`) | write a string/number/bool value to a control (macOS AXValue, Windows UI Automation Value/RangeValue, Linux AT-SPI EditableText); refreshing the tree by default |
 | `perform_action` (`id`, `axAction`, optional `argument`) | perform an advertised accessibility action by name (macOS AX action, Windows UIA pattern action invoke/toggle/select/expand/collapse, Linux AT-SPI Action, Android `tap`); refreshing the tree by default |
 | `select_text` (`id`, `text`, optional `prefix`, `suffix`, `selectionType`) | select a literal occurrence (`selectionType: text`, default) or place a collapsed caret (`cursor_before`/`cursor_after`) in a text control (macOS AXSelectedTextRange, Linux AT-SPI Text); refreshing the tree by default |
 | `list_actions` (`id`) | return the accessible action names advertised by an element from the latest tree |
-| `click` / `double_click` / `right_click` (`x`, `y`, optional `app`, `input`, `relative`) | pointer click in latest screenshot pixels, or 0..999 frame thousandths when `relative: true`; app/window-directed by default on macOS and best-effort on Windows/Linux (works in the background without moving the system pointer; automatic foreground fallback), Android foreground (an `app` package is brought to the foreground first); `input: "system"` forces real HID events |
-| `drag` (`x1`, `y1`, `x2`, `y2`, optional `app`, `input`, `relative`) | left-button drag, app/window-directed by default on macOS and best-effort on Windows/Linux; `relative: true` uses 0..999 thousandths |
-| `type` (`text`, optional `app`, `input`, `refreshTree`) | Unicode keyboard text, directed to the target app even when another app is frontmost on macOS and best-effort on Windows/Linux; on Android non-ASCII text uses an installed ADBKeyboard (`ADB_INPUT_TEXT` broadcast with temporary IME switch/restore), then working `cmd clipboard` + paste, then `input text`; `refreshTree` returns the refreshed AX tree |
-| `key` (`key`, e.g. `cmd+s`, optional `app`, `input`, `refreshTree`) | key combination, directed to the target app on macOS and best-effort on Windows/Linux; `refreshTree` returns the refreshed AX tree |
-| `scroll` (`dy`, `dx`, optional `x`, `y`, `app`, `input`, `relative`) | wheel scroll, app/window-directed by default on macOS and best-effort on Windows/Linux; with `relative: true`, `x`/`y` are 0..999 thousandths and both are required |
+| `click` / `double_click` / `right_click` (`x`, `y`, optional `app`, `windowId`, `input`, `relative`, `button`/`mouseButton` = `left`/`right`/`middle`) | pointer click in latest screenshot pixels, or 0..999 frame thousandths when `relative: true`; app/window-directed by default on macOS and best-effort on Windows/Linux (works in the background without moving the system pointer; automatic foreground fallback), Android foreground (an `app` package is brought to the foreground first); `input: "system"` forces real HID events. `right_click` defaults to the right button and the other two to the left; passing `button`/`mouseButton` overrides it (the middle button is supported on Windows, Linux and Android; Android maps it to a tap) |
+| `drag` (`x1`, `y1`, `x2`, `y2`, optional `app`, `windowId`, `input`, `relative`) | left-button drag, app/window-directed by default on macOS and best-effort on Windows/Linux; `relative: true` uses 0..999 thousandths |
+| `type` (`text`, optional `app`, `windowId`, `input`, `refreshTree`) | Unicode keyboard text, directed to the target app even when another app is frontmost on macOS and best-effort on Windows/Linux; on Android non-ASCII text uses an installed ADBKeyboard (`ADB_INPUT_TEXT` broadcast with temporary IME switch/restore), then working `cmd clipboard` + paste, then `input text`; `refreshTree` returns the refreshed AX tree |
+| `key` (`key`, e.g. `cmd+s`, optional `app`, `windowId`, `input`, `refreshTree`) | key combination, directed to the target app on macOS and best-effort on Windows/Linux; `refreshTree` returns the refreshed AX tree |
+| `scroll` (`dy`, `dx`, optional `x`, `y`, `app`, `windowId`, `input`, `relative`) | wheel scroll, app/window-directed by default on macOS and best-effort on Windows/Linux; with `relative: true`, `x`/`y` are 0..999 thousandths and both are required |
 | `wait` (`ms`, max 10000) | sleep |
-| `batch` (`actions: [...]`, optional `refreshTree`) | run 1–32 sequential single actions (click/double_click/right_click/drag/type/key/scroll/wait and `invoke`/`select`) in one request; validation is upfront, total wait capped at 15000 ms; returns `actionsRun`; with `refreshTree: true` (default for AX-like batches: invoke/select/type/key/wait) it also returns the refreshed accessibility tree (falls back to a screenshot when AX is unavailable) |
+| `batch` (`actions: [...]`, optional `app`, `windowId`, `refreshTree`) | run 1–32 sequential single actions (click/double_click/right_click/drag/type/key/scroll/wait and `invoke`/`select`) in one request; request-level `app`/`windowId` are inherited by every step that does not set its own; validation is upfront, total wait capped at 15000 ms; returns `actionsRun`; with `refreshTree: true` (default for AX-like batches: invoke/select/type/key/wait) it also returns the refreshed accessibility tree (falls back to a screenshot when AX is unavailable) |
+| `paste` (`text`, optional `app`, `windowId`) | put `text` on the clipboard, deliver paste (Ctrl+V) to the target window, then restore the previous clipboard text |
+| `mouse_move` (`x`, `y`) | move the system pointer to screenshot pixels |
+| `toggle_mouse` (`button`: `left`/`right`/`middle`, `down` bool default true, optional `x`, `y`) | press or release a mouse button without a click |
+| `send_key_event` (`key`, `down` bool default true, optional `app`, `windowId`) | press or release a key (or modifier chord such as `ctrl+a`) for held-key sequences |
+| `capabilities` | platform, version, permission flags, `sessionLocked`, method list, coordinate space, `systemPointer`, `keyboard` scopes and `windowTargeting` |
+| `state` | frontmost app, permissions, `sessionLocked`, screen/frame info, running `apps` and `windows` |
+| `list_apps` / `find_apps` (`query`) | running + installed application metadata (name, path, pid, running flag) |
+| `list_windows` (optional `app`) | window info objects (`windowId`, `appName`, `title`, `bounds`, `isOnScreen`, `onCurrentSpace`) |
+| `activate` (`app`) | bring the app's main window to the foreground |
+| `launch_app` (`app`) | launch the app (or focus its window if already running) and return app/window info |
+| `show` (optional `app`, `windowId`) | restore/show a minimized or hidden window without necessarily activating it; reports `shown`, `windowId`, `windowTitle` |
 | `shutdown` | stop the helper |
 
 Responses are `{ "ok": true, ... }` or `{ "ok": false, "code": "...", "error": "..." }`.
@@ -168,30 +179,59 @@ Implemented in `native/src/backend/windows.rs`:
   physical pixels. Full-screen capture spans the whole virtual desktop across
   monitors (negative virtual origins are preserved in the returned screen
   bounds; DXGI is used when it matches the virtual desktop, otherwise GDI
-  BitBlt). `screenshot` with `app` locates the app's window and uses
-  `PrintWindow` (falling back to a screen crop) returning the window's screen
-  bounds for coordinate mapping.
+  BitBlt). `screenshot` with `app` or `windowId` locates the window and uses
+  `PrintWindow(PW_RENDERFULLCONTENT)` so **background/covered windows** capture
+  correctly, falling back to a screen crop; the frame carries `windowId`,
+  `windowTitle`, `pixelWidth`/`pixelHeight` and the window's screen bounds for
+  coordinate mapping. `windowId` is the Win32 HWND as a decimal or `0x` hex
+  string.
 - **Input**: `SetCursorPos` + `SendInput` for foreground system input; clicks,
   drags, wheel/hwheel, keys and text are also sent to a resolved target window
   with `PostMessageW` (window/client coordinates, `WM_CHAR`/`WM_KEYDOWN`/
-  `WM_KEYUP`) by default for background app-directed control, with automatic
-  fallback to the foreground path. Keyboard combos map to virtual keys, Unicode
+  `WM_KEYUP` with real scan-code/extended lparams) by default for background
+  app-directed control, with automatic fallback to the foreground path.
+  Keyboard combos map to virtual keys resolved on the keyboard layout, Unicode
   text uses `KEYEVENTF_UNICODE` (including surrogate pairs), and missing layout
-  modifiers are added via `VkKeyScanW` for single-character combos.
-- **Foreground app**: `GetForegroundWindow` → `GetWindowThreadProcessId` →
-  `QueryFullProcessImageNameW`; returns executable file name as both `app`
-  and `bundleId` so the FutureOS/helper self-control block works.
+  modifiers are added via `VkKeyScanW` for single-character combos. `delete`
+  is the forward Delete key (`VK_DELETE`) and `backspace` is `VK_BACK`; a
+  literal plus works as `+` or a chord ending in `++` (`ctrl++`). Typed text
+  normalizes CRLF, lone CR and lone LF to exactly one newline each, so pasted
+  Windows text does not produce doubled line breaks. Left, right and middle
+  mouse buttons are supported; `click` accepts `button`/`mouseButton`.
+- **Foreground app / windows / apps**: `GetForegroundWindow` →
+  `GetWindowThreadProcessId` → `QueryFullProcessImageNameW`; returns
+  executable file name as both `app` and `bundleId` so the FutureOS/helper
+  self-control block works. `app` selectors accept process/executable name,
+  window title, numeric PID, or a bare executable name resolved on `PATH`
+  (`launch_app` falls back to the largest new top-level window when a launch
+  target does not match by exe/name before the deadline). `list_windows`
+  enumerates visible top-level windows; `list_apps`/`find_apps` merge a live
+  process snapshot with Start Menu shortcuts and `App Paths` registry entries;
+  `activate` uses `SetForegroundWindow`; `show` restores a minimized or hidden
+  window with `SW_SHOWNOACTIVATE` (no focus steal) and reports the actual
+  resulting state (`shown` only when visible and not minimized, `restored` only
+  when a minimized window actually left the minimized state).
 - **Accessibility (UI Automation)**: `tree` resolves the foreground window or
-  an `app` selector (process name, executable name/path, window title, or
-  numeric PID), walks the control view with `IUIAutomationTreeWalker`, and
-  formats bounded `AxNode` lines. Controls exposing Invoke, Toggle or
-  SelectionItem get `[id]`; `invoke` calls the first available pattern
+  an `app`/`windowId` selector (process name, executable name/path, window
+  title, numeric PID, or HWND), walks the control view with
+  `IUIAutomationTreeWalker` (a routed `hwndFocus` is only attributed to the
+  window when it is a descendant of that window's root), and formats bounded
+  `AxNode` lines. Controls exposing Invoke, Toggle, SelectionItem or
+  Expand/Value get `[id]`; `invoke` calls the first available pattern
   (SelectionItem/Toggle/Invoke) and `select` calls SelectionItem.Select, both
-  in the background without moving the pointer. Pixel input uses best-effort
-  PostMessage window-directed events by default and automatic SendInput
-  fallback.
+  in the background without moving the pointer. `select_text` uses the UIA
+  TextPattern (`FindText` on the document range) and `set_value`/`perform_action`
+  cover Value/RangeValue/Toggle/ExpandCollapse. `paste` restores the clipboard
+  after a 150 ms settle delay; `paste`/`send_key_event` target the request
+  `windowId` first, then the stored AX window or `app`; when that directed
+  paste fails and a target was named, the target is brought to the foreground
+  before the system Ctrl+V so text does not land in an unrelated app. Pixel input uses
+  best-effort PostMessage window-directed events by default and automatic
+  SendInput fallback.
 - **Permissions**: none required beyond an interactive desktop session; the
-  helper reports `screenRecording: true`, `accessibility: true`.
+  helper reports `screenRecording: true`, `accessibility: true`. `state` and
+  `capabilities` report `sessionLocked` from `WTSSessionInfoEx`
+  (`SessionFlags == WTS_SESSIONSTATE_LOCK`; `false` when the query fails).
 - **Transport**: per-user named pipe; malformed requests or a dropped client
   do not kill the helper.
 - **Build / install**: `make build-computer-use-helper` runs

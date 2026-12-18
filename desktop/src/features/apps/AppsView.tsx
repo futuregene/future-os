@@ -344,6 +344,15 @@ function AppsViewInner({
     void loadRemote();
   }, [active, remoteTarget, remoteNonce, loadRemote]);
 
+  // A draft app on the remote desktop flips its flag in the list snapshot once
+  // the agent finishes it; keep that snapshot fresh while the placeholder shows.
+  useEffect(() => {
+    if (!active || !remoteTarget || remoteOpen?.draft !== true)
+      return;
+    const timer = window.setInterval(() => void loadRemote(), 5000);
+    return () => window.clearInterval(timer);
+  }, [active, remoteTarget, remoteOpen?.draft, loadRemote]);
+
   useEffect(() => {
     if (!remoteTarget || !remoteSnapshot || !remoteOpenId)
       return;

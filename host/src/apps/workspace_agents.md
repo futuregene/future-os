@@ -17,3 +17,17 @@ app id (for example `system-monitor/`).
   app service — do not edit them by hand.
 - Validate with `future app check <id>` and commit with an `app(<id>): ...`
   message. Do not rewrite earlier commits.
+- **Heavy canvas / 3D apps** have no runtime build step: keep large libraries
+  in `vendor/` (the CSP blocks CDNs), bundle `src/` into one committed ESM file
+  (for example `dist/app.js` via `build.sh` + esbuild), and link it with
+  `rel="modulepreload"`. Show a loading veil and `await nextPaint()` before
+  heavy init. A phone renders the canvas itself, not a video stream: cap frames,
+  DPR and shadows with `_shared/render-budget.js`, and park the loop when idle
+  or off screen. See `shared/README.md` for the recipe and helper API.
+- **Wrapping a local web page / service:** proxy through `server.ts`, keep a
+  fallback when the upstream is down, and do not rely on Service Worker alone
+  (remote WebViews may lack it) — have an HTML-inlining/iframe fallback. The
+  remote bridge caps one app response at 512 KiB: use
+  `shared/chunked-response.ts` + `shared/chunked-fetch.js` for large payloads.
+  Recreate the iframe per navigation and inject the storage/fetch/EventSource
+  shim described in `shared/README.md`.

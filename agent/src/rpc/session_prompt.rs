@@ -139,12 +139,18 @@ impl<'a> PromptText<'a> {
 /// Requires a resolved Off policy without the model reviewer; a run without
 /// any sandbox policy (dormant legacy sandbox) and the `auto`/model-reviewed
 /// modes still go through the ordinary per-app consent gate.
+pub(super) fn computer_use_full_access_policy(
+    policy: Option<&crate::sandbox::SandboxPolicy>,
+) -> bool {
+    matches!(policy, Some(policy)
+        if !policy.model_reviewer && policy.tier == crate::sandbox::SandboxTier::Off)
+}
+
 fn computer_use_full_access(
     policy: Option<&crate::sandbox::SandboxPolicy>,
     sandbox: &crate::sandbox::ResolvedSandbox,
 ) -> bool {
-    matches!(policy, Some(policy) if !policy.model_reviewer)
-        && sandbox.tier == crate::sandbox::SandboxTier::Off
+    computer_use_full_access_policy(policy) && sandbox.tier == crate::sandbox::SandboxTier::Off
 }
 
 #[cfg(test)]
@@ -1607,6 +1613,7 @@ impl ServerSession {
             save_callback: Some(save_closure),
             on_checkpoint: (!is_ephemeral).then_some(checkpoint_callback),
             cua_observation: Default::default(),
+            cua_program: self.cua_program.clone(),
             compaction_journal: (!is_ephemeral).then(|| crate::compaction::CompactionJournal::new(
                 self.session_manager.clone(),self.persistence.clone(),self.session_id.clone(),
                 serde_json::json!({"model":run_model,"thinking":run_thinking_level,"cwd":session_cwd,
@@ -1630,6 +1637,9 @@ impl ServerSession {
         // still applies in every other tier, and permission level `none` still
         // blocks the tool.
         let full_access = computer_use_full_access(run_sandbox_policy.as_ref(), &sandbox);
+        self.computer_use_full_access
+            .store(full_access, std::sync::atomic::Ordering::Relaxed);
+        let full_access_flag = self.computer_use_full_access.clone();
         run_loop.config.before_tool_call = Some(Arc::new(move |tool_name, tool_id, arguments| {
             if fusion_inner {
                 return (!future_fusion::INNER_TOOL_NAMES.contains(&tool_name)).then(|| {
@@ -1705,7 +1715,12 @@ impl ServerSession {
                 } else {
                     bundle_id.clone()
                 };
-                if !full_access && !computer_use_approved_apps.lock().contains(&consent_key) {
+                // Read live: switching this conversation to fully open while
+                // the run is in flight must lift the card immediately, not
+                // only from the next run.
+                if !full_access_flag.load(std::sync::atomic::Ordering::Relaxed)
+                    && !computer_use_approved_apps.lock().contains(&consent_key)
+                {
                     if let Some(denied) = approval_gate_hook.request_computer_use(
                         &approval_broadcaster,
                         &approval_session_id,

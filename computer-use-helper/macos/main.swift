@@ -12,7 +12,7 @@ import Darwin
 // newline-delimited JSON. It deliberately does not depend on AppleScript /
 // Automation permissions: screenshot + AX + CGEvent cover the contract.
 
-let helperVersion = "1.4.0"
+let helperVersion = "1.5.0"
 let protocolVersion = 1
 
 struct HelperError: Error {
@@ -260,18 +260,34 @@ func pointForLatestFrame(_ req: [String: Any], xKey: String = "x", yKey: String 
 
 // ─── Application resolution / AX tree / window capture ────────────────────
 
-/// Resolve a running app by localized name, bundle id, PID, or .app path.
-/// A stopped app whose bundle id (or .app path) is given is launched in the
-/// background without activating it, mirroring the object API's getApp().
-func resolveRunningApp(_ selector: String?) throws -> NSRunningApplication {
+func sessionIsLocked() -> Bool {
+    guard let dict = CGSessionCopyCurrentDictionary() as? [String: Any] else { return false }
+    if let value = dict["CGSSessionScreenIsLocked"] as? Bool { return value }
+    if let value = dict["CGSSessionScreenIsLocked"] as? NSNumber { return value.boolValue }
+    return false
+}
+
+func runningAppPayload(_ app: NSRunningApplication) -> [String: Any] {
+    let bundleId = app.bundleIdentifier ?? ""
+    let identity = app.bundleURL?.path ?? app.executableURL?.path ?? ""
+    let name = app.localizedName ?? (bundleId.isEmpty ? identity : bundleId)
+    let id = bundleId.isEmpty ? identity : bundleId
+    return [
+        "id": id,
+        "bundleId": bundleId,
+        "displayName": name,
+        "name": name,
+        "app": name,
+        "pid": Int(app.processIdentifier),
+        "isRunning": true,
+        "identity": identity,
+    ]
+}
+
+func findRunningApp(_ selector: String?) -> NSRunningApplication? {
     let apps = NSWorkspace.shared.runningApplications
     let trimmed = selector?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-    if trimmed.isEmpty {
-        guard let front = NSWorkspace.shared.frontmostApplication else {
-            throw HelperError(code: "app_not_found", message: "No frontmost application is available.")
-        }
-        return front
-    }
+    if trimmed.isEmpty { return NSWorkspace.shared.frontmostApplication }
     if let pid = Int32(trimmed), let app = apps.first(where: { $0.processIdentifier == pid }) {
         return app
     }
@@ -284,6 +300,411 @@ func resolveRunningApp(_ selector: String?) throws -> NSRunningApplication {
     }) {
         return app
     }
+    if lower.hasSuffix(".app") {
+        let expanded = URL(fileURLWithPath: (trimmed as NSString).expandingTildeInPath).standardizedFileURL
+        if let app = apps.first(where: { $0.bundleURL?.standardizedFileURL == expanded }) {
+            return app
+        }
+    }
+    return nil
+}
+
+func standardAppURLs() -> [URL] {
+    var dirs = ["/Applications", "/Applications/Utilities", "/System/Applications", "/System/Applications/Utilities"]
+    dirs.append(FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications").path)
+    var urls: [URL] = []
+    var seen = Set<String>()
+    for dir in dirs {
+        guard let items = try? FileManager.default.contentsOfDirectory(
+            at: URL(fileURLWithPath: dir),
+            includingPropertiesForKeys: [.isDirectoryKey],
+            options: [.skipsHiddenFiles]
+        ) else { continue }
+        for item in items where item.pathExtension.lowercased() == "app" {
+            let path = item.standardizedFileURL.path
+            if seen.insert(path).inserted { urls.append(item.standardizedFileURL) }
+        }
+    }
+    return urls
+}
+
+func installedAppMetadata(_ url: URL, runningApps: [NSRunningApplication]) -> [String: Any] {
+    let bundle = Bundle(url: url)
+    let bundleId = bundle?.bundleIdentifier ?? ""
+    let displayName = (bundle?.localizedInfoDictionary?["CFBundleDisplayName"] as? String)
+        ?? (bundle?.infoDictionary?["CFBundleDisplayName"] as? String)
+        ?? (bundle?.infoDictionary?["CFBundleName"] as? String)
+        ?? url.deletingPathExtension().lastPathComponent
+    let standardized = url.standardizedFileURL
+    let running = runningApps.first(where: { app in
+        (!bundleId.isEmpty && app.bundleIdentifier == bundleId) ||
+        app.bundleURL?.standardizedFileURL == standardized
+    })
+    let id = bundleId.isEmpty ? standardized.path : bundleId
+    var info: [String: Any] = [
+        "id": id,
+        "bundleId": bundleId,
+        "displayName": displayName,
+        "name": displayName,
+        "app": displayName,
+        "isRunning": running != nil,
+        "identity": standardized.path,
+    ]
+    if let running {
+        info["pid"] = Int(running.processIdentifier)
+    } else {
+        info["pid"] = NSNull()
+    }
+    return info
+}
+
+func listAppsPayload() -> [[String: Any]] {
+    NSWorkspace.shared.runningApplications
+        .filter { !$0.isTerminated && $0.processIdentifier != getpid() && $0.activationPolicy != .prohibited }
+        .map(runningAppPayload)
+        .sorted { ($0["displayName"] as? String ?? "").localizedCaseInsensitiveCompare($1["displayName"] as? String ?? "") == .orderedAscending }
+}
+
+func findAppsPayload(_ query: String) -> [[String: Any]] {
+    let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    if trimmed.isEmpty { return listAppsPayload() }
+    let lower = trimmed.lowercased()
+    let running = NSWorkspace.shared.runningApplications
+    var results: [[String: Any]] = []
+    var seen = Set<String>()
+    func matches(_ info: [String: Any]) -> Bool {
+        for key in ["displayName", "name", "bundleId", "id", "identity"] {
+            if let value = info[key] as? String, !value.isEmpty, value.lowercased().contains(lower) {
+                return true
+            }
+        }
+        return false
+    }
+    func add(_ info: [String: Any]) {
+        let key = (info["id"] as? String) ?? (info["identity"] as? String) ?? ""
+        if !key.isEmpty && seen.insert(key).inserted { results.append(info) }
+    }
+    for app in running {
+        let info = runningAppPayload(app)
+        if matches(info) { add(info) }
+    }
+    for url in standardAppURLs() {
+        let info = installedAppMetadata(url, runningApps: running)
+        if !matches(info) { continue }
+        let key = (info["id"] as? String) ?? url.path
+        if !seen.contains(key) { add(info) }
+    }
+    return results.sorted { lhs, rhs in
+        let lRun = lhs["isRunning"] as? Bool ?? false
+        let rRun = rhs["isRunning"] as? Bool ?? false
+        if lRun != rRun { return lRun }
+        let ln = lhs["displayName"] as? String ?? ""
+        let rn = rhs["displayName"] as? String ?? ""
+        return ln.localizedCaseInsensitiveCompare(rn) == .orderedAscending
+    }
+}
+
+func listWindowsPayload(appSelector: String?) throws -> [String: Any] {
+    var targetPid: Int? = nil
+    if let trimmed = appSelector?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty {
+        guard let app = findRunningApp(trimmed) else { return ["ok": true, "windows": []] }
+        targetPid = Int(app.processIdentifier)
+    }
+    let all = (CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]) ?? []
+    let onScreenList = (CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]) ?? []
+    var onScreen = Set<Int>()
+    for item in onScreenList {
+        if let number = item[kCGWindowNumber as String] as? Int { onScreen.insert(number) }
+    }
+    var windows: [[String: Any]] = []
+    for window in all {
+        guard let pid = window[kCGWindowOwnerPID as String] as? Int else { continue }
+        if let targetPid, pid != targetPid { continue }
+        let layer = (window[kCGWindowLayer as String] as? Int) ?? 0
+        if layer != 0 { continue }
+        let number = window[kCGWindowNumber as String] as? Int ?? 0
+        if number <= 0 { continue }
+        guard let boundsDict = window[kCGWindowBounds as String] as? NSDictionary,
+              let rect = CGRect(dictionaryRepresentation: boundsDict) else { continue }
+        let isOn = onScreen.contains(number)
+        windows.append([
+            "windowId": String(number),
+            "appName": (window[kCGWindowOwnerName as String] as? String) ?? "",
+            "title": (window[kCGWindowName as String] as? String) ?? "",
+            "bounds": [
+                "x": Int(rect.origin.x.rounded()),
+                "y": Int(rect.origin.y.rounded()),
+                "width": Int(rect.width.rounded()),
+                "height": Int(rect.height.rounded()),
+            ],
+            "isOnScreen": isOn,
+            "onCurrentSpace": isOn ? true : NSNull(),
+        ])
+    }
+    return ["ok": true, "windows": windows]
+}
+
+func windowDetailsForID(_ windowID: UInt32) -> (pid: Int, bounds: CGRect, title: String)? {
+    let list = (CGWindowListCopyWindowInfo([.optionIncludingWindow, .excludeDesktopElements], CGWindowID(windowID)) as? [[String: Any]]) ?? []
+    for window in list {
+        let number = window[kCGWindowNumber as String] as? Int ?? 0
+        if number != Int(windowID) { continue }
+        guard let pid = window[kCGWindowOwnerPID as String] as? Int,
+              let boundsDict = window[kCGWindowBounds as String] as? NSDictionary,
+              let rect = CGRect(dictionaryRepresentation: boundsDict) else { continue }
+        return (pid, rect, (window[kCGWindowName as String] as? String) ?? "")
+    }
+    return nil
+}
+
+func capabilitiesPayload() -> [String: Any] {
+    let ax = AXIsProcessTrusted()
+    let sr = CGPreflightScreenCaptureAccess()
+    let methods = [
+        "activate", "click", "drag", "findApps", "getActionSchema", "getApp",
+        "getCapabilities", "getState", "invoke", "launchApp", "listActions",
+        "listApps", "listWindows", "mouseMove", "paste", "performAction",
+        "pressKey", "screenshot", "scroll", "selectText", "sendKeyEvent",
+        "setValue", "show", "toggleMouse", "typeText",
+    ]
+    return [
+        "ok": true,
+        "platform": "macos",
+        "permissions": ["accessibility": ax, "screenRecording": sr],
+        "appLevelAccessibility": ax,
+        "systemInput": true,
+        "keyboard": ["app"],
+        "sessionLocked": sessionIsLocked(),
+        "methods": methods,
+        "coordinateSpace": "screenshot-pixels",
+        "browser": false,
+    ]
+}
+
+func statePayload() -> [String: Any] {
+    var payload = statusPayload()
+    payload["sessionLocked"] = sessionIsLocked()
+    payload["apps"] = listAppsPayload()
+    if let windows = try? listWindowsPayload(appSelector: nil)["windows"] {
+        payload["windows"] = windows
+    }
+    return payload
+}
+
+func activateApp(_ selector: String) throws -> [String: Any] {
+    let app = try resolveRunningApp(selector)
+    if app.isHidden { app.unhide() }
+    let activated = app.activate(options: [.activateAllWindows])
+    usleep(180_000)
+    return [
+        "ok": true,
+        "text": "Activated \(app.localizedName ?? selector).",
+        "activated": activated,
+        "app": appInfo(app),
+    ]
+}
+
+func launchApp(_ selector: String) throws -> [String: Any] {
+    let wasRunning = findRunningApp(selector) != nil
+    let app = try resolveRunningApp(selector)
+    if !wasRunning {
+        if app.isHidden { app.unhide() }
+        _ = app.activate(options: [.activateAllWindows])
+        usleep(300_000)
+    }
+    return [
+        "ok": true,
+        "text": "Launched \(app.localizedName ?? selector).",
+        "app": appInfo(app),
+    ]
+}
+
+func showWindow(_ req: [String: Any]) throws -> [String: Any] {
+    let selector = string(req, "app")?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    let windowIDString = string(req, "windowId")?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    var requestedWindowID: UInt32? = nil
+    if !windowIDString.isEmpty {
+        guard let id = UInt32(windowIDString) else {
+            throw HelperError(code: "bad_request", message: "windowId must be a numeric CGWindow id")
+        }
+        requestedWindowID = id
+    }
+    var app: NSRunningApplication? = nil
+    if !selector.isEmpty {
+        app = try resolveRunningApp(selector)
+    } else if let requestedWindowID, let details = windowDetailsForID(requestedWindowID) {
+        app = NSRunningApplication(processIdentifier: pid_t(details.pid))
+    } else {
+        app = NSWorkspace.shared.frontmostApplication
+    }
+    guard let app else {
+        throw HelperError(code: "app_not_found", message: "No application matched the show request.")
+    }
+    if app.isHidden { app.unhide() }
+    let axApp = AXUIElementCreateApplication(app.processIdentifier)
+    var value: AnyObject?
+    let copied = AXUIElementCopyAttributeValue(axApp, "AXWindows" as CFString, &value)
+    var windows: [AXUIElement] = []
+    if copied == .success, let raw = value as? [AXUIElement] {
+        windows = raw
+    }
+    if let requestedWindowID {
+        if let match = windows.first(where: {
+            ((axAttribute($0, "AXWindowNumber") as? NSNumber)?.uint32Value) == requestedWindowID
+        }) {
+            windows = [match]
+        }
+    }
+    guard let target = windows.first else {
+        // If AX has no window yet, bringing the app forward is the only useful fallback.
+        if app.isHidden { app.unhide() }
+        _ = app.activate(options: [.activateAllWindows])
+        usleep(150_000)
+        return ["ok": true, "text": "Activated \(app.localizedName ?? selector) (no accessible window to restore).", "app": appInfo(app)]
+    }
+    AXUIElementSetAttributeValue(target, "AXMinimized" as CFString, kCFBooleanFalse)
+    usleep(150_000)
+    return [
+        "ok": true,
+        "text": "Showed window of \(app.localizedName ?? selector).",
+        "app": appInfo(app),
+    ]
+}
+
+func pasteText(_ text: String, req: [String: Any]) throws -> [String: Any] {
+    if IsSecureEventInputEnabled() {
+        throw HelperError(code: "secure_input", message: "Secure keyboard input is active (for example, a password field). Computer Use will not paste into a secure field; ask the user to type it.")
+    }
+    let pasteboard = NSPasteboard.general
+    pasteboard.clearContents()
+    guard pasteboard.setString(text, forType: .string) else {
+        throw HelperError(code: "clipboard_failed", message: "Could not write text to the system pasteboard.")
+    }
+    let target = try keyboardTargetApp(req)
+    let mode = inputMode(req)
+    let refreshTree = (req["refreshTree"] as? Bool) ?? false
+    var directed = false
+    if mode != "system", directedInputAvailable(), let app = target, !app.isTerminated,
+       !isBlockedControlApp(app), postDirectedKey("cmd+v", pid: app.processIdentifier) {
+        lastObservedApp = app
+        directed = true
+    }
+    if !directed {
+        if let reason = blockedFrontmostReason() {
+            throw HelperError(code: "blocked_app", message: reason)
+        }
+        postKeyCode(9, flags: .maskCommand)
+    }
+    usleep(80_000)
+    return keyboardTreeReply(prefix: "Pasted \(text.count) characters.", app: target, refresh: refreshTree)
+}
+
+func mouseMovePoint(_ req: [String: Any]) throws -> [String: Any] {
+    let point = try pointForLatestFrame(req)
+    let src = CGEventSource(stateID: .hidSystemState)
+    if let move = CGEvent(mouseEventSource: src, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left) {
+        move.post(tap: .cghidEventTap)
+    }
+    usleep(20_000)
+    return ["ok": true, "text": "ok"]
+}
+
+func toggleMouseButton(_ req: [String: Any]) throws -> [String: Any] {
+    let down = (req["down"] as? Bool) ?? true
+    let buttonName = (string(req, "button") ?? "left").lowercased()
+    let button: CGMouseButton = buttonName == "right" ? .right : .left
+    let point: CGPoint
+    if number(req, "x") != nil && number(req, "y") != nil {
+        point = try pointForLatestFrame(req)
+    } else {
+        point = CGEvent(source: nil)?.location ?? .zero
+    }
+    let type: CGEventType
+    if button == .right {
+        type = down ? .rightMouseDown : .rightMouseUp
+    } else {
+        type = down ? .leftMouseDown : .leftMouseUp
+    }
+    let src = CGEventSource(stateID: .hidSystemState)
+    if let event = CGEvent(mouseEventSource: src, mouseType: type, mouseCursorPosition: point, mouseButton: button) {
+        event.post(tap: .cghidEventTap)
+    }
+    usleep(20_000)
+    return ["ok": true, "text": "ok"]
+}
+
+let modifierKeyMap: [String: CGKeyCode] = [
+    "cmd": 55, "command": 55, "super": 55,
+    "shift": 56,
+    "alt": 58, "option": 58,
+    "ctrl": 59, "control": 59,
+    "fn": 63,
+]
+
+func parseKeyEventChord(_ key: String) -> (CGKeyCode, CGEventFlags)? {
+    if let code = modifierKeyMap[key.lowercased()] {
+        let flag: CGEventFlags
+        switch code {
+        case 55: flag = .maskCommand
+        case 56: flag = .maskShift
+        case 58: flag = .maskAlternate
+        case 59: flag = .maskControl
+        case 63: flag = .maskSecondaryFn
+        default: flag = []
+        }
+        return (code, flag)
+    }
+    return parseCombo(key)
+}
+
+func sendKeyEventRequest(_ req: [String: Any]) throws -> [String: Any] {
+    let key = string(req, "key") ?? ""
+    guard !key.isEmpty, let (code, flags) = parseKeyEventChord(key) else {
+        throw HelperError(code: "bad_request", message: "Unknown key for sendKeyEvent: \(key)")
+    }
+    let down = (req["down"] as? Bool) ?? true
+    let target = try keyboardTargetApp(req)
+    let mode = inputMode(req)
+    var directed = false
+    if mode != "system", directedInputAvailable(), let app = target, !app.isTerminated,
+       !isBlockedControlApp(app) {
+        let src = CGEventSource(stateID: .combinedSessionState) ?? CGEventSource(stateID: .hidSystemState)
+        if let event = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: down) {
+            event.flags = flags
+            postEventToPid(event, app.processIdentifier)
+            lastObservedApp = app
+            directed = true
+        }
+    }
+    if !directed {
+        if let reason = blockedFrontmostReason() {
+            throw HelperError(code: "blocked_app", message: reason)
+        }
+        let src = CGEventSource(stateID: .hidSystemState)
+        if let event = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: down) {
+            event.flags = flags
+            event.post(tap: .cghidEventTap)
+        }
+    }
+    usleep(30_000)
+    let refreshTree = (req["refreshTree"] as? Bool) ?? false
+    return keyboardTreeReply(prefix: "Key \(key) \(down ? "down" : "up").", app: target, refresh: refreshTree)
+}
+
+
+/// Resolve a running app by localized name, bundle id, PID, or .app path.
+/// A stopped app whose bundle id (or .app path) is given is launched in the
+/// background without activating it, mirroring the object API's getApp().
+func resolveRunningApp(_ selector: String?) throws -> NSRunningApplication {
+    let trimmed = selector?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    if trimmed.isEmpty {
+        guard let front = NSWorkspace.shared.frontmostApplication else {
+            throw HelperError(code: "app_not_found", message: "No frontmost application is available.")
+        }
+        return front
+    }
+    if let running = findRunningApp(trimmed) { return running }
+    let lower = trimmed.lowercased()
     var url: URL?
     if lower.hasSuffix(".app") {
         let expanded = (trimmed as NSString).expandingTildeInPath
@@ -293,6 +714,17 @@ func resolveRunningApp(_ selector: String?) throws -> NSRunningApplication {
     }
     if url == nil {
         url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: trimmed)
+    }
+    if url == nil {
+        let runningApps = NSWorkspace.shared.runningApplications
+        for candidate in standardAppURLs() {
+            let info = installedAppMetadata(candidate, runningApps: runningApps)
+            let names = [info["displayName"], info["bundleId"], info["name"]].compactMap { $0 as? String }
+            if names.contains(where: { $0.lowercased() == lower }) {
+                url = candidate
+                break
+            }
+        }
     }
     guard let appURL = url else {
         throw HelperError(code: "app_not_found", message: "No running or installed application matched \"\(trimmed)\". Use its exact name, bundle id, PID, or .app path.")
@@ -962,13 +1394,22 @@ func mainWindowInfo(for app: NSRunningApplication) -> (windowID: UInt32, bounds:
 /// Capture one app's main window at its native pixel size (even when another
 /// window covers it), scale only if its longest edge exceeds `maxEdge`, and
 /// record a frame whose bounds map screenshot pixels back to global points.
-func captureAppWindowJpeg(app: NSRunningApplication, maxEdge: CGFloat) throws -> (Data, Int, Int, ScreenFrame, String) {
+func captureAppWindowJpeg(app: NSRunningApplication, maxEdge: CGFloat, windowID: UInt32? = nil) throws -> (Data, Int, Int, ScreenFrame, String) {
     if !CGPreflightScreenCaptureAccess() {
         throw HelperError(code: "permission_screen_recording", message: "Screen Recording permission is not granted to FutureOS Computer Use. Open System Settings → Privacy & Security → Screen Recording and enable FutureOS Computer Use, then retry.")
     }
-    guard let info = mainWindowInfo(for: app) else {
-        let name = app.localizedName ?? app.bundleIdentifier ?? "the app"
-        throw HelperError(code: "no_window", message: "No visible window for \(name). Bring its window on screen, or call action=screenshot without `app` for the full screen.")
+    let info: (windowID: UInt32, bounds: CGRect, title: String)
+    if let windowID {
+        guard let details = windowDetailsForID(windowID) else {
+            throw HelperError(code: "no_window", message: "No visible window with id \(windowID). Call action=list_windows to refresh window ids.")
+        }
+        info = (windowID, details.bounds, details.title)
+    } else {
+        guard let main = mainWindowInfo(for: app) else {
+            let name = app.localizedName ?? app.bundleIdentifier ?? "the app"
+            throw HelperError(code: "no_window", message: "No visible window for \(name). Bring its window on screen, or call action=screenshot without `app` for the full screen.")
+        }
+        info = main
     }
     let tmp = (NSTemporaryDirectory() as NSString).appendingPathComponent("future-cua-\(UUID().uuidString).png")
     defer { try? FileManager.default.removeItem(atPath: tmp) }
@@ -1002,8 +1443,8 @@ func captureAppWindowJpeg(app: NSRunningApplication, maxEdge: CGFloat) throws ->
     return (jpeg, scaled.width, scaled.height, frame, info.title)
 }
 
-func windowScreenshotPayload(app: NSRunningApplication, maxEdge: CGFloat) throws -> [String: Any] {
-    let (jpeg, w, h, frame, title) = try captureAppWindowJpeg(app: app, maxEdge: maxEdge)
+func windowScreenshotPayload(app: NSRunningApplication, maxEdge: CGFloat, windowID: UInt32? = nil) throws -> [String: Any] {
+    let (jpeg, w, h, frame, title) = try captureAppWindowJpeg(app: app, maxEdge: maxEdge, windowID: windowID)
     let name = app.localizedName ?? app.bundleIdentifier ?? "Application"
     let windowLabel = title.isEmpty ? "" : "window \"\(title)\" owned by "
     return [
@@ -1015,6 +1456,7 @@ func windowScreenshotPayload(app: NSRunningApplication, maxEdge: CGFloat) throws
         "frontmost": frontmostInfo(),
         "app": appInfo(app),
         "windowTitle": title,
+        "windowId": windowID.map { String($0) } ?? NSNull(),
         "screenPoints": [
             "width": Int(frame.screenBounds.width),
             "height": Int(frame.screenBounds.height),
@@ -1582,6 +2024,18 @@ func handleRequest(_ req: [String: Any]) -> [String: Any] {
         case "screenshot", "zoom":
             let maxEdge = CGFloat(max(320.0, min(1920.0, number(req, "maxWidth") ?? 1280.0)))
             let appSelector = string(req, "app")?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if command == "screenshot", let widString = string(req, "windowId")?.trimmingCharacters(in: .whitespacesAndNewlines), !widString.isEmpty {
+                guard let wid = UInt32(widString) else {
+                    throw HelperError(code: "bad_request", message: "windowId must be a numeric CGWindow id")
+                }
+                guard let details = windowDetailsForID(wid) else {
+                    throw HelperError(code: "no_window", message: "No visible window with id \(wid). Call action=list_windows to refresh window ids.")
+                }
+                guard let app = NSRunningApplication(processIdentifier: pid_t(details.pid)) else {
+                    throw HelperError(code: "no_window", message: "Window \(wid) has no running owner application.")
+                }
+                return try windowScreenshotPayload(app: app, maxEdge: maxEdge, windowID: wid)
+            }
             if command == "screenshot", !appSelector.isEmpty {
                 let app = try resolveRunningApp(appSelector)
                 return try windowScreenshotPayload(app: app, maxEdge: maxEdge)
@@ -1743,6 +2197,38 @@ func handleRequest(_ req: [String: Any]) -> [String: Any] {
             }
             scrollAt(point, dy: dy, dx: dx)
             return ["ok": true, "text": "ok", "input": "system"]
+        case "capabilities":
+            return capabilitiesPayload()
+        case "state":
+            return statePayload()
+        case "list_apps":
+            return ["ok": true, "apps": listAppsPayload()]
+        case "find_apps":
+            return ["ok": true, "apps": findAppsPayload(string(req, "query") ?? "")]
+        case "list_windows":
+            return try listWindowsPayload(appSelector: string(req, "app"))
+        case "activate":
+            let selector = (string(req, "app") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !selector.isEmpty else {
+                throw HelperError(code: "bad_request", message: "activate requires `app`")
+            }
+            return try activateApp(selector)
+        case "launch_app":
+            let selector = (string(req, "app") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !selector.isEmpty else {
+                throw HelperError(code: "bad_request", message: "launch_app requires `app`")
+            }
+            return try launchApp(selector)
+        case "show":
+            return try showWindow(req)
+        case "paste":
+            return try pasteText(string(req, "text") ?? "", req: req)
+        case "mouse_move":
+            return try mouseMovePoint(req)
+        case "toggle_mouse":
+            return try toggleMouseButton(req)
+        case "send_key_event":
+            return try sendKeyEventRequest(req)
         case "shutdown":
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { exit(0) }
             return ["ok": true, "text": "shutting down"]

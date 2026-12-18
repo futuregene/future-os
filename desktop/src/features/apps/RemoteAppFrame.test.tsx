@@ -78,6 +78,30 @@ async function renderFrame() {
   return frame;
 }
 
+describe("remote app frame draft state", () => {
+  it("shows a draft app as building and opens it once the flag clears", async () => {
+    const draft = { ...APP, draft: true };
+    const props = {
+      desktopId: "desktop_studio",
+      active: true,
+      fullscreen: false,
+      onFullscreenChange: vi.fn(),
+      onBack: vi.fn(),
+    };
+    act(() => root.render(<RemoteAppFrame {...props} app={draft} />));
+    await flush();
+    expect(container.querySelector("[data-testid='remote-app-building']")).not.toBeNull();
+    expect(container.querySelector("iframe")).toBeNull();
+    expect(openRemoteApp).not.toHaveBeenCalled();
+
+    act(() => root.render(<RemoteAppFrame {...props} app={{ ...draft, draft: false }} />));
+    await flush();
+    expect(container.querySelector("[data-testid='remote-app-building']")).toBeNull();
+    expect(container.querySelector("iframe[data-testid='remote-app-frame']")).not.toBeNull();
+    expect(openRemoteApp).toHaveBeenCalledWith("desktop_studio", APP.id, "dark");
+  });
+});
+
 describe("remote app frame token renewal", () => {
   it("renews only the token and keeps the loaded iframe mounted", async () => {
     const frame = await renderFrame();

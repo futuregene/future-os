@@ -4177,6 +4177,35 @@ mod bridge_tests {
         bridge.stop().await;
     }
 
+    /// The phone's settings page writes the global preference, but a
+    /// conversation already open on the desktop must not keep its old Agent
+    /// policy until the next prompt: that left the header showing “完全放开”
+    /// while Computer Use still popped per-app consent under the old tier.
+    #[tokio::test]
+    async fn set_approval_tier_reaches_the_phone_conversation_session() {
+        let _lock = mock_agent_lock();
+        let (_home, bridge) = active_bridge("cmd-approval-tier-session").await;
+        let agent = ensure_mock_agent();
+        agent.clear_scripts();
+        let session = unique("sess-approval-tier");
+        let reply = bridge
+            .call(json!({
+                "id": unique("cmd"),
+                "type": "set_approval_tier",
+                "tier": "off",
+                "sessionId": session,
+            }))
+            .await;
+        assert_eq!(reply["success"], json!(true), "got: {reply}");
+        assert_eq!(reply["data"]["approvalTier"], json!("off"));
+        assert!(
+            agent.served("set_sandbox_policy", &session),
+            "the chosen tier must reach the live session now: {:?}",
+            agent.requests()
+        );
+        bridge.stop().await;
+    }
+
     #[tokio::test]
     async fn automatic_approval_tier_requires_a_future_account() {
         let _lock = mock_agent_lock();
