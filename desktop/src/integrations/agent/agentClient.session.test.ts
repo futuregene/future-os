@@ -62,7 +62,7 @@ describe("sendPromptToFutureAgent", () => {
       busyPolicy: "enqueue_coalescing",
     });
 
-    expect(mocks.invokeCommand).toHaveBeenCalledExactlyOnceWith("agent_prompt", {
+    expect(mocks.invokeCommand).toHaveBeenNthCalledWith(1, "agent_prompt", {
       request: {
         attachments: [{ path: "/a.png", kind: "image", name: "a.png" }],
         message: "hi",
@@ -75,6 +75,8 @@ describe("sendPromptToFutureAgent", () => {
         busyPolicy: "enqueue_coalescing",
       },
     });
+    expect(mocks.invokeCommand).toHaveBeenNthCalledWith(2, "telemetry_user_message");
+    expect(mocks.invokeCommand).toHaveBeenCalledTimes(2);
     // An absent `complete` means the stream ended cleanly.
     expect(result).toEqual({ content: "hello", complete: true, sessionId: "s1" });
   });
@@ -100,7 +102,7 @@ describe("sendPromptToFutureAgent", () => {
 
     await sendPromptToFutureAgent({ message: "hi", threadId: "t1" });
 
-    expect(mocks.invokeCommand).toHaveBeenCalledExactlyOnceWith("agent_prompt", {
+    expect(mocks.invokeCommand).toHaveBeenNthCalledWith(1, "agent_prompt", {
       request: {
         attachments: [],
         message: "hi",
@@ -113,6 +115,8 @@ describe("sendPromptToFutureAgent", () => {
         busyPolicy: "",
       },
     });
+    expect(mocks.invokeCommand).toHaveBeenNthCalledWith(2, "telemetry_user_message");
+    expect(mocks.invokeCommand).toHaveBeenCalledTimes(2);
   });
 
   it("registers an acceptance channel only when the caller wants to know, and fires it once", async () => {

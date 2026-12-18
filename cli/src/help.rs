@@ -268,6 +268,7 @@ Settable keys (camelCase, as the desktop API spells them):
   skillRecommend          true|false         Recommend one uninstalled skill
   choiceCards             true|false         Let replies close with a card of options
   appsEnabled           true|false         Turn on local apps (on by default)
+  telemetryEnabled        true|false         Send privacy-minimal usage statistics and crash reports
 
 A list value is a JSON array or a comma-separated list; an empty value clears it."#;
 
