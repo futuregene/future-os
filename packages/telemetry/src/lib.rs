@@ -27,6 +27,8 @@ const MAX_CRASHES_PER_SEND: usize = 5;
 const MAX_PENDING_CRASHES: usize = 20;
 /// Events in a single request, bounded by the server contract.
 const MAX_EVENTS_PER_REQUEST: usize = 50;
+/// Serialized request body size limit, bounded by the server contract.
+const MAX_BODY_BYTES: usize = 8 * 1024;
 /// Days kept locally before they are dropped as too old to send.
 const MAX_PENDING_DAYS: usize = 7;
 
@@ -741,6 +743,17 @@ pub struct PayloadParts {
     pub finalized_days: Vec<String>,
     pub milestone_names: Vec<String>,
     pub crash_fingerprints: Vec<(String, String)>,
+    pub prefs_included: bool,
+}
+
+enum CandidateKind {
+    Daily {
+        day: String,
+        finalized: bool,
+        today: bool,
+    },
+    Milestone(String),
+    Crash(String, String),
 }
 
 /// Build the JSON request body from current state without mutating it.
@@ -752,15 +765,15 @@ pub fn build_payload(
     prefs: Option<&Value>,
     today: &str,
 ) -> PayloadParts {
-    let mut events: Vec<Value> = Vec::new();
-    let mut finalized_days: Vec<String> = Vec::new();
-    let mut milestone_names: Vec<String> = Vec::new();
-    let mut crash_fingerprints: Vec<(String, String)> = Vec::new();
+    let mut candidates: Vec<(Value, CandidateKind)> = Vec::new();
 
-    for (day, day_state) in &state.days {
-        if events.len() >= MAX_EVENTS_PER_REQUEST {
-            break;
-        }
+    // Today's daily event goes first so it survives the byte and event caps.
+    let mut day_keys: Vec<String> = state.days.keys().cloned().collect();
+    day_keys.sort_by(|a, b| (a != today).cmp(&(b != today)).then(a.cmp(b)));
+    for day in day_keys {
+        let Some(day_state) = state.days.get(&day) else {
+            continue;
+        };
         let active_seconds = (day_state.active_buckets.len() as i64) * ACTIVE_BUCKET_SECS;
         let mut counters = day_state.counters.clone();
         let model_source = model_source(&day_state.model_sources);
@@ -794,60 +807,65 @@ pub fn build_payload(
                 props["prefs"] = prefs.clone();
             }
         }
-        events.push(json!({
-            "event": "daily",
-            "day": day,
-            "occurred_at": rfc3339(now_ms()),
-            "props": props,
-        }));
-        if !is_today {
-            finalized_days.push(day.clone());
-        }
+        candidates.push((
+            json!({
+                "event": "daily",
+                "day": day,
+                "occurred_at": rfc3339(now_ms()),
+                "props": props,
+            }),
+            CandidateKind::Daily {
+                finalized: !is_today,
+                today: is_today,
+                day: day.clone(),
+            },
+        ));
     }
 
     for (name, milestone) in &state.milestones {
-        if milestone.sent || events.len() >= MAX_EVENTS_PER_REQUEST {
+        if milestone.sent {
             continue;
         }
-        milestone_names.push(name.clone());
-        events.push(json!({
-            "event": "milestone",
-            "day": milestone.occurred_at.split('T').next().unwrap_or(today),
-            "occurred_at": milestone.occurred_at,
-            "props": {
-                "name": name,
-                "days_since_install": milestone.days_since_install,
-            },
-        }));
+        candidates.push((
+            json!({
+                "event": "milestone",
+                "day": milestone.occurred_at.split('T').next().unwrap_or(today),
+                "occurred_at": milestone.occurred_at,
+                "props": {
+                    "name": name,
+                    "days_since_install": milestone.days_since_install,
+                },
+            }),
+            CandidateKind::Milestone(name.clone()),
+        ));
     }
 
     for crash in &state.crashes {
-        if crash.sent
-            || crash_fingerprints.len() >= MAX_CRASHES_PER_SEND
-            || events.len() >= MAX_EVENTS_PER_REQUEST
-        {
+        if crash.sent {
             continue;
         }
-        crash_fingerprints.push((crash.fingerprint.clone(), crash.kind.clone()));
         let day = crash.occurred_at.split('T').next().unwrap_or(today);
-        events.push(json!({
-            "event": "crash",
-            "day": day,
-            "occurred_at": crash.occurred_at,
-            "props": {
-                "kind": crash.kind,
-                "fingerprint": crash.fingerprint,
-                "location": crash.location,
-                "message": crash.message,
-                "backtrace": crash.backtrace,
-                "startup_step": crash.startup_step,
-                "phase": crash.phase,
-                "uptime_secs": crash.uptime_secs,
-                "source": crash.source,
-                "stack": crash.stack,
-                "count": crash.count,
-            },
-        }));
+        candidates.push((
+            json!({
+                "event": "crash",
+                "day": day,
+                "occurred_at": crash.occurred_at,
+                "props": {
+                    "kind": crash.kind,
+                    "fingerprint": crash.fingerprint,
+                    "location": crash.location,
+                    "message": crash.message,
+                    "backtrace": crash.backtrace,
+                    "startup_step": crash.startup_step,
+                    "phase": crash.phase,
+                    "uptime_secs": crash.uptime_secs,
+                    "source": crash.source,
+                    "stack": crash.stack,
+                    "count": crash.count,
+                },
+            }),
+            CandidateKind::Crash(crash.fingerprint.clone(), crash.kind.clone()),
+        ));
     }
 
     let offset_minutes = Local::now().offset().local_minus_utc() / 60;
@@ -861,17 +879,70 @@ pub fn build_payload(
         "arch": std::env::consts::ARCH,
         "locale": info.locale,
         "timezone_offset_minutes": offset_minutes,
-        "events": events,
+        "events": [],
     });
     if !state.first_send_done {
         body["install_day"] = json!(state.install_day);
         body["pre_login_launches"] = json!(state.pre_login_launches);
     }
+    let base_len = serde_json::to_vec(&body)
+        .map(|b| b.len())
+        .unwrap_or(usize::MAX);
+
+    let mut events: Vec<Value> = Vec::new();
+    let mut events_bytes = 0usize;
+    let mut finalized_days: Vec<String> = Vec::new();
+    let mut milestone_names: Vec<String> = Vec::new();
+    let mut crash_fingerprints: Vec<(String, String)> = Vec::new();
+    let mut prefs_included = false;
+
+    for (event, kind) in candidates {
+        if events.len() >= MAX_EVENTS_PER_REQUEST {
+            break;
+        }
+        match &kind {
+            CandidateKind::Crash(_, _) if crash_fingerprints.len() >= MAX_CRASHES_PER_SEND => {
+                continue;
+            }
+            _ => {}
+        }
+        let event_len = serde_json::to_vec(&event)
+            .map(|b| b.len())
+            .unwrap_or(usize::MAX);
+        let extra = event_len.saturating_add(if events.is_empty() { 0 } else { 1 });
+        let projected = base_len.saturating_add(events_bytes).saturating_add(extra);
+        if !events.is_empty() && projected > MAX_BODY_BYTES {
+            continue;
+        }
+        events.push(event);
+        events_bytes = events_bytes.saturating_add(extra);
+        match kind {
+            CandidateKind::Daily {
+                day,
+                finalized,
+                today,
+            } => {
+                if finalized {
+                    finalized_days.push(day);
+                }
+                if today {
+                    prefs_included = prefs.is_some();
+                }
+            }
+            CandidateKind::Milestone(name) => milestone_names.push(name),
+            CandidateKind::Crash(fingerprint, crash_kind) => {
+                crash_fingerprints.push((fingerprint, crash_kind));
+            }
+        }
+    }
+    body["events"] = Value::Array(events);
+
     PayloadParts {
         body,
         finalized_days,
         milestone_names,
         crash_fingerprints,
+        prefs_included,
     }
 }
 
@@ -932,7 +1003,12 @@ pub async fn flush(
         if events == 0 {
             return Err(Error::Empty);
         }
-        (parts, if prefs_changed { prefs.cloned() } else { None })
+        let prefs_to_send = if prefs_changed && parts.prefs_included {
+            prefs.cloned()
+        } else {
+            None
+        };
+        (parts, prefs_to_send)
     };
     let (platform, key) = eligible_credentials()?;
     let url = format!("{platform}/client/v1/telemetry");
@@ -1195,6 +1271,80 @@ mod tests {
         assert_eq!(today_props["counters"]["runs_completed"], 1);
         assert_eq!(parts.milestone_names, vec!["first_run_success"]);
         assert_eq!(events.iter().filter(|e| e["event"] == "crash").count(), 0);
+    }
+
+    #[test]
+    fn payload_stays_within_server_body_limit() {
+        let (_dir, _guard) = temp_home();
+        let today = local_day();
+        record_counter(SURFACE_DESKTOP, "runs_completed", 1);
+        let mut state = load_state(SURFACE_DESKTOP);
+        for i in 1..=6 {
+            state.days.insert(local_day_minus(i), DayState::default());
+        }
+        save_state(SURFACE_DESKTOP, &state).unwrap();
+        for i in 0..5 {
+            queue_crash(
+                SURFACE_DESKTOP,
+                CrashInput {
+                    kind: CRASH_PANIC.into(),
+                    location: Some(format!("host/src/lib.rs:{i}:5")),
+                    message: Some("m".repeat(200)),
+                    backtrace: Some("b".repeat(800)),
+                    startup_step: Some("s".repeat(120)),
+                    source: Some("x".repeat(32)),
+                    stack: Some("t".repeat(300)),
+                    ..Default::default()
+                },
+            );
+        }
+        let state = load_state(SURFACE_DESKTOP);
+        assert_eq!(state.crashes.len(), 5);
+        let parts = build_payload(
+            &state,
+            SURFACE_DESKTOP,
+            &ClientInfo::default(),
+            None,
+            Some(&json!({"community_edition": true})),
+            &today,
+        );
+        let body_len = serde_json::to_vec(&parts.body).unwrap().len();
+        assert!(body_len <= MAX_BODY_BYTES, "body_len={body_len}");
+        let events = parts.body["events"].as_array().unwrap();
+        assert!(events
+            .iter()
+            .any(|e| e["event"] == "daily" && e["day"] == today));
+        assert_eq!(
+            events.iter().filter(|e| e["event"] == "crash").count(),
+            parts.crash_fingerprints.len()
+        );
+        assert!(parts.crash_fingerprints.len() < 5);
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| e["event"] == "daily" && e["day"] != today)
+                .count(),
+            parts.finalized_days.len()
+        );
+        assert!(parts.prefs_included);
+    }
+
+    #[test]
+    fn prefs_not_marked_included_without_todays_daily() {
+        let (_dir, _guard) = temp_home();
+        let today = local_day();
+        let mut state = load_state(SURFACE_DESKTOP);
+        state.days.insert(local_day_minus(1), DayState::default());
+        let parts = build_payload(
+            &state,
+            SURFACE_DESKTOP,
+            &ClientInfo::default(),
+            None,
+            Some(&json!({"community_edition": true})),
+            &today,
+        );
+        assert!(!parts.prefs_included);
+        assert_eq!(parts.body["events"].as_array().unwrap().len(), 1);
     }
 
     #[test]
