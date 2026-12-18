@@ -10,9 +10,10 @@ use std::collections::{HashMap, HashSet};
 use std::mem::{size_of, zeroed};
 use std::os::windows::ffi::OsStringExt;
 use std::time::{Duration, Instant};
+use windows::core::GUID;
 use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
 use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
+    CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
 };
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationExpandCollapsePattern,
@@ -35,18 +36,26 @@ use windows::Win32::UI::Accessibility::{
     UIA_ToolBarControlTypeId, UIA_ToolTipControlTypeId, UIA_TreeControlTypeId,
     UIA_TreeItemControlTypeId, UIA_ValuePatternId, UIA_WindowControlTypeId, UIA_CONTROLTYPE_ID,
 };
+use windows::Win32::UI::Shell::IVirtualDesktopManager;
 use windows_sys::Win32::Foundation::{
     CloseHandle, GetLastError, GlobalFree, HANDLE, HWND, POINT, RECT,
 };
 use windows_sys::Win32::Graphics::Gdi::{
-    BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC,
-    ScreenToClient, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP,
-    HDC, HGDIOBJ, SRCCOPY,
+    BitBlt, CopyEnhMetaFileW, CreateCompatibleDC, CreateDIBSection, CreatePalette, DeleteDC,
+    DeleteEnhMetaFile, DeleteObject, GetDC, GetObjectW, ReleaseDC, ScreenToClient, SelectObject,
+    BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HDC, HENHMETAFILE, HGDIOBJ,
+    LOGPALETTE, SRCCOPY,
+};
+use windows_sys::Win32::Security::{
+    GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY,
 };
 use windows_sys::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
+    CloseClipboard, EmptyClipboard, EnumClipboardFormats, GetClipboardData,
+    GetClipboardSequenceNumber, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
 };
-use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+use windows_sys::Win32::System::Memory::{
+    GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE,
+};
 use windows_sys::Win32::System::Registry::{
     RegCloseKey, RegEnumKeyExW, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER,
     HKEY_LOCAL_MACHINE, KEY_READ, REG_SZ,
@@ -56,8 +65,8 @@ use windows_sys::Win32::System::RemoteDesktop::{
     WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION, WTS_SESSIONSTATE_LOCK,
 };
 use windows_sys::Win32::System::Threading::{
-    AttachThreadInput, GetCurrentThreadId, OpenProcess, QueryFullProcessImageNameW,
-    PROCESS_QUERY_LIMITED_INFORMATION,
+    AttachThreadInput, GetCurrentProcess, GetCurrentThreadId, OpenProcess, OpenProcessToken,
+    QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows_sys::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
@@ -73,14 +82,15 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, BringWindowToTop, ChildWindowFromPointEx, EnumWindows, GetAncestor,
-    GetForegroundWindow, GetGUIThreadInfo, GetSystemMetrics, GetWindowPlacement, GetWindowRect,
-    GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
-    IsWindowVisible, PostMessageW, SetCursorPos, SetForegroundWindow, ShowWindow, WindowFromPoint,
-    CWP_FLAGS, CWP_SKIPDISABLED, CWP_SKIPINVISIBLE, CWP_SKIPTRANSPARENT, GA_ROOT, GUITHREADINFO,
-    SM_CXSCREEN, SM_CXVIRTUALSCREEN, SM_CYSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
-    SM_YVIRTUALSCREEN, SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE, SW_SHOWNORMAL, WINDOWPLACEMENT,
-    WM_MBUTTONDBLCLK, WM_MBUTTONDOWN, WM_MBUTTONUP,
+    AllowSetForegroundWindow, BringWindowToTop, ChildWindowFromPointEx, CopyImage, EnumWindows,
+    GetAncestor, GetForegroundWindow, GetGUIThreadInfo, GetSystemMetrics, GetWindowPlacement,
+    GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
+    IsWindow, IsWindowVisible, PostMessageW, SendMessageTimeoutW, SetCursorPos,
+    SetForegroundWindow, ShowWindow, WindowFromPoint, CWP_FLAGS, CWP_SKIPDISABLED,
+    CWP_SKIPINVISIBLE, CWP_SKIPTRANSPARENT, GA_ROOT, GUITHREADINFO, IMAGE_BITMAP, SMTO_ABORTIFHUNG,
+    SMTO_BLOCK, SM_CXSCREEN, SM_CXVIRTUALSCREEN, SM_CYSCREEN, SM_CYVIRTUALSCREEN,
+    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE, SW_SHOWNORMAL,
+    WINDOWPLACEMENT, WM_MBUTTONDBLCLK, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_NULL,
 };
 
 /// Minimum number of changed grid samples required for a presented frame to
@@ -1152,12 +1162,19 @@ impl Backend for WindowsBackend {
         }
         let screen_dc = ScreenDc(screen_dc);
         let surface = CaptureSurface::create(screen_dc.0, width, height)?;
+        let len = (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|p| p.checked_mul(4))
+            .ok_or_else(|| HelperError::new("capture_failed", "window dimensions overflow"))?;
         // Background capture: PrintWindow renders the target window into our
         // DC even when it is covered or behind another app. PW_RENDERFULLCONTENT
         // (flag 2) captures DirectComposition/Electron content; fall back to
         // the legacy flag 0 for older window procedures, then to a screen
-        // BitBlt crop only when the window is actually visible on screen.
+        // BitBlt crop when the window is visible on screen. Some GPU-composited
+        // windows report success but leave the surface all zero, so treat a
+        // blank result as a failed attempt too.
         let mut captured = 0;
+        let mut blank = false;
         for flag in [2u32, 0u32] {
             let ok = unsafe {
                 PrintWindow(
@@ -1169,11 +1186,14 @@ impl Backend for WindowsBackend {
             };
             if ok {
                 captured = 1;
-                break;
+                blank = surface_is_blank(surface.bits, len);
+                if !blank {
+                    break;
+                }
             }
         }
-        if captured == 0 && !minimized {
-            captured = unsafe {
+        if (captured == 0 || blank) && !minimized {
+            let copied = unsafe {
                 BitBlt(
                     surface.mem_dc.0,
                     0,
@@ -1186,6 +1206,9 @@ impl Backend for WindowsBackend {
                     SRCCOPY,
                 )
             };
+            if copied != 0 {
+                captured = 1;
+            }
         }
         if captured == 0 {
             return Err(HelperError::new(
@@ -1197,10 +1220,6 @@ impl Backend for WindowsBackend {
                 ),
             ));
         }
-        let len = (width as usize)
-            .checked_mul(height as usize)
-            .and_then(|p| p.checked_mul(4))
-            .ok_or_else(|| HelperError::new("capture_failed", "window dimensions overflow"))?;
         let pixels = unsafe { std::slice::from_raw_parts(surface.bits, len) };
         let mut rgba = vec![0u8; len];
         for (src, dst) in pixels
@@ -2055,7 +2074,7 @@ impl Backend for WindowsBackend {
     }
 
     fn paste(&mut self, text: &str, app: Option<&str>) -> Result<(), HelperError> {
-        self.paste_window(text, app, None)
+        self.paste_window_format(text, app, None, "text")
     }
 
     fn paste_window(
@@ -2064,16 +2083,38 @@ impl Backend for WindowsBackend {
         app: Option<&str>,
         window_id: Option<&str>,
     ) -> Result<(), HelperError> {
-        let previous = read_clipboard_text();
-        if write_clipboard_text(text).is_err() {
+        self.paste_window_format(text, app, window_id, "text")
+    }
+
+    fn paste_window_format(
+        &mut self,
+        text: &str,
+        app: Option<&str>,
+        window_id: Option<&str>,
+        format: &str,
+    ) -> Result<(), HelperError> {
+        // Snapshot every clipboard format (text, HTML/RTF, images, file
+        // lists, custom registered formats) so restoring after the paste does
+        // not destroy non-text clipboard contents.
+        let previous = capture_clipboard();
+        let written = if format == "html" {
+            write_clipboard_html(text)
+        } else {
+            write_clipboard_text(text)
+        };
+        if written.is_err() {
             // Clipboard unavailable: fall back to typing so paste still works.
             if !self.type_directed_window(text, app, window_id)? {
                 self.type_text(text)?;
             }
             return Ok(());
         }
-        let directed = self.key_directed_window("ctrl+v", app, window_id)?;
-        if !directed {
+        let written_sequence = unsafe { GetClipboardSequenceNumber() };
+        let mut target_hwnd: Option<HWND> = None;
+        let directed = self.paste_directed_window(app, window_id)?;
+        if directed {
+            target_hwnd = find_window_for_target(app, window_id).ok();
+        } else {
             // The directed path failed (e.g. the target rejects posted
             // messages): bring the requested target to the foreground before
             // the system Ctrl+V, otherwise the pasted text would land in
@@ -2082,16 +2123,24 @@ impl Backend for WindowsBackend {
                 || window_id.is_some_and(|value| !value.trim().is_empty());
             if has_target {
                 if let Ok(hwnd) = find_window_for_target(app, window_id) {
+                    target_hwnd = Some(hwnd);
                     force_foreground_window(hwnd);
                     std::thread::sleep(Duration::from_millis(80));
                 }
             }
             self.ensure_paste_foreground_safe()?;
             self.key("ctrl+v")?;
+            if target_hwnd.is_none() {
+                target_hwnd = Some(unsafe { GetForegroundWindow() }).filter(|hwnd| !hwnd.is_null());
+            }
         }
-        std::thread::sleep(Duration::from_millis(150));
-        if let Some(previous) = previous {
-            let _ = write_clipboard_text(&previous);
+        wait_for_paste_settle(target_hwnd, Duration::from_millis(1200));
+        // Only put the old clipboard back if nobody else replaced it while the
+        // paste was in flight.
+        if unsafe { GetClipboardSequenceNumber() } == written_sequence {
+            if let Some(previous) = previous {
+                let _ = restore_clipboard(previous);
+            }
         }
         Ok(())
     }
@@ -2202,6 +2251,37 @@ impl Backend for WindowsBackend {
     fn session_locked(&self) -> bool {
         windows_session_locked()
     }
+
+    fn elevated(&self) -> Option<bool> {
+        Some(process_elevated())
+    }
+
+    fn capture_available(&self) -> Option<bool> {
+        Some(!windows_session_locked())
+    }
+}
+
+/// Whether this process token is elevated (UAC "Run as administrator").
+fn process_elevated() -> bool {
+    let mut token: HANDLE = std::ptr::null_mut();
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+        return false;
+    }
+    let mut elevation = TOKEN_ELEVATION { TokenIsElevated: 0 };
+    let mut returned: u32 = 0;
+    let ok = unsafe {
+        GetTokenInformation(
+            token,
+            TokenElevation,
+            &mut elevation as *mut TOKEN_ELEVATION as *mut core::ffi::c_void,
+            size_of::<TOKEN_ELEVATION>() as u32,
+            &mut returned,
+        )
+    };
+    unsafe {
+        CloseHandle(token);
+    }
+    ok != 0 && elevation.TokenIsElevated != 0
 }
 
 /// Query the interactive session's lock flag (`WTSSessionInfoEx`).
@@ -2244,6 +2324,39 @@ fn show_window_outcome(was_minimized: bool, is_minimized: bool, is_visible: bool
 }
 
 impl WindowsBackend {
+    /// Deliver the clipboard paste to a targeted window without moving the
+    /// system pointer or stealing focus. Standard edit controls handle
+    /// `WM_PASTE`; posted Ctrl+V key messages do not update their keyboard
+    /// state and insert a literal `v` instead. Fall back to posted Ctrl+V for
+    /// windows that ignore `WM_PASTE`.
+    fn paste_directed_window(
+        &mut self,
+        app: Option<&str>,
+        window_id: Option<&str>,
+    ) -> Result<bool, HelperError> {
+        let Some(hwnd) = resolve_windows_target_window_full(app, window_id, None)? else {
+            return Ok(false);
+        };
+        let target = focused_child_window(hwnd);
+        let mut result: usize = 0;
+        let answered = unsafe {
+            SendMessageTimeoutW(
+                target,
+                WM_PASTE,
+                0,
+                0,
+                SMTO_ABORTIFHUNG | SMTO_BLOCK,
+                200,
+                &mut result,
+            )
+        };
+        if answered != 0 && result != 0 {
+            self.remember_window_rect(hwnd);
+            return Ok(true);
+        }
+        self.key_directed_window("ctrl+v", app, window_id)
+    }
+
     fn ensure_paste_foreground_safe(&mut self) -> Result<(), HelperError> {
         let frontmost = self.frontmost()?;
         if let Some(reason) = crate::app::blocked_frontmost_reason(&frontmost) {
@@ -2899,6 +3012,7 @@ fn window_info_json(
     title: &str,
     rect: RECT,
     is_on_screen: bool,
+    on_current_space: Option<bool>,
 ) -> Value {
     json!({
         "windowId": window_id,
@@ -2911,7 +3025,7 @@ fn window_info_json(
             "height": (rect.bottom - rect.top).max(0),
         },
         "isOnScreen": is_on_screen,
-        "onCurrentSpace": is_on_screen,
+        "onCurrentSpace": on_current_space,
     })
 }
 
@@ -3199,8 +3313,57 @@ fn find_apps_snapshot(query: &str) -> Vec<Value> {
     filter_and_sort_app_entries(entries, query)
 }
 
+/// CLSID_VirtualDesktopManager: the public shell COM service for virtual
+/// desktop membership (Windows 10+).
+const CLSID_VIRTUAL_DESKTOP_MANAGER: GUID = GUID::from_u128(0xaa509086_5ca9_4c25_8f95_589d3c07b48a);
+
+/// RAII COM initialization for calls that may run on a thread which has not
+/// initialized COM yet (unit tests, snapshot helpers). A thread that is
+/// already initialized in a different apartment model keeps its state.
+struct ComInitGuard {
+    should_uninitialize: bool,
+}
+
+impl ComInitGuard {
+    fn new() -> Self {
+        let result = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        Self {
+            should_uninitialize: result.is_ok(),
+        }
+    }
+}
+
+impl Drop for ComInitGuard {
+    fn drop(&mut self) {
+        if self.should_uninitialize {
+            unsafe {
+                CoUninitialize();
+            }
+        }
+    }
+}
+
+fn virtual_desktop_manager() -> Option<IVirtualDesktopManager> {
+    unsafe { CoCreateInstance(&CLSID_VIRTUAL_DESKTOP_MANAGER, None, CLSCTX_INPROC_SERVER) }.ok()
+}
+
+/// Whether `hwnd` lives on the currently active virtual desktop. `None` when
+/// the shell service is unavailable or rejects the window (reported as JSON
+/// `null`, meaning Space membership is unknown).
+fn on_current_virtual_desktop(
+    manager: Option<&IVirtualDesktopManager>,
+    hwnd: HWND,
+) -> Option<bool> {
+    let manager = manager?;
+    unsafe { manager.IsWindowOnCurrentVirtualDesktop(windows::Win32::Foundation::HWND(hwnd)) }
+        .ok()
+        .map(|flag| flag.as_bool())
+}
+
 fn list_windows_snapshot(app: Option<&str>) -> Vec<Value> {
     let selector = app.map(str::trim).filter(|value| !value.is_empty());
+    let _com = ComInitGuard::new();
+    let desktop_manager = virtual_desktop_manager();
     let mut windows = Vec::new();
     for hwnd in enumerate_visible_windows() {
         if let Some(selector) = selector {
@@ -3220,12 +3383,17 @@ fn list_windows_snapshot(app: Option<&str>) -> Vec<Value> {
             .unwrap_or("")
             .to_string();
         let on_screen = unsafe { IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0 };
+        // A visible window may sit on another virtual desktop: it is on screen
+        // in the desktop-manager sense yet not on the current space. `None`
+        // (JSON null) means the shell service could not answer.
+        let on_current_space = on_current_virtual_desktop(desktop_manager.as_ref(), hwnd);
         windows.push(window_info_json(
             &hwnd_to_id(hwnd),
             &app_name,
             &title,
             rect,
             on_screen,
+            on_current_space,
         ));
     }
     windows
@@ -3399,32 +3567,235 @@ fn clipboard_open() -> bool {
     false
 }
 
-fn read_clipboard_text() -> Option<String> {
+const WM_PASTE: u32 = 0x0302;
+
+const CF_BITMAP: u32 = 2;
+const CF_METAFILEPICT: u32 = 3;
+const CF_PALETTE: u32 = 9;
+const CF_ENHMETAFILE: u32 = 14;
+const CF_GDIOBJFIRST: u32 = 0x0300;
+const CF_GDIOBJLAST: u32 = 0x03FF;
+
+enum ClipboardData {
+    /// HGLOBAL-backed format bytes copied verbatim.
+    Bytes(Vec<u8>),
+    /// Owned HBITMAP copy (freed with `DeleteObject` unless transferred).
+    Bitmap(isize),
+    /// Raw LOGPALETTE bytes (rebuilt with `CreatePalette` on restore).
+    Palette(Vec<u8>),
+    /// Owned HENHMETAFILE copy (freed with `DeleteEnhMetaFile` unless transferred).
+    EnhMetaFile(isize),
+    /// Ownership was transferred back to the clipboard (or already freed).
+    Empty,
+}
+
+impl Drop for ClipboardFormat {
+    fn drop(&mut self) {
+        match self.data {
+            ClipboardData::Bitmap(handle) if handle != 0 => unsafe {
+                DeleteObject(handle as HGDIOBJ);
+            },
+            ClipboardData::EnhMetaFile(handle) if handle != 0 => unsafe {
+                DeleteEnhMetaFile(handle as HENHMETAFILE);
+            },
+            _ => {}
+        }
+    }
+}
+
+struct ClipboardFormat {
+    format: u32,
+    data: ClipboardData,
+}
+
+struct ClipboardSnapshot {
+    formats: Vec<ClipboardFormat>,
+}
+
+fn capture_palette_bytes(handle: HANDLE) -> Option<Vec<u8>> {
+    let size = unsafe { GetObjectW(handle as HGDIOBJ, 0, std::ptr::null_mut()) };
+    if size <= 0 {
+        return None;
+    }
+    let mut buffer = vec![0u8; size as usize];
+    let copied = unsafe {
+        GetObjectW(
+            handle as HGDIOBJ,
+            size,
+            buffer.as_mut_ptr() as *mut core::ffi::c_void,
+        )
+    };
+    if copied == 0 {
+        None
+    } else {
+        Some(buffer)
+    }
+}
+
+/// Copy every clipboard format that can be faithfully duplicated.
+/// HGLOBAL-backed formats (Unicode/ANSI text, HTML Format, Rich Text Format,
+/// PNG, DIB, HDROP, custom registered formats, ...) are copied byte-for-byte;
+/// CF_BITMAP, CF_PALETTE and CF_ENHMETAFILE get real GDI copies. Legacy
+/// CF_METAFILEPICT and private GDI-object formats are skipped because their
+/// handles embed resources that cannot be duplicated generically.
+fn capture_clipboard() -> Option<ClipboardSnapshot> {
     if !clipboard_open() {
         return None;
     }
-    let result = unsafe {
-        let handle = GetClipboardData(CF_UNICODETEXT);
+    let mut formats = Vec::new();
+    let mut format = 0u32;
+    for _ in 0..1024 {
+        format = unsafe { EnumClipboardFormats(format) };
+        if format == 0 {
+            break;
+        }
+        let handle = unsafe { GetClipboardData(format) };
         if handle.is_null() {
-            None
-        } else {
-            let pointer = GlobalLock(handle) as *const u16;
-            if pointer.is_null() {
-                None
-            } else {
-                let mut len = 0usize;
-                while len < 1_000_000 && *pointer.add(len) != 0 {
-                    len += 1;
+            continue;
+        }
+        let data = match format {
+            CF_BITMAP => {
+                let copy = unsafe { CopyImage(handle, IMAGE_BITMAP, 0, 0, 0) };
+                if copy.is_null() {
+                    continue;
                 }
-                let text = if len > 0 {
-                    Some(String::from_utf16_lossy(std::slice::from_raw_parts(
-                        pointer, len,
-                    )))
-                } else {
-                    Some(String::new())
+                ClipboardData::Bitmap(copy as isize)
+            }
+            CF_PALETTE => match capture_palette_bytes(handle) {
+                Some(bytes) => ClipboardData::Palette(bytes),
+                None => continue,
+            },
+            CF_ENHMETAFILE => {
+                let copy = unsafe { CopyEnhMetaFileW(handle as HENHMETAFILE, std::ptr::null()) };
+                if copy.is_null() {
+                    continue;
+                }
+                ClipboardData::EnhMetaFile(copy as isize)
+            }
+            CF_METAFILEPICT | CF_GDIOBJFIRST..=CF_GDIOBJLAST => continue,
+            _ => {
+                let size = unsafe { GlobalSize(handle) };
+                if size == 0 {
+                    continue;
+                }
+                let pointer = unsafe { GlobalLock(handle) } as *const u8;
+                if pointer.is_null() {
+                    continue;
+                }
+                let bytes = unsafe { std::slice::from_raw_parts(pointer, size).to_vec() };
+                unsafe {
+                    GlobalUnlock(handle);
+                }
+                ClipboardData::Bytes(bytes)
+            }
+        };
+        formats.push(ClipboardFormat { format, data });
+    }
+    unsafe {
+        CloseClipboard();
+    }
+    Some(ClipboardSnapshot { formats })
+}
+
+/// Caller must hold the clipboard open.
+fn set_clipboard_bytes(format: u32, bytes: &[u8]) -> bool {
+    let size = bytes.len().max(1);
+    let hmem = unsafe { GlobalAlloc(GMEM_MOVEABLE, size) };
+    if hmem.is_null() {
+        return false;
+    }
+    let pointer = unsafe { GlobalLock(hmem) } as *mut u8;
+    if pointer.is_null() {
+        unsafe {
+            GlobalFree(hmem);
+        }
+        return false;
+    }
+    unsafe {
+        if !bytes.is_empty() {
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), pointer, bytes.len());
+        }
+        GlobalUnlock(hmem);
+        let stored = SetClipboardData(format, hmem);
+        if stored.is_null() {
+            GlobalFree(hmem);
+            false
+        } else {
+            true
+        }
+    }
+}
+
+/// Put a snapshot back onto the clipboard in its original format order. A
+/// no-op snapshot restores an empty clipboard.
+fn restore_clipboard(mut snapshot: ClipboardSnapshot) -> Result<(), HelperError> {
+    if !clipboard_open() {
+        return Err(HelperError::new(
+            "clipboard_failed",
+            "Could not open the Windows clipboard to restore it.",
+        ));
+    }
+    let mut restored_all = true;
+    let result = unsafe {
+        if EmptyClipboard() == 0 {
+            Err(HelperError::new(
+                "clipboard_failed",
+                "EmptyClipboard failed while restoring the clipboard.",
+            ))
+        } else {
+            for entry in &mut snapshot.formats {
+                let data = std::mem::replace(&mut entry.data, ClipboardData::Empty);
+                let ok = match data {
+                    ClipboardData::Bytes(bytes) => set_clipboard_bytes(entry.format, &bytes),
+                    ClipboardData::Palette(bytes) => {
+                        let mut aligned: Vec<u16> = vec![0u16; bytes.len().div_ceil(2)];
+                        std::ptr::copy_nonoverlapping(
+                            bytes.as_ptr(),
+                            aligned.as_mut_ptr() as *mut u8,
+                            bytes.len(),
+                        );
+                        let palette = CreatePalette(aligned.as_ptr() as *const LOGPALETTE);
+                        if palette.is_null() {
+                            false
+                        } else {
+                            let stored = SetClipboardData(CF_PALETTE, palette as HANDLE);
+                            if stored.is_null() {
+                                DeleteObject(palette as HGDIOBJ);
+                                false
+                            } else {
+                                true
+                            }
+                        }
+                    }
+                    ClipboardData::Bitmap(handle) => {
+                        let stored = SetClipboardData(CF_BITMAP, handle as HANDLE);
+                        if stored.is_null() {
+                            DeleteObject(handle as HGDIOBJ);
+                            false
+                        } else {
+                            true
+                        }
+                    }
+                    ClipboardData::EnhMetaFile(handle) => {
+                        let stored = SetClipboardData(CF_ENHMETAFILE, handle as HANDLE);
+                        if stored.is_null() {
+                            DeleteEnhMetaFile(handle as HENHMETAFILE);
+                            false
+                        } else {
+                            true
+                        }
+                    }
+                    ClipboardData::Empty => true,
                 };
-                GlobalUnlock(handle);
-                text
+                restored_all &= ok;
+            }
+            if restored_all {
+                Ok(())
+            } else {
+                Err(HelperError::new(
+                    "clipboard_failed",
+                    "Some clipboard formats could not be restored.",
+                ))
             }
         }
     };
@@ -3432,6 +3803,61 @@ fn read_clipboard_text() -> Option<String> {
         CloseClipboard();
     }
     result
+}
+
+/// Bound how long `paste` keeps its own text on the clipboard. A fixed delay
+/// is either too short for slow apps or wastes time for fast ones: wait until
+/// the target window answers a round-trip probe (bounded), plus a short grace
+/// period so it can finish reading the clipboard.
+fn wait_for_paste_settle(target: Option<HWND>, max_wait: Duration) {
+    let started = Instant::now();
+    std::thread::sleep(Duration::from_millis(25));
+    let Some(hwnd) = target.filter(|hwnd| !hwnd.is_null()) else {
+        // No window to probe (e.g. a non-GUI paste target): keep a
+        // conservative fixed grace.
+        std::thread::sleep(Duration::from_millis(125));
+        return;
+    };
+    while started.elapsed() < max_wait {
+        if unsafe { IsWindow(hwnd) } == 0 {
+            break;
+        }
+        let mut result: usize = 0;
+        let answered = unsafe {
+            SendMessageTimeoutW(
+                hwnd,
+                WM_NULL,
+                0,
+                0,
+                SMTO_ABORTIFHUNG | SMTO_BLOCK,
+                80,
+                &mut result,
+            )
+        };
+        if answered != 0 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    let minimum = Duration::from_millis(60);
+    let elapsed = started.elapsed();
+    if elapsed < minimum {
+        std::thread::sleep(minimum - elapsed);
+    }
+}
+
+/// A 32-bit BGRA surface is blank when every pixel is zero — what
+/// `PrintWindow` leaves behind when it reports success without painting.
+fn surface_is_blank(bits: *const u8, len: usize) -> bool {
+    if bits.is_null() || len == 0 {
+        return true;
+    }
+    let pixels = unsafe { std::slice::from_raw_parts(bits, len) };
+    pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .all(|pixel| pixel == &[0, 0, 0, 0])
 }
 
 fn write_clipboard_text(text: &str) -> Result<(), HelperError> {
@@ -3479,6 +3905,72 @@ fn write_clipboard_text(text: &str) -> Result<(), HelperError> {
                     }
                 }
             }
+        }
+    };
+    unsafe {
+        CloseClipboard();
+    }
+    result
+}
+
+/// Wrap an HTML fragment in the Windows CF_HTML header ("HTML Format").
+/// Offsets are UTF-8 byte positions and the buffer is NUL-terminated for
+/// consumers that expect a C string; `EndHTML` still excludes the terminator.
+fn build_cf_html(fragment: &str) -> Vec<u8> {
+    let header_len =
+        format!("Version:0.9\r\nStartHTML:{:010}\r\nEndHTML:{:010}\r\nStartFragment:{:010}\r\nEndFragment:{:010}\r\n", 0, 0, 0, 0)
+            .len();
+    let prefix = "<html><body>\r\n<!--StartFragment-->";
+    let suffix = "<!--EndFragment-->\r\n</body></html>";
+    let start_html = header_len;
+    let start_fragment = start_html + prefix.len();
+    let end_fragment = start_fragment + fragment.len();
+    let end_html = end_fragment + suffix.len();
+    let mut bytes = format!(
+        "Version:0.9\r\nStartHTML:{:010}\r\nEndHTML:{:010}\r\nStartFragment:{:010}\r\nEndFragment:{:010}\r\n",
+        start_html, end_html, start_fragment, end_fragment
+    )
+    .into_bytes();
+    bytes.extend_from_slice(prefix.as_bytes());
+    bytes.extend_from_slice(fragment.as_bytes());
+    bytes.extend_from_slice(suffix.as_bytes());
+    bytes.push(0);
+    bytes
+}
+
+/// Put HTML on the clipboard as the registered `HTML Format` (CF_HTML).
+fn write_clipboard_html(fragment: &str) -> Result<(), HelperError> {
+    let name: Vec<u16> = "HTML Format"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let format = unsafe { RegisterClipboardFormatW(name.as_ptr()) };
+    if format == 0 {
+        return Err(HelperError::new(
+            "clipboard_failed",
+            "RegisterClipboardFormatW(\"HTML Format\") failed.",
+        ));
+    }
+    let bytes = build_cf_html(fragment);
+    if !clipboard_open() {
+        return Err(HelperError::new(
+            "clipboard_failed",
+            "Could not open the Windows clipboard.",
+        ));
+    }
+    let result = unsafe {
+        if EmptyClipboard() == 0 {
+            Err(HelperError::new(
+                "clipboard_failed",
+                "EmptyClipboard failed.",
+            ))
+        } else if set_clipboard_bytes(format, &bytes) {
+            Ok(())
+        } else {
+            Err(HelperError::new(
+                "clipboard_failed",
+                "SetClipboardData failed for HTML Format.",
+            ))
         }
     };
     unsafe {
@@ -3577,6 +4069,9 @@ fn post_key_message(hwnd: HWND, vk: u16, extended: bool, up: bool) -> bool {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU64, Ordering};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, WS_POPUP};
+
+    const WM_GETTEXT: u32 = 0x000D;
 
     static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -3762,6 +4257,7 @@ mod tests {
                 bottom: 170,
             },
             true,
+            Some(false),
         );
         assert_eq!(info["windowId"], "42");
         assert_eq!(info["appName"], "notepad.exe");
@@ -3771,7 +4267,27 @@ mod tests {
         assert_eq!(info["bounds"]["width"], 200);
         assert_eq!(info["bounds"]["height"], 150);
         assert_eq!(info["isOnScreen"], true);
-        assert_eq!(info["onCurrentSpace"], true);
+        // A visible window on another virtual desktop is on screen but not on
+        // the current space; the field must come from the desktop query, not
+        // mirror isOnScreen.
+        assert_eq!(info["onCurrentSpace"], false);
+
+        // Unknown Space membership is null, not a guess derived from
+        // isOnScreen (null and false have different meanings).
+        let unknown = window_info_json(
+            "43",
+            "notepad.exe",
+            "Notes",
+            RECT {
+                left: 0,
+                top: 0,
+                right: 10,
+                bottom: 10,
+            },
+            true,
+            None,
+        );
+        assert!(unknown["onCurrentSpace"].is_null(), "{unknown}");
     }
 
     #[test]
@@ -3917,5 +4433,234 @@ mod tests {
             "bare selector should resolve to its PATH executable, got {}",
             target.path
         );
+    }
+
+    fn read_clipboard_format(format: u32) -> Option<Vec<u8>> {
+        if !clipboard_open() {
+            return None;
+        }
+        let bytes = unsafe {
+            let handle = GetClipboardData(format);
+            if handle.is_null() {
+                None
+            } else {
+                let size = GlobalSize(handle);
+                let pointer = GlobalLock(handle) as *const u8;
+                let result = if pointer.is_null() || size == 0 {
+                    None
+                } else {
+                    Some(std::slice::from_raw_parts(pointer, size).to_vec())
+                };
+                if !pointer.is_null() {
+                    GlobalUnlock(handle);
+                }
+                result
+            }
+        };
+        unsafe {
+            CloseClipboard();
+        }
+        bytes
+    }
+
+    /// Puts the caller's original clipboard contents back even when an
+    /// assertion panics mid-test.
+    struct ClipboardRestoreGuard(Option<ClipboardSnapshot>);
+
+    impl Drop for ClipboardRestoreGuard {
+        fn drop(&mut self) {
+            if let Some(snapshot) = self.0.take() {
+                let _ = restore_clipboard(snapshot);
+            }
+        }
+    }
+
+    #[test]
+    fn clipboard_snapshot_round_trips_text_and_custom_binary_format() {
+        let Some(original) = capture_clipboard() else {
+            // No interactive clipboard (headless session): nothing to assert.
+            return;
+        };
+        let mut restore_original = ClipboardRestoreGuard(Some(original));
+        let name: Vec<u16> = "FutureOS.CuaSnapshotTest"
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let custom = unsafe {
+            windows_sys::Win32::System::DataExchange::RegisterClipboardFormatW(name.as_ptr())
+        };
+        assert_ne!(custom, 0, "register custom clipboard format");
+
+        let custom_bytes = vec![0u8, 1, 2, 250, 255, 0, 42, 7];
+        let before: Vec<u16> = "before-paste ✓"
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let before_bytes: Vec<u8> = before.iter().flat_map(|unit| unit.to_le_bytes()).collect();
+        if !clipboard_open() {
+            return;
+        }
+        let seeded = unsafe { EmptyClipboard() != 0 }
+            && set_clipboard_bytes(custom, &custom_bytes)
+            && set_clipboard_bytes(CF_UNICODETEXT, &before_bytes);
+        unsafe {
+            CloseClipboard();
+        }
+        assert!(seeded, "seed text + custom binary clipboard formats");
+
+        let snapshot = capture_clipboard().expect("snapshot seeded clipboard");
+        // Simulate paste: overwrite the clipboard with only the paste text.
+        write_clipboard_text("pasted text").expect("overwrite clipboard");
+        assert_eq!(
+            read_clipboard_format(custom),
+            None,
+            "paste replaced the clipboard contents"
+        );
+
+        restore_clipboard(snapshot).expect("restore snapshot");
+        assert_eq!(
+            read_clipboard_format(custom),
+            Some(custom_bytes),
+            "custom non-text format must survive paste restore"
+        );
+        let text_bytes = read_clipboard_format(CF_UNICODETEXT).expect("restored unicode text");
+        let restored: Vec<u16> = text_bytes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| u16::from_le_bytes(*pair))
+            .take_while(|unit| *unit != 0)
+            .collect();
+        assert_eq!(String::from_utf16_lossy(&restored), "before-paste ✓");
+
+        // CF_HTML written for paste(format: "html") is read back intact and
+        // survives a snapshot/restore cycle just like text and custom bytes.
+        let fragment = "<b>你好 ✓</b>";
+        write_clipboard_html(fragment).expect("write CF_HTML");
+        let html_name: Vec<u16> = "HTML Format"
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let html_format = unsafe { RegisterClipboardFormatW(html_name.as_ptr()) };
+        assert_ne!(html_format, 0, "register HTML Format");
+        assert_eq!(
+            read_clipboard_format(html_format),
+            Some(build_cf_html(fragment)),
+            "HTML Format contains the rendered CF_HTML header and fragment"
+        );
+        let html_snapshot = capture_clipboard().expect("snapshot CF_HTML clipboard");
+        write_clipboard_text("plain replacement").expect("overwrite HTML clipboard");
+        assert_eq!(read_clipboard_format(html_format), None);
+        restore_clipboard(html_snapshot).expect("restore CF_HTML snapshot");
+        assert_eq!(
+            read_clipboard_format(html_format),
+            Some(build_cf_html(fragment)),
+            "CF_HTML must survive clipboard restore"
+        );
+
+        // A directed paste into a standard edit control must use WM_PASTE:
+        // posted Ctrl+V key messages do not update its keyboard state and
+        // insert a literal "v" instead of pasting the clipboard.
+        let edit_class: Vec<u16> = "EDIT".encode_utf16().chain(std::iter::once(0)).collect();
+        let edit_hwnd = unsafe {
+            CreateWindowExW(
+                0,
+                edit_class.as_ptr(),
+                std::ptr::null(),
+                WS_POPUP,
+                0,
+                0,
+                120,
+                30,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null(),
+            )
+        };
+        assert!(!edit_hwnd.is_null(), "create hidden EDIT control");
+        write_clipboard_text("wm-paste-direct").expect("seed clipboard for WM_PASTE");
+        let mut backend = WindowsBackend::new();
+        let edit_id = hwnd_to_id(edit_hwnd);
+        let directed = backend
+            .paste_directed_window(None, Some(&edit_id))
+            .expect("directed paste into EDIT");
+        assert!(
+            directed,
+            "WM_PASTE must be accepted by a standard edit control"
+        );
+        let mut buffer = [0u16; 64];
+        let mut copied: usize = 0;
+        let ok = unsafe {
+            SendMessageTimeoutW(
+                edit_hwnd,
+                WM_GETTEXT,
+                buffer.len(),
+                buffer.as_mut_ptr() as isize,
+                SMTO_ABORTIFHUNG | SMTO_BLOCK,
+                500,
+                &mut copied,
+            )
+        };
+        assert_ne!(ok, 0, "query edited text");
+        let edited = String::from_utf16_lossy(&buffer[..copied.min(buffer.len())]);
+        assert_eq!(
+            edited, "wm-paste-direct",
+            "directed paste must insert the clipboard text, not a literal v"
+        );
+        unsafe {
+            DestroyWindow(edit_hwnd);
+        }
+
+        let original = restore_original.0.take().expect("original snapshot");
+        restore_clipboard(original).expect("restore original clipboard");
+    }
+
+    fn cf_html_offset(document: &str, key: &str) -> usize {
+        let prefix = format!("{key}:");
+        document
+            .lines()
+            .find_map(|line| line.strip_prefix(&prefix))
+            .unwrap_or_else(|| panic!("missing {key} in CF_HTML header"))
+            .trim()
+            .parse()
+            .expect("numeric CF_HTML offset")
+    }
+
+    #[test]
+    fn cf_html_offsets_use_utf8_byte_positions() {
+        let fragment = "<p>你好 ✓</p>";
+        let bytes = build_cf_html(fragment);
+        assert_eq!(bytes.last(), Some(&0), "CF_HTML is NUL-terminated");
+        let document = std::str::from_utf8(&bytes[..bytes.len() - 1]).expect("UTF-8 CF_HTML");
+        let start_html = cf_html_offset(document, "StartHTML");
+        let end_html = cf_html_offset(document, "EndHTML");
+        let start_fragment = cf_html_offset(document, "StartFragment");
+        let end_fragment = cf_html_offset(document, "EndFragment");
+        assert_eq!(end_html, bytes.len() - 1);
+        assert_eq!(
+            &document[start_html..start_fragment],
+            "<html><body>\r\n<!--StartFragment-->"
+        );
+        assert_eq!(&document[start_fragment..end_fragment], fragment);
+        assert_eq!(
+            &document[end_fragment..end_html],
+            "<!--EndFragment-->\r\n</body></html>"
+        );
+        assert!(
+            start_fragment > fragment.chars().count(),
+            "offsets are bytes, not chars"
+        );
+    }
+
+    #[test]
+    fn surface_is_blank_only_for_all_zero_pixels() {
+        assert!(surface_is_blank(std::ptr::null(), 0));
+        assert!(surface_is_blank(std::ptr::null(), 16));
+        let zeros = [0u8; 16];
+        assert!(surface_is_blank(zeros.as_ptr(), zeros.len()));
+        let mut painted = [0u8; 16];
+        painted[7] = 1;
+        assert!(!surface_is_blank(painted.as_ptr(), painted.len()));
     }
 }
