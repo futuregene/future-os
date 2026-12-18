@@ -12,6 +12,7 @@ import { TextInput } from "../../components/ui/TextInput";
 import { modelThinkingLevels, resolveThinkingLevel, thinkingLevelName } from "../../integrations/agent/agentClient";
 import { useProviderNames } from "../../integrations/agent/useProviderNames";
 import { formatDateTime } from "../../lib/date";
+import { noteModule } from "../../lib/telemetry";
 import { useTauriEvent } from "../../lib/useTauriEvent";
 import { MarkdownContent } from "../markdown/MarkdownContent";
 import { timezoneLabel, timezoneName } from "./timezoneChoice";
@@ -309,6 +310,9 @@ export function TasksView({
   onOpenThread: (threadId: string) => void;
 }) {
   const { t, i18n } = useTranslation("tasks");
+  useEffect(() => {
+    noteModule("tasks");
+  }, []);
   const locale = i18n.language;
   // Provider id → display name, so the model picker can say which vendor a
   // model runs on (two providers often expose the same model name).

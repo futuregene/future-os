@@ -1,0 +1,17 @@
+[package]
+name = "future-telemetry"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Privacy-minimal, opt-out usage telemetry for FutureOS clients (desktop and TUI)"
+
+[dependencies]
+chrono.workspace = true
+future-config = { path = "../config" }
+reqwest = { workspace = true, features = ["json"] }
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

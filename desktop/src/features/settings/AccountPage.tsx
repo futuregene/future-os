@@ -10,8 +10,9 @@ import { cn } from "../../lib/cn";
 import { formatDateTime } from "../../lib/date";
 import { errorMessage } from "../../lib/errors";
 import { emitFutureEvent } from "../../lib/futureEvents";
+import { reportUpgradePromptClicked, reportUpgradeTarget } from "../../lib/telemetry";
 import { useAsyncResource } from "../../lib/useAsyncResource";
-import { SettingsList, SettingsRow, SettingsSection } from "./SettingsPrimitives";
+import { SettingsList, SettingsRow, SettingsSection, Switch } from "./SettingsPrimitives";
 import { formatCredits, PLAN_STATUS_KEYS, windowUsagePercent } from "./subscriptionPresentation";
 import { useFutureTokenPlan } from "./useFutureTokenPlan";
 
@@ -24,6 +25,8 @@ export function AccountPage({
   communityEdition,
   email: accountEmail,
   sessionStatus,
+  telemetryEnabled = true,
+  onChangeTelemetryEnabled,
   onRefreshAuth,
   onRefreshBalance,
 }: {
@@ -32,6 +35,8 @@ export function AccountPage({
   communityEdition: boolean;
   email: string | null;
   sessionStatus: FutureSessionStatus;
+  telemetryEnabled?: boolean;
+  onChangeTelemetryEnabled?: (value: boolean) => Promise<void>;
   onRefreshAuth: () => void;
   onRefreshBalance: () => void;
 }) {
@@ -88,6 +93,8 @@ export function AccountPage({
   async function handleRecharge() {
     if (!platformUrl)
       return;
+    reportUpgradePromptClicked();
+    reportUpgradeTarget("recharge");
     await openExternalUrl(`${platformUrl}/platform/#recharge`);
   }
 
@@ -99,6 +106,8 @@ export function AccountPage({
   async function handleOpenPlans() {
     if (!platformUrl)
       return;
+    reportUpgradePromptClicked();
+    reportUpgradeTarget("plan");
     try {
       await openExternalUrl(`${platformUrl}/plans`);
     }
@@ -110,6 +119,7 @@ export function AccountPage({
   async function handleOpenMySubscription() {
     if (!platformUrl)
       return;
+    reportUpgradeTarget("plan");
     try {
       await openExternalUrl(`${platformUrl}/platform/#plan`);
     }
@@ -366,6 +376,19 @@ export function AccountPage({
                   >
                     {t(balanceStatus === "unavailable" ? "account.retry" : "account.recharge")}
                   </Button>
+                </SettingsRow>
+              )
+            : null}
+          {loggedIn
+            ? (
+                <SettingsRow
+                  title={t("account.telemetry")}
+                  description={t("account.telemetryDescription")}
+                >
+                  <Switch
+                    checked={telemetryEnabled}
+                    onChange={value => void onChangeTelemetryEnabled?.(value)}
+                  />
                 </SettingsRow>
               )
             : null}

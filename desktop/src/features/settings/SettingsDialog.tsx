@@ -382,6 +382,8 @@ export function SettingsDialog({
                     communityEdition={appSettings.communityEdition}
                     email={futureEmail}
                     sessionStatus={futureSessionStatus}
+                    telemetryEnabled={appSettings.telemetryEnabled}
+                    onChangeTelemetryEnabled={value => onChangeSettings({ telemetryEnabled: value })}
                     onRefreshAuth={onRefreshFutureAuth}
                     onRefreshBalance={onRefreshFutureBalance}
                   />

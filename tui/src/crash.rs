@@ -215,10 +215,12 @@ fn report(message: &str) {
     crate::terminal::panic_restore_raw();
 
     // 2. Build the crash report (message + location + backtrace).
+    let backtrace = std::backtrace::Backtrace::force_capture();
+    crate::telemetry::record_panic(message, &backtrace);
     let report = format!(
         "Crash at {}\n{message}\n\nBacktrace:\n{}\n",
         chrono::Utc::now().to_rfc3339(),
-        std::backtrace::Backtrace::force_capture(),
+        backtrace,
     );
 
     // 3. Persist: append to <future home>/tui/crash.log.

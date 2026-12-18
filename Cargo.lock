@@ -2158,6 +2158,7 @@ dependencies = [
  "future-remote-server",
  "future-rpc",
  "future-tasks",
+ "future-telemetry",
  "futures",
  "fuzzy-matcher",
  "ignore",
@@ -2360,6 +2361,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "future-telemetry"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "future-config",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "uuid",
+]
+
+[[package]]
 name = "future-tui"
 version = "0.0.0"
 dependencies = [
@@ -2370,6 +2384,7 @@ dependencies = [
  "future-http",
  "future-logging",
  "future-rpc",
+ "future-telemetry",
  "futures-util",
  "image",
  "libc",

@@ -1260,6 +1260,11 @@ impl Live {
                 self.mark(ActivityKind::Thinking);
             }
             "agent_end" => {
+                match event.data.get("state").and_then(Value::as_str) {
+                    Some("failed") => crate::telemetry::record_run_terminal(false),
+                    Some("completed") => crate::telemetry::record_run_terminal(true),
+                    _ => {}
+                }
                 let final_text = event.text();
                 if !final_text.is_empty() {
                     self.chat.update_last_message(final_text);
@@ -2311,6 +2316,7 @@ impl Live {
             .await
         {
             Ok(ack) => {
+                crate::telemetry::record_user_message();
                 // The prompt is accepted: whatever the row says from here is
                 // the run's to say, and a submission that is still the only
                 // news on that row stops claiming it is being sent.

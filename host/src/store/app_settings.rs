@@ -72,6 +72,9 @@ pub fn update_app_settings(mut input: UpdateAppSettingsInput) -> Result<AppSetti
 
     let settings = future_app_settings::apply(&tx, &input, now)?;
     tx.commit()?;
+    if let Some(enabled) = input.telemetry_enabled {
+        crate::telemetry::set_enabled(enabled);
+    }
     crate::agent_events::publish_invalidation("app_settings_changed");
     // `autoResumeInterrupted` has no executor left: the agent stopped continuing
     // an interrupted run on its own (`9c83f6115`). The desktop no longer shows or
@@ -128,6 +131,7 @@ mod tests {
             skill_recommend: None,
             choice_cards: None,
             apps_enabled: Some(true),
+            telemetry_enabled: Some(true),
         }
     }
 
@@ -222,6 +226,7 @@ mod tests {
         assert!(updated.skill_intro_dismissed);
         assert!(updated.community_edition);
         assert!(updated.apps_enabled);
+        assert!(updated.telemetry_enabled);
 
         // Persisted across connections.
         assert_eq!(get_app_settings().expect("get").approval_tier, "sandbox");

@@ -284,7 +284,9 @@
     "windowNone": "当前没有窗口额度记录。",
     "windowExpired": "订阅已过期，续费后按当前窗口重新发放额度。",
     "windowScheduled": "订阅开始后发放当前窗口额度。",
-    "windowOverrun": "已超出本窗口额度"
+    "windowOverrun": "已超出本窗口额度",
+    "telemetry": "发送使用统计",
+    "telemetryDescription": "用于统计产品使用情况并上传崩溃日志；不会上传你提的具体问题。"
   },
   "models": {
     "searchPlaceholder": "搜索模型…",

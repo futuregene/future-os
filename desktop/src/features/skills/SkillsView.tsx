@@ -20,6 +20,7 @@ import {
 import { cn } from "../../lib/cn";
 import { errorMessage } from "../../lib/errors";
 import { emitFutureEvent, onFutureEvent } from "../../lib/futureEvents";
+import { noteModule } from "../../lib/telemetry";
 import { startWindowDrag } from "../../lib/windowDrag";
 import { computeSkillUpgrades } from "./autoUpgrade";
 import { SkillGuideStrip } from "./SkillGuideStrip";
@@ -61,6 +62,10 @@ export function SkillsView({
   onTrySkill: (skillName: string) => void;
 }) {
   const { i18n, t } = useTranslation("skills");
+  useEffect(() => {
+    noteModule("skills");
+  }, []);
+
   const useChinese = i18n.language !== "en";
   const [tab, setTab] = useState<SkillsTab>("installed");
   const [installed, setInstalled] = useState<InstalledSkill[]>([]);

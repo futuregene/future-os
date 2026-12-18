@@ -31,6 +31,7 @@ rusqlite = { version = "0.40", features = ["bundled"] }
 future-app-settings = { path = "../packages/app-settings" }
 future-app-workspaces = { path = "../packages/app-workspaces" }
 future-config = { path = "../packages/config" }
+future-telemetry = { path = "../packages/telemetry" }
 future-fd = { path = "../packages/fd" }
 future-http = { path = "../packages/http" }
 future-remote-client = { path = "../packages/remote-client" }

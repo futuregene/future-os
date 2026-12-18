@@ -35,6 +35,9 @@ pub fn device_id() -> Result<String, crate::Error> {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .insert(identity_root, device_id.clone());
+    // Mirror into the shared file so the TUI and telemetry on this
+    // installation present the same installation identity.
+    future_telemetry::seed_device_id(&device_id);
     Ok(device_id)
 }
 

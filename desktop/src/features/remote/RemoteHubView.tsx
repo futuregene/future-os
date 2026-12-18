@@ -1,9 +1,10 @@
 import type { ReactNode } from "react";
 import type { RemotePeer } from "../remote-peer/remotePeerClient";
 import type { RemoteStatus } from "../remote/remoteClient";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { LeftPanelTitlebarToggle } from "../../components/layout/LeftPanelTitlebarToggle";
+import { noteModule } from "../../lib/telemetry";
 import { startWindowDrag } from "../../lib/windowDrag";
 import { RemotePeerSettings } from "../remote-peer/RemotePeerSettings";
 import { RemoteClientSection } from "../remote-peer/RemotePeersView";
@@ -91,6 +92,9 @@ export function RemoteHubView({
   peersLoading: boolean;
   remoteStatus: RemoteStatus | null;
 }) {
+  useEffect(() => {
+    noteModule("remote");
+  }, []);
   const { t } = useTranslation("remoteHub");
   const { t: tRemote } = useTranslation("remote");
   const { t: tPeer } = useTranslation("remotePeer");

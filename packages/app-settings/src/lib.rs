@@ -105,6 +105,9 @@ pub struct AppSettings {
     /// stops the shared service and removes the skill from the agent's skill
     /// directory (so the agent stops offering to create apps).
     pub apps_enabled: bool,
+    /// Send privacy-minimal usage statistics and crash reports while signed in
+    /// to Future OS CN. **On by default**; the Settings toggle opts out.
+    pub telemetry_enabled: bool,
 }
 
 /// A partial update: only `Some` fields are written.
@@ -134,6 +137,7 @@ pub struct UpdateAppSettingsInput {
     pub choice_cards: Option<bool>,
     #[serde(alias = "panelsEnabled")]
     pub apps_enabled: Option<bool>,
+    pub telemetry_enabled: Option<bool>,
 }
 
 pub const KEY_APPROVAL_TIER: &str = "approval_tier";
@@ -168,6 +172,7 @@ pub const KEY_APPS_ENABLED: &str = "apps_enabled";
 /// still read (and re-written as `apps_enabled` on the next toggle).
 pub const LEGACY_KEY_APPS_ENABLED: &str = "panels_enabled";
 pub const KEY_DEVICE_ID: &str = "device_id";
+pub const KEY_TELEMETRY_ENABLED: &str = "telemetry_enabled";
 
 /// Errors from reading, validating or writing the settings document.
 #[derive(Debug)]
@@ -410,6 +415,12 @@ pub const SETTINGS: &[Setting] = &[
         kind: ValueKind::Bool,
         help: "Enable local apps, the future-app skill and the starter apps",
     },
+    Setting {
+        key: "telemetryEnabled",
+        stored: KEY_TELEMETRY_ENABLED,
+        kind: ValueKind::Bool,
+        help: "Send privacy-minimal usage statistics and crash reports",
+    },
 ];
 
 /// The `Setting` for a key, or `None` when this crate does not know it.
@@ -596,6 +607,7 @@ pub fn defaults() -> AppSettings {
         choice_cards: true,
         auto_resume_interrupted: true,
         apps_enabled: true,
+        telemetry_enabled: true,
     }
 }
 
@@ -690,6 +702,9 @@ pub fn read(conn: &Connection) -> Result<AppSettings, Error> {
         .map(|value| value == "true")
         .unwrap_or(true); // On by default: a fresh install has the rail entry, app skill and starters.
                           // Rows written while the switch shipped off keep their stored "false".
+    let telemetry_enabled = read_value(conn, KEY_TELEMETRY_ENABLED)?
+        .map(|value| value == "true")
+        .unwrap_or(true); // On by default; the Settings toggle opts out.
     Ok(AppSettings {
         approval_tier,
         hidden_models,
@@ -713,6 +728,7 @@ pub fn read(conn: &Connection) -> Result<AppSettings, Error> {
         choice_cards,
         auto_resume_interrupted,
         apps_enabled,
+        telemetry_enabled,
     })
 }
 
@@ -833,6 +849,14 @@ pub fn apply(
     if let Some(apps_enabled) = input.apps_enabled {
         write_value(conn, KEY_APPS_ENABLED, bool_str(apps_enabled), now)?;
     }
+    if let Some(telemetry_enabled) = input.telemetry_enabled {
+        write_value(
+            conn,
+            KEY_TELEMETRY_ENABLED,
+            bool_str(telemetry_enabled),
+            now,
+        )?;
+    }
     read(conn)
 }
 
@@ -951,6 +975,7 @@ mod tests {
             skill_recommend: Some(true),
             choice_cards: Some(true),
             apps_enabled: Some(true),
+            telemetry_enabled: Some(true),
         };
         apply(&conn, &everything, 9).expect("applying every setting must succeed");
 
@@ -976,6 +1001,7 @@ mod tests {
             KEY_SKILL_RECOMMEND,
             KEY_CHOICE_CARDS,
             KEY_APPS_ENABLED,
+            KEY_TELEMETRY_ENABLED,
         ] {
             let stored = read_value(&conn, key).expect("reading a written key must not fail");
             assert!(
@@ -1083,6 +1109,7 @@ mod tests {
             skill_recommend: None,
             choice_cards: None,
             apps_enabled: None,
+            telemetry_enabled: Some(true),
         }
     }
 
@@ -1264,6 +1291,7 @@ mod tests {
                 "modelPickerGuideSeen": input.model_picker_guide_seen,
                 "modelPickerNoticeSeen": input.model_picker_notice_seen,
                 "appsEnabled": input.apps_enabled,
+                "telemetryEnabled": input.telemetry_enabled,
             });
             let set: Vec<&str> = serialized
                 .as_object()

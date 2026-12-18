@@ -1279,6 +1279,13 @@ mod gui {
                 initialize_app_store,
                 get_app_settings,
                 update_app_settings,
+                telemetry_activity,
+                telemetry_note_module,
+                telemetry_user_message,
+                telemetry_upgrade_prompt_shown,
+                telemetry_upgrade_prompt_clicked,
+                telemetry_upgrade_target,
+                telemetry_webview_error,
                 generate_thread_title,
                 clear_app_data,
                 organize_agent_database,
@@ -1630,6 +1637,9 @@ mod gui {
             // connection. `Ready` is emitted once the process runtime is live.
             tauri::RunEvent::Ready => {
                 crate::runtime::spawn(crate::license::refresh());
+                future_host::telemetry::sync_identity_and_setting();
+                future_host::telemetry::record_launch();
+                crate::runtime::spawn(future_host::telemetry::run_periodic());
                 future_host::startup::global().enter("agent");
                 let handle = app_handle.clone();
                 crate::runtime::spawn_native(move || {

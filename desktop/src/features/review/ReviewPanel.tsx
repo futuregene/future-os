@@ -11,6 +11,7 @@ import {
 } from "../../integrations/storage/threadStore";
 import { errorMessage } from "../../lib/errors";
 import { onFutureEvent } from "../../lib/futureEvents";
+import { noteModule } from "../../lib/telemetry";
 import { useAsyncResource } from "../../lib/useAsyncResource";
 import { GitHistoryPanel } from "../git-history/GitHistoryPanel";
 import { WorkingTreeReview } from "./GitChangesReview";
@@ -52,6 +53,9 @@ export function ReviewPanel({
   onWorkingTreeShownChange?: (shown: boolean) => void;
 }) {
   const { t } = useTranslation("review");
+  useEffect(() => {
+    noteModule("git_review");
+  }, []);
   const review = uncommittedReview ?? branchReview;
   // Capabilities arrive on the lightweight, non-diff context refresh. Use that
   // stable fact while the two expensive git diffs load, rather than briefly

@@ -43,6 +43,8 @@ mod skills;
 #[cfg(feature = "gui")]
 mod tasks;
 #[cfg(feature = "gui")]
+mod telemetry;
+#[cfg(feature = "gui")]
 mod terminal;
 #[cfg(feature = "gui")]
 mod threads;
@@ -88,6 +90,8 @@ pub use self::settings::*;
 pub use self::skills::*;
 #[cfg(feature = "gui")]
 pub use self::tasks::*;
+#[cfg(feature = "gui")]
+pub use self::telemetry::*;
 #[cfg(feature = "gui")]
 pub use self::terminal::*;
 #[cfg(feature = "gui")]

@@ -284,7 +284,9 @@
     "windowNone": "No quota window recorded yet.",
     "windowExpired": "The subscription has expired; renewing grants the current window again.",
     "windowScheduled": "The current window is granted once the subscription starts.",
-    "windowOverrun": "over this window's quota"
+    "windowOverrun": "over this window's quota",
+    "telemetry": "Send usage statistics",
+    "telemetryDescription": "Used to understand product usage and collect crash logs. The questions you ask are never uploaded."
   },
   "models": {
     "searchPlaceholder": "Search models…",
