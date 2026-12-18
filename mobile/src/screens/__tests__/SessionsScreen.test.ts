@@ -109,7 +109,15 @@ jest.mock("react-native", () => {
     get: (target, key) => key === "useWindowDimensions" ? () => mockDimensions : Reflect.get(target, key),
   });
 });
-jest.mock("../../remote/RemoteContext", () => ({ useRemoteControls: () => mockRemote, useRemote: () => mockRemote }));
+jest.mock("../../remote/RemoteContext", () => {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const React = require("react");
+  return {
+    DesktopScope: ({ children }: { children?: unknown }) => React.createElement(React.Fragment, null, children),
+    useRemoteControls: () => mockRemote,
+    useRemote: () => mockRemote,
+  };
+});
 const mockCatalogs = {
   // A machine's catalogue as the merged list reads it: rows with the machine
   // that owns them, so the tests can say which machine's rows are on screen.

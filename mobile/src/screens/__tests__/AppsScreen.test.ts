@@ -1,6 +1,6 @@
 import { createElement } from "react";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
-import { Text } from "react-native";
+import { BackHandler, Text } from "react-native";
 import { AppsScreen } from "../AppsScreen";
 import { ActionMenu } from "../../components/ActionMenu";
 import type { RemoteAppSummary } from "../../remote/appTypes";
@@ -246,4 +246,37 @@ test("the list refresh re-reads only the selected desktop's apps", async () => {
   await flush();
   expect(mockScoped.get("d1")!.listApps).toHaveBeenCalledTimes(2);
   expect(mockScoped.get("d2")!.listApps).toHaveBeenCalledTimes(1);
+});
+
+test("system back leaves an open app for the list before leaving the screen", async () => {
+  type BackHandlerFn = Parameters<typeof BackHandler.addEventListener>[1];
+  const handlers: BackHandlerFn[] = [];
+  const subscribe = jest.spyOn(BackHandler, "addEventListener")
+    .mockImplementation((_event, handler) => {
+      handlers.push(handler);
+      return { remove: jest.fn() };
+    });
+  try {
+    await act(async () => { tree = create(createElement(AppsScreen, { onBack })); });
+    await flush();
+
+    // On the list, system back leaves the Apps destination.
+    act(() => { expect(handlers.at(-1)!({} as never)).toBe(true); });
+    expect(onBack).toHaveBeenCalledTimes(1);
+
+    const card = button(appHint("Watchlist"));
+    await act(async () => card.props.onPress());
+    await flush();
+
+    // Inside an app, system back closes only the app and stays on its list.
+    act(() => { expect(handlers.at(-1)!({} as never)).toBe(true); });
+    await flush();
+    expect(onBack).toHaveBeenCalledTimes(1);
+    expect(tree.root.findAll(node => node.props.accessibilityLabel === appHint("Watchlist")).length)
+      .toBeGreaterThan(0);
+    expect(tree.root.findAllByType(Text).map(node => node.props.children)).toContain("apps.title");
+  }
+  finally {
+    subscribe.mockRestore();
+  }
 });
