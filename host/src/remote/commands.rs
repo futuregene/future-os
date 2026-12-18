@@ -698,7 +698,10 @@ mod bridge_tests {
                 "git_graph_v1",
                 // Apps over the remote command lane: list, open a bundle, proxy
                 // its loopback API calls.
-                "apps_v1"
+                "apps_v1",
+                // And edit them: rename/describe and prepare a modification
+                // conversation in the app workspace.
+                "apps_edit_v1"
             ]
         );
         assert!(bridge.handshake.active_flag().load(Ordering::Acquire));

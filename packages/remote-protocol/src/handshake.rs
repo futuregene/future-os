@@ -86,6 +86,9 @@ pub fn advertised_features(terminal: bool) -> Vec<&'static str> {
         // The paired client can open this host's apps: list them, fetch a
         // self-contained page, and proxy its `/api` calls over the command lane.
         crate::APPS_FEATURE,
+        // The host can also edit an app remotely: update its display metadata
+        // and prepare the workspace conversation an in-app modification runs in.
+        crate::APPS_EDIT_FEATURE,
     ];
     if terminal {
         features.push(crate::TERMINAL_FEATURE);

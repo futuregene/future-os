@@ -369,17 +369,24 @@ Apps can be used from a remote client of a paired desktop (capability
 - `list_apps` returns the host's app catalogue (`apps::list()`).
 - `open_app` returns one app as a self-contained HTML bundle: local CSS, JS
   and assets are inlined, and a small remote bridge overrides the page's
-  `fetch`/`XMLHttpRequest` and announces the app surface.
+  `fetch`/`XMLHttpRequest` and announces the app surface. The bridge also
+  carries the element-annotation picker, so an in-app modification works from
+  a touch screen.
 - `app_http` proxies one request from the page to the host's loopback runtime
   (`{method, path, headers?, body}`; body base64url) and answers
   `{status, headers, body}` with the body capped at 512 KiB per reply.
+- With `apps_edit_v1`: `update_app_meta` rewrites an app's display name and
+  description in `app.json` (`{title, description?}`), and
+  `prepare_app_modify` resolves the app workspace plus the latest short-enough
+  conversation to continue, or leaves the conversation for the client to
+  create.
 
 On the **desktop**, the Apps page header has a desktop selector once any
 paired desktop advertises `apps_v1`; it switches the list between this
 computer and a paired desktop, and opening a remote app renders the bundle in
 a sandboxed iframe that relays bridge requests through `app_http`. Remote apps
-are openable and reloadable from there; creating, editing and deleting stay
-on the host's own desktop.
+are openable and reloadable from there; creating and deleting stay on the
+host's own desktop.
 
 On the **mobile**, the conversation list's **More** menu (`⋯`) has an **Apps**
 destination, shown only when at least one paired desktop actually has an app.
@@ -390,6 +397,15 @@ an app opens the bundle in a WebView whose bridge messages go through
 `app_http`, with the token renewed on `future-app:unauthorized` and the theme
 kept in step with the phone. Swipe/back first leaves the open app for that
 desktop's app list, and only the next back leaves the Apps screen.
+
+With `apps_edit_v1`, a remote app can also be edited like a local one: each
+app card has a pencil that edits its name and description (`update_app_meta`),
+and the open app's header has **Modify** — the same element picker as on the
+desktop, with an overall request and optional images. Sending asks the host
+for the app's modification target (`prepare_app_modify`), opens the existing
+conversation or starts a workspace conversation in the app workspace, sends
+the prompt through the normal outbox, and returns to the phone's conversation
+screen.
 
 ## Security summary
 

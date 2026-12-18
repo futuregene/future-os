@@ -11,6 +11,8 @@ import type {
   RemoteAppBundle,
   RemoteAppHttpRequest,
   RemoteAppHttpResponse,
+  RemoteAppMetaInput,
+  RemoteAppModifyTarget,
   RemoteAppSnapshot,
 } from "./appTypes";
 import type {
@@ -201,5 +203,35 @@ export function useDesktopManagement(clientRef: RefObject<RemoteClient | null>) 
       request<RemoteAppBundle>({ type: "open_app", appId, appTheme: theme }),
     requestAppHttp: (appId: string, appToken: string, appRequest: RemoteAppHttpRequest) =>
       request<RemoteAppHttpResponse>({ type: "app_http", appId, appToken, appRequest: { ...appRequest } }),
+    updateAppMeta: (appId: string, meta: RemoteAppMetaInput) =>
+      request<Record<string, unknown>>({
+        type: "update_app_meta",
+        appId,
+        appMeta: {
+          title: meta.title,
+          ...(meta.description !== undefined ? { description: meta.description } : {}),
+        },
+      }, true),
+    prepareAppModify: async (appId: string): Promise<RemoteAppModifyTarget> => {
+      const raw = await request<Record<string, unknown> | null>({ type: "prepare_app_modify", appId });
+      const workspace = raw && typeof raw.workspace === "object" && raw.workspace !== null
+        ? raw.workspace as Record<string, unknown>
+        : null;
+      if (!workspace || typeof workspace.id !== "string" || typeof workspace.name !== "string" || typeof workspace.path !== "string") {
+        throw new Error("remote app modification target was empty");
+      }
+      return {
+        workspace: {
+          id: workspace.id,
+          name: workspace.name,
+          path: workspace.path,
+          description: typeof workspace.description === "string" ? workspace.description : null,
+          pinned: workspace.pinned === true,
+          archived: workspace.archivedAt != null,
+        },
+        sessionId: typeof raw?.sessionId === "string" && raw.sessionId ? raw.sessionId : null,
+        threadId: typeof raw?.threadId === "string" && raw.threadId ? raw.threadId : null,
+      };
+    },
   }), [clientRef, invalidateSkills, request, skillCache]);
 }

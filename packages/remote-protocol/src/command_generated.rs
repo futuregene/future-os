@@ -132,6 +132,8 @@ pub struct IncomingCmd {
     pub app_theme: String,
     /// Remote apps: one HTTP request from the app page, proxied to the host's loopback runtime (`{method, path, headers?, body?}`; the body is base64url).
     pub app_request: serde_json::Value,
+    /// Remote apps: the display fields an `update_app_meta` command writes (`{title, description?}`).
+    pub app_meta: serde_json::Value,
 }
 impl Default for IncomingCmd {
     fn default() -> Self {
@@ -219,6 +221,7 @@ impl Default for IncomingCmd {
             app_token: String::new(),
             app_theme: String::new(),
             app_request: serde_json::Value::Null,
+            app_meta: serde_json::Value::Null,
         }
     }
 }

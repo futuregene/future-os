@@ -18,9 +18,9 @@ const app = (id: string, title: string): RemoteAppSummary => ({
   draft: false,
 });
 
-function remoteWithApps(apps: RemoteAppSummary[]) {
+function remoteWithApps(apps: RemoteAppSummary[], capabilities = ["apps_v1", "apps_edit_v1"]) {
   return {
-    capabilities: new Set(["apps_v1"]),
+    capabilities: new Set(capabilities),
     desktopOnline: true,
     readable: true,
     listApps: jest.fn(async () => ({ apps, serverRunning: true })),
@@ -35,6 +35,15 @@ function remoteWithApps(apps: RemoteAppSummary[]) {
       headers: { "content-type": "application/json" },
       body: "e30",
     })),
+    updateAppMeta: jest.fn(async () => ({})),
+    prepareAppModify: jest.fn(async () => ({
+      workspace: { id: "ws-watchlist", name: "Watchlist", path: "/apps/watchlist" },
+      sessionId: "sess-1",
+      threadId: "thread-1",
+    })),
+    openSessionOnDesktop: jest.fn(async () => undefined),
+    newConversationOn: jest.fn(async () => undefined),
+    sendMessage: jest.fn(async () => undefined),
   };
 }
 
@@ -62,18 +71,30 @@ jest.mock("../../remote/RemoteContext", () => {
 });
 jest.mock("react-i18next", () => ({
   useTranslation: () => ({
-    t: (key: string, options?: { name?: string }) =>
-      options?.name ? `${key}: ${options.name}` : key,
+    t: (key: string, options?: { name?: string; title?: string; selector?: string }) => {
+      if (options?.selector) return `${key}: ${options.selector}`;
+      const label = options?.name ?? options?.title;
+      return label ? `${key}: ${label}` : key;
+    },
   }),
 }));
 jest.mock("lucide-react-native", () => ({
   ArrowLeft: "ArrowLeft",
   Check: "Check",
   ChevronDown: "ChevronDown",
+  ImagePlus: "ImagePlus",
+  Pencil: "Pencil",
   RefreshCw: "RefreshCw",
   Search: "Search",
   TriangleAlert: "TriangleAlert",
   X: "X",
+}));
+jest.mock("../../features/chat/useAttachmentPicker", () => ({
+  useAttachmentPicker: () => ({
+    openAttachmentMenu: jest.fn(),
+    attachmentMenu: null,
+    albumPicker: null,
+  }),
 }));
 jest.mock("../../remote/PeerIconGlyph", () => ({ PeerIconGlyph: "PeerIconGlyph" }));
 jest.mock("react-native-safe-area-context", () => ({
@@ -101,7 +122,11 @@ jest.mock("react-native-webview", () => {
 let tree: ReactTestRenderer;
 const onBack = jest.fn();
 async function flush() {
-  await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+  await act(async () => {
+    await Promise.resolve();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    await Promise.resolve();
+  });
 }
 const button = (label: string) => tree.root.findAll(node =>
   node.props.accessibilityLabel === label && typeof node.props.onPress === "function",
@@ -279,4 +304,112 @@ test("system back leaves an open app for the list before leaving the screen", as
   finally {
     subscribe.mockRestore();
   }
+});
+
+test("edits an app's name and description and refreshes the list", async () => {
+  await act(async () => { tree = create(createElement(AppsScreen, { onBack })); });
+  await flush();
+
+  await act(async () => button("apps.editAction: Watchlist").props.onPress());
+  const nameInput = tree.root.findAll(node =>
+    node.props.accessibilityLabel === "apps.editName" && typeof node.props.onChangeText === "function",
+  )[0]!;
+  const descriptionInput = tree.root.findAll(node =>
+    node.props.accessibilityLabel === "apps.editDescription" && typeof node.props.onChangeText === "function",
+  )[0]!;
+  act(() => nameInput.props.onChangeText("My Watchlist"));
+  act(() => descriptionInput.props.onChangeText("Stocks I follow"));
+  await act(async () => button("apps.editSave").props.onPress());
+  await flush();
+
+  expect(mockScoped.get("d1")!.updateAppMeta).toHaveBeenCalledWith("watchlist", {
+    title: "My Watchlist",
+    description: "Stocks I follow",
+  });
+  expect(mockScoped.get("d1")!.listApps).toHaveBeenCalledTimes(2);
+});
+
+test("annotates an element in the app and sends the modification to the reusable conversation", async () => {
+  await act(async () => { tree = create(createElement(AppsScreen, { onBack })); });
+  await flush();
+  await act(async () => button(appHint("Watchlist")).props.onPress());
+  await flush();
+  const view = tree.root.findAll(node => node.props.source?.html === "<!doctype html><p>watchlist</p>")[0]!;
+  act(() => view.props.onLoadEnd());
+
+  await act(async () => button("apps.modify").props.onPress());
+  await flush();
+  expect(mockInjected.some(script => script.includes("future-app:annotate") && script.includes("\"enabled\":true")))
+    .toBe(true);
+
+  await act(async () => {
+    mockWebViewProps!.onMessage({
+      nativeEvent: {
+        data: JSON.stringify({
+          type: "future-app:comment",
+          selector: "h1.title",
+          text: "Watchlist",
+          comment: "Make this bigger",
+        }),
+      },
+    });
+  });
+  await flush();
+  expect(tree.root.findAllByType(Text).map(node => node.props.children)).toContain("Make this bigger");
+
+  await act(async () => button("apps.annotateSend").props.onPress());
+  await flush();
+  expect(mockScoped.get("d1")!.prepareAppModify).toHaveBeenCalledWith("watchlist");
+  expect(mockScoped.get("d1")!.openSessionOnDesktop).toHaveBeenCalledWith("d1", "sess-1");
+  const [prompt] = mockScoped.get("d1")!.sendMessage.mock.calls[0] as unknown as [string];
+  expect(prompt).toContain("apps.modifyPromptTitle");
+  expect(prompt).toContain("apps.modifyElementLine");
+  expect(prompt).toContain("h1.title");
+  expect(prompt).toContain("Make this bigger");
+  expect(onBack).toHaveBeenCalledTimes(1);
+});
+
+test("starts a new workspace conversation when the app has no reusable one", async () => {
+  mockScoped.get("d1")!.prepareAppModify.mockResolvedValueOnce({
+    workspace: { id: "ws-watchlist", name: "Watchlist", path: "/apps/watchlist" },
+    sessionId: null,
+    threadId: null,
+  } as never);
+  await act(async () => { tree = create(createElement(AppsScreen, { onBack })); });
+  await flush();
+  await act(async () => button(appHint("Watchlist")).props.onPress());
+  await flush();
+  const view = tree.root.findAll(node => node.props.source?.html === "<!doctype html><p>watchlist</p>")[0]!;
+  act(() => view.props.onLoadEnd());
+  await act(async () => button("apps.modify").props.onPress());
+  await flush();
+
+  const input = tree.root.findAll(node =>
+    node.props.accessibilityLabel === "apps.annotatePlaceholderGeneral" && typeof node.props.onChangeText === "function",
+  )[0]!;
+  act(() => input.props.onChangeText("Use a blue accent"));
+  await act(async () => button("apps.annotateSend").props.onPress());
+  await flush();
+
+  expect(mockScoped.get("d1")!.newConversationOn).toHaveBeenCalledWith("d1", "workspace", "ws-watchlist");
+  expect(mockScoped.get("d1")!.openSessionOnDesktop).not.toHaveBeenCalled();
+  expect(mockScoped.get("d1")!.sendMessage).toHaveBeenCalledWith(
+    expect.stringContaining("Use a blue accent"),
+    undefined,
+  );
+});
+
+test("hides app editing on a desktop that only advertises apps_v1", async () => {
+  mockScoped = new Map([
+    ["d1", remoteWithApps([app("watchlist", "Watchlist")], ["apps_v1"])],
+    ["d2", remoteWithApps([])],
+  ]);
+  await act(async () => { tree = create(createElement(AppsScreen, { onBack })); });
+  await flush();
+  expect(tree.root.findAll(node => node.props.accessibilityLabel === "apps.editAction: Watchlist"))
+    .toHaveLength(0);
+
+  await act(async () => button(appHint("Watchlist")).props.onPress());
+  await flush();
+  expect(tree.root.findAll(node => node.props.accessibilityLabel === "apps.modify")).toHaveLength(0);
 });

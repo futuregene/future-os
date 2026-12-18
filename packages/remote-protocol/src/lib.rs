@@ -127,3 +127,8 @@ pub const GIT_GRAPH_FEATURE: &str = "git_graph_v1";
 /// Capability a host advertises when it can list its apps and serve one to a
 /// remote client (`list_apps` / `open_app` / `app_http`).
 pub const APPS_FEATURE: &str = "apps_v1";
+
+/// Capability a host advertises when it can also edit an app over the remote
+/// lane: rename/describe it and prepare the workspace conversation used for
+/// in-app modifications (`update_app_meta` / `prepare_app_modify`).
+pub const APPS_EDIT_FEATURE: &str = "apps_edit_v1";

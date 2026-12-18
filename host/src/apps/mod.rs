@@ -19,6 +19,8 @@ pub mod workspace;
 use std::path::Path;
 
 use serde::Serialize;
+
+use crate::store;
 use serde_json::Value;
 
 pub use manifest::{valid_id, AppManifest, AppStatus, AppSummary};
@@ -143,6 +145,61 @@ pub fn update_meta(
         );
     }
     Ok(updated)
+}
+
+/// What the phone needs to send an in-app modification to the app's
+/// conversation: the app workspace plus the latest short-enough conversation
+/// to continue when one exists.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppModifyTarget {
+    pub workspace: store::WorkspaceRecord,
+    pub session_id: Option<String>,
+    pub thread_id: Option<String>,
+}
+
+/// Prepare the destination of an app modification, matching the desktop's own
+/// flow: the app workspace, and the latest active unarchived conversation in
+/// it when its context is not already over [`conversation::MAX_CONTEXT_ENTRIES`].
+pub async fn modify_target(id: &str) -> Result<AppModifyTarget, String> {
+    let workspace = workspace::ensure_workspace(id)?;
+    let latest = store::list_threads()
+        .map_err(|error| error.to_string())?
+        .into_iter()
+        .filter(|thread| {
+            thread.workspace_id == workspace.id
+                && thread.status == "active"
+                && thread.archived_at.is_none()
+        })
+        .max_by_key(|thread| {
+            thread
+                .last_message_at
+                .unwrap_or(thread.updated_at)
+                .max(thread.created_at)
+        });
+    let mut session_id = None;
+    let mut thread_id = None;
+    if let Some(thread) = latest {
+        let has_session = thread
+            .agent_session_id
+            .as_deref()
+            .is_some_and(|value| !value.is_empty());
+        if has_session {
+            let usable = conversation::thread_context(&thread.id)
+                .await
+                .map(|context| !context.too_long)
+                .unwrap_or(false);
+            if usable {
+                session_id = thread.agent_session_id.clone();
+                thread_id = Some(thread.id);
+            }
+        }
+    }
+    Ok(AppModifyTarget {
+        workspace,
+        session_id,
+        thread_id,
+    })
 }
 
 fn write(path: &Path, contents: &str) -> Result<(), String> {

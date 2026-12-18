@@ -650,6 +650,13 @@
       "default": null,
       "x-ts-type": "Record<string, unknown>",
       "description": "Remote apps: one HTTP request from the app page, proxied to the host's loopback runtime (`{method, path, headers?, body?}`; the body is base64url)."
+    },
+    "appMeta": {
+      "x-rust-name": "app_meta",
+      "x-rust-type": "serde_json::Value",
+      "default": null,
+      "x-ts-type": "Record<string, unknown>",
+      "description": "Remote apps: the display fields an `update_app_meta` command writes (`{title, description?}`)."
     }
   },
   "$defs": {
