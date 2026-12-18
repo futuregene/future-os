@@ -104,13 +104,15 @@ body > *:not(.aurora) { position: relative; z-index: 1; }
 
 header.top {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
+  gap: 10px 16px;
   margin-bottom: 16px;
 }
 
-.identity { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.identity { display: flex; align-items: center; gap: 12px; min-width: 0; flex: 1 1 180px; }
+.identity > div { min-width: 0; }
 
 .dot {
   width: 10px; height: 10px; border-radius: 999px; flex: none;
@@ -126,10 +128,15 @@ header.top {
   50% { transform: scale(0.82); opacity: 0.72; }
 }
 
-h1 { margin: 0; font-size: 17px; font-weight: 650; letter-spacing: -0.015em; }
+h1 { margin: 0; font-size: 17px; font-weight: 650; letter-spacing: -0.015em; line-height: 1.25; overflow-wrap: anywhere; }
 #platform { margin: 2px 0 0; font-size: 12px; color: var(--ink-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-.stamp { font: 12px/1 var(--mono); color: var(--ink-muted); display: flex; gap: 10px; align-items: center; white-space: nowrap; }
+.stamp { font: 12px/1.3 var(--mono); color: var(--ink-muted); display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; white-space: nowrap; flex: 0 1 auto; max-width: 100%; }
+
+@media (max-width: 640px) {
+  header.top { flex-direction: column; align-items: stretch; gap: 8px; }
+  .identity { flex: 0 0 auto; }
+}
 .stamp .sep { opacity: 0.45; }
 
 .live-chip {
