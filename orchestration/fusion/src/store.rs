@@ -20,6 +20,21 @@ pub struct Store {
 
 impl Store {
     pub fn open(home: &Path) -> Result<Self> {
+        Ok(Self::open_with_db(home)?.0)
+    }
+
+    /// Open the store and run the startup reconcile on that same connection.
+    ///
+    /// The admission loop starts from both; sharing one connection avoids a
+    /// second SQLite open/pragma pass and the checkpoint-on-close it would pay
+    /// before the first tick, which on a slow Windows runner doubled startup.
+    pub fn open_and_reconcile(home: &Path) -> Result<(Self, Vec<Step>)> {
+        let (store, mut db) = Self::open_with_db(home)?;
+        let unfinished = store.reconcile_on(&mut db)?;
+        Ok((store, unfinished))
+    }
+
+    fn open_with_db(home: &Path) -> Result<(Self, Connection)> {
         let store = Self {
             root: home.join("fusion"),
         };
@@ -35,7 +50,11 @@ impl Store {
             version <= 1,
             "Unsupported Fusion database version {version}"
         );
-        db.execute_batch("BEGIN IMMEDIATE;
+        // The DDL is idempotent. Writing `user_version` back on every open
+        // dirties page 1 and forces a WAL commit + fsync even when the schema
+        // is already current, so only a new database spends that write.
+        db.execute_batch(&format!(
+            "BEGIN IMMEDIATE;
             CREATE TABLE IF NOT EXISTS fusion_meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS fusion_runs(id TEXT PRIMARY KEY,parent_session TEXT NOT NULL,parent_run TEXT NOT NULL,tool_call TEXT NOT NULL,status TEXT NOT NULL,owner TEXT,data TEXT NOT NULL CHECK(json_valid(data)),UNIQUE(parent_session,parent_run,tool_call));
             CREATE INDEX IF NOT EXISTS fusion_queue ON fusion_runs(status);
@@ -51,15 +70,21 @@ impl Store {
             CREATE TABLE IF NOT EXISTS fusion_issues(run_id TEXT NOT NULL REFERENCES fusion_runs(id),id TEXT NOT NULL,data TEXT NOT NULL CHECK(json_valid(data)),PRIMARY KEY(run_id,id));
             CREATE TABLE IF NOT EXISTS fusion_positions(run_id TEXT NOT NULL REFERENCES fusion_runs(id),issue_id TEXT NOT NULL,participant TEXT NOT NULL,data TEXT NOT NULL CHECK(json_valid(data)),PRIMARY KEY(run_id,issue_id,participant));
             INSERT OR IGNORE INTO fusion_meta VALUES('layout','fusion_v1');
-            PRAGMA user_version=1;
-            COMMIT;")?;
+            {}
+            COMMIT;",
+            if version == 0 {
+                "PRAGMA user_version=1;"
+            } else {
+                ""
+            }
+        ))?;
         let layout: String = db.query_row(
             "SELECT value FROM fusion_meta WHERE key='layout'",
             [],
             |r| r.get(0),
         )?;
         ensure!(layout == "fusion_v1", "Unrecognized Fusion database layout");
-        Ok(store)
+        Ok((store, db))
     }
 
     pub fn existing(home: &Path) -> Result<Self> {
@@ -127,6 +152,14 @@ impl Store {
             future_rpc::storage::StorageMode::from_env()
                 .map_err(anyhow::Error::msg)?
                 .pragmas(),
+        )?;
+        // Every operation opens its own connection, so the default
+        // checkpoint-on-close adds a full database sync to each write's
+        // commit. WAL frames are already durable; autocheckpoint and the
+        // explicit checkpoints (backup) bound the WAL without it.
+        db.set_db_config(
+            rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+            true,
         )?;
         Ok(db)
     }
@@ -575,17 +608,20 @@ impl Store {
     /// also opened a fresh connection; one failed row still does not roll back
     /// the rows already reconciled.
     pub fn reconcile(&self) -> Result<Vec<Step>> {
-        let mut db = self.connect()?;
-        let mut unfinished = Self::unfinished_steps_on(&db)?;
+        self.reconcile_on(&mut self.connect()?)
+    }
+
+    fn reconcile_on(&self, db: &mut Connection) -> Result<Vec<Step>> {
+        let mut unfinished = Self::unfinished_steps_on(db)?;
         let ids=db.prepare("SELECT id FROM fusion_runs WHERE status IN ('running','preparing','queued','delivering')")?.query_map([],|r|r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
         for id in ids {
-            self.change_on(&mut db,&id,None,"interrupted",|r|{r.status="interrupted".into();r.error=Some("Host restarted; original consultation was interrupted. Do not silently repeat it.".into());})?;
+            self.change_on(db,&id,None,"interrupted",|r|{r.status="interrupted".into();r.error=Some("Host restarted; original consultation was interrupted. Do not silently repeat it.".into());})?;
         }
         for step in &mut unfinished {
             step.status = "interrupted".into();
             step.error = Some("Host restarted; this step was interrupted".into());
             step.finished_at = Some(now_ms());
-            self.record_step_on(&mut db, step)?;
+            self.record_step_on(db, step)?;
         }
         Ok(unfinished)
     }
@@ -1068,6 +1104,19 @@ mod tests {
         assert!(old.for_tool("s", "r", "t").unwrap().is_none());
         Store::open(dir.path()).unwrap();
         assert!(old.for_tool("s", "r", "t").unwrap().is_none());
+        let restored: bool = old
+            .connect()
+            .unwrap()
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='fusion_aliases')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(
+            restored,
+            "opening an existing store still repairs the schema"
+        );
     }
 
     #[test]
