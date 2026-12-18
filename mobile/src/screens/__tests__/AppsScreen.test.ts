@@ -1,6 +1,6 @@
 import { createElement } from "react";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
-import { BackHandler, Text } from "react-native";
+import { BackHandler, StyleSheet, Text } from "react-native";
 import { AppsScreen } from "../AppsScreen";
 import { ActionMenu } from "../../components/ActionMenu";
 import type { RemoteAppSummary } from "../../remote/appTypes";
@@ -327,6 +327,80 @@ test("edits an app's name and description and refreshes the list", async () => {
     description: "Stocks I follow",
   });
   expect(mockScoped.get("d1")!.listApps).toHaveBeenCalledTimes(2);
+});
+
+test("puts the small edit button beside the app title without opening the app", async () => {
+  await act(async () => { tree = create(createElement(AppsScreen, { onBack })); });
+  await flush();
+
+  const card = button(appHint("Watchlist"));
+  const edit = button("apps.editAction: Watchlist");
+  expect(card.findAll(node =>
+    node.props.accessibilityLabel === "apps.editAction: Watchlist" && typeof node.props.onPress === "function",
+  )).toHaveLength(1);
+  expect(edit.findAll(node => node.props.size === 13)).not.toHaveLength(0);
+
+  await act(async () => edit.props.onPress({ stopPropagation: jest.fn() }));
+  expect(mockScoped.get("d1")!.openApp).not.toHaveBeenCalled();
+  expect(tree.root.findAll(node => node.props.accessibilityLabel === "apps.editName").length)
+    .toBeGreaterThan(0);
+});
+
+test("dragging the modify panel moves it up and down within the app frame", async () => {
+  await act(async () => { tree = create(createElement(AppsScreen, { onBack })); });
+  await flush();
+  await act(async () => button(appHint("Watchlist")).props.onPress());
+  await flush();
+  const view = tree.root.findAll(node => node.props.source?.html === "<!doctype html><p>watchlist</p>")[0]!;
+  act(() => view.props.onLoadEnd());
+  await act(async () => button("apps.modify").props.onPress());
+  await flush();
+
+  const frame = tree.root.findAll(node => node.props.testID === "apps-app-frame")[0]!;
+  const panel = tree.root.findAll(node => node.props.testID === "apps-modify-panel")[0]!;
+  act(() => {
+    frame.props.onLayout({ nativeEvent: { layout: { height: 500 } } });
+    panel.props.onLayout({ nativeEvent: { layout: { height: 200 } } });
+  });
+  const touchEvent = (currentY: number, timestamp: number) => ({
+    nativeEvent: { touches: [{ pageX: 0, pageY: currentY, identifier: 1 }] },
+    touchHistory: {
+      numberActiveTouches: 1,
+      indexOfSingleActiveTouch: 0,
+      mostRecentTimeStamp: timestamp,
+      touchBank: [{
+        touchActive: true,
+        startPageX: 0,
+        startPageY: 400,
+        currentPageX: 0,
+        currentPageY: currentY,
+        previousPageX: 0,
+        previousPageY: 400,
+        startTimeStamp: 1,
+        currentTimeStamp: timestamp,
+        previousTimeStamp: 1,
+      }],
+    },
+  });
+  act(() => {
+    panel.props.onResponderGrant(touchEvent(400, 1));
+    panel.props.onResponderMove(touchEvent(300, 2));
+  });
+  expect(StyleSheet.flatten(panel.props.style).transform).toEqual([{ translateY: -100 }]);
+
+  // Dragging far up stops at the top of the app frame instead of hiding it.
+  act(() => {
+    panel.props.onResponderGrant(touchEvent(400, 3));
+    panel.props.onResponderMove(touchEvent(20, 4));
+  });
+  expect(StyleSheet.flatten(panel.props.style).transform).toEqual([{ translateY: -284 }]);
+
+  // Dragging back down returns the box to its bottom resting place.
+  act(() => {
+    panel.props.onResponderGrant(touchEvent(400, 5));
+    panel.props.onResponderMove(touchEvent(700, 6));
+  });
+  expect(StyleSheet.flatten(panel.props.style).transform).toEqual([{ translateY: 0 }]);
 });
 
 test("annotates an element in the app and sends the modification to the reusable conversation", async () => {

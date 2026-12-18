@@ -6,6 +6,7 @@ import {
   Image,
   KeyboardAvoidingView,
   Modal,
+  PanResponder,
   Platform,
   Pressable,
   ScrollView,
@@ -178,6 +179,40 @@ function AppsPane({ desktopId, state, onReloadApps, onAppOpenChange, onModifySen
   const [modifyAttachments, setModifyAttachments] = useState<MobileAttachment[]>([]);
   const [modifySending, setModifySending] = useState(false);
   const [modifyError, setModifyError] = useState<string | null>(null);
+  const [modifyDragY, setModifyDragY] = useState(0);
+  const modifyDragYRef = useRef(0);
+  const modifyDragStartRef = useRef(0);
+  const frameHeightRef = useRef(0);
+  const modifyPanelHeightRef = useRef(0);
+  const clampModifyDrag = useCallback(() => {
+    const maxUp = Math.max(0, frameHeightRef.current - modifyPanelHeightRef.current - spacing.sm * 2);
+    const next = Math.min(0, Math.max(-maxUp, modifyDragYRef.current));
+    if (next !== modifyDragYRef.current) {
+      modifyDragYRef.current = next;
+      setModifyDragY(next);
+    }
+  }, []);
+  const resetModifyDrag = useCallback(() => {
+    modifyDragYRef.current = 0;
+    setModifyDragY(0);
+  }, []);
+  // The responder reads drag geometry from refs only inside its handlers.
+  // eslint-disable-next-line react-hooks/refs
+  const [modifyPanResponder] = useState(() => PanResponder.create({
+    onStartShouldSetPanResponder: () => false,
+    onMoveShouldSetPanResponder: (_event, gesture) =>
+      Math.abs(gesture.dy) > 4 && Math.abs(gesture.dy) > Math.abs(gesture.dx),
+    onMoveShouldSetPanResponderCapture: (_event, gesture) =>
+      Math.abs(gesture.dy) > 6 && Math.abs(gesture.dy) > Math.abs(gesture.dx),
+    onPanResponderGrant: () => { modifyDragStartRef.current = modifyDragYRef.current; },
+    onPanResponderMove: (_event, gesture) => {
+      const maxUp = Math.max(0, frameHeightRef.current - modifyPanelHeightRef.current - spacing.sm * 2);
+      const next = Math.min(0, Math.max(-maxUp, modifyDragStartRef.current + gesture.dy));
+      modifyDragYRef.current = next;
+      setModifyDragY(next);
+    },
+    onPanResponderTerminationRequest: () => false,
+  }));
   const picker = useAttachmentPicker(
     modifyAttachments,
     setModifyAttachments,
@@ -230,6 +265,7 @@ function AppsPane({ desktopId, state, onReloadApps, onAppOpenChange, onModifySen
     setLoaded(false);
     setBundleNonce(0);
     setModifyOpen(false);
+    resetModifyDrag();
     setAnnotations([]);
     setModifyDraft("");
     setModifyError(null);
@@ -240,7 +276,7 @@ function AppsPane({ desktopId, state, onReloadApps, onAppOpenChange, onModifySen
       return [];
     });
     onAppOpenChange(desktopId, false);
-  }, [desktopId, onAppOpenChange]);
+  }, [desktopId, onAppOpenChange, resetModifyDrag]);
 
   // Android's edge-back gesture arrives as hardwareBackPress. Inside an app it
   // leaves the app for this desktop's list, not the whole FutureOS app.
@@ -300,6 +336,7 @@ function AppsPane({ desktopId, state, onReloadApps, onAppOpenChange, onModifySen
 
   const closeModify = useCallback(() => {
     setModifyOpen(false);
+    resetModifyDrag();
     setAnnotations([]);
     setModifyDraft("");
     setModifyError(null);
@@ -310,7 +347,7 @@ function AppsPane({ desktopId, state, onReloadApps, onAppOpenChange, onModifySen
       return [];
     });
     sendToPage({ type: "future-app:clear-selection" });
-  }, [sendToPage]);
+  }, [resetModifyDrag, sendToPage]);
 
   const renewToken = useCallback(() => {
     if (!openApp) return;
@@ -431,6 +468,7 @@ function AppsPane({ desktopId, state, onReloadApps, onAppOpenChange, onModifySen
       await new Promise<void>(resolve => setTimeout(resolve, 0));
       await remoteRef.current.sendMessage(prompt, files.length > 0 ? files : undefined);
       setModifyOpen(false);
+      resetModifyDrag();
       setAnnotations([]);
       setModifyDraft("");
       setModifyAttachments([]);
@@ -444,7 +482,7 @@ function AppsPane({ desktopId, state, onReloadApps, onAppOpenChange, onModifySen
     }
   }, [
     openApp, modifySending, modifyDraft, annotations, modifyAttachments, t, prepareAppModify,
-    openSessionOnDesktop, desktopId, newConversationOn, onModifySent,
+    openSessionOnDesktop, desktopId, newConversationOn, onModifySent, resetModifyDrag,
   ]);
 
   const html = bundle?.html;
@@ -484,7 +522,10 @@ function AppsPane({ desktopId, state, onReloadApps, onAppOpenChange, onModifySen
               hitSlop={8}
               onPress={() => {
                 if (modifyOpen) closeModify();
-                else setModifyOpen(true);
+                else {
+                  resetModifyDrag();
+                  setModifyOpen(true);
+                }
               }}
               style={({ pressed }) => [
                 styles.iconButton,
@@ -505,7 +546,14 @@ function AppsPane({ desktopId, state, onReloadApps, onAppOpenChange, onModifySen
           <RefreshCw size={18} color={colors.ink} />
         </Pressable>
       </View>
-      <View style={styles.frame}>
+      <View
+        testID="apps-app-frame"
+        onLayout={(event) => {
+          frameHeightRef.current = event.nativeEvent.layout.height;
+          clampModifyDrag();
+        }}
+        style={styles.frame}
+      >
         {openError
           ? <View style={styles.center}>
               <TriangleAlert size={20} color={colors.danger} />
@@ -534,7 +582,18 @@ function AppsPane({ desktopId, state, onReloadApps, onAppOpenChange, onModifySen
             />
           : null}
         {modifyOpen && bundle && !openError
-          ? <View style={styles.modifyPanel}>
+          ? <View
+              testID="apps-modify-panel"
+              onLayout={(event) => {
+                modifyPanelHeightRef.current = event.nativeEvent.layout.height;
+                clampModifyDrag();
+              }}
+              style={[styles.modifyPanel, { transform: [{ translateY: modifyDragY }] }]}
+              {...modifyPanResponder.panHandlers}
+            >
+              <View style={styles.modifyDragHandleRow}>
+                <View style={styles.modifyDragHandle} />
+              </View>
               <View style={styles.modifyHead}>
                 <Text style={styles.modifyHint}>{t("apps.annotateHint")}</Text>
                 <Pressable
@@ -657,44 +716,47 @@ function AppsPane({ desktopId, state, onReloadApps, onAppOpenChange, onModifySen
       {!loading && !error && apps.length === 0
         ? <Text style={settingsStyles.description}>{t("desktopSettings.appsEmpty")}</Text>
         : null}
-      {apps.map(app => (
-        <View key={app.id} style={styles.cardRow}>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={t("desktopSettings.appsOpenHint", { name: app.title || app.id })}
-            onPress={() => {
-              setOpenApp(app);
-              onAppOpenChange(desktopId, true);
-            }}
-            style={({ pressed }) => [styles.card, pressed && styles.pressed]}
-          >
-            <View style={styles.cardText}>
-              <View style={styles.cardTitleRow}>
-                <Text numberOfLines={1} style={styles.cardTitle}>{app.title || app.id}</Text>
-                {app.draft
-                  ? <Text style={styles.badge}>{t("desktopSettings.appsBuilding")}</Text>
-                  : app.status !== "ok"
-                    ? <Text style={styles.badgeWarn}>{t("desktopSettings.appsBroken")}</Text>
-                    : null}
-              </View>
-              {app.description
-                ? <Text numberOfLines={2} style={settingsStyles.description}>{app.description}</Text>
+      {apps.map((app) => {
+        const title = app.title || app.id;
+        return <Pressable
+          key={app.id}
+          accessibilityRole="button"
+          accessibilityLabel={t("desktopSettings.appsOpenHint", { name: title })}
+          onPress={() => {
+            setOpenApp(app);
+            onAppOpenChange(desktopId, true);
+          }}
+          style={({ pressed }) => [styles.card, pressed && styles.pressed]}
+        >
+          <View style={styles.cardText}>
+            <View style={styles.cardTitleRow}>
+              <Text numberOfLines={1} style={styles.cardTitle}>{title}</Text>
+              {canEdit
+                ? <Pressable
+                    accessibilityLabel={t("apps.editAction", { title })}
+                    accessibilityRole="button"
+                    hitSlop={10}
+                    onPress={(event) => {
+                      event?.stopPropagation();
+                      setEditing(app);
+                    }}
+                    style={({ pressed }) => [styles.cardEdit, pressed && styles.pressed]}
+                  >
+                    <Pencil size={13} color={colors.inkMuted} />
+                  </Pressable>
                 : null}
+              {app.draft
+                ? <Text style={styles.badge}>{t("desktopSettings.appsBuilding")}</Text>
+                : app.status !== "ok"
+                  ? <Text style={styles.badgeWarn}>{t("desktopSettings.appsBroken")}</Text>
+                  : null}
             </View>
-          </Pressable>
-          {canEdit
-            ? <Pressable
-                accessibilityLabel={t("apps.editAction", { title: app.title || app.id })}
-                accessibilityRole="button"
-                hitSlop={6}
-                onPress={() => setEditing(app)}
-                style={({ pressed }) => [styles.cardEdit, pressed && styles.pressed]}
-              >
-                <Pencil size={18} color={colors.inkSoft} />
-              </Pressable>
-            : null}
-        </View>
-      ))}
+            {app.description
+              ? <Text numberOfLines={2} style={settingsStyles.description}>{app.description}</Text>
+              : null}
+          </View>
+        </Pressable>;
+      })}
     </ScrollView>
     {editing
       ? <AppMetaDialog
@@ -942,9 +1004,7 @@ const useStyles = createThemedStyles(theme => StyleSheet.create({
     borderRadius: radius.lg,
     backgroundColor: theme.colors.dangerSoft,
   },
-  cardRow: { flexDirection: "row", alignItems: "stretch", gap: spacing.sm },
   card: {
-    flex: 1,
     minWidth: 0,
     padding: spacing.md,
     borderWidth: 1,
@@ -954,18 +1014,22 @@ const useStyles = createThemedStyles(theme => StyleSheet.create({
     minHeight: layout.touchTarget,
   },
   cardEdit: {
-    width: layout.touchTarget,
-    minHeight: layout.touchTarget,
+    width: 28,
+    height: 28,
+    borderRadius: radius.md,
     alignItems: "center",
     justifyContent: "center",
-    borderWidth: 1,
-    borderColor: theme.colors.line,
-    borderRadius: radius.lg,
-    backgroundColor: theme.colors.surface,
+    flexShrink: 0,
   },
   cardText: { gap: spacing.xs },
   cardTitleRow: { flexDirection: "row", alignItems: "center", gap: spacing.sm },
-  cardTitle: { flex: 1, minWidth: 0, color: theme.colors.ink, fontSize: theme.font(15), fontWeight: "600" },
+  cardTitle: {
+    flexShrink: 1,
+    minWidth: 0,
+    color: theme.colors.ink,
+    fontSize: theme.font(15),
+    fontWeight: "600",
+  },
   badge: { color: theme.colors.accent, fontSize: theme.font(11), fontWeight: "600" },
   badgeWarn: { color: theme.colors.warning, fontSize: theme.font(11), fontWeight: "600" },
   frameArea: { flex: 1, minHeight: 0 },
@@ -1016,6 +1080,13 @@ const useStyles = createThemedStyles(theme => StyleSheet.create({
     shadowRadius: 12,
     shadowOffset: { width: 0, height: 4 },
     elevation: 6,
+  },
+  modifyDragHandleRow: { alignItems: "center", marginTop: -spacing.xs, marginBottom: -spacing.xs },
+  modifyDragHandle: {
+    width: 36,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: theme.colors.line,
   },
   modifyHead: { flexDirection: "row", alignItems: "flex-start", gap: spacing.sm },
   modifyHint: {

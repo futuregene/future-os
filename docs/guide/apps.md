@@ -399,9 +399,11 @@ kept in step with the phone. Swipe/back first leaves the open app for that
 desktop's app list, and only the next back leaves the Apps screen.
 
 With `apps_edit_v1`, a remote app can also be edited like a local one: each
-app card has a pencil that edits its name and description (`update_app_meta`),
-and the open app's header has **Modify** — the same element picker as on the
-desktop, with an overall request and optional images. Sending asks the host
+app card has a small pencil beside its title that edits its name and description
+(`update_app_meta`), and the open app's header has **Modify** — the same
+element picker as on the desktop, with an overall request and optional images.
+The modify box can be dragged up and down so it does not cover the page behind
+it. Sending asks the host
 for the app's modification target (`prepare_app_modify`), opens the existing
 conversation or starts a workspace conversation in the app workspace, sends
 the prompt through the normal outbox, and returns to the phone's conversation

@@ -94,9 +94,10 @@ development and distribution maintenance.
   app-capable desktop so its list opens without an extra tap. An app opens in a
   WebView showing the bundled remote app page; system back first leaves the app
   for its list, then leaves the Apps screen. Desktops advertising `apps_edit_v1`
-  also get a pencil on each app card (edit name/description) and **Modify** in
-  the open app: annotation mode in the WebView, an overall-request composer with
-  attachments, and a send that resolves the app workspace/conversation via
+  also get a small pencil beside each app title (edit name/description) and
+  **Modify** in the open app: annotation mode in the WebView, a vertically
+  draggable modify box with an overall-request composer and attachments, and a
+  send that resolves the app workspace/conversation via
   `prepare_app_modify` before opening it and sending the prompt.
 - The workspace picker in the new-conversation dialog can register a directory
   on the connected desktop as a workspace. The user types the host path (the
