@@ -271,6 +271,11 @@ pub struct ServerSession {
     /// first mutating action against a new app asks for explicit consent even
     /// when the global approval tier is "all".
     pub computer_use_approved_apps: Arc<parking_lot::Mutex<std::collections::HashSet<String>>>,
+    /// Whether the current run's Computer Use gate should skip the per-app
+    /// consent card ("完全放开" / Off tier with no model reviewer). Shared with
+    /// the live run so switching the session to fully open takes effect on the
+    /// next tool call instead of waiting for a new run.
+    pub computer_use_full_access: Arc<std::sync::atomic::AtomicBool>,
     /// Sandbox + approval policy. `None` = the sandbox stays dormant and the
     /// session behaves exactly like the pre-sandbox agent (legacy boundary, no
     /// OS wrapping). Only a client that sends `set_sandbox_policy` opts in —
@@ -517,6 +522,7 @@ impl ServerSession {
             approval_gate,
             permission_level: DEFAULT_PERMISSION_LEVEL.to_string(),
             computer_use_approved_apps: Default::default(),
+            computer_use_full_access: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             sandbox_policy: None,
             session_rules: std::sync::Arc::new(parking_lot::Mutex::new(vec![])),
             model_registry,
@@ -2078,6 +2084,10 @@ impl ServerSession {
 
     pub fn set_sandbox_policy(&mut self, policy: crate::sandbox::SandboxPolicy) {
         self.approval_gate.invalidate();
+        self.computer_use_full_access.store(
+            super::session_prompt::computer_use_full_access_policy(Some(&policy)),
+            std::sync::atomic::Ordering::Relaxed,
+        );
         self.sandbox_policy = Some(policy);
     }
 
@@ -5174,6 +5184,9 @@ mod tests {
     fn set_sandbox_policy_updates() {
         let mut session = make_test_session("s1");
         assert!(session.sandbox_policy.is_none());
+        assert!(!session
+            .computer_use_full_access
+            .load(std::sync::atomic::Ordering::Relaxed));
         session.set_sandbox_policy(crate::sandbox::SandboxPolicy {
             tier: crate::sandbox::SandboxTier::Off,
             model_reviewer: false,
@@ -5181,6 +5194,12 @@ mod tests {
         assert_eq!(
             session.sandbox_policy.as_ref().map(|policy| policy.tier),
             Some(crate::sandbox::SandboxTier::Off)
+        );
+        assert!(
+            session
+                .computer_use_full_access
+                .load(std::sync::atomic::Ordering::Relaxed),
+            "Off with no reviewer must lift the per-app consent for the live run"
         );
         // A later policy replaces the previous one instead of being ignored.
         session.set_sandbox_policy(crate::sandbox::SandboxPolicy {
@@ -5191,6 +5210,17 @@ mod tests {
             session.sandbox_policy.as_ref().map(|policy| policy.tier),
             Some(crate::sandbox::SandboxTier::Sandbox)
         );
+        assert!(!session
+            .computer_use_full_access
+            .load(std::sync::atomic::Ordering::Relaxed));
+        // Automatic approval still has a model reviewer, so it keeps the card.
+        session.set_sandbox_policy(crate::sandbox::SandboxPolicy {
+            tier: crate::sandbox::SandboxTier::Sandbox,
+            model_reviewer: true,
+        });
+        assert!(!session
+            .computer_use_full_access
+            .load(std::sync::atomic::Ordering::Relaxed));
     }
 
     #[test]

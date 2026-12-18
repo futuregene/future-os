@@ -619,13 +619,14 @@ export function useConversationController({
     async (tier: string) => {
       const client = clientRef.current;
       if (!client) throw new Error("not_connected");
+      const sessionId = selectedRef.current;
       const response = await client.request<{ approvalTier: string }>(
-        { type: "set_approval_tier", tier },
+        { type: "set_approval_tier", tier, ...(sessionId ? { sessionId } : {}) },
         "list",
       );
       if (clientRef.current === client) setApprovalTierState(response.data.approvalTier);
     },
-    [clientRef, setApprovalTierState],
+    [clientRef, selectedRef, setApprovalTierState],
   );
 
   const deleteSession = useCallback(
