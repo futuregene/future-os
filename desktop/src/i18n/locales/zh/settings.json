@@ -284,9 +284,7 @@
     "windowNone": "当前没有窗口额度记录。",
     "windowExpired": "订阅已过期，续费后按当前窗口重新发放额度。",
     "windowScheduled": "订阅开始后发放当前窗口额度。",
-    "windowOverrun": "已超出本窗口额度",
-    "telemetry": "发送使用统计",
-    "telemetryDescription": "用于统计产品使用情况并上传崩溃日志；不会上传你提的具体问题。"
+    "windowOverrun": "已超出本窗口额度"
   },
   "models": {
     "searchPlaceholder": "搜索模型…",
@@ -478,6 +476,8 @@
     "openSource": "开源软件",
     "builtWith": "基于以下开源软件构建：{{projects}}",
     "follow": "微信公众号",
+    "telemetry": "发送使用统计",
+    "telemetryDescription": "用于统计产品使用情况并上传崩溃日志；不会上传你提的具体问题。",
     "followDescription": "关注 {{name}} 公众号，获取版本更新、功能说明与研究技巧。",
     "followHint": "用微信扫描二维码，或在微信中搜索「{{name}}」。",
     "followQrAlt": "{{name}} 公众号二维码",

@@ -382,15 +382,21 @@ export function SettingsDialog({
                     communityEdition={appSettings.communityEdition}
                     email={futureEmail}
                     sessionStatus={futureSessionStatus}
-                    telemetryEnabled={appSettings.telemetryEnabled}
-                    onChangeTelemetryEnabled={value => onChangeSettings({ telemetryEnabled: value })}
                     onRefreshAuth={onRefreshFutureAuth}
                     onRefreshBalance={onRefreshFutureBalance}
                   />
                 )
               : null}
             {tab === "update" ? <UpdatePage cachedStatus={cachedUpdateStatus} cachedStatusCheckedAt={cachedUpdateCheckedAt} /> : null}
-            {tab === "about" ? <AboutPage communityEdition={appSettings.communityEdition} /> : null}
+            {tab === "about"
+              ? (
+                  <AboutPage
+                    communityEdition={appSettings.communityEdition}
+                    telemetryEnabled={appSettings.telemetryEnabled}
+                    onChangeTelemetryEnabled={value => onChangeSettings({ telemetryEnabled: value })}
+                  />
+                )
+              : null}
             {tab === "providers"
               ? (
                   <ProvidersPage

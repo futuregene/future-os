@@ -11,7 +11,7 @@ All of these must hold:
 
 - the user is signed in to Future OS CN (`https://future-os.cn`) with a platform
   API key; test/dev environments do not report;
-- the **Send usage statistics** switch in Settings → Account is on (default on);
+- the **Send usage statistics** switch in Settings → About is on (default on);
 - at most one successful request per local day per surface (`desktop`, `tui`).
 
 A missing/404/401 endpoint is silent: the client keeps the day's aggregate and

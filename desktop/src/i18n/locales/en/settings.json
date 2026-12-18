@@ -284,9 +284,7 @@
     "windowNone": "No quota window recorded yet.",
     "windowExpired": "The subscription has expired; renewing grants the current window again.",
     "windowScheduled": "The current window is granted once the subscription starts.",
-    "windowOverrun": "over this window's quota",
-    "telemetry": "Send usage statistics",
-    "telemetryDescription": "Used to understand product usage and collect crash logs. The questions you ask are never uploaded."
+    "windowOverrun": "over this window's quota"
   },
   "models": {
     "searchPlaceholder": "Search models…",
@@ -481,6 +479,8 @@
     "openSource": "Open source",
     "builtWith": "Built with open-source software, including {{projects}}",
     "follow": "Official account",
+    "telemetry": "Send usage statistics",
+    "telemetryDescription": "Used to understand product usage and collect crash logs. The questions you ask are never uploaded.",
     "followDescription": "Follow {{name}} on WeChat for release notes, feature guides and research tips.",
     "followHint": "Scan the QR code with WeChat, or search for “{{name}}” in WeChat.",
     "followQrAlt": "WeChat QR code for the {{name}} official account",
