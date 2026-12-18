@@ -147,6 +147,28 @@ impl ClientHost for MemoryHost {
 }
 
 #[tokio::test]
+async fn a_self_pairing_is_flagged_in_the_peer_list() {
+    let host = Arc::new(MemoryHost::default());
+    let mut self_creds = creds();
+    self_creds.desktop_id = self_creds.device_id.clone();
+    host.upsert(self_creds).unwrap();
+    host.upsert(creds()).unwrap();
+    let client = Client::new(host);
+    let peers = client.list().await.unwrap();
+    let self_peer = peers
+        .iter()
+        .find(|peer| peer.desktop_id == "device_fixture")
+        .expect("self peer listed");
+    assert!(self_peer.is_self);
+    let remote = peers
+        .iter()
+        .find(|peer| peer.desktop_id == "desktop_fixture")
+        .expect("remote peer listed");
+    assert!(!remote.is_self);
+    client.shutdown(Duration::from_secs(1)).await.unwrap();
+}
+
+#[tokio::test]
 async fn two_instances_share_no_connection_intent_or_stop_state() {
     let host = Arc::new(MemoryHost::default());
     host.upsert(creds()).unwrap();

@@ -20,6 +20,8 @@ import { invokeCommand } from "../../integrations/tauri/invoke";
 export interface RemotePeer {
   desktopId: string;
   pairId: string;
+  /** This pairing points at the desktop running the client (see `PeerSummary`). */
+  isSelf?: boolean;
   /** The user's local name for this host; never sent anywhere. */
   name: string | null;
   /** A glyph from the fixed picker (`peerIcons.ts`), shown in place of the name. */

@@ -272,6 +272,7 @@ describe("app list", () => {
   it("shows the empty state when no app exists", () => {
     view(snapshot([]));
     expect(container.textContent).toContain("No apps yet");
+    expect(container.textContent).not.toContain("Create a watchlist app");
   });
 
   it("reports the scan error next to a list that still renders", () => {
@@ -1621,4 +1622,41 @@ it("supports rename, pin, delete and reorder on a remote desktop's app list", as
   await click(card("Nebula").querySelector<HTMLButtonElement>("[data-app-delete]")!);
   await click([...container.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent === "Delete")!);
   expect(sent).toContainEqual({ type: "delete_app", appId: "nebula" });
+});
+
+it("does not offer a self-paired desktop as a separate apps target", () => {
+  view(snapshot(APPS), {
+    remotePeers: [
+      {
+        desktopId: "desktop_self",
+        pairId: "pair_self",
+        isSelf: true,
+        name: null,
+        icon: null,
+        connected: true,
+        stopped: false,
+        error: null,
+        bridgeInstanceId: "bridge_self",
+        features: ["apps_v1", "apps_edit_v1", "apps_manage_v1"],
+        agentAvailable: true,
+      },
+      {
+        desktopId: "desktop_studio",
+        pairId: "pair_studio",
+        name: "Studio iMac",
+        icon: "laptop",
+        connected: true,
+        stopped: false,
+        error: null,
+        bridgeInstanceId: "bridge_studio",
+        features: ["apps_v1", "apps_edit_v1", "apps_manage_v1"],
+        agentAvailable: true,
+      },
+    ],
+  });
+  const options = [...container.querySelectorAll<HTMLOptionElement>("[data-testid='apps-desktop-switcher'] option")]
+    .map(option => option.value);
+  expect(options).toEqual(["local", "desktop_studio"]);
+  expect(container.querySelector("[data-testid='app-list']")).not.toBeNull();
+  expect(container.querySelectorAll("[data-testid='app-card']").length).toBe(APPS.length);
 });

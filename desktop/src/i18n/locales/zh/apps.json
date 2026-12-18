@@ -60,8 +60,7 @@
   "retry": "重试",
   "empty": {
     "title": "还没有应用",
-    "body": "应用是给 FutureOS 加的小工具：把你会反复查看的信息放在一页里，点一下就能打开。让 Agent 帮你做一个，它会出现在这里。",
-    "example": "创建一个自选股应用"
+    "body": "应用是给 FutureOS 加的小工具：把你会反复查看的信息放在一页里，点一下就能打开。让 Agent 帮你做一个，它会出现在这里。"
   },
   "fullscreen": "全屏",
   "exitFullscreen": "退出全屏",

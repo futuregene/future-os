@@ -167,7 +167,10 @@ function AppsViewInner({
   const { t } = useTranslation("apps");
   const [query, setQuery] = useState("");
   const capablePeers = useMemo(
-    () => remotePeers.filter(peer => peer.features.includes("apps_v1")),
+    // A self-pairing is the local desktop under another name; offering it in
+    // the switcher would show a remote list of the same machine. The local
+    // option is the one that owns that list.
+    () => remotePeers.filter(peer => peer.features.includes("apps_v1") && !peer.isSelf),
     [remotePeers],
   );
   const [desktopId, setDesktopId] = useState<string>("local");
@@ -1606,11 +1609,6 @@ function EmptyState({ onCreateApp }: { onCreateApp: () => void }) {
       >
         {t("create")}
       </Button>
-      <div className="mt-3">
-        <code className="inline-block rounded-md border border-line-soft bg-surface-subtle px-2 py-1 text-[11px] text-ink-soft">
-          {t("empty.example")}
-        </code>
-      </div>
     </div>
   );
 }

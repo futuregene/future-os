@@ -60,8 +60,7 @@
   "retry": "Retry",
   "empty": {
     "title": "No apps yet",
-    "body": "Apps are small tools inside FutureOS: a single page for the things you check often, one click away. Ask the agent to make one and it will show up here.",
-    "example": "Create a watchlist app"
+    "body": "Apps are small tools inside FutureOS: a single page for the things you check often, one click away. Ask the agent to make one and it will show up here."
   },
   "fullscreen": "Fullscreen",
   "exitFullscreen": "Exit fullscreen",
