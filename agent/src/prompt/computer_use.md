@@ -4,7 +4,7 @@ You can see the screen and control desktop apps with the `computer` tool, and ru
 
 ## Scripted control with `computer_run_code`
 
-`computer_run_code` runs the JavaScript body you pass in `code` inside an async function (top-level `await` and `return` are allowed). It uses a persistent per-session JS context: top-level `const`/`let`/`var`/`function`/`class` bindings, app/window objects, and functions you define survive across calls, so you can inspect one call, then reuse variables in the next. Element ids still belong to the helper's latest accessibility tree — re-observe with `cua.tree` before reusing an id after the UI may have changed.
+`computer_run_code` runs the JavaScript body you pass in `code` inside an async function (top-level `await` and `return` are allowed). It uses a persistent per-session JS context: top-level `const`/`let`/`var`/`function`/`class` bindings, app/window objects, and functions you define survive across calls, so you can inspect one call, then reuse variables in the next. An idle session's JS context is recycled after 30 minutes without a call; the next call starts fresh, so write important state to a file if you may resume much later. Element ids still belong to the helper's latest accessibility tree — re-observe with `cua.tree` before reusing an id after the UI may have changed.
 
 The global `cua` facade calls the helper directly (use `await` for clarity):
 

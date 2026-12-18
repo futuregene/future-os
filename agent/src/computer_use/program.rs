@@ -1,10 +1,12 @@
 //! Persistent JavaScript runtime for `computer_run_code`.
 //!
 //! Each session owns a worker thread with one Boa `Context`, so top-level
-//! bindings, functions and app/window handles survive across calls. The runtime
-//! exposes a `cua` facade over the Computer Use helper (including DSH-style app
-//! and window objects), timers, `console`, `process` and a tiny `require` for
-//! `fs` / `path` / `os`.
+//! bindings, functions and app/window handles survive across calls. An idle
+//! worker exits after [`SESSION_IDLE_TIMEOUT`] and the next call rebuilds a
+//! fresh context, bounding per-session memory. The runtime exposes a `cua`
+//! facade over the Computer Use helper (including DSH-style app and window
+//! objects), timers, `console`, `process` and a tiny `require` for `fs` /
+//! `path` / `os`.
 
 use anyhow::{anyhow, Result};
 use boa_engine::ast::declaration::{Binding, VariableList};
@@ -37,6 +39,10 @@ const MAX_LOOP_ITERATIONS: u64 = 5_000_000;
 
 /// Maximum wall-clock time a single call may spend waiting on JS timers.
 const MAX_TIMER_WAIT: Duration = Duration::from_secs(30);
+
+/// A persistent JS worker exits after this long without a call, releasing its
+/// Boa context and thread. The next call starts a fresh context.
+const SESSION_IDLE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
 #[derive(Debug, Clone)]
 pub struct ProgramResult {
@@ -133,6 +139,7 @@ impl TimerState {
 pub struct ProgramSession {
     inner: Mutex<Option<Worker>>,
     call: HelperCall,
+    idle_timeout: Duration,
 }
 
 struct Worker {
@@ -153,9 +160,14 @@ impl Default for ProgramSession {
 
 impl ProgramSession {
     pub fn new(call: HelperCall) -> Self {
+        Self::new_with_idle_timeout(call, SESSION_IDLE_TIMEOUT)
+    }
+
+    fn new_with_idle_timeout(call: HelperCall, idle_timeout: Duration) -> Self {
         Self {
             inner: Mutex::new(None),
             call,
+            idle_timeout,
         }
     }
 
@@ -165,7 +177,7 @@ impl ProgramSession {
             let tx = {
                 let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
                 if guard.is_none() {
-                    *guard = Some(Worker::spawn(self.call.clone())?);
+                    *guard = Some(Worker::spawn(self.call.clone(), self.idle_timeout)?);
                 }
                 guard.as_ref().expect("worker initialized").tx.clone()
             };
@@ -181,9 +193,15 @@ impl ProgramSession {
                 *self.inner.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 continue;
             }
-            return reply_rx
-                .recv()
-                .map_err(|_| anyhow!("computer_run_code worker exited unexpectedly"))?;
+            match reply_rx.recv() {
+                Ok(result) => return result,
+                Err(_) => {
+                    // The worker can exit on the idle timeout between our send
+                    // and its receive; drop it and retry once with a new one.
+                    *self.inner.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                    continue;
+                }
+            }
         }
         Err(anyhow!("computer_run_code worker could not be started"))
     }
@@ -198,13 +216,13 @@ impl Drop for ProgramSession {
 }
 
 impl Worker {
-    fn spawn(call: HelperCall) -> Result<Self> {
+    fn spawn(call: HelperCall, idle_timeout: Duration) -> Result<Self> {
         let (tx, rx) = mpsc::channel::<WorkerCommand>();
         let join = std::thread::Builder::new()
             .name("future-cua-program".to_string())
             .spawn(move || {
                 let mut runtime = Runtime::new(call);
-                while let Ok(command) = rx.recv() {
+                while let Ok(command) = rx.recv_timeout(idle_timeout) {
                     let result = match runtime.as_mut() {
                         Ok(runtime) => runtime.execute(&command.code),
                         Err(error) => Err(anyhow!("JS runtime setup failed: {error}")),
@@ -3240,6 +3258,22 @@ mod tests {
             .run("inspect(typeof app.getWindow, typeof bump);")
             .unwrap();
         assert!(third.text.contains("function function"), "{}", third.text);
+    }
+
+    #[test]
+    fn idle_worker_is_recycled_with_a_fresh_context() {
+        let (call, _) = mock_call(ok_text);
+        let session = ProgramSession::new_with_idle_timeout(call, Duration::from_millis(30));
+        let first = session.run("globalThis.kept = 7; inspect(kept);").unwrap();
+        assert!(first.text.contains("7"), "{}", first.text);
+        std::thread::sleep(Duration::from_millis(250));
+        let second = session.run("inspect(typeof kept);").unwrap();
+        assert!(second.text.contains("undefined"), "{}", second.text);
+        let third = session
+            .run("inspect(typeof kept); kept = 9; inspect(kept);")
+            .unwrap();
+        assert!(third.text.contains("undefined"), "{}", third.text);
+        assert!(third.text.contains("9"), "{}", third.text);
     }
 
     #[test]
