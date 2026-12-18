@@ -7,7 +7,6 @@ import { Button } from "../../components/Button";
 import { LanguageSettings } from "../../i18n/LanguageSettings";
 import { getTaskFinishedReminders, initializeTaskFinishedReminders, setTaskFinishedReminders, subscribeTaskFinishedReminders } from "../../notifications/preferences";
 import { AppearanceSettings } from "../../theme/AppearanceSettings";
-import { AppsSettingsPage } from "./AppsSettingsPage";
 import { PeerIconChip } from "../../remote/PeerIconChip";
 import { readableDeviceName } from "../../remote/deviceName";
 import { useRemoteControls } from "../../remote/RemoteContext";
@@ -56,7 +55,7 @@ type SettingsRoute =
  * what is being configured and no longer which device: the levels below the
  * device home are the only place the two are separated.
  */
-const DEVICE_LEVELS = new Set(["permission", "reply", "storage", "models", "fusion", "skills", "tasks", "apps", "providers"]);
+const DEVICE_LEVELS = new Set(["permission", "reply", "storage", "models", "fusion", "skills", "tasks", "providers"]);
 
 /** A refused write, as the key of what failed. Held rather than a boolean
  * because the two surfaces fail differently and say so on screen. */
@@ -173,7 +172,6 @@ export function SettingsScreen({ deviceId, onClose, onCheckUpdate, checkingUpdat
   const skillsSupported = remote.capabilities?.has("skill_management_v1") ?? false;
   const providersSupported = remote.capabilities?.has("provider_management_v1") ?? false;
   const tasksSupported = remote.capabilities?.has("tasks_v1") ?? false;
-  const appsSupported = remote.capabilities?.has("apps_v1") ?? false;
   // A machine another device drives answers every command with a refusal
   // before a handler runs, so it is *answering* and still not ours to
   // configure. Online is one question, "may this phone write to it" is another:
@@ -214,8 +212,6 @@ export function SettingsScreen({ deviceId, onClose, onCheckUpdate, checkingUpdat
         return skillsSupported;
       case "tasks":
         return tasksSupported;
-      case "apps":
-        return appsSupported;
       case "fusion":
         return remote.capabilities?.has("fusion_settings_v1") === true;
       default:
@@ -325,10 +321,6 @@ export function SettingsScreen({ deviceId, onClose, onCheckUpdate, checkingUpdat
               onBackLevel={registerPageBack}
               onOpenConversation={onOpenConversation}
             />
-          : null;
-      case "apps":
-        return remote.desktopOnline && appsSupported
-          ? <AppsSettingsPage onBack={goBack} onBackLevel={registerPageBack} />
           : null;
       case "language":
         return <ScrollView contentContainerStyle={settingsStyles.content}>
@@ -481,7 +473,7 @@ export function SettingsScreen({ deviceId, onClose, onCheckUpdate, checkingUpdat
    * a label editable while the machine is switched off.
    */
   function renderDeviceHome() {
-    const capable = supported && skillsSupported && providersSupported && tasksSupported && appsSupported;
+    const capable = supported && skillsSupported && providersSupported && tasksSupported;
     // Nothing on this level is openable while the machine is offline or driven
     // by another device, so the box is not offered: an empty result list would
     // say the settings do not exist.
@@ -515,7 +507,6 @@ export function SettingsScreen({ deviceId, onClose, onCheckUpdate, checkingUpdat
               <SettingsLink disabled={!remote.desktopOnline || !providersSupported} label={t("desktopSettings.providers")} onPress={() => push({ name: "providers" })} />
               <SettingsLink disabled={!remote.desktopOnline || !skillsSupported} label={t("desktopSettings.skills")} onPress={() => push({ name: "skills" })} />
               <SettingsLink disabled={!remote.desktopOnline || !tasksSupported} label={t("desktopSettings.tasks")} onPress={() => push({ name: "tasks" })} />
-              <SettingsLink disabled={!remote.desktopOnline || !appsSupported} label={t("desktopSettings.apps")} description={!appsSupported ? t("desktopSettings.updateDesktop") : undefined} onPress={() => push({ name: "apps" })} />
               {remote.desktopOnline && !capable ? <Text style={settingsStyles.description}>{t("desktopSettings.updateDesktop")}</Text> : null}
             </SettingsSection>
           )}
@@ -531,10 +522,6 @@ export function SettingsScreen({ deviceId, onClose, onCheckUpdate, checkingUpdat
   const bottomInset = Platform.OS === "android" && keyboardHeight > 0
     ? keyboardHeight
     : insets.bottom;
-  // The apps page draws its own back arrow and keeps the full height for the
-  // app or the list, instead of repeating the settings title and desktop
-  // banner above them.
-  const appsOwnHeader = page.name === "apps" && remote.desktopOnline && appsSupported;
   return <KeyboardAvoidingView
     behavior={Platform.OS === "ios" ? "padding" : undefined}
     onAccessibilityEscape={goBack}
@@ -544,19 +531,17 @@ export function SettingsScreen({ deviceId, onClose, onCheckUpdate, checkingUpdat
     style={[settingsStyles.page, { paddingTop: insets.top, paddingBottom: bottomInset }]}
   >
     <View style={styles.column}>
-    {appsOwnHeader
-      ? null
-      : <View style={styles.header}>
-        <Pressable accessibilityLabel={t("common.back")} accessibilityRole="button"
-          onPress={goBack}
-          style={({ pressed }) => [styles.headerButton, pressed && styles.pressed]}>
-          <ArrowLeft size={22} color={colors.ink} />
-        </Pressable>
-        <Text accessibilityRole="header" numberOfLines={1} style={styles.title}>{page.name === "home"
-          ? deviceMode ? deviceName : t("sessions.settings")
-          : t(`desktopSettings.${page.name}`)}</Text>
-      </View>}
-    {deviceMode && DEVICE_LEVELS.has(page.name) && !appsOwnHeader ? <View style={styles.deviceScope}>
+    <View style={styles.header}>
+      <Pressable accessibilityLabel={t("common.back")} accessibilityRole="button"
+        onPress={goBack}
+        style={({ pressed }) => [styles.headerButton, pressed && styles.pressed]}>
+        <ArrowLeft size={22} color={colors.ink} />
+      </Pressable>
+      <Text accessibilityRole="header" numberOfLines={1} style={styles.title}>{page.name === "home"
+        ? deviceMode ? deviceName : t("sessions.settings")
+        : t(`desktopSettings.${page.name}`)}</Text>
+    </View>
+    {deviceMode && DEVICE_LEVELS.has(page.name) ? <View style={styles.deviceScope}>
       {/* The machine's own mark, as the device list and the session list draw
           it: these pages write to it, and it is the one place the user's icon
           for it should be recognisable. */}

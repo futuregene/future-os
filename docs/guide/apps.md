@@ -381,11 +381,15 @@ a sandboxed iframe that relays bridge requests through `app_http`. Remote apps
 are openable and reloadable from there; creating, editing and deleting stay
 on the host's own desktop.
 
-On the **mobile**, each paired desktop's settings page has an **Apps** entry
-(gated on `apps_v1`) listing that desktop's apps; tapping one opens the bundle
-in a WebView whose bridge messages go through `app_http`, with the token
-renewed on `future-app:unauthorized` and the theme kept in step with the
-phone.
+On the **mobile**, the conversation list's **More** menu (`⋯`) has an **Apps**
+destination, shown only when at least one paired desktop actually has an app.
+It probes every paired desktop that advertises `apps_v1` and shows a device
+dropdown containing only desktops that actually have apps; when only one does,
+that desktop is selected automatically and its app list opens at once. Tapping
+an app opens the bundle in a WebView whose bridge messages go through
+`app_http`, with the token renewed on `future-app:unauthorized` and the theme
+kept in step with the phone. Swipe/back first leaves the open app for that
+desktop's app list, and only the next back leaves the Apps screen.
 
 ## Security summary
 

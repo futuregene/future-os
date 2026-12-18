@@ -358,6 +358,15 @@ export const resources = {
         errorGeneric:
           "Couldn't complete the action. Try again later. ({{code}})",
       },
+      apps: {
+        title: "Apps",
+        chooseDesktop: "Choose desktop",
+        deviceMenuTitle: "Desktops with apps",
+        lookingForApps: "Looking for apps on your desktops…",
+        noDesktopApps:
+          "No apps on your paired desktops yet. Ask the agent on a desktop to create one, and it will appear here.",
+        loadingApps: "Loading apps…",
+      },
       sessions: {
         title: "Sessions",
         conversations: "Chats",
@@ -393,7 +402,7 @@ export const resources = {
         delete: "Delete",
         deleteConfirm:
           'Delete "{{title}}"? This conversation can\'t be restored.',
-        listActions: "Conversation list actions",
+        listActions: "More",
         recent: "Recent",
         activeSection: "Active",
         earlierSection: "Earlier",
@@ -1716,6 +1725,14 @@ export const resources = {
         errorDeviceLater: "设备暂不可用，请稍后再试（{{code}}）",
         errorGeneric: "操作未完成，请稍后再试（{{code}}）",
       },
+      apps: {
+        title: "应用",
+        chooseDesktop: "选择设备",
+        deviceMenuTitle: "有应用的设备",
+        lookingForApps: "正在查找各设备上的应用…",
+        noDesktopApps: "配对的设备上还没有应用。让桌面端的 Agent 创建一个，它会出现在这里。",
+        loadingApps: "正在加载应用…",
+      },
       sessions: {
         title: "会话",
         conversations: "对话",
@@ -1747,7 +1764,7 @@ export const resources = {
         unpin: "取消置顶",
         delete: "删除",
         deleteConfirm: "删除「{{title}}」？此对话无法恢复。",
-        listActions: "会话列表操作",
+        listActions: "更多",
         recent: "最近",
         activeSection: "活跃",
         earlierSection: "更早",

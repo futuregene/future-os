@@ -2,6 +2,7 @@ import { createElement } from "react";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import App from "../../../App";
 import { SessionsScreen } from "../../screens/SessionsScreen";
+import { AppsScreen } from "../../screens/AppsScreen";
 import { ChatScreen } from "../../features/chat/ChatScreen";
 import { DesktopsScreen } from "../../screens/DesktopsScreen";
 import { PairingScreen } from "../../screens/PairingScreen";
@@ -35,7 +36,14 @@ jest.mock("expo-notifications", () => ({
   clearLastNotificationResponse: jest.fn(),
 }));
 jest.mock("react-native-safe-area-context", () => ({ SafeAreaProvider: ({ children }: { children: unknown }) => children }));
-jest.mock("../../screens/SessionsScreen", () => ({ SessionsScreen: () => null }));
+let mockOpenApps: (() => void) | null = null;
+jest.mock("../../screens/SessionsScreen", () => ({
+  SessionsScreen: (props: { onOpenApps?(): void }) => {
+    mockOpenApps = props.onOpenApps ?? null;
+    return null;
+  },
+}));
+jest.mock("../../screens/AppsScreen", () => ({ AppsScreen: () => null }));
 jest.mock("../../features/chat/ChatScreen", () => ({ ChatScreen: () => null }));
 jest.mock("../../screens/DesktopsScreen", () => ({ DesktopsScreen: () => null }));
 jest.mock("../../screens/PairingScreen", () => ({ PairingScreen: () => null }));
@@ -141,6 +149,20 @@ test("opens pairing only when there are no saved desktops", () => {
   mockRemote.credentials = { pairId: "pair" };
   mockRemote.activeDesktopId = active;
   mockRemote.desktops = desktops;
+});
+
+test("the list's Apps destination opens the Apps screen and returns to the list", () => {
+  let tree!: ReactTestRenderer;
+  act(() => { tree = create(createElement(App)); });
+  try {
+    expect(mockOpenApps).not.toBeNull();
+    act(() => mockOpenApps!());
+    expect(tree.root.findAllByType(AppsScreen)).toHaveLength(1);
+    expect(tree.root.findAllByType(SessionsScreen)).toHaveLength(0);
+    act(() => tree.root.findByType(AppsScreen).props.onBack());
+    expect(tree.root.findAllByType(SessionsScreen)).toHaveLength(1);
+    expect(tree.root.findAllByType(AppsScreen)).toHaveLength(0);
+  } finally { act(() => tree.unmount()); }
 });
 
 test("pairing returns to device management before the conversation list", () => {
