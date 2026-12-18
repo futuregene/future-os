@@ -1,4 +1,4 @@
-import { Archive, ListChecks, MoreHorizontal, Search } from "lucide-react-native";
+import { Archive, LayoutGrid, ListChecks, MoreHorizontal, Search } from "lucide-react-native";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Pressable, StyleSheet } from "react-native";
@@ -22,6 +22,8 @@ import { createThemedStyles, useTheme } from "../theme/ThemeContext";
  */
 export function SessionListActions({
   archivedOpen,
+  appsAvailable,
+  onOpenApps,
   onSearch,
   onSelect,
   onToggleArchived,
@@ -29,6 +31,10 @@ export function SessionListActions({
 }: {
   /** Whether the archived view is the one being shown (the row then closes it). */
   archivedOpen: boolean;
+  /** Whether any paired desktop has at least one app to open. */
+  appsAvailable: boolean;
+  /** Leave the conversation list for the paired desktops' apps. */
+  onOpenApps(): void;
   onSearch(): void;
   onSelect(): void;
   /** Switch the list between the default pages and the archived view. */
@@ -60,6 +66,13 @@ export function SessionListActions({
         visible={open}
         onClose={() => setOpen(false)}
         actions={[
+          ...(appsAvailable
+            ? [{
+              label: t("desktopSettings.apps"),
+              icon: <LayoutGrid size={18} color={colors.inkSoft} />,
+              onPress: onOpenApps,
+            }]
+            : []),
           {
             label: t("sessions.search"),
             icon: <Search size={18} color={colors.inkSoft} />,

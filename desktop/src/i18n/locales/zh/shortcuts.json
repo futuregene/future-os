@@ -6,7 +6,7 @@
     "terminal": "终端",
     "settings": "设置",
     "vibe": "Vibe 面板",
-    "panelview": "应用页面",
+    "appview": "应用页面",
     "palette": "搜索与帮助"
   },
   "sections": {
@@ -15,7 +15,7 @@
     "layout": "应用与终端",
     "search": "查找与设置",
     "vibe": "Vibe 面板",
-    "panelview": "应用页面"
+    "appview": "应用页面"
   },
   "commands": {
     "chat": {
@@ -148,7 +148,7 @@
       "help": "查看全部快捷键",
       "settings": "快捷键设置"
     },
-    "panels": {
+    "apps": {
       "next": "下一个应用",
       "previous": "上一个应用",
       "open": "打开选中的应用",

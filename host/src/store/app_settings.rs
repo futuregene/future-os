@@ -127,7 +127,7 @@ mod tests {
             community_edition: Some(true),
             skill_recommend: None,
             choice_cards: None,
-            panels_enabled: Some(true),
+            apps_enabled: Some(true),
         }
     }
 
@@ -218,7 +218,7 @@ mod tests {
         assert!(updated.skill_guide_dismissed);
         assert!(updated.skill_intro_dismissed);
         assert!(updated.community_edition);
-        assert!(updated.panels_enabled);
+        assert!(updated.apps_enabled);
 
         // Persisted across connections.
         assert_eq!(get_app_settings().expect("get").approval_tier, "sandbox");

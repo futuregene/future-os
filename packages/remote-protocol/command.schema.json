@@ -611,8 +611,7 @@
       "x-ts-type": "number",
       "type": "integer",
       "description": "Embedded terminal viewport height in cells (`terminal_create` / `terminal_update`)."
-    }
-,
+    },
     "gitRef": {
       "x-rust-name": "git_ref",
       "x-rust-type": "String",
@@ -620,6 +619,37 @@
       "x-ts-type": "string",
       "type": "string",
       "description": "The commit a `get_git_commit` read is about: a sha (abbreviated or full), never a path."
+    },
+    "appId": {
+      "x-rust-name": "app_id",
+      "x-rust-type": "String",
+      "default": "",
+      "x-ts-type": "string",
+      "type": "string",
+      "description": "Remote apps: the app a command addresses (`open_app` / `app_http`)."
+    },
+    "appToken": {
+      "x-rust-name": "app_token",
+      "x-rust-type": "String",
+      "default": "",
+      "x-ts-type": "string",
+      "type": "string",
+      "description": "Remote apps: the app session token minted by `open_app`, forwarded as a bearer token by `app_http`."
+    },
+    "appTheme": {
+      "x-rust-name": "app_theme",
+      "x-rust-type": "String",
+      "default": "",
+      "x-ts-type": "string",
+      "type": "string",
+      "description": "Remote apps: the theme (`light` | `dark`) the remote bundle should start in."
+    },
+    "appRequest": {
+      "x-rust-name": "app_request",
+      "x-rust-type": "serde_json::Value",
+      "default": null,
+      "x-ts-type": "Record<string, unknown>",
+      "description": "Remote apps: one HTTP request from the app page, proxied to the host's loopback runtime (`{method, path, headers?, body?}`; the body is base64url)."
     }
   },
   "$defs": {

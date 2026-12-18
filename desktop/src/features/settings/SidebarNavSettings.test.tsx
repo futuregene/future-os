@@ -73,19 +73,19 @@ describe("sidebar navigation settings", () => {
     render();
     act(() => buttonByLabel("Move Remote up")!.click());
     expect(JSON.parse(localStorage.getItem(RAIL_NAV_STORAGE_KEY)!).map((entry: { id: string }) => entry.id))
-      .toEqual(["models", "skills", "tasks", "remote", "panels"]);
+      .toEqual(["models", "skills", "tasks", "remote", "apps"]);
     // The moved entry's own buttons follow it, and the new last entry cannot move down.
     expect(buttonByLabel("Move Apps down")!.disabled).toBe(true);
     act(() => buttonByLabel("Move Apps up")!.click());
     expect(JSON.parse(localStorage.getItem(RAIL_NAV_STORAGE_KEY)!).map((entry: { id: string }) => entry.id))
-      .toEqual(["models", "skills", "tasks", "panels", "remote"]);
+      .toEqual(["models", "skills", "tasks", "apps", "remote"]);
   });
 
   it("restores an arrangement rendered later", () => {
     localStorage.setItem(RAIL_NAV_STORAGE_KEY, JSON.stringify([
       { id: "remote", visible: true },
       { id: "tasks", visible: false },
-      { id: "panels", visible: true },
+      { id: "apps", visible: true },
       { id: "models", visible: true },
       { id: "skills", visible: true },
     ]));

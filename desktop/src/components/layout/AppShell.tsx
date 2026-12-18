@@ -21,15 +21,15 @@ import { saveComposerDraft } from "../../features/agent/composerDraft";
 import { NewConversation } from "../../features/agent/NewConversation";
 import { sessionMentionOptions } from "../../features/agent/sessionMention";
 import { useSkillRecommendation } from "../../features/agent/useSkillRecommendation";
+import { appThreadContext, ensureAppWorkspace, warmApps } from "../../features/apps/appsClient";
+import { useApps } from "../../features/apps/useApps";
+import { useAppsSetup } from "../../features/apps/useAppsSetup";
 import { COMMANDS, isCommandId } from "../../features/keyboard/catalog";
 import { runCommand, useCommand } from "../../features/keyboard/commands";
 import { useShortcutDispatcher } from "../../features/keyboard/useDispatcher";
 import { ChoiceCardsProvider } from "../../features/markdown/ChoiceCardsContext";
 import { CommandPalette } from "../../features/palette/CommandPalette";
 import { ShortcutCheatSheet } from "../../features/palette/ShortcutCheatSheet";
-import { ensurePanelWorkspace, panelThreadContext, warmPanels } from "../../features/panels/panelsClient";
-import { usePanels } from "../../features/panels/usePanels";
-import { usePanelsSetup } from "../../features/panels/usePanelsSetup";
 import { DeviceChoiceDialog } from "../../features/remote-peer/DeviceChoiceDialog";
 import { PeerIconGlyph } from "../../features/remote-peer/PeerIconGlyph";
 import { peerBadgeText } from "../../features/remote-peer/peerIcons";
@@ -138,7 +138,7 @@ export type { AgentConnectionState } from "./hooks/useAgentConnection";
 const SkillsView = lazy(async () => ({ default: (await import("../../features/skills/SkillsView")).SkillsView }));
 const TasksView = lazy(async () => ({ default: (await import("../../features/tasks/TasksView")).TasksView }));
 const RemoteHubView = lazy(async () => ({ default: (await import("../../features/remote/RemoteHubView")).RemoteHubView }));
-const PanelsView = lazy(async () => ({ default: (await import("../../features/panels/PanelsView")).PanelsView }));
+const AppsView = lazy(async () => ({ default: (await import("../../features/apps/AppsView")).AppsView }));
 const SettingsDialog = lazy(async () => ({ default: (await import("../../features/settings/SettingsDialog")).SettingsDialog }));
 
 interface WorkspaceCreateRequest {
@@ -193,11 +193,11 @@ function ReadyAppShell({
   const [section, setSection] = useState<ActivitySection>("chat");
   const [centerMode, setCenterMode] = useState<"thread" | "new-chat">("thread");
   /**
-   * Whether the panels view has ever been on screen. Once it has, it stays
-   * mounted (hidden) behind every other section, so the panels opened in it —
+   * Whether the apps view has ever been on screen. Once it has, it stays
+   * mounted (hidden) behind every other section, so the apps opened in it —
    * and their page state — survive a trip to chat and back.
    */
-  const [panelsMounted, setPanelsMounted] = useState(false);
+  const [appsMounted, setAppsMounted] = useState(false);
   /** The first-archive coachmark is on screen (one archive per installation). */
   const [archiveGuideVisible, setArchiveGuideVisible] = useState(false);
   /** The archive entry is pulsing: the row just left, and this says where it went. */
@@ -373,47 +373,47 @@ function ReadyAppShell({
     status: futureSessionStatus,
   } = useFutureAccount(initialAuth);
   const { appSettings, appSettingsReady, changeSettings } = useAppSettings(futureSessionStatus);
-  const { t: tPanels } = useTranslation("panels");
-  // The rail's panel entry follows the settings switch, and while panels are
+  const { t: tApps } = useTranslation("apps");
+  // The rail's apps entry follows the settings switch, and while apps are
   // off the shell does not poll the directory at all. The poll also pauses
-  // while the panels view is not on screen: nothing visible can change.
-  const panelsActive = section === "panels" && centerMode !== "new-chat";
-  const panels = usePanels(appSettings.panelsEnabled, panelsActive);
+  // while the apps view is not on screen: nothing visible can change.
+  const appsActive = section === "apps" && centerMode !== "new-chat";
+  const apps = useApps(appSettings.appsEnabled, appsActive);
 
   useEffect(() => {
-    if (section === "panels")
-      setPanelsMounted(true);
+    if (section === "apps")
+      setAppsMounted(true);
   }, [section]);
 
-  // Booting the panel host (Node + handshake) costs ~130 ms on the click path.
-  // Start it when the panels view is first entered and panels are enabled, so
+  // Booting the app host (Node + handshake) costs ~130 ms on the click path.
+  // Start it when the apps view is first entered and apps are enabled, so
   // the first card opens without paying for it; failures surface on open.
-  const panelsWarmedRef = useRef(false);
+  const appsWarmedRef = useRef(false);
   useEffect(() => {
-    if (!appSettings.panelsEnabled || section !== "panels" || panelsWarmedRef.current)
+    if (!appSettings.appsEnabled || section !== "apps" || appsWarmedRef.current)
       return;
-    panelsWarmedRef.current = true;
-    void warmPanels();
-  }, [appSettings.panelsEnabled, section]);
-  // Turning the switch on installs the skill and starter panels; with no
+    appsWarmedRef.current = true;
+    void warmApps();
+  }, [appSettings.appsEnabled, section]);
+  // Turning the switch on installs the skill and starter apps; with no
   // TypeScript runtime the setup conversation is the next step, not an error
   // dialog the user has to decode first.
-  const startPanelsRuntimeSetup = () => {
+  const startAppsRuntimeSetup = () => {
     setSettingsOpen(false);
-    return handleStartCoachConversation(tPanels("runtime.setupPrompt"));
+    return handleStartCoachConversation(tApps("runtime.setupPrompt"));
   };
-  const panelsSetup = usePanelsSetup({
-    enabled: appSettings.panelsEnabled,
+  const appsSetup = useAppsSetup({
+    enabled: appSettings.appsEnabled,
     ready: appSettingsReady,
-    onApplied: () => panels.reload(),
-    onNeedsRuntime: startPanelsRuntimeSetup,
+    onApplied: () => apps.reload(),
+    onNeedsRuntime: startAppsRuntimeSetup,
   });
-  // Panels off: the surface is gone, so a shell parked on it has to leave
+  // Apps off: the surface is gone, so a shell parked on it has to leave
   // rather than render a list nobody can open.
   useEffect(() => {
-    if (!appSettings.panelsEnabled && section === "panels")
+    if (!appSettings.appsEnabled && section === "apps")
       setSection("chat");
-  }, [appSettings.panelsEnabled, section]);
+  }, [appSettings.appsEnabled, section]);
   // Startup defaults must never briefly expose commercial entries before the
   // persisted community preference has arrived.
   const communityEdition = !appSettingsReady || appSettings.communityEdition;
@@ -933,9 +933,9 @@ function ReadyAppShell({
       // beside them would describe whichever conversation happened to be active
       // before, which is not what the tasks view is about.
       || section === "tasks"
-      // The panels page is a surface of its own; the context panel would
+      // The apps page is a surface of its own; the context panel would
       // describe whichever conversation was last active.
-      || section === "panels";
+      || section === "apps";
 
   /** The paired machine this conversation is on, for its own label and capabilities. */
   const activeRemotePeer = activeRemote
@@ -1263,23 +1263,23 @@ function ReadyAppShell({
     handleOpenNewChat();
   }
 
-  // Panels page 「创建面板」: open the new-chat composer with the request
-  // prefilled so the agent (with the panel skill) can take it from there —
+  // Apps page 「创建应用」: open the new-chat composer with the request
+  // prefilled so the agent (with the app skill) can take it from there —
   // same hand-off the Skills page uses.
-  function handleCreatePanel() {
-    saveComposerDraft("new", { text: tPanels("createPrompt") });
+  function handleCreateApp() {
+    saveComposerDraft("new", { text: tApps("createPrompt") });
     handleOpenNewChat();
   }
 
-  // Panels page in-page modification composer: a panel's directory is its
+  // Apps page in-page modification composer: an app's directory is its
   // workspace (a Git repo) and its conversation lives in it. Reuse that
   // conversation unless its context has grown too long — then open a fresh one
   // in the same workspace. New conversations start on the default model chosen
   // in Settings (or the platform/agent default when none is chosen).
-  async function handleSendPanelModify(panelId: string, content: string, attachments?: MessageAttachment[]) {
+  async function handleSendAppModify(appId: string, content: string, attachments?: MessageAttachment[]) {
     let prepared: { workspace: StoredWorkspace; reusable: StoredThread | null } | null = null;
     try {
-      const workspace = await ensurePanelWorkspace(panelId);
+      const workspace = await ensureAppWorkspace(appId);
       const candidates = (await listThreads())
         .filter(thread =>
           thread.workspaceId === workspace.id
@@ -1291,12 +1291,12 @@ function ReadyAppShell({
           - (left.lastMessageAt ?? left.updatedAt ?? left.createdAt),
         );
       const latest = candidates[0];
-      const context = latest ? await panelThreadContext(latest.id) : null;
+      const context = latest ? await appThreadContext(latest.id) : null;
       prepared = { workspace, reusable: latest && context && !context.tooLong ? latest : null };
     }
     catch (error) {
       emitFutureEvent("toast", {
-        message: tPanels("modifyFailed", { error: errorMessage(error) }),
+        message: tApps("modifyFailed", { error: errorMessage(error) }),
         tone: "error",
       });
       return;
@@ -2048,7 +2048,7 @@ function ReadyAppShell({
 
   // ---- Keyboard shortcuts ---------------------------------------------
   // One listener for the whole window, and the commands that are the *shell's*
-  // own: navigation, panels, settings. Everything that belongs to a view — the
+  // own: navigation, apps, settings. Everything that belongs to a view — the
   // transcript's find bar, the composer's caret, the rail's row order, a run's
   // interrupt — is registered by that view while it is mounted (see
   // `features/keyboard`), which is also what makes a command unavailable
@@ -2069,28 +2069,28 @@ function ReadyAppShell({
   }, shortcutsLive);
   useCommand("panel.left", handleToggleLeftPanel, shortcutsLive);
 
-  // Stable entry points for the memoised panels view. The shell re-renders on
+  // Stable entry points for the memoised apps view. The shell re-renders on
   // every streamed chunk and unrelated state change; passing freshly created
-  // closures would defeat `memo(PanelsView)` and reconcile the kept-alive panel
+  // closures would defeat `memo(AppsView)` and reconcile the kept-alive app
   // frames on each of those renders. The refs always point at the latest
   // closures, so behaviour is identical.
-  const panelActionsRef = useRef({
-    create: handleCreatePanel,
-    modify: handleSendPanelModify,
+  const appActionsRef = useRef({
+    create: handleCreateApp,
+    modify: handleSendAppModify,
     toggle: handleToggleLeftPanel,
   });
-  panelActionsRef.current = {
-    create: handleCreatePanel,
-    modify: handleSendPanelModify,
+  appActionsRef.current = {
+    create: handleCreateApp,
+    modify: handleSendAppModify,
     toggle: handleToggleLeftPanel,
   };
-  const handleCreatePanelAction = useCallback(() => panelActionsRef.current.create(), []);
-  const handleSendPanelModifyAction = useCallback(
-    (panelId: string, content: string, attachments?: MessageAttachment[]) =>
-      panelActionsRef.current.modify(panelId, content, attachments),
+  const handleCreateAppAction = useCallback(() => appActionsRef.current.create(), []);
+  const handleSendAppModifyAction = useCallback(
+    (appId: string, content: string, attachments?: MessageAttachment[]) =>
+      appActionsRef.current.modify(appId, content, attachments),
     [],
   );
-  const handleToggleLeftPanelAction = useCallback(() => panelActionsRef.current.toggle(), []);
+  const handleToggleLeftPanelAction = useCallback(() => appActionsRef.current.toggle(), []);
   useCommand("panel.right", handleToggleRightPanel, shortcutsLive && !hideRightPanel);
   useCommand("settings.open", () => {
     setSettingsTab("appearance");
@@ -2189,7 +2189,7 @@ function ReadyAppShell({
   const activityRailProps = {
     active: section,
     activeThreadId,
-    panelsEnabled: appSettings.panelsEnabled,
+    appsEnabled: appSettings.appsEnabled,
     remotePeers,
     remoteCatalogs,
     remoteSessionsRemaining,
@@ -2521,7 +2521,7 @@ function ReadyAppShell({
                               subscriptionActive={subscriptionActive}
                             />
                           )
-                        : section === "panels"
+                        : section === "apps"
                           ? null
                           : section === "skill"
                             ? (
@@ -2756,25 +2756,26 @@ function ReadyAppShell({
                                           onRestoreArchived={handleRestoreThread}
                                         />
                                       )}
-                      {panelsMounted || section === "panels"
+                      {appsMounted || section === "apps"
                         ? (
                             <div
-                              className={section === "panels" && centerMode !== "new-chat"
+                              className={section === "apps" && centerMode !== "new-chat"
                                 ? "h-full min-h-0"
                                 : "hidden"}
-                              data-testid="panels-section"
+                              data-testid="apps-section"
                             >
                               <Suspense fallback={null}>
-                                <PanelsView
-                                  active={panelsActive}
-                                  error={panels.error}
+                                <AppsView
+                                  active={appsActive}
+                                  error={apps.error}
                                   leftPanelExpanded={showLeftPanel}
-                                  loading={panels.loading}
-                                  onCreatePanel={handleCreatePanelAction}
-                                  onSendModify={handleSendPanelModifyAction}
-                                  onReload={panels.reload}
+                                  loading={apps.loading}
+                                  onCreateApp={handleCreateAppAction}
+                                  onSendModify={handleSendAppModifyAction}
+                                  onReload={apps.reload}
                                   onToggleLeftPanel={handleToggleLeftPanelAction}
-                                  snapshot={panels.snapshot}
+                                  remotePeers={remotePeers}
+                                  snapshot={apps.snapshot}
                                 />
                               </Suspense>
                             </div>
@@ -2993,12 +2994,12 @@ function ReadyAppShell({
         <Suspense fallback={null}>
           <SettingsDialog
             appSettings={appSettings}
-            panelsSetup={{
-              status: panelsSetup.status,
-              busy: panelsSetup.busy,
-              error: panelsSetup.error,
-              onRecheck: panelsSetup.recheck,
-              onStartRuntimeSetup: startPanelsRuntimeSetup,
+            appsSetup={{
+              status: appsSetup.status,
+              busy: appsSetup.busy,
+              error: appsSetup.error,
+              onRecheck: appsSetup.recheck,
+              onStartRuntimeSetup: startAppsRuntimeSetup,
             }}
             cachedUpdateStatus={cachedStatus}
             cachedUpdateCheckedAt={cachedCheckedAt}

@@ -23,6 +23,27 @@ pub fn record_thread_source(
         return Err("Agent database identity is missing.".into());
     }
     let mut connection = super::db::connect()?;
+    // The discovery pass re-proves every existing thread's source once a
+    // minute. When the binding already holds the same identity, an immediate
+    // write transaction would take the store's write lock for a row that does
+    // not change; read the row first and skip it.
+    let unchanged: Option<(String, String, String, String)> = connection
+        .query_row(
+            "SELECT ts.session_id,ts.database_id,ts.restore_generation,t.agent_session_id
+               FROM thread_sources ts JOIN threads t ON t.id=ts.thread_id
+              WHERE ts.thread_id=?1",
+            [thread_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .optional()?;
+    if unchanged.is_some_and(|(session, database, restore, thread_session)| {
+        session == session_id
+            && database == database_id
+            && restore == generation
+            && thread_session == session_id
+    }) {
+        return Ok(());
+    }
     let conn = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let previous: Option<String> = conn
         .query_row(

@@ -1,0 +1,354 @@
+# 应用
+
+应用是一个本地小应用：一个 HTML/JS 页面，加上可选的 TypeScript 后端，存放在
+`~/.future/apps/` 下的一个目录里。桌面把它挂在侧边栏（「定时任务」与「远程」之间）
+的入口后面，点开时占用主区域；Agent 用 `future app` 创建与验收。没有构建步骤，
+不需要打包，也不用注册。
+
+**应用默认关闭**：在 设置 → 应用 里打开后，入口才会出现，并装上 `future-app`
+技能与四个默认应用（系统资源、Token 消耗、扫雷、常用小工具）；关掉时入口消失、服务停止、技能从
+Agent 的技能目录移除。
+
+定下其余一切的那个决定是：**所有应用共用一个服务**，跑在一个回环端口上，一个应用
+就是它的一个路径前缀。每个应用单独起一个 Python/Node 进程，会成倍放大启动开销、
+端口与失败点，换不到任何东西——应用很小，而且它们本来就是以用户身份运行的代码。
+
+```
+http://127.0.0.1:<临时端口>/a/<id>/          静态入口与资源
+http://127.0.0.1:<临时端口>/a/<id>/api/...   应用的 server.ts
+http://127.0.0.1:<临时端口>/__apps/*         应用监督器控制面
+```
+
+## 磁盘上
+
+完整清单见[目录布局](directory-layout.zh-CN.md#futureapps--本地应用)。真正要紧的
+两个文件：
+
+`~/.future/apps/<id>/app.json`
+
+```json
+{
+  "id": "system-monitor",
+  "title": "系统资源",
+  "description": "实时 CPU、GPU 与内存占用",
+  "icon": "gauge",
+  "entry": "index.html",
+  "backend": "server.ts",
+  "createdAt": "2026-12-14T10:00:00Z",
+  "version": 1
+}
+```
+
+- `id` 必须等于目录名，同时是 URL 段：`^[a-z0-9][a-z0-9-]{1,47}$`（小写短横线，
+  2–48 字符）。
+- `entry` 与 `backend` 是应用目录内的相对路径；`..` 与绝对路径会被拒绝，文件必须
+  存在。
+- 纯页面应用省略 `backend`（`nebula` 就是这样一个）。
+- `icon` 取自固定名单（`host/src/apps/` 下的 `appIcons.ts`），未知名字回退到
+  通用图标。一个拼错的图标不能把列表弄坏。
+
+`~/.future/apps/apps.json` 只存界面状态：置顶的 id 及其顺序、每个应用最近一次的
+打开时间。有哪些应用始终以目录扫描为准，所以写一个目录就等于加一个应用。
+
+## 服务
+
+`host/src/apps/runtime/main.ts` 是一个无依赖的 TypeScript 文件。它被编译进二进制，
+首次使用时释放到 `~/.future/apps/.runtime/<n>/`，因此打包版与开发版跑的是逐字节
+相同的代码，`future app new` 生成的骨架也对着同一个运行时。
+
+**解释器。** Node ≥ 22.6（类型擦除；22.6–23.5 需要 `--experimental-strip-types`，
+23.4 以下读 SQLite 还要 `--experimental-sqlite`，监督器会补上）或 Bun。监督器既查
+`PATH`，也查绝对位置与版本管理器：`/opt/homebrew/bin`、`/usr/local/bin`、
+`~/.bun/bin`、`~/.volta/bin`、`~/.asdf/shims`、`~/.nvm/versions/node` 里最新的一个、
+fnm / mise 的默认目录，Windows 上还查 `Program Files\nodejs` 与 `%APPDATA%\nvm`——
+由 GUI 启动的进程拿到的是很短的 `PATH`，而它是长驻的，用户后来装的 Node 不会出现在
+它的环境里。`FUTURE_APPS_RUNTIME` 可以指定。找不到解释器是唯一会让所有后端一起
+失效的问题：`future app doctor` 会说明，桌面也显示同一句话。
+
+**启动握手。** 服务绑定 `127.0.0.1:0`，打印一行
+`{"event":"ready","port":…}`，监督器从子进程 stdout 读到它；之后的所有输出都被写进
+日志。端口是临时的是有意的：固定端口会撞上用户机器上别的东西，而访问范围已经由
+token 限定。
+
+**生命周期。** 桌面懒启动它（第一次打开应用时），并传 `--watch-parent`，所以 App 的
+stdin 管道一关，服务自己退出——崩溃后不会留下孤儿进程。CLI 反过来：`future app
+open` 打印一个 URL 就返回，那个 URL 要等人在浏览器里打开，所以它传的是不带
+`--watch-parent` 的分离启动——服务活到显式关闭（桌面那边停止/重启，或者结束
+`.state/server.json` 里的 pid）。`.state/server.json` 记录 pid、端口与控制 token，第二个
+客户端（CLI、另一个窗口）据此复用健康服务，而不是再起一个；服务自己退出时会把这份
+记录删掉（只在记录里的 pid 仍是自己时），任何客户端读到一份指向已死服务的记录也会
+把它清掉，所以过期文件不会留在磁盘上。`future app serve` 在前台跑同一个运行时，用于
+调试。
+
+**热更新。** 静态文件每次请求都从磁盘读，带 `no-cache`。后端每个应用导入一次，文件
+修改时间变了就重新导入；应用自己的工具栏也能换一个 session 并重载整个 frame。
+
+## 鉴权与隔离
+
+不用 cookie：App 自己的页面是 `tauri://`，回环 iframe 对它来说是第三方上下文，
+基于 cookie 的 session 正是浏览器会丢掉的东西。
+
+1. 打开应用时，向应用监督器要一个**应用 session token**：随机、绑定该应用 id、12 小时
+   有效、存在内存里（上限 256 个）。
+2. iframe 的 URL 把它放在 fragment 里：
+   `/a/<id>/#__token=<session>&__theme=dark`。fragment 不会发给服务端，因此不进请求
+   日志、不进 `Referer`。
+3. 注入的 `/a/<id>/__future_app.js` 读取 fragment，把 token 移进
+   `sessionStorage`（重载后仍在），从地址栏抹掉 fragment，并包装
+   `fetch`/`XMLHttpRequest`，使发往 `/a/<id>/api/…` 的请求带上
+   `Authorization: Bearer <session>`。应用代码自己不用处理登录。
+4. 静态文件在回环上无需 token 即可读——但 `api/`、`data/`、`app.json`、
+   `server.ts` 与点文件不可直接取，路径穿越与符号链接逃逸会被拒绝。
+5. API 要求 token 绑定的应用等于路径中的应用，因此 A 的 token 调不到 B。`Host` 必须
+   是 `127.0.0.1:<port>`，对端必须是回环，这是防 DNS rebinding 的那一层。
+
+页面带着一份让模型保持简单、离线可用的 CSP：`script-src 'self'`、
+`connect-src 'self'`、`frame-ancestors` 只允许本 App 的来源。没有 CDN、没有内联
+脚本、没有 eval。需要联网的数据由后端取，不由页面取。
+
+`iframe sandbox="allow-scripts allow-same-origin allow-forms allow-modals
+allow-downloads allow-popups"`（没有 `allow-top-navigation`）：应用无法导航整个 App，
+也够不到 Tauri 的 IPC。这里要把诚实的部分说清楚：**后端**就是以用户身份运行的普通
+代码。安装一个应用等于运行一段脚本，这也是技能拒绝把不可信代码原样塞进应用的原因。
+
+## 后端契约
+
+```ts
+export const routes = {
+  "GET /quotes": (req) => ({ items: [] }),
+  "POST /watch": (req) => ({ ok: true }),
+};
+
+export function health() {
+  return { ok: true }; // 可选
+}
+```
+
+`req` 带 `method`、`path`（不含 `/api`）、`query`、`headers`、`body`、`json()`、
+`text()`、`appId`、`dataDir` 和 `openDb(name?)`。`openDb` 打开 `data/<name>.db`
+（默认 `app.db`），启用 WAL 与 `busy_timeout = 5000`，用解释器自带的
+`node:sqlite` 或 `bun:sqlite`，返回 `{ all, get, run, close }`。处理函数返回对象/数组
+（JSON）、字符串（text/plain）、`Buffer`，或 `Response`。抛异常只让那一次请求
+500——服务与其他应用照常。请求跑在同一个 Node 事件循环上，所以请求里的同步工作
+（大的解析、同步 SQLite 扫描）也会拖住其他所有应用的请求；把它压在约 50 ms 内，
+更重的移到预热、子进程或 worker 里。
+
+后端可以导出 `dispose()` 释放模块级资源（定时器、监听器）。运行时在 `server.ts`
+被改写并重新导入时、以及应用被卸载（删除）时调用它。
+
+限制：请求体 32 MiB、只用标准库、一个进程。
+
+**卸载。** 控制面 `POST /__apps/unload {app}` 会丢掉一个应用的已导入模块、路由
+缓存、清单缓存与会话，而不停掉整个服务——删除应用就用它，所以其他已打开应用的页面
+继续可用。应用 API 返回 401 时，注入的运行时会向应用发 `future-app:unauthorized`，
+应用重新换取 session 再把新 token 通过 `future-app:token` 交给同一个页面。
+
+**页面状态不跨重启保存。** 应用页面的来源是 `http://127.0.0.1:<端口>`，端口每次启动都
+会变，所以 `localStorage` 每次服务启动都是空的（服务运行期间所有应用还共享这一个
+来源）。需要保留的用户数据（成绩、设置、进度）放在应用的 `data/` 目录里、由后端读写；
+`localStorage` 只做当前这次运行的短期缓存，并用应用 id 给键加前缀。
+
+**慢读在路由上缓存。** 路由项可以是对象而不是函数：`{ handler, cacheMs, staleMs,
+cacheKey }`。`cacheMs` 内直接返回渲染好的字节、不运行 handler；接下来的 `staleMs`
+内先返回旧数据、后台刷新一次（并发请求共享同一次刷新）。`cacheKey` 默认是方法 +
+路径 + 查询串；后端重载会清掉该应用的缓存；响应带 `X-App-Cache:
+hit|stale|miss|refresh`，请求头 `x-app-refresh: 1` 强制刷新。`token-usage` 这类
+慢查询应用就用它缓存 SQLite 读取结果。
+
+**打开速度是产品指标。** 应用一打开（换 session 或请求入口页）运行时就会预加载它的
+`server.ts`，与第一次请求共享同一次导入，导入期做的预热与浏览器加载页面重叠。每次
+API 请求都按耗时与缓存状态记一行日志（`[app:<id>] GET /overview 346ms (miss)`，
+之后 `0ms (hit)`），在 `future app logs` 里能看到；`future app check` 会打印入口
+与首次后端的耗时（毫秒）。四个默认应用就是范例：`system-monitor` 从 `ioreg` 读 GPU
+动态数据（约 20 ms），慢的 `system_profiler` 放后台刷新；`token-usage` 在导入时做一次
+30 天 SQLite 扫描（单飞，第一次 `/overview` 共用）并从它派生各时间范围，路由层和
+`localStorage` 各缓存一层。
+
+## 设置里的开关
+
+应用默认关闭（`app_settings.apps_enabled = false`）。打开 设置 → 应用 里的开关会：
+
+1. 安装 `future-app` 技能到 `~/.future/skills/future-app/SKILL.md`（内容相同就不
+   重写；升级改了技能正文会替换旧的），并刷新 Agent 的技能缓存，所以技能页与模型
+   立刻看得到；
+2. 写入四个默认应用（`system-monitor`、`token-usage`、`minesweeper`、`daily-toolkit`），只写目录不存在的那些——
+   用户或 Agent 改过的默认应用不会被覆盖；它们随二进制内嵌，离线也能装；
+3. 探测 TypeScript 运行时。找到了就完成；没找到时设置页显示缺失，并新建一个对话，
+   由 Agent 安装 Node ≥ 22.6 或 Bun、再跑 `future app doctor` 与
+   `future app list` 验收（对话里写明「安装系统软件前先告诉用户」）。
+
+开关只跟随设置：入口显示与否看开关，不看在盘的应用数量——开启后即使一个应用都没有，
+入口也在，列表页有自己的空态与引导。关掉开关会停止应用服务并卸载技能（目录空了就
+一起删掉），应用目录本身保留，重新打开开关就回来。启动 App 时也会按开关对一遍磁盘
+（两个方向都幂等，已经对了就不写任何东西）：关闭状态下技能不在 Agent 的技能目录里，
+所以 Agent 不会推荐一个用户打不开的应用。
+
+## CLI
+
+```text
+future app list [--json]                全部应用、状态、服务是否在跑
+future app new <id> --title "…"         生成骨架（app.json + 页面 + server.ts 存根）
+future app check [<id>…] [--json]       清单 → 入口 HTTP → 后端导入 → health，并显示毫秒耗时
+future app open <id> [--theme dark]     启动/复用服务，打印带 token 的 URL
+future app api <id> [<path>] [--method M] [--data JSON] [--raw]
+                                           读取应用后端的数据（空路径 = 路由列表）
+future app pin|unpin <id>               置顶/取消置顶
+future app rm <id> --yes                彻底删除：应用目录与 data/、工作区与会话、相关定时任务
+future app serve [--port N]             前台运行运行时
+future app doctor [--json]              解释器、运行时文件、服务、日志路径
+future app logs [--lines N] [--follow]  服务日志
+future app skill [--print]              安装 future-app 技能
+```
+
+`check` 是验收步骤：技能跑的就是它，CI 也可以拿它跑一个示例应用。它在第一个失败的
+步骤上以非零退出，并说明是哪一步。
+
+## 桌面
+
+- 入口是侧边栏里的一行常住项，排在「定时任务」之后、「远程」之前——应用是你会反复
+  回来的地方，而它通常正是为这两者之一做的。显示与否只看设置里的开关
+  （`appsEnabled`），不看应用数量；侧栏收起时它在图标列的同一个位置。关闭开关后
+  若正停在应用页，会切回对话。
+- 新建的应用先带着 `app.json` 的 `"draft": true`：卡片上标「制作中」，点开显示「应用正在制作中」而不是脚手架的计数器页面，也不发接口请求；Agent 完成后把 `"draft": false` 写回，列表下一次刷新（5 秒轮询）就自动打开真正的应用，`future app check` 对草稿会直接失败，提醒 Agent 别漏掉这一步。
+- 删除：卡片右上角有删除按钮（悬停可见），确认框列出会删掉的东西——应用目录和 `data/`、它的工作区及其中的对话、指向它的定时任务——确认后全部清理（把该应用从共享服务里卸载而不停掉服务，其他已打开应用的会话照常；删任务、删会话树、删工作区、删目录并清掉置顶/顺序记录）。
+- 列表：按 id/标题/描述搜索；置顶区在前，其后按最近打开、再按标题。卡片是固定宽度，
+  三个应用就是三张卡片；卡片带图标、标题和描述，坏掉的应用会说明原因，
+  而不是消失。按住卡片拖动（移动超过一点距离才进入拖拽）可以调整顺序、跨区置顶或
+  取消置顶；搜索收窄列表时禁用拖拽。卡片本身没有「修改」按钮。
+- 改名 / 改描述：悬停卡片出现铅笔按钮（在置顶、删除旁边），点击后在卡片内就地修改
+  名称和描述（Esc 或「取消」退出，名称不能为空）。保存后写回 `app.json` 的
+  `title`/`description`（其余字段原样保留，整份清单重新校验），并在应用仓库里提交
+  一条 `Update app name and description`；列表随刷新更新。
+- 列表里有一张「创建应用」卡片（虚线边框，排在卡片区最前），点击后新建对话并预填
+  「请创建应用实现功能：」；搜索收窄列表时它让位给匹配的卡片，没有应用时的空态页
+  也有同样的入口。
+- 打开后应用视图会记住是在列表还是某个具体应用（localStorage）：暂时切到别的栏目再点
+  侧栏「应用」，会回到上次打开的应用；点返回列表则记住列表；应用被删掉时回落到列表。
+- **快捷键。** 应用页面在屏幕上时接管裸键（设置 → 快捷键 →「应用页面」可改）：`←`/`→`
+  在列表里移动选中卡片，或打开应用时切换到上一个/下一个应用；`↩` 打开选中的卡片；
+  `f` 切换全屏；`Esc` 逐层后退——退出全屏、收起修改框、返回列表。焦点在应用 iframe
+  里时，注入的运行时会把这些键转发给应用；焦点在输入框或按钮上时键留给控件本身。
+- 打开后主区域整块换成应用，顶部一条细工具栏（修改、关闭、标题、重载、全屏、在
+  浏览器中打开）。应用页面铺满这一整列。列表在背后保留查询与滚动位置。
+- **状态保留。** 打开过的应用页面不会被卸载：返回列表、切到别的应用、或暂时切到别的
+  栏目再回来时，原来的 iframe 只是被隐藏，再显示时滚动位置、输入内容、图表状态和正在
+  跑的脚本都还在，不会重新加载或重新换 session。最多保留最近 3 个打开过的应用，更早的
+  在下次打开时重新加载。失活的应用不会响应快捷键，修改框也会自动收起，并且会被告知
+  自己不在屏幕上：运行时把 `window.futureApp.active` 置为 `false` 并派发
+  `futureapp:visibilitychange`，页面据此暂停轮询、重新显示时再刷新一次。
+- **切主题、续会话都不重载。** 切换浅/深色会向活着的页面发 `future-app:theme`
+  （运行时改 `data-theme` 并派发 `futureapp:themechange`），不再重新换 session；
+  URL 只在打开和点重载按钮时生成。常驻应用超过 12 小时会话过期后，运行时在 401 时
+  报告 `future-app:unauthorized`，应用重新换取 session 并通过 `future-app:token`
+  把新 token 交给同一个文档，页面原地恢复。
+- **页内修改与元素注释。** 顶栏点「修改」后，注入的应用运行时会进入元素选择模式：
+  悬停画出元素边框，点击元素会在元素旁边直接弹出一个小输入框（Shadow DOM，不受应用
+  自己的 CSS 影响；配色与字体由应用在发注释消息时一并推送解析后的主题 token，跟随
+  当前浅/深色与调色板，而不是写死的样式）；写好意见点「添加」，就把它收进页面底部的注释列表，然后可以继续
+  点下一个元素。底部输入框也可以直接写整体要求并点「添加」，或者直接粘贴图片（保留为
+  随消息发送的附件，最多 4 张）；最后点「发送给 Agent」把所有元素注释、整体要求和
+  图片一起发出。
+- 全屏占满整个窗口：侧边栏、App 自己的外框和应用自己的标题栏都让开，同时窗口进入
+  系统全屏，macOS 的标题栏也一起消失。`Esc` 退出（应用窗口或焦点在应用 iframe 里都
+  可以，应用运行时会把该按键转发上来），关闭应用也退出；读者自己按绿键进入的系统
+  全屏不会被我们退出。
+- 列表每 5 秒轮询一次（外加窗口获得焦点、回到窗口时），因为应用是 Agent 写目录写
+  出来的——没有事件可听，而扫描很便宜。轮询只在「应用」栏目可见且窗口未隐藏时运行，
+  快照内容没变时不替换状态（不触发重渲染）。首次进入「应用」栏目时会在后台预热应用
+  宿主（`apps_warm`），第一次点开卡片不用等解释器启动。
+- **首次打开引导。** 第一次进入应用列表会弹出五步引导：添加应用、置顶、修改名称和
+  描述、删除、拖动排序；第一次打开某个应用会弹出四步引导：点「修改」→ 点选元素 →
+  粘贴截图 → 发送，走到「点选元素」这一步时会自动打开修改框。引导层只拦截自身按钮，
+  不挡页面操作，可随时「跳过」；按 `Esc` 退出。每个引导只看一次（记录在
+  `localStorage` 的 `future.apps.guide.list` / `future.apps.guide.app`），
+  之后可以用列表页和应用顶栏的「?」按钮重新查看。
+
+## 应用工作区与默认模型
+
+每个应用目录同时是一个 Git 仓库和一个 FutureOS 工作区（`~/.future/apps/<id>`）：
+安装或新建应用时自动 `git init` 并做首次提交，`.gitignore` 排除 `data/`。
+
+从修改输入框发给 Agent 的消息落在该应用的工作区里：第一次修改会在那个工作区新建
+对话，之后复用该工作区里最近一个活跃对话；如果那个对话的展示条目超过 400 条，就在
+同一工作区里新起一个对话，并把这条修改消息发过去。对话使用 Agent 的默认模型（即
+`~/.future/agent/settings.json` 的 `defaultModel`）：在 设置 → 模型 顶部的「默认模型」
+下拉里选择，也可用 `future config set defaultModel provider/model` 或 TUI 的模型选择器；
+选过之后以本地选择为准（即使平台目录声明了自己的默认模型，也以你选的为准），只有没有
+选过、或选中的模型已不可用/被隐藏时，才由 Agent 依次回落到平台声明的默认模型和第一个
+可用模型。应用对话
+跑完后，应用目录的修改就是一次可以 `git diff` / `git log` 查看的提交。
+
+## 远程使用
+
+已配对桌面的远程客户端也能使用应用（能力 `apps_v1`）。应用运行时只监听回环地址，
+所以由远程宿主机来做桥接：
+
+- `list_apps` 返回宿主机的应用目录（`apps::list()`）。
+- `open_app` 返回单个应用的自包含 HTML 包：本地 CSS、JS 与资源都内联进去，并装上一小段
+  远程桥，接管页面的 `fetch`/`XMLHttpRequest` 并暴露应用接口。
+- `app_http` 把页面发来的一次请求代理到宿主机的回环运行时（`{method, path, headers?, body}`，
+  body 为 base64url），返回 `{status, headers, body}`，单次回复的 body 上限为 512 KiB。
+
+**桌面端**：只要有已配对桌面声明了 `apps_v1`，应用页顶部就会出现桌面选择器，在本机与
+已配对桌面之间切换；打开远程应用时，以 sandbox iframe 渲染这个包，并把桥请求经
+`app_http` 转发。远程列表里可以打开、刷新应用；新建、修改与删除仍在宿主机自己的
+桌面上进行。
+
+**手机端**：会话列表右上角的「更多」（`⋯`）菜单里有「应用」入口；只有至少一个已配对桌面
+真正有应用时才显示，所有桌面都没有应用时菜单里不出现该项。进入后会探测每个声明了
+`apps_v1` 的已配对桌面，设备下拉菜单只列出真正有应用的桌面；只有一个桌面有应用时自动
+选中它并直接显示应用列表。点开应用后在 WebView 里渲染这个包，桥消息经 `app_http` 转发，
+收到 `future-app:unauthorized` 时自动续 token，并跟随手机主题切换；左滑 / 系统返回会先退出
+当前应用回到该桌面的应用列表，再返回才离开应用页。
+
+## 安全一览
+
+| 面 | 信任级别 |
+|---|---|
+| 应用页面 | 不完全可信：独立来源、sandbox、CSP `'self'`、够不到 Tauri IPC |
+| 应用后端 | 可信本地代码：同一用户、同一文件系统、只用标准库 |
+| 静态文件 | 回环可读、无 token；密钥不能放在这里 |
+| API | 绑定应用的 session token，回环 + `Host` 校验 |
+| 控制面 | 进程 token 只在监督器里，状态文件权限 `0600` |
+
+这套模型**没有**做到的是在操作系统层面把应用彼此隔离：它们共享一个进程，所以调用
+`process.exit()` 的应用会把服务对所有应用带下去，直到监督器把它拉起来。重启是自动
+的；反复崩溃的应用会体现在列表和日志里。
+
+## 从别的会话读取应用数据
+
+应用里的数据在应用页面之外也有用：某个应用暴露了其他系统的问题时，可以在任意对话里
+查看它。`future app api` 访问的就是应用页面用的那套 API——自动启动或复用服务、自己
+换一个 session，然后把响应体打印出来（JSON 会格式化）：
+
+```bash
+future app api future-server            # health：列出后端暴露的路由
+future app api future-server /overview  # GET /a/future-server/api/overview
+future app api token-usage '/overview?range=7d'
+future app api <id> /refresh --method POST --data '{"force":true}'
+```
+
+`--raw` 原样输出响应体；非 2xx 状态会以非零退出并输出状态码和响应体。`future app
+api` 是只读用途——它把数字交给 Agent，不是让 Agent 去改应用。没有后端（没有
+`server.ts`）的应用没有 API，数据文件在 `~/.future/apps/<id>/data/` 下，可直接读取。
+
+## 排障
+
+1. `future app list` —— 清单无效？原因打印在 id 下面。
+2. `future app check <id>` —— 是哪一步失败：入口、导入，还是 health。
+3. `future app logs --follow` —— 后端的异常与调用栈。
+4. `future app doctor` —— 找不到解释器是会让所有后端失效的那个问题。
+5. `future app open <id>` —— 拿一个带 token 的 URL 在真浏览器里试，那里有 devtools。
+
+## 测试
+
+- `host/src/apps/runtime/main.ts` 由 `future app check` 对着真实服务端到端跑；
+  冒烟路径是 `FUTURE_HOME=/tmp/x future app new demo && future app check demo`。
+- Rust：清单校验与扫描（`host/src/apps/manifest.rs`）、界面状态排序
+  （`state.rs`）、技能是否随包（`skill.rs`）。
+- 桌面：`desktop/src/features/apps/*.test.tsx` 覆盖排序/搜索、入口的显隐规则
+  （跟随设置开关）、置顶、以及 frame 的 sandbox 属性。
+- 设置：`host/src/apps/setup.rs` 与 `defaults/mod.rs` 覆盖开启时装技能与默认应用、
+  不覆盖已有目录、关闭时卸载技能但保留应用。
+- 截图：`scripts/screenshots/scenarios.d/apps.json` 对着真实应用服务拍入口、列表
+  与四个默认应用。

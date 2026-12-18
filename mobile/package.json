@@ -47,6 +47,7 @@
     "react-native-get-random-values": "~2.1.0",
     "react-native-safe-area-context": "~5.11.1",
     "react-native-svg": "15.16.0",
+    "react-native-webview": "^14.0.1",
     "sha256-universal": "1.2.1",
     "sodium-javascript": "0.8.0"
   },

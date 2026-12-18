@@ -390,8 +390,8 @@ class Browser:
             # Native scale matching the emulated DPR `cdp.mjs` captures at (2x).
             # Without it, a *cross-origin* iframe keeps the widget's own 1x scale
             # while the page emulates 2x, and Chromium lays the frame's document
-            # out at half width — the panels page (an iframe onto the loopback
-            # panel host) would be photographed at 576px in a 1152px frame.
+            # out at half width — the apps page (an iframe onto the loopback
+            # app host) would be photographed at 576px in a 1152px frame.
             "--force-device-scale-factor=2",
             "--hide-scrollbars",
             "about:blank",

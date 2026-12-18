@@ -8,6 +8,8 @@ pub mod android;
 pub mod dxgi;
 #[cfg(target_os = "linux")]
 pub mod linux;
+#[cfg(target_os = "linux")]
+pub mod linux_ax;
 #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "android")))]
 pub mod stub;
 #[cfg(target_os = "windows")]
@@ -63,6 +65,150 @@ pub struct StatusInfo {
     pub permissions: Permissions,
     pub screen_width: i32,
     pub screen_height: i32,
+}
+
+/// One formatted accessibility-tree node. `id` is present only for controls
+/// the caller can address with `invoke` / `select` (or type into).
+#[derive(Debug, Clone)]
+pub struct AxNode {
+    pub id: Option<String>,
+    pub depth: usize,
+    pub role: String,
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub value: Option<String>,
+    pub focused: bool,
+    pub selected: bool,
+    pub enabled: bool,
+}
+
+impl AxNode {
+    pub fn new(depth: usize, role: impl Into<String>) -> Self {
+        Self {
+            id: None,
+            depth,
+            role: role.into(),
+            title: None,
+            description: None,
+            value: None,
+            focused: false,
+            selected: false,
+            enabled: true,
+        }
+    }
+}
+
+/// Platform-neutral accessibility snapshot returned by every native backend.
+#[derive(Debug, Clone)]
+pub struct AxTree {
+    pub app: Value,
+    pub window_title: String,
+    pub lines: Vec<String>,
+    pub element_count: usize,
+    pub actionable_count: usize,
+    pub truncated: bool,
+}
+
+impl Default for AxTree {
+    fn default() -> Self {
+        Self {
+            app: json!({"app": "", "bundleId": "", "pid": 0}),
+            window_title: String::new(),
+            lines: Vec::new(),
+            element_count: 0,
+            actionable_count: 0,
+            truncated: false,
+        }
+    }
+}
+
+impl AxTree {
+    pub fn render(&self) -> String {
+        self.lines.join("\n")
+    }
+}
+
+pub fn ax_quote(value: &str) -> String {
+    let mut clean = String::new();
+    for ch in value.chars() {
+        match ch {
+            '\\' => clean.push_str("\\\\"),
+            '"' => clean.push_str("\\\""),
+            '\n' => clean.push_str("\\n"),
+            '\r' => {}
+            '\t' => clean.push(' '),
+            c => clean.push(c),
+        }
+    }
+    let trimmed = clean.trim().to_string();
+    if trimmed.chars().count() > 240 {
+        let mut cut: String = trimmed.chars().take(240).collect();
+        cut.push('…');
+        cut
+    } else {
+        trimmed
+    }
+}
+
+pub fn ax_line(node: &AxNode) -> String {
+    let mut out = "  ".repeat(node.depth.min(32));
+    if let Some(id) = node.id.as_deref() {
+        if !id.is_empty() {
+            out.push('[');
+            out.push_str(id);
+            out.push_str("] ");
+        }
+    }
+    let role = if node.role.is_empty() {
+        "element"
+    } else {
+        node.role.as_str()
+    };
+    out.push_str(role);
+    if let Some(title) = node.title.as_deref().filter(|s| !s.trim().is_empty()) {
+        out.push_str(&format!(" \"{}\"", ax_quote(title)));
+    }
+    if let Some(desc) = node.description.as_deref().filter(|s| !s.trim().is_empty()) {
+        out.push_str(&format!(" desc \"{}\"", ax_quote(desc)));
+    }
+    if let Some(value) = node.value.as_deref().filter(|s| !s.trim().is_empty()) {
+        out.push_str(&format!(" = \"{}\"", ax_quote(value)));
+    }
+    if node.focused {
+        out.push_str(" (focused)");
+    }
+    if node.selected {
+        out.push_str(" (selected)");
+    }
+    if !node.enabled {
+        out.push_str(" (disabled)");
+    }
+    out
+}
+
+pub fn ax_tree_header(
+    app: &Value,
+    window_title: &str,
+    element_count: usize,
+    truncated: bool,
+) -> String {
+    let name = app.get("app").and_then(Value::as_str).unwrap_or("");
+    let bundle = app.get("bundleId").and_then(Value::as_str).unwrap_or("");
+    let pid = app.get("pid").and_then(Value::as_i64).unwrap_or(0);
+    let mut header = if bundle.is_empty() || bundle == name {
+        format!("Accessibility tree for {name} pid {pid}")
+    } else {
+        format!("Accessibility tree for {name} ({bundle}) pid {pid}")
+    };
+    if !window_title.trim().is_empty() {
+        header.push_str(&format!(", window \"{}\"", ax_quote(window_title)));
+    }
+    header.push_str(&format!(" — {element_count} elements"));
+    if truncated {
+        header.push_str(", truncated");
+    }
+    header.push(':');
+    header
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -144,4 +290,91 @@ pub trait Backend {
     fn type_text(&mut self, text: &str) -> Result<(), HelperError>;
 
     fn key(&mut self, combo: &str) -> Result<(), HelperError>;
+
+    /// Capture one application's main window at native pixel resolution.
+    /// Backends that cannot isolate a window fall back to the full display.
+    fn capture_window(&mut self, _app: &str) -> Result<CapturedFrame, HelperError> {
+        self.capture()
+    }
+
+    /// Best-effort window-directed input. Return `Ok(true)` when the event was
+    /// delivered to the resolved window without moving the system pointer or
+    /// requiring foreground focus; `Ok(false)` asks the shared layer to fall
+    /// back to the foreground input path.
+    fn click_directed(
+        &mut self,
+        _x: f64,
+        _y: f64,
+        _button: MouseButton,
+        _count: u32,
+        _app: Option<&str>,
+    ) -> Result<bool, HelperError> {
+        Ok(false)
+    }
+
+    fn drag_directed(
+        &mut self,
+        _x1: f64,
+        _y1: f64,
+        _x2: f64,
+        _y2: f64,
+        _app: Option<&str>,
+    ) -> Result<bool, HelperError> {
+        Ok(false)
+    }
+
+    fn scroll_directed(
+        &mut self,
+        _point: Option<(f64, f64)>,
+        _dy: i32,
+        _dx: i32,
+        _app: Option<&str>,
+    ) -> Result<bool, HelperError> {
+        Ok(false)
+    }
+
+    fn type_directed(&mut self, _text: &str, _app: Option<&str>) -> Result<bool, HelperError> {
+        Ok(false)
+    }
+
+    fn key_directed(&mut self, _combo: &str, _app: Option<&str>) -> Result<bool, HelperError> {
+        Ok(false)
+    }
+
+    /// Whether this backend implements the accessibility-tree commands.
+    fn ax_available(&self) -> bool {
+        false
+    }
+
+    /// Read the accessibility tree of `app` (or the frontmost app when None).
+    /// Implementations assign ids only to controls that can actually be acted on.
+    fn ax_tree(
+        &mut self,
+        _app: Option<&str>,
+        _max_elements: usize,
+        _max_depth: usize,
+    ) -> Result<AxTree, HelperError> {
+        Err(HelperError::new(
+            "ax_unavailable",
+            "Accessibility tree is not available on this platform",
+        ))
+    }
+
+    /// Activate an element by the id from the latest [`Backend::ax_tree`].
+    /// Returns a short description such as `button [3] with AXPress`.
+    fn ax_invoke(&mut self, _id: &str) -> Result<String, HelperError> {
+        Err(HelperError::new(
+            "ax_unavailable",
+            "Accessibility actions are not available on this platform",
+        ))
+    }
+
+    /// Select an element by the id from the latest [`Backend::ax_tree`].
+    /// Returns a short description such as `row [4]`.
+    fn ax_select(&mut self, _id: &str) -> Result<String, HelperError> {
+        Err(HelperError::new(
+            "ax_unavailable",
+            "Accessibility selection is not available on this platform",
+        ))
+    }
 }

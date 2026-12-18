@@ -140,6 +140,17 @@ struct Runtime {
     /// The last failure per host. Kept after a disconnect so the list can say
     /// *why* a host is not connected instead of only that it is not.
     errors: HashMap<String, String>,
+    /// Reconnect progress per host, kept across supervisor generations.
+    ///
+    /// A failed connect schedules a supervisor; an explicit connect retires that
+    /// supervisor and starts another if it fails. If the attempt count and the
+    /// folded failure log lived only inside the task, each replacement would
+    /// restart at attempt 0 with an empty log — repeated reconnect triggers reset
+    /// the backoff and printed one line per trigger instead of folding them.
+    /// See [`ReconnectProgress`].
+    reconnect_progress: HashMap<String, ReconnectProgress>,
+    /// Per-host wake/attempt watches shared with `ensure_connected`.
+    supervisor_signals: HashMap<String, SupervisorSignal>,
     /// Which conversation the UI is looking at, per host — the value the event
     /// task watches to move its `evt.` subscription between the narrow lane and
     /// the whole host.
@@ -461,10 +472,59 @@ fn refusal_warning(desktop_id: &str, refusals: usize, error: &crate::Error) -> S
 ///
 /// The lines are returned rather than printed here so the folding is assertable
 /// without capturing the process's stderr.
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct ReconnectLog {
     last: Option<String>,
     folded: usize,
+}
+
+/// The backoff and folded log of one host's reconnect loop.
+///
+/// Owned by the runtime rather than by a single supervisor task so that a
+/// retired generation's progress survives its replacement: the next loop
+/// continues the same attempt count, delay and folded failure run instead of
+/// starting over. Cleared when the host connects or is stopped/unpaired.
+#[derive(Default, Clone)]
+struct ReconnectProgress {
+    attempt: usize,
+    refusals: usize,
+    refused: Option<String>,
+    log: ReconnectLog,
+}
+
+/// How the command path asks a host's running supervisor for an attempt.
+///
+/// `wake` interrupts the supervisor's backoff sleep, and `attempt` fires once
+/// that attempt (or any retry attempt) has finished so a waiting command can
+/// read the connection or error it left. `wake` is a `Notify` because a request
+/// can arrive before the task has started waiting and must still wake it;
+/// `attempt` is a `watch` because a late waiter only cares about the next
+/// attempt after it started waiting.
+#[derive(Clone)]
+struct SupervisorSignal {
+    wake: Arc<tokio::sync::Notify>,
+    attempt: tokio::sync::watch::Sender<u64>,
+}
+
+impl SupervisorSignal {
+    fn new() -> Self {
+        let (attempt, _) = tokio::sync::watch::channel(0u64);
+        Self {
+            wake: Arc::new(tokio::sync::Notify::new()),
+            attempt,
+        }
+    }
+}
+
+/// Wakes anyone waiting on a supervisor when the loop leaves, however it leaves
+/// (early return or abort). Without this an aborted or early-stopped task would
+/// leave `ensure_connected` parked until its command timeout.
+struct SignalAttemptOnExit(tokio::sync::watch::Sender<u64>);
+
+impl Drop for SignalAttemptOnExit {
+    fn drop(&mut self) {
+        self.0.send_modify(|value| *value = value.wrapping_add(1));
+    }
 }
 
 impl ReconnectLog {
@@ -1416,6 +1476,8 @@ impl Client {
             state.supervisors.clear();
             state.emitters.clear();
             state.visible.clear();
+            state.reconnect_progress.clear();
+            state.supervisor_signals.clear();
             self.inner
                 .chunks
                 .lock()
@@ -1799,7 +1861,50 @@ impl Client {
         {
             return Ok(peer);
         }
-        self.connect(desktop_id).await
+        // A command read is not an explicit Connect: keep any retry loop the host
+        // already owns instead of retiring it and spawning a fresh generation.
+        // Every request to an offline host comes through here, so replacing the
+        // loop reset its backoff and folded log on each poll (2026-12-17: a 2 s
+        // queue poll produced 400 `attempt=0` lines and no folded summary).
+        // Ask the running supervisor for an immediate attempt and wait for it,
+        // rather than starting a competing connect that would supersede its epoch.
+        let waiting = {
+            let mut state = self.inner.state.lock().await;
+            state.supervisors.contains_key(desktop_id).then(|| {
+                let signal = state
+                    .supervisor_signals
+                    .entry(desktop_id.to_string())
+                    .or_insert_with(SupervisorSignal::new)
+                    .clone();
+                let attempts = signal.attempt.subscribe();
+                (signal, attempts)
+            })
+        };
+        if let Some((signal, mut attempts)) = waiting {
+            signal.wake.notify_one();
+            let _ = tokio::time::timeout(session::COMMAND_TIMEOUT, attempts.changed()).await;
+            if let Some(peer) = self
+                .list()
+                .await?
+                .into_iter()
+                .find(|peer| peer.desktop_id == desktop_id)
+                .filter(|peer| peer.connected)
+            {
+                return Ok(peer);
+            }
+            let message = self
+                .inner
+                .state
+                .lock()
+                .await
+                .errors
+                .get(desktop_id)
+                .cloned()
+                .unwrap_or_else(|| "peer_not_connected".to_string());
+            return Err(crate::Error::RemoteTransport(message));
+        }
+        self.start_rotation_worker();
+        self.connect_attempt(desktop_id, None, false).await
     }
     /// Connect (replacing any existing connection for this host). A failed attempt
     /// is recorded against the host so the list can explain it, then returned.
@@ -2141,10 +2246,12 @@ impl Client {
                 .live
                 .insert(desktop_id.to_string(), peer_session.clone());
             // A live connection is proof the retry loop is no longer needed; it is
-            // restarted below only if this connection later drops.
+            // restarted below only if this connection later drops. Its progress
+            // belongs to that failure episode and starts fresh next time.
             if let Some(supervisor) = live.supervisors.remove(desktop_id) {
                 supervisor.abort();
             }
+            live.reconnect_progress.remove(desktop_id);
             // Start proving this client is here, on the connection that was just
             // installed. A reconnect replaces it: the old task's session is no
             // longer the live one and exits on its next tick (`spawn_presence_beats`).
@@ -2555,6 +2662,42 @@ impl Client {
             live.supervisors.insert(desktop_id.to_string(), supervisor);
         }
     }
+    async fn reconnect_progress(&self, desktop_id: &str) -> ReconnectProgress {
+        self.inner
+            .state
+            .lock()
+            .await
+            .reconnect_progress
+            .get(desktop_id)
+            .cloned()
+            .unwrap_or_default()
+    }
+    async fn store_reconnect_progress(&self, desktop_id: &str, progress: ReconnectProgress) {
+        self.inner
+            .state
+            .lock()
+            .await
+            .reconnect_progress
+            .insert(desktop_id.to_string(), progress);
+    }
+    async fn clear_reconnect_progress(&self, desktop_id: &str) {
+        self.inner
+            .state
+            .lock()
+            .await
+            .reconnect_progress
+            .remove(desktop_id);
+    }
+    async fn supervisor_signal(&self, desktop_id: &str) -> SupervisorSignal {
+        self.inner
+            .state
+            .lock()
+            .await
+            .supervisor_signals
+            .entry(desktop_id.to_string())
+            .or_insert_with(SupervisorSignal::new)
+            .clone()
+    }
     ///
     /// Keep one host connected: watch the socket, and reconnect when it drops.
     ///
@@ -2575,12 +2718,17 @@ impl Client {
                 /// A grant the relay had refused was replaced; nothing connected.
                 Renewed,
             }
-            let mut attempt = 0usize;
+            let signal = client.supervisor_signal(&desktop_id).await;
+            let _exit_signal = SignalAttemptOnExit(signal.attempt.clone());
+            // Resume a previous generation's progress for this host, so a
+            // replacement loop continues the same backoff and folded failure run.
+            let progress = client.reconnect_progress(&desktop_id).await;
+            let mut attempt = progress.attempt;
             // Refusals after a renewal have their own ladder and their own count:
             // a credential verdict is not a network failure, and must not spend
             // the network budget (`should_retry_connect`'s doc says the same
             // thing about scheduling one).
-            let mut refusals = 0usize;
+            let mut refusals = progress.refusals;
             // The grant the relay last refused, as the store held it at that
             // moment. A refusal is a verdict on *those bytes*, so the loop never
             // presents them again: it mints first and connects with what the mint
@@ -2589,12 +2737,15 @@ impl Client {
             // which is the shape async-nats reported as
             // `max reconnection attempts reached (attempts=2, max_reconnects=1)`
             // before going silent (2026-12-14).
-            let mut refused: Option<String> = None;
+            let mut refused: Option<String> = progress.refused;
             // One window's worth of failures, folded: see [`ReconnectLog`].
-            let mut log = ReconnectLog::default();
+            let mut log = progress.log;
             let mut wait = reconnect_delay(attempt);
             loop {
-                tokio::time::sleep(wait).await;
+                tokio::select! {
+                    _ = tokio::time::sleep(wait) => {}
+                    _ = signal.wake.notified() => {}
+                }
                 if client.is_stopped()
                     || client
                         .inner
@@ -2604,6 +2755,7 @@ impl Client {
                         .stopped
                         .contains(&desktop_id)
                 {
+                    client.clear_reconnect_progress(&desktop_id).await;
                     return;
                 }
                 // Already connected (something else reconnected while we waited).
@@ -2615,6 +2767,7 @@ impl Client {
                     .live
                     .contains_key(&desktop_id);
                 if connected {
+                    client.clear_reconnect_progress(&desktop_id).await;
                     return;
                 }
                 // Where this host's pushes go, resolved per attempt: a caller may
@@ -2667,6 +2820,9 @@ impl Client {
                 };
                 match step {
                     Ok(SupervisorStep::Resumed) => {
+                        signal
+                            .attempt
+                            .send_modify(|value| *value = value.wrapping_add(1));
                         // The recovered link says so. Every path that ends a
                         // generation lands here, and until this line existed the
                         // log only ever carried the failures that preceded a
@@ -2698,6 +2854,17 @@ impl Client {
                     Ok(SupervisorStep::Renewed) => {
                         refused = None;
                         wait = reconnect_delay(attempt);
+                        client
+                            .store_reconnect_progress(
+                                &desktop_id,
+                                ReconnectProgress {
+                                    attempt,
+                                    refusals,
+                                    refused: refused.clone(),
+                                    log: log.clone(),
+                                },
+                            )
+                            .await;
                         continue;
                     }
                     Err(error) => {
@@ -2730,6 +2897,20 @@ impl Client {
                                     refusal_warning(&desktop_id, refusals, &error)
                                 );
                             }
+                            client
+                                .store_reconnect_progress(
+                                    &desktop_id,
+                                    ReconnectProgress {
+                                        attempt,
+                                        refusals,
+                                        refused: refused.clone(),
+                                        log: log.clone(),
+                                    },
+                                )
+                                .await;
+                            signal
+                                .attempt
+                                .send_modify(|value| *value = value.wrapping_add(1));
                             continue;
                         }
                     }
@@ -2738,19 +2919,53 @@ impl Client {
                 // Measured in *attempts*, not wall clock: the delay schedule already
                 // caps the wait, and a clock here would need a monotonic source the
                 // tests would have to fake.
-                if attempt >= reconnect_attempt_budget() {
+                let window_closed = attempt >= reconnect_attempt_budget();
+                if window_closed {
                     // Say how many attempts this window folded before the long
                     // sleep, otherwise the count would surface minutes later,
                     // next to a failure it no longer describes.
                     if let Some(line) = log.close(&desktop_id) {
                         future_remote_protocol::remote_log!("{line}");
                     }
+                    client
+                        .store_reconnect_progress(
+                            &desktop_id,
+                            ReconnectProgress {
+                                attempt,
+                                refusals,
+                                refused: refused.clone(),
+                                log: log.clone(),
+                            },
+                        )
+                        .await;
+                }
+                // This attempt is finished — wake any command waiting on it before
+                // the cooldown sleep below, so a failed command does not wait out
+                // the quiet window.
+                signal
+                    .attempt
+                    .send_modify(|value| *value = value.wrapping_add(1));
+                if window_closed {
                     // Network outages are not crash loops. Keep one cancellable
                     // owner asleep, then retry; never resend business commands.
-                    tokio::time::sleep(delay_unit() * 300).await;
+                    tokio::select! {
+                        _ = tokio::time::sleep(delay_unit() * 300) => {}
+                        _ = signal.wake.notified() => {}
+                    }
                     attempt = 0;
                 }
                 wait = reconnect_delay(attempt);
+                client
+                    .store_reconnect_progress(
+                        &desktop_id,
+                        ReconnectProgress {
+                            attempt,
+                            refusals,
+                            refused: refused.clone(),
+                            log: log.clone(),
+                        },
+                    )
+                    .await;
             }
         })
     }
@@ -3192,6 +3407,7 @@ impl Client {
             if let Some(supervisor) = live.supervisors.remove(desktop_id) {
                 supervisor.abort();
             }
+            live.reconnect_progress.remove(desktop_id);
             live.stopped.insert(desktop_id.to_string());
             live.live.remove(desktop_id);
         }
@@ -3220,6 +3436,7 @@ impl Client {
             live.emitters.remove(desktop_id);
             live.stopped.remove(desktop_id);
             live.errors.remove(desktop_id);
+            live.reconnect_progress.remove(desktop_id);
         }
         Ok(self
             .inner

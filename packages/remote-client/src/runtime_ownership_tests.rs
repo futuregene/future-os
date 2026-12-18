@@ -468,6 +468,235 @@ async fn a_second_install_retires_the_first_retry_loop() {
     assert_eq!(client.supervisor_count().await, 0);
 }
 
+fn offline_creds(desktop: &str) -> PeerCreds {
+    let mut peer = creds();
+    peer.pair_id = format!("pair_{desktop}");
+    peer.desktop_id = desktop.to_string();
+    peer.user_jwt = "offline-token-fixture".into();
+    peer.jwt_expires_at = 4_102_444_800;
+    peer.nats_url = "nats://127.0.0.1:1".into();
+    peer
+}
+
+/// A loopback NATS endpoint that accepts the connection and closes it at once.
+///
+/// An offline-host fixture needs every connect attempt to fail, and to fail
+/// *quickly*. A refused port (`nats://127.0.0.1:1`) is not quick enough
+/// everywhere: Windows reports the refused loopback SYN only after ~2 s, so a
+/// retry window of 18 attempts took ~36 s and outran the wait for its folded
+/// summary (CI 2026-12-17, Rust Windows test / remote, where the 10 s deadline
+/// expired with the window still open). Closing the socket right after accept
+/// makes the NATS handshake fail in milliseconds on every platform ("expected
+/// INFO, got nothing"), so the whole window still fits inside the wait.
+struct ClosingRelay {
+    url: String,
+    accept: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for ClosingRelay {
+    fn drop(&mut self) {
+        self.accept.abort();
+    }
+}
+
+async fn closing_relay() -> ClosingRelay {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind loopback relay");
+    let url = format!("nats://{}", listener.local_addr().expect("relay address"));
+    let accept = tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            drop(stream);
+        }
+    });
+    ClosingRelay { url, accept }
+}
+
+fn captured_logs() -> &'static Arc<StdMutex<Vec<String>>> {
+    static LOGS: std::sync::OnceLock<Arc<StdMutex<Vec<String>>>> = std::sync::OnceLock::new();
+    LOGS.get_or_init(|| {
+        let logs = Arc::new(StdMutex::new(Vec::new()));
+        let sink = logs.clone();
+        future_remote_protocol::diagnostics::install(move |_, line| {
+            sink.lock().unwrap().push(line.to_string());
+        });
+        logs
+    })
+}
+
+fn logs_for(desktop: &str) -> Vec<String> {
+    captured_logs()
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|line| line.contains(desktop))
+        .cloned()
+        .collect()
+}
+
+async fn wait_for_logs(desktop: &str, why: &str, mut done: impl FnMut(&[String]) -> bool) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let lines = logs_for(desktop);
+        if done(&lines) {
+            return;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "{why}: {lines:?}");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// A command poll against an offline host must join the supervisor already
+/// running instead of retiring it and spawning another generation.
+///
+/// The 2026-12-17 desktop log had 400 `attempt=0` reconnect lines at a steady
+/// ~2 s cadence: the remote queue poll calls `ensure_connected` every two
+/// seconds, and each call replaced the supervisor (resetting `attempt` and its
+/// folded log) before the next retry could run.
+#[tokio::test]
+async fn repeated_ensure_connected_keeps_one_supervisor_and_folds_attempts() {
+    let desktop = "desktop_poll_reuse";
+    // Capture every diagnostic line: the sink is process-wide and installed
+    // lazily by the first `captured_logs()` call, so installing it only in
+    // `wait_for_logs` let the first failure line go to stderr and left the
+    // captured list empty when the repeats folded.
+    captured_logs();
+    let relay = closing_relay().await;
+    let host = Arc::new(MemoryHost::default());
+    let mut peer = offline_creds(desktop);
+    peer.nats_url = relay.url.clone();
+    host.upsert(peer).unwrap();
+    let client = Client::new(host);
+    let error = client
+        .connect(desktop)
+        .await
+        .expect_err("the host is offline");
+    assert!(
+        matches!(error, crate::Error::RemoteTransport(_)),
+        "{error:?}"
+    );
+    let supervisor = client
+        .inner
+        .state
+        .lock()
+        .await
+        .supervisors
+        .get(desktop)
+        .cloned()
+        .expect("a transient failure starts a supervisor");
+
+    for _ in 0..8 {
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        let error = client
+            .ensure_connected(desktop)
+            .await
+            .expect_err("the host is still offline");
+        assert!(
+            matches!(error, crate::Error::RemoteTransport(_)),
+            "{error:?}"
+        );
+    }
+
+    assert!(
+        !supervisor.is_finished(),
+        "repeated ensure_connected retired the running supervisor"
+    );
+    assert_eq!(
+        client.supervisor_count().await,
+        1,
+        "one retry loop per host"
+    );
+
+    let budget = crate::runtime::reconnect_attempt_budget();
+    wait_for_logs(
+        desktop,
+        "the retry window never reported its folded run",
+        |lines| lines.iter().any(|line| line.contains("still failing")),
+    )
+    .await;
+    let lines = logs_for(desktop);
+    let failures = lines
+        .iter()
+        .filter(|line| line.contains("reconnect attempt for"))
+        .count();
+    assert!(
+        failures <= 2,
+        "identical attempts must fold across the repeated triggers, got {failures}: {lines:?}"
+    );
+    let summary = lines
+        .iter()
+        .find(|line| line.contains("still failing"))
+        .expect("folded summary");
+    assert!(
+        summary.contains("further attempts"),
+        "the window closes with its folded count: {summary}"
+    );
+    assert!(
+        summary.contains(&format!("still failing {} further attempts", budget - 1)),
+        "{summary}"
+    );
+    client.shutdown(Duration::from_secs(1)).await.unwrap();
+}
+
+/// Replacing a supervisor (an explicit Connect) must not reset the attempt
+/// count and folded log of the host's failure episode.
+#[tokio::test]
+async fn a_replacement_supervisor_inherits_the_attempt_and_folded_log() {
+    let desktop = "desktop_progress_reuse";
+    // Install the diagnostics sink before the supervisor can print its first
+    // failure, so the captured list is complete rather than racing the task.
+    captured_logs();
+    let host = Arc::new(MemoryHost::default());
+    host.upsert(offline_creds(desktop)).unwrap();
+    let client = Client::new(host);
+    let error = client
+        .connect(desktop)
+        .await
+        .expect_err("the host is offline");
+    assert!(
+        matches!(error, crate::Error::RemoteTransport(_)),
+        "{error:?}"
+    );
+    wait_for_logs(desktop, "the first failure was never logged", |lines| {
+        lines
+            .iter()
+            .any(|line| line.contains("reconnect attempt for"))
+    })
+    .await;
+    // Let the progress write land after the line was printed.
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    let attempts_before = client.retry_attempts(desktop).await;
+
+    let error = client
+        .connect(desktop)
+        .await
+        .expect_err("the host is still offline");
+    assert!(
+        matches!(error, crate::Error::RemoteTransport(_)),
+        "{error:?}"
+    );
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while client.retry_attempts(desktop).await <= attempts_before {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the replacement never retried"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    let lines = logs_for(desktop);
+    let failures = lines
+        .iter()
+        .filter(|line| line.contains("reconnect attempt for"))
+        .count();
+    assert_eq!(
+        failures, 1,
+        "a new generation must continue the folded log, not print the failure again: {lines:?}"
+    );
+    client.shutdown(Duration::from_secs(1)).await.unwrap();
+}
+
 #[tokio::test]
 async fn connecting_an_unknown_host_is_an_error_not_an_invention() {
     let host = Arc::new(MemoryHost::default());

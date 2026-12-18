@@ -124,6 +124,14 @@ pub struct IncomingCmd {
     pub rows: u32,
     /// The commit a `get_git_commit` read is about: a sha (abbreviated or full), never a path.
     pub git_ref: String,
+    /// Remote apps: the app a command addresses (`open_app` / `app_http`).
+    pub app_id: String,
+    /// Remote apps: the app session token minted by `open_app`, forwarded as a bearer token by `app_http`.
+    pub app_token: String,
+    /// Remote apps: the theme (`light` | `dark`) the remote bundle should start in.
+    pub app_theme: String,
+    /// Remote apps: one HTTP request from the app page, proxied to the host's loopback runtime (`{method, path, headers?, body?}`; the body is base64url).
+    pub app_request: serde_json::Value,
 }
 impl Default for IncomingCmd {
     fn default() -> Self {
@@ -207,6 +215,10 @@ impl Default for IncomingCmd {
             cols: 0,
             rows: 0,
             git_ref: String::new(),
+            app_id: String::new(),
+            app_token: String::new(),
+            app_theme: String::new(),
+            app_request: serde_json::Value::Null,
         }
     }
 }

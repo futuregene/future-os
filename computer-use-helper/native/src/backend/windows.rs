@@ -1,18 +1,43 @@
 use crate::backend::dxgi::{self, DxgiCapture, Refresh};
 use crate::backend::{
-    scaled_dimensions, Backend, CapturedFrame, MouseButton, ScaledCapture, ScreenBounds, StatusInfo,
+    ax_line, scaled_dimensions, AxNode, AxTree, Backend, CapturedFrame, MouseButton, ScaledCapture,
+    ScreenBounds, StatusInfo,
 };
 use crate::protocol::{HelperError, Permissions};
 use image::RgbaImage;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::mem::{size_of, zeroed};
 use std::os::windows::ffi::OsStringExt;
 use std::time::{Duration, Instant};
+use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
+use windows::Win32::System::Com::{
+    CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
+};
+use windows::Win32::UI::Accessibility::{
+    CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationInvokePattern,
+    IUIAutomationSelectionItemPattern, IUIAutomationTogglePattern, IUIAutomationTreeWalker,
+    IUIAutomationValuePattern, UIA_ButtonControlTypeId, UIA_CalendarControlTypeId,
+    UIA_CheckBoxControlTypeId, UIA_ComboBoxControlTypeId, UIA_CustomControlTypeId,
+    UIA_DataGridControlTypeId, UIA_DataItemControlTypeId, UIA_DocumentControlTypeId,
+    UIA_EditControlTypeId, UIA_GroupControlTypeId, UIA_HeaderControlTypeId,
+    UIA_HeaderItemControlTypeId, UIA_HyperlinkControlTypeId, UIA_ImageControlTypeId,
+    UIA_InvokePatternId, UIA_ListControlTypeId, UIA_ListItemControlTypeId,
+    UIA_MenuBarControlTypeId, UIA_MenuControlTypeId, UIA_MenuItemControlTypeId,
+    UIA_PaneControlTypeId, UIA_ProgressBarControlTypeId, UIA_RadioButtonControlTypeId,
+    UIA_ScrollBarControlTypeId, UIA_SelectionItemPatternId, UIA_SemanticZoomControlTypeId,
+    UIA_SeparatorControlTypeId, UIA_SliderControlTypeId, UIA_SpinnerControlTypeId,
+    UIA_SplitButtonControlTypeId, UIA_StatusBarControlTypeId, UIA_TabControlTypeId,
+    UIA_TabItemControlTypeId, UIA_TableControlTypeId, UIA_TextControlTypeId,
+    UIA_ThumbControlTypeId, UIA_TitleBarControlTypeId, UIA_TogglePatternId,
+    UIA_ToolBarControlTypeId, UIA_ToolTipControlTypeId, UIA_TreeControlTypeId,
+    UIA_TreeItemControlTypeId, UIA_ValuePatternId, UIA_WindowControlTypeId, UIA_CONTROLTYPE_ID,
+};
 use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, HANDLE, HWND, POINT, RECT};
 use windows_sys::Win32::Graphics::Gdi::{
     BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC,
-    SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ,
-    SRCCOPY,
+    ScreenToClient, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP,
+    HDC, HGDIOBJ, SRCCOPY,
 };
 use windows_sys::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -29,8 +54,12 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     VK_LWIN, VK_MENU, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetAncestor, GetForegroundWindow, GetSystemMetrics, GetWindowRect, GetWindowThreadProcessId,
-    SetCursorPos, WindowFromPoint, GA_ROOT, SM_CXSCREEN, SM_CYSCREEN,
+    ChildWindowFromPointEx, EnumWindows, GetAncestor, GetForegroundWindow, GetGUIThreadInfo,
+    GetSystemMetrics, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
+    GetWindowThreadProcessId, IsWindowVisible, PostMessageW, SetCursorPos, WindowFromPoint,
+    CWP_FLAGS, CWP_SKIPDISABLED, CWP_SKIPINVISIBLE, CWP_SKIPTRANSPARENT, GA_ROOT, GUITHREADINFO,
+    SM_CXSCREEN, SM_CXVIRTUALSCREEN, SM_CYSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+    SM_YVIRTUALSCREEN,
 };
 
 /// Minimum number of changed grid samples required for a presented frame to
@@ -61,6 +90,14 @@ pub struct WindowsBackend {
     /// input action. Post-action waits watch this window's pixels for the
     /// repaint instead of unrelated windows/animations on the desktop.
     action_target_rect: Option<(i32, i32, i32, i32)>,
+    uia: Option<IUIAutomation>,
+    ax_elements: HashMap<String, WindowsAxTarget>,
+}
+
+#[derive(Clone)]
+struct WindowsAxTarget {
+    element: IUIAutomationElement,
+    role: String,
 }
 
 /// Borrowed mapped DXGI frame data for one capture operation.
@@ -82,6 +119,9 @@ impl WindowsBackend {
         unsafe {
             // Already-set awareness returns FALSE; that is fine.
             SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            // UI Automation needs COM on the helper thread. Ignore
+            // RPC_E_CHANGED_MODE when the process already initialized COM.
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         }
         Self {
             capture_surface: None,
@@ -90,6 +130,8 @@ impl WindowsBackend {
             current_generation: None,
             generation_signature: None,
             action_target_rect: None,
+            uia: None,
+            ax_elements: HashMap::new(),
         }
     }
 
@@ -400,6 +442,31 @@ impl WindowsBackend {
             ));
         }
         Ok((width, height))
+    }
+
+    fn virtual_screen() -> Result<(i32, i32, i32, i32), HelperError> {
+        let (x, y, width, height) = unsafe {
+            (
+                GetSystemMetrics(SM_XVIRTUALSCREEN),
+                GetSystemMetrics(SM_YVIRTUALSCREEN),
+                GetSystemMetrics(SM_CXVIRTUALSCREEN),
+                GetSystemMetrics(SM_CYVIRTUALSCREEN),
+            )
+        };
+        if width <= 0 || height <= 0 {
+            return Err(HelperError::new(
+                "capture_failed",
+                "Windows reported a zero-sized virtual screen",
+            ));
+        }
+        Ok((x, y, width, height))
+    }
+
+    fn clamp_to_screen(x: f64, y: f64) -> (i32, i32) {
+        let (vx, vy, vw, vh) = Self::virtual_screen().unwrap_or((0, 0, 1920, 1080));
+        let px = x.round().clamp(vx as f64, (vx + vw - 1).max(vx) as f64) as i32;
+        let py = y.round().clamp(vy as f64, (vy + vh - 1).max(vy) as f64) as i32;
+        (px, py)
     }
 }
 
@@ -715,23 +782,31 @@ impl Backend for WindowsBackend {
     }
 
     fn capture(&mut self) -> Result<CapturedFrame, HelperError> {
+        let (screen_x, screen_y, virtual_w, virtual_h) = Self::virtual_screen()?;
         if let Some(frame) = self.dxgi_frame() {
-            // Safety: the mapped staging texture is not refreshed or unmapped
-            // until the next call to `dxgi_frame` / drop, and this conversion
-            // finishes inside this call.
-            let image = dxgi::bgra_to_rgba(frame.ptr, frame.pitch, frame.width, frame.height);
-            return Ok(CapturedFrame {
-                image,
-                bounds: ScreenBounds {
-                    x: 0.0,
-                    y: 0.0,
-                    width: frame.width as f64,
-                    height: frame.height as f64,
-                },
-            });
+            if screen_x == 0
+                && screen_y == 0
+                && frame.width == virtual_w as u32
+                && frame.height == virtual_h as u32
+            {
+                // Safety: the mapped staging texture is not refreshed or unmapped
+                // until the next call to `dxgi_frame` / drop, and this conversion
+                // finishes inside this call.
+                let image = dxgi::bgra_to_rgba(frame.ptr, frame.pitch, frame.width, frame.height);
+                return Ok(CapturedFrame {
+                    image,
+                    bounds: ScreenBounds {
+                        x: 0.0,
+                        y: 0.0,
+                        width: frame.width as f64,
+                        height: frame.height as f64,
+                    },
+                });
+            }
         }
         self.current_generation = None;
-        let (width, height) = Self::screen_size()?;
+        let width = virtual_w;
+        let height = virtual_h;
         let screen_dc = unsafe { GetDC(std::ptr::null_mut()) };
         if screen_dc.is_null() {
             return Err(HelperError::new(
@@ -761,8 +836,8 @@ impl Backend for WindowsBackend {
                 width,
                 height,
                 screen_dc.0,
-                0,
-                0,
+                screen_x,
+                screen_y,
                 SRCCOPY,
             )
         };
@@ -796,8 +871,8 @@ impl Backend for WindowsBackend {
         Ok(CapturedFrame {
             image,
             bounds: ScreenBounds {
-                x: 0.0,
-                y: 0.0,
+                x: screen_x as f64,
+                y: screen_y as f64,
                 width: width as f64,
                 height: height as f64,
             },
@@ -805,7 +880,15 @@ impl Backend for WindowsBackend {
     }
 
     fn capture_scaled(&mut self, max_edge: u32) -> Option<Result<ScaledCapture, HelperError>> {
+        let (screen_x, screen_y, virtual_w, virtual_h) = Self::virtual_screen().ok()?;
         let frame = self.dxgi_frame()?;
+        if screen_x != 0
+            || screen_y != 0
+            || frame.width != virtual_w as u32
+            || frame.height != virtual_h as u32
+        {
+            return None;
+        }
         let (target_w, target_h) = scaled_dimensions(frame.width, frame.height, max_edge, false);
         // Safety: same lifetime argument as `capture` above — the converted
         // image is fully owned before any further DXGI call.
@@ -851,9 +934,7 @@ impl Backend for WindowsBackend {
         button: MouseButton,
         count: u32,
     ) -> Result<(), HelperError> {
-        let (screen_w, screen_h) = Self::screen_size()?;
-        let px = x.round().clamp(0.0, (screen_w - 1).max(0) as f64) as i32;
-        let py = y.round().clamp(0.0, (screen_h - 1).max(0) as f64) as i32;
+        let (px, py) = Self::clamp_to_screen(x, y);
         self.remember_target_at_point(px, py);
         if unsafe { SetCursorPos(px, py) } == 0 {
             return Err(HelperError::new(
@@ -881,13 +962,8 @@ impl Backend for WindowsBackend {
     }
 
     fn drag(&mut self, x1: f64, y1: f64, x2: f64, y2: f64) -> Result<(), HelperError> {
-        let (screen_w, screen_h) = Self::screen_size()?;
-        let clamp_x = |v: f64| v.round().clamp(0.0, (screen_w - 1).max(0) as f64) as i32;
-        let clamp_y = |v: f64| v.round().clamp(0.0, (screen_h - 1).max(0) as f64) as i32;
-        let start_x = clamp_x(x1);
-        let start_y = clamp_y(y1);
-        let end_x = clamp_x(x2);
-        let end_y = clamp_y(y2);
+        let (start_x, start_y) = Self::clamp_to_screen(x1, y1);
+        let (end_x, end_y) = Self::clamp_to_screen(x2, y2);
         self.remember_target_at_point(start_x, start_y);
         unsafe {
             SetCursorPos(start_x, start_y);
@@ -911,9 +987,7 @@ impl Backend for WindowsBackend {
 
     fn scroll(&mut self, point: Option<(f64, f64)>, dy: i32, dx: i32) -> Result<(), HelperError> {
         if let Some((x, y)) = point {
-            let (screen_w, screen_h) = Self::screen_size()?;
-            let px = x.round().clamp(0.0, (screen_w - 1).max(0) as f64) as i32;
-            let py = y.round().clamp(0.0, (screen_h - 1).max(0) as f64) as i32;
+            let (px, py) = Self::clamp_to_screen(x, y);
             self.remember_target_at_point(px, py);
             unsafe {
                 SetCursorPos(px, py);
@@ -1023,6 +1097,894 @@ impl Backend for WindowsBackend {
             inputs.push(key_input(*modifier, 0, KEYEVENTF_KEYUP));
         }
         send_inputs(&inputs)
+    }
+
+    fn capture_window(&mut self, app: &str) -> Result<CapturedFrame, HelperError> {
+        let hwnd = find_windows_app_window(Some(app))?;
+        let mut rect: RECT = unsafe { zeroed() };
+        if unsafe { GetWindowRect(hwnd, &mut rect) } == 0
+            || rect.right <= rect.left
+            || rect.bottom <= rect.top
+        {
+            return Err(HelperError::new(
+                "capture_failed",
+                format!("Could not determine the window bounds for {app}"),
+            ));
+        }
+        let width = rect.right - rect.left;
+        let height = rect.bottom - rect.top;
+        let screen_dc = unsafe { GetDC(std::ptr::null_mut()) };
+        if screen_dc.is_null() {
+            return Err(HelperError::new(
+                "capture_failed",
+                "GetDC(NULL) failed while capturing a window",
+            ));
+        }
+        let screen_dc = ScreenDc(screen_dc);
+        let surface = CaptureSurface::create(screen_dc.0, width, height)?;
+        let mut captured = if unsafe {
+            PrintWindow(
+                windows::Win32::Foundation::HWND(hwnd),
+                windows::Win32::Graphics::Gdi::HDC(surface.mem_dc.0),
+                PRINT_WINDOW_FLAGS(2),
+            )
+        }
+        .as_bool()
+        {
+            1
+        } else {
+            0
+        };
+        if captured == 0 {
+            captured = unsafe {
+                BitBlt(
+                    surface.mem_dc.0,
+                    0,
+                    0,
+                    width,
+                    height,
+                    screen_dc.0,
+                    rect.left,
+                    rect.top,
+                    SRCCOPY,
+                )
+            };
+        }
+        if captured == 0 {
+            return Err(HelperError::new(
+                "capture_failed",
+                format!(
+                    "PrintWindow/BitBlt failed for {app} (Win32 error {})",
+                    unsafe { GetLastError() }
+                ),
+            ));
+        }
+        let len = (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|p| p.checked_mul(4))
+            .ok_or_else(|| HelperError::new("capture_failed", "window dimensions overflow"))?;
+        let pixels = unsafe { std::slice::from_raw_parts(surface.bits, len) };
+        let mut rgba = vec![0u8; len];
+        for (src, dst) in pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(rgba.as_chunks_mut::<4>().0.iter_mut())
+        {
+            dst[0] = src[2];
+            dst[1] = src[1];
+            dst[2] = src[0];
+            dst[3] = 255;
+        }
+        let image = RgbaImage::from_raw(width as u32, height as u32, rgba).ok_or_else(|| {
+            HelperError::new("capture_failed", "could not construct window image")
+        })?;
+        self.remember_window_rect(hwnd);
+        Ok(CapturedFrame {
+            image,
+            bounds: ScreenBounds {
+                x: rect.left as f64,
+                y: rect.top as f64,
+                width: width as f64,
+                height: height as f64,
+            },
+        })
+    }
+
+    fn click_directed(
+        &mut self,
+        x: f64,
+        y: f64,
+        button: MouseButton,
+        count: u32,
+        app: Option<&str>,
+    ) -> Result<bool, HelperError> {
+        let Some(hwnd) = resolve_windows_target_window(app, Some((x, y)))? else {
+            return Ok(false);
+        };
+        let sx = x.round() as i32;
+        let sy = y.round() as i32;
+        let target = windows_child_at_screen(hwnd, sx, sy);
+        let (lx, ly) = windows_client_point_target(target, x, y);
+        let lparam = windows_lparam(lx, ly);
+        let (down, up, dbl, mk) = match button {
+            MouseButton::Left => (WM_LBUTTONDOWN, WM_LBUTTONUP, WM_LBUTTONDBLCLK, MK_LBUTTON),
+            MouseButton::Right => (WM_RBUTTONDOWN, WM_RBUTTONUP, WM_RBUTTONDBLCLK, MK_RBUTTON),
+        };
+        let mut ok = post_windows_message(target, WM_MOUSEMOVE, 0, lparam);
+        for i in 0..count.max(1) {
+            if i > 0 {
+                std::thread::sleep(Duration::from_millis(60));
+            }
+            let down_msg = if count > 1 && i == 1 { dbl } else { down };
+            ok &= post_windows_message(target, down_msg, mk, lparam);
+            std::thread::sleep(Duration::from_millis(25));
+            ok &= post_windows_message(target, up, 0, lparam);
+        }
+        self.remember_window_rect(hwnd);
+        Ok(ok)
+    }
+
+    fn drag_directed(
+        &mut self,
+        x1: f64,
+        y1: f64,
+        x2: f64,
+        y2: f64,
+        app: Option<&str>,
+    ) -> Result<bool, HelperError> {
+        let Some(hwnd) = resolve_windows_target_window(app, Some((x1, y1)))? else {
+            return Ok(false);
+        };
+        let target = windows_child_at_screen(hwnd, x1.round() as i32, y1.round() as i32);
+        let (lx, ly) = windows_client_point_target(target, x1, y1);
+        let mut ok = post_windows_message(target, WM_MOUSEMOVE, 0, windows_lparam(lx, ly));
+        ok &= post_windows_message(target, WM_LBUTTONDOWN, MK_LBUTTON, windows_lparam(lx, ly));
+        let steps = 15;
+        for i in 1..=steps {
+            let t = i as f64 / steps as f64;
+            let x = x1 + (x2 - x1) * t;
+            let y = y1 + (y2 - y1) * t;
+            let (mx, my) = windows_client_point_target(target, x, y);
+            std::thread::sleep(Duration::from_millis(15));
+            ok &= post_windows_message(target, WM_MOUSEMOVE, MK_LBUTTON, windows_lparam(mx, my));
+        }
+        let (ex, ey) = windows_client_point_target(target, x2, y2);
+        ok &= post_windows_message(target, WM_LBUTTONUP, 0, windows_lparam(ex, ey));
+        self.remember_window_rect(hwnd);
+        Ok(ok)
+    }
+
+    fn scroll_directed(
+        &mut self,
+        point: Option<(f64, f64)>,
+        dy: i32,
+        dx: i32,
+        app: Option<&str>,
+    ) -> Result<bool, HelperError> {
+        let Some(hwnd) = resolve_windows_target_window(app, point)? else {
+            return Ok(false);
+        };
+        let (sx, sy) = if let Some((x, y)) = point {
+            (x.round() as i32, y.round() as i32)
+        } else {
+            let mut rect: RECT = unsafe { zeroed() };
+            if unsafe { GetWindowRect(hwnd, &mut rect) } == 0 {
+                return Ok(false);
+            }
+            ((rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2)
+        };
+        let target = if point.is_some() {
+            windows_child_at_screen(hwnd, sx, sy)
+        } else {
+            hwnd
+        };
+        let lparam = windows_lparam(sx, sy);
+        let mut ok = true;
+        if dy != 0 {
+            let delta = windows_wheel_delta(dy) as i16 as u16 as usize;
+            ok &= post_windows_message(target, WM_MOUSEWHEEL, delta << 16, lparam);
+        }
+        if dx != 0 {
+            let delta = windows_wheel_delta(dx) as i16 as u16 as usize;
+            ok &= post_windows_message(target, WM_MOUSEHWHEEL, delta << 16, lparam);
+        }
+        self.remember_window_rect(hwnd);
+        Ok(ok)
+    }
+
+    fn type_directed(&mut self, text: &str, app: Option<&str>) -> Result<bool, HelperError> {
+        let Some(hwnd) = resolve_windows_target_window(app, None)? else {
+            return Ok(false);
+        };
+        let target = focused_child_window(hwnd);
+        let mut ok = true;
+        for ch in text.chars() {
+            let ch = if ch == '\n' { '\r' } else { ch };
+            let mut buf = [0u16; 2];
+            for unit in ch.encode_utf16(&mut buf) {
+                ok &= post_windows_message(target, WM_CHAR, *unit as usize, 1);
+            }
+        }
+        self.remember_window_rect(hwnd);
+        Ok(ok)
+    }
+
+    fn key_directed(&mut self, combo: &str, app: Option<&str>) -> Result<bool, HelperError> {
+        let Some(hwnd) = resolve_windows_target_window(app, None)? else {
+            return Ok(false);
+        };
+        let target = focused_child_window(hwnd);
+        let (modifier_names, key) = parse_combo(combo).ok_or_else(|| {
+            HelperError::new("bad_request", format!("Unknown key combo: {combo}"))
+        })?;
+        let mut modifiers = Vec::new();
+        for name in modifier_names {
+            let vk = modifier_vk(name).ok_or_else(|| {
+                HelperError::new("bad_request", format!("Unknown modifier in combo: {combo}"))
+            })?;
+            if !modifiers.contains(&vk) {
+                modifiers.push(vk);
+            }
+        }
+        let lower = key.to_ascii_lowercase();
+        let (vk, shift, ctrl, alt) = if let Some((vk, _)) = virtual_key_for_name(&lower) {
+            (vk, false, false, false)
+        } else if key.chars().count() == 1 {
+            let ch = key.chars().next().unwrap();
+            let (vk, shift, ctrl, alt) = char_virtual_key(ch).ok_or_else(|| {
+                HelperError::new("bad_request", format!("Unsupported key in combo: {combo}"))
+            })?;
+            (vk, shift, ctrl, alt)
+        } else {
+            return Err(HelperError::new(
+                "bad_request",
+                format!("Unknown key combo: {combo}"),
+            ));
+        };
+        if shift && !modifiers.contains(&VK_LSHIFT) && !modifiers.contains(&VK_SHIFT) {
+            modifiers.push(VK_LSHIFT);
+        }
+        if ctrl && !modifiers.contains(&VK_CONTROL) {
+            modifiers.push(VK_CONTROL);
+        }
+        if alt && !modifiers.contains(&VK_MENU) && !modifiers.contains(&VK_LMENU) {
+            modifiers.push(VK_LMENU);
+        }
+        let mut ok = true;
+        for modifier in &modifiers {
+            ok &= post_windows_message(target, WM_KEYDOWN, *modifier as usize, 1);
+        }
+        ok &= post_windows_message(target, WM_KEYDOWN, vk as usize, 1);
+        std::thread::sleep(Duration::from_millis(25));
+        ok &= post_windows_message(target, WM_KEYUP, vk as usize, 0xC000_0001u32 as isize);
+        for modifier in modifiers.iter().rev() {
+            ok &= post_windows_message(
+                target,
+                WM_KEYUP,
+                *modifier as usize,
+                0xC000_0001u32 as isize,
+            );
+        }
+        self.remember_window_rect(hwnd);
+        Ok(ok)
+    }
+
+    fn ax_available(&self) -> bool {
+        true
+    }
+
+    fn ax_tree(
+        &mut self,
+        app: Option<&str>,
+        max_elements: usize,
+        max_depth: usize,
+    ) -> Result<AxTree, HelperError> {
+        let uia = self.uia_client()?;
+        let hwnd = find_windows_app_window(app)?;
+        let root = unsafe { uia.ElementFromHandle(windows::Win32::Foundation::HWND(hwnd)) }
+            .map_err(|error| {
+                HelperError::new(
+                    "ax_unavailable",
+                    format!("UI Automation ElementFromHandle failed: {error}"),
+                )
+            })?;
+        let walker = unsafe { uia.ControlViewWalker() }.map_err(|error| {
+            HelperError::new(
+                "ax_unavailable",
+                format!("UI Automation ControlViewWalker failed: {error}"),
+            )
+        })?;
+        let mut visited = 0usize;
+        let mut truncated = false;
+        let mut nodes: Vec<AxNode> = Vec::new();
+        let mut targets: HashMap<String, WindowsAxTarget> = HashMap::new();
+        let mut next_id = 0usize;
+        walk_uia(
+            &root,
+            &walker,
+            0,
+            max_elements,
+            max_depth,
+            &mut visited,
+            &mut truncated,
+            &mut nodes,
+            &mut targets,
+            &mut next_id,
+        );
+        self.ax_elements = targets;
+        let lines = nodes.iter().map(ax_line).collect();
+        let actionable_count = self.ax_elements.len();
+        Ok(AxTree {
+            app: windows_app_info_for_hwnd(hwnd),
+            window_title: windows_window_title(hwnd),
+            lines,
+            element_count: nodes.len(),
+            actionable_count,
+            truncated,
+        })
+    }
+
+    fn ax_invoke(&mut self, id: &str) -> Result<String, HelperError> {
+        let target = self.ax_elements.get(id).cloned().ok_or_else(|| {
+            HelperError::new(
+                "unknown_element",
+                format!("Element id {id} is not in the latest accessibility tree. Call action=tree first."),
+            )
+        })?;
+        if let Ok(pattern) = unsafe {
+            target
+                .element
+                .GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
+        } {
+            unsafe { pattern.Invoke() }.map_err(|error| {
+                HelperError::new(
+                    "action_failed",
+                    format!("UI Automation Invoke failed: {error}"),
+                )
+            })?;
+            return Ok(format!("{} [{}] with UIA Invoke", target.role, id));
+        }
+        if let Ok(pattern) = unsafe {
+            target
+                .element
+                .GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId)
+        } {
+            unsafe { pattern.Toggle() }.map_err(|error| {
+                HelperError::new(
+                    "action_failed",
+                    format!("UI Automation Toggle failed: {error}"),
+                )
+            })?;
+            return Ok(format!("{} [{}] with UIA Toggle", target.role, id));
+        }
+        if let Ok(pattern) = unsafe {
+            target
+                .element
+                .GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(
+                    UIA_SelectionItemPatternId,
+                )
+        } {
+            unsafe { pattern.Select() }.map_err(|error| {
+                HelperError::new(
+                    "action_failed",
+                    format!("UI Automation SelectionItem.Select failed: {error}"),
+                )
+            })?;
+            return Ok(format!("{} [{}] with UIA Select", target.role, id));
+        }
+        Err(HelperError::new(
+            "unsupported_action",
+            format!(
+                "{} [{}] exposes no Invoke, Toggle, or SelectionItem action",
+                target.role, id
+            ),
+        ))
+    }
+
+    fn ax_select(&mut self, id: &str) -> Result<String, HelperError> {
+        let target = self.ax_elements.get(id).cloned().ok_or_else(|| {
+            HelperError::new(
+                "unknown_element",
+                format!("Element id {id} is not in the latest accessibility tree. Call action=tree first."),
+            )
+        })?;
+        let pattern = unsafe {
+            target
+                .element
+                .GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(
+                    UIA_SelectionItemPatternId,
+                )
+        }
+        .map_err(|_| {
+            HelperError::new(
+                "unsupported_action",
+                format!("{} [{}] exposes no SelectionItem pattern", target.role, id),
+            )
+        })?;
+        unsafe { pattern.Select() }.map_err(|error| {
+            HelperError::new(
+                "action_failed",
+                format!("UI Automation SelectionItem.Select failed: {error}"),
+            )
+        })?;
+        Ok(format!("{} [{}]", target.role, id))
+    }
+}
+
+impl WindowsBackend {
+    fn uia_client(&mut self) -> Result<IUIAutomation, HelperError> {
+        if let Some(uia) = &self.uia {
+            return Ok(uia.clone());
+        }
+        let uia: IUIAutomation =
+            unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }.map_err(
+                |error| {
+                    HelperError::new(
+                        "ax_unavailable",
+                        format!("could not create UI Automation client: {error}"),
+                    )
+                },
+            )?;
+        self.uia = Some(uia.clone());
+        Ok(uia)
+    }
+}
+
+fn window_pid(hwnd: HWND) -> u32 {
+    let mut pid = 0u32;
+    unsafe {
+        GetWindowThreadProcessId(hwnd, &mut pid);
+    }
+    pid
+}
+
+fn process_image_info(pid: u32) -> (String, String) {
+    if pid == 0 {
+        return (String::new(), String::new());
+    }
+    let process: HANDLE = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if process.is_null() {
+        return (String::new(), String::new());
+    }
+    let mut buffer = [0u16; 1024];
+    let mut len = buffer.len() as u32;
+    let ok = unsafe { QueryFullProcessImageNameW(process, 0, buffer.as_mut_ptr(), &mut len) };
+    unsafe {
+        CloseHandle(process);
+    }
+    if ok == 0 {
+        return (String::new(), String::new());
+    }
+    let full_path = std::ffi::OsString::from_wide(&buffer[..len as usize])
+        .to_string_lossy()
+        .to_string();
+    let file_name = std::path::Path::new(&full_path)
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or_else(|| full_path.clone());
+    (file_name, full_path)
+}
+
+fn windows_app_info_for_hwnd(hwnd: HWND) -> Value {
+    let pid = window_pid(hwnd);
+    let (file_name, full_path) = process_image_info(pid);
+    json!({
+        "app": file_name,
+        "bundleId": file_name.to_ascii_lowercase(),
+        "pid": pid,
+        "path": full_path,
+    })
+}
+
+fn windows_window_title(hwnd: HWND) -> String {
+    let len = unsafe { GetWindowTextLengthW(hwnd) };
+    if len <= 0 {
+        return String::new();
+    }
+    let mut buffer = vec![0u16; (len + 1) as usize];
+    let written = unsafe { GetWindowTextW(hwnd, buffer.as_mut_ptr(), buffer.len() as i32) };
+    if written <= 0 {
+        String::new()
+    } else {
+        String::from_utf16_lossy(&buffer[..written as usize])
+    }
+}
+
+fn enumerate_visible_windows() -> Vec<HWND> {
+    unsafe extern "system" fn callback(hwnd: HWND, lparam: isize) -> i32 {
+        let windows = &mut *(lparam as *mut Vec<HWND>);
+        if IsWindowVisible(hwnd) != 0 && GetWindowTextLengthW(hwnd) > 0 {
+            windows.push(hwnd);
+        }
+        1
+    }
+    let mut windows: Vec<HWND> = Vec::new();
+    unsafe {
+        let _ = EnumWindows(Some(callback), &mut windows as *mut _ as isize);
+    }
+    windows
+}
+
+fn window_matches_selector(hwnd: HWND, selector: &str) -> bool {
+    let lower = selector.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return false;
+    }
+    let pid = window_pid(hwnd);
+    if let Ok(selector_pid) = lower.parse::<u32>() {
+        if selector_pid == pid {
+            return true;
+        }
+    }
+    let (file_name, full_path) = process_image_info(pid);
+    let file_lower = file_name.to_ascii_lowercase();
+    let stem = file_lower.strip_suffix(".exe").unwrap_or(&file_lower);
+    let selector_base = lower
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or(lower.as_str())
+        .to_string();
+    let selector_stem = selector_base
+        .strip_suffix(".exe")
+        .unwrap_or(selector_base.as_str());
+    if lower == file_lower
+        || lower == stem
+        || selector_base == file_lower
+        || selector_stem == stem
+        || full_path.to_ascii_lowercase() == lower
+    {
+        return true;
+    }
+    let title = windows_window_title(hwnd).to_ascii_lowercase();
+    !title.is_empty() && title.contains(&lower)
+}
+
+fn find_windows_app_window(app: Option<&str>) -> Result<HWND, HelperError> {
+    let foreground = unsafe { GetForegroundWindow() };
+    let Some(selector) = app.map(str::trim).filter(|s| !s.is_empty()) else {
+        if !foreground.is_null() {
+            return Ok(foreground);
+        }
+        return Err(HelperError::new(
+            "ax_unavailable",
+            "no foreground window is available for accessibility",
+        ));
+    };
+    if !foreground.is_null() && window_matches_selector(foreground, selector) {
+        return Ok(foreground);
+    }
+    let mut best: Option<(HWND, i64)> = None;
+    for hwnd in enumerate_visible_windows() {
+        if !window_matches_selector(hwnd, selector) {
+            continue;
+        }
+        let mut rect: RECT = unsafe { zeroed() };
+        if unsafe { GetWindowRect(hwnd, &mut rect) } == 0 {
+            continue;
+        }
+        let area = (rect.right - rect.left).max(0) as i64 * (rect.bottom - rect.top).max(0) as i64;
+        if area > 0 && best.map_or(true, |(_, best_area)| area > best_area) {
+            best = Some((hwnd, area));
+        }
+    }
+    best.map(|(hwnd, _)| hwnd).ok_or_else(|| {
+        HelperError::new(
+            "app_not_found",
+            format!("No visible window matched application selector: {selector}"),
+        )
+    })
+}
+
+const WM_MOUSEMOVE: u32 = 0x0200;
+const WM_LBUTTONDOWN: u32 = 0x0201;
+const WM_LBUTTONUP: u32 = 0x0202;
+const WM_LBUTTONDBLCLK: u32 = 0x0203;
+const WM_RBUTTONDOWN: u32 = 0x0204;
+const WM_RBUTTONUP: u32 = 0x0205;
+const WM_RBUTTONDBLCLK: u32 = 0x0206;
+const WM_MOUSEWHEEL: u32 = 0x020A;
+const WM_MOUSEHWHEEL: u32 = 0x020E;
+const WM_KEYDOWN: u32 = 0x0100;
+const WM_KEYUP: u32 = 0x0101;
+const WM_CHAR: u32 = 0x0102;
+const MK_LBUTTON: usize = 0x0001;
+const MK_RBUTTON: usize = 0x0002;
+
+fn resolve_windows_target_window(
+    app: Option<&str>,
+    point: Option<(f64, f64)>,
+) -> Result<Option<HWND>, HelperError> {
+    if let Some(selector) = app.map(str::trim).filter(|s| !s.is_empty()) {
+        return find_windows_app_window(Some(selector)).map(Some);
+    }
+    if let Some((x, y)) = point {
+        let hwnd = unsafe {
+            WindowFromPoint(POINT {
+                x: x.round() as i32,
+                y: y.round() as i32,
+            })
+        };
+        if !hwnd.is_null() {
+            return Ok(Some(hwnd));
+        }
+    }
+    let foreground = unsafe { GetForegroundWindow() };
+    if foreground.is_null() {
+        Ok(None)
+    } else {
+        Ok(Some(foreground))
+    }
+}
+
+fn windows_child_at_screen(root: HWND, sx: i32, sy: i32) -> HWND {
+    let mut current = root;
+    for _ in 0..16 {
+        let mut point = POINT { x: sx, y: sy };
+        if unsafe { ScreenToClient(current, &mut point) } == 0 {
+            break;
+        }
+        let child = unsafe {
+            ChildWindowFromPointEx(
+                current,
+                point,
+                (CWP_SKIPINVISIBLE | CWP_SKIPDISABLED | CWP_SKIPTRANSPARENT) as CWP_FLAGS,
+            )
+        };
+        if child.is_null() || child == current {
+            break;
+        }
+        current = child;
+    }
+    current
+}
+
+fn windows_client_point_target(hwnd: HWND, sx: f64, sy: f64) -> (i32, i32) {
+    let mut point = POINT {
+        x: sx.round() as i32,
+        y: sy.round() as i32,
+    };
+    unsafe {
+        ScreenToClient(hwnd, &mut point);
+    }
+    (point.x, point.y)
+}
+
+fn windows_lparam(x: i32, y: i32) -> isize {
+    (((y as u32 & 0xffff) << 16) | (x as u32 & 0xffff)) as isize
+}
+
+fn post_windows_message(hwnd: HWND, msg: u32, wparam: usize, lparam: isize) -> bool {
+    unsafe { PostMessageW(hwnd, msg, wparam, lparam) != 0 }
+}
+
+fn focused_child_window(hwnd: HWND) -> HWND {
+    let mut pid = 0u32;
+    let thread = unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+    if thread == 0 {
+        return hwnd;
+    }
+    let mut info: GUITHREADINFO = unsafe { zeroed() };
+    info.cbSize = size_of::<GUITHREADINFO>() as u32;
+    if unsafe { GetGUIThreadInfo(thread, &mut info) } != 0 && !info.hwndFocus.is_null() {
+        info.hwndFocus
+    } else {
+        hwnd
+    }
+}
+
+fn windows_wheel_delta(delta: i32) -> i32 {
+    if delta == 0 {
+        0
+    } else {
+        let notches = ((delta.abs() as f64) / 100.0).round().clamp(1.0, 50.0) as i32;
+        notches * 120 * delta.signum()
+    }
+}
+
+fn uia_role(control_type: i32) -> String {
+    let id = UIA_CONTROLTYPE_ID(control_type);
+    if id == UIA_ButtonControlTypeId || id == UIA_SplitButtonControlTypeId {
+        "button"
+    } else if id == UIA_CalendarControlTypeId {
+        "calendar"
+    } else if id == UIA_CheckBoxControlTypeId {
+        "checkbox"
+    } else if id == UIA_ComboBoxControlTypeId {
+        "combobox"
+    } else if id == UIA_EditControlTypeId {
+        "textfield"
+    } else if id == UIA_HyperlinkControlTypeId {
+        "link"
+    } else if id == UIA_ImageControlTypeId {
+        "image"
+    } else if id == UIA_ListItemControlTypeId {
+        "row"
+    } else if id == UIA_ListControlTypeId {
+        "list"
+    } else if id == UIA_MenuBarControlTypeId {
+        "menubar"
+    } else if id == UIA_MenuControlTypeId {
+        "menu"
+    } else if id == UIA_MenuItemControlTypeId {
+        "menuitem"
+    } else if id == UIA_ProgressBarControlTypeId {
+        "progressbar"
+    } else if id == UIA_RadioButtonControlTypeId {
+        "radio"
+    } else if id == UIA_ScrollBarControlTypeId {
+        "scrollbar"
+    } else if id == UIA_SliderControlTypeId {
+        "slider"
+    } else if id == UIA_SpinnerControlTypeId {
+        "spinner"
+    } else if id == UIA_StatusBarControlTypeId {
+        "statusbar"
+    } else if id == UIA_TabControlTypeId {
+        "tabgroup"
+    } else if id == UIA_TabItemControlTypeId {
+        "tab"
+    } else if id == UIA_TextControlTypeId {
+        "text"
+    } else if id == UIA_ToolBarControlTypeId {
+        "toolbar"
+    } else if id == UIA_ToolTipControlTypeId {
+        "tooltip"
+    } else if id == UIA_TreeControlTypeId {
+        "outline"
+    } else if id == UIA_TreeItemControlTypeId {
+        "row"
+    } else if id == UIA_DataGridControlTypeId || id == UIA_TableControlTypeId {
+        "table"
+    } else if id == UIA_DataItemControlTypeId {
+        "cell"
+    } else if id == UIA_DocumentControlTypeId {
+        "document"
+    } else if id == UIA_GroupControlTypeId {
+        "group"
+    } else if id == UIA_HeaderControlTypeId || id == UIA_HeaderItemControlTypeId {
+        "header"
+    } else if id == UIA_PaneControlTypeId {
+        "group"
+    } else if id == UIA_CustomControlTypeId {
+        "custom"
+    } else if id == UIA_WindowControlTypeId {
+        "window"
+    } else if id == UIA_TitleBarControlTypeId {
+        "titlebar"
+    } else if id == UIA_ThumbControlTypeId {
+        "thumb"
+    } else if id == UIA_SeparatorControlTypeId {
+        "separator"
+    } else if id == UIA_SemanticZoomControlTypeId {
+        "zoom"
+    } else {
+        "element"
+    }
+    .to_string()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn walk_uia(
+    element: &IUIAutomationElement,
+    walker: &IUIAutomationTreeWalker,
+    depth: usize,
+    max_elements: usize,
+    max_depth: usize,
+    visited: &mut usize,
+    truncated: &mut bool,
+    nodes: &mut Vec<AxNode>,
+    targets: &mut HashMap<String, WindowsAxTarget>,
+    next_id: &mut usize,
+) {
+    if *visited >= max_elements {
+        *truncated = true;
+        return;
+    }
+    *visited += 1;
+    if depth > max_depth {
+        *truncated = true;
+        return;
+    }
+    let role = unsafe { element.CurrentControlType() }
+        .map(|control_type| uia_role(control_type.0))
+        .unwrap_or_else(|_| "element".to_string());
+    let name = unsafe { element.CurrentName() }
+        .map(|value| value.to_string())
+        .unwrap_or_default();
+    let value = unsafe {
+        element
+            .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+            .ok()
+            .and_then(|pattern| pattern.CurrentValue().ok())
+            .map(|value| value.to_string())
+    }
+    .filter(|value| !value.trim().is_empty());
+    let invokable = unsafe {
+        element
+            .GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
+            .is_ok()
+            || element
+                .GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId)
+                .is_ok()
+    };
+    let selection = unsafe {
+        element
+            .GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId)
+            .ok()
+    };
+    let selectable = selection.is_some();
+    let selected = selection
+        .as_ref()
+        .and_then(|pattern| unsafe { pattern.CurrentIsSelected().ok() })
+        .map(|value| value.as_bool())
+        .unwrap_or(false);
+    let actionable = invokable || selectable;
+    let focused = unsafe { element.CurrentHasKeyboardFocus() }
+        .map(|value| value.as_bool())
+        .unwrap_or(false);
+    let enabled = unsafe { element.CurrentIsEnabled() }
+        .map(|value| value.as_bool())
+        .unwrap_or(true);
+    let mut node = AxNode::new(depth, role.clone());
+    if matches!(role.as_str(), "text" | "textfield") {
+        node.value = value.or_else(|| {
+            if name.trim().is_empty() {
+                None
+            } else {
+                Some(name.clone())
+            }
+        });
+    } else if !name.trim().is_empty() {
+        node.title = Some(name.clone());
+    }
+    node.focused = focused;
+    node.selected = selected;
+    node.enabled = enabled;
+    let transparent = matches!(role.as_str(), "group" | "custom")
+        && node.title.is_none()
+        && node.value.is_none()
+        && !actionable
+        && !focused
+        && !selected;
+    if !transparent {
+        if actionable {
+            let id = next_id.to_string();
+            *next_id += 1;
+            node.id = Some(id.clone());
+            targets.insert(
+                id,
+                WindowsAxTarget {
+                    element: element.clone(),
+                    role,
+                },
+            );
+        }
+        nodes.push(node);
+    }
+    if depth >= max_depth {
+        return;
+    }
+    let child_depth = depth + usize::from(!transparent);
+    let mut child = unsafe { walker.GetFirstChildElement(element).ok() };
+    while let Some(current) = child {
+        if *visited >= max_elements {
+            *truncated = true;
+            break;
+        }
+        walk_uia(
+            &current,
+            walker,
+            child_depth,
+            max_elements,
+            max_depth,
+            visited,
+            truncated,
+            nodes,
+            targets,
+            next_id,
+        );
+        child = unsafe { walker.GetNextSiblingElement(&current).ok() };
     }
 }
 
