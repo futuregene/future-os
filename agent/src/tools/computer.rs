@@ -28,8 +28,8 @@ where
     OBSERVATION_SLOT.scope(slot, future).await
 }
 
-fn store_observation(caption: String, image_data_url: String) {
-    let _ = OBSERVATION_SLOT.try_with(|slot| slot.store(caption, image_data_url));
+fn store_observations(caption: String, image_data_urls: Vec<String>) {
+    let _ = OBSERVATION_SLOT.try_with(|slot| slot.store(caption, image_data_urls));
 }
 
 /// An AX-only result is a complete observation. Drop any older screenshot so
@@ -109,6 +109,64 @@ pub fn computer_schema() -> Value {
         },
         "required": ["action"]
     })
+}
+
+pub fn computer_run_code_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "code": {
+                "type": "string",
+                "description": "JavaScript body executed inside an async function (top-level `await` and `return` are allowed). State does not persist between calls: each call starts with a fresh JS context and the helper's latest state. Use the global `cua` facade (for example `await cua.tree({ app: \"Calculator\" })`, `await cua.click({ x, y, app })`, `await cua.type(\"text\")`, `await cua.batch([...])`, `await cua.screenshot()`) and `inspect(value, ...)` to emit text or attach screenshot objects (at most 4 images per call). No Node/DOM/timers; use `inspect` instead of `console.log`."
+            }
+        },
+        "required": ["code"]
+    })
+}
+
+fn computer_run_code_handler(args: Value) -> Pin<Box<dyn Future<Output = Result<String>> + Send>> {
+    Box::pin(async move {
+        if !computer_use::settings_enabled() {
+            return Err(anyhow!("Computer Use is unavailable in this build."));
+        }
+        let code = args
+            .get("code")
+            .and_then(Value::as_str)
+            .ok_or_else(|| anyhow!("`code` is required"))?
+            .to_string();
+        if code.trim().is_empty() {
+            return Err(anyhow!("`code` must not be empty"));
+        }
+        let result = tokio::task::spawn_blocking(move || computer_use::program::run(&code))
+            .await
+            .map_err(|error| anyhow!("computer_run_code task failed: {error}"))?
+            .map_err(|error| anyhow!("computer_run_code failed: {error}"))?;
+        if result.images.is_empty() {
+            clear_observation();
+        } else {
+            store_observations(
+                "Screenshots from the last computer_run_code call, in the order they appeared in its inspect output.".to_string(),
+                result.images,
+            );
+        }
+        Ok(result.text)
+    })
+}
+
+pub fn computer_run_code_tool() -> AgentTool {
+    make_tool(
+        computer_use::RUN_CODE_TOOL_NAME,
+        "Run a one-shot JavaScript program that controls desktop apps through the `cua` helper facade. Use it for loops, conditionals, repeated actions, or multiple observations inside ONE model turn (a single action or deterministic chain is usually simpler with `computer`). The script runs inside an async function with top-level await/return; each call starts fresh, so JS state and element ids do not persist across calls. `cua` exposes tree/screenshot/zoom/click/doubleClick/rightClick/drag/scroll/type/key/wait/invoke/select/setValue/performAction/selectText/listActions/batch/frontmost/call. `inspect(...)` writes text into the tool result and attaches screenshot objects as images (max 4 per call); a returned screenshot object attaches too. No Node/DOM/timers; use inspect instead of console.log. Actions report dispatch, not verified completion: inspect the returned tree or screenshot before deciding the next step.",
+        computer_run_code_schema(),
+        computer_run_code_handler,
+        vec![
+            "Use `computer_run_code` when the next steps depend on each other in a loop or condition, or when you need several observations in one turn. Use the ordinary `computer` tool for a single action or a deterministic no-observation chain via action=\"batch\".",
+            "Each call is a fresh async JavaScript function: `await cua.tree(...)`, `await cua.invoke(...)`, etc. all call the helper immediately. Variables and element ids do not persist between calls; observe again when you need a new snapshot.",
+            "Prefer accessibility text inside scripts: `const tree = await cua.tree({ app: \"...\" });` and inspect filtered lines. Call `await cua.screenshot()` or `cua.zoom(...)` only when layout/pixels matter, then `inspect(shot)` so the screenshot attaches to the next request (at most 4 images per call). Use `cua.batch([...], { observe: \"auto\"|\"ax\"|\"screenshot\" })` for deterministic sub-chains; action items use the same names as `computer` batch actions.",
+            "Helper errors throw JavaScript Errors (for example `[stale_element]`); catch them to retry or inspect the message, and after an uncaught error re-observe before acting. Verify outcomes from the returned tree/screenshot instead of assuming a successful dispatch completed the change.",
+            "The same permission, disruption-order and app-consent rules apply as the `computer` tool: prefer background accessibility actions, keep the target app frontmost for per-app consent, and stop for passwords, payments, 2FA and system dialogs.",
+        ],
+    )
 }
 
 fn copy_target_options(args: &Value, request: &mut serde_json::Map<String, Value>) {
@@ -545,7 +603,7 @@ fn computer_handler(args: Value) -> Pin<Box<dyn Future<Output = Result<String>> 
         if let Some(observation) = computer_use::observation_from_response(0, &response) {
             // Screenshot observations are attached to the next model request
             // by the run loop; this tool result stays short and text-only.
-            store_observation(observation.caption, observation.image_data_url);
+            store_observations(observation.caption, observation.image_data_urls);
         } else {
             clear_observation();
         }
@@ -936,6 +994,13 @@ mod tests {
         assert_eq!(action, "list_actions");
         assert_eq!(request["command"], "list_actions");
         assert_eq!(request["id"], "4");
+    }
+
+    #[test]
+    fn run_code_schema_requires_code() {
+        let schema = computer_run_code_schema();
+        assert_eq!(schema["required"][0], "code");
+        assert_eq!(schema["properties"]["code"]["type"], "string");
     }
 
     fn schema_has_observe() -> bool {

@@ -18,8 +18,9 @@ Usage:
   future computer-use install [--from <path>] Install the helper into the stable user dir
   future computer-use self-test             Capture one screenshot and report its size
 
-Computer Use is off by default. Turning it on exposes the `computer` tool and
-its system-prompt section to sessions whose model accepts image input.
+Computer Use is off by default. Turning it on exposes the `computer` and
+`computer_run_code` tools and their system-prompt section to sessions whose
+model accepts image input.
 
 The helper is a separate process: a signed app bundle (`FutureOS Computer Use.app`)
 on macOS with its own TCC identity (Screen Recording and Accessibility are
