@@ -12,7 +12,6 @@ use anyhow::{anyhow, Result};
 use boa_engine::ast::declaration::{Binding, VariableList};
 use boa_engine::ast::pattern::{ArrayPatternElement, ObjectPatternElement, Pattern};
 use boa_engine::ast::{Declaration, Statement, StatementListItem};
-use boa_engine::interner::ToIndentedString;
 use boa_engine::object::builtins::{JsArray, JsPromise};
 use boa_engine::object::{JsObject, ObjectInitializer};
 use boa_engine::parser::Parser;
@@ -134,12 +133,23 @@ impl TimerState {
     }
 }
 
+/// Notice prepended to a call's output when the idle worker had already
+/// exited and this call starts with a fresh JS context.
+pub const RECYCLE_NOTICE: &str = "Note: the persistent JS context was recycled after being idle; top-level variables, functions and app/window handles were reset for this call.";
+
 /// Persistent JS runtime owned by one agent session. Calls are serialized by
 /// the worker thread; a new session starts with fresh globals.
 pub struct ProgramSession {
-    inner: Mutex<Option<Worker>>,
+    inner: Mutex<SessionState>,
     call: HelperCall,
     idle_timeout: Duration,
+}
+
+struct SessionState {
+    worker: Option<Worker>,
+    /// Set after a call completed in this session, so the next worker spawn
+    /// knows it replaced a recycled context and must tell the caller.
+    has_run: bool,
 }
 
 struct Worker {
@@ -165,7 +175,10 @@ impl ProgramSession {
 
     fn new_with_idle_timeout(call: HelperCall, idle_timeout: Duration) -> Self {
         Self {
-            inner: Mutex::new(None),
+            inner: Mutex::new(SessionState {
+                worker: None,
+                has_run: false,
+            }),
             call,
             idle_timeout,
         }
@@ -173,13 +186,22 @@ impl ProgramSession {
 
     /// Run one program on this session's persistent JS context.
     pub fn run(&self, code: &str) -> Result<ProgramResult> {
+        let mut recycled = false;
         for _ in 0..2 {
             let tx = {
                 let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-                if guard.is_none() {
-                    *guard = Some(Worker::spawn(self.call.clone(), self.idle_timeout)?);
+                if guard.worker.is_none() {
+                    if guard.has_run {
+                        recycled = true;
+                    }
+                    guard.worker = Some(Worker::spawn(self.call.clone(), self.idle_timeout)?);
                 }
-                guard.as_ref().expect("worker initialized").tx.clone()
+                guard
+                    .worker
+                    .as_ref()
+                    .expect("worker initialized")
+                    .tx
+                    .clone()
             };
             let (reply_tx, reply_rx) = mpsc::channel();
             if tx
@@ -190,15 +212,26 @@ impl ProgramSession {
                 .is_err()
             {
                 // The worker died between calls; drop it and start a new one.
-                *self.inner.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                self.inner.lock().unwrap_or_else(|e| e.into_inner()).worker = None;
                 continue;
             }
             match reply_rx.recv() {
-                Ok(result) => return result,
+                Ok(result) => {
+                    self.inner.lock().unwrap_or_else(|e| e.into_inner()).has_run = true;
+                    let mut result = result?;
+                    if recycled {
+                        result.text = if result.text.is_empty() {
+                            RECYCLE_NOTICE.to_string()
+                        } else {
+                            format!("{RECYCLE_NOTICE}\n{}", result.text)
+                        };
+                    }
+                    return Ok(result);
+                }
                 Err(_) => {
                     // The worker can exit on the idle timeout between our send
                     // and its receive; drop it and retry once with a new one.
-                    *self.inner.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                    self.inner.lock().unwrap_or_else(|e| e.into_inner()).worker = None;
                     continue;
                 }
             }
@@ -209,7 +242,13 @@ impl ProgramSession {
 
 impl Drop for ProgramSession {
     fn drop(&mut self) {
-        if let Some(worker) = self.inner.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        if let Some(worker) = self
+            .inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .worker
+            .take()
+        {
             drop(worker.tx);
         }
     }
@@ -410,6 +449,69 @@ fn prepare_body(code: &str, context: &mut Context) -> Result<String> {
 }
 
 fn rewrite_top_level(code: &str, context: &mut Context) -> std::result::Result<String, String> {
+    let segments = split_top_level_segments(code);
+    if segments.is_empty() {
+        return Ok(code.to_string());
+    }
+    let mut chunks: Vec<String> = Vec::new();
+    let mut any_declaration = false;
+    let mut index = 0usize;
+    let mut last_error = String::new();
+    while index < segments.len() {
+        let mut end = index;
+        let mut combined = String::new();
+        let mut names: Option<Vec<String>> = None;
+        while end < segments.len() {
+            if !combined.is_empty() {
+                combined.push('\n');
+            }
+            combined.push_str(segments[end]);
+            match top_level_declaration_names(&combined, context) {
+                Ok(found) => {
+                    names = Some(found);
+                    break;
+                }
+                Err(error) => {
+                    last_error = error;
+                    end += 1;
+                }
+            }
+        }
+        let Some(names) = names else {
+            return Err(last_error);
+        };
+        if names.is_empty() {
+            chunks.push(combined);
+        } else {
+            any_declaration = true;
+            let mut wrapped = String::from("{\n");
+            wrapped.push_str(&combined);
+            wrapped.push('\n');
+            for name in &names {
+                wrapped.push_str(&format!("globalThis[{name:?}] = {name};\n"));
+            }
+            wrapped.push('}');
+            chunks.push(wrapped);
+        }
+        index = end + 1;
+    }
+    if !any_declaration {
+        // Nothing to rewrite: keep the caller's source byte-for-byte so
+        // string escapes, regexes and templates are never regenerated.
+        return Ok(code.to_string());
+    }
+    Ok(chunks.join("\n"))
+}
+
+/// Names declared by the top-level statements of `code`, parsed as the body
+/// of an async function (so top-level `await` and `return` are accepted).
+/// Only the AST is used for names; source text is never re-emitted from it,
+/// because Boa's `ToIndentedString` writes string literal values without
+/// escaping, which corrupts Windows paths, quotes, regexes and templates.
+fn top_level_declaration_names(
+    code: &str,
+    context: &mut Context,
+) -> std::result::Result<Vec<String>, String> {
     let synthetic = format!("async function __future_repl__() {{\n{code}\n}}");
     let mut parser = Parser::new(Source::from_bytes(synthetic.as_bytes()));
     let scope = context.realm().scope().clone();
@@ -417,18 +519,14 @@ fn rewrite_top_level(code: &str, context: &mut Context) -> std::result::Result<S
         .parse_script(&scope, context.interner_mut())
         .map_err(|error| error.to_string())?;
     let Some(StatementListItem::Declaration(declaration)) = list.statements().first() else {
-        return Ok(code.to_string());
+        return Ok(Vec::new());
     };
     let Declaration::AsyncFunctionDeclaration(function) = declaration.as_ref() else {
-        return Ok(code.to_string());
+        return Ok(Vec::new());
     };
     let interner = context.interner();
-    let mut chunks = Vec::new();
-    let mut any_declaration = false;
+    let mut names = Vec::new();
     for item in function.body().statements() {
-        let mut names = Vec::new();
-        let mut rewrite = false;
-        let mut var_to_let = false;
         match item {
             StatementListItem::Declaration(declaration) => match declaration.as_ref() {
                 Declaration::FunctionDeclaration(f) => names.push(ident_name(f.name(), interner)),
@@ -447,40 +545,455 @@ fn rewrite_top_level(code: &str, context: &mut Context) -> std::result::Result<S
             StatementListItem::Statement(statement) => {
                 if let Statement::Var(var) = statement.as_ref() {
                     collect_variable_list(&var.0, interner, &mut names);
-                    var_to_let = true;
                 }
             }
         }
-        if !names.is_empty() {
-            rewrite = true;
-            any_declaration = true;
+    }
+    Ok(names)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum JsTokenKind {
+    Word,
+    Literal,
+    Punct(char),
+}
+
+struct JsToken<'a> {
+    kind: JsTokenKind,
+    text: &'a str,
+    start: usize,
+    end: usize,
+}
+
+fn is_js_ident_start(byte: u8) -> bool {
+    byte.is_ascii_alphabetic() || byte == b'_' || byte == b'$' || byte >= 0x80
+}
+
+fn is_js_ident_char(byte: u8) -> bool {
+    is_js_ident_start(byte) || byte.is_ascii_digit()
+}
+
+fn skip_js_string(bytes: &[u8], start: usize) -> usize {
+    let quote = bytes[start];
+    let mut i = start + 1;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => i += 2,
+            b if b == quote => return i + 1,
+            b'\n' | b'\r' => return i,
+            _ => i += 1,
         }
-        let mut text = item.to_indented_string(interner, 0);
-        if var_to_let {
-            if let Some(stripped) = text.strip_prefix("var ") {
-                text = format!("let {stripped}");
+    }
+    bytes.len()
+}
+
+fn skip_js_regex(bytes: &[u8], start: usize) -> usize {
+    let mut i = start + 1;
+    let mut in_class = false;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => i += 2,
+            b'[' if !in_class => {
+                in_class = true;
+                i += 1;
+            }
+            b']' if in_class => {
+                in_class = false;
+                i += 1;
+            }
+            b'/' if !in_class => {
+                i += 1;
+                while i < bytes.len() && bytes[i].is_ascii_alphabetic() {
+                    i += 1;
+                }
+                return i;
+            }
+            b'\n' | b'\r' => return i,
+            _ => i += 1,
+        }
+    }
+    bytes.len()
+}
+
+fn skip_js_template(bytes: &[u8], start: usize) -> usize {
+    let mut i = start + 1;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => i += 2,
+            b'`' => return i + 1,
+            b'$' if i + 1 < bytes.len() && bytes[i + 1] == b'{' => {
+                i = skip_js_template_expr(bytes, i + 2);
+            }
+            _ => i += 1,
+        }
+    }
+    bytes.len()
+}
+
+fn skip_js_template_expr(bytes: &[u8], start: usize) -> usize {
+    let mut i = start;
+    let mut depth = 0usize;
+    let mut regex_allowed = true;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b.is_ascii_whitespace() {
+            i += 1;
+            continue;
+        }
+        match b {
+            b'\'' | b'"' => {
+                i = skip_js_string(bytes, i);
+                regex_allowed = false;
+            }
+            b'`' => {
+                i = skip_js_template(bytes, i);
+                regex_allowed = false;
+            }
+            b'/' if i + 1 < bytes.len() && bytes[i + 1] == b'/' => {
+                i += 2;
+                while i < bytes.len() && bytes[i] != b'\n' && bytes[i] != b'\r' {
+                    i += 1;
+                }
+            }
+            b'/' if i + 1 < bytes.len() && bytes[i + 1] == b'*' => {
+                i += 2;
+                while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                    i += 1;
+                }
+                i = (i + 2).min(bytes.len());
+            }
+            b'/' => {
+                if regex_allowed {
+                    i = skip_js_regex(bytes, i);
+                    regex_allowed = false;
+                } else {
+                    i += 1;
+                    regex_allowed = true;
+                }
+            }
+            b'{' => {
+                depth += 1;
+                i += 1;
+                regex_allowed = true;
+            }
+            b'}' => {
+                if depth == 0 {
+                    return i + 1;
+                }
+                depth -= 1;
+                i += 1;
+                regex_allowed = false;
+            }
+            b')' | b']' => {
+                i += 1;
+                regex_allowed = false;
+            }
+            b'(' | b'[' | b',' | b';' | b':' | b'?' => {
+                i += 1;
+                regex_allowed = true;
+            }
+            b if is_js_ident_start(b) => {
+                let start_word = i;
+                i += 1;
+                while i < bytes.len() && is_js_ident_char(bytes[i]) {
+                    i += 1;
+                }
+                let word = &bytes[start_word..i];
+                regex_allowed = matches!(
+                    word,
+                    b"return"
+                        | b"typeof"
+                        | b"void"
+                        | b"delete"
+                        | b"in"
+                        | b"of"
+                        | b"new"
+                        | b"case"
+                        | b"throw"
+                );
+            }
+            b if b.is_ascii_digit() => {
+                i += 1;
+                while i < bytes.len()
+                    && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' || bytes[i] == b'.')
+                {
+                    i += 1;
+                }
+                regex_allowed = false;
+            }
+            _ => {
+                i += 1;
+                regex_allowed = true;
             }
         }
-        if rewrite {
-            let mut wrapped = String::from("{\n");
-            wrapped.push_str(&text);
-            if !text.ends_with('\n') {
-                wrapped.push('\n');
+    }
+    bytes.len()
+}
+
+fn js_tokens(code: &str) -> Vec<JsToken<'_>> {
+    let bytes = code.as_bytes();
+    let len = bytes.len();
+    let mut tokens = Vec::new();
+    let mut i = 0usize;
+    while i < len {
+        let b = bytes[i];
+        if b.is_ascii_whitespace() {
+            i += 1;
+            continue;
+        }
+        if b == b'/' && i + 1 < len && bytes[i + 1] == b'/' {
+            i += 2;
+            while i < len && bytes[i] != b'\n' && bytes[i] != b'\r' {
+                i += 1;
             }
-            for name in &names {
-                wrapped.push_str(&format!("globalThis[{name:?}] = {name};\n"));
+            continue;
+        }
+        if b == b'/' && i + 1 < len && bytes[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < len && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
             }
-            wrapped.push('}');
-            chunks.push(wrapped);
+            i = (i + 2).min(len);
+            continue;
+        }
+        let start = i;
+        if b == b'\'' || b == b'"' {
+            i = skip_js_string(bytes, i);
+            tokens.push(JsToken {
+                kind: JsTokenKind::Literal,
+                text: &code[start..i],
+                start,
+                end: i,
+            });
+            continue;
+        }
+        if b == b'`' {
+            i = skip_js_template(bytes, i);
+            tokens.push(JsToken {
+                kind: JsTokenKind::Literal,
+                text: &code[start..i],
+                start,
+                end: i,
+            });
+            continue;
+        }
+        if b == b'/' && regex_allowed_after(&tokens) {
+            i = skip_js_regex(bytes, i);
+            tokens.push(JsToken {
+                kind: JsTokenKind::Literal,
+                text: &code[start..i],
+                start,
+                end: i,
+            });
+            continue;
+        }
+        if b.is_ascii_digit() {
+            i += 1;
+            while i < len
+                && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' || bytes[i] == b'.')
+            {
+                i += 1;
+            }
+            tokens.push(JsToken {
+                kind: JsTokenKind::Literal,
+                text: &code[start..i],
+                start,
+                end: i,
+            });
+            continue;
+        }
+        if is_js_ident_start(b) {
+            i += 1;
+            while i < len && is_js_ident_char(bytes[i]) {
+                i += 1;
+            }
+            tokens.push(JsToken {
+                kind: JsTokenKind::Word,
+                text: &code[start..i],
+                start,
+                end: i,
+            });
+            continue;
+        }
+        if b < 0x80 {
+            i += 1;
+            tokens.push(JsToken {
+                kind: JsTokenKind::Punct(b as char),
+                text: &code[start..i],
+                start,
+                end: i,
+            });
         } else {
-            chunks.push(text);
+            let ch = code[i..].chars().next().unwrap_or('?');
+            i += ch.len_utf8();
+            tokens.push(JsToken {
+                kind: JsTokenKind::Punct(ch),
+                text: &code[start..i],
+                start,
+                end: i,
+            });
         }
     }
-    if any_declaration {
-        Ok(chunks.join("\n"))
-    } else {
-        Ok(code.to_string())
+    tokens
+}
+
+fn regex_allowed_after(tokens: &[JsToken<'_>]) -> bool {
+    match tokens.last() {
+        None => true,
+        Some(token) => match token.kind {
+            JsTokenKind::Literal => false,
+            JsTokenKind::Punct(')') | JsTokenKind::Punct(']') | JsTokenKind::Punct('}') => false,
+            JsTokenKind::Punct(_) => true,
+            JsTokenKind::Word => matches!(
+                token.text,
+                "return"
+                    | "case"
+                    | "throw"
+                    | "typeof"
+                    | "void"
+                    | "delete"
+                    | "in"
+                    | "instanceof"
+                    | "of"
+                    | "new"
+                    | "yield"
+                    | "await"
+                    | "else"
+                    | "do"
+            ),
+        },
     }
+}
+
+fn is_continuation_word(word: &str) -> bool {
+    matches!(
+        word,
+        "else" | "catch" | "finally" | "while" | "in" | "instanceof" | "of"
+    )
+}
+
+fn token_can_end_statement(token: &JsToken<'_>, header_close: bool) -> bool {
+    match token.kind {
+        JsTokenKind::Literal => true,
+        JsTokenKind::Punct(')') => !header_close,
+        JsTokenKind::Punct(']') | JsTokenKind::Punct('}') => true,
+        JsTokenKind::Punct(_) => false,
+        JsTokenKind::Word => !matches!(
+            token.text,
+            "const"
+                | "let"
+                | "var"
+                | "function"
+                | "class"
+                | "extends"
+                | "new"
+                | "typeof"
+                | "void"
+                | "delete"
+                | "await"
+                | "yield"
+                | "in"
+                | "instanceof"
+                | "of"
+                | "else"
+                | "do"
+                | "return"
+                | "case"
+                | "throw"
+                | "import"
+                | "export"
+                | "from"
+                | "as"
+                | "default"
+        ),
+    }
+}
+
+fn next_can_start_statement(token: &JsToken<'_>) -> bool {
+    matches!(token.kind, JsTokenKind::Word) && !is_continuation_word(token.text)
+}
+
+/// Split `code` into top-level statement segments while keeping the original
+/// source slices (so strings, regexes and templates are never rewritten).
+fn split_top_level_segments(code: &str) -> Vec<&str> {
+    let tokens = js_tokens(code);
+    if tokens.is_empty() {
+        return Vec::new();
+    }
+    let mut header_close = vec![false; tokens.len()];
+    let mut paren_stack: Vec<bool> = Vec::new();
+    for (index, token) in tokens.iter().enumerate() {
+        if token.kind == JsTokenKind::Punct('(') {
+            let prev = index.checked_sub(1).and_then(|i| tokens.get(i));
+            let is_header = prev.is_some_and(|prev| {
+                prev.kind == JsTokenKind::Word
+                    && matches!(
+                        prev.text,
+                        "if" | "while" | "for" | "switch" | "catch" | "with"
+                    )
+            }) || (index > 1
+                && tokens[index - 1].text == "await"
+                && tokens[index - 2].text == "for");
+            paren_stack.push(is_header);
+        } else if token.kind == JsTokenKind::Punct(')') && paren_stack.pop().unwrap_or(false) {
+            header_close[index] = true;
+        }
+    }
+
+    let mut segments = Vec::new();
+    let mut segment_start = 0usize;
+    let mut paren_depth = 0usize;
+    let mut bracket_depth = 0usize;
+    let mut brace_depth = 0usize;
+    for (index, token) in tokens.iter().enumerate() {
+        if let JsTokenKind::Punct(c) = token.kind {
+            match c {
+                '(' => paren_depth += 1,
+                ')' => paren_depth = paren_depth.saturating_sub(1),
+                '[' => bracket_depth += 1,
+                ']' => bracket_depth = bracket_depth.saturating_sub(1),
+                '{' => brace_depth += 1,
+                '}' => brace_depth = brace_depth.saturating_sub(1),
+                _ => {}
+            }
+        }
+        if paren_depth != 0 || bracket_depth != 0 || brace_depth != 0 {
+            continue;
+        }
+        let mut boundary = token.kind == JsTokenKind::Punct(';');
+        if !boundary && token.kind == JsTokenKind::Punct('}') {
+            boundary = match tokens.get(index + 1) {
+                None => true,
+                Some(next) => next.kind == JsTokenKind::Word && !is_continuation_word(next.text),
+            };
+        }
+        if !boundary {
+            if let Some(next) = tokens.get(index + 1) {
+                let newline_between = code[token.end..next.start].contains('\n');
+                if newline_between
+                    && token_can_end_statement(token, header_close[index])
+                    && next_can_start_statement(next)
+                {
+                    boundary = true;
+                }
+            }
+        }
+        if boundary {
+            let slice = code[segment_start..token.end].trim();
+            if !slice.is_empty() {
+                segments.push(slice);
+            }
+            segment_start = token.end;
+        }
+    }
+    if segment_start < code.len() {
+        let slice = code[segment_start..].trim();
+        if !slice.is_empty() {
+            segments.push(slice);
+        }
+    }
+    segments
 }
 
 fn ident_name(
@@ -3143,10 +3656,17 @@ fn js_path_extname(_this: &JsValue, args: &[JsValue], context: &mut Context) -> 
 }
 
 fn js_os_homedir(_this: &JsValue, _args: &[JsValue], _context: &mut Context) -> JsResult<JsValue> {
-    let home = std::env::var("HOME")
-        .or_else(|_| std::env::var("USERPROFILE"))
-        .unwrap_or_default();
+    let home = preferred_home_dir(
+        std::env::var("HOME").ok(),
+        std::env::var("USERPROFILE").ok(),
+    );
     Ok(JsValue::from(js_string!(home)))
+}
+
+fn preferred_home_dir(home: Option<String>, userprofile: Option<String>) -> String {
+    home.filter(|value| !value.is_empty())
+        .or_else(|| userprofile.filter(|value| !value.is_empty()))
+        .unwrap_or_default()
 }
 
 fn js_os_tmpdir(_this: &JsValue, _args: &[JsValue], _context: &mut Context) -> JsResult<JsValue> {
@@ -3266,14 +3786,76 @@ mod tests {
         let session = ProgramSession::new_with_idle_timeout(call, Duration::from_millis(30));
         let first = session.run("globalThis.kept = 7; inspect(kept);").unwrap();
         assert!(first.text.contains("7"), "{}", first.text);
+        assert!(
+            !first.text.contains(RECYCLE_NOTICE),
+            "first call must not claim a recycle: {}",
+            first.text
+        );
         std::thread::sleep(Duration::from_millis(250));
         let second = session.run("inspect(typeof kept);").unwrap();
         assert!(second.text.contains("undefined"), "{}", second.text);
+        assert!(
+            second.text.contains(RECYCLE_NOTICE),
+            "the call that rebuilds an idle-recycled worker must say state was reset: {}",
+            second.text
+        );
         let third = session
             .run("inspect(typeof kept); kept = 9; inspect(kept);")
             .unwrap();
         assert!(third.text.contains("undefined"), "{}", third.text);
         assert!(third.text.contains("9"), "{}", third.text);
+        assert!(
+            !third.text.contains(RECYCLE_NOTICE),
+            "a hot worker must not repeat the recycle notice: {}",
+            third.text
+        );
+    }
+
+    #[test]
+    fn homedir_prefers_home_then_userprofile() {
+        assert_eq!(
+            preferred_home_dir(
+                Some("C:\\Users\\Ada".to_string()),
+                Some("C:\\Users\\Other".to_string())
+            ),
+            "C:\\Users\\Ada"
+        );
+        assert_eq!(
+            preferred_home_dir(None, Some("C:\\Users\\Ada".to_string())),
+            "C:\\Users\\Ada"
+        );
+        assert_eq!(
+            preferred_home_dir(Some(String::new()), Some("C:\\Users\\Ada".to_string())),
+            "C:\\Users\\Ada"
+        );
+        assert_eq!(preferred_home_dir(None, None), "");
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_process_path_os_globals_match_the_platform() {
+        let (result, _) = run_mock(
+            r#"
+            const path = require("path");
+            const os = require("os");
+            inspect(process.platform, os.platform(), path.sep, path.join("dir", "file.txt"));
+            inspect(path.basename("C:\\tmp\\notes.txt"), path.dirname("C:\\tmp\\notes.txt"), path.extname("C:\\tmp\\notes.txt"));
+            inspect(os.homedir().length > 0, process.cwd().length > 0);
+            "#,
+            ok_text,
+        );
+        let result = result.unwrap();
+        assert!(
+            result.text.contains("win32 win32 \\ dir\\file.txt"),
+            "{}",
+            result.text
+        );
+        assert!(
+            result.text.contains("notes.txt C:\\tmp .txt"),
+            "{}",
+            result.text
+        );
+        assert!(result.text.contains("true true"), "{}", result.text);
     }
 
     #[test]
@@ -3624,6 +4206,50 @@ mod tests {
         );
         let result = result.unwrap();
         assert!(result.text.contains("OK 42"), "{}", result.text);
+    }
+
+    #[test]
+    fn top_level_strings_regexes_and_templates_keep_their_escapes() {
+        let (result, _) = run_mock(
+            r#"
+            const windowsPath = "C:\\temp\\notes.txt";
+            const pattern = /^a\d+$/;
+            const label = `path: ${windowsPath}`;
+            const quoted = "say \"hi\"";
+            inspect(windowsPath, pattern.test("a12"), label, quoted);
+            inspect(new RegExp("\\\\d").test("5"));
+            "#,
+            ok_text,
+        );
+        let result = result.unwrap();
+        assert!(
+            result
+                .text
+                .contains("C:\\temp\\notes.txt true path: C:\\temp\\notes.txt say \"hi\""),
+            "{}",
+            result.text
+        );
+        assert!(result.text.contains("true"), "{}", result.text);
+    }
+
+    #[test]
+    fn top_level_declarations_keep_asi_and_nested_scopes_intact() {
+        let (result, _) = run_mock(
+            r#"
+            const a = 1
+            const b = 2
+            const sum = a
+              + b
+            let items = [1, 2].map((n) => {
+              const doubled = n * 2;
+              return doubled;
+            });
+            inspect(a, b, sum, items.join(","));
+            "#,
+            ok_text,
+        );
+        let result = result.unwrap();
+        assert!(result.text.contains("1 2 3 2,4"), "{}", result.text);
     }
 
     #[test]
