@@ -1678,6 +1678,11 @@ export function SessionList({
             )
           }
           ListFooterComponent={
+            // A footer is an offer under rows, never a companion to an empty
+            // state: with nothing drawn, the active machine's older pages (or
+            // a stale cursor from another scope) used to leave "show 1 more"
+            // under the connecting page's reconnect button.
+            rows.length === 0 ? undefined :
             // The window's edge, whichever window it is. It says how much is
             // held back rather than opening silently on scroll: both lists are
             // meant to be short, and a reader who wants the rest asks for it.

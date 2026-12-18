@@ -41,6 +41,10 @@ const mockRemote: {
   workspaces: RemoteWorkspace[];
   unreadSessions: Set<string>;
   desktopOnline: boolean;
+  hasMoreSessions: boolean;
+  remainingSessionRoots: number;
+  loadingMoreSessions: boolean;
+  loadMoreSessions: jest.Mock;
   capabilities: Set<string>;
   desktops: { desktopId: string; pairId: string; name?: string }[];
   deleteSession: jest.Mock;
@@ -59,6 +63,10 @@ const mockRemote: {
   workspaces: [],
   unreadSessions: new Set<string>(),
   desktopOnline: true,
+  hasMoreSessions: false,
+  remainingSessionRoots: 0,
+  loadingMoreSessions: false,
+  loadMoreSessions: jest.fn(),
   capabilities: new Set(["workspace_pinning_v1"]),
   desktops: [{ desktopId: "desk-a", pairId: "p1", name: "Studio" }],
   deleteSession: jest.fn(),
@@ -305,6 +313,9 @@ beforeEach(async () => {
   mockRemote.workspaces = [];
   mockRemote.unreadSessions = new Set<string>();
   mockRemote.desktopOnline = true;
+  mockRemote.hasMoreSessions = false;
+  mockRemote.remainingSessionRoots = 0;
+  mockRemote.loadingMoreSessions = false;
   mockRemote.capabilities = new Set(["workspace_pinning_v1"]);
   mockRemote.desktops = [{ desktopId: "desk-a", pairId: "p1", name: "Studio" }];
   machinesAnswer = true;
@@ -661,6 +672,27 @@ test("the recency page windows the finished rows and opens the window on request
     { sessionId: "child", threadId: "tc", title: "Child", parentSessionId: "s1", streaming: false },
   ];
   renderChatTab();
+});
+
+test("an empty list draws the empty state without a paging footer", () => {
+  // The phone shows another machine that is still connecting: no rows belong
+  // to the scope, while the active machine's catalogue still has older pages.
+  // The footer used to stand under the empty state's reconnect button as
+  // "show 1 more".
+  mockRemote.sessions = [];
+  mockRemote.hasMoreSessions = true;
+  mockRemote.remainingSessionRoots = 3;
+  act(() => tree.update(createElement(SessionList, {
+    tab: "recent",
+    empty: createElement(Text, { testID: "connecting-empty" }, "Connecting"),
+    onMenu,
+    onTabChange,
+    onExitArchived: onExitArchived,
+    commandsFor: testCommandsFor,
+    ref: listRef,
+  })));
+  expect(tree.root.findAll(node => node.props.testID === "connecting-empty").length).toBeGreaterThan(0);
+  expect(tree.root.findAll(node => node.props.accessibilityLabel === "sessions.showMore")).toHaveLength(0);
 });
 
 test("a pinned conversation carries a checkbox on every page", () => {
