@@ -16,7 +16,7 @@ import {
   View,
 } from "react-native";
 import { WebView, type WebViewMessageEvent } from "react-native-webview";
-import { ArrowLeft, Check, ChevronDown, ImagePlus, Pencil, RefreshCw, TriangleAlert, X } from "lucide-react-native";
+import { ArrowLeft, Check, ChevronDown, GripVertical, ImagePlus, Pencil, Pin, PinOff, RefreshCw, TriangleAlert, X } from "lucide-react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { ActionMenu } from "../components/ActionMenu";
 import { Button } from "../components/Button";
@@ -64,6 +64,32 @@ interface PendingAnnotation {
   selector: string;
   text: string;
   comment: string;
+}
+
+interface CardLayout {
+  y: number;
+  height: number;
+}
+
+/**
+ * Where a dragged card lands inside its own pinned or unpinned group.
+ * Layout boxes come from the list's content coordinates, so the dragged
+ * card's new center tells how many siblings it has passed.
+ */
+function moveTargetIndex(
+  apps: RemoteAppSummary[],
+  layouts: Record<string, CardLayout>,
+  dragged: RemoteAppSummary,
+  dy: number,
+): number | null {
+  const self = layouts[dragged.id];
+  if (!self) return null;
+  const center = self.y + self.height / 2 + dy;
+  return apps.filter((item) => {
+    if (item.id === dragged.id || item.pinned !== dragged.pinned) return false;
+    const box = layouts[item.id];
+    return box ? box.y + box.height / 2 < center : false;
+  }).length;
 }
 
 /** Rename/describe one remote app (`apps_edit_v1`), matching the desktop list. */
@@ -165,10 +191,13 @@ function AppsPane({ desktopId, state, onReloadApps, onAppOpenChange, onModifySen
     renewAppToken: renewRemoteAppToken,
     requestAppHttp,
     prepareAppModify,
+    setAppPinned,
+    moveApp: moveRemoteApp,
     openSessionOnDesktop,
     newConversationOn,
   } = remote;
   const canEdit = remote.capabilities.has("apps_edit_v1");
+  const canManage = remote.capabilities.has("apps_manage_v1");
   const [openApp, setOpenApp] = useState<RemoteAppSummary | null>(null);
   const [bundle, setBundle] = useState<RemoteAppBundle | null>(null);
   const [opening, setOpening] = useState(false);
@@ -183,6 +212,11 @@ function AppsPane({ desktopId, state, onReloadApps, onAppOpenChange, onModifySen
   const [modifySending, setModifySending] = useState(false);
   const [modifyError, setModifyError] = useState<string | null>(null);
   const [createError, setCreateError] = useState<string | null>(null);
+  const [manageError, setManageError] = useState<string | null>(null);
+  const [managingId, setManagingId] = useState<string | null>(null);
+  const [drag, setDrag] = useState<{ id: string; dy: number } | null>(null);
+  const layoutsRef = useRef<Record<string, CardLayout>>({});
+  const dragRef = useRef<{ id: string; startY: number; dy: number } | null>(null);
   const [modifyDragY, setModifyDragY] = useState(0);
   const modifyDragYRef = useRef(0);
   const modifyDragStartRef = useRef(0);
@@ -455,6 +489,53 @@ function AppsPane({ desktopId, state, onReloadApps, onAppOpenChange, onModifySen
     }
   }, [desktopId, newConversationOn, onModifySent, t]);
 
+  const pinApp = useCallback(async (target: RemoteAppSummary) => {
+    if (managingId) return;
+    setManagingId(target.id);
+    setManageError(null);
+    try {
+      await setAppPinned(target.id, !target.pinned);
+      onReloadApps();
+    }
+    catch (caught) {
+      setManageError(t("apps.manageFailed", {
+        error: caught instanceof Error ? caught.message : String(caught),
+      }));
+    }
+    finally {
+      setManagingId(null);
+    }
+  }, [managingId, onReloadApps, setAppPinned, t]);
+
+  const finishDrag = useCallback(async () => {
+    const current = dragRef.current;
+    dragRef.current = null;
+    setDrag(null);
+    if (!current || Math.abs(current.dy) < 4) return;
+    const list = state?.apps ?? [];
+    const target = list.find(app => app.id === current.id);
+    if (!target) return;
+    const index = moveTargetIndex(list, layoutsRef.current, target, current.dy);
+    if (index === null) return;
+    const from = list.filter(app => app.pinned === target.pinned)
+      .findIndex(app => app.id === target.id);
+    if (index === from) return;
+    setManagingId(target.id);
+    setManageError(null);
+    try {
+      await moveRemoteApp(target.id, target.pinned, index);
+      onReloadApps();
+    }
+    catch (caught) {
+      setManageError(t("apps.manageFailed", {
+        error: caught instanceof Error ? caught.message : String(caught),
+      }));
+    }
+    finally {
+      setManagingId(null);
+    }
+  }, [moveRemoteApp, onReloadApps, state?.apps, t]);
+
   const sendModify = useCallback(async () => {
     if (!openApp || modifySending) return;
     const comment = modifyDraft.trim();
@@ -720,7 +801,7 @@ function AppsPane({ desktopId, state, onReloadApps, onAppOpenChange, onModifySen
   }
 
   return <>
-    <ScrollView style={styles.list} contentContainerStyle={settingsStyles.content}>
+    <ScrollView scrollEnabled={!drag} style={styles.list} contentContainerStyle={settingsStyles.content}>
       {loading
         ? <View style={styles.listLoading}>
             <ActivityIndicator color={colors.accent} />
@@ -749,17 +830,29 @@ function AppsPane({ desktopId, state, onReloadApps, onAppOpenChange, onModifySen
             </View>
           </View>
         : null}
+      {manageError
+        ? <Text accessibilityRole="alert" style={settingsStyles.error}>{manageError}</Text>
+        : null}
       {apps.map((app) => {
         const title = app.title || app.id;
+        const dragging = drag?.id === app.id;
         return <Pressable
           key={app.id}
           accessibilityRole="button"
           accessibilityLabel={t("desktopSettings.appsOpenHint", { name: title })}
+          onLayout={(event) => {
+            const { y, height } = event.nativeEvent.layout;
+            layoutsRef.current[app.id] = { y, height };
+          }}
           onPress={() => {
             setOpenApp(app);
             onAppOpenChange(desktopId, true);
           }}
-          style={({ pressed }) => [styles.card, pressed && styles.pressed]}
+          style={({ pressed }) => [
+            styles.card,
+            pressed && styles.pressed,
+            dragging && { zIndex: 2, opacity: 0.96, transform: [{ translateY: drag.dy }] },
+          ]}
         >
           <View style={styles.cardText}>
             <View style={styles.cardTitleRow}>
@@ -788,6 +881,54 @@ function AppsPane({ desktopId, state, onReloadApps, onAppOpenChange, onModifySen
               ? <Text numberOfLines={2} style={settingsStyles.description}>{app.description}</Text>
               : null}
           </View>
+          {canManage
+            ? <View style={styles.cardActions}>
+                <Pressable
+                  accessibilityLabel={t(app.pinned ? "apps.unpinAction" : "apps.pinAction", { title })}
+                  accessibilityRole="button"
+                  accessibilityState={{ disabled: managingId === app.id, selected: app.pinned }}
+                  disabled={managingId === app.id}
+                  hitSlop={6}
+                  onPress={(event) => {
+                    event?.stopPropagation();
+                    void pinApp(app);
+                  }}
+                  style={({ pressed }) => [styles.cardAction, pressed && styles.pressed]}
+                >
+                  {app.pinned
+                    ? <PinOff size={15} color={colors.accent} />
+                    : <Pin size={15} color={colors.inkMuted} />}
+                </Pressable>
+                <View
+                  accessible
+                  accessibilityRole="button"
+                  accessibilityLabel={t("apps.moveAction", { title })}
+                  onStartShouldSetResponder={() => managingId !== app.id}
+                  onMoveShouldSetResponder={() => managingId !== app.id}
+                  onResponderTerminationRequest={() => false}
+                  onResponderGrant={(event) => {
+                    const startY = event.nativeEvent.pageY;
+                    dragRef.current = { id: app.id, startY, dy: 0 };
+                    setDrag({ id: app.id, dy: 0 });
+                  }}
+                  onResponderMove={(event) => {
+                    const current = dragRef.current;
+                    if (!current || current.id !== app.id) return;
+                    const dy = event.nativeEvent.pageY - current.startY;
+                    current.dy = dy;
+                    setDrag({ id: app.id, dy });
+                  }}
+                  onResponderRelease={() => { void finishDrag(); }}
+                  onResponderTerminate={() => {
+                    dragRef.current = null;
+                    setDrag(null);
+                  }}
+                  style={styles.cardAction}
+                >
+                  <GripVertical size={17} color={colors.inkMuted} />
+                </View>
+              </View>
+            : null}
         </Pressable>;
       })}
     </ScrollView>
@@ -1047,6 +1188,9 @@ const useStyles = createThemedStyles(theme => StyleSheet.create({
     borderRadius: radius.lg,
     backgroundColor: theme.colors.surface,
     minHeight: layout.touchTarget,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: spacing.sm,
   },
   cardEdit: {
     width: 28,
@@ -1056,7 +1200,19 @@ const useStyles = createThemedStyles(theme => StyleSheet.create({
     justifyContent: "center",
     flexShrink: 0,
   },
-  cardText: { gap: spacing.xs },
+  cardActions: {
+    flexDirection: "row",
+    alignItems: "center",
+    flexShrink: 0,
+  },
+  cardAction: {
+    width: 32,
+    height: 36,
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: radius.md,
+  },
+  cardText: { flex: 1, minWidth: 0, gap: spacing.xs },
   cardTitleRow: { flexDirection: "row", alignItems: "center", gap: spacing.sm },
   cardTitle: {
     flexShrink: 1,

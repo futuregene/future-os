@@ -607,6 +607,8 @@ const NO_MANAGEMENT = {
   renewAppToken: noop as never,
   requestAppHttp: noop as never,
   updateAppMeta: noop as never,
+  setAppPinned: noop as never,
+  moveApp: noop as never,
   prepareAppModify: noop as never,
 };
 

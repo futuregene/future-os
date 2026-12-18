@@ -408,7 +408,9 @@ conversation on that desktop with the create-app prompt. Tapping an app opens
 the bundle in a WebView whose bridge messages go through `app_http`, with the
 token renewed on `future-app:unauthorized` and the theme kept in step with the
 phone. Swipe/back first leaves the open app for that desktop's app list, and
-only the next back leaves the Apps screen.
+only the next back leaves the Apps screen. With `apps_manage_v1`, each app card
+has a pin/unpin button and a drag handle that reorders it within its pinned or
+unpinned group (`set_app_pinned` / `move_app`).
 
 With `apps_edit_v1`, a remote app can also be edited like a local one: each
 app card has a small pencil beside its title that edits its name and description
