@@ -781,8 +781,7 @@ impl Backend for X11Backend {
     ) -> Result<(), HelperError> {
         self.move_pointer(x, y)?;
         std::thread::sleep(Duration::from_millis(40));
-        let button_number = if button == MouseButton::Right { 3 } else { 1 };
-        self.button(button_number, count)
+        self.button(x11_button_number(button), count)
     }
 
     fn drag(&mut self, x1: f64, y1: f64, x2: f64, y2: f64) -> Result<(), HelperError> {
@@ -885,7 +884,7 @@ impl Backend for X11Backend {
         let Some(window) = self.resolve_target_window(app, Some((x, y)))? else {
             return Ok(false);
         };
-        let button_number = if button == MouseButton::Right { 3 } else { 1 };
+        let button_number = x11_button_number(button);
         for i in 0..count.max(1) {
             if i > 0 {
                 std::thread::sleep(Duration::from_millis(50));
@@ -1147,6 +1146,15 @@ impl Backend for X11Backend {
 
     fn ax_list_actions(&mut self, id: &str) -> Result<Vec<String>, HelperError> {
         linux_ax::list_actions(&self.ax_elements, id)
+    }
+}
+
+/// X11 core pointer button numbers: 1 left, 2 middle, 3 right.
+fn x11_button_number(button: MouseButton) -> u32 {
+    match button {
+        MouseButton::Left => 1,
+        MouseButton::Middle => 2,
+        MouseButton::Right => 3,
     }
 }
 
@@ -1641,6 +1649,7 @@ impl WaylandBackend {
         let code = match button {
             MouseButton::Right => "0xC1",
             MouseButton::Left => "0xC0",
+            MouseButton::Middle => "0xC2",
         };
         Self::ydotool(&["click".to_string(), code.to_string()])
     }
@@ -2022,6 +2031,13 @@ mod tests {
         assert_eq!(parse_combo("cmd"), Some((vec![], 0xffeb)));
         assert_eq!(parse_combo("alt+t"), Some((vec!["alt"], b't' as u32)));
         assert_eq!(modifier_mask_for_keysym(0xffe9), 1 << 3);
+    }
+
+    #[test]
+    fn maps_middle_button_to_x11_button_two() {
+        assert_eq!(x11_button_number(MouseButton::Left), 1);
+        assert_eq!(x11_button_number(MouseButton::Middle), 2);
+        assert_eq!(x11_button_number(MouseButton::Right), 3);
     }
 
     #[test]

@@ -215,6 +215,7 @@ pub fn ax_tree_header(
 pub enum MouseButton {
     Left,
     Right,
+    Middle,
 }
 
 /// Platform-specific screen and input backend.
@@ -611,6 +612,12 @@ pub trait Backend {
             "unsupported_action",
             "toggle_mouse is not implemented by this platform backend",
         ))
+    }
+
+    /// Whether the interactive desktop session is locked (`false` on
+    /// platforms/backends that cannot determine it).
+    fn session_locked(&self) -> bool {
+        false
     }
 
     fn send_key_event(
