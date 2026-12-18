@@ -7,7 +7,7 @@ import { Button } from "../../components/ui/Button";
 import { cn } from "../../lib/cn";
 import { useResolvedTheme } from "../../lib/theme";
 import { useCommand } from "../keyboard/commands";
-import { openRemoteApp, requestRemoteAppHttp } from "../remote-peer/remotePeerClient";
+import { openRemoteApp, renewRemoteAppToken, requestRemoteAppHttp } from "../remote-peer/remotePeerClient";
 
 interface RemoteAppFrameProps {
   /** The paired host that owns this app. */
@@ -49,6 +49,7 @@ export function RemoteAppFrame({
   tokenRef.current = bundle?.token ?? "";
   const renewingRef = useRef(false);
   const lastRenewRef = useRef(0);
+  const hasBundle = bundle !== null;
 
   useEffect(() => {
     let alive = true;
@@ -71,10 +72,10 @@ export function RemoteAppFrame({
 
   const postToFrame = useCallback((message: unknown) => {
     const frame = iframeRef.current;
-    if (!frame?.contentWindow || !bundle)
+    if (!frame?.contentWindow || !hasBundle)
       return;
     frame.contentWindow.postMessage(message, "*");
-  }, [bundle]);
+  }, [hasBundle]);
 
   const isFrameMessage = useCallback((event: MessageEvent) => {
     const frame = iframeRef.current;
@@ -84,7 +85,7 @@ export function RemoteAppFrame({
   // The bridge asks this component to perform one app HTTP request. The
   // response carries base64url bytes; the bridge turns it back into a Response.
   useEffect(() => {
-    if (!bundle)
+    if (!hasBundle)
       return;
     const onMessage = (event: MessageEvent) => {
       if (!isFrameMessage(event))
@@ -123,12 +124,13 @@ export function RemoteAppFrame({
           return;
         renewingRef.current = true;
         lastRenewRef.current = now;
-        openRemoteApp(desktopId, app.id, themeRef.current)
-          .then((next) => {
-            tokenRef.current = next.token;
-            setBundle(current => (current ? { ...current, token: next.token } : current));
+        renewRemoteAppToken(desktopId, app.id)
+          .catch(() => openRemoteApp(desktopId, app.id, themeRef.current).then(next => next.token))
+          .then((token) => {
+            tokenRef.current = token;
+            setBundle(current => (current ? { ...current, token } : current));
             const frame = iframeRef.current;
-            frame?.contentWindow?.postMessage({ type: "future-app:token", token: next.token }, "*");
+            frame?.contentWindow?.postMessage({ type: "future-app:token", token }, "*");
           })
           .catch(() => {})
           .finally(() => {
@@ -165,19 +167,19 @@ export function RemoteAppFrame({
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [app.id, bundle, desktopId, isFrameMessage]);
+  }, [app.id, hasBundle, desktopId, isFrameMessage]);
 
   useEffect(() => {
-    if (!loaded || !bundle)
+    if (!loaded || !hasBundle)
       return;
     postToFrame({ type: "future-app:theme", theme });
-  }, [theme, loaded, bundle, postToFrame]);
+  }, [theme, loaded, hasBundle, postToFrame]);
 
   useEffect(() => {
-    if (!loaded || !bundle)
+    if (!loaded || !hasBundle)
       return;
     postToFrame({ type: "future-app:visibility", active });
-  }, [active, loaded, bundle, postToFrame]);
+  }, [active, loaded, hasBundle, postToFrame]);
 
   const leaveFullscreen = useCallback(() => onFullscreenChange(false), [onFullscreenChange]);
   const toggleFullscreen = useCallback(() => onFullscreenChange(!fullscreen), [fullscreen, onFullscreenChange]);
@@ -259,7 +261,7 @@ export function RemoteAppFrame({
               <iframe
                 className="size-full border-0 bg-surface"
                 data-testid="remote-app-frame"
-                key={`${desktopId}:${app.id}:${nonce}:${bundle.token}`}
+                key={`${desktopId}:${app.id}:${nonce}`}
                 onLoad={() => setLoaded(true)}
                 ref={iframeRef}
                 sandbox="allow-scripts allow-forms allow-modals allow-downloads allow-popups"

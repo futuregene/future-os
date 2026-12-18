@@ -152,6 +152,9 @@ mod tests {
         // and the prompt section that makes one possible is gated on the same
         // value. A row stored while the default was off keeps its `false`.
         assert!(settings.choice_cards);
+        // Apps ship on so a fresh install has the rail entry, app skill and
+        // starter apps without a trip to Settings first.
+        assert!(settings.apps_enabled);
     }
 
     #[test]

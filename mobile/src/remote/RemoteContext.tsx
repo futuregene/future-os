@@ -604,6 +604,7 @@ const NO_MANAGEMENT = {
   listTaskRuns: noop as never,
   listApps: noop as never,
   openApp: noop as never,
+  renewAppToken: noop as never,
   requestAppHttp: noop as never,
   updateAppMeta: noop as never,
   prepareAppModify: noop as never,

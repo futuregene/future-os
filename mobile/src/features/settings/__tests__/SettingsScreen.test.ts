@@ -66,6 +66,7 @@ const mockRemote = {
   uninstallSkill: jest.fn(async () => true),
   listApps: jest.fn(async () => ({ apps: [], serverRunning: true })),
   openApp: jest.fn(async (appId: string) => ({ appId, title: appId, token: "t", html: "<html></html>" })),
+  renewAppToken: jest.fn(async () => "t2"),
   requestAppHttp: jest.fn(async () => ({ status: 200, headers: {}, body: "" })),
 };
 jest.mock("../../../remote/RemoteContext", () => ({ useRemoteControls: () => mockRemote }));

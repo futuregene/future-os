@@ -1690,6 +1690,22 @@ export async function openRemoteApp(
   };
 }
 
+/** Mint a fresh app session token without transferring the HTML bundle again. */
+export async function renewRemoteAppToken(
+  desktopId: string,
+  appId: string,
+): Promise<string> {
+  const raw = await requestRemotePeer<Record<string, unknown> | null>(
+    desktopId,
+    { type: "renew_app_token", appId },
+    "list",
+  );
+  const token = typeof raw?.token === "string" ? raw.token : "";
+  if (!token)
+    throw new Error("remote app token renewal was empty");
+  return token;
+}
+
 export async function requestRemoteAppHttp(
   desktopId: string,
   appId: string,

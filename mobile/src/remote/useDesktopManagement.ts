@@ -201,6 +201,12 @@ export function useDesktopManagement(clientRef: RefObject<RemoteClient | null>) 
     },
     openApp: (appId: string, theme: "dark" | "light") =>
       request<RemoteAppBundle>({ type: "open_app", appId, appTheme: theme }),
+    renewAppToken: async (appId: string) => {
+      const raw = await request<{ token?: string } | null>({ type: "renew_app_token", appId });
+      const token = typeof raw?.token === "string" ? raw.token : "";
+      if (!token) throw new Error("remote app token renewal was empty");
+      return token;
+    },
     requestAppHttp: (appId: string, appToken: string, appRequest: RemoteAppHttpRequest) =>
       request<RemoteAppHttpResponse>({ type: "app_http", appId, appToken, appRequest: { ...appRequest } }),
     updateAppMeta: (appId: string, meta: RemoteAppMetaInput) =>

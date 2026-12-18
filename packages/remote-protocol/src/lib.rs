@@ -125,7 +125,7 @@ pub const REASONING_FETCH_FEATURE: &str = "reasoning_fetch_v1";
 pub const GIT_GRAPH_FEATURE: &str = "git_graph_v1";
 
 /// Capability a host advertises when it can list its apps and serve one to a
-/// remote client (`list_apps` / `open_app` / `app_http`).
+/// remote client (`list_apps` / `open_app` / `renew_app_token` / `app_http`).
 pub const APPS_FEATURE: &str = "apps_v1";
 
 /// Capability a host advertises when it can also edit an app over the remote

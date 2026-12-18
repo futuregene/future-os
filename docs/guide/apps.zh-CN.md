@@ -5,8 +5,8 @@
 的入口后面，点开时占用主区域；Agent 用 `future app` 创建与验收。没有构建步骤，
 不需要打包，也不用注册。
 
-**应用默认关闭**：在 设置 → 应用 里打开后，入口才会出现，并装上 `future-app`
-技能与四个默认应用（系统资源、Token 消耗、扫雷、常用小工具）；关掉时入口消失、服务停止、技能从
+**应用默认开启**：全新安装即有入口，并装上 `future-app` 技能与四个默认应用
+（系统资源、Token 消耗、扫雷、常用小工具）；在 设置 → 应用 里关掉后入口消失、服务停止、技能从
 Agent 的技能目录移除。
 
 定下其余一切的那个决定是：**所有应用共用一个服务**，跑在一个回环端口上，一个应用
@@ -166,7 +166,8 @@ API 请求都按耗时与缓存状态记一行日志（`[app:<id>] GET /overview
 
 ## 设置里的开关
 
-应用默认关闭（`app_settings.apps_enabled = false`）。打开 设置 → 应用 里的开关会：
+应用默认开启（`app_settings.apps_enabled = true`）。全新安装会执行这套初始化；关掉后
+再打开 设置 → 应用 里的开关会：
 
 1. 安装 `future-app` 技能到 `~/.future/skills/future-app/SKILL.md`（内容相同就不
    重写；升级改了技能正文会替换旧的），并刷新 Agent 的技能缓存，所以技能页与模型
@@ -287,6 +288,8 @@ future app skill [--print]              安装 future-app 技能
 - `open_app` 返回单个应用的自包含 HTML 包：本地 CSS、JS 与资源都内联进去，并装上一小段
   远程桥，接管页面的 `fetch`/`XMLHttpRequest` 并暴露应用接口；桥里也带上元素标注选择器，
   触摸屏上同样可以点选元素写修改意见。
+- `renew_app_token` 只重新签发应用 session token，不重建整个 HTML 包；客户端收到 401 时
+  可原地换 token（旧宿主机回退到 `open_app`）。
 - `app_http` 把页面发来的一次请求代理到宿主机的回环运行时（`{method, path, headers?, body}`，
   body 为 base64url），返回 `{status, headers, body}`，单次回复的 body 上限为 512 KiB。
 - 声明了 `apps_edit_v1` 时：`update_app_meta` 重写 `app.json` 里的名称和描述（`{title, description?}`）；

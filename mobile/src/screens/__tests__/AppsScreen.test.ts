@@ -30,6 +30,7 @@ function remoteWithApps(apps: RemoteAppSummary[], capabilities = ["apps_v1", "ap
       token: "tok-1",
       html: `<!doctype html><p>${appId}</p>`,
     })),
+    renewAppToken: jest.fn(async () => "tok-2"),
     requestAppHttp: jest.fn(async () => ({
       status: 200,
       headers: { "content-type": "application/json" },
@@ -279,6 +280,25 @@ test("opens an app as a bridge-backed WebView and back returns to the list", asy
   expect(tree.root.findAll(node => node.props.accessibilityLabel === appHint("Watchlist")).length)
     .toBeGreaterThan(0);
   expect(tree.root.findAllByType(Text).map(node => node.props.children)).toContain("apps.title");
+});
+
+test("a 401 from the app WebView renews the token without reopening the bundle", async () => {
+  await act(async () => { tree = create(createElement(AppsScreen, { onBack })); });
+  await flush();
+  await act(async () => button(appHint("Watchlist")).props.onPress());
+  await flush();
+  mockInjected = [];
+
+  await act(async () => {
+    mockWebViewProps!.onMessage({
+      nativeEvent: { data: JSON.stringify({ type: "future-app:unauthorized" }) },
+    });
+  });
+  await flush();
+
+  expect(mockScoped.get("d1")!.renewAppToken).toHaveBeenCalledWith("watchlist");
+  expect(mockScoped.get("d1")!.openApp).toHaveBeenCalledTimes(1);
+  expect(mockInjected.some(script => script.includes("future-app:token") && script.includes("tok-2"))).toBe(true);
 });
 
 test("the list refresh re-reads only the selected desktop's apps", async () => {
