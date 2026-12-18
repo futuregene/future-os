@@ -26,6 +26,10 @@ use tokio::sync::Mutex;
 pub struct PeerSummary {
     pub desktop_id: String,
     pub pair_id: String,
+    /// Whether this entry points at the same desktop that is running the client.
+    /// The Apps page already offers the local desktop as its own option, so a
+    /// self-pairing should not appear as a second, remote-looking list.
+    pub is_self: bool,
     /// The user's name for this host, if they set one. The UI falls back to a
     /// short form of the id.
     pub name: Option<String>,
@@ -1802,6 +1806,7 @@ impl Client {
         Ok(PeerSummary {
             desktop_id: peer.creds.desktop_id.clone(),
             pair_id: peer.creds.pair_id.clone(),
+            is_self: peer.creds.desktop_id == peer.creds.device_id,
             name: peer.label.name.clone(),
             icon: peer.label.icon.clone(),
             connected: false,
@@ -1832,6 +1837,7 @@ impl Client {
                 PeerSummary {
                     desktop_id: peer.creds.desktop_id.clone(),
                     pair_id: peer.creds.pair_id.clone(),
+                    is_self: peer.creds.desktop_id == peer.creds.device_id,
                     name: peer.label.name.clone(),
                     icon: peer.label.icon.clone(),
                     connected: session.is_some(),
