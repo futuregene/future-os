@@ -90,6 +90,7 @@ jest.mock("lucide-react-native", () => ({
   Pencil: "Pencil",
   Pin: "Pin",
   PinOff: "PinOff",
+  Plus: "Plus",
   RefreshCw: "RefreshCw",
   Search: "Search",
   TriangleAlert: "TriangleAlert",
@@ -245,6 +246,25 @@ test("shows a blank no-apps page when every app-capable desktop is empty", async
   expect(button("apps.createApp")).toBeDefined();
 
   await act(async () => button("apps.createApp").props.onPress());
+  await flush();
+  expect(mockScoped.get("d1")!.newConversationOn).toHaveBeenCalledWith("d1", "chat", "");
+  expect(onBack).toHaveBeenCalledTimes(1);
+});
+
+test("offers a create-app card above a non-empty remote app list", async () => {
+  mockScoped = new Map([
+    ["d1", remoteWithApps([app("watchlist", "Watchlist")])],
+    ["d2", remoteWithApps([])],
+  ]);
+  await act(async () => { tree = create(createElement(AppsScreen, { onBack })); });
+  await flush();
+
+  const createCard = button("apps.createAppCard");
+  expect(createCard).toBeDefined();
+  expect(tree.root.findAll(node => node.props.accessibilityLabel === appHint("Watchlist")).length)
+    .toBeGreaterThan(0);
+
+  await act(async () => createCard.props.onPress());
   await flush();
   expect(mockScoped.get("d1")!.newConversationOn).toHaveBeenCalledWith("d1", "chat", "");
   expect(onBack).toHaveBeenCalledTimes(1);

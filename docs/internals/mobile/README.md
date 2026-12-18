@@ -95,7 +95,8 @@ development and distribution maintenance.
   list opens without an extra tap. When no connected desktop has apps (all empty
   or the previously populated desktop disconnected), the page starts on a blank
   no-apps state with the desktop picker; selecting an empty desktop shows its
-  empty state and Create app action. An app opens in a
+  empty state and Create app action; a non-empty desktop's app list opens with a
+  dashed Create app card that starts the same draft conversation. An app opens in a
   WebView showing the bundled remote app page; system back first leaves the app
   for its list, then leaves the Apps screen. Desktops advertising
   `apps_manage_v1` also get each app's pin/unpin button and a drag handle to
