@@ -270,6 +270,28 @@ function AppsPane({ desktopId, state, onReloadApps, onAppOpenChange, onModifySen
     return () => { aliveRef.current = false; };
   }, []);
 
+  const building = openApp?.draft === true;
+
+  // The open app's draft flag flips in the list snapshot when the agent
+  // finishes building it; adopt the fresh entry so the frame opens on its own.
+  useEffect(() => {
+    if (!openApp) return;
+    const current = state?.apps.find(item => item.id === openApp.id);
+    if (!current || current.draft === openApp.draft) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setOpenApp(current);
+  }, [openApp, state?.apps]);
+
+  // While the open app is still a draft, refresh its desktop's list until the
+  // agent clears the flag and the frame can open the real page.
+  const reloadAppsRef = useRef(onReloadApps);
+  useEffect(() => { reloadAppsRef.current = onReloadApps; });
+  useEffect(() => {
+    if (!building) return;
+    const timer = setInterval(() => reloadAppsRef.current(), 5000);
+    return () => clearInterval(timer);
+  }, [building]);
+
   useEffect(() => {
     if (!openApp) return;
     let alive = true;
@@ -277,9 +299,15 @@ function AppsPane({ desktopId, state, onReloadApps, onAppOpenChange, onModifySen
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setBundle(null);
     setOpenError(null);
-    setOpening(true);
     setLoaded(false);
     tokenRef.current = "";
+    if (openApp.draft === true) {
+      // A draft is still the scaffold `future app new` wrote — wait for the
+      // agent to clear the flag instead of loading the placeholder page.
+      setOpening(false);
+      return () => { alive = false; };
+    }
+    setOpening(true);
     openRemoteApp(openApp.id, scheme)
       .then((next) => {
         if (!alive) return;
@@ -641,7 +669,10 @@ function AppsPane({ desktopId, state, onReloadApps, onAppOpenChange, onModifySen
           accessibilityLabel={t("desktopSettings.appsReload")}
           accessibilityRole="button"
           hitSlop={8}
-          onPress={() => setBundleNonce(value => value + 1)}
+          onPress={() => {
+            if (building) onReloadApps();
+            else setBundleNonce(value => value + 1);
+          }}
           style={({ pressed }) => [styles.iconButton, pressed && styles.pressed]}
         >
           <RefreshCw size={18} color={colors.ink} />
@@ -663,13 +694,20 @@ function AppsPane({ desktopId, state, onReloadApps, onAppOpenChange, onModifySen
               <Button compact label={t("common.retry")} onPress={() => setBundleNonce(value => value + 1)} variant="secondary" />
             </View>
           : null}
-        {!openError && (opening || !bundle)
+        {building
+          ? <View testID="apps-app-building" style={styles.center}>
+              <ActivityIndicator color={colors.accent} />
+              <Text style={styles.errorTitle}>{t("desktopSettings.appsBuildingTitle")}</Text>
+              <Text style={styles.errorBody}>{t("desktopSettings.appsBuildingBody")}</Text>
+            </View>
+          : null}
+        {!openError && !building && (opening || !bundle)
           ? <View style={styles.center}>
               <ActivityIndicator color={colors.accent} />
               <Text style={styles.loadingText}>{t("desktopSettings.appsLoading")}</Text>
             </View>
           : null}
-        {!openError && bundle && source
+        {!openError && !building && bundle && source
           ? <WebView<object>
               key={`${openApp.id}:${bundleNonce}`}
               ref={webRef}

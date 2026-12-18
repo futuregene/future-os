@@ -303,6 +303,31 @@ test("shows the unsupported-device empty state when no paired desktop advertises
   )[0]).toBeUndefined();
 });
 
+test("shows a draft app as building and opens it once the draft flag clears", async () => {
+  const draft = { ...app("castle", "暮石堡"), draft: true };
+  mockScoped.set("d1", remoteWithApps([draft]));
+  const remote = mockScoped.get("d1")!;
+  remote.listApps
+    .mockResolvedValueOnce({ apps: [draft], serverRunning: true })
+    .mockResolvedValueOnce({ apps: [{ ...draft, draft: false }], serverRunning: true });
+  await act(async () => { tree = create(createElement(AppsScreen, { onBack })); });
+  await flush();
+
+  await act(async () => button(appHint("暮石堡")).props.onPress());
+  await flush();
+  expect(remote.openApp).not.toHaveBeenCalled();
+  expect(tree.root.findAll(node => node.props.testID === "apps-app-building").length)
+    .toBeGreaterThan(0);
+  expect(tree.root.findAllByType(Text).map(node => node.props.children))
+    .toContain("desktopSettings.appsBuildingTitle");
+
+  await act(async () => button("desktopSettings.appsReload").props.onPress());
+  await flush();
+  expect(remote.openApp).toHaveBeenCalledWith("castle", "light");
+  expect(tree.root.findAll(node => node.props.source?.html === "<!doctype html><p>castle</p>"))
+    .not.toHaveLength(0);
+});
+
 test("opens an app as a bridge-backed WebView and back returns to the list", async () => {
   await act(async () => { tree = create(createElement(AppsScreen, { onBack })); });
   await flush();
