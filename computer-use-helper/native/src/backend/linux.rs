@@ -1150,7 +1150,7 @@ impl Backend for X11Backend {
 }
 
 /// X11 core pointer button numbers: 1 left, 2 middle, 3 right.
-fn x11_button_number(button: MouseButton) -> u32 {
+fn x11_button_number(button: MouseButton) -> u8 {
     match button {
         MouseButton::Left => 1,
         MouseButton::Middle => 2,
