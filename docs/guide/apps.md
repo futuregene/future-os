@@ -382,12 +382,14 @@ are openable and reloadable from there; creating, editing and deleting stay
 on the host's own desktop.
 
 On the **mobile**, the conversation list's **More** menu (`⋯`) has an **Apps**
-destination. It probes every paired desktop that advertises `apps_v1` and shows
-a device dropdown containing only desktops that actually have apps; when only
-one does, that desktop is selected automatically and its app list opens at
-once. Tapping an app opens the bundle in a WebView whose bridge messages go
-through `app_http`, with the token renewed on `future-app:unauthorized` and the
-theme kept in step with the phone.
+destination, shown only when at least one paired desktop actually has an app.
+It probes every paired desktop that advertises `apps_v1` and shows a device
+dropdown containing only desktops that actually have apps; when only one does,
+that desktop is selected automatically and its app list opens at once. Tapping
+an app opens the bundle in a WebView whose bridge messages go through
+`app_http`, with the token renewed on `future-app:unauthorized` and the theme
+kept in step with the phone. Swipe/back first leaves the open app for that
+desktop's app list, and only the next back leaves the Apps screen.
 
 ## Security summary
 

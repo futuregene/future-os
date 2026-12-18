@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   ActivityIndicator,
+  BackHandler,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -20,9 +21,13 @@ import type {
   RemoteAppBundle,
   RemoteAppHttpRequest,
   RemoteAppHttpResponse,
-  RemoteAppSnapshot,
   RemoteAppSummary,
 } from "../remote/appTypes";
+import {
+  DesktopAppsProbes,
+  useDesktopAppsCatalog,
+  type DeviceAppsState,
+} from "../remote/useDesktopApps";
 import type { PairedDesktop } from "../remote/types";
 import { useSettingsStyles } from "../features/settings/SettingsPrimitives";
 import { layout, radius, spacing } from "../theme/tokens";
@@ -33,55 +38,6 @@ function js(value: unknown): string {
   return JSON.stringify(value)
     .replace(/\u2028/g, "\\u2028")
     .replace(/\u2029/g, "\\u2029");
-}
-
-interface DeviceAppsState {
-  ready: boolean;
-  apps: RemoteAppSummary[];
-  error: string | null;
-}
-
-/**
- * A paired desktop's app catalogue, read through that machine's own runtime.
- *
- * One probe is mounted per paired desktop; the Apps page keeps only the
- * machines whose probe found at least one app, which is what the device
- * dropdown offers. The probe sits inside `DesktopScope` so the read goes down
- * that machine's connection rather than the active one.
- */
-function AppsProbe({ desktopId, reload, onResult }: {
-  desktopId: string;
-  reload: number;
-  onResult(desktopId: string, state: DeviceAppsState): void;
-}) {
-  const { listApps, capabilities, desktopOnline } = useRemoteControls();
-  const supported = capabilities?.has("apps_v1") ?? false;
-  useEffect(() => {
-    let alive = true;
-    if (!supported || !desktopOnline) {
-      onResult(desktopId, { ready: true, apps: [], error: null });
-      return () => { alive = false; };
-    }
-    listApps()
-      .then((snapshot: RemoteAppSnapshot) => {
-        if (!alive) return;
-        onResult(desktopId, {
-          ready: true,
-          apps: snapshot.apps,
-          error: snapshot.error ?? null,
-        });
-      })
-      .catch((caught: unknown) => {
-        if (!alive) return;
-        onResult(desktopId, {
-          ready: true,
-          apps: [],
-          error: caught instanceof Error ? caught.message : String(caught),
-        });
-      });
-    return () => { alive = false; };
-  }, [desktopId, supported, desktopOnline, listApps, reload, onResult]);
-  return null;
 }
 
 /**
@@ -156,6 +112,17 @@ function AppsPane({ desktopId, state, onReloadApps, onAppOpenChange }: {
     setBundleNonce(0);
     onAppOpenChange(desktopId, false);
   }, [desktopId, onAppOpenChange]);
+
+  // Android's edge-back gesture arrives as hardwareBackPress. Inside an app it
+  // leaves the app for this desktop's list, not the whole FutureOS app.
+  useEffect(() => {
+    if (!openApp) return;
+    const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
+      leaveApp();
+      return true;
+    });
+    return () => subscription.remove();
+  }, [openApp, leaveApp]);
 
   const sendToPage = useCallback((message: unknown) => {
     const script = `window.__futureRemoteApp && window.__futureRemoteApp.event(${js(message)}); true;`;
@@ -356,31 +323,17 @@ export function AppsScreen({ onBack }: { onBack(): void }) {
   const { colors } = useTheme();
   const { t } = useTranslation();
   const remote = useRemoteControls();
-  const [appsByDesktop, setAppsByDesktop] = useState<Record<string, DeviceAppsState>>({});
-  const [refreshVersions, setRefreshVersions] = useState<Record<string, number>>({});
+  const {
+    appsByDesktop,
+    refreshVersions,
+    handleProbeResult,
+    refreshDesktop,
+    eligible,
+    probing,
+  } = useDesktopAppsCatalog();
   const [selectedDesktopId, setSelectedDesktopId] = useState<string | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [openAppDesktopId, setOpenAppDesktopId] = useState<string | null>(null);
-
-  const handleProbeResult = useCallback((desktopId: string, state: DeviceAppsState) => {
-    setAppsByDesktop(current => {
-      const previous = current[desktopId];
-      if (
-        previous
-        && previous.ready === state.ready
-        && previous.error === state.error
-        && previous.apps === state.apps
-      ) return current;
-      return { ...current, [desktopId]: state };
-    });
-  }, []);
-
-  const refreshDesktop = useCallback((desktopId: string) => {
-    setRefreshVersions(current => ({
-      ...current,
-      [desktopId]: (current[desktopId] ?? 0) + 1,
-    }));
-  }, []);
 
   const handleAppOpenChange = useCallback((desktopId: string, open: boolean) => {
     setOpenAppDesktopId(current => (open ? desktopId : current === desktopId ? null : current));
@@ -388,11 +341,6 @@ export function AppsScreen({ onBack }: { onBack(): void }) {
 
   const desktopName = useCallback((desktop: PairedDesktop) =>
     readableDeviceName(desktop.name) ?? desktop.desktopId, []);
-
-  const eligible = useMemo(
-    () => remote.desktops.filter(desktop => (appsByDesktop[desktop.desktopId]?.apps.length ?? 0) > 0),
-    [appsByDesktop, remote.desktops],
-  );
 
   const preferredDesktopId = eligible.find(desktop => desktop.desktopId === remote.activeDesktopId)?.desktopId
     ?? eligible[0]?.desktopId
@@ -402,9 +350,19 @@ export function AppsScreen({ onBack }: { onBack(): void }) {
     : preferredDesktopId;
   const selectedDesktop = eligible.find(desktop => desktop.desktopId === effectiveDesktopId) ?? null;
   const selectedState = selectedDesktop ? appsByDesktop[selectedDesktop.desktopId] : undefined;
-  const probing = remote.desktops.some(desktop => !appsByDesktop[desktop.desktopId]?.ready);
   const fullScreenApp = selectedDesktop !== null && openAppDesktopId === selectedDesktop.desktopId;
   const selectedName = selectedDesktop ? desktopName(selectedDesktop) : "";
+
+  // With no app open, edge-back leaves the Apps destination for the list; an
+  // open app registers its own handler (see AppsPane) and takes that step first.
+  useEffect(() => {
+    if (fullScreenApp) return;
+    const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
+      onBack();
+      return true;
+    });
+    return () => subscription.remove();
+  }, [fullScreenApp, onBack]);
 
   const deviceActions = useMemo(() => eligible.map((desktop) => {
     const name = desktopName(desktop);
@@ -424,15 +382,11 @@ export function AppsScreen({ onBack }: { onBack(): void }) {
 
   return <SafeAreaView style={styles.safe}>
     <View style={styles.page}>
-      {remote.desktops.map(desktop => (
-        <DesktopScope key={desktop.desktopId} desktopId={desktop.desktopId}>
-          <AppsProbe
-            desktopId={desktop.desktopId}
-            reload={refreshVersions[desktop.desktopId] ?? 0}
-            onResult={handleProbeResult}
-          />
-        </DesktopScope>
-      ))}
+      <DesktopAppsProbes
+        desktops={remote.desktops}
+        refreshVersions={refreshVersions}
+        onResult={handleProbeResult}
+      />
 
       {!fullScreenApp
         ? <View style={styles.header}>

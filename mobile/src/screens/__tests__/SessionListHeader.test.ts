@@ -17,6 +17,18 @@ import type { RemoteSession } from "../../remote/types";
  * does the header's menu item actually reach it?
  */
 
+let mockApps = [{
+  id: "watchlist",
+  title: "Watchlist",
+  description: null,
+  icon: null,
+  hasBackend: false,
+  pinned: false,
+  status: "ok" as const,
+  error: null,
+  lastOpened: null,
+  draft: false,
+}];
 const mockRemote = {
   desktops: [{ desktopId: "desktop_1", pairId: "p1", name: "Studio" }],
   credentials: { pairId: "p1", expectedDesktopId: "desktop_1" },
@@ -32,7 +44,8 @@ const mockRemote = {
     hintKey: "connection.offlineHint",
   },
   desktopOnline: true,
-  capabilities: new Set<string>(),
+  capabilities: new Set<string>(["apps_v1"]),
+  listApps: jest.fn(async () => ({ apps: mockApps, serverRunning: true })),
   desktopSettingsRevision: 0,
   skillsRevision: 0,
   phase: "connected",
@@ -73,10 +86,15 @@ const mockRemote = {
   listInstalledSkills: jest.fn(async () => []),
   listAvailableSkills: jest.fn(async () => []),
 };
-jest.mock("../../remote/RemoteContext", () => ({
-  useRemoteControls: () => mockRemote,
-  useRemote: () => mockRemote,
-}));
+jest.mock("../../remote/RemoteContext", () => {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const React = require("react");
+  return {
+    DesktopScope: ({ children }: { children?: unknown }) => React.createElement(React.Fragment, null, children),
+    useRemoteControls: () => mockRemote,
+    useRemote: () => mockRemote,
+  };
+});
 jest.mock("react-i18next", () => ({
   useTranslation: () => ({
     t: (key: string, options?: { name?: string; title?: string; count?: number }) =>
@@ -133,11 +151,24 @@ const headerMenu = () => tree.root
 
 beforeEach(async () => {
   jest.clearAllMocks();
+  mockApps = [{
+    id: "watchlist",
+    title: "Watchlist",
+    description: null,
+    icon: null,
+    hasBackend: false,
+    pinned: false,
+    status: "ok",
+    error: null,
+    lastOpened: null,
+    draft: false,
+  }];
   act(() => {
     tree = create(createElement(SessionsScreen, { onManageDesktops, onOpenApps }));
   });
-  // The folds read the store on mount; let it land inside act().
-  await act(async () => { await Promise.resolve(); });
+  // The folds read the store on mount and the paired desktop's apps are probed;
+  // let both land inside act().
+  await act(async () => { await Promise.resolve(); await Promise.resolve(); });
 });
 afterEach(() => act(() => tree.unmount()));
 
@@ -167,6 +198,21 @@ test("the header's More menu opens the apps destination", () => {
   openHeaderMenu();
   pressItem("desktopSettings.apps");
   expect(onOpenApps).toHaveBeenCalledTimes(1);
+});
+
+test("the header hides the apps destination when no paired desktop has apps", async () => {
+  act(() => tree.unmount());
+  mockApps = [];
+  act(() => {
+    tree = create(createElement(SessionsScreen, { onManageDesktops, onOpenApps }));
+  });
+  await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+
+  openHeaderMenu();
+  expect(headerMenu().props.actions.map((action: { label: string }) => action.label))
+    .not.toContain("desktopSettings.apps");
+  expect(headerMenu().props.actions.map((action: { label: string }) => action.label))
+    .toContain("sessions.search");
 });
 
 test("the header's search item opens the list's search field", () => {

@@ -36,6 +36,7 @@ import { useRemoteControls as useRemote } from "../remote/RemoteContext";
 import { useDesktopResource } from "../features/settings/useDesktopResource";
 import { machineStatusKey, machinesConnected, pairedMachines, type MachineSummary } from "../remote/desktopStatus";
 import { mergeSessions, type DesktopFilter } from "../remote/mergeSessions";
+import { DesktopAppsProbes, useDesktopAppsCatalog } from "../remote/useDesktopApps";
 import type { DesktopCommands } from "../remote/desktopCommands";
 import { PeerIconGlyph } from "../remote/PeerIconGlyph";
 import type { RemoteSession, RemoteWorkspace } from "../remote/types";
@@ -107,6 +108,15 @@ export function SessionsScreen({ onManageDesktops, onOpenApps = () => {}, active
   const Alert = useAppDialog(active);
   const { t, i18n } = useTranslation();
   const remote = useRemote();
+  // The More menu's Apps entry is only useful when some paired desktop
+  // actually has an app; probing here keeps the empty destination out of the
+  // menu rather than opening a page with nothing on it.
+  const {
+    refreshVersions: appsRefreshVersions,
+    handleProbeResult: handleAppsProbeResult,
+    eligible: appDesktops,
+  } = useDesktopAppsCatalog();
+  const appsAvailable = appDesktops.length > 0;
   // The archiving settings decide whether an archive must explain that it
   // clears run logs. Read here, at the surface where archiving happens, rather
   // than only on the settings page: a reader who never opens that page is
@@ -1092,6 +1102,11 @@ export function SessionsScreen({ onManageDesktops, onOpenApps = () => {}, active
   return (
     <SafeAreaView style={styles.safe}>
       <View style={styles.page}>
+        <DesktopAppsProbes
+          desktops={remote.desktops}
+          refreshVersions={appsRefreshVersions}
+          onResult={handleAppsProbeResult}
+        />
         {Alert.dialog}
         <ActionMenu
           title={menuSession?.session.title || t("sessions.unnamed")}
@@ -1196,6 +1211,7 @@ export function SessionsScreen({ onManageDesktops, onOpenApps = () => {}, active
           />
           <SessionListActions
             archivedOpen={archivedOpen}
+            appsAvailable={appsAvailable}
             canSelect={canSelect}
             onOpenApps={onOpenApps}
             onSearch={() => listRef.current?.startSearch()}
