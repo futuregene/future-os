@@ -162,6 +162,7 @@ function AppsPane({ desktopId, state, onReloadApps, onAppOpenChange, onModifySen
   const remote = useRemoteControls();
   const {
     openApp: openRemoteApp,
+    renewAppToken: renewRemoteAppToken,
     requestAppHttp,
     prepareAppModify,
     openSessionOnDesktop,
@@ -358,18 +359,19 @@ function AppsPane({ desktopId, state, onReloadApps, onAppOpenChange, onModifySen
     if (renewingRef.current || now - lastRenewRef.current < 5000) return;
     renewingRef.current = true;
     lastRenewRef.current = now;
-    openRemoteApp(openApp.id, scheme)
-      .then((next) => {
+    renewRemoteAppToken(openApp.id)
+      .catch(() => openRemoteApp(openApp.id, scheme).then(next => next.token))
+      .then((token) => {
         if (!aliveRef.current) return;
-        tokenRef.current = next.token;
-        setBundle(current => (current ? { ...current, token: next.token } : current));
+        tokenRef.current = token;
+        setBundle(current => (current ? { ...current, token } : current));
         webRef.current?.injectJavaScript(
-          `window.__futureRemoteApp && window.__futureRemoteApp.event(${js({ type: "future-app:token", token: next.token })}); true;`,
+          `window.__futureRemoteApp && window.__futureRemoteApp.event(${js({ type: "future-app:token", token })}); true;`,
         );
       })
       .catch(() => {})
       .finally(() => { renewingRef.current = false; });
-  }, [openApp, openRemoteApp, scheme]);
+  }, [openApp, openRemoteApp, renewRemoteAppToken, scheme]);
 
   const onMessage = useCallback((event: WebViewMessageEvent) => {
     if (!openApp) return;

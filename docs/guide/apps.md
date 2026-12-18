@@ -6,10 +6,11 @@ them behind one entry in the rail (between scheduled tasks and remote) and
 opens an app in the main column; the agent creates and validates them with
 `future app`. There is no build step, no packaging and no registration.
 
-**Apps are off by default.** Turning them on in Settings → Apps is what
-shows the entry and installs the `future-app` skill plus four starter apps
-(System resources, Token usage); turning them off hides the entry, stops the
-service and removes the skill from the agent's skill directory.
+**Apps are on by default.** A fresh install shows the entry and installs the
+`future-app` skill plus four starter apps (System resources, Token usage,
+Minesweeper, Daily toolkit); turning them off in Settings → Apps hides the
+entry, stops the service and removes the skill from the agent's skill
+directory.
 
 The design decision that shapes everything else: **one service hosts every
 app**, on one loopback port, and an app is a path prefix on it. A second
@@ -194,8 +195,8 @@ backend; `localStorage` is only a short-lived cache keyed with the app id.
 
 ## The settings switch
 
-Apps are off by default (`app_settings.apps_enabled = false`). Turning the
-switch on in Settings → Apps:
+Apps are on by default (`app_settings.apps_enabled = true`). A fresh install
+runs this setup; turning the switch on in Settings → Apps after it was off:
 
 1. installs the `future-app` skill at
    `~/.future/skills/future-app/SKILL.md` (rewritten only when the contents
@@ -372,6 +373,9 @@ Apps can be used from a remote client of a paired desktop (capability
   `fetch`/`XMLHttpRequest` and announces the app surface. The bridge also
   carries the element-annotation picker, so an in-app modification works from
   a touch screen.
+- `renew_app_token` mints a fresh app session token without rebuilding the
+  HTML bundle; a client that receives a 401 swaps the token in place (older
+  hosts fall back to `open_app`).
 - `app_http` proxies one request from the page to the host's loopback runtime
   (`{method, path, headers?, body}`; body base64url) and answers
   `{status, headers, body}` with the body capped at 512 KiB per reply.

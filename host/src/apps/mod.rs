@@ -516,6 +516,19 @@ pub fn remote_bundle(id: &str, theme: Option<&str>) -> Result<RemoteAppBundle, S
     })
 }
 
+/// Mint a fresh session token for one app without rebuilding its remote page
+/// bundle. A remote client that receives a 401 from a long-lived app can swap
+/// the token in place instead of transferring the whole inlined HTML again.
+pub fn remote_token(id: &str) -> Result<String, String> {
+    if !valid_id(id) {
+        return Err(format!("invalid app id {id:?}"));
+    }
+    let root = manifest::root();
+    manifest::load(&root, id).map_err(|error| format!("{id}: {error}"))?;
+    let (_, token) = server::session(id)?;
+    Ok(token)
+}
+
 /// One proxied app reply: status, headers and raw body.
 pub type RemoteHttpReply = (u16, Vec<(String, String)>, Vec<u8>);
 

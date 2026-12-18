@@ -49,6 +49,18 @@ pub(super) async fn execute(cmd: &IncomingCmd, sink: &dyn ReplySink) {
                 Err(error) => reply(sink, false, Value::Null, Some(&error.to_string())).await,
             }
         }
+        "renew_app_token" => {
+            let id = cmd.app_id.clone();
+            let result = crate::runtime::run_blocking(move || {
+                crate::apps::remote_token(&id).map(|token| json!({"appId": &id, "token": token}))
+            })
+            .await;
+            match result {
+                Ok(Ok(data)) => reply(sink, true, data, None).await,
+                Ok(Err(error)) => reply(sink, false, Value::Null, Some(&error)).await,
+                Err(error) => reply(sink, false, Value::Null, Some(&error.to_string())).await,
+            }
+        }
         "app_http" => {
             let parsed = match parse_http_request(cmd) {
                 Ok(parsed) => parsed,
@@ -443,6 +455,18 @@ mod tests {
         assert!(success, "delete failed: {error:?}");
         assert_eq!(data["id"], json!("demo-app"));
         assert!(!dir.exists());
+    }
+
+    #[tokio::test]
+    async fn renewing_an_unknown_app_token_is_named_as_an_error() {
+        let _home = HomeGuard::new("business-apps-renew-unknown");
+        let mut cmd = command("renew_app_token");
+        cmd.app_id = "futureos-missing-app".into();
+        let sink = RecordingSink::default();
+        execute(&cmd, &sink).await;
+        let (success, _data, error) = sink.last();
+        assert!(!success);
+        assert!(error.unwrap_or_default().contains("futureos-missing-app"));
     }
 
     #[tokio::test]
