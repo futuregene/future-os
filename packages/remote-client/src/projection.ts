@@ -63,6 +63,14 @@ interface LiveRunState {
   failed: boolean;
   /** Raw agent error of a failed run — the bubble renders the friendly text. */
   error?: string;
+  /**
+   * Durable reply row this run's bounded first-paint replay was merged with.
+   * The replay projector only knows the tail from `startIdx`, so every later
+   * materialization must keep re-merging this immutable head instead of
+   * replacing the bubble with a tail-only snapshot (and it must keep the
+   * head's id so the upsert updates that row rather than adding a second one).
+   */
+  durableBase?: Extract<TimelineItem, { kind: "message" }>;
 }
 
 export function emptyTimeline(): TimelineState {
@@ -304,21 +312,42 @@ export function mergePartialRunReplay(
   const replayAssistant = replayed.items.find(item =>
     item.kind === "message" && item.role === "assistant" && item.runId === runId,
   );
+  const durableHead = head?.kind === "message" && head.role === "assistant" ? head : undefined;
+  const replayReply = replayAssistant?.kind === "message" && replayAssistant.role === "assistant"
+    ? replayAssistant : undefined;
+  const merged = durableHead && replayReply
+    ? mergeAssistantItems(durableHead, replayReply)
+    : undefined;
+  // Keep the durable row when the bounded tail carries no assistant event yet:
+  // stripping removed it above, and dropping it would blank the reply until a
+  // later live frame rebuilt it without the folded head.
+  const kept = merged ?? replayReply ?? durableHead;
   let items = stripped.items;
-  if (head?.kind === "message" && head.role === "assistant"
-    && replayAssistant?.kind === "message" && replayAssistant.role === "assistant") {
-    const merged = mergeAssistantItems(head, replayAssistant);
+  if (kept) {
     const insertAfter = items.findIndex(item =>
       item.kind === "message" && item.role === "user" && item.runId === runId,
     );
     items = insertAfter >= 0
-      ? [...items.slice(0, insertAfter + 1), merged, ...items.slice(insertAfter + 1)]
-      : [...items, merged];
-  }
-  else if (replayAssistant) {
-    items = [...items, replayAssistant];
+      ? [...items.slice(0, insertAfter + 1), kept, ...items.slice(insertAfter + 1)]
+      : [...items, kept];
   }
   const extras = replayed.items.filter(item => item !== replayAssistant);
+  const liveRuns = new Map([...(stripped.liveRuns ?? [])]);
+  for (const [key, run] of replayed.liveRuns ?? []) {
+    liveRuns.set(key, key === runId && durableHead
+      ? { ...run, assistantId: durableHead.id, durableBase: durableHead }
+      : run);
+  }
+  if (durableHead && !liveRuns.has(runId)) {
+    liveRuns.set(runId, {
+      projector: createRunProjector({ preferEndTokens: true }),
+      assistantId: durableHead.id,
+      startedAt: 0,
+      streaming: replayed.streaming,
+      failed: false,
+      durableBase: durableHead,
+    });
+  }
   return {
     ...stripped,
     items: [...items, ...extras],
@@ -326,7 +355,7 @@ export function mergePartialRunReplay(
       ...[...stripped.seenEvents].filter(key => !key.startsWith(`${runId}:`)),
       ...replayed.seenEvents,
     ]),
-    liveRuns: new Map([...(stripped.liveRuns ?? []), ...(replayed.liveRuns ?? [])]),
+    liveRuns,
     currentRunId: replayed.currentRunId,
     streaming: replayed.streaming,
     ...(replayed.compacting === undefined ? {} : { compacting: replayed.compacting }),
@@ -336,7 +365,7 @@ export function mergePartialRunReplay(
 function mergeAssistantItems(
   head: Extract<TimelineItem, { kind: "message" }>,
   live: Extract<TimelineItem, { kind: "message" }>,
-): TimelineItem {
+): Extract<TimelineItem, { kind: "message" }> {
   const headSegments = head.segments
     ?? (head.text ? [{ id: `${head.id}:text`, kind: "text" as const, text: head.text }] : []);
   const segments = head.segments || live.segments
@@ -346,7 +375,7 @@ function mergeAssistantItems(
     ...head,
     text: mergeReplyText(head.text, live.text),
     ...(segments.length > 0 ? { segments } : {}),
-    ...(live.streaming ? { streaming: true } : {}),
+    ...(live.streaming !== undefined ? { streaming: live.streaming } : {}),
     ...(live.startedAt !== undefined ? { startedAt: live.startedAt } : {}),
     ...(live.durationMs !== undefined ? { durationMs: live.durationMs } : {}),
     ...(live.outputTokens !== undefined ? { outputTokens: live.outputTokens } : {}),
@@ -369,10 +398,26 @@ function mergeReplyText(head: string, live: string): string {
 
 function overlapLength(head: string, live: string): number {
   const max = Math.min(head.length, live.length);
-  for (let length = max; length > 0; length -= 1) {
-    if (head.slice(head.length - length) === live.slice(0, length)) return length;
+  if (max === 0) return 0;
+  // Longest prefix of `live` that is a suffix of `head`. This runs on every
+  // live frame once a bounded first paint carries a durable head, so keep it
+  // linear in the text length instead of re-slicing every candidate length.
+  const pattern = live.slice(0, max);
+  const fail = new Array<number>(pattern.length).fill(0);
+  for (let index = 1, matched = 0; index < pattern.length; index += 1) {
+    while (matched > 0 && pattern[index] !== pattern[matched]) matched = fail[matched - 1]!;
+    if (pattern[index] === pattern[matched]) matched += 1;
+    fail[index] = matched;
   }
-  return 0;
+  let matched = 0;
+  for (let index = 0; index < head.length; index += 1) {
+    const char = head[index];
+    while (matched > 0 && (matched === pattern.length || char !== pattern[matched])) {
+      matched = fail[matched - 1]!;
+    }
+    if (matched < pattern.length && char === pattern[matched]) matched += 1;
+  }
+  return matched;
 }
 
 function timelineSegmentIdentity(segment: TimelineSegment): string | null {
@@ -1081,7 +1126,7 @@ function buildLiveAssistantItem(
           .map(segment => (segment.kind === "text" ? segment.text : ""))
           .join("\n\n")
       : projection.content;
-  const item: TimelineItem = {
+  let item: Extract<TimelineItem, { kind: "message" }> = {
     id: acc.assistantId,
     kind: "message",
     role: "assistant",
@@ -1100,6 +1145,12 @@ function buildLiveAssistantItem(
   };
   if (acc.failed) item.failed = true;
   if (acc.error) item.error = acc.error;
+  if (acc.durableBase) {
+    // The projector only covers the bounded first-paint tail; merge its latest
+    // snapshot with the immutable durable head every time so the tail extends
+    // the one reply row without losing the folded head or its metadata.
+    item = { ...mergeAssistantItems(acc.durableBase, item), streaming: acc.streaming };
+  }
   return isBlankReply(item) ? null : item;
 }
 
