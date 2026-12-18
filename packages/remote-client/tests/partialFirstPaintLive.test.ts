@@ -159,6 +159,35 @@ test("live events after a bounded first paint extend the durable reply instead o
   expect(h.engine.streamingFor("s")).toBe(false);
 });
 
+test("folded head merges into the live tail's final answer without drawing it before earlier steps", () => {
+  const base = foldedHistory("background answer");
+  const replayed = applyStreamEvents(emptyTimeline(), [
+    event("thinking_start", 100),
+    event("thinking_delta", 101, { text: "plan" }),
+    event("thinking_end", 102),
+    event("tool_start", 103, { tool_name: "shell", tool_call_id: "t1", tool_args: { command: "echo 1" } }),
+    event("tool_end", 104, { tool_name: "shell", tool_call_id: "t1", text: "1", exit_code: 0 }),
+    text(105, "first step done"),
+    event("thinking_start", 106),
+    event("thinking_delta", 107, { text: "check" }),
+    event("thinking_end", 108),
+    event("tool_start", 109, { tool_name: "shell", tool_call_id: "t2", tool_args: { command: "echo 2" } }),
+    event("tool_end", 110, { tool_name: "shell", tool_call_id: "t2", text: "2", exit_code: 0 }),
+    text(111, "background answer"),
+  ]);
+  const list = replies(mergePartialRunReplay(base, replayed, "r"));
+  expect(list).toHaveLength(1);
+  expect(list[0]).toMatchObject({
+    id: "m_answer",
+    text: "first step done\n\nbackground answer",
+    historyFold: fold,
+  });
+  expect(list[0]!.segments?.map(segment => segment.kind === "text" ? segment.text : segment.kind)).toEqual([
+    "thinking", "tool", "first step done", "thinking", "tool", "background answer",
+  ]);
+  expect(toolCallIds(list[0]!)).toEqual(["t1", "t2"]);
+});
+
 test("repeated live frames keep one merged reply with interleaved thinking and tools", async () => {
   const initialTail = [
     event("thinking_start", 100),
