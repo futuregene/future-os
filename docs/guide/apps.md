@@ -424,7 +424,8 @@ has apps is selected automatically (the active one first), while no desktop
 is selected when all are empty or disconnected, showing a blank no-apps page
 instead of an error. Selecting an empty desktop shows its empty state with a
 **Create app with Agent** action, which opens a new draft conversation on that
-desktop with the create-app prompt. Tapping an app opens
+desktop with the create-app prompt; a non-empty desktop's app list starts with
+a dashed **Create app** card that does the same. Tapping an app opens
 the bundle in a WebView whose bridge messages go through `app_http`, with the
 token renewed on `future-app:unauthorized` and the theme kept in step with the
 phone. Swipe/back first leaves the open app for that desktop's app list, and
