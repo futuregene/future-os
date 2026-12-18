@@ -2550,6 +2550,12 @@ impl ServerSession {
     ) -> Vec<crate::types::AgentTool> {
         let cua_enabled = crate::computer_use::settings_enabled() && model_supports_images;
         if self.tools_customized {
+            if let Some(names) = &self.custom_tool_names {
+                return crate::tools::all_tools_for(cua_enabled, model_supports_images)
+                    .into_iter()
+                    .filter(|tool| names.contains(&tool.def.function.name))
+                    .collect();
+            }
             self.agent_loop
                 .try_read()
                 .map(|loop_| {
@@ -2580,6 +2586,9 @@ impl ServerSession {
         current: &[crate::types::AgentTool],
     ) -> Vec<crate::types::AgentTool> {
         if self.tools_customized {
+            if self.custom_tool_names.is_some() {
+                return effective_default;
+            }
             let enabled = |tool: &crate::types::AgentTool| {
                 let name = &tool.def.function.name;
                 if crate::computer_use::is_tool_name(name) {

@@ -527,12 +527,23 @@ fn reasoning_only(msg: &ChatMessage) -> bool {
     msg.role == ChatRole::Assistant && msg.content.trim().is_empty() && has_reasoning(msg)
 }
 
-/// The tool a call row belongs to: its name, or the call id when the agent sent
-/// none (a replay of an old journal).
+/// The display kind for a raw tool name. `view_image` shares the read row so a
+/// picture viewed from disk reads like the file read it is.
+fn tool_kind_name(name: &str) -> &str {
+    if name == "view_image" {
+        "read"
+    } else {
+        name
+    }
+}
+
+/// The tool a call row belongs to: its kind name, or the call id when the agent
+/// sent none (a replay of an old journal).
 fn tool_name_of(msg: &ChatMessage) -> &str {
     msg.name
         .as_deref()
         .or(msg.tool.as_deref())
+        .map(tool_kind_name)
         .unwrap_or("tool")
 }
 
@@ -3736,7 +3747,9 @@ impl ChatArea {
         let tool_name = msg
             .name
             .as_deref()
-            .unwrap_or(msg.tool.as_deref().unwrap_or("tool"));
+            .or(msg.tool.as_deref())
+            .map(tool_kind_name)
+            .unwrap_or("tool");
         let status = msg.tool_status.unwrap_or(ToolStatus::Running);
 
         let bg_color = match status {
@@ -4595,6 +4608,11 @@ mod tests {
                 [r#"{"path":"/a"}"#, r#"{"path":"/b"}"#],
                 "▸ edit 2 files",
             ),
+            (
+                "view_image",
+                [r#"{"path":"/a.png"}"#, r#"{"path":"/b.png"}"#],
+                "▸ read 2 files",
+            ),
             ("mcp_thing", [r#"{"x":1}"#, r#"{"x":2}"#], "▸ mcp_thing ×2"),
         ] {
             let mut chat = detailed_chat();
@@ -4607,6 +4625,26 @@ mod tests {
             assert_eq!(lines, vec![expected], "{tool}: {lines:?}");
             assert_matches_fresh_render(&mut chat);
         }
+    }
+
+    /// A viewed image reads like the file read it is: its row names the path.
+    #[test]
+    fn view_image_renders_as_a_read_row() {
+        let mut chat = detailed_chat();
+        chat.render(W);
+        chat.add_message(completed_tool(
+            "view_image",
+            r#"{"path":"/w/chart.png"}"#,
+            "Viewed\n",
+        ));
+        let lines = compact_lines(&mut chat);
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("read") && line.contains("/w/chart.png")),
+            "{lines:?}"
+        );
+        assert_matches_fresh_render(&mut chat);
     }
 
     /// The count is the number of distinct files, matching the desktop's

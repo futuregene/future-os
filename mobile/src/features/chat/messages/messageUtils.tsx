@@ -48,7 +48,8 @@ export function RunIndicator({ startedAt }: { startedAt?: number; }) {
 export type ToolKind = "shell" | "write" | "edit" | "read";
 
 export function toolKind(name: string): ToolKind {
-  if (name === "shell" || name === "write" || name === "edit" || name === "read") return name;
+  if (name === "view_image" || name === "read") return "read";
+  if (name === "shell" || name === "write" || name === "edit") return name;
   return "shell";
 }
 

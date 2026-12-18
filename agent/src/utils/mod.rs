@@ -18,6 +18,8 @@ pub struct ModelImage {
     pub data_url: String,
     pub width: u32,
     pub height: u32,
+    /// Actual region size after clamping a requested crop; `None` for a full image.
+    pub crop: Option<(u32, u32)>,
 }
 
 #[derive(Default)]
@@ -208,6 +210,7 @@ pub fn image_data_url_for_model_crop_sized(
     }
     let width = width.min(img_width - x);
     let height = height.min(img_height - y);
+    let crop_size = (width, height);
     let cropped = img.crop_imm(x, y, width, height);
     let mut png = Vec::new();
     cropped
@@ -216,6 +219,7 @@ pub fn image_data_url_for_model_crop_sized(
     let mut image = model_image_data_url(&png)?;
     image.width = img_width;
     image.height = img_height;
+    image.crop = Some(crop_size);
     Some(image)
 }
 
@@ -285,6 +289,7 @@ fn model_image_data_url(bytes: &[u8]) -> Option<ModelImage> {
             data_url: data_url(format.to_mime_type(), bytes),
             width,
             height,
+            crop: None,
         };
         remember_image_url(key, &image);
         return Some(image);
@@ -318,6 +323,7 @@ fn model_image_data_url(bytes: &[u8]) -> Option<ModelImage> {
         })?,
         width,
         height,
+        crop: None,
     };
     remember_image_url(key, &image);
     Some(image)
@@ -786,6 +792,7 @@ mod image_cache_tests {
             data_url: url.to_owned(),
             width: 1,
             height: 1,
+            crop: None,
         }
     }
 

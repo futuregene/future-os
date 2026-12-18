@@ -141,6 +141,42 @@ fn view_image_tool_is_only_offered_to_vision_models() {
     assert!(vision.iter().any(|name| name == "view_image"), "{vision:?}");
 }
 
+#[test]
+fn custom_view_image_tool_survives_a_text_only_model_run() {
+    let provider = ScriptedProvider::new(vec![]);
+    let mut fixture = run_fixture(provider, "view-image-custom-gate");
+    let names = |tools: Vec<crate::types::AgentTool>| {
+        tools
+            .into_iter()
+            .map(|tool| tool.def.function.name)
+            .collect::<Vec<_>>()
+    };
+    fixture
+        .session
+        .set_tools(&["read".to_string(), "view_image".to_string()]);
+
+    let text_default = fixture.session.effective_run_tools(false);
+    assert!(!names(text_default.clone())
+        .iter()
+        .any(|name| name == "view_image"));
+    let current = fixture.session.agent_loop.try_read().unwrap().tools.clone();
+    let text_run = fixture
+        .session
+        .apply_model_tool_gate(text_default, &current);
+    assert!(!names(text_run.clone())
+        .iter()
+        .any(|name| name == "view_image"));
+    // The run boundary writes the gated list back into the live loop; a later
+    // vision model must still recover the user's view_image selection.
+    fixture.session.agent_loop.try_write().unwrap().tools = text_run;
+
+    let vision = names(fixture.session.effective_run_tools(true));
+    assert!(
+        vision.iter().any(|name| name == "view_image"),
+        "custom view_image was lost after a text-only run: {vision:?}"
+    );
+}
+
 #[tokio::test]
 async fn loop_workspace_scope_blocks_unapproved_absolute_write_from_model_tool_call() {
     let workspace = test_path("workspace");
