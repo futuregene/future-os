@@ -377,4 +377,51 @@ pub trait Backend {
             "Accessibility selection is not available on this platform",
         ))
     }
+
+    /// Write a value to an element from the latest accessibility tree.
+    /// Returns a short description of the element, e.g. `textfield [3]`.
+    fn ax_set_value(&mut self, _id: &str, _value: &Value) -> Result<String, HelperError> {
+        Err(HelperError::new(
+            "unsupported_action",
+            "set_value is not implemented on this platform; use click/type or key instead.",
+        ))
+    }
+
+    /// Perform an observed accessibility action by name, with an optional JSON
+    /// argument. Returns a short description of the element.
+    fn ax_perform_action(
+        &mut self,
+        _id: &str,
+        _action: &str,
+        _argument: Option<&Value>,
+    ) -> Result<String, HelperError> {
+        Err(HelperError::new(
+            "unsupported_action",
+            "perform_action is not implemented on this platform; use invoke or action=list_actions.",
+        ))
+    }
+
+    /// Select a literal text occurrence (or place the caret beside it) inside
+    /// a text control. Returns a short description of the element.
+    fn ax_select_text(
+        &mut self,
+        _id: &str,
+        _text: &str,
+        _prefix: Option<&str>,
+        _suffix: Option<&str>,
+        _selection_type: &str,
+    ) -> Result<String, HelperError> {
+        Err(HelperError::new(
+            "unsupported_action",
+            "select_text is not implemented on this platform; use click/type or key instead.",
+        ))
+    }
+
+    /// List the action names advertised by an element from the latest tree.
+    fn ax_list_actions(&mut self, _id: &str) -> Result<Vec<String>, HelperError> {
+        Err(HelperError::new(
+            "unsupported_action",
+            "list_actions is not implemented on this platform.",
+        ))
+    }
 }

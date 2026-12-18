@@ -568,6 +568,30 @@ impl Backend for AndroidBackend {
         .map_err(cmd_error)?;
         Ok(format!("{} [{}]", target.role, id))
     }
+
+    fn ax_perform_action(
+        &mut self,
+        id: &str,
+        action: &str,
+        _argument: Option<&Value>,
+    ) -> Result<String, HelperError> {
+        if matches!(
+            action.trim().to_ascii_lowercase().as_str(),
+            "tap" | "click" | "invoke"
+        ) {
+            self.ax_invoke(id)
+        } else {
+            Err(HelperError::new(
+                "unsupported_action",
+                format!("Android accessibility only supports tap; got `{action}`"),
+            ))
+        }
+    }
+
+    fn ax_list_actions(&mut self, id: &str) -> Result<Vec<String>, HelperError> {
+        self.android_ax_target(id)?;
+        Ok(vec!["tap".to_string()])
+    }
 }
 
 impl AndroidBackend {

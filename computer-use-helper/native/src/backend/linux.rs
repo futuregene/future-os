@@ -1058,6 +1058,35 @@ impl Backend for X11Backend {
     fn ax_select(&mut self, id: &str) -> Result<String, HelperError> {
         linux_ax::select(&self.ax_elements, id)
     }
+
+    fn ax_set_value(&mut self, id: &str, value: &Value) -> Result<String, HelperError> {
+        let text = ax_value_text(value)?;
+        linux_ax::set_value(&self.ax_elements, id, &text)
+    }
+
+    fn ax_perform_action(
+        &mut self,
+        id: &str,
+        action: &str,
+        _argument: Option<&Value>,
+    ) -> Result<String, HelperError> {
+        linux_ax::perform_action(&self.ax_elements, id, action)
+    }
+
+    fn ax_select_text(
+        &mut self,
+        id: &str,
+        text: &str,
+        prefix: Option<&str>,
+        suffix: Option<&str>,
+        selection_type: &str,
+    ) -> Result<String, HelperError> {
+        linux_ax::select_text(&self.ax_elements, id, text, prefix, suffix, selection_type)
+    }
+
+    fn ax_list_actions(&mut self, id: &str) -> Result<Vec<String>, HelperError> {
+        linux_ax::list_actions(&self.ax_elements, id)
+    }
 }
 
 struct KeyboardRows {
@@ -1419,6 +1448,46 @@ impl Backend for LinuxBackend {
             Self::Wayland(b) => b.ax_select(id),
         }
     }
+
+    fn ax_set_value(&mut self, id: &str, value: &Value) -> Result<String, HelperError> {
+        match self {
+            Self::X11(b) => b.ax_set_value(id, value),
+            Self::Wayland(b) => b.ax_set_value(id, value),
+        }
+    }
+
+    fn ax_perform_action(
+        &mut self,
+        id: &str,
+        action: &str,
+        argument: Option<&Value>,
+    ) -> Result<String, HelperError> {
+        match self {
+            Self::X11(b) => b.ax_perform_action(id, action, argument),
+            Self::Wayland(b) => b.ax_perform_action(id, action, argument),
+        }
+    }
+
+    fn ax_select_text(
+        &mut self,
+        id: &str,
+        text: &str,
+        prefix: Option<&str>,
+        suffix: Option<&str>,
+        selection_type: &str,
+    ) -> Result<String, HelperError> {
+        match self {
+            Self::X11(b) => b.ax_select_text(id, text, prefix, suffix, selection_type),
+            Self::Wayland(b) => b.ax_select_text(id, text, prefix, suffix, selection_type),
+        }
+    }
+
+    fn ax_list_actions(&mut self, id: &str) -> Result<Vec<String>, HelperError> {
+        match self {
+            Self::X11(b) => b.ax_list_actions(id),
+            Self::Wayland(b) => b.ax_list_actions(id),
+        }
+    }
 }
 
 pub struct WaylandBackend {
@@ -1723,6 +1792,47 @@ impl Backend for WaylandBackend {
 
     fn ax_select(&mut self, id: &str) -> Result<String, HelperError> {
         linux_ax::select(&self.ax_elements, id)
+    }
+
+    fn ax_set_value(&mut self, id: &str, value: &Value) -> Result<String, HelperError> {
+        let text = ax_value_text(value)?;
+        linux_ax::set_value(&self.ax_elements, id, &text)
+    }
+
+    fn ax_perform_action(
+        &mut self,
+        id: &str,
+        action: &str,
+        _argument: Option<&Value>,
+    ) -> Result<String, HelperError> {
+        linux_ax::perform_action(&self.ax_elements, id, action)
+    }
+
+    fn ax_select_text(
+        &mut self,
+        id: &str,
+        text: &str,
+        prefix: Option<&str>,
+        suffix: Option<&str>,
+        selection_type: &str,
+    ) -> Result<String, HelperError> {
+        linux_ax::select_text(&self.ax_elements, id, text, prefix, suffix, selection_type)
+    }
+
+    fn ax_list_actions(&mut self, id: &str) -> Result<Vec<String>, HelperError> {
+        linux_ax::list_actions(&self.ax_elements, id)
+    }
+}
+
+fn ax_value_text(value: &Value) -> Result<String, HelperError> {
+    match value {
+        Value::String(text) => Ok(text.clone()),
+        Value::Number(number) => Ok(number.to_string()),
+        Value::Bool(flag) => Ok(flag.to_string()),
+        _ => Err(HelperError::new(
+            "bad_request",
+            "set_value on Linux expects a string, number, or boolean",
+        )),
     }
 }
 
