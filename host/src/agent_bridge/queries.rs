@@ -619,6 +619,49 @@ pub async fn session_has_entries(session_id: &str) -> Result<bool, crate::Error>
         .any(|entry| entry.kind != future_agent::session::ENTRY_TYPE_SESSION_INFO))
 }
 
+/// Whether any display entry of this conversation's Agent journal names
+/// `run_id`.
+///
+/// The desktop's `runs` table only holds the runs this desktop prompted. A run
+/// started from the TUI/CLI, or accepted into the Agent's queue and settled by
+/// a restart before it ever began, is recorded only in the Agent's session
+/// journal — while the phone's Continue button is drawn from that same journal,
+/// whose user/assistant entries carry the run id. This is the authority for
+/// "does this run belong to this conversation" when the store has no row for it.
+pub async fn session_contains_run(session_id: &str, run_id: &str) -> Result<bool, crate::Error> {
+    const PAGE: i64 = 250;
+    let mut client = connect_agent().await?;
+    super::verify_session_database(&mut client, session_id).await?;
+    let mut offset = 0_i64;
+    loop {
+        let page = get_session_entries_at_offset_with_client(
+            &client,
+            session_id.to_string(),
+            offset,
+            PAGE,
+        )
+        .await?;
+        if page
+            .entries
+            .iter()
+            .any(|entry| entry.run_id.as_deref() == Some(run_id))
+        {
+            return Ok(true);
+        }
+        if !page.has_more {
+            return Ok(false);
+        }
+        if page.next_offset <= offset {
+            return Err(format!(
+                "get_session_entries returned a non-advancing offset: {} after {offset}",
+                page.next_offset
+            )
+            .into());
+        }
+        offset = page.next_offset;
+    }
+}
+
 /// One forward page of display entries, at an absolute `offset`.
 ///
 /// This is the `offset` half of `get_session_entries` done as a seek: the Agent
