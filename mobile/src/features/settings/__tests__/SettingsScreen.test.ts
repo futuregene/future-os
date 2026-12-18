@@ -79,7 +79,6 @@ jest.mock("expo-clipboard", () => ({ __esModule: true, setStringAsync: jest.fn(a
 const mockedLoadDeviceId = loadDeviceId as jest.Mock;
 jest.mock("../../../i18n/LanguageSettings", () => ({ LanguageSettings: () => null }));
 jest.mock("../TasksSettingsPage", () => ({ TasksSettingsPage: (props: { desktopOnline: boolean; settings: unknown }) => { tasksPageProps = props as never; return null; } }));
-jest.mock("../AppsSettingsPage", () => ({ AppsSettingsPage: (props: { onBackLevel?(handle: { goBack(): boolean } | null): void }) => { appsPageProps = props as never; return null; } }));
 jest.mock("lucide-react-native", () => ({ ArrowLeft: "ArrowLeft", Monitor: "Monitor", Check: "Check", ChevronDown: "ChevronDown", ChevronRight: "ChevronRight" }));
 // The machine mark comes from the shared peer-icon set (see `peerIcons`); these
 // tests are about which id a surface draws, so the glyph itself is one named stub.
@@ -95,7 +94,6 @@ let tasksPageProps: {
   onBackLevel?(handle: { goBack(): boolean } | null): void;
   onOpenConversation?(sessionId: string): void;
 } | null = null;
-let appsPageProps: { onBackLevel?(handle: { goBack(): boolean } | null): void } | null = null;
 const props = { onClose: jest.fn(), onCheckUpdate: jest.fn(), checkingUpdate: false };
 /**
  * The same stack opened for one paired desktop.
@@ -1097,29 +1095,6 @@ test("task management is unavailable while the desktop is offline", async () => 
   mockRemote.desktopOnline = false;
   await act(async () => tree.update(createElement(SettingsScreen, deviceProps)));
   expect(link("desktopSettings.tasks").props.disabled).toBe(true);
-});
-
-test("apps are gated by the desktop's capability and open the page", async () => {
-  expect(link("desktopSettings.apps").props.disabled).toBe(false);
-
-  mockRemote.capabilities = new Set(["desktop_settings_v1", "skill_management_v1", "tasks_v1"]);
-  await act(async () => tree.update(createElement(SettingsScreen, deviceProps)));
-  expect(link("desktopSettings.apps").props.disabled).toBe(true);
-  expect(tree.root.findAllByType(Text).map(node => node.props.children)).toContain("desktopSettings.updateDesktop");
-
-  mockRemote.capabilities = new Set(["desktop_settings_v1", "skill_management_v1", "tasks_v1", "apps_v1"]);
-  await act(async () => tree.update(createElement(SettingsScreen, deviceProps)));
-  await act(async () => link("desktopSettings.apps").props.onPress());
-  expect(appsPageProps).not.toBeNull();
-  // The apps page draws its own back arrow and content: no settings title or
-  // paired-desktop banner above it.
-  expect(tree.root.findAllByType(Text).map(node => node.props.children)).not.toContain("desktopSettings.apps");
-});
-
-test("apps are unavailable while the desktop is offline", async () => {
-  mockRemote.desktopOnline = false;
-  await act(async () => tree.update(createElement(SettingsScreen, deviceProps)));
-  expect(link("desktopSettings.apps").props.disabled).toBe(true);
 });
 
 /** Fresh mount of one paired device's page. */
