@@ -369,27 +369,53 @@ Apps can be used from a remote client of a paired desktop (capability
 - `list_apps` returns the host's app catalogue (`apps::list()`).
 - `open_app` returns one app as a self-contained HTML bundle: local CSS, JS
   and assets are inlined, and a small remote bridge overrides the page's
-  `fetch`/`XMLHttpRequest` and announces the app surface.
+  `fetch`/`XMLHttpRequest` and announces the app surface. The bridge also
+  carries the element-annotation picker, so an in-app modification works from
+  a touch screen.
 - `app_http` proxies one request from the page to the host's loopback runtime
   (`{method, path, headers?, body}`; body base64url) and answers
   `{status, headers, body}` with the body capped at 512 KiB per reply.
+- With `apps_edit_v1`: `update_app_meta` rewrites an app's display name and
+  description in `app.json` (`{title, description?}`), and
+  `prepare_app_modify` resolves the app workspace plus the latest short-enough
+  conversation to continue, or leaves the conversation for the client to
+  create.
+- With `apps_manage_v1`: `set_app_pinned` pins/unpins an app,
+  `move_app` reorders it inside a pin group (`{pinned, index}`), and
+  `delete_app` removes the app's files, workspace, conversations and tasks.
 
-On the **desktop**, the Apps page header has a desktop selector once any
-paired desktop advertises `apps_v1`; it switches the list between this
-computer and a paired desktop, and opening a remote app renders the bundle in
-a sandboxed iframe that relays bridge requests through `app_http`. Remote apps
-are openable and reloadable from there; creating, editing and deleting stay
-on the host's own desktop.
+On the **desktop**, the Apps page always opens on this computer (even when its
+list is empty) and remembers another desktop only while the view stays
+mounted. The header's desktop selector appears once any paired desktop
+advertises `apps_v1`; a remote desktop with an empty list shows the same empty
+state and **Create app** card as local — creating starts a new conversation on
+that host with the create-app prompt. A remote list uses the local card layout
+and actions: drag to reorder, pin/unpin, rename/describe and delete (gated by
+`apps_edit_v1` / `apps_manage_v1`). Opening a remote app renders the bundle in
+a sandboxed iframe that relays bridge requests through `app_http`.
 
 On the **mobile**, the conversation list's **More** menu (`⋯`) has an **Apps**
-destination, shown only when at least one paired desktop actually has an app.
-It probes every paired desktop that advertises `apps_v1` and shows a device
-dropdown containing only desktops that actually have apps; when only one does,
-that desktop is selected automatically and its app list opens at once. Tapping
-an app opens the bundle in a WebView whose bridge messages go through
-`app_http`, with the token renewed on `future-app:unauthorized` and the theme
-kept in step with the phone. Swipe/back first leaves the open app for that
-desktop's app list, and only the next back leaves the Apps screen.
+destination, shown when at least one paired desktop advertises `apps_v1` —
+even if its app list is empty. It probes every paired desktop that advertises
+`apps_v1` and the device dropdown lists all of them; the active desktop (or
+the first) is selected automatically. A desktop with no apps shows the empty
+state with a **Create app with Agent** action, which opens a new draft
+conversation on that desktop with the create-app prompt. Tapping an app opens
+the bundle in a WebView whose bridge messages go through `app_http`, with the
+token renewed on `future-app:unauthorized` and the theme kept in step with the
+phone. Swipe/back first leaves the open app for that desktop's app list, and
+only the next back leaves the Apps screen.
+
+With `apps_edit_v1`, a remote app can also be edited like a local one: each
+app card has a small pencil beside its title that edits its name and description
+(`update_app_meta`), and the open app's header has **Modify** — the same
+element picker as on the desktop, with an overall request and optional images.
+The modify box can be dragged up and down so it does not cover the page behind
+it. Sending asks the host
+for the app's modification target (`prepare_app_modify`), opens the existing
+conversation or starts a workspace conversation in the app workspace, sends
+the prompt through the normal outbox, and returns to the phone's conversation
+screen.
 
 ## Security summary
 

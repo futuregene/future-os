@@ -139,7 +139,8 @@ pub(crate) fn route(cmd_type: &str) -> Option<Route> {
         "probe_git_repo" | "list_git_commits" | "get_git_commit" => Route::Git,
         // Apps: the catalogue, one app's self-contained remote bundle and the
         // proxy for its loopback API calls.
-        "list_apps" | "open_app" | "app_http" => Route::Apps,
+        "list_apps" | "open_app" | "app_http" | "update_app_meta" | "prepare_app_modify"
+        | "set_app_pinned" | "move_app" | "delete_app" => Route::Apps,
         _ => return None,
     })
 }
@@ -382,6 +383,11 @@ mod tests {
         "get_reasoning",
         "install_skill",
         "list_apps",
+        "prepare_app_modify",
+        "update_app_meta",
+        "set_app_pinned",
+        "move_app",
+        "delete_app",
         "list_available_skills",
         "list_git_commits",
         "probe_git_repo",

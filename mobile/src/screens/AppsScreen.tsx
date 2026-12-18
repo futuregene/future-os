@@ -3,17 +3,28 @@ import { useTranslation } from "react-i18next";
 import {
   ActivityIndicator,
   BackHandler,
+  Image,
+  KeyboardAvoidingView,
+  Modal,
+  PanResponder,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
   Text,
+  TextInput,
   View,
 } from "react-native";
 import { WebView, type WebViewMessageEvent } from "react-native-webview";
-import { ArrowLeft, Check, ChevronDown, RefreshCw, TriangleAlert } from "lucide-react-native";
+import { ArrowLeft, Check, ChevronDown, ImagePlus, Pencil, RefreshCw, TriangleAlert, X } from "lucide-react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { ActionMenu } from "../components/ActionMenu";
 import { Button } from "../components/Button";
+import { DialogSurface } from "../components/DialogSurface";
+import { useAttachmentPicker } from "../features/chat/useAttachmentPicker";
+import { deleteTemporaryAttachment } from "../remote/files";
+import { desktopDraftKey } from "../remote/desktopDraftKey";
+import { saveSessionDraft } from "../remote/draftStorage";
 import { PeerIconGlyph } from "../remote/PeerIconGlyph";
 import { readableDeviceName } from "../remote/deviceName";
 import { DesktopScope, useRemoteControls } from "../remote/RemoteContext";
@@ -28,7 +39,7 @@ import {
   useDesktopAppsCatalog,
   type DeviceAppsState,
 } from "../remote/useDesktopApps";
-import type { PairedDesktop } from "../remote/types";
+import type { MobileAttachment, PairedDesktop } from "../remote/types";
 import { useSettingsStyles } from "../features/settings/SettingsPrimitives";
 import { layout, radius, spacing } from "../theme/tokens";
 import { createThemedStyles, useTheme } from "../theme/ThemeContext";
@@ -49,25 +60,171 @@ function js(value: unknown): string {
  * proxies those requests through the remote command lane (`app_http`) and hands
  * the replies back to the page.
  */
-function AppsPane({ desktopId, state, onReloadApps, onAppOpenChange }: {
+interface PendingAnnotation {
+  selector: string;
+  text: string;
+  comment: string;
+}
+
+/** Rename/describe one remote app (`apps_edit_v1`), matching the desktop list. */
+function AppMetaDialog({ app, onClose, onSaved }: {
+  app: RemoteAppSummary;
+  onClose(): void;
+  onSaved(): void;
+}) {
+  const styles = useStyles();
+  const { colors } = useTheme();
+  const { t } = useTranslation();
+  const remote = useRemoteControls();
+  const [title, setTitle] = useState(app.title || app.id);
+  const [description, setDescription] = useState(app.description ?? "");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const close = () => { if (!saving) onClose(); };
+  const save = async () => {
+    if (saving) return;
+    const nextTitle = title.trim();
+    if (!nextTitle) {
+      setError(t("apps.editTitleRequired"));
+      return;
+    }
+    setSaving(true);
+    setError(null);
+    try {
+      await remote.updateAppMeta(app.id, {
+        title: nextTitle,
+        description: description.trim(),
+      });
+      onSaved();
+    } catch (caught) {
+      setError(t("apps.modifyFailed", {
+        error: caught instanceof Error ? caught.message : String(caught),
+      }));
+      setSaving(false);
+    }
+  };
+
+  return <Modal animationType="fade" onRequestClose={close} transparent visible>
+    <DialogSurface footer={
+      <View style={styles.dialogActions}>
+        <View style={styles.dialogAction}>
+          <Button compact disabled={saving} label={t("apps.editCancel")} onPress={close} variant="secondary" />
+        </View>
+        <View style={styles.dialogAction}>
+          <Button compact loading={saving} label={t("apps.editSave")} onPress={() => void save()} />
+        </View>
+      </View>
+    }>
+      <Text accessibilityRole="header" style={styles.dialogTitle}>{t("apps.editTitle")}</Text>
+      <View style={styles.dialogField}>
+        <Text style={styles.dialogLabel}>{t("apps.editName")}</Text>
+        <TextInput
+          accessibilityLabel={t("apps.editName")}
+          editable={!saving}
+          onChangeText={setTitle}
+          placeholder={app.id}
+          placeholderTextColor={colors.inkMuted}
+          style={styles.dialogInput}
+          value={title}
+        />
+      </View>
+      <View style={styles.dialogField}>
+        <Text style={styles.dialogLabel}>{t("apps.editDescription")}</Text>
+        <TextInput
+          accessibilityLabel={t("apps.editDescription")}
+          editable={!saving}
+          multiline
+          onChangeText={setDescription}
+          placeholder={t("apps.editDescription")}
+          placeholderTextColor={colors.inkMuted}
+          style={[styles.dialogInput, styles.dialogDescription]}
+          value={description}
+        />
+      </View>
+      {error ? <Text accessibilityRole="alert" style={styles.modifyError}>{error}</Text> : null}
+    </DialogSurface>
+  </Modal>;
+}
+
+function AppsPane({ desktopId, state, onReloadApps, onAppOpenChange, onModifySent }: {
   desktopId: string;
   state: DeviceAppsState | undefined;
   onReloadApps(): void;
   onAppOpenChange(desktopId: string, open: boolean): void;
+  onModifySent(): void;
 }) {
   const settingsStyles = useSettingsStyles();
   const styles = useStyles();
   const { colors, scheme } = useTheme();
   const theme = scheme;
   const { t } = useTranslation();
-  const { openApp: openRemoteApp, requestAppHttp } = useRemoteControls();
+  const remote = useRemoteControls();
+  const {
+    openApp: openRemoteApp,
+    requestAppHttp,
+    prepareAppModify,
+    openSessionOnDesktop,
+    newConversationOn,
+  } = remote;
+  const canEdit = remote.capabilities.has("apps_edit_v1");
   const [openApp, setOpenApp] = useState<RemoteAppSummary | null>(null);
   const [bundle, setBundle] = useState<RemoteAppBundle | null>(null);
   const [opening, setOpening] = useState(false);
   const [openError, setOpenError] = useState<string | null>(null);
   const [bundleNonce, setBundleNonce] = useState(0);
   const [loaded, setLoaded] = useState(false);
+  const [editing, setEditing] = useState<RemoteAppSummary | null>(null);
+  const [modifyOpen, setModifyOpen] = useState(false);
+  const [annotations, setAnnotations] = useState<PendingAnnotation[]>([]);
+  const [modifyDraft, setModifyDraft] = useState("");
+  const [modifyAttachments, setModifyAttachments] = useState<MobileAttachment[]>([]);
+  const [modifySending, setModifySending] = useState(false);
+  const [modifyError, setModifyError] = useState<string | null>(null);
+  const [createError, setCreateError] = useState<string | null>(null);
+  const [modifyDragY, setModifyDragY] = useState(0);
+  const modifyDragYRef = useRef(0);
+  const modifyDragStartRef = useRef(0);
+  const frameHeightRef = useRef(0);
+  const modifyPanelHeightRef = useRef(0);
+  const clampModifyDrag = useCallback(() => {
+    const maxUp = Math.max(0, frameHeightRef.current - modifyPanelHeightRef.current - spacing.sm * 2);
+    const next = Math.min(0, Math.max(-maxUp, modifyDragYRef.current));
+    if (next !== modifyDragYRef.current) {
+      modifyDragYRef.current = next;
+      setModifyDragY(next);
+    }
+  }, []);
+  const resetModifyDrag = useCallback(() => {
+    modifyDragYRef.current = 0;
+    setModifyDragY(0);
+  }, []);
+  // The responder reads drag geometry from refs only inside its handlers.
+  // eslint-disable-next-line react-hooks/refs
+  const [modifyPanResponder] = useState(() => PanResponder.create({
+    onStartShouldSetPanResponder: () => false,
+    onMoveShouldSetPanResponder: (_event, gesture) =>
+      Math.abs(gesture.dy) > 4 && Math.abs(gesture.dy) > Math.abs(gesture.dx),
+    onMoveShouldSetPanResponderCapture: (_event, gesture) =>
+      Math.abs(gesture.dy) > 6 && Math.abs(gesture.dy) > Math.abs(gesture.dx),
+    onPanResponderGrant: () => { modifyDragStartRef.current = modifyDragYRef.current; },
+    onPanResponderMove: (_event, gesture) => {
+      const maxUp = Math.max(0, frameHeightRef.current - modifyPanelHeightRef.current - spacing.sm * 2);
+      const next = Math.min(0, Math.max(-maxUp, modifyDragStartRef.current + gesture.dy));
+      modifyDragYRef.current = next;
+      setModifyDragY(next);
+    },
+    onPanResponderTerminationRequest: () => false,
+  }));
+  const picker = useAttachmentPicker(
+    modifyAttachments,
+    setModifyAttachments,
+    t,
+    { scope: openApp?.id ?? "" },
+  );
   const webRef = useRef<WebView>(null);
+  const remoteRef = useRef(remote);
+  useEffect(() => { remoteRef.current = remote; }, [remote]);
   const tokenRef = useRef("");
   const renewingRef = useRef(false);
   const lastRenewRef = useRef(0);
@@ -110,8 +267,19 @@ function AppsPane({ desktopId, state, onReloadApps, onAppOpenChange }: {
     setOpenError(null);
     setLoaded(false);
     setBundleNonce(0);
+    setModifyOpen(false);
+    resetModifyDrag();
+    setAnnotations([]);
+    setModifyDraft("");
+    setModifyError(null);
+    setModifyAttachments((items) => {
+      for (const item of items) {
+        try { deleteTemporaryAttachment(item); } catch { /* best-effort cleanup */ }
+      }
+      return [];
+    });
     onAppOpenChange(desktopId, false);
-  }, [desktopId, onAppOpenChange]);
+  }, [desktopId, onAppOpenChange, resetModifyDrag]);
 
   // Android's edge-back gesture arrives as hardwareBackPress. Inside an app it
   // leaves the app for this desktop's list, not the whole FutureOS app.
@@ -133,6 +301,56 @@ function AppsPane({ desktopId, state, onReloadApps, onAppOpenChange }: {
     if (!loaded || !bundle) return;
     sendToPage({ type: "future-app:theme", theme });
   }, [theme, loaded, bundle, sendToPage]);
+
+  // Annotation mode lives in the page bundle (the remote bridge installs the
+  // same picker as the desktop runtime); tell it to enter/leave and pass the
+  // labels its comment box paints.
+  useEffect(() => {
+    if (!modifyOpen || !loaded || !bundle) return;
+    sendToPage({
+      type: "future-app:annotate",
+      enabled: true,
+      palette: {
+        surface: colors.surface,
+        surfaceSubtle: colors.surfaceSubtle,
+        ink: colors.ink,
+        inkMuted: colors.inkMuted,
+        line: colors.line,
+        accent: colors.accent,
+        accentFill: colors.accent,
+        accentFillHover: colors.accentHover,
+        accentFillDisabled: colors.accentDisabled,
+        focus: colors.focus,
+        warning: colors.warning,
+        shadowDialog: "0 16px 40px rgba(0, 0, 0, 0.28)",
+      },
+      labels: {
+        placeholder: t("apps.annotatePlaceholderSelected"),
+        add: t("apps.annotateAdd"),
+        cancel: t("apps.annotateCancel"),
+      },
+    });
+    return () => { sendToPage({ type: "future-app:annotate", enabled: false }); };
+  }, [
+    modifyOpen, loaded, bundle, sendToPage, colors.surface, colors.surfaceSubtle, colors.ink,
+    colors.inkMuted, colors.line, colors.accent, colors.accentHover, colors.accentDisabled,
+    colors.focus, colors.warning, t,
+  ]);
+
+  const closeModify = useCallback(() => {
+    setModifyOpen(false);
+    resetModifyDrag();
+    setAnnotations([]);
+    setModifyDraft("");
+    setModifyError(null);
+    setModifyAttachments((items) => {
+      for (const item of items) {
+        try { deleteTemporaryAttachment(item); } catch { /* best-effort cleanup */ }
+      }
+      return [];
+    });
+    sendToPage({ type: "future-app:clear-selection" });
+  }, [resetModifyDrag, sendToPage]);
 
   const renewToken = useCallback(() => {
     if (!openApp) return;
@@ -158,6 +376,9 @@ function AppsPane({ desktopId, state, onReloadApps, onAppOpenChange }: {
     let data: {
       type?: unknown;
       requestId?: unknown;
+      selector?: unknown;
+      text?: unknown;
+      comment?: unknown;
       request?: { method?: unknown; path?: unknown; headers?: unknown; body?: unknown } | null;
     } | null = null;
     try {
@@ -169,6 +390,19 @@ function AppsPane({ desktopId, state, onReloadApps, onAppOpenChange }: {
     if (!data || typeof data !== "object") return;
     if (data.type === "future-app:unauthorized") {
       renewToken();
+      return;
+    }
+    if (data.type === "future-app:comment") {
+      const comment = typeof data.comment === "string" ? data.comment.trim() : "";
+      if (!comment || typeof data.selector !== "string") return;
+      setAnnotations(list => [
+        ...list,
+        {
+          selector: data.selector as string,
+          text: typeof data.text === "string" ? data.text : "",
+          comment,
+        },
+      ]);
       return;
     }
     if (data.type !== "future-remote-app:request" || typeof data.requestId !== "string") return;
@@ -197,6 +431,78 @@ function AppsPane({ desktopId, state, onReloadApps, onAppOpenChange }: {
       });
   }, [openApp, requestAppHttp, renewToken]);
 
+  const commitModifyDraft = useCallback(() => {
+    const comment = modifyDraft.trim();
+    if (!comment) return;
+    setAnnotations(list => [...list, { selector: "", text: "", comment }]);
+    setModifyDraft("");
+  }, [modifyDraft]);
+
+  const createApp = useCallback(async () => {
+    setCreateError(null);
+    try {
+      await saveSessionDraft(desktopDraftKey(desktopId), {
+        text: t("apps.createPrompt"),
+        attachments: [],
+      });
+      await newConversationOn(desktopId, "chat", "");
+      onModifySent();
+    }
+    catch (caught) {
+      setCreateError(caught instanceof Error ? caught.message : String(caught));
+    }
+  }, [desktopId, newConversationOn, onModifySent, t]);
+
+  const sendModify = useCallback(async () => {
+    if (!openApp || modifySending) return;
+    const comment = modifyDraft.trim();
+    const items: PendingAnnotation[] = comment
+      ? [...annotations, { selector: "", text: "", comment }]
+      : annotations;
+    if (items.length === 0 && modifyAttachments.length === 0) return;
+    const lines = [t("apps.modifyPromptTitle", { title: openApp.title || openApp.id, id: openApp.id })];
+    items.forEach((item, index) => {
+      lines.push("");
+      if (item.selector) {
+        const hint = item.text ? t("apps.modifyElementText", { text: item.text }) : "";
+        lines.push(`${index + 1}. ${t("apps.modifyElementLine", { selector: item.selector, hint })}`);
+      } else {
+        lines.push(`${index + 1}. ${t("apps.modifyGeneralLine")}`);
+      }
+      lines.push(item.comment);
+    });
+    if (items.length === 0) lines.push("", t("apps.modifyImageOnly"));
+    const prompt = lines.join("\n");
+    const files = modifyAttachments;
+    setModifySending(true);
+    setModifyError(null);
+    try {
+      const target = await prepareAppModify(openApp.id);
+      if (target.sessionId) await openSessionOnDesktop(desktopId, target.sessionId);
+      else await newConversationOn(desktopId, "workspace", target.workspace.id);
+      // Opening/creating the conversation updates the machine's model and
+      // selection; let that render land so the send uses the conversation's
+      // own model rather than this pane's previous closure.
+      await new Promise<void>(resolve => setTimeout(resolve, 0));
+      await remoteRef.current.sendMessage(prompt, files.length > 0 ? files : undefined);
+      setModifyOpen(false);
+      resetModifyDrag();
+      setAnnotations([]);
+      setModifyDraft("");
+      setModifyAttachments([]);
+      setModifySending(false);
+      onModifySent();
+    } catch (caught) {
+      setModifyError(t("apps.modifyFailed", {
+        error: caught instanceof Error ? caught.message : String(caught),
+      }));
+      setModifySending(false);
+    }
+  }, [
+    openApp, modifySending, modifyDraft, annotations, modifyAttachments, t, prepareAppModify,
+    openSessionOnDesktop, desktopId, newConversationOn, onModifySent, resetModifyDrag,
+  ]);
+
   const html = bundle?.html;
   const appId = openApp?.id;
   // A stable source object: the desktop context updates often, and a fresh
@@ -210,7 +516,11 @@ function AppsPane({ desktopId, state, onReloadApps, onAppOpenChange }: {
   const error = state?.error ?? null;
 
   if (openApp) {
-    return <View style={styles.frameArea}>
+    const canSendModify = annotations.length > 0 || modifyDraft.trim().length > 0 || modifyAttachments.length > 0;
+    return <KeyboardAvoidingView
+      behavior={Platform.OS === "ios" ? "padding" : undefined}
+      style={styles.frameArea}
+    >
       <View style={styles.appHeader}>
         <Pressable
           accessibilityLabel={t("common.back")}
@@ -222,6 +532,28 @@ function AppsPane({ desktopId, state, onReloadApps, onAppOpenChange }: {
           <ArrowLeft size={20} color={colors.ink} />
         </Pressable>
         <Text accessibilityRole="header" numberOfLines={1} style={styles.appTitle}>{openApp.title || openApp.id}</Text>
+        {canEdit && bundle && !openError
+          ? <Pressable
+              accessibilityLabel={t("apps.modify")}
+              accessibilityRole="button"
+              accessibilityState={{ selected: modifyOpen }}
+              hitSlop={8}
+              onPress={() => {
+                if (modifyOpen) closeModify();
+                else {
+                  resetModifyDrag();
+                  setModifyOpen(true);
+                }
+              }}
+              style={({ pressed }) => [
+                styles.iconButton,
+                modifyOpen && styles.activeButton,
+                pressed && styles.pressed,
+              ]}
+            >
+              <Pencil size={18} color={modifyOpen ? colors.accent : colors.ink} />
+            </Pressable>
+          : null}
         <Pressable
           accessibilityLabel={t("desktopSettings.appsReload")}
           accessibilityRole="button"
@@ -232,7 +564,14 @@ function AppsPane({ desktopId, state, onReloadApps, onAppOpenChange }: {
           <RefreshCw size={18} color={colors.ink} />
         </Pressable>
       </View>
-      <View style={styles.frame}>
+      <View
+        testID="apps-app-frame"
+        onLayout={(event) => {
+          frameHeightRef.current = event.nativeEvent.layout.height;
+          clampModifyDrag();
+        }}
+        style={styles.frame}
+      >
         {openError
           ? <View style={styles.center}>
               <TriangleAlert size={20} color={colors.danger} />
@@ -260,53 +599,207 @@ function AppsPane({ desktopId, state, onReloadApps, onAppOpenChange }: {
               style={styles.webview}
             />
           : null}
+        {modifyOpen && bundle && !openError
+          ? <View
+              testID="apps-modify-panel"
+              onLayout={(event) => {
+                modifyPanelHeightRef.current = event.nativeEvent.layout.height;
+                clampModifyDrag();
+              }}
+              style={[styles.modifyPanel, { transform: [{ translateY: modifyDragY }] }]}
+              {...modifyPanResponder.panHandlers}
+            >
+              <View style={styles.modifyDragHandleRow}>
+                <View style={styles.modifyDragHandle} />
+              </View>
+              <View style={styles.modifyHead}>
+                <Text style={styles.modifyHint}>{t("apps.annotateHint")}</Text>
+                <Pressable
+                  accessibilityLabel={t("apps.annotateClose")}
+                  accessibilityRole="button"
+                  hitSlop={8}
+                  onPress={closeModify}
+                  style={({ pressed }) => [styles.smallIconButton, pressed && styles.pressed]}
+                >
+                  <X size={16} color={colors.inkMuted} />
+                </Pressable>
+              </View>
+              {annotations.length > 0
+                ? <ScrollView style={styles.annotationList} nestedScrollEnabled>
+                    {annotations.map((item, index) => (
+                      <View key={`${item.selector}-${index}`} style={styles.annotationRow}>
+                        <View style={styles.annotationText}>
+                          <Text numberOfLines={1} style={styles.annotationSelector}>
+                            {item.selector || t("apps.annotateGeneralLabel")}
+                          </Text>
+                          <Text style={styles.annotationComment}>{item.comment}</Text>
+                        </View>
+                        <Pressable
+                          accessibilityLabel={t("apps.annotateRemove")}
+                          accessibilityRole="button"
+                          hitSlop={8}
+                          onPress={() => setAnnotations(list => list.filter((_, at) => at !== index))}
+                          style={({ pressed }) => [styles.smallIconButton, pressed && styles.pressed]}
+                        >
+                          <X size={14} color={colors.inkMuted} />
+                        </Pressable>
+                      </View>
+                    ))}
+                  </ScrollView>
+                : null}
+              {modifyAttachments.length > 0
+                ? <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.attachmentRow}>
+                    {modifyAttachments.map((item) => (
+                      <View key={item.localUri} style={styles.attachmentThumb}>
+                        <Image source={{ uri: item.localUri }} style={styles.attachmentImage} />
+                        <Pressable
+                          accessibilityLabel={t("apps.annotateRemoveAttachment")}
+                          accessibilityRole="button"
+                          hitSlop={6}
+                          onPress={() => {
+                            try { deleteTemporaryAttachment(item); } catch { /* best-effort cleanup */ }
+                            setModifyAttachments(list => list.filter(current => current.localUri !== item.localUri));
+                          }}
+                          style={styles.attachmentRemove}
+                        >
+                          <X size={12} color={colors.surface} />
+                        </Pressable>
+                      </View>
+                    ))}
+                  </ScrollView>
+                : null}
+              {modifyError
+                ? <Text accessibilityRole="alert" style={styles.modifyError}>{modifyError}</Text>
+                : null}
+              <TextInput
+                accessibilityLabel={t("apps.annotatePlaceholderGeneral")}
+                editable={!modifySending}
+                multiline
+                onChangeText={setModifyDraft}
+                placeholder={t("apps.annotatePlaceholderGeneral")}
+                placeholderTextColor={colors.inkMuted}
+                style={styles.modifyInput}
+                value={modifyDraft}
+              />
+              <View style={styles.modifyActions}>
+                <Pressable
+                  accessibilityLabel={t("apps.annotateAttach")}
+                  accessibilityRole="button"
+                  disabled={modifySending}
+                  hitSlop={8}
+                  onPress={picker.openAttachmentMenu}
+                  style={({ pressed }) => [styles.attachButton, pressed && styles.pressed]}
+                >
+                  <ImagePlus size={20} color={colors.inkSoft} />
+                </Pressable>
+                <Button
+                  compact
+                  disabled={!modifyDraft.trim() || modifySending}
+                  label={t("apps.annotateAdd")}
+                  onPress={commitModifyDraft}
+                  variant="secondary"
+                />
+                <View style={styles.modifySend}>
+                  <Button
+                    compact
+                    disabled={!canSendModify || modifySending}
+                    label={t("apps.annotateSend")}
+                    loading={modifySending}
+                    onPress={() => void sendModify()}
+                  />
+                </View>
+              </View>
+            </View>
+          : null}
       </View>
-    </View>;
+      {picker.attachmentMenu}
+      {picker.albumPicker}
+    </KeyboardAvoidingView>;
   }
 
-  return <ScrollView style={styles.list} contentContainerStyle={settingsStyles.content}>
-    {loading
-      ? <View style={styles.listLoading}>
-          <ActivityIndicator color={colors.accent} />
-          <Text style={styles.loadingText}>{t("apps.loadingApps")}</Text>
-        </View>
-      : null}
-    {error
-      ? <View style={styles.errorBox}>
-          <Text accessibilityRole="alert" style={settingsStyles.error}>{error}</Text>
-          <Button compact label={t("common.retry")} onPress={onReloadApps} variant="secondary" />
-        </View>
-      : null}
-    {!loading && !error && apps.length === 0
-      ? <Text style={settingsStyles.description}>{t("desktopSettings.appsEmpty")}</Text>
-      : null}
-    {apps.map(app => (
-      <Pressable
-        key={app.id}
-        accessibilityRole="button"
-        accessibilityLabel={t("desktopSettings.appsOpenHint", { name: app.title || app.id })}
-        onPress={() => {
-          setOpenApp(app);
-          onAppOpenChange(desktopId, true);
-        }}
-        style={({ pressed }) => [styles.card, pressed && styles.pressed]}
-      >
-        <View style={styles.cardText}>
-          <View style={styles.cardTitleRow}>
-            <Text numberOfLines={1} style={styles.cardTitle}>{app.title || app.id}</Text>
-            {app.draft
-              ? <Text style={styles.badge}>{t("desktopSettings.appsBuilding")}</Text>
-              : app.status !== "ok"
-                ? <Text style={styles.badgeWarn}>{t("desktopSettings.appsBroken")}</Text>
-                : null}
+  return <>
+    <ScrollView style={styles.list} contentContainerStyle={settingsStyles.content}>
+      {loading
+        ? <View style={styles.listLoading}>
+            <ActivityIndicator color={colors.accent} />
+            <Text style={styles.loadingText}>{t("apps.loadingApps")}</Text>
           </View>
-          {app.description
-            ? <Text numberOfLines={2} style={settingsStyles.description}>{app.description}</Text>
-            : null}
-        </View>
-      </Pressable>
-    ))}
-  </ScrollView>;
+        : null}
+      {error
+        ? <View style={styles.errorBox}>
+            <Text accessibilityRole="alert" style={settingsStyles.error}>{error}</Text>
+            <Button compact label={t("common.retry")} onPress={onReloadApps} variant="secondary" />
+          </View>
+        : null}
+      {!loading && !error && apps.length === 0
+        ? <View style={styles.emptyApps}>
+            <Text style={settingsStyles.description}>{t("desktopSettings.appsEmpty")}</Text>
+            {createError
+              ? <Text accessibilityRole="alert" style={settingsStyles.error}>{createError}</Text>
+              : null}
+            <View style={styles.emptyAppsAction}>
+              <Button
+                compact
+                label={t("apps.createApp")}
+                onPress={() => void createApp()}
+                variant="secondary"
+              />
+            </View>
+          </View>
+        : null}
+      {apps.map((app) => {
+        const title = app.title || app.id;
+        return <Pressable
+          key={app.id}
+          accessibilityRole="button"
+          accessibilityLabel={t("desktopSettings.appsOpenHint", { name: title })}
+          onPress={() => {
+            setOpenApp(app);
+            onAppOpenChange(desktopId, true);
+          }}
+          style={({ pressed }) => [styles.card, pressed && styles.pressed]}
+        >
+          <View style={styles.cardText}>
+            <View style={styles.cardTitleRow}>
+              <Text numberOfLines={1} style={styles.cardTitle}>{title}</Text>
+              {canEdit
+                ? <Pressable
+                    accessibilityLabel={t("apps.editAction", { title })}
+                    accessibilityRole="button"
+                    hitSlop={10}
+                    onPress={(event) => {
+                      event?.stopPropagation();
+                      setEditing(app);
+                    }}
+                    style={({ pressed }) => [styles.cardEdit, pressed && styles.pressed]}
+                  >
+                    <Pencil size={13} color={colors.inkMuted} />
+                  </Pressable>
+                : null}
+              {app.draft
+                ? <Text style={styles.badge}>{t("desktopSettings.appsBuilding")}</Text>
+                : app.status !== "ok"
+                  ? <Text style={styles.badgeWarn}>{t("desktopSettings.appsBroken")}</Text>
+                  : null}
+            </View>
+            {app.description
+              ? <Text numberOfLines={2} style={settingsStyles.description}>{app.description}</Text>
+              : null}
+          </View>
+        </Pressable>;
+      })}
+    </ScrollView>
+    {editing
+      ? <AppMetaDialog
+          app={editing}
+          onClose={() => setEditing(null)}
+          onSaved={() => {
+            setEditing(null);
+            onReloadApps();
+          }}
+        />
+      : null}
+  </>;
 }
 
 /**
@@ -449,6 +942,7 @@ export function AppsScreen({ onBack }: { onBack(): void }) {
               state={selectedState}
               onReloadApps={() => refreshDesktop(selectedDesktop.desktopId)}
               onAppOpenChange={handleAppOpenChange}
+              onModifySent={onBack}
             />
           </DesktopScope>
         : <View style={styles.statusArea}>
@@ -509,6 +1003,8 @@ const useStyles = createThemedStyles(theme => StyleSheet.create({
     fontWeight: "600",
   },
   list: { flex: 1 },
+  emptyApps: { gap: spacing.sm },
+  emptyAppsAction: { flexDirection: "row" },
   listLoading: {
     flexDirection: "row",
     alignItems: "center",
@@ -542,6 +1038,7 @@ const useStyles = createThemedStyles(theme => StyleSheet.create({
     backgroundColor: theme.colors.dangerSoft,
   },
   card: {
+    minWidth: 0,
     padding: spacing.md,
     borderWidth: 1,
     borderColor: theme.colors.line,
@@ -549,9 +1046,23 @@ const useStyles = createThemedStyles(theme => StyleSheet.create({
     backgroundColor: theme.colors.surface,
     minHeight: layout.touchTarget,
   },
+  cardEdit: {
+    width: 28,
+    height: 28,
+    borderRadius: radius.md,
+    alignItems: "center",
+    justifyContent: "center",
+    flexShrink: 0,
+  },
   cardText: { gap: spacing.xs },
   cardTitleRow: { flexDirection: "row", alignItems: "center", gap: spacing.sm },
-  cardTitle: { flex: 1, minWidth: 0, color: theme.colors.ink, fontSize: theme.font(15), fontWeight: "600" },
+  cardTitle: {
+    flexShrink: 1,
+    minWidth: 0,
+    color: theme.colors.ink,
+    fontSize: theme.font(15),
+    fontWeight: "600",
+  },
   badge: { color: theme.colors.accent, fontSize: theme.font(11), fontWeight: "600" },
   badgeWarn: { color: theme.colors.warning, fontSize: theme.font(11), fontWeight: "600" },
   frameArea: { flex: 1, minHeight: 0 },
@@ -578,6 +1089,126 @@ const useStyles = createThemedStyles(theme => StyleSheet.create({
     backgroundColor: theme.colors.surface,
   },
   webview: { flex: 1, backgroundColor: theme.colors.surface },
+  activeButton: { backgroundColor: theme.colors.accentSoft },
+  smallIconButton: {
+    width: 32,
+    height: 32,
+    borderRadius: radius.md,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  modifyPanel: {
+    position: "absolute",
+    left: spacing.sm,
+    right: spacing.sm,
+    bottom: spacing.sm,
+    gap: spacing.sm,
+    padding: spacing.md,
+    borderWidth: 1,
+    borderColor: theme.colors.line,
+    borderRadius: radius.lg,
+    backgroundColor: theme.colors.surface,
+    shadowColor: "#000",
+    shadowOpacity: 0.2,
+    shadowRadius: 12,
+    shadowOffset: { width: 0, height: 4 },
+    elevation: 6,
+  },
+  modifyDragHandleRow: { alignItems: "center", marginTop: -spacing.xs, marginBottom: -spacing.xs },
+  modifyDragHandle: {
+    width: 36,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: theme.colors.line,
+  },
+  modifyHead: { flexDirection: "row", alignItems: "flex-start", gap: spacing.sm },
+  modifyHint: {
+    flex: 1,
+    minWidth: 0,
+    color: theme.colors.inkMuted,
+    fontSize: theme.font(11),
+    lineHeight: theme.leading(16),
+  },
+  annotationList: { maxHeight: 96 },
+  annotationRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: spacing.sm,
+    paddingVertical: spacing.xs,
+    paddingHorizontal: spacing.sm,
+    borderWidth: 1,
+    borderColor: theme.colors.lineSoft,
+    borderRadius: radius.md,
+    backgroundColor: theme.colors.surfaceSubtle,
+    marginBottom: spacing.xs,
+  },
+  annotationText: { flex: 1, minWidth: 0 },
+  annotationSelector: {
+    color: theme.colors.inkSoft,
+    fontSize: theme.font(11),
+    fontWeight: "600",
+  },
+  annotationComment: { color: theme.colors.inkMuted, fontSize: theme.font(12) },
+  attachmentRow: { gap: spacing.sm },
+  attachmentThumb: {
+    width: 48,
+    height: 48,
+    borderRadius: radius.md,
+    overflow: "hidden",
+    borderWidth: 1,
+    borderColor: theme.colors.lineSoft,
+    backgroundColor: theme.colors.surfaceSubtle,
+  },
+  attachmentImage: { width: "100%", height: "100%" },
+  attachmentRemove: {
+    position: "absolute",
+    top: 2,
+    right: 2,
+    width: 18,
+    height: 18,
+    borderRadius: 9,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: "rgba(0, 0, 0, 0.65)",
+  },
+  modifyInput: {
+    minHeight: 44,
+    maxHeight: 100,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: spacing.xs,
+    borderWidth: 1,
+    borderColor: theme.colors.line,
+    borderRadius: radius.md,
+    color: theme.colors.ink,
+    fontSize: theme.font(13),
+    textAlignVertical: "top",
+  },
+  modifyActions: { flexDirection: "row", alignItems: "center", gap: spacing.sm },
+  attachButton: {
+    width: layout.touchTarget,
+    height: layout.touchTarget,
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: radius.md,
+  },
+  modifySend: { flex: 1, minWidth: 0 },
+  modifyError: { color: theme.colors.danger, fontSize: theme.font(12) },
+  dialogTitle: { color: theme.colors.inkStrong, fontSize: theme.font(20), fontWeight: "700" },
+  dialogField: { gap: spacing.xs },
+  dialogLabel: { color: theme.colors.inkSoft, fontSize: theme.font(13), fontWeight: "600" },
+  dialogInput: {
+    minHeight: 48,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
+    borderWidth: 1,
+    borderColor: theme.colors.line,
+    borderRadius: radius.md,
+    color: theme.colors.ink,
+    fontSize: theme.font(15),
+  },
+  dialogDescription: { minHeight: 84, textAlignVertical: "top" },
+  dialogActions: { flexDirection: "row", gap: spacing.md },
+  dialogAction: { flex: 1, minWidth: 0 },
   center: {
     flex: 1,
     alignItems: "center",

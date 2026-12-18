@@ -698,7 +698,12 @@ mod bridge_tests {
                 "git_graph_v1",
                 // Apps over the remote command lane: list, open a bundle, proxy
                 // its loopback API calls.
-                "apps_v1"
+                "apps_v1",
+                // And edit them: rename/describe and prepare a modification
+                // conversation in the app workspace.
+                "apps_edit_v1",
+                // And manage the list: pin/unpin, reorder and delete apps.
+                "apps_manage_v1"
             ]
         );
         assert!(bridge.handshake.active_flag().load(Ordering::Acquire));
@@ -3407,6 +3412,64 @@ mod bridge_tests {
             .as_str()
             .unwrap()
             .contains("does not belong"));
+
+        bridge.stop().await;
+    }
+
+    /// The desktop's `runs` table only knows the runs it prompted. A prompt
+    /// queued in the Agent and settled by a restart before it began — or a run
+    /// started from the TUI/CLI — lives only in the Agent's session journal,
+    /// which is also where the phone's Continue button reads its run id. The
+    /// source guard must accept it there instead of calling it missing.
+    #[tokio::test]
+    async fn continue_run_accepts_a_source_run_known_only_to_the_agent_journal() {
+        let _lock = mock_agent_lock();
+        let (_home, bridge) = active_bridge("cmd-continue-agent-journal").await;
+        let agent = ensure_mock_agent();
+        let session = unique("sess");
+        let other = unique("sess-other");
+        crate::store::create_thread(crate::store::CreateThreadInput {
+            mode: "chat".to_string(),
+            title: Some("Queued continuation".to_string()),
+            workspace_id: None,
+            workspace_path: None,
+            workspace_name: None,
+            agent_session_id: Some(session.clone()),
+        })
+        .unwrap();
+        agent.set_session_entries(
+            &session,
+            json!({ "entries": [
+                { "id": "queued-user", "role": "user", "runId": "run_queued_restart" },
+            ] }),
+        );
+
+        // Refuse the prompt itself so the ack never looks like a successful
+        // continuation: what this test is about is passing the source guard.
+        agent.script_for("prompt", &session, false, json!(null), "rejected");
+        let accepted = bridge
+            .call(json!({ "id": unique("cmd"), "type": "continue_run", "sessionId": session, "runId": "run_queued_restart" }))
+            .await;
+        assert_eq!(accepted["success"], json!(false), "got: {accepted}");
+        assert!(
+            accepted["error"].as_str().unwrap().contains("rejected"),
+            "an Agent-journal run must pass the source guard: {accepted}"
+        );
+        assert!(agent.served("prompt", &session));
+
+        // Still an identity check: a session whose journal does not name the
+        // run is refused as before.
+        let foreign = bridge
+            .call(json!({ "id": unique("cmd"), "type": "continue_run", "sessionId": other, "runId": "run_queued_restart" }))
+            .await;
+        assert_eq!(foreign["success"], json!(false));
+        assert!(
+            foreign["error"]
+                .as_str()
+                .unwrap()
+                .contains("no longer exists"),
+            "{foreign}"
+        );
 
         bridge.stop().await;
     }

@@ -106,6 +106,74 @@ pub(super) async fn execute(cmd: &IncomingCmd, sink: &dyn ReplySink) {
                 Err(error) => reply(sink, false, Value::Null, Some(&error.to_string())).await,
             }
         }
+        "update_app_meta" => {
+            let parsed = match parse_app_meta(cmd) {
+                Ok(parsed) => parsed,
+                Err(error) => {
+                    reply(sink, false, Value::Null, Some(&error)).await;
+                    return;
+                }
+            };
+            let id = cmd.app_id.clone();
+            let result = crate::runtime::run_blocking(move || {
+                crate::apps::update_meta(&id, &parsed.title, parsed.description.as_deref())
+                    .and_then(|manifest| {
+                        serde_json::to_value(manifest).map_err(|error| error.to_string())
+                    })
+            })
+            .await;
+            match result {
+                Ok(Ok(data)) => reply(sink, true, data, None).await,
+                Ok(Err(error)) => reply(sink, false, Value::Null, Some(&error)).await,
+                Err(error) => reply(sink, false, Value::Null, Some(&error.to_string())).await,
+            }
+        }
+        "prepare_app_modify" => {
+            let id = cmd.app_id.clone();
+            let result = crate::apps::modify_target(&id).await;
+            match result {
+                Ok(target) => match serde_json::to_value(target) {
+                    Ok(data) => reply(sink, true, data, None).await,
+                    Err(error) => reply(sink, false, Value::Null, Some(&error.to_string())).await,
+                },
+                Err(error) => reply(sink, false, Value::Null, Some(&error)).await,
+            }
+        }
+        "set_app_pinned" => {
+            let id = cmd.app_id.clone();
+            let pinned = cmd.app_pinned;
+            let result =
+                crate::runtime::run_blocking(move || crate::apps::set_pinned(&id, pinned)).await;
+            match result {
+                Ok(Ok(())) => reply(sink, true, Value::Null, None).await,
+                Ok(Err(error)) => reply(sink, false, Value::Null, Some(&error)).await,
+                Err(error) => reply(sink, false, Value::Null, Some(&error.to_string())).await,
+            }
+        }
+        "move_app" => {
+            let id = cmd.app_id.clone();
+            let pinned = cmd.app_pinned;
+            let index = cmd.app_index as usize;
+            let result =
+                crate::runtime::run_blocking(move || crate::apps::move_app(&id, pinned, index))
+                    .await;
+            match result {
+                Ok(Ok(())) => reply(sink, true, Value::Null, None).await,
+                Ok(Err(error)) => reply(sink, false, Value::Null, Some(&error)).await,
+                Err(error) => reply(sink, false, Value::Null, Some(&error.to_string())).await,
+            }
+        }
+        "delete_app" => {
+            let id = cmd.app_id.clone();
+            let result = crate::apps::remove(&id).await;
+            match result {
+                Ok(report) => match serde_json::to_value(report) {
+                    Ok(data) => reply(sink, true, data, None).await,
+                    Err(error) => reply(sink, false, Value::Null, Some(&error.to_string())).await,
+                },
+                Err(error) => reply(sink, false, Value::Null, Some(&error)).await,
+            }
+        }
         other => {
             reply(
                 sink,
@@ -116,6 +184,31 @@ pub(super) async fn execute(cmd: &IncomingCmd, sink: &dyn ReplySink) {
             .await
         }
     }
+}
+
+struct ParsedAppMeta {
+    title: String,
+    description: Option<String>,
+}
+
+fn parse_app_meta(cmd: &IncomingCmd) -> Result<ParsedAppMeta, String> {
+    let meta = cmd
+        .app_meta
+        .as_object()
+        .ok_or_else(|| "appMeta must be an object".to_string())?;
+    let title = meta
+        .get("title")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|title| !title.is_empty())
+        .ok_or_else(|| "appMeta.title is required".to_string())?
+        .to_string();
+    let description = match meta.get("description") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(text)) => Some(text.clone()),
+        Some(_) => return Err("appMeta.description must be a string".to_string()),
+    };
+    Ok(ParsedAppMeta { title, description })
 }
 
 struct ParsedHttpRequest {
@@ -235,6 +328,121 @@ mod tests {
         let (success, _data, error) = sink.last();
         assert!(!success);
         assert!(error.unwrap_or_default().contains("futureos-missing-app"));
+    }
+
+    #[test]
+    fn an_app_meta_patch_parses_its_title_and_description() {
+        let cmd = IncomingCmd {
+            cmd_type: "update_app_meta".into(),
+            app_meta: json!({"title": "  Watchlist  ", "description": "Stocks"}),
+            ..Default::default()
+        };
+        let parsed = parse_app_meta(&cmd).expect("parses");
+        assert_eq!(parsed.title, "Watchlist");
+        assert_eq!(parsed.description.as_deref(), Some("Stocks"));
+
+        let no_description = IncomingCmd {
+            app_meta: json!({"title": "Watchlist"}),
+            ..Default::default()
+        };
+        assert_eq!(
+            parse_app_meta(&no_description).expect("parses").description,
+            None
+        );
+        assert!(parse_app_meta(&command("update_app_meta")).is_err());
+        assert!(parse_app_meta(&IncomingCmd {
+            app_meta: json!({"title": "", "description": "x"}),
+            ..Default::default()
+        })
+        .is_err());
+        assert!(parse_app_meta(&IncomingCmd {
+            app_meta: json!({"title": "ok", "description": 4}),
+            ..Default::default()
+        })
+        .is_err());
+    }
+
+    #[tokio::test]
+    async fn update_app_meta_writes_the_manifest() {
+        let _home = HomeGuard::new("business-apps-update-meta");
+        crate::apps::create("demo-app", "Demo", Some("Old description")).expect("create app");
+        let mut cmd = command("update_app_meta");
+        cmd.app_id = "demo-app".into();
+        cmd.app_meta = json!({"title": "New name", "description": "New description"});
+        let sink = RecordingSink::default();
+        execute(&cmd, &sink).await;
+        let (success, _data, error) = sink.last();
+        assert!(success, "update failed: {error:?}");
+
+        let manifest = crate::apps::manifest::load(&crate::apps::manifest::root(), "demo-app")
+            .expect("reload manifest");
+        assert_eq!(manifest.title, "New name");
+        assert_eq!(manifest.description.as_deref(), Some("New description"));
+    }
+
+    #[tokio::test]
+    async fn prepare_app_modify_returns_the_app_workspace() {
+        let _home = HomeGuard::new("business-apps-prepare-modify");
+        crate::remote::test_support::init_store();
+        crate::apps::create("demo-app", "Demo", None).expect("create app");
+        let mut cmd = command("prepare_app_modify");
+        cmd.app_id = "demo-app".into();
+        let sink = RecordingSink::default();
+        execute(&cmd, &sink).await;
+        let (success, data, error) = sink.last();
+        assert!(success, "prepare failed: {error:?}");
+        assert_eq!(data["workspace"]["name"], json!("Demo"));
+        assert!(data["sessionId"].is_null());
+    }
+
+    #[tokio::test]
+    async fn set_app_pinned_and_move_app_update_the_app_list_state() {
+        let _home = HomeGuard::new("business-apps-manage-list");
+        crate::apps::create("first", "First", None).expect("create first app");
+        crate::apps::create("second", "Second", None).expect("create second app");
+
+        let mut pin = command("set_app_pinned");
+        pin.app_id = "second".into();
+        pin.app_pinned = true;
+        let sink = RecordingSink::default();
+        execute(&pin, &sink).await;
+        let (success, _data, error) = sink.last();
+        assert!(success, "pin failed: {error:?}");
+
+        let root = crate::apps::manifest::root();
+        let state = crate::apps::state::read(&root);
+        assert_eq!(state.pinned, vec!["second".to_string()]);
+
+        let mut move_cmd = command("move_app");
+        move_cmd.app_id = "first".into();
+        move_cmd.app_pinned = false;
+        move_cmd.app_index = 0;
+        let sink = RecordingSink::default();
+        execute(&move_cmd, &sink).await;
+        let (success, _data, error) = sink.last();
+        assert!(success, "move failed: {error:?}");
+
+        let state = crate::apps::state::read(&root);
+        assert_eq!(state.order, vec!["first".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn delete_app_removes_the_app_directory() {
+        let _home = HomeGuard::new("business-apps-delete");
+        crate::remote::test_support::init_store();
+        crate::apps::create("demo-app", "Demo", None).expect("create app");
+        let root = crate::apps::manifest::root();
+        let dir = crate::apps::manifest::app_dir(&root, "demo-app");
+        assert!(dir.is_dir());
+
+        let mut delete = command("delete_app");
+        delete.app_id = "demo-app".into();
+        let sink = RecordingSink::default();
+        execute(&delete, &sink).await;
+        let (success, data, error) = sink.last();
+        assert!(success, "delete failed: {error:?}");
+        assert_eq!(data["id"], json!("demo-app"));
+        assert!(!dir.exists());
     }
 
     #[tokio::test]

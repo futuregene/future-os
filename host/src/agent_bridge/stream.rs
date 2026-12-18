@@ -281,7 +281,14 @@ pub(super) async fn collect_agent_response(
             // for its next run-scoped event. In particular, changing model or
             // thinking level applies to the session's next LLM request without
             // interrupting the response already streaming.
-            if event.run_id.is_empty() && event.session_idx >= 0 {
+            //
+            // A frame with no run id is session- or transport-scoped: a
+            // settings broadcast carries its own `session_idx`, a keepalive
+            // `ping` carries `-1` because it is not journaled, and any other
+            // unrecorded session frame does the same. None of them can name the
+            // run this collector waits on (its id is non-empty), so only a
+            // frame that carries a run id can belong to another run.
+            if event.run_id.is_empty() {
                 continue;
             }
 
@@ -890,6 +897,67 @@ mod tests {
         let response = collect_agent_response(None, "run-1", "sess-1", "thread-1")
             .await
             .expect("session settings must not interrupt the active run");
+
+        assert_eq!(response.content, "before after");
+        assert!(response.complete);
+    }
+
+    #[tokio::test]
+    async fn collect_ignores_session_stream_heartbeat_pings() {
+        let mock = mock_agent();
+        let ping = future_rpc::proto::StreamEvent {
+            r#type: "ping".to_string(),
+            data: r#"{"type":"ping"}"#.to_string(),
+            run_id: String::new(),
+            idx: 0,
+            session_idx: -1,
+            ..Default::default()
+        };
+        mock.push_stream(StreamScript::Events(
+            vec![
+                stream_event("run-1", 0, "text_chunk", r#"{"text":"before"}"#),
+                ping,
+                stream_event("run-1", 1, "text_chunk", r#"{"text":" after"}"#),
+                stream_event("run-1", 2, "agent_end", r#"{"reason":"complete"}"#),
+            ],
+            None,
+        ));
+
+        let response = collect_agent_response(None, "run-1", "sess-1", "thread-1")
+            .await
+            .expect("heartbeat ping must not interrupt the active run");
+
+        assert_eq!(response.content, "before after");
+        assert!(response.complete);
+    }
+
+    /// A frame without a run id is not this run's frame, whatever its type or
+    /// `session_idx`: an unjournaled session frame (`session_idx == -1`) must
+    /// not be mistaken for an event of some other run and fail the collector.
+    #[tokio::test]
+    async fn collect_ignores_unnamed_session_stream_frames() {
+        let mock = mock_agent();
+        let unnamed = future_rpc::proto::StreamEvent {
+            r#type: "model_changed".to_string(),
+            data: r#"{"type":"model_changed"}"#.to_string(),
+            run_id: String::new(),
+            idx: -1,
+            session_idx: -1,
+            ..Default::default()
+        };
+        mock.push_stream(StreamScript::Events(
+            vec![
+                stream_event("run-1", 0, "text_chunk", r#"{"text":"before"}"#),
+                unnamed,
+                stream_event("run-1", 1, "text_chunk", r#"{"text":" after"}"#),
+                stream_event("run-1", 2, "agent_end", r#"{"reason":"complete"}"#),
+            ],
+            None,
+        ));
+
+        let response = collect_agent_response(None, "run-1", "sess-1", "thread-1")
+            .await
+            .expect("a frame without a run id must not fail the run-id check");
 
         assert_eq!(response.content, "before after");
         assert!(response.complete);

@@ -42,3 +42,23 @@ export interface RemoteAppHttpResponse {
   /** Base64url-encoded response body. */
   body: string;
 }
+
+/** Fields the remote edit form writes to `app.json` (`apps_edit_v1`). */
+export interface RemoteAppMetaInput {
+  title: string;
+  description?: string;
+}
+
+/** Where a remote in-app modification should be sent, resolved by the host. */
+export interface RemoteAppModifyTarget {
+  workspace: {
+    id: string;
+    name: string;
+    path: string;
+    description?: string | null;
+    pinned?: boolean;
+    archived?: boolean;
+  };
+  sessionId?: string | null;
+  threadId?: string | null;
+}

@@ -1380,6 +1380,7 @@ function remoteBridgeScript(appId: string, token: string, theme: string): string
     if (value) {
       document.documentElement.setAttribute("data-theme", value);
       theme = value;
+      if (annotateShadowHost) annotateShadowHost.className = value === "dark" ? "theme-dark" : "";
       if (window.futureApp) window.futureApp.theme = value;
     }
     try { window.dispatchEvent(new CustomEvent("futureapp:themechange", { detail: { theme: value } })); } catch (error) {}
@@ -1396,6 +1397,266 @@ function remoteBridgeScript(appId: string, token: string, theme: string): string
       if (window.futureApp) window.futureApp.token = token;
     }
   }
+  var annotateOn = false;
+  var annotatePopoverOpen = false;
+  var annotateLabels = {};
+  var annotatePickTarget = null;
+  var annotateShadowHost = null;
+  var annotateShadow = null;
+  var annotatePickBox = null;
+  var annotateTag = null;
+  var annotatePopover = null;
+  var annotatePopInput = null;
+  var annotatePopSubmit = null;
+  var annotatePopCancel = null;
+  var annotatePopSelector = null;
+  var annotatePaletteVars = {
+    surface: "--fp-surface", surfaceSubtle: "--fp-surface-subtle", ink: "--fp-ink",
+    inkMuted: "--fp-ink-muted", line: "--fp-line", accent: "--fp-accent",
+    accentFill: "--fp-accent-fill", accentFillHover: "--fp-accent-fill-hover",
+    accentFillDisabled: "--fp-accent-fill-disabled", focus: "--fp-focus", warning: "--fp-warning",
+    shadowDialog: "--fp-shadow-dialog", font: "--fp-font"
+  };
+  function annotateApplyPalette(palette) {
+    if (!annotateShadowHost || !palette || typeof palette !== "object") return;
+    for (var key in annotatePaletteVars) {
+      if (!Object.prototype.hasOwnProperty.call(annotatePaletteVars, key)) continue;
+      var value = palette[key];
+      if (typeof value === "string" && value.trim())
+        annotateShadowHost.style.setProperty(annotatePaletteVars[key], value.trim());
+    }
+  }
+  function ensureAnnotateNodes() {
+    if (annotateShadowHost) return;
+    annotateShadowHost = document.createElement("div");
+    annotateShadowHost.setAttribute("data-future-app-overlay", "root");
+    annotateShadowHost.style.cssText = "position:fixed;inset:0;z-index:2147483647;pointer-events:none;";
+    if (theme === "dark") annotateShadowHost.className = "theme-dark";
+    annotateShadow = annotateShadowHost.attachShadow({ mode: "open" });
+    var style = document.createElement("style");
+    style.textContent = [
+      ":host { all: initial; --fp-surface: #ffffff; --fp-surface-subtle: #f1f4f8; --fp-ink: #172033; --fp-ink-muted: #818c9f; --fp-line: #d9dee7; --fp-accent: #2563eb; --fp-accent-fill: #2563eb; --fp-accent-fill-hover: #1d4ed8; --fp-accent-fill-disabled: #bfdbfe; --fp-focus: #93c5fd; --fp-warning: #b45309; --fp-shadow-dialog: 0 24px 60px rgba(15, 23, 42, 0.18); --fp-font: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; }",
+      ":host(.theme-dark) { --fp-surface: #161b22; --fp-surface-subtle: #1d232c; --fp-ink: #e6ebf2; --fp-ink-muted: #78828f; --fp-line: #2b333d; --fp-accent: #60a5fa; --fp-accent-fill: #2563eb; --fp-accent-fill-hover: #1d4ed8; --fp-accent-fill-disabled: #1e3a5f; --fp-focus: #3b82f6; --fp-warning: #fbbf24; --fp-shadow-dialog: 0 24px 60px rgba(0, 0, 0, 0.55); }",
+      ".box, .tag, .pop { box-sizing: border-box; font-family: var(--fp-font); }",
+      ".box { position: fixed; pointer-events: none; display: none; border-radius: 4px; }",
+      ".pick { border: 2px solid var(--fp-warning); background: color-mix(in srgb, var(--fp-warning) 10%, transparent); z-index: 2; }",
+      ".tag { position: fixed; pointer-events: none; display: none; padding: 2px 6px; border-radius: 4px; background: var(--fp-ink); color: var(--fp-surface); font-size: 11px; line-height: 1.4; white-space: nowrap; max-width: 340px; overflow: hidden; text-overflow: ellipsis; z-index: 3; }",
+      ".pop { position: fixed; display: none; width: 340px; max-width: calc(100vw - 16px); padding: 8px; border-radius: 10px; border: 1px solid var(--fp-line); background: var(--fp-surface); color: var(--fp-ink); box-shadow: var(--fp-shadow-dialog); font-size: 12px; line-height: 1.4; pointer-events: auto; z-index: 4; }",
+      ".sel { font: 10px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--fp-ink-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-bottom: 6px; }",
+      "textarea { display: block; box-sizing: border-box; width: 100%; min-height: 58px; resize: vertical; border: 1px solid var(--fp-line); border-radius: 6px; padding: 6px 8px; font: inherit; color: var(--fp-ink); background: var(--fp-surface); outline: none; }",
+      "textarea::placeholder { color: var(--fp-ink-muted); }",
+      "textarea:focus { border-color: var(--fp-accent); box-shadow: 0 0 0 2px var(--fp-focus); }",
+      ".row { display: flex; justify-content: flex-end; gap: 6px; margin-top: 6px; }",
+      "button { border: 1px solid var(--fp-line); background: var(--fp-surface); color: var(--fp-ink); border-radius: 6px; padding: 3px 10px; font: inherit; cursor: pointer; }",
+      "button.primary { background: var(--fp-accent-fill); border-color: var(--fp-accent-fill); color: #ffffff; }",
+      "button.primary:disabled { opacity: .5; cursor: default; }"
+    ].join("\n");
+    annotateShadow.appendChild(style);
+    annotatePickBox = document.createElement("div");
+    annotatePickBox.className = "box pick";
+    annotateShadow.appendChild(annotatePickBox);
+    annotateTag = document.createElement("div");
+    annotateTag.className = "tag";
+    annotateShadow.appendChild(annotateTag);
+    annotatePopover = document.createElement("div");
+    annotatePopover.className = "pop";
+    var sel = document.createElement("div");
+    sel.className = "sel";
+    annotatePopSelector = sel;
+    annotatePopover.appendChild(sel);
+    annotatePopInput = document.createElement("textarea");
+    annotatePopInput.rows = 3;
+    annotatePopover.appendChild(annotatePopInput);
+    var row = document.createElement("div");
+    row.className = "row";
+    annotatePopCancel = document.createElement("button");
+    annotatePopCancel.type = "button";
+    annotatePopSubmit = document.createElement("button");
+    annotatePopSubmit.type = "button";
+    annotatePopSubmit.className = "primary";
+    row.appendChild(annotatePopCancel);
+    row.appendChild(annotatePopSubmit);
+    annotatePopover.appendChild(row);
+    annotateShadow.appendChild(annotatePopover);
+    annotatePopInput.addEventListener("input", function () {
+      annotatePopSubmit.disabled = !annotatePopInput.value.trim();
+    });
+    annotatePopInput.addEventListener("keydown", function (event) {
+      if (event.key === "Escape" || event.key === "Esc") {
+        event.preventDefault();
+        event.stopPropagation();
+        annotateClosePopover();
+      }
+    });
+    annotatePopSubmit.addEventListener("click", annotateSubmit);
+    annotatePopCancel.addEventListener("click", annotateClosePopover);
+    document.documentElement.appendChild(annotateShadowHost);
+  }
+  function annotateCssEscape(value) {
+    return String(value).replace(/[^a-zA-Z0-9_-]/g, "\\$&");
+  }
+  function annotateSelector(el) {
+    var parts = [];
+    var node = el;
+    var depth = 0;
+    while (node && node.nodeType === 1 && depth < 4 && node !== document.body && node !== document.documentElement) {
+      var piece = node.tagName.toLowerCase();
+      if (node.id) {
+        parts.unshift(piece + "#" + annotateCssEscape(node.id));
+        break;
+      }
+      var classes = (node.getAttribute("class") || "").trim().split(/\s+/).filter(Boolean).slice(0, 3);
+      if (classes.length) piece += "." + classes.map(annotateCssEscape).join(".");
+      var parent = node.parentElement;
+      if (parent) {
+        var sameTag = 0;
+        var index = 0;
+        for (var i = 0; i < parent.children.length; i += 1) {
+          if (parent.children[i].tagName === node.tagName) {
+            sameTag += 1;
+            if (parent.children[i] === node) index = sameTag;
+          }
+        }
+        if (sameTag > 1) piece += ":nth-of-type(" + index + ")";
+      }
+      parts.unshift(piece);
+      node = parent;
+      depth += 1;
+    }
+    return parts.join(" > ") || el.tagName.toLowerCase();
+  }
+  function annotateText(el) {
+    var text = "";
+    try { text = (el.innerText || el.textContent || "").replace(/\s+/g, " ").trim(); } catch (error) {}
+    if (!text) text = el.getAttribute("aria-label") || el.getAttribute("title") || "";
+    return text.slice(0, 80);
+  }
+  function annotatePlaceBox(node, target) {
+    if (!node) return;
+    if (!annotateOn || !target) { node.style.display = "none"; return; }
+    var rect = target.getBoundingClientRect();
+    if (rect.width === 0 && rect.height === 0) { node.style.display = "none"; return; }
+    node.style.display = "block";
+    node.style.left = rect.left + "px";
+    node.style.top = rect.top + "px";
+    node.style.width = rect.width + "px";
+    node.style.height = rect.height + "px";
+  }
+  function annotatePlacePopover() {
+    if (!annotatePopover || !annotatePickTarget) return;
+    var rect = annotatePickTarget.getBoundingClientRect();
+    annotatePopover.style.visibility = "hidden";
+    annotatePopover.style.display = "block";
+    var width = annotatePopover.offsetWidth;
+    var height = annotatePopover.offsetHeight;
+    var left = Math.min(Math.max(8, rect.left), Math.max(8, window.innerWidth - width - 8));
+    var top = rect.bottom + 8;
+    if (top + height > window.innerHeight - 8) top = rect.top - height - 8;
+    if (top < 8) top = 8;
+    annotatePopover.style.left = left + "px";
+    annotatePopover.style.top = top + "px";
+    annotatePopover.style.visibility = "visible";
+    if (annotatePopSelector) annotatePopSelector.textContent = annotateSelector(annotatePickTarget);
+  }
+  function annotateRefresh() {
+    if (!annotateOn) {
+      if (annotatePickBox) annotatePickBox.style.display = "none";
+      if (annotateTag) annotateTag.style.display = "none";
+      if (annotatePopover) annotatePopover.style.display = "none";
+      return;
+    }
+    if (annotatePopoverOpen && annotatePickTarget) {
+      annotatePlaceBox(annotatePickBox, annotatePickTarget);
+      annotatePlacePopover();
+    } else {
+      annotatePlaceBox(annotatePickBox, annotatePickTarget);
+      if (annotatePopover) annotatePopover.style.display = "none";
+    }
+    if (annotateTag && annotatePickTarget) {
+      var rect = annotatePickTarget.getBoundingClientRect();
+      annotateTag.textContent = annotateSelector(annotatePickTarget);
+      annotateTag.style.display = "block";
+      annotateTag.style.left = Math.max(4, rect.left) + "px";
+      annotateTag.style.top = Math.max(4, rect.top - 22) + "px";
+    } else if (annotateTag) {
+      annotateTag.style.display = "none";
+    }
+  }
+  function annotateInOverlay(event) {
+    var path = event.composedPath ? event.composedPath() : [];
+    return annotateShadowHost ? path.indexOf(annotateShadowHost) >= 0 || event.target === annotateShadowHost : false;
+  }
+  function annotateOpenPopover(el) {
+    ensureAnnotateNodes();
+    annotatePickTarget = el;
+    annotatePopoverOpen = true;
+    annotatePopInput.value = "";
+    annotatePopSubmit.disabled = true;
+    annotatePopInput.placeholder = annotateLabels.placeholder || "Describe the change for this element";
+    annotatePopSubmit.textContent = annotateLabels.add || "Add";
+    annotatePopCancel.textContent = annotateLabels.cancel || "Cancel";
+    annotateRefresh();
+    try { annotatePopInput.focus(); } catch (error) {}
+  }
+  function annotateClosePopover() {
+    annotatePopoverOpen = false;
+    if (annotatePopover) annotatePopover.style.display = "none";
+    annotatePickTarget = null;
+    if (annotateTag) annotateTag.style.display = "none";
+    if (annotatePickBox) annotatePickBox.style.display = "none";
+  }
+  function annotateSubmit() {
+    if (!annotatePopoverOpen || !annotatePickTarget) return;
+    var comment = (annotatePopInput.value || "").trim();
+    if (!comment) return;
+    postToHost({
+      type: "future-app:comment",
+      selector: annotateSelector(annotatePickTarget),
+      text: annotateText(annotatePickTarget),
+      comment: comment
+    });
+    annotateClosePopover();
+  }
+  function annotateClick(event) {
+    if (!annotateOn) return;
+    if (annotateInOverlay(event)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.stopImmediatePropagation) event.stopImmediatePropagation();
+    var el = event.target;
+    if (!el || el.nodeType !== 1) return;
+    annotateOpenPopover(el);
+  }
+  function annotateKeydown(event) {
+    if (event.key !== "Escape" && event.key !== "Esc") return;
+    if (!annotatePopoverOpen) return;
+    event.preventDefault();
+    event.stopPropagation();
+    annotateClosePopover();
+  }
+  function annotateScroll() {
+    if (annotateOn) annotateRefresh();
+  }
+  function setAnnotate(enabled) {
+    ensureAnnotateNodes();
+    if (annotateOn === enabled) {
+      if (enabled) annotateRefresh();
+      return;
+    }
+    annotateOn = enabled;
+    if (enabled) {
+      document.addEventListener("click", annotateClick, true);
+      document.addEventListener("keydown", annotateKeydown, true);
+      window.addEventListener("scroll", annotateScroll, true);
+      window.addEventListener("resize", annotateScroll, true);
+    } else {
+      document.removeEventListener("click", annotateClick, true);
+      document.removeEventListener("keydown", annotateKeydown, true);
+      window.removeEventListener("scroll", annotateScroll, true);
+      window.removeEventListener("resize", annotateScroll, true);
+      annotateClosePopover();
+    }
+  }
   function dispatchMessage(data) {
     if (!data) return;
     if (data.type === "future-remote-app:response") settle(data.requestId, data.response);
@@ -1403,6 +1664,14 @@ function remoteBridgeScript(appId: string, token: string, theme: string): string
     else if (data.type === "future-app:theme" || data.type === "future-remote-app:theme") applyTheme(data.theme);
     else if (data.type === "future-app:visibility") applyVisibility(data.active !== false);
     else if (data.type === "future-app:token") applyToken(data.token);
+    else if (data.type === "future-app:annotate") {
+      ensureAnnotateNodes();
+      annotateApplyPalette(data.palette);
+      if (data.labels && typeof data.labels === "object") annotateLabels = data.labels;
+      setAnnotate(Boolean(data.enabled));
+    } else if (data.type === "future-app:clear-selection") {
+      annotateClosePopover();
+    }
   }
   window.addEventListener("message", function (event) { dispatchMessage(event.data || {}); });
   window.__futureRemoteApp = {
