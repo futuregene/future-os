@@ -89,6 +89,8 @@ pub fn advertised_features(terminal: bool) -> Vec<&'static str> {
         // The host can also edit an app remotely: update its display metadata
         // and prepare the workspace conversation an in-app modification runs in.
         crate::APPS_EDIT_FEATURE,
+        // The paired client can pin, reorder and delete this host's apps.
+        crate::APPS_MANAGE_FEATURE,
     ];
     if terminal {
         features.push(crate::TERMINAL_FEATURE);

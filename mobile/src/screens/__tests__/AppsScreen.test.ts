@@ -153,7 +153,7 @@ beforeEach(() => {
 });
 afterEach(() => act(() => tree.unmount()));
 
-test("auto-selects the only desktop with apps and shows its app list immediately", async () => {
+test("auto-selects the only desktop with apps and keeps empty app-capable desktops selectable", async () => {
   await act(async () => { tree = create(createElement(AppsScreen, { onBack })); });
   await flush();
 
@@ -162,13 +162,13 @@ test("auto-selects the only desktop with apps and shows its app list immediately
   expect(mockScoped.get("d2")!.listApps).toHaveBeenCalledTimes(1);
 
   // The active desktop has apps and is chosen without another tap; the empty
-  // desktop is absent from the dropdown.
+  // desktop that advertises apps is still offered for its empty state.
   expect(button("apps.chooseDesktop: 书房电视")).toBeDefined();
   expect(tree.root.findAll(node => node.props.accessibilityLabel === appHint("Watchlist")).length)
     .toBeGreaterThan(0);
   act(() => button("apps.chooseDesktop: 书房电视").props.onPress());
   expect(deviceMenu().props.actions.map((action: { label: string }) => action.label))
-    .toEqual(["书房电视"]);
+    .toEqual(["书房电视", "公司电脑"]);
 });
 
 test("prefers the active desktop among several with apps, and switches from the dropdown", async () => {
@@ -207,10 +207,29 @@ test("prefers the active desktop among several with apps, and switches from the 
     .toBeGreaterThan(0);
 });
 
-test("shows the empty state when no paired desktop has apps", async () => {
+test("shows the empty state and create action on an app-capable desktop with no apps", async () => {
   mockScoped = new Map([
     ["d1", remoteWithApps([])],
     ["d2", remoteWithApps([])],
+  ]);
+  await act(async () => { tree = create(createElement(AppsScreen, { onBack })); });
+  await flush();
+
+  expect(button("apps.chooseDesktop: 书房电视")).toBeDefined();
+  expect(tree.root.findAllByType(Text).map(node => node.props.children))
+    .toContain("desktopSettings.appsEmpty");
+  expect(button("apps.createApp")).toBeDefined();
+
+  await act(async () => button("apps.createApp").props.onPress());
+  await flush();
+  expect(mockScoped.get("d1")!.newConversationOn).toHaveBeenCalledWith("d1", "chat", "");
+  expect(onBack).toHaveBeenCalledTimes(1);
+});
+
+test("shows the unsupported-device empty state when no paired desktop advertises apps", async () => {
+  mockScoped = new Map([
+    ["d1", remoteWithApps([], [])],
+    ["d2", remoteWithApps([], [])],
   ]);
   await act(async () => { tree = create(createElement(AppsScreen, { onBack })); });
   await flush();

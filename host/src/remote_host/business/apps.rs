@@ -139,6 +139,41 @@ pub(super) async fn execute(cmd: &IncomingCmd, sink: &dyn ReplySink) {
                 Err(error) => reply(sink, false, Value::Null, Some(&error)).await,
             }
         }
+        "set_app_pinned" => {
+            let id = cmd.app_id.clone();
+            let pinned = cmd.app_pinned;
+            let result =
+                crate::runtime::run_blocking(move || crate::apps::set_pinned(&id, pinned)).await;
+            match result {
+                Ok(Ok(())) => reply(sink, true, Value::Null, None).await,
+                Ok(Err(error)) => reply(sink, false, Value::Null, Some(&error)).await,
+                Err(error) => reply(sink, false, Value::Null, Some(&error.to_string())).await,
+            }
+        }
+        "move_app" => {
+            let id = cmd.app_id.clone();
+            let pinned = cmd.app_pinned;
+            let index = cmd.app_index as usize;
+            let result =
+                crate::runtime::run_blocking(move || crate::apps::move_app(&id, pinned, index))
+                    .await;
+            match result {
+                Ok(Ok(())) => reply(sink, true, Value::Null, None).await,
+                Ok(Err(error)) => reply(sink, false, Value::Null, Some(&error)).await,
+                Err(error) => reply(sink, false, Value::Null, Some(&error.to_string())).await,
+            }
+        }
+        "delete_app" => {
+            let id = cmd.app_id.clone();
+            let result = crate::apps::remove(&id).await;
+            match result {
+                Ok(report) => match serde_json::to_value(report) {
+                    Ok(data) => reply(sink, true, data, None).await,
+                    Err(error) => reply(sink, false, Value::Null, Some(&error.to_string())).await,
+                },
+                Err(error) => reply(sink, false, Value::Null, Some(&error)).await,
+            }
+        }
         other => {
             reply(
                 sink,
@@ -358,6 +393,56 @@ mod tests {
         assert!(success, "prepare failed: {error:?}");
         assert_eq!(data["workspace"]["name"], json!("Demo"));
         assert!(data["sessionId"].is_null());
+    }
+
+    #[tokio::test]
+    async fn set_app_pinned_and_move_app_update_the_app_list_state() {
+        let _home = HomeGuard::new("business-apps-manage-list");
+        crate::apps::create("first", "First", None).expect("create first app");
+        crate::apps::create("second", "Second", None).expect("create second app");
+
+        let mut pin = command("set_app_pinned");
+        pin.app_id = "second".into();
+        pin.app_pinned = true;
+        let sink = RecordingSink::default();
+        execute(&pin, &sink).await;
+        let (success, _data, error) = sink.last();
+        assert!(success, "pin failed: {error:?}");
+
+        let root = crate::apps::manifest::root();
+        let state = crate::apps::state::read(&root);
+        assert_eq!(state.pinned, vec!["second".to_string()]);
+
+        let mut move_cmd = command("move_app");
+        move_cmd.app_id = "first".into();
+        move_cmd.app_pinned = false;
+        move_cmd.app_index = 0;
+        let sink = RecordingSink::default();
+        execute(&move_cmd, &sink).await;
+        let (success, _data, error) = sink.last();
+        assert!(success, "move failed: {error:?}");
+
+        let state = crate::apps::state::read(&root);
+        assert_eq!(state.order, vec!["first".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn delete_app_removes_the_app_directory() {
+        let _home = HomeGuard::new("business-apps-delete");
+        crate::remote::test_support::init_store();
+        crate::apps::create("demo-app", "Demo", None).expect("create app");
+        let root = crate::apps::manifest::root();
+        let dir = crate::apps::manifest::app_dir(&root, "demo-app");
+        assert!(dir.is_dir());
+
+        let mut delete = command("delete_app");
+        delete.app_id = "demo-app".into();
+        let sink = RecordingSink::default();
+        execute(&delete, &sink).await;
+        let (success, data, error) = sink.last();
+        assert!(success, "delete failed: {error:?}");
+        assert_eq!(data["id"], json!("demo-app"));
+        assert!(!dir.exists());
     }
 
     #[tokio::test]

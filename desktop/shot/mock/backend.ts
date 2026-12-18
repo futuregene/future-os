@@ -865,7 +865,7 @@ function peerList(): typeof remotePeers {
   const params = new URLSearchParams(window.location.search);
   if (params.has("remoteApps")) {
     return remotePeers.map((peer, index) => index === 0
-      ? { ...peer, features: [...peer.features, "apps_v1"] }
+      ? { ...peer, features: [...peer.features, "apps_v1", "apps_edit_v1", "apps_manage_v1"] }
       : peer);
   }
   if (params.get("peers") !== "held")

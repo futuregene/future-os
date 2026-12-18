@@ -132,6 +132,10 @@ export interface RemoteCommand {
   appRequest?: Record<string, unknown>;
   /** Remote apps: the display fields an `update_app_meta` command writes (`{title, description?}`). */
   appMeta?: Record<string, unknown>;
+  /** Remote apps: the target pinned group for `set_app_pinned` and `move_app`. */
+  appPinned?: boolean;
+  /** Remote apps: the insertion index inside the target group for `move_app`. */
+  appIndex?: number;
 }
 
 export interface UploadReference {
