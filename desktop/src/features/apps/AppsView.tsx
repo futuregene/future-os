@@ -871,6 +871,81 @@ function AppsViewInner({
     guideActive: listGuideOpen,
   };
 
+  const listHeader = (
+    <header className="flex h-14 shrink-0 items-center gap-3 border-b border-line-soft px-4">
+      {!leftPanelExpanded
+        ? (
+            <Button aria-label={t("showSidebar")} size="xs" variant="ghost" onClick={onToggleLeftPanel}>
+              <ChevronLeft className="size-4" />
+            </Button>
+          )
+        : null}
+      <h1 className="text-sm font-semibold text-ink">{t("title")}</h1>
+      {capablePeers.length > 0
+        ? (
+            <label className="flex items-center gap-1.5 text-xs text-ink-muted">
+              <Monitor className="size-3.5 shrink-0" />
+              <span className="sr-only">{t("desktopSwitcher.label")}</span>
+              <select
+                aria-label={t("desktopSwitcher.label")}
+                className="h-8 max-w-48 rounded-md border border-line-soft bg-surface px-2 text-xs text-ink outline-none focus:border-focus focus:ring-2 focus:ring-focus"
+                data-testid="apps-desktop-switcher"
+                onChange={event => chooseDesktop(event.target.value)}
+                value={desktopId}
+              >
+                <option value="local">{t("desktopSwitcher.local")}</option>
+                {capablePeers.map(peer => (
+                  <option disabled={!peer.connected} key={peer.desktopId} value={peer.desktopId}>
+                    {`${peer.name || peer.desktopId}${peer.connected ? "" : ` (${t("desktopSwitcher.offline")})`}`}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )
+        : null}
+      <span className="text-xs text-ink-muted">
+        {t("count", { count: remoteTarget ? remoteApps.length : apps.length })}
+      </span>
+      <div className="relative ml-auto w-64">
+        <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-ink-muted" />
+        <TextInput
+          aria-label={t("search")}
+          className="h-8 pl-8"
+          onChange={event => setQuery(event.target.value)}
+          placeholder={t("search")}
+          value={query}
+        />
+      </div>
+      {!remoteTarget
+        ? (
+            <Button
+              aria-label={t("guide.open")}
+              data-testid="apps-guide-open"
+              size="xs"
+              title={t("guide.open")}
+              variant="ghost"
+              onClick={() => setListGuideOpen(true)}
+            >
+              <CircleHelp className="size-3.5" />
+            </Button>
+          )
+        : null}
+      <Button
+        aria-label={t("refresh")}
+        size="xs"
+        variant="ghost"
+        onClick={() => {
+          if (remoteTarget)
+            setRemoteNonce(value => value + 1);
+          else
+            onReload();
+        }}
+      >
+        <RefreshCw className={cn("size-3.5", (remoteTarget ? remoteLoading : loading) && "animate-spin")} />
+      </Button>
+    </header>
+  );
+
   return (
     <section className="flex h-full min-h-0 flex-col bg-surface" ref={viewRef}>
       <div
@@ -910,78 +985,7 @@ function AppsViewInner({
               </div>
             )
           : null}
-        <header className="flex h-14 shrink-0 items-center gap-3 border-b border-line-soft px-4">
-          {!leftPanelExpanded
-            ? (
-                <Button aria-label={t("showSidebar")} size="xs" variant="ghost" onClick={onToggleLeftPanel}>
-                  <ChevronLeft className="size-4" />
-                </Button>
-              )
-            : null}
-          <h1 className="text-sm font-semibold text-ink">{t("title")}</h1>
-          {capablePeers.length > 0
-            ? (
-                <label className="flex items-center gap-1.5 text-xs text-ink-muted">
-                  <Monitor className="size-3.5 shrink-0" />
-                  <span className="sr-only">{t("desktopSwitcher.label")}</span>
-                  <select
-                    aria-label={t("desktopSwitcher.label")}
-                    className="h-8 max-w-48 rounded-md border border-line-soft bg-surface px-2 text-xs text-ink outline-none focus:border-focus focus:ring-2 focus:ring-focus"
-                    data-testid="apps-desktop-switcher"
-                    onChange={event => chooseDesktop(event.target.value)}
-                    value={desktopId}
-                  >
-                    <option value="local">{t("desktopSwitcher.local")}</option>
-                    {capablePeers.map(peer => (
-                      <option disabled={!peer.connected} key={peer.desktopId} value={peer.desktopId}>
-                        {`${peer.name || peer.desktopId}${peer.connected ? "" : ` (${t("desktopSwitcher.offline")})`}`}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              )
-            : null}
-          <span className="text-xs text-ink-muted">
-            {t("count", { count: remoteTarget ? remoteApps.length : apps.length })}
-          </span>
-          <div className="relative ml-auto w-64">
-            <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-ink-muted" />
-            <TextInput
-              aria-label={t("search")}
-              className="h-8 pl-8"
-              onChange={event => setQuery(event.target.value)}
-              placeholder={t("search")}
-              value={query}
-            />
-          </div>
-          {!remoteTarget
-            ? (
-                <Button
-                  aria-label={t("guide.open")}
-                  data-testid="apps-guide-open"
-                  size="xs"
-                  title={t("guide.open")}
-                  variant="ghost"
-                  onClick={() => setListGuideOpen(true)}
-                >
-                  <CircleHelp className="size-3.5" />
-                </Button>
-              )
-            : null}
-          <Button
-            aria-label={t("refresh")}
-            size="xs"
-            variant="ghost"
-            onClick={() => {
-              if (remoteTarget)
-                setRemoteNonce(value => value + 1);
-              else
-                onReload();
-            }}
-          >
-            <RefreshCw className={cn("size-3.5", (remoteTarget ? remoteLoading : loading) && "animate-spin")} />
-          </Button>
-        </header>
+        {listHeader}
 
         <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5" ref={listScrollRef}>
           {error
@@ -1055,80 +1059,83 @@ function AppsViewInner({
                   </div>
                 )
               : (
-                  <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5" data-testid="remote-app-list">
-                    {remoteError
-                      ? (
-                          <div className="mb-4 flex items-start gap-2 rounded-md border border-danger-line bg-danger-soft px-3 py-2 text-xs text-danger">
-                            <TriangleAlert className="mt-0.5 size-3.5 shrink-0" />
-                            <span>{remoteError}</span>
-                          </div>
-                        )
-                      : null}
-                    {remoteApps.length === 0 && !remoteLoading && !remoteError
-                      ? (
-                          <div className="mx-auto max-w-md py-16 text-center">
-                            <p className="text-sm font-medium text-ink">{t("remoteEmpty.title")}</p>
-                            <p className="mt-1 text-xs leading-5 text-ink-muted">{t("remoteEmpty.body", { desktop: remotePeer?.name || remoteTarget })}</p>
-                          </div>
-                        )
-                      : null}
-                    {remoteApps.length > 0 && visibleRemote.length === 0
-                      ? (
-                          <p className="py-10 text-center text-sm text-ink-muted">
-                            {t("noMatches", { query: query.trim() })}
-                          </p>
-                        )
-                      : null}
-                    <div className="flex flex-wrap items-stretch gap-3">
-                      {visibleRemote.map((app) => {
-                        const Icon = APP_ICONS[appIconKey(app.icon)] ?? Puzzle;
-                        const broken = app.status !== "ok";
-                        const draft = app.draft === true;
-                        const selected = selectedRemoteId === app.id;
-                        return (
-                          <button
-                            className={cn(
-                              "group relative flex w-76 shrink-0 flex-col gap-2 rounded-lg border border-line-soft bg-surface p-3 text-left",
-                              "transition-[color,background-color,border-color,box-shadow] duration-150 hover:border-line hover:bg-surface-subtle",
-                              selected && "border-accent ring-2 ring-accent/40",
-                            )}
-                            data-selected={selected ? "true" : undefined}
-                            data-testid="remote-app-card"
-                            key={app.id}
-                            onClick={() => openRemoteApp(app.id)}
-                            type="button"
-                          >
-                            <span className="flex min-w-0 flex-1 items-start gap-2.5">
-                              <span
-                                className={cn(
-                                  "mt-0.5 inline-flex size-8 shrink-0 items-center justify-center rounded-md border border-line-soft bg-surface-subtle text-ink-soft",
-                                  broken && "border-danger-line text-danger",
-                                )}
-                              >
-                                <Icon className="size-4" />
-                              </span>
-                              <span className="min-w-0 flex-1">
-                                <span className="flex items-center gap-1.5">
-                                  <span className="truncate text-sm font-medium text-ink">{app.title}</span>
-                                  {draft
-                                    ? <span className="shrink-0 rounded border border-accent/40 bg-accent-soft px-1 py-px text-[10px] font-medium text-accent">{t("building.badge")}</span>
+                  <div className="flex min-h-0 flex-1 flex-col">
+                    {listHeader}
+                    <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5" data-testid="remote-app-list">
+                      {remoteError
+                        ? (
+                            <div className="mb-4 flex items-start gap-2 rounded-md border border-danger-line bg-danger-soft px-3 py-2 text-xs text-danger">
+                              <TriangleAlert className="mt-0.5 size-3.5 shrink-0" />
+                              <span>{remoteError}</span>
+                            </div>
+                          )
+                        : null}
+                      {remoteApps.length === 0 && !remoteLoading && !remoteError
+                        ? (
+                            <div className="mx-auto max-w-md py-16 text-center">
+                              <p className="text-sm font-medium text-ink">{t("remoteEmpty.title")}</p>
+                              <p className="mt-1 text-xs leading-5 text-ink-muted">{t("remoteEmpty.body", { desktop: remotePeer?.name || remoteTarget })}</p>
+                            </div>
+                          )
+                        : null}
+                      {remoteApps.length > 0 && visibleRemote.length === 0
+                        ? (
+                            <p className="py-10 text-center text-sm text-ink-muted">
+                              {t("noMatches", { query: query.trim() })}
+                            </p>
+                          )
+                        : null}
+                      <div className="flex flex-wrap items-stretch gap-3">
+                        {visibleRemote.map((app) => {
+                          const Icon = APP_ICONS[appIconKey(app.icon)] ?? Puzzle;
+                          const broken = app.status !== "ok";
+                          const draft = app.draft === true;
+                          const selected = selectedRemoteId === app.id;
+                          return (
+                            <button
+                              className={cn(
+                                "group relative flex w-76 shrink-0 flex-col gap-2 rounded-lg border border-line-soft bg-surface p-3 text-left",
+                                "transition-[color,background-color,border-color,box-shadow] duration-150 hover:border-line hover:bg-surface-subtle",
+                                selected && "border-accent ring-2 ring-accent/40",
+                              )}
+                              data-selected={selected ? "true" : undefined}
+                              data-testid="remote-app-card"
+                              key={app.id}
+                              onClick={() => openRemoteApp(app.id)}
+                              type="button"
+                            >
+                              <span className="flex min-w-0 flex-1 items-start gap-2.5">
+                                <span
+                                  className={cn(
+                                    "mt-0.5 inline-flex size-8 shrink-0 items-center justify-center rounded-md border border-line-soft bg-surface-subtle text-ink-soft",
+                                    broken && "border-danger-line text-danger",
+                                  )}
+                                >
+                                  <Icon className="size-4" />
+                                </span>
+                                <span className="min-w-0 flex-1">
+                                  <span className="flex items-center gap-1.5">
+                                    <span className="truncate text-sm font-medium text-ink">{app.title}</span>
+                                    {draft
+                                      ? <span className="shrink-0 rounded border border-accent/40 bg-accent-soft px-1 py-px text-[10px] font-medium text-accent">{t("building.badge")}</span>
+                                      : null}
+                                  </span>
+                                  <span className="mt-0.5 line-clamp-2 block min-h-10 text-xs leading-5 text-ink-muted">
+                                    {app.description || app.id}
+                                  </span>
+                                  {broken && !draft
+                                    ? (
+                                        <span className="mt-1 block truncate text-[11px] text-danger" title={app.error ?? undefined}>
+                                          {t(`state.${app.status}`)}
+                                        </span>
+                                      )
                                     : null}
                                 </span>
-                                <span className="mt-0.5 line-clamp-2 block min-h-10 text-xs leading-5 text-ink-muted">
-                                  {app.description || app.id}
-                                </span>
-                                {broken && !draft
-                                  ? (
-                                      <span className="mt-1 block truncate text-[11px] text-danger" title={app.error ?? undefined}>
-                                        {t(`state.${app.status}`)}
-                                      </span>
-                                    )
-                                  : null}
                               </span>
-                            </span>
-                          </button>
-                        );
-                      })}
+                            </button>
+                          );
+                        })}
+                      </div>
                     </div>
                   </div>
                 )

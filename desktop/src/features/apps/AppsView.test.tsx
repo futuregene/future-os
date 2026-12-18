@@ -1436,3 +1436,43 @@ describe("first-run guides", () => {
     expect(window.localStorage.getItem(APP_MODIFY_GUIDE_KEY)).toBe("1");
   });
 });
+
+it("keeps the header and desktop switcher visible on a remote desktop's app list", async () => {
+  invokeCommand.mockImplementation(async (command) => {
+    if (command === "remote_peer_request")
+      return snapshot(APPS);
+    if (command === "apps_open")
+      return SESSION_URL;
+    return undefined;
+  });
+  view(snapshot(APPS), {
+    remotePeers: [{
+      desktopId: "desktop_studio",
+      pairId: "pair_studio",
+      name: "Studio iMac",
+      icon: "laptop",
+      connected: true,
+      stopped: false,
+      error: null,
+      bridgeInstanceId: "bridge_studio",
+      features: ["apps_v1"],
+      agentAvailable: true,
+    }],
+  });
+  const switcher = container.querySelector<HTMLSelectElement>("[data-testid='apps-desktop-switcher']")!;
+  expect(switcher).not.toBeNull();
+  const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!;
+  await act(async () => {
+    setter.call(switcher, "desktop_studio");
+    switcher.dispatchEvent(new Event("change", { bubbles: true }));
+    await Promise.resolve();
+  });
+  await act(async () => await Promise.resolve());
+
+  const header = [...container.querySelectorAll("header")].find(node => node.closest("[hidden]") === null);
+  expect(header).toBeDefined();
+  const remoteSwitcher = container.querySelector<HTMLSelectElement>("[data-testid='apps-desktop-switcher']")!;
+  expect(remoteSwitcher.value).toBe("desktop_studio");
+  expect(container.querySelector("[data-testid='remote-app-list']")).not.toBeNull();
+  expect(container.querySelectorAll("[data-testid='remote-app-card']").length).toBe(APPS.length);
+});
