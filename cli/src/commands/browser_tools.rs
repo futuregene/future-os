@@ -2817,7 +2817,8 @@ mod tests {
     // ── browser_start ─────────────────────────────────────────────────
 
     /// Serve `GET /json/version` on a FIXED port with a hand-rolled HTTP
-    /// responder (spawn_http only binds ephemeral ports), until the test stops
+    /// responder (spawn_http binds its own listener, not a caller-chosen
+    /// port), until the test stops
     /// it, recording the request line of every connection it answered.
     ///
     /// Two things are deliberate. It records the request line of every connection

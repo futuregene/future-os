@@ -209,17 +209,33 @@ pub async fn wait_for(mut cond: impl FnMut() -> bool) -> bool {
 /// spread by pid so concurrently running test binaries differ) and each
 /// candidate is proved free by binding it first.
 pub fn reserved_port() -> i64 {
+    let mut next = reserved_cursor();
+    free_port_in(&mut next, RESERVED_PORT_BAND)
+}
+
+/// A listener already bound to a port from [`RESERVED_PORT_BAND`].
+///
+/// Unlike [`reserved_port`] + a later bind, the port is held from the moment it
+/// is chosen: no other fixture can take it in between, and — the reason mock
+/// servers use this — the listening port never sits in the OS ephemeral range,
+/// which on Windows is also the pool outbound connections draw their source
+/// ports from. Binding a mock to `:0` therefore puts its port in the same pool
+/// as the client sockets that connect to it; a reserved port is outside it.
+pub fn reserved_listener() -> std::net::TcpListener {
+    let mut next = reserved_cursor();
+    bind_in(&mut next, RESERVED_PORT_BAND)
+}
+
+fn reserved_cursor() -> std::sync::MutexGuard<'static, u16> {
     use std::sync::{Mutex, OnceLock};
     static NEXT: OnceLock<Mutex<u16>> = OnceLock::new();
-    let mut next = NEXT
-        .get_or_init(|| {
-            let span = u32::from(RESERVED_PORT_BAND.1 - RESERVED_PORT_BAND.0);
-            let start = RESERVED_PORT_BAND.0 + (std::process::id() % span) as u16;
-            Mutex::new(start)
-        })
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    free_port_in(&mut next, RESERVED_PORT_BAND)
+    NEXT.get_or_init(|| {
+        let span = u32::from(RESERVED_PORT_BAND.1 - RESERVED_PORT_BAND.0);
+        let start = RESERVED_PORT_BAND.0 + (std::process::id() % span) as u16;
+        Mutex::new(start)
+    })
+    .lock()
+    .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// Walk `band` from `next`, wrapping at its end, and hand back the first port
@@ -227,6 +243,12 @@ pub fn reserved_port() -> i64 {
 /// tested at both edges: a full band is the one case a caller cannot construct
 /// from the real band without holding nine thousand sockets.
 fn free_port_in(next: &mut u16, band: (u16, u16)) -> i64 {
+    let listener = bind_in(next, band);
+    i64::from(listener.local_addr().expect("reserved local_addr").port())
+}
+
+/// Bind the first free port walking `band` from `next`.
+fn bind_in(next: &mut u16, band: (u16, u16)) -> std::net::TcpListener {
     for _ in 0..(band.1 - band.0) {
         let candidate = *next;
         *next = if candidate + 1 >= band.1 {
@@ -235,8 +257,7 @@ fn free_port_in(next: &mut u16, band: (u16, u16)) -> i64 {
             candidate + 1
         };
         if let Ok(listener) = std::net::TcpListener::bind(("127.0.0.1", candidate)) {
-            drop(listener);
-            return i64::from(candidate);
+            return listener;
         }
     }
     panic!("no free port in the reserved band {}..{}", band.0, band.1);
