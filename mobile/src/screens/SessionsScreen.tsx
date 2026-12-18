@@ -96,8 +96,9 @@ function deferPresentation(action: () => void): void {
   setTimeout(action, Platform.OS === "ios" ? 350 : 0);
 }
 
-export function SessionsScreen({ onManageDesktops, active = true }: {
+export function SessionsScreen({ onManageDesktops, onOpenApps = () => {}, active = true }: {
   onManageDesktops(): void;
+  onOpenApps?(): void;
   active?: boolean;
 }) {
   const styles = useStyles();
@@ -1196,6 +1197,7 @@ export function SessionsScreen({ onManageDesktops, active = true }: {
           <SessionListActions
             archivedOpen={archivedOpen}
             canSelect={canSelect}
+            onOpenApps={onOpenApps}
             onSearch={() => listRef.current?.startSearch()}
             onSelect={() => listRef.current?.startSelecting()}
             onToggleArchived={() => setArchivedOpen(open => !open)}

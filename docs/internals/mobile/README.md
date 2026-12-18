@@ -76,8 +76,8 @@ development and distribution maintenance.
   what the reader came for — and a caption is drawn only over rows that exist.
 - The session list's header is two rows: a desktop picker (a chosen machine shows
   its own glyph and name, the name on up to two lines, and the row takes a line
-  of its own at the reader's largest text size), the list-actions menu `⋯`
-  (search, batch selection) and settings; the row under it belongs entirely to
+  of its own at the reader's largest text size), the **More** menu `⋯`
+  (Apps, search, batch selection, archived) and settings; the row under it belongs entirely to
   the page switch (recent / workspaces / conversations). The search field and
   the batch bar still replace that lower row, so the header — machine, tools,
   settings — stays visible while typing or selecting. The connection dot is not
@@ -87,6 +87,11 @@ development and distribution maintenance.
   the machines again. Two controls beside each other meant the header paid two
   touch targets and the reader had to guess which one to tap when something was
   wrong, when both were answers to the same question.
+- **Apps** in the More menu opens a dedicated Apps destination. It probes every
+  paired desktop that advertises `apps_v1`; the device dropdown lists only
+  desktops that actually have apps, prefers the active desktop, and auto-selects
+  the only app-capable desktop so its list opens without an extra tap. An app
+  opens in a WebView showing the bundled remote app page.
 - The workspace picker in the new-conversation dialog can register a directory
   on the connected desktop as a workspace. The user types the host path (the
   phone has no folder picker for the desktop); the directory must already exist,

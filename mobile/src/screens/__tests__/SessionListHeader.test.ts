@@ -93,7 +93,7 @@ jest.mock("react-i18next", () => ({
 jest.mock("lucide-react-native", () => Object.fromEntries(
   [
     "Archive", "ArrowLeft", "Check", "CheckCheck", "ChevronDown", "ChevronLeft", "ChevronRight",
-    "CircleAlert", "Folder", "Layers", "ListChecks", "LogOut", "MessageCircle", "Minus",
+    "CircleAlert", "Folder", "Layers", "LayoutGrid", "ListChecks", "LogOut", "MessageCircle", "Minus",
     "Monitor", "MonitorOff", "MoreHorizontal", "Pencil", "Pin", "Plus", "Search",
     "Settings", "Trash2", "Unplug", "X",
   ].map(name => [name, name]),
@@ -122,6 +122,7 @@ jest.mock("@react-native-async-storage/async-storage", () => ({
 
 let tree: ReactTestRenderer;
 const onManageDesktops = jest.fn();
+const onOpenApps = jest.fn();
 const button = (label: string) => tree.root.findAll(node =>
   node.props.accessibilityLabel === label && typeof node.props.onPress === "function",
 )[0]!;
@@ -133,7 +134,7 @@ const headerMenu = () => tree.root
 beforeEach(async () => {
   jest.clearAllMocks();
   act(() => {
-    tree = create(createElement(SessionsScreen, { onManageDesktops }));
+    tree = create(createElement(SessionsScreen, { onManageDesktops, onOpenApps }));
   });
   // The folds read the store on mount; let it land inside act().
   await act(async () => { await Promise.resolve(); });
@@ -160,6 +161,12 @@ test("the list opens on the recency page", () => {
   // The first question a phone answers is "what was I doing", and that page
   // holds the runs still going above everything else by how recently it moved.
   expect(tree.root.findByType(SessionList).props.tab).toBe("recent");
+});
+
+test("the header's More menu opens the apps destination", () => {
+  openHeaderMenu();
+  pressItem("desktopSettings.apps");
+  expect(onOpenApps).toHaveBeenCalledTimes(1);
 });
 
 test("the header's search item opens the list's search field", () => {
