@@ -171,6 +171,7 @@ libc = "0.2"
 # Gating it on cfg(target_os = "windows") keeps it out of non-Windows graphs
 # entirely while still satisfying the `use windows::...` in lib.rs on Windows.
 [target.'cfg(target_os = "windows")'.dependencies]
+tauri = { version = "2.12.7", features = ["protocol-asset", "test", "tray-icon"], optional = true }
 windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_UI_WindowsAndMessaging",
