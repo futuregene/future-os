@@ -253,6 +253,18 @@ pub enum MouseButton {
     Middle,
 }
 
+/// Held modifier keys plus the window/app target for a pointer gesture.
+///
+/// The modifier click/drag methods take these together with the pointer
+/// coordinates so window-directed and system-input paths share one parameter
+/// shape.
+#[derive(Debug, Clone, Copy)]
+pub struct ModifierGesture<'a> {
+    pub modifiers: &'a [String],
+    pub app: Option<&'a str>,
+    pub window_id: Option<&'a str>,
+}
+
 /// Platform-specific screen and input backend.
 ///
 /// Coordinates passed to the action methods are in the backend's screen
@@ -467,9 +479,7 @@ pub trait Backend {
         _y: f64,
         _button: MouseButton,
         _count: u32,
-        _modifiers: &[String],
-        _app: Option<&str>,
-        _window_id: Option<&str>,
+        _gesture: &ModifierGesture<'_>,
     ) -> Result<bool, HelperError> {
         Ok(false)
     }
@@ -483,16 +493,14 @@ pub trait Backend {
         y: f64,
         button: MouseButton,
         count: u32,
-        modifiers: &[String],
-        app: Option<&str>,
-        window_id: Option<&str>,
+        gesture: &ModifierGesture<'_>,
     ) -> Result<(), HelperError> {
-        for modifier in modifiers {
-            self.send_key_event_window(modifier, true, app, window_id)?;
+        for modifier in gesture.modifiers {
+            self.send_key_event_window(modifier, true, gesture.app, gesture.window_id)?;
         }
         let clicked = self.click(x, y, button, count);
-        for modifier in modifiers.iter().rev() {
-            let _ = self.send_key_event_window(modifier, false, app, window_id);
+        for modifier in gesture.modifiers.iter().rev() {
+            let _ = self.send_key_event_window(modifier, false, gesture.app, gesture.window_id);
         }
         clicked
     }
@@ -503,9 +511,7 @@ pub trait Backend {
         _y1: f64,
         _x2: f64,
         _y2: f64,
-        _modifiers: &[String],
-        _app: Option<&str>,
-        _window_id: Option<&str>,
+        _gesture: &ModifierGesture<'_>,
     ) -> Result<bool, HelperError> {
         Ok(false)
     }
@@ -516,16 +522,14 @@ pub trait Backend {
         y1: f64,
         x2: f64,
         y2: f64,
-        modifiers: &[String],
-        app: Option<&str>,
-        window_id: Option<&str>,
+        gesture: &ModifierGesture<'_>,
     ) -> Result<(), HelperError> {
-        for modifier in modifiers {
-            self.send_key_event_window(modifier, true, app, window_id)?;
+        for modifier in gesture.modifiers {
+            self.send_key_event_window(modifier, true, gesture.app, gesture.window_id)?;
         }
         let dragged = self.drag(x1, y1, x2, y2);
-        for modifier in modifiers.iter().rev() {
-            let _ = self.send_key_event_window(modifier, false, app, window_id);
+        for modifier in gesture.modifiers.iter().rev() {
+            let _ = self.send_key_event_window(modifier, false, gesture.app, gesture.window_id);
         }
         dragged
     }

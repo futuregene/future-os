@@ -1,5 +1,6 @@
 use crate::backend::{
-    ax_tree_header, scaled_dimensions, AxTree, Backend, MouseButton, ScaledCapture, ScreenBounds,
+    ax_tree_header, scaled_dimensions, AxTree, Backend, ModifierGesture, MouseButton,
+    ScaledCapture, ScreenBounds,
 };
 use crate::protocol::{HelperError, HELPER_VERSION, PROTOCOL_VERSION};
 use base64::Engine;
@@ -7,6 +8,7 @@ use image::imageops::{crop_imm, resize, FilterType};
 use image::RgbaImage;
 use jpeg_encoder::{ColorType, Encoder as JpegEncoder};
 use serde_json::{json, Value};
+use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -1392,9 +1394,11 @@ impl<B: Backend> App<B> {
                     y,
                     button,
                     count,
-                    &modifiers,
-                    app.as_deref(),
-                    window_id.as_deref(),
+                    &ModifierGesture {
+                        modifiers: &modifiers,
+                        app: app.as_deref(),
+                        window_id: window_id.as_deref(),
+                    },
                 )?
             };
             if background {
@@ -1417,9 +1421,11 @@ impl<B: Backend> App<B> {
                 y,
                 button,
                 count,
-                &modifiers,
-                app.as_deref(),
-                window_id.as_deref(),
+                &ModifierGesture {
+                    modifiers: &modifiers,
+                    app: app.as_deref(),
+                    window_id: window_id.as_deref(),
+                },
             )?;
         }
         self.record_input_target(req);
@@ -1457,9 +1463,11 @@ impl<B: Backend> App<B> {
                     y1,
                     x2,
                     y2,
-                    &modifiers,
-                    app.as_deref(),
-                    window_id.as_deref(),
+                    &ModifierGesture {
+                        modifiers: &modifiers,
+                        app: app.as_deref(),
+                        window_id: window_id.as_deref(),
+                    },
                 )?
             };
             if background {
@@ -1482,9 +1490,11 @@ impl<B: Backend> App<B> {
                 y1,
                 x2,
                 y2,
-                &modifiers,
-                app.as_deref(),
-                window_id.as_deref(),
+                &ModifierGesture {
+                    modifiers: &modifiers,
+                    app: app.as_deref(),
+                    window_id: window_id.as_deref(),
+                },
             )?;
         }
         self.record_input_target(req);
@@ -1805,7 +1815,7 @@ fn prune_screenshot_dir(dir: &Path) {
     if files.len() <= MAX_SCREENSHOT_FILES {
         return;
     }
-    files.sort_by(|lhs, rhs| rhs.0.cmp(&lhs.0));
+    files.sort_by_key(|(modified, _)| Reverse(*modified));
     for (_, path) in files.into_iter().skip(MAX_SCREENSHOT_FILES) {
         let _ = std::fs::remove_file(path);
     }

@@ -1,7 +1,7 @@
 use crate::backend::dxgi::{self, DxgiCapture, Refresh};
 use crate::backend::{
-    ax_line, scaled_dimensions, AxNode, AxTree, Backend, CapturedFrame, MouseButton, ScaledCapture,
-    ScreenBounds, StatusInfo,
+    ax_line, scaled_dimensions, AxNode, AxTree, Backend, CapturedFrame, ModifierGesture,
+    MouseButton, ScaledCapture, ScreenBounds, StatusInfo,
 };
 use crate::protocol::{HelperError, Permissions};
 use image::RgbaImage;
@@ -1498,13 +1498,11 @@ impl Backend for WindowsBackend {
         _y: f64,
         _button: MouseButton,
         _count: u32,
-        modifiers: &[String],
-        _app: Option<&str>,
-        _window_id: Option<&str>,
+        gesture: &ModifierGesture<'_>,
     ) -> Result<bool, HelperError> {
         // Modifier state is keyboard-global; PostMessage clicks cannot convey
         // WinForms ModifierKeys/Control. Always use the real input path.
-        Ok(modifiers.is_empty() && false)
+        Ok(gesture.modifiers.is_empty() && false)
     }
 
     fn click_system_modifiers_window(
@@ -1513,12 +1511,10 @@ impl Backend for WindowsBackend {
         y: f64,
         button: MouseButton,
         count: u32,
-        modifiers: &[String],
-        _app: Option<&str>,
-        _window_id: Option<&str>,
+        gesture: &ModifierGesture<'_>,
     ) -> Result<(), HelperError> {
-        let mut modifier_vks = Vec::with_capacity(modifiers.len());
-        for modifier in modifiers {
+        let mut modifier_vks = Vec::with_capacity(gesture.modifiers.len());
+        for modifier in gesture.modifiers {
             modifier_vks.push(modifier_vk(modifier).ok_or_else(|| {
                 HelperError::new("bad_request", format!("Unknown modifier: {modifier}"))
             })?);
@@ -1566,12 +1562,10 @@ impl Backend for WindowsBackend {
         y1: f64,
         x2: f64,
         y2: f64,
-        modifiers: &[String],
-        _app: Option<&str>,
-        _window_id: Option<&str>,
+        gesture: &ModifierGesture<'_>,
     ) -> Result<(), HelperError> {
-        let mut modifier_vks = Vec::with_capacity(modifiers.len());
-        for modifier in modifiers {
+        let mut modifier_vks = Vec::with_capacity(gesture.modifiers.len());
+        for modifier in gesture.modifiers {
             modifier_vks.push(modifier_vk(modifier).ok_or_else(|| {
                 HelperError::new("bad_request", format!("Unknown modifier: {modifier}"))
             })?);
