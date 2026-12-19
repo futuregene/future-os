@@ -196,14 +196,20 @@ function TimelineCardView({
       // (`messageToItems` drops it for exactly this reason), so this renderer
       // must not invent one either. The condition is the projection's, restated
       // over an item: nothing visible, no stats, no outcome to report.
+      // A slice paints only if it is more than blank prose; whitespace renders
+      // nothing, so a card carrying only blank slices would still be a lone
+      // footer. A folded-away process row is content too.
+      const drawsVisibleBlock = visibleBlocks.some(block =>
+        block.kind !== "segment" || block.segment.kind !== "text" || block.segment.text.trim().length > 0);
       const drawsNothing =
         item.streaming !== true
         && !dividerOnly
         && !terminationNotice
         && !canRecover
+        && !(hiddenWork && hiddenWork.length > 0)
         && footerStats.length === 0
         && item.text.trim().length === 0
-        && (item.segments?.length ?? 0) === 0;
+        && !drawsVisibleBlock;
       if (drawsNothing) return null;
       return (
         <ImageGalleryContext value={imageGallery}>

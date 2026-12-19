@@ -11,6 +11,8 @@ pub const HELP: &str = r#"future computer-use — screen and mouse/keyboard cont
 
 Usage:
   future computer-use status [--json]       Show gate, helper and permission status
+  future computer-use serve                 Start the helper in the background and wait until ready
+  future computer-use stop                  Ask the running helper to exit
   future computer-use enable                Turn Computer Use on in settings.json
   future computer-use disable               Turn Computer Use off
   future computer-use permissions [--json]  Request OS permissions and show status
@@ -71,13 +73,17 @@ fn print_status(
         status.helper_path
     ));
     out.log(&format!(
-        "Running: {}{}",
+        "Running: {}{}{}",
         if status.running { "yes" } else { "no" },
         if status.helper_version.is_empty() {
             String::new()
         } else {
             format!(" (v{})", status.helper_version)
-        }
+        },
+        status
+            .helper_pid
+            .map(|pid| format!(" pid {pid}"))
+            .unwrap_or_default()
     ));
     out.log(&format!(
         "Permissions: screen recording={}, accessibility={}",
@@ -247,7 +253,65 @@ pub async fn computer_use(
             if !rest.is_empty() {
                 return Err("Usage: future computer-use enable".into());
             }
-            crate::commands::settings::set(&["computerUse.enabled".into(), "true".into()], out)
+            crate::commands::settings::set(&["computerUse.enabled".into(), "true".into()], out)?;
+            // Starting the helper now means the first `computer` tool call does
+            // not pay for a cold helper launch; failures stay advisory because
+            // the agent also launches the helper on demand.
+            let status = future_agent::computer_use::status(true);
+            if status.running {
+                out.log("Helper ready.");
+            } else if let Some(error) = status.error {
+                out.log(&format!(
+                    "Note: the helper did not start yet ({error}). It will be started on first use."
+                ));
+            }
+            Ok(())
+        }
+        Some("serve") => {
+            if !rest.is_empty() {
+                return Err("Usage: future computer-use serve".into());
+            }
+            let status = future_agent::computer_use::status(true);
+            if status.running {
+                out.log(&format!(
+                    "Computer Use helper is running{}{} at {}",
+                    if status.helper_version.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" (v{})", status.helper_version)
+                    },
+                    status
+                        .helper_pid
+                        .map(|pid| format!(" pid {pid}"))
+                        .unwrap_or_default(),
+                    status.socket_path
+                ));
+                Ok(())
+            } else {
+                Err(status
+                    .error
+                    .unwrap_or_else(|| "Computer Use helper did not start".to_string()))
+            }
+        }
+        Some("stop") => {
+            if !rest.is_empty() {
+                return Err("Usage: future computer-use stop".into());
+            }
+            let status = future_agent::computer_use::status(false);
+            if !status.running {
+                out.log("Computer Use helper is not running.");
+                return Ok(());
+            }
+            future_agent::computer_use::call(&serde_json::json!({"command": "shutdown"}))
+                .map_err(|e| e.to_string())?;
+            out.log(&format!(
+                "Stopped Computer Use helper{}.",
+                status
+                    .helper_pid
+                    .map(|pid| format!(" pid {pid}"))
+                    .unwrap_or_default()
+            ));
+            Ok(())
         }
         Some("disable") => {
             if !rest.is_empty() {
