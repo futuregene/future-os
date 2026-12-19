@@ -913,7 +913,10 @@ fn force_exit_process() {
     // Only an explicit Force quit / Exit anyway reaches this fallback. A
     // blocked UI event loop or native cleanup cannot veto process termination.
     #[cfg(not(test))]
-    std::process::exit(0);
+    {
+        crate::process_watchdog::mark_clean_exit();
+        std::process::exit(0);
+    }
 }
 
 fn arm_force_exit() {
@@ -981,12 +984,13 @@ pub(crate) fn request_quit<R: tauri::Runtime>(app: tauri::AppHandle<R>, force: b
                     .buttons(MessageDialogButtons::OkCancelCustom("Exit anyway".into(), "Keep open".into()))
                     .show(move |confirmed| {
                         QUIT_PENDING.store(false, Ordering::Release);
-                        if confirmed { arm_force_exit(); QUIT_CONFIRMED.store(true, Ordering::Release); app.exit(0); }
+                        if confirmed { crate::process_watchdog::mark_clean_exit(); arm_force_exit(); QUIT_CONFIRMED.store(true, Ordering::Release); app.exit(0); }
                     });
                 return;
             }
         }
         QUIT_CONFIRMED.store(true, Ordering::Release);
+        crate::process_watchdog::mark_clean_exit();
         app.exit(0);
     }) {
         QUIT_PENDING.store(false, Ordering::Release);
@@ -997,6 +1001,8 @@ pub(crate) fn request_quit<R: tauri::Runtime>(app: tauri::AppHandle<R>, force: b
 
 pub(crate) fn authorize_exit() {
     QUIT_CONFIRMED.store(true, Ordering::Release);
+    // `app.restart()` re-execs the process itself; leave the supervisor clean.
+    crate::process_watchdog::mark_clean_exit();
 }
 pub(crate) fn exit_authorized() -> bool {
     QUIT_CONFIRMED.load(Ordering::Acquire)

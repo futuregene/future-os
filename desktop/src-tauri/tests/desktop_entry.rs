@@ -1,6 +1,8 @@
 //! Retained Desktop launch/retirement wiring. Actual headless process checks live in CLI.
+use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 fn desktop(home: &Path) -> Command {
     isolated_command(env!("CARGO_BIN_EXE_futureos"), home)
@@ -107,6 +109,37 @@ fn a_launch_without_a_graphical_session_refuses_instead_of_waiting_for_ready() {
     // own wording, so the check has to name the discarded report instead.
     assert!(!log.contains("startup step 'event loop' reached"), "{log}");
     assert!(!log.contains("Agent identity"), "{log}");
+}
+
+/// The hidden supervisor mode is dispatched by the real entry point before any
+/// Desktop state is built, and the clean-exit mark ends it without relaunching.
+#[test]
+fn the_restart_supervisor_helper_exits_on_the_clean_mark() {
+    let home = tempfile::tempdir().unwrap();
+    let mut child = desktop(home.path())
+        .arg("--watchdog-helper")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn the supervisor helper");
+    let mut stdin = child.stdin.take().expect("the helper's stdin pipe");
+    stdin.write_all(b"exit\n").unwrap();
+    drop(stdin);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("the supervisor helper did not exit on the clean mark");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert!(status.success(), "{status:?}");
+    assert!(!home.path().join(".future").exists());
 }
 
 #[cfg(not(feature = "gui"))]

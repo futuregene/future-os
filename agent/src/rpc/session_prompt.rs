@@ -2050,6 +2050,12 @@ impl ServerSession {
             // cannot be produced by a live test runtime.
             let commit_cancelled_by_runtime = session_persistence.take_cancelled_commit();
             let persistence_task = tokio::task::spawn_blocking(move || {
+                // A runtime-cancelled commit never ran (`cancel_next_commit`): write
+                // nothing here, or this detached task races the deferred `agent_end`
+                // below and leaves the journal with a conflicting terminal boundary.
+                if commit_cancelled_by_runtime {
+                    return anyhow::Ok(());
+                }
                 let _child_work = child_work;
                 if is_ephemeral {
                     return anyhow::Ok(());
