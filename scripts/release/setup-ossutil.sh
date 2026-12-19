@@ -47,6 +47,18 @@ fi
 region="$(printf '%s' "${OSS_ENDPOINT:?OSS_ENDPOINT is required}" \
   | sed -E 's#^https?://##; s/^oss-//; s/-internal//; s/\.aliyuncs\.com$//')"
 echo "==> Derived OSS_REGION=$region"
+export OSS_REGION="$region"
 if [ -n "${GITHUB_ENV:-}" ]; then
   echo "OSS_REGION=$region" >>"$GITHUB_ENV"
+fi
+
+# Keep the edition flag in sync when a release tree carries one. New installs
+# read https://dl.future-os.cn/license and treat any non-empty value other
+# than "community" as the commercial edition.
+if [ -f scripts/release/license ] && [ -n "${OSS_BUCKET:-}" ]; then
+  echo "==> Publishing license flag to oss://${OSS_BUCKET}/license"
+  ossutil cp -f scripts/release/license "oss://${OSS_BUCKET}/license" \
+    --content-type "text/plain; charset=utf-8" \
+    --cache-control "no-cache"
+  ossutil stat "oss://${OSS_BUCKET}/license"
 fi
