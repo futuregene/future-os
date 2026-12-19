@@ -133,30 +133,65 @@ pub fn computer_run_code_schema() -> Value {
         "properties": {
             "code": {
                 "type": "string",
-                "description": "JavaScript body executed inside an async function (top-level `await` and `return` are allowed) in a persistent per-session JS context. Top-level const/let/var/function/class bindings, app/window objects and functions survive across calls; an idle context is recycled after 30 minutes without a call; helper element ids still belong to the latest tree, so re-observe before reusing ids. Use the global `cua` facade: tree/screenshot/zoom/click/doubleClick/rightClick/drag/scroll/type/key/wait/invoke/select/setValue/performAction/selectText/listActions/batch/frontmost/call/lastReceipt plus DSH-style getCapabilities/getState/listApps/findApps/getApp/listWindows/getWindow/activate/launchApp/show/paste/mouseMove/toggleMouse/sendKeyEvent/getActionSchema. App and window handles carry methods such as getWindows/getAccessibilityTree/getScreenshot/invoke/setValue/click/typeText/pressKey/activate/show. pressKey accepts (key, modifiers, options). cua.lastReceipt() returns the raw response of the most recent helper call (route, foregroundChanged, heldInput, axUnavailable, path). `inspect(...)` emits text and attaches screenshot objects (max 4 images per call). Timers (setTimeout/setInterval/queueMicrotask), console.*, process.platform/arch/pid/cwd and require(\"fs\"|\"path\"|\"os\") are available; timers may not let one call exceed 30s. No browser DOM."
+                "description": "JavaScript body executed inside an async function (top-level `await` and `return` are allowed) in a persistent per-session JS context. Top-level const/let/var/function/class bindings, app/window objects and functions survive across calls; an idle context is recycled after 30 minutes without a call; helper element ids still belong to the latest tree, so re-observe before reusing ids. Use the global `cua` facade: tree/screenshot/zoom/click/doubleClick/rightClick/drag/scroll/type/key/wait/invoke/select/setValue/performAction/selectText/listActions/batch/frontmost/call/lastReceipt plus DSH-style getCapabilities/getState/listApps/findApps/getApp/listWindows/getWindow/activate/launchApp/show/paste/mouseMove/toggleMouse/sendKeyEvent/getActionSchema. App and window handles carry methods such as getWindows/getAccessibilityTree/getScreenshot/invoke/setValue/click/typeText/pressKey/activate/show. pressKey accepts (key, modifiers, options). cua.lastReceipt() returns the raw response of the most recent helper call (route, foregroundChanged, heldInput, axUnavailable, path). `inspect(...)` emits text and attaches screenshot objects (max 4 images per call). Timers (setTimeout/setInterval/queueMicrotask), console.*, process.platform/arch/pid/cwd and require(\"fs\"|\"path\"|\"os\") are available; timers may not let one call exceed 30s. No browser DOM. When `code` needs literal backslashes or newlines inside strings (Windows paths, `\\n`), write the script with the file tool and pass it as `codeFile` instead of inlining escaped text."
+            },
+            "codeFile": {
+                "type": "string",
+                "description": "Path to a UTF-8 JavaScript file to run instead of `code` (relative paths resolve against the session working directory). Recommended for scripts containing backslashes, quotes or newline escapes, which inline tool arguments can mangle. Provide `code` or `codeFile`, not both."
             }
-        },
-        "required": ["code"]
+        }
     })
 }
 
 fn computer_run_code_handler(args: Value) -> Pin<Box<dyn Future<Output = Result<String>> + Send>> {
     Box::pin(async move {
+        let handler_start = std::time::Instant::now();
         if !computer_use::settings_enabled() {
             return Err(anyhow!("Computer Use is unavailable in this build."));
         }
-        let code = args
-            .get("code")
-            .and_then(Value::as_str)
-            .ok_or_else(|| anyhow!("`code` is required"))?
-            .to_string();
-        if code.trim().is_empty() {
-            return Err(anyhow!("`code` must not be empty"));
-        }
+        tracing::debug!(target: "future_agent::computer_use", elapsed_ms = handler_start.elapsed().as_millis() as u64, "computer_run_code settings checked");
         let program = PROGRAM_SESSION
             .try_with(Clone::clone)
             .unwrap_or_else(|_| Arc::new(ProgramSession::default()));
-        let result = tokio::task::spawn_blocking(move || program.run(&code))
+        let inline = args
+            .get("code")
+            .and_then(Value::as_str)
+            .filter(|code| !code.trim().is_empty());
+        let code_file = args
+            .get("codeFile")
+            .and_then(Value::as_str)
+            .filter(|path| !path.trim().is_empty());
+        let code = if let Some(inline) = inline {
+            inline.to_string()
+        } else if let Some(path) = code_file {
+            let candidate = std::path::PathBuf::from(path);
+            let resolved = if candidate.is_absolute() {
+                candidate
+            } else {
+                let base = program
+                    .cwd()
+                    .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
+                base.join(candidate)
+            };
+            std::fs::read_to_string(&resolved).map_err(|error| {
+                anyhow!(
+                    "could not read computer_run_code `codeFile` {}: {error}",
+                    resolved.display()
+                )
+            })?
+        } else {
+            return Err(anyhow!("`code` or `codeFile` is required"));
+        };
+        if code.trim().is_empty() {
+            return Err(anyhow!("`code` must not be empty"));
+        }
+        tracing::debug!(target: "future_agent::computer_use", elapsed_ms = handler_start.elapsed().as_millis() as u64, code_bytes = code.len(), "computer_run_code dispatching to JS program");
+        let result = tokio::task::spawn_blocking(move || {
+            let run_start = std::time::Instant::now();
+            let outcome = program.run(&code);
+            tracing::debug!(target: "future_agent::computer_use", elapsed_ms = run_start.elapsed().as_millis() as u64, "computer_run_code JS program returned");
+            outcome
+        })
             .await
             .map_err(|error| anyhow!("computer_run_code task failed: {error}"))?
             .map_err(|error| anyhow!("computer_run_code failed: {error}"))?;
@@ -182,8 +217,9 @@ pub fn computer_run_code_tool() -> AgentTool {
             "Use `computer_run_code` when the next steps depend on each other in a loop or condition, or when you need several observations in one turn. Use the ordinary `computer` tool for a single action or a deterministic no-observation chain via action=\"batch\".",
             "The JS context is persistent per session: top-level bindings, functions and app/window objects (`const calc = await cua.getApp(\"Calculator\")`) stay available in later calls. An idle worker is recycled after 30 minutes without a call, so the next call starts with a fresh JS context; write important state to a file if you may resume much later. Element ids belong to the latest helper tree; observe again (`cua.tree`) after the UI changes before reusing an id.",
             "Prefer accessibility text inside scripts: `const tree = await cua.tree({ app: \"...\" });` and inspect filtered lines. Use app/window handles (`getApp`, `getWindows`, `getWindow`) to keep a target and call `getAccessibilityTree`/`invoke`/`setValue`/`typeText` on it; `cua.listWindows`/`getWindow(id)` can capture/act on a specific window. Call `await cua.screenshot()` or `cua.zoom(...)` only when layout/pixels matter, then `inspect(shot)` so the screenshot attaches to the next request (at most 4 images per call). Use `cua.batch([...], { observe: \"auto\"|\"ax\"|\"screenshot\" })` for deterministic sub-chains; action items use the same names as `computer` batch actions.",
-            "Runtime amenities: `setTimeout`/`setInterval`/`clearTimeout`/`clearInterval`/`queueMicrotask`/`setImmediate` + top-level await, `console.log/info/warn/error/debug`, `process.platform/arch/pid/version/cwd()`, and `require(\"fs\"|\"path\"|\"os\")` (readFileSync/writeFileSync/existsSync/readdirSync/mkdirSync; join/basename/dirname/extname/sep; homedir/tmpdir/platform). Timers may not let a call exceed 30s; there is no browser DOM (`window`/`self`/`global` alias globalThis). Use `cua.getCapabilities()`/`cua.getState()` for capability and lock state and `cua.getActionSchema()` for the facade API.",
+            "Runtime amenities: `setTimeout`/`setInterval`/`clearTimeout`/`clearInterval`/`queueMicrotask`/`setImmediate` + top-level await, `console.log/info/warn/error/debug`, `process.platform/arch/pid/version/cwd()`, and `require(\"fs\"|\"path\"|\"os\")` (readFileSync/writeFileSync/existsSync/readdirSync/mkdirSync; join/basename/dirname/extname/sep; homedir/tmpdir/platform). `process.cwd()` and relative `fs` paths resolve against the session working directory. Timers may not let a call exceed 30s; there is no browser DOM (`window`/`self`/`global` alias globalThis). Use `cua.getCapabilities()`/`cua.getState()` for capability and lock state and `cua.getActionSchema()` for the facade API.",
             "Helper errors throw JavaScript Errors (for example `[stale_element]`); catch them to retry or inspect the message, and after an uncaught error re-observe before acting. Verify outcomes from the returned tree/screenshot instead of assuming a successful dispatch completed the change.",
+            "Escaping: when a script needs literal backslashes or newline characters inside strings (Windows paths, `\\n`), either build them with `String.fromCharCode(10)` / `JSON.stringify` or write the JS with the file tool and pass `codeFile` (relative paths resolve against the session cwd) instead of inlining tightly escaped text.",
             "The same permission, disruption-order and app-consent rules apply as the `computer` tool: prefer background accessibility actions, keep the target app frontmost for per-app consent, and stop for passwords, payments, 2FA and system dialogs.",
         ],
     )
@@ -1017,10 +1053,13 @@ mod tests {
     }
 
     #[test]
-    fn run_code_schema_requires_code() {
+    fn run_code_schema_accepts_inline_code_or_a_code_file() {
         let schema = computer_run_code_schema();
-        assert_eq!(schema["required"][0], "code");
         assert_eq!(schema["properties"]["code"]["type"], "string");
+        assert_eq!(schema["properties"]["codeFile"]["type"], "string");
+        // Either parameter satisfies the call; the handler validates that one
+        // of them is present.
+        assert!(schema.get("required").is_none());
     }
 
     fn schema_has_observe() -> bool {

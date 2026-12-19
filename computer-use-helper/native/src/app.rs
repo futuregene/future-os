@@ -983,16 +983,24 @@ impl<B: Backend> App<B> {
 
     fn capabilities_payload(&mut self) -> Result<Value, HelperError> {
         let status = self.backend.status()?;
-        let methods = [
+        let methods: &[&str] = &[
             "activate",
+            "batch",
             "click",
+            "doubleClick",
             "drag",
             "findApps",
+            "frontmost",
+            "getAccessibilityTree",
             "getActionSchema",
             "getApp",
             "getCapabilities",
+            "getScreenshot",
             "getState",
+            "getWindow",
+            "getWindows",
             "invoke",
+            "key",
             "launchApp",
             "listActions",
             "listApps",
@@ -1001,14 +1009,20 @@ impl<B: Backend> App<B> {
             "paste",
             "performAction",
             "pressKey",
+            "rightClick",
             "screenshot",
             "scroll",
+            "select",
             "selectText",
             "sendKeyEvent",
             "setValue",
             "show",
             "toggleMouse",
+            "tree",
+            "type",
             "typeText",
+            "wait",
+            "zoom",
         ];
         let mut payload = json!({
             "ok": true,
@@ -1057,6 +1071,7 @@ impl<B: Backend> App<B> {
             "ok": true,
             "protocol": PROTOCOL_VERSION,
             "version": HELPER_VERSION,
+            "pid": std::process::id(),
             "platform": self.backend.platform(),
             "accessibility": self.backend.ax_available(),
             "permissions": status.permissions,
@@ -2470,6 +2485,40 @@ mod tests {
         let (x, y, _, _) = app.backend.clicks[0];
         // Region (0..100, 0..50) of the 200x100 frame maps to (0..200, 0..100)
         // screen coordinates; the zoomed center is its center.
+        assert_eq!((x, y), (100.0, 50.0));
+    }
+
+    #[test]
+    fn consecutive_zooms_keep_addressing_the_unzoomed_screenshot() {
+        let mut app = App::new(FakeBackend::new());
+        let _ = app.handle_request(&json!({"command": "screenshot", "maxWidth": 200}));
+        let first = app.handle_request(&json!({
+            "command": "zoom", "x": 0, "y": 0, "w": 100, "h": 50, "maxWidth": 400
+        }));
+        assert_eq!(first["ok"], true);
+        // The second region lies outside the first zoomed image but inside the
+        // base screenshot, so it must still resolve against the base frame.
+        let second = app.handle_request(&json!({
+            "command": "zoom", "x": 100, "y": 50, "w": 100, "h": 50, "maxWidth": 400
+        }));
+        assert_eq!(second["ok"], true, "{second}");
+        assert_eq!(second["imageWidth"], 400);
+        assert_eq!(second["imageHeight"], 200);
+
+        let click = app.handle_request(&json!({"command": "click", "x": 200, "y": 100}));
+        assert_eq!(click["ok"], true, "{click}");
+        let (x, y, _, _) = app.backend.clicks[0];
+        assert_eq!((x, y), (300.0, 150.0));
+
+        // A fresh screenshot replaces the base frame again.
+        let fresh = app.handle_request(&json!({"command": "screenshot", "maxWidth": 200}));
+        assert_eq!(fresh["ok"], true);
+        let third = app.handle_request(&json!({
+            "command": "zoom", "x": 0, "y": 0, "w": 100, "h": 50, "maxWidth": 400
+        }));
+        assert_eq!(third["ok"], true, "{third}");
+        let _ = app.handle_request(&json!({"command": "click", "x": 200, "y": 100}));
+        let (x, y, _, _) = app.backend.clicks[1];
         assert_eq!((x, y), (100.0, 50.0));
     }
 

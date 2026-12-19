@@ -491,7 +491,10 @@ impl ServerSession {
             choice_cards: false,
             tools_customized: false,
             custom_tool_names: None,
-            cua_program: Default::default(),
+            cua_program: Arc::new(crate::computer_use::program::ProgramSession::with_cwd(
+                Arc::new(crate::computer_use::call),
+                cwd,
+            )),
             custom_system_prompt: String::new(),
             append_system_prompt: String::new(),
             compaction_in_progress: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -2090,6 +2093,7 @@ impl ServerSession {
     pub fn set_cwd(&mut self, cwd: &str) {
         self.approval_gate.invalidate();
         self.cwd = cwd.to_string();
+        self.cua_program.set_cwd(cwd);
     }
 
     pub fn set_permission_level(&mut self, level: &str) {

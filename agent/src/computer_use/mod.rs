@@ -89,6 +89,9 @@ pub struct ComputerUseHelperStatus {
     pub permissions: ComputerUsePermissions,
     #[serde(default)]
     pub frontmost: Value,
+    /// Helper process id, when the running helper reports it.
+    #[serde(default)]
+    pub pid: Option<u32>,
     #[serde(default)]
     pub error: Option<String>,
 }
@@ -102,6 +105,7 @@ impl Default for ComputerUseHelperStatus {
             platform: String::new(),
             permissions: ComputerUsePermissions::default(),
             frontmost: Value::Null,
+            pid: None,
             error: None,
         }
     }
@@ -122,6 +126,8 @@ pub struct ComputerUseStatus {
     pub running: bool,
     pub permissions: ComputerUsePermissions,
     pub helper_version: String,
+    /// Process id of the running helper, when it reports one.
+    pub helper_pid: Option<u32>,
     pub frontmost: Value,
     pub error: Option<String>,
 }
@@ -480,6 +486,7 @@ pub fn status(launch: bool) -> ComputerUseStatus {
             running: false,
             permissions: ComputerUsePermissions::default(),
             helper_version: String::new(),
+            helper_pid: None,
             frontmost: Value::Null,
             error: Some("Computer Use is unavailable in this build".to_string()),
         };
@@ -498,6 +505,7 @@ pub fn status(launch: bool) -> ComputerUseStatus {
         running: false,
         permissions: ComputerUsePermissions::default(),
         helper_version: String::new(),
+        helper_pid: None,
         frontmost: Value::Null,
         error: None,
     };
@@ -511,6 +519,7 @@ pub fn status(launch: bool) -> ComputerUseStatus {
             if let Ok(parsed) = serde_json::from_value::<ComputerUseHelperStatus>(value.clone()) {
                 status.permissions = parsed.permissions;
                 status.helper_version = parsed.version;
+                status.helper_pid = parsed.pid;
                 status.frontmost = parsed.frontmost;
                 if !parsed.ok {
                     status.error = parsed.error;
