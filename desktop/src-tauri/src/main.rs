@@ -9,6 +9,11 @@ use future_host::console;
 #[cfg(not(test))]
 use futureos_lib::launch::{self, Launch};
 
+/// Record allocation failures (with version/pid/requested layout) before std's
+/// bare abort; see `future_host::crash_log`.
+#[global_allocator]
+static FUTUREOS_ALLOC: future_host::ReportingAlloc = future_host::ReportingAlloc::system();
+
 #[cfg(not(test))]
 fn main() -> std::process::ExitCode {
     // Reuse a launching shell for help and error output (a terminal launch of
@@ -20,6 +25,15 @@ fn main() -> std::process::ExitCode {
         let _ = AttachConsole(ATTACH_PARENT_PROCESS);
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(result) = futureos_lib::dispatch_watchdog_helper(&args) {
+        return match result {
+            Ok(()) => std::process::ExitCode::SUCCESS,
+            Err(error) => {
+                console::eprintln!("{error}");
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
     if let Some(result) = futureos_lib::dispatch_agent_helper(&args) {
         return match result {
             Ok(()) => std::process::ExitCode::SUCCESS,
@@ -57,7 +71,12 @@ fn start_desktop() -> std::process::ExitCode {
     #[cfg(feature = "gui")]
     {
         configure_environment();
-        match futureos_lib::run() {
+        futureos_lib::process_watchdog::enable();
+        let result = futureos_lib::run();
+        // Any return from `run` is an intentional exit (a normal quit or a
+        // reported startup failure), so the supervisor must not relaunch it.
+        futureos_lib::process_watchdog::mark_clean_exit();
+        match result {
             Ok(()) => std::process::ExitCode::SUCCESS,
             Err(error) => {
                 tracing::error!(event = "start_desktop", error = %error,"FutureOS: {error}");
