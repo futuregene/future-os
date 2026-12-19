@@ -77,6 +77,15 @@ pub struct AxNode {
     pub title: Option<String>,
     pub description: Option<String>,
     pub value: Option<String>,
+    /// Stable platform automation id (Windows UI Automation AutomationId).
+    pub automation_id: Option<String>,
+    /// Platform class name (Windows UI Automation ClassName).
+    pub class_name: Option<String>,
+    /// UIA patterns advertised by the control (Display names such as Value,
+    /// Invoke, Toggle, RangeValue, Text).
+    pub patterns: Vec<String>,
+    /// For Value-pattern controls, whether set_value may write the control.
+    pub value_writable: Option<bool>,
     pub focused: bool,
     pub selected: bool,
     pub enabled: bool,
@@ -91,6 +100,10 @@ impl AxNode {
             title: None,
             description: None,
             value: None,
+            automation_id: None,
+            class_name: None,
+            patterns: Vec::new(),
+            value_writable: None,
             focused: false,
             selected: false,
             enabled: true,
@@ -182,6 +195,28 @@ pub fn ax_line(node: &AxNode) -> String {
     }
     if !node.enabled {
         out.push_str(" (disabled)");
+    }
+    if let Some(writable) = node.value_writable {
+        out.push_str(&format!(" valueWritable={writable}"));
+    }
+    if let Some(automation_id) = node
+        .automation_id
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+    {
+        out.push_str(&format!(" automationId=\"{}\"", ax_quote(automation_id)));
+    }
+    if let Some(class_name) = node.class_name.as_deref().filter(|s| !s.trim().is_empty()) {
+        out.push_str(&format!(" class=\"{}\"", ax_quote(class_name)));
+    }
+    if !node.patterns.is_empty() {
+        let patterns = node
+            .patterns
+            .iter()
+            .map(|p| format!("\"{}\"", ax_quote(p)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        out.push_str(&format!(" patterns=[{patterns}]"));
     }
     out
 }
@@ -421,6 +456,78 @@ pub trait Backend {
         _window_id: Option<&str>,
     ) -> Result<bool, HelperError> {
         self.key_directed(combo, app)
+    }
+
+    /// Window-directed click with held modifiers. Backends that can preserve
+    /// modifier state on the directed route override this; the default asks
+    /// the shared layer to use system input for any non-empty modifier list.
+    fn click_directed_modifiers_window(
+        &mut self,
+        _x: f64,
+        _y: f64,
+        _button: MouseButton,
+        _count: u32,
+        _modifiers: &[String],
+        _app: Option<&str>,
+        _window_id: Option<&str>,
+    ) -> Result<bool, HelperError> {
+        Ok(false)
+    }
+
+    /// System-input mouse click with modifiers held for the whole gesture.
+    /// The default brackets `click` with key down/up events through the
+    /// backend's key-event path.
+    fn click_system_modifiers_window(
+        &mut self,
+        x: f64,
+        y: f64,
+        button: MouseButton,
+        count: u32,
+        modifiers: &[String],
+        app: Option<&str>,
+        window_id: Option<&str>,
+    ) -> Result<(), HelperError> {
+        for modifier in modifiers {
+            self.send_key_event_window(modifier, true, app, window_id)?;
+        }
+        let clicked = self.click(x, y, button, count);
+        for modifier in modifiers.iter().rev() {
+            let _ = self.send_key_event_window(modifier, false, app, window_id);
+        }
+        clicked
+    }
+
+    fn drag_directed_modifiers_window(
+        &mut self,
+        _x1: f64,
+        _y1: f64,
+        _x2: f64,
+        _y2: f64,
+        _modifiers: &[String],
+        _app: Option<&str>,
+        _window_id: Option<&str>,
+    ) -> Result<bool, HelperError> {
+        Ok(false)
+    }
+
+    fn drag_system_modifiers_window(
+        &mut self,
+        x1: f64,
+        y1: f64,
+        x2: f64,
+        y2: f64,
+        modifiers: &[String],
+        app: Option<&str>,
+        window_id: Option<&str>,
+    ) -> Result<(), HelperError> {
+        for modifier in modifiers {
+            self.send_key_event_window(modifier, true, app, window_id)?;
+        }
+        let dragged = self.drag(x1, y1, x2, y2);
+        for modifier in modifiers.iter().rev() {
+            let _ = self.send_key_event_window(modifier, false, app, window_id);
+        }
+        dragged
     }
 
     /// Whether this backend implements the accessibility-tree commands.
@@ -677,5 +784,37 @@ pub trait Backend {
     /// receive directed key events without foreground focus.
     fn keyboard_scopes(&self) -> Vec<&'static str> {
         vec!["app"]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ax_line_exposes_windows_identity_state_and_patterns() {
+        let mut node = AxNode::new(2, "checkbox");
+        node.id = Some("14".into());
+        node.title = Some("Enable \"beta\"".into());
+        node.value = Some("false".into());
+        node.value_writable = Some(true);
+        node.automation_id = Some("CheckMe".into());
+        node.class_name = Some("Button".into());
+        node.patterns = vec!["Toggle".into(), "Value".into()];
+        node.focused = true;
+
+        let line = ax_line(&node);
+        assert!(
+            line.starts_with("    [14] checkbox \"Enable \\\"beta\\\"\""),
+            "{line}"
+        );
+        assert!(line.contains(" = \"false\""), "{line}");
+        assert!(line.contains(" (focused) valueWritable=true"), "{line}");
+        assert!(line.contains("automationId=\"CheckMe\""), "{line}");
+        assert!(line.contains("class=\"Button\""), "{line}");
+        assert!(line.contains("patterns=[\"Toggle\", \"Value\"]"), "{line}");
+
+        let bare = AxNode::new(0, "textfield");
+        assert_eq!(ax_line(&bare), "textfield");
     }
 }

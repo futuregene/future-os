@@ -9,6 +9,9 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::mem::{size_of, zeroed};
 use std::os::windows::ffi::OsStringExt;
+use std::os::windows::process::CommandExt;
+use std::process::Command;
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 use windows::core::GUID;
 use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
@@ -40,6 +43,7 @@ use windows::Win32::UI::Shell::IVirtualDesktopManager;
 use windows_sys::Win32::Foundation::{
     CloseHandle, GetLastError, GlobalFree, HANDLE, HWND, POINT, RECT,
 };
+use windows_sys::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
 use windows_sys::Win32::Graphics::Gdi::{
     BitBlt, CopyEnhMetaFileW, CreateCompatibleDC, CreateDIBSection, CreatePalette, DeleteDC,
     DeleteEnhMetaFile, DeleteObject, GetDC, GetObjectW, ReleaseDC, ScreenToClient, SelectObject,
@@ -83,12 +87,12 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, BringWindowToTop, ChildWindowFromPointEx, CopyImage, EnumWindows,
-    GetAncestor, GetForegroundWindow, GetGUIThreadInfo, GetSystemMetrics, GetWindowPlacement,
-    GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
-    IsWindow, IsWindowVisible, PostMessageW, SendMessageTimeoutW, SetCursorPos,
-    SetForegroundWindow, ShowWindow, WindowFromPoint, CWP_FLAGS, CWP_SKIPDISABLED,
-    CWP_SKIPINVISIBLE, CWP_SKIPTRANSPARENT, GA_ROOT, GUITHREADINFO, IMAGE_BITMAP, SMTO_ABORTIFHUNG,
-    SMTO_BLOCK, SM_CXSCREEN, SM_CXVIRTUALSCREEN, SM_CYSCREEN, SM_CYVIRTUALSCREEN,
+    GetAncestor, GetClassNameW, GetForegroundWindow, GetGUIThreadInfo, GetSystemMetrics,
+    GetWindowPlacement, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
+    GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, PostMessageW,
+    SendMessageTimeoutW, SetCursorPos, SetForegroundWindow, ShowWindow, WindowFromPoint, CWP_FLAGS,
+    CWP_SKIPDISABLED, CWP_SKIPINVISIBLE, CWP_SKIPTRANSPARENT, GA_ROOT, GUITHREADINFO, IMAGE_BITMAP,
+    SMTO_ABORTIFHUNG, SMTO_BLOCK, SM_CXSCREEN, SM_CXVIRTUALSCREEN, SM_CYSCREEN, SM_CYVIRTUALSCREEN,
     SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE, SW_SHOWNORMAL,
     WINDOWPLACEMENT, WM_MBUTTONDBLCLK, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_NULL,
 };
@@ -123,6 +127,9 @@ pub struct WindowsBackend {
     action_target_rect: Option<(i32, i32, i32, i32)>,
     uia: Option<IUIAutomation>,
     ax_elements: HashMap<String, WindowsAxTarget>,
+    /// Stable AutomationId strings mapped to actionable positional ids from
+    /// the latest tree, so `invoke("WpfButton")` works across tree refreshes.
+    ax_aliases: HashMap<String, Vec<String>>,
 }
 
 #[derive(Clone)]
@@ -163,6 +170,7 @@ impl WindowsBackend {
             action_target_rect: None,
             uia: None,
             ax_elements: HashMap::new(),
+            ax_aliases: HashMap::new(),
         }
     }
 
@@ -804,43 +812,33 @@ impl Backend for WindowsBackend {
     }
 
     fn frontmost(&mut self) -> Result<Value, HelperError> {
-        let hwnd: HWND = unsafe { GetForegroundWindow() };
-        if hwnd.is_null() {
+        let raw: HWND = unsafe { GetForegroundWindow() };
+        if raw.is_null() {
             return Ok(json!({"app": "", "bundleId": "", "pid": 0}));
         }
-        let mut pid = 0u32;
-        unsafe {
-            GetWindowThreadProcessId(hwnd, &mut pid);
-        }
-        if pid == 0 {
-            return Ok(json!({"app": "", "bundleId": "", "pid": 0}));
-        }
-        let process: HANDLE = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
-        if process.is_null() {
+        let root = unsafe { GetAncestor(raw, GA_ROOT) };
+        let hwnd = if root.is_null() { raw } else { root };
+        let mut info = windows_app_info_for_hwnd(hwnd);
+        if info
+            .get("app")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .is_empty()
+        {
+            let mut pid = 0u32;
+            unsafe {
+                GetWindowThreadProcessId(hwnd, &mut pid);
+            }
             return Ok(json!({"app": "", "bundleId": "", "pid": pid}));
         }
-        let mut buffer = [0u16; 1024];
-        let mut len = buffer.len() as u32;
-        let ok = unsafe { QueryFullProcessImageNameW(process, 0, buffer.as_mut_ptr(), &mut len) };
-        unsafe {
-            CloseHandle(process);
+        if let Some(object) = info.as_object_mut() {
+            let title = windows_window_title(hwnd);
+            if !title.trim().is_empty() {
+                object.insert("windowTitle".into(), json!(title));
+            }
+            object.insert("windowId".into(), json!(hwnd_to_id(hwnd)));
         }
-        if ok == 0 {
-            return Ok(json!({"app": "", "bundleId": "", "pid": pid}));
-        }
-        let full_path = std::ffi::OsString::from_wide(&buffer[..len as usize])
-            .to_string_lossy()
-            .to_string();
-        let file_name = std::path::Path::new(&full_path)
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_else(|| full_path.clone());
-        Ok(json!({
-            "app": file_name,
-            "bundleId": file_name.to_ascii_lowercase(),
-            "pid": pid,
-            "path": full_path,
-        }))
+        Ok(info)
     }
 
     fn capture(&mut self) -> Result<CapturedFrame, HelperError> {
@@ -1175,7 +1173,33 @@ impl Backend for WindowsBackend {
         // blank result as a failed attempt too.
         let mut captured = 0;
         let mut blank = false;
+        // Visible/unoccluded: capture the composited desktop rectangle at the
+        // exact DWM visible bounds. PrintWindow on a DPI-unaware WinForms window
+        // at 225% scaling renders only a 735x611 logical image into a 1656x1393
+        // DIB, leaving the rest black; the desktop pixels are already complete.
+        if window_composited_capture_usable(hwnd, rect) {
+            let copied = unsafe {
+                BitBlt(
+                    surface.mem_dc.0,
+                    0,
+                    0,
+                    width,
+                    height,
+                    screen_dc.0,
+                    rect.left,
+                    rect.top,
+                    SRCCOPY,
+                )
+            };
+            if copied != 0 {
+                captured = 1;
+                blank = surface_is_blank(surface.bits, len);
+            }
+        }
         for flag in [2u32, 0u32] {
+            if captured != 0 && !blank {
+                break;
+            }
             let ok = unsafe {
                 PrintWindow(
                     windows::Win32::Foundation::HWND(hwnd),
@@ -1284,6 +1308,9 @@ impl Backend for WindowsBackend {
         let sx = x.round() as i32;
         let sy = y.round() as i32;
         let target = windows_child_at_screen(hwnd, sx, sy);
+        if !directed_pointer_supported(hwnd, target) {
+            return Ok(false);
+        }
         let (lx, ly) = windows_client_point_target(target, x, y);
         let lparam = windows_lparam(lx, ly);
         let (down, up, dbl, mk) = match button {
@@ -1329,6 +1356,9 @@ impl Backend for WindowsBackend {
             return Ok(false);
         };
         let target = windows_child_at_screen(hwnd, x1.round() as i32, y1.round() as i32);
+        if !directed_pointer_supported(hwnd, target) {
+            return Ok(false);
+        }
         let (lx, ly) = windows_client_point_target(target, x1, y1);
         let mut ok = post_windows_message(target, WM_MOUSEMOVE, 0, windows_lparam(lx, ly));
         ok &= post_windows_message(target, WM_LBUTTONDOWN, MK_LBUTTON, windows_lparam(lx, ly));
@@ -1382,6 +1412,9 @@ impl Backend for WindowsBackend {
         } else {
             hwnd
         };
+        if !directed_pointer_supported(hwnd, target) {
+            return Ok(false);
+        }
         let lparam = windows_lparam(sx, sy);
         let mut ok = true;
         if dy != 0 {
@@ -1409,6 +1442,9 @@ impl Backend for WindowsBackend {
         let Some(hwnd) = resolve_windows_target_window_full(app, window_id, None)? else {
             return Ok(false);
         };
+        if !directed_keyboard_supported(hwnd) {
+            return Ok(false);
+        }
         let target = focused_child_window(hwnd);
         let mut ok = true;
         for ch in normalized_typed_chars(text) {
@@ -1435,6 +1471,9 @@ impl Backend for WindowsBackend {
         let Some(hwnd) = resolve_windows_target_window_full(app, window_id, None)? else {
             return Ok(false);
         };
+        if !directed_keyboard_supported(hwnd) {
+            return Ok(false);
+        }
         let target = focused_child_window(hwnd);
         let chord = resolve_key_chord(combo).ok_or_else(|| {
             HelperError::new("bad_request", format!("Unknown key combo: {combo}"))
@@ -1451,6 +1490,121 @@ impl Backend for WindowsBackend {
         }
         self.remember_window_rect(hwnd);
         Ok(ok)
+    }
+
+    fn click_directed_modifiers_window(
+        &mut self,
+        _x: f64,
+        _y: f64,
+        _button: MouseButton,
+        _count: u32,
+        modifiers: &[String],
+        _app: Option<&str>,
+        _window_id: Option<&str>,
+    ) -> Result<bool, HelperError> {
+        // Modifier state is keyboard-global; PostMessage clicks cannot convey
+        // WinForms ModifierKeys/Control. Always use the real input path.
+        Ok(modifiers.is_empty() && false)
+    }
+
+    fn click_system_modifiers_window(
+        &mut self,
+        x: f64,
+        y: f64,
+        button: MouseButton,
+        count: u32,
+        modifiers: &[String],
+        _app: Option<&str>,
+        _window_id: Option<&str>,
+    ) -> Result<(), HelperError> {
+        let mut modifier_vks = Vec::with_capacity(modifiers.len());
+        for modifier in modifiers {
+            modifier_vks.push(modifier_vk(modifier).ok_or_else(|| {
+                HelperError::new("bad_request", format!("Unknown modifier: {modifier}"))
+            })?);
+        }
+        let (px, py) = Self::clamp_to_screen(x, y);
+        self.remember_target_at_point(px, py);
+        if unsafe { SetCursorPos(px, py) } == 0 {
+            return Err(HelperError::new(
+                "input_failed",
+                format!("SetCursorPos({px},{py}) failed (Win32 error {})", unsafe {
+                    GetLastError()
+                }),
+            ));
+        }
+        let (down, up) = match button {
+            MouseButton::Left => (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
+            MouseButton::Right => (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
+            MouseButton::Middle => (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP),
+        };
+        let mut pressed = Vec::new();
+        for vk in modifier_vks.iter().copied() {
+            pressed.push(key_input(vk, 0, 0));
+        }
+        send_inputs(&pressed)?;
+        let result = (|| -> Result<(), HelperError> {
+            for i in 0..count.max(1) {
+                if i > 0 {
+                    std::thread::sleep(Duration::from_millis(80));
+                }
+                send_inputs(&[mouse_input(0, 0, 0, down), mouse_input(0, 0, 0, up)])?;
+            }
+            Ok(())
+        })();
+        let mut released = Vec::new();
+        for vk in modifier_vks.iter().rev().copied() {
+            released.push(key_input(vk, 0, KEYEVENTF_KEYUP));
+        }
+        let _ = send_inputs(&released);
+        result
+    }
+
+    fn drag_system_modifiers_window(
+        &mut self,
+        x1: f64,
+        y1: f64,
+        x2: f64,
+        y2: f64,
+        modifiers: &[String],
+        _app: Option<&str>,
+        _window_id: Option<&str>,
+    ) -> Result<(), HelperError> {
+        let mut modifier_vks = Vec::with_capacity(modifiers.len());
+        for modifier in modifiers {
+            modifier_vks.push(modifier_vk(modifier).ok_or_else(|| {
+                HelperError::new("bad_request", format!("Unknown modifier: {modifier}"))
+            })?);
+        }
+        let (start_x, start_y) = Self::clamp_to_screen(x1, y1);
+        let (end_x, end_y) = Self::clamp_to_screen(x2, y2);
+        self.remember_target_at_point(start_x, start_y);
+        unsafe {
+            SetCursorPos(start_x, start_y);
+        }
+        std::thread::sleep(Duration::from_millis(30));
+        let mut held: Vec<INPUT> = modifier_vks.iter().map(|vk| key_input(*vk, 0, 0)).collect();
+        held.push(mouse_input(0, 0, 0, MOUSEEVENTF_LEFTDOWN));
+        send_inputs(&held)?;
+        std::thread::sleep(Duration::from_millis(25));
+        let steps = 15;
+        for i in 1..=steps {
+            let t = i as f64 / steps as f64;
+            let x = start_x + ((end_x - start_x) as f64 * t).round() as i32;
+            let y = start_y + ((end_y - start_y) as f64 * t).round() as i32;
+            unsafe {
+                SetCursorPos(x, y);
+            }
+            std::thread::sleep(Duration::from_millis(18));
+        }
+        let mut release: Vec<INPUT> = vec![mouse_input(0, 0, 0, MOUSEEVENTF_LEFTUP)];
+        release.extend(
+            modifier_vks
+                .iter()
+                .rev()
+                .map(|vk| key_input(*vk, 0, KEYEVENTF_KEYUP)),
+        );
+        send_inputs(&release)
     }
 
     fn ax_available(&self) -> bool {
@@ -1505,6 +1659,21 @@ impl Backend for WindowsBackend {
             &mut targets,
             &mut next_id,
         );
+        let mut aliases: HashMap<String, Vec<String>> = HashMap::new();
+        for node in &nodes {
+            if let (Some(id), Some(automation_id)) =
+                (node.id.as_deref(), node.automation_id.as_deref())
+            {
+                let automation_id = automation_id.trim();
+                if !id.is_empty() && !automation_id.is_empty() {
+                    aliases
+                        .entry(automation_id.to_string())
+                        .or_default()
+                        .push(id.to_string());
+                }
+            }
+        }
+        self.ax_aliases = aliases;
         self.ax_elements = targets;
         let lines = nodes.iter().map(ax_line).collect();
         let actionable_count = self.ax_elements.len();
@@ -1519,12 +1688,7 @@ impl Backend for WindowsBackend {
     }
 
     fn ax_invoke(&mut self, id: &str) -> Result<String, HelperError> {
-        let target = self.ax_elements.get(id).cloned().ok_or_else(|| {
-            HelperError::new(
-                "unknown_element",
-                format!("Element id {id} is not in the latest accessibility tree. Call action=tree first."),
-            )
-        })?;
+        let (id, target) = self.resolve_ax_target(id)?;
         if let Ok(pattern) = unsafe {
             target
                 .element
@@ -1576,12 +1740,7 @@ impl Backend for WindowsBackend {
     }
 
     fn ax_select(&mut self, id: &str) -> Result<String, HelperError> {
-        let target = self.ax_elements.get(id).cloned().ok_or_else(|| {
-            HelperError::new(
-                "unknown_element",
-                format!("Element id {id} is not in the latest accessibility tree. Call action=tree first."),
-            )
-        })?;
+        let (id, target) = self.resolve_ax_target(id)?;
         let pattern = unsafe {
             target
                 .element
@@ -1605,12 +1764,7 @@ impl Backend for WindowsBackend {
     }
 
     fn ax_set_value(&mut self, id: &str, value: &Value) -> Result<String, HelperError> {
-        let target = self.ax_elements.get(id).cloned().ok_or_else(|| {
-            HelperError::new(
-                "unknown_element",
-                format!("Element id {id} is not in the latest accessibility tree. Call action=tree first."),
-            )
-        })?;
+        let (id, target) = self.resolve_ax_target(id)?;
         let text = match value {
             Value::String(text) => text.clone(),
             Value::Number(number) => number.to_string(),
@@ -1627,31 +1781,62 @@ impl Backend for WindowsBackend {
                 .element
                 .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
         } {
-            let value = windows::core::BSTR::from(text);
+            let value = windows::core::BSTR::from(text.clone());
             unsafe { pattern.SetValue(&value) }.map_err(|error| {
                 HelperError::new(
                     "action_failed",
                     format!("UI Automation Value.SetValue failed: {error}"),
                 )
             })?;
+            // Numeric spinner edits (for example WinForms NumericUpDown's
+            // inner EDIT) accept Value.SetValue but only push the numeric
+            // ValueChanged once editing commits. Tab mirrors the normal blur
+            // so callers observe the new value immediately; non-numeric text
+            // fields keep their focus.
+            if target.role == "textfield" && text.trim().parse::<f64>().is_ok() {
+                // Focus the edited control first so the Tab reaches this
+                // window even when it was not the foreground target.
+                let _ = unsafe { target.element.SetFocus() };
+                let _ = self.key("tab");
+                return Ok(format!(
+                    "{} [{}] with UIA Value.SetValue and commit",
+                    target.role, id
+                ));
+            }
             return Ok(format!("{} [{}] with UIA Value.SetValue", target.role, id));
         }
-        if let Some(number) = value.as_f64() {
+        let numeric = value.as_f64().or_else(|| text.trim().parse::<f64>().ok());
+        if let Some(number) = numeric {
             if let Ok(pattern) = unsafe {
                 target
                     .element
                     .GetCurrentPatternAs::<IUIAutomationRangeValuePattern>(UIA_RangeValuePatternId)
             } {
-                unsafe { pattern.SetValue(number) }.map_err(|error| {
-                    HelperError::new(
-                        "action_failed",
-                        format!("UI Automation RangeValue.SetValue failed: {error}"),
-                    )
-                })?;
-                return Ok(format!(
-                    "{} [{}] with UIA RangeValue.SetValue",
-                    target.role, id
-                ));
+                match unsafe { pattern.SetValue(number) } {
+                    Ok(()) => {
+                        return Ok(format!(
+                            "{} [{}] with UIA RangeValue.SetValue",
+                            target.role, id
+                        ));
+                    }
+                    Err(pattern_error) => {
+                        // Some WinForms NumericUpDown providers reject RangeValue
+                        // even for an in-range value. Focus the spinner, select
+                        // its edit text, and type the value through real input.
+                        let focused = unsafe { target.element.SetFocus() }.is_ok()
+                            || unsafe { pattern.SetValue(number) }.is_ok();
+                        if focused && self.key("ctrl+a").is_ok() && self.type_text(&text).is_ok() {
+                            return Ok(format!(
+                                "{} [{}] with UIA focus + keyboard fallback",
+                                target.role, id
+                            ));
+                        }
+                        return Err(HelperError::new(
+                            "action_failed",
+                            format!("UI Automation RangeValue.SetValue failed: {pattern_error}"),
+                        ));
+                    }
+                }
             }
         }
         Err(HelperError::new(
@@ -1669,12 +1854,7 @@ impl Backend for WindowsBackend {
         action: &str,
         argument: Option<&Value>,
     ) -> Result<String, HelperError> {
-        let target = self.ax_elements.get(id).cloned().ok_or_else(|| {
-            HelperError::new(
-                "unknown_element",
-                format!("Element id {id} is not in the latest accessibility tree. Call action=tree first."),
-            )
-        })?;
+        let (id, target) = self.resolve_ax_target(id)?;
         let normalized = action.trim().to_ascii_lowercase();
         match normalized.as_str() {
             "invoke" => {
@@ -1769,7 +1949,7 @@ impl Backend for WindowsBackend {
                         "perform_action set_value requires an `argument`",
                     )
                 })?;
-                return self.ax_set_value(id, value);
+                return self.ax_set_value(&id, value);
             }
             other => {
                 return Err(HelperError::new(
@@ -1789,12 +1969,7 @@ impl Backend for WindowsBackend {
     }
 
     fn ax_list_actions(&mut self, id: &str) -> Result<Vec<String>, HelperError> {
-        let target = self.ax_elements.get(id).cloned().ok_or_else(|| {
-            HelperError::new(
-                "unknown_element",
-                format!("Element id {id} is not in the latest accessibility tree. Call action=tree first."),
-            )
-        })?;
+        let (_, target) = self.resolve_ax_target(id)?;
         let mut actions = Vec::new();
         macro_rules! has_pattern {
             ($ty:ty, $id:expr, $name:literal) => {
@@ -1837,12 +2012,7 @@ impl Backend for WindowsBackend {
         suffix: Option<&str>,
         selection_type: &str,
     ) -> Result<String, HelperError> {
-        let target = self.ax_elements.get(id).cloned().ok_or_else(|| {
-            HelperError::new(
-                "unknown_element",
-                format!("Element id {id} is not in the latest accessibility tree. Call action=tree first."),
-            )
-        })?;
+        let (id, target) = self.resolve_ax_target(id)?;
         let pattern = unsafe {
             target
                 .element
@@ -2014,6 +2184,11 @@ impl Backend for WindowsBackend {
         loop {
             if let Ok(hwnd) = find_windows_app_window(Some(app)) {
                 return Ok(windows_app_info_for_hwnd(hwnd));
+            }
+            if !target.display.eq_ignore_ascii_case(app) {
+                if let Ok(hwnd) = find_windows_app_window(Some(&target.display)) {
+                    return Ok(windows_app_info_for_hwnd(hwnd));
+                }
             }
             for hwnd in enumerate_top_level_windows(false) {
                 if before.contains(&(hwnd as usize)) {
@@ -2367,6 +2542,32 @@ impl WindowsBackend {
 }
 
 impl WindowsBackend {
+    /// Resolve a positional id from the latest tree, or a stable
+    /// AutomationId shown on a tree line (e.g. `WpfButton`).
+    fn resolve_ax_target(&self, id: &str) -> Result<(String, WindowsAxTarget), HelperError> {
+        if let Some(target) = self.ax_elements.get(id) {
+            return Ok((id.to_string(), target.clone()));
+        }
+        let trimmed = id.trim();
+        let automation_id = trimmed
+            .strip_prefix("automationId:")
+            .or_else(|| trimmed.strip_prefix("automation_id:"))
+            .unwrap_or(trimmed);
+        if let Some(ids) = self.ax_aliases.get(automation_id) {
+            if let Some(real) = ids.iter().find(|real| self.ax_elements.contains_key(*real)) {
+                if let Some(target) = self.ax_elements.get(real) {
+                    return Ok((real.clone(), target.clone()));
+                }
+            }
+        }
+        Err(HelperError::new(
+            "unknown_element",
+            format!(
+                "Element id {id} is not in the latest accessibility tree. Call action=tree first and use a positional [id] or an automationId shown on that line."
+            ),
+        ))
+    }
+
     fn uia_client(&mut self) -> Result<IUIAutomation, HelperError> {
         if let Some(uia) = &self.uia {
             return Ok(uia.clone());
@@ -2420,9 +2621,71 @@ fn process_image_info(pid: u32) -> (String, String) {
     (file_name, full_path)
 }
 
+fn start_apps_entries() -> &'static Vec<InstalledApp> {
+    static START_APPS: OnceLock<Vec<InstalledApp>> = OnceLock::new();
+    START_APPS.get_or_init(|| {
+        let script = "[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); Get-StartApps | ForEach-Object { \"$($_.Name)`t$($_.AppID)\" }";
+        let output = Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command", script])
+            .creation_flags(0x0800_0000)
+            .output();
+        let Ok(output) = output else {
+            return Vec::new();
+        };
+        if !output.status.success() {
+            return Vec::new();
+        }
+        let text = String::from_utf8_lossy(&output.stdout);
+        let mut apps = Vec::new();
+        for line in text.lines() {
+            let Some((name, app_id)) = line.split_once('\t') else {
+                continue;
+            };
+            let name = name.trim();
+            let app_id = app_id.trim();
+            if name.is_empty() || app_id.is_empty() || !app_id.contains('!') {
+                continue;
+            }
+            apps.push(InstalledApp {
+                id: app_id.to_string(),
+                display_name: name.to_string(),
+                path: app_id.to_string(),
+            });
+        }
+        apps
+    })
+}
+
+fn start_app_alias_for_selector(selector: &str) -> Option<&'static str> {
+    let lower = selector.trim().to_ascii_lowercase();
+    start_apps_entries()
+        .iter()
+        .find(|app| app.id.to_ascii_lowercase() == lower)
+        .map(|app| app.display_name.as_str())
+}
+
 fn windows_app_info_for_hwnd(hwnd: HWND) -> Value {
     let pid = window_pid(hwnd);
     let (file_name, full_path) = process_image_info(pid);
+    // UWP windows are hosted by ApplicationFrameHost.exe. Resolve the hosted
+    // app from the Start menu catalog so listWindows/actions report Calculator
+    // (and its AUMID) instead of the generic frame host.
+    if window_class_name(hwnd).eq_ignore_ascii_case("ApplicationFrameWindow") {
+        let title = windows_window_title(hwnd);
+        if let Some(app) = start_apps_entries().iter().find(|app| {
+            !title.trim().is_empty() && app.display_name.eq_ignore_ascii_case(title.trim())
+        }) {
+            let aumid = app.id.to_ascii_lowercase();
+            return json!({
+                "app": app.display_name,
+                "bundleId": aumid,
+                "id": aumid,
+                "pid": pid,
+                "path": full_path,
+                "aumid": app.id,
+            });
+        }
+    }
     json!({
         "app": file_name,
         "bundleId": file_name.to_ascii_lowercase(),
@@ -2495,7 +2758,19 @@ fn window_matches_selector(hwnd: HWND, selector: &str) -> bool {
         return true;
     }
     let title = windows_window_title(hwnd);
-    selector_matches_window_title(&title, &lower, selector_stem)
+    if selector_matches_window_title(&title, &lower, selector_stem) {
+        return true;
+    }
+    // Packaged/UWP selectors use the Start-menu AUMID rather than the frame
+    // host's executable name. Match their friendly display name to the title.
+    if let Some(display) = start_app_alias_for_selector(&lower) {
+        let display_lower = display.to_ascii_lowercase();
+        let display_stem = display_lower
+            .strip_suffix(".exe")
+            .unwrap_or(display_lower.as_str());
+        return selector_matches_window_title(&title, &display_lower, display_stem);
+    }
+    false
 }
 
 fn selector_matches_window_title(title: &str, lower_selector: &str, selector_stem: &str) -> bool {
@@ -2549,10 +2824,7 @@ fn find_windows_app_window(app: Option<&str>) -> Result<HWND, HelperError> {
         if !window_matches_selector(hwnd, selector) {
             continue;
         }
-        let mut rect: RECT = unsafe { zeroed() };
-        if unsafe { GetWindowRect(hwnd, &mut rect) } == 0 {
-            continue;
-        }
+        let (rect, _minimized) = window_capture_bounds(hwnd);
         let area = (rect.right - rect.left).max(0) as i64 * (rect.bottom - rect.top).max(0) as i64;
         if area > 0 && best.is_none_or(|(_, best_area)| area > best_area) {
             best = Some((hwnd, area));
@@ -2794,34 +3066,115 @@ fn walk_uia(
     let name = unsafe { element.CurrentName() }
         .map(|value| value.to_string())
         .unwrap_or_default();
-    let value = unsafe {
-        element
-            .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
-            .ok()
-            .and_then(|pattern| pattern.CurrentValue().ok())
-            .map(|value| value.to_string())
-    }
-    .filter(|value| !value.trim().is_empty());
-    let invokable = unsafe {
+    let automation_id = unsafe { element.CurrentAutomationId() }
+        .map(|value| value.to_string())
+        .ok()
+        .filter(|value| !value.trim().is_empty());
+    let class_name = unsafe { element.CurrentClassName() }
+        .map(|value| value.to_string())
+        .ok()
+        .filter(|value| !value.trim().is_empty());
+    let mut patterns: Vec<String> = Vec::new();
+    let invoke = unsafe {
         element
             .GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
-            .is_ok()
-            || element
-                .GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId)
-                .is_ok()
+            .ok()
     };
+    if invoke.is_some() {
+        patterns.push("Invoke".to_string());
+    }
+    let toggle = unsafe {
+        element
+            .GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId)
+            .ok()
+    };
+    let mut toggle_value = None;
+    if let Some(pattern) = &toggle {
+        patterns.push("Toggle".to_string());
+        if let Ok(state) = unsafe { pattern.CurrentToggleState() } {
+            toggle_value = Some(match state.0 {
+                1 => "true".to_string(),
+                0 => "false".to_string(),
+                _ => "indeterminate".to_string(),
+            });
+        }
+    }
     let selection = unsafe {
         element
             .GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId)
             .ok()
     };
     let selectable = selection.is_some();
+    if selectable {
+        patterns.push("SelectionItem".to_string());
+    }
+    let expand = unsafe {
+        element
+            .GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId)
+            .ok()
+    };
+    if expand.is_some() {
+        patterns.push("ExpandCollapse".to_string());
+    }
+    let value_pattern = unsafe {
+        element
+            .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+            .ok()
+    };
+    let mut value_writable = None;
+    let mut value = None;
+    if let Some(pattern) = &value_pattern {
+        patterns.push("Value".to_string());
+        value = unsafe { pattern.CurrentValue().ok() }
+            .map(|value| value.to_string())
+            .filter(|value| !value.trim().is_empty());
+        value_writable =
+            unsafe { pattern.CurrentIsReadOnly().ok() }.map(|read_only| !read_only.as_bool());
+    }
+    let range_pattern = unsafe {
+        element
+            .GetCurrentPatternAs::<IUIAutomationRangeValuePattern>(UIA_RangeValuePatternId)
+            .ok()
+    };
+    if let Some(pattern) = &range_pattern {
+        patterns.push("RangeValue".to_string());
+        if value.is_none() {
+            value = unsafe { pattern.CurrentValue().ok() }.map(|number| number.to_string());
+        }
+    }
+    let text_pattern = unsafe {
+        element
+            .GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
+            .ok()
+    };
+    if let Some(pattern) = &text_pattern {
+        patterns.push("Text".to_string());
+        if value.is_none() {
+            if let Ok(document) = unsafe { pattern.DocumentRange() } {
+                if let Ok(text) = unsafe { document.GetText(2000) } {
+                    let text = text.to_string();
+                    if !text.trim().is_empty() {
+                        value = Some(text);
+                    }
+                }
+            }
+        }
+    }
+    if value.is_none() {
+        value = toggle_value;
+    }
     let selected = selection
         .as_ref()
         .and_then(|pattern| unsafe { pattern.CurrentIsSelected().ok() })
         .map(|value| value.as_bool())
         .unwrap_or(false);
-    let actionable = invokable || selectable;
+    let invokable = invoke.is_some() || toggle.is_some();
+    let actionable = invokable
+        || selectable
+        || value_pattern.is_some()
+        || range_pattern.is_some()
+        || text_pattern.is_some()
+        || expand.is_some();
     let focused = unsafe { element.CurrentHasKeyboardFocus() }
         .map(|value| value.as_bool())
         .unwrap_or(false);
@@ -2829,7 +3182,11 @@ fn walk_uia(
         .map(|value| value.as_bool())
         .unwrap_or(true);
     let mut node = AxNode::new(depth, role.clone());
-    if matches!(role.as_str(), "text" | "textfield") {
+    if matches!(
+        role.as_str(),
+        "text" | "textfield" | "document" | "spinner" | "slider" | "checkbox"
+    ) || value.is_some()
+    {
         node.value = value.or_else(|| {
             if name.trim().is_empty() {
                 None
@@ -2840,6 +3197,10 @@ fn walk_uia(
     } else if !name.trim().is_empty() {
         node.title = Some(name.clone());
     }
+    node.automation_id = automation_id;
+    node.class_name = class_name;
+    node.patterns = patterns;
+    node.value_writable = value_writable;
     node.focused = focused;
     node.selected = selected;
     node.enabled = enabled;
@@ -2937,20 +3298,44 @@ fn find_window_for_target(app: Option<&str>, window_id: Option<&str>) -> Result<
 
 fn window_capture_bounds(hwnd: HWND) -> (RECT, bool) {
     let minimized = unsafe { IsIconic(hwnd) } != 0;
+    let mut placement: WINDOWPLACEMENT = unsafe { zeroed() };
+    placement.length = size_of::<WINDOWPLACEMENT>() as u32;
+    if minimized && unsafe { GetWindowPlacement(hwnd, &mut placement) } != 0 {
+        let normal = placement.rcNormalPosition;
+        if normal.right > normal.left && normal.bottom > normal.top {
+            return (normal, true);
+        }
+    }
     let mut rect: RECT = unsafe { zeroed() };
     let rect_ok = unsafe { GetWindowRect(hwnd, &mut rect) } != 0
         && rect.right > rect.left
         && rect.bottom > rect.top
         && rect.left > -30000
         && rect.top > -30000;
+    // GetWindowRect includes the invisible DWM resize border. The extended
+    // frame bounds are the pixels actually visible/composed and keep screenshot
+    // coordinates aligned with the image on high-DPI windows.
+    let mut extended: RECT = unsafe { zeroed() };
+    let extended_ok = !minimized
+        && unsafe {
+            DwmGetWindowAttribute(
+                hwnd,
+                DWMWA_EXTENDED_FRAME_BOUNDS as u32,
+                &mut extended as *mut RECT as *mut core::ffi::c_void,
+                size_of::<RECT>() as u32,
+            )
+        } == 0
+        && extended.right > extended.left
+        && extended.bottom > extended.top;
+    if extended_ok {
+        return (extended, minimized);
+    }
     if rect_ok {
         return (rect, minimized);
     }
     // Minimized windows report the off-screen icon rectangle from
     // GetWindowRect; fall back to the restored placement rectangle so the
     // captured bounds stay meaningful (and PrintWindow has real dimensions).
-    let mut placement: WINDOWPLACEMENT = unsafe { zeroed() };
-    placement.length = size_of::<WINDOWPLACEMENT>() as u32;
     if unsafe { GetWindowPlacement(hwnd, &mut placement) } != 0 {
         let normal = placement.rcNormalPosition;
         if normal.right > normal.left && normal.bottom > normal.top {
@@ -2958,6 +3343,77 @@ fn window_capture_bounds(hwnd: HWND) -> (RECT, bool) {
         }
     }
     (rect, minimized)
+}
+
+fn window_class_name(hwnd: HWND) -> String {
+    let mut buffer = [0u16; 256];
+    let len = unsafe { GetClassNameW(hwnd, buffer.as_mut_ptr(), buffer.len() as i32) };
+    if len <= 0 {
+        String::new()
+    } else {
+        String::from_utf16_lossy(&buffer[..len as usize])
+    }
+}
+
+/// Whether cooperative window messages are reliable for pointer input on this
+/// target. WPF and UWP keep their input/rendering outside the Win32 message
+/// loop used by PostMessage, so they must use system input in auto mode.
+fn directed_pointer_supported(hwnd: HWND, target: HWND) -> bool {
+    let root_class = window_class_name(hwnd).to_ascii_lowercase();
+    let target_class = window_class_name(target).to_ascii_lowercase();
+    let class = format!("{root_class} {target_class}");
+    !(class.contains("hwndwrapper")
+        || class.contains("applicationframewindow")
+        || class.contains("windows.ui.core.corewindow"))
+}
+
+fn directed_keyboard_supported(hwnd: HWND) -> bool {
+    !window_class_name(hwnd)
+        .to_ascii_lowercase()
+        .contains("hwndwrapper")
+}
+
+/// A visible, unoccluded window can be captured straight from the composited
+/// desktop. This avoids PrintWindow's per-monitor DPI scaling bug on DPI-unaware
+/// WinForms windows, which otherwise renders into only the top-left quadrant.
+fn window_composited_capture_usable(hwnd: HWND, rect: RECT) -> bool {
+    if unsafe { IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0 } {
+        return false;
+    }
+    let (vx, vy, vw, vh) = unsafe {
+        (
+            GetSystemMetrics(SM_XVIRTUALSCREEN),
+            GetSystemMetrics(SM_YVIRTUALSCREEN),
+            GetSystemMetrics(SM_CXVIRTUALSCREEN),
+            GetSystemMetrics(SM_CYVIRTUALSCREEN),
+        )
+    };
+    if rect.left < vx || rect.top < vy || rect.right > vx + vw || rect.bottom > vy + vh {
+        return false;
+    }
+    let width = rect.right - rect.left;
+    let height = rect.bottom - rect.top;
+    if width < 8 || height < 8 {
+        return false;
+    }
+    let mut sampled = 0u32;
+    let mut owned = 0u32;
+    for fy in [12, 28, 50, 72, 88] {
+        for fx in [12, 28, 50, 72, 88] {
+            let x = rect.left + width * fx / 100;
+            let y = rect.top + height * fy / 100;
+            let hit = unsafe { WindowFromPoint(POINT { x, y }) };
+            if hit.is_null() {
+                continue;
+            }
+            let root = unsafe { GetAncestor(hit, GA_ROOT) };
+            sampled += 1;
+            if root == hwnd || hit == hwnd {
+                owned += 1;
+            }
+        }
+    }
+    sampled >= 8 && owned * 100 >= sampled * 75
 }
 
 fn force_foreground_window(hwnd: HWND) {
@@ -3050,8 +3506,31 @@ fn running_app_entry(file_name: &str, full_path: &str, pid: u32) -> Value {
 
 fn running_apps_snapshot() -> Vec<Value> {
     let mut seen_pids = HashSet::new();
+    let mut seen_packaged = HashSet::new();
     let mut apps = Vec::new();
     for hwnd in enumerate_top_level_windows(true) {
+        let info = windows_app_info_for_hwnd(hwnd);
+        if let Some(aumid) = info.get("aumid").and_then(Value::as_str) {
+            let key = aumid.to_ascii_lowercase();
+            if key.is_empty() || !seen_packaged.insert(key) {
+                continue;
+            }
+            let display = info["app"].as_str().unwrap_or(aumid);
+            let lower = aumid.to_ascii_lowercase();
+            apps.push(json!({
+                "id": lower,
+                "bundleId": lower,
+                "displayName": display,
+                "name": display,
+                "app": display,
+                "aumid": aumid,
+                "pid": info["pid"],
+                "isRunning": true,
+                "identity": aumid,
+                "path": info["path"],
+            }));
+            continue;
+        }
         let pid = window_pid(hwnd);
         if pid == 0 || !seen_pids.insert(pid) {
             continue;
@@ -3226,6 +3705,9 @@ fn installed_apps_snapshot() -> Vec<InstalledApp> {
     }
     registry_app_paths_for(HKEY_LOCAL_MACHINE, &mut raw);
     registry_app_paths_for(HKEY_CURRENT_USER, &mut raw);
+    // Packaged/UWP apps are not shortcuts in the Start Menu Programs folder;
+    // enumerate their AUMIDs once through the shell's Start-apps catalog.
+    raw.extend(start_apps_entries().iter().cloned());
     let mut deduped: HashMap<String, InstalledApp> = HashMap::new();
     for app in raw {
         let key = app.id.to_ascii_lowercase();
@@ -3396,6 +3878,14 @@ fn list_windows_snapshot(app: Option<&str>) -> Vec<Value> {
             on_current_space,
         ));
     }
+    // Present the main/largest window first; owned dialogs are smaller.
+    windows.sort_by(|lhs, rhs| {
+        let area = |window: &Value| -> i64 {
+            let bounds = &window["bounds"];
+            bounds["width"].as_i64().unwrap_or(0) * bounds["height"].as_i64().unwrap_or(0)
+        };
+        area(rhs).cmp(&area(lhs))
+    });
     windows
 }
 
@@ -3444,6 +3934,9 @@ fn resolve_launch_target(selector: &str) -> Option<LaunchTarget> {
             std::path::Path::new(&entry.path)
                 .file_name()
                 .map(|value| value.to_string_lossy().to_ascii_lowercase())
+        } else if entry.path.contains('!') {
+            // AUMID: launch through AppsFolder and resolve windows by title.
+            None
         } else {
             Some(entry.id.to_ascii_lowercase())
         };
@@ -3520,13 +4013,27 @@ fn launch_target_info(target: &LaunchTarget) -> serde_json::Map<String, Value> {
 
 fn shell_execute_open(path: &str) -> Result<(), HelperError> {
     let operation: Vec<u16> = "open\0".encode_utf16().collect();
-    let wide: Vec<u16> = path.encode_utf16().chain(std::iter::once(0)).collect();
+    let (file, params) = if path.contains('!') && !path.contains(['\\', '/']) {
+        (
+            "explorer.exe".to_string(),
+            format!("shell:AppsFolder\\{path}"),
+        )
+    } else {
+        (path.to_string(), String::new())
+    };
+    let file_wide: Vec<u16> = file.encode_utf16().chain(std::iter::once(0)).collect();
+    let params_wide: Vec<u16> = params.encode_utf16().chain(std::iter::once(0)).collect();
+    let params_ptr = if params.is_empty() {
+        std::ptr::null()
+    } else {
+        params_wide.as_ptr()
+    };
     let result = unsafe {
         ShellExecuteW(
             std::ptr::null_mut(),
             operation.as_ptr(),
-            wide.as_ptr(),
-            std::ptr::null(),
+            file_wide.as_ptr(),
+            params_ptr,
             std::ptr::null(),
             SW_SHOWNORMAL,
         )

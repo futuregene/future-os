@@ -55,6 +55,7 @@ struct ProgramEnv {
     call: HelperCall,
     output: RefCell<ProgramOutput>,
     timers: RefCell<TimerState>,
+    last_receipt: RefCell<Value>,
 }
 
 #[derive(Default)]
@@ -302,6 +303,7 @@ impl Runtime {
             call,
             output: RefCell::new(ProgramOutput::default()),
             timers: RefCell::new(TimerState::default()),
+            last_receipt: RefCell::new(Value::Null),
         });
         install_globals(&mut context)
             .map_err(|error| anyhow!("JS runtime setup failed: {error}"))?;
@@ -1098,6 +1100,11 @@ fn install_globals(context: &mut Context) -> JsResult<()> {
     let mut cua = ObjectInitializer::new(context);
     cua.function(NativeFunction::from_fn_ptr(js_call), js_string!("call"), 1)
         .function(
+            NativeFunction::from_fn_ptr(js_last_receipt),
+            js_string!("lastReceipt"),
+            0,
+        )
+        .function(
             NativeFunction::from_fn_ptr(js_frontmost),
             js_string!("frontmost"),
             0,
@@ -1490,7 +1497,19 @@ fn call_raw(context: &mut Context, request: &Value) -> JsResult<Value> {
     let env = context
         .get_data::<ProgramEnv>()
         .ok_or_else(|| js_error("internal error: program runtime missing"))?;
-    (env.call)(request).map_err(|error| js_error(error.to_string()))
+    let response = (env.call)(request).map_err(|error| js_error(error.to_string()))?;
+    *env.last_receipt.borrow_mut() = response.clone();
+    Ok(response)
+}
+
+fn js_last_receipt(_this: &JsValue, _args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let receipt = context
+        .get_data::<ProgramEnv>()
+        .ok_or_else(|| js_error("internal error: program runtime missing"))?
+        .last_receipt
+        .borrow()
+        .clone();
+    JsValue::from_json(&receipt, context)
 }
 
 fn call_text(context: &mut Context, request: &Value) -> JsResult<JsValue> {
@@ -1613,7 +1632,9 @@ fn type_request_map(
     merge_options(&mut request, options);
     request.insert("command".into(), json!("type"));
     request.insert("text".into(), json!(text));
-    request.insert("refreshTree".into(), json!(true));
+    request
+        .entry("refreshTree".to_string())
+        .or_insert(json!(true));
     request
 }
 
@@ -1626,7 +1647,9 @@ fn key_request_map(
     merge_options(&mut request, options);
     request.insert("command".into(), json!("key"));
     request.insert("key".into(), json!(key));
-    request.insert("refreshTree".into(), json!(true));
+    request
+        .entry("refreshTree".to_string())
+        .or_insert(json!(true));
     request
 }
 
@@ -2807,22 +2830,25 @@ fn action_schema() -> Value {
         "getCapabilities": {"returns": "platform, permissions, systemInput, sessionLocked, methods"},
         "getState": {"returns": "capabilities plus frontmost application and screen"},
         "listApps": {"returns": "running applications"},
-        "findApps": {"args": ["query"], "returns": "matching running or installed applications"},
+        "findApps": {"args": ["query"], "returns": "matching running or installed applications, including UWP AUMIDs"},
         "getApp": {"args": ["identifier"], "returns": "app handle with getWindows/getWindow/getAccessibilityTree/getScreenshot/invoke/select/setValue/performAction/selectText/listActions/click/typeText/pressKey/paste/sendKeyEvent/mouseMove/toggleMouse/activate/launch/show/getActionSchema"},
         "listWindows": {"args": ["app?"], "returns": "window info list"},
         "getWindow": {"args": ["windowId", "app?"], "returns": "window handle with getAccessibilityTree/getScreenshot/invoke/select/setValue/performAction/selectText/listActions/click/typeText/pressKey/paste/sendKeyEvent/mouseMove/toggleMouse/scroll/drag/show/activate/getActionSchema"},
         "activate": {"args": ["app"], "note": "brings the app to the foreground"},
         "launchApp": {"args": ["app"], "returns": "app handle"},
         "show": {"args": ["app or window"], "note": "restores a minimized window"},
-        "click": {"args": ["x, y, options?", "object", "[x, y]"], "note": "coordinates in the latest screenshot; relative:true uses 0..999"},
+        "click": {"args": ["x, y, options?", "object", "[x, y]"], "options": ["input: auto|app|system", "modifiers", "windowId", "app", "relative"], "note": "coordinates in the latest screenshot (or in that window's scoped screenshot when windowId/app is given); relative:true uses 0..999. Returns text; cua.lastReceipt() has dispatched/route/foregroundChanged/heldInput"},
         "type": {"args": ["text", "options?"]},
         "key": {"args": ["combo", "options?"]},
+        "pressKey": {"args": ["key, modifiers?, options?"], "note": "available on app and window handles; modifiers array is combined with key, third options object is forwarded (input, windowId, app, refreshTree)"},
+        "getActionSchema": {"args": ["name?"], "returns": "this schema or one action's entry"},
+        "lastReceipt": {"args": [], "returns": "raw response of the most recent helper call (dispatched, route, foregroundChanged, heldInput, path, axUnavailable, ...); cua only"},
         "paste": {"args": ["text", "options?"]},
         "mouseMove": {"args": ["x, y, options?", "[x, y]", "object"]},
         "toggleMouse": {"args": ["button, direction, options?", "down, options?", "object"]},
         "sendKeyEvent": {"args": ["key, \"down\"|\"up\", options?", "key, boolean"]},
-        "tree": {"args": ["app? or options"], "options": ["app", "maxElements", "maxDepth", "includeScreenshot", "showDiff"]},
-        "screenshot": {"args": ["app? or options"], "options": ["app", "maxWidth"]},
+        "tree": {"args": ["app? or options"], "options": ["app", "windowId", "maxElements", "maxDepth", "includeScreenshot", "showDiff"], "fields": ["automationId", "class", "patterns", "valueWritable"]},
+        "screenshot": {"args": ["app? or options"], "options": ["app", "windowId", "maxWidth (default 2048)"], "returns": "text, image, path, width, height; app/window getScreenshot covers that target"},
         "zoom": {"args": ["x, y, w, h, options?"]},
         "batch": {"args": ["actions", "options?"], "options": ["observe: auto|ax|screenshot"]},
         "wait": {"args": ["ms"]},
@@ -3032,6 +3058,9 @@ fn js_app_press_key(this: &JsValue, args: &[JsValue], context: &mut Context) -> 
                 .collect();
             parts.push(key);
             key = parts.join("+");
+            // Third argument is the options object when argument 2 was the
+            // modifiers array (e.g. pressKey('a', ['ctrl'], {input:'system'})).
+            options = arg_object(args, 2, "pressKey", context)?;
         } else {
             options = arg_object(args, 1, "pressKey", context)?;
         }
@@ -3263,6 +3292,7 @@ fn js_window_press_key(
                 .collect();
             parts.push(key);
             key = parts.join("+");
+            options = arg_object(args, 2, "pressKey", context)?;
         } else {
             options = arg_object(args, 1, "pressKey", context)?;
         }
@@ -4206,6 +4236,62 @@ mod tests {
         assert_eq!(toggle["button"], "left");
         assert_eq!(toggle["down"], true);
         assert_eq!(toggle["windowId"], "15604");
+    }
+
+    #[test]
+    fn press_key_options_and_last_receipt_expose_the_raw_helper_outcome() {
+        let (result, requests) = run_mock(
+            r#"
+            inspect("initial", cua.lastReceipt() === null);
+            const calc = await cua.getApp("Fake");
+            const win = await calc.getWindow("7");
+            inspect("win-text", await win.pressKey("a", ["ctrl"], { input: "system" }));
+            const first = cua.lastReceipt();
+            inspect("win", first.route, first.foregroundChanged, first.dispatched, first.heldInput.mouse[0]);
+            inspect("app-text", await calc.pressKey("b", ["shift"], { input: "app", refreshTree: false }));
+            const second = cua.lastReceipt();
+            inspect("app", second.route, second.foregroundChanged, second.dispatched);
+            const schema = cua.getActionSchema("lastReceipt");
+            inspect("schema", typeof schema.returns);
+            "#,
+            |request| match request["command"].as_str() {
+                Some("list_windows") => Ok(json!({"ok": true, "windows": [{
+                    "windowId": "7", "appName": "Fake", "title": "Fake Window"
+                }]})),
+                Some("key") => Ok(json!({
+                    "ok": true, "text": "Pressed", "dispatched": true,
+                    "route": "system", "foregroundChanged": false,
+                    "heldInput": {"mouse": ["left"], "keys": []}
+                })),
+                _ => ok_text(request),
+            },
+        );
+        let result = result.unwrap();
+        assert!(result.text.contains("initial true"), "{}", result.text);
+        assert!(result.text.contains("win-text Pressed"), "{}", result.text);
+        assert!(
+            result.text.contains("win system false true left"),
+            "{}",
+            result.text
+        );
+        assert!(result.text.contains("app-text Pressed"), "{}", result.text);
+        assert!(
+            result.text.contains("app system false true"),
+            "{}",
+            result.text
+        );
+        assert!(result.text.contains("schema string"), "{}", result.text);
+
+        let keys: Vec<_> = requests.iter().filter(|r| r["command"] == "key").collect();
+        assert_eq!(keys.len(), 2, "{requests:?}");
+        assert_eq!(keys[0]["key"], "ctrl+a");
+        assert_eq!(keys[0]["input"], "system");
+        assert_eq!(keys[0]["app"], "Fake");
+        assert_eq!(keys[0]["windowId"], "7");
+        assert_eq!(keys[1]["key"], "shift+b");
+        assert_eq!(keys[1]["input"], "app");
+        assert_eq!(keys[1]["refreshTree"], false);
+        assert!(keys[1].get("windowId").is_none(), "{:?}", keys[1]);
     }
 
     #[test]
