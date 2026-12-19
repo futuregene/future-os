@@ -1322,6 +1322,9 @@ fn install_globals(context: &mut Context) -> JsResult<()> {
 }
 
 fn runtime_platform() -> &'static str {
+    if cfg!(target_os = "android") || is_android_runtime() {
+        return "android";
+    }
     match std::env::consts::OS {
         "macos" => "macos",
         "windows" => "win32",
@@ -1329,6 +1332,12 @@ fn runtime_platform() -> &'static str {
         "android" => "android",
         other => other,
     }
+}
+
+fn is_android_runtime() -> bool {
+    std::env::var_os("ANDROID_ROOT").is_some()
+        || std::env::var_os("ANDROID_DATA").is_some()
+        || Path::new("/system/build.prop").exists()
 }
 
 fn runtime_arch() -> &'static str {
@@ -3469,63 +3478,40 @@ fn js_process_cwd(_this: &JsValue, _args: &[JsValue], _context: &mut Context) ->
     Ok(JsValue::from(js_string!(cwd)))
 }
 
+fn native_fn(context: &Context, function: NativeFunction) -> JsValue {
+    JsValue::from(function.to_js_function(context.realm()))
+}
+
 fn js_require(_this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let name = arg_string(args, 0, "require", "module", context)?;
     let normalised = name.strip_prefix("node:").unwrap_or(&name);
     match normalised {
         "fs" => {
+            let read_file = native_fn(context, NativeFunction::from_fn_ptr(js_fs_read_file_sync));
+            let write_file = native_fn(context, NativeFunction::from_fn_ptr(js_fs_write_file_sync));
+            let exists = native_fn(context, NativeFunction::from_fn_ptr(js_fs_exists_sync));
+            let readdir = native_fn(context, NativeFunction::from_fn_ptr(js_fs_readdir_sync));
+            let mkdir = native_fn(context, NativeFunction::from_fn_ptr(js_fs_mkdir_sync));
             let mut builder = ObjectInitializer::new(context);
             builder
-                .function(
-                    NativeFunction::from_fn_ptr(js_fs_read_file_sync),
-                    js_string!("readFileSync"),
-                    2,
-                )
-                .function(
-                    NativeFunction::from_fn_ptr(js_fs_write_file_sync),
-                    js_string!("writeFileSync"),
-                    2,
-                )
-                .function(
-                    NativeFunction::from_fn_ptr(js_fs_exists_sync),
-                    js_string!("existsSync"),
-                    1,
-                )
-                .function(
-                    NativeFunction::from_fn_ptr(js_fs_readdir_sync),
-                    js_string!("readdirSync"),
-                    1,
-                )
-                .function(
-                    NativeFunction::from_fn_ptr(js_fs_mkdir_sync),
-                    js_string!("mkdirSync"),
-                    2,
-                );
+                .property(js_string!("readFileSync"), read_file, Attribute::all())
+                .property(js_string!("writeFileSync"), write_file, Attribute::all())
+                .property(js_string!("existsSync"), exists, Attribute::all())
+                .property(js_string!("readdirSync"), readdir, Attribute::all())
+                .property(js_string!("mkdirSync"), mkdir, Attribute::all());
             Ok(JsValue::from(builder.build()))
         }
         "path" => {
+            let join = native_fn(context, NativeFunction::from_fn_ptr(js_path_join));
+            let basename = native_fn(context, NativeFunction::from_fn_ptr(js_path_basename));
+            let dirname = native_fn(context, NativeFunction::from_fn_ptr(js_path_dirname));
+            let extname = native_fn(context, NativeFunction::from_fn_ptr(js_path_extname));
             let mut builder = ObjectInitializer::new(context);
             builder
-                .function(
-                    NativeFunction::from_fn_ptr(js_path_join),
-                    js_string!("join"),
-                    2,
-                )
-                .function(
-                    NativeFunction::from_fn_ptr(js_path_basename),
-                    js_string!("basename"),
-                    1,
-                )
-                .function(
-                    NativeFunction::from_fn_ptr(js_path_dirname),
-                    js_string!("dirname"),
-                    1,
-                )
-                .function(
-                    NativeFunction::from_fn_ptr(js_path_extname),
-                    js_string!("extname"),
-                    1,
-                )
+                .property(js_string!("join"), join, Attribute::all())
+                .property(js_string!("basename"), basename, Attribute::all())
+                .property(js_string!("dirname"), dirname, Attribute::all())
+                .property(js_string!("extname"), extname, Attribute::all())
                 .property(
                     js_string!("sep"),
                     js_string!(std::path::MAIN_SEPARATOR.to_string()),
@@ -3534,23 +3520,18 @@ fn js_require(_this: &JsValue, args: &[JsValue], context: &mut Context) -> JsRes
             Ok(JsValue::from(builder.build()))
         }
         "os" => {
+            let homedir = native_fn(context, NativeFunction::from_fn_ptr(js_os_homedir));
+            let tmpdir = native_fn(context, NativeFunction::from_fn_ptr(js_os_tmpdir));
+            let platform = native_fn(context, NativeFunction::from_fn_ptr(js_os_platform));
+            let arch = native_fn(context, NativeFunction::from_fn_ptr(js_os_arch));
+            let cpus = native_fn(context, NativeFunction::from_fn_ptr(js_os_cpus));
             let mut builder = ObjectInitializer::new(context);
             builder
-                .function(
-                    NativeFunction::from_fn_ptr(js_os_homedir),
-                    js_string!("homedir"),
-                    0,
-                )
-                .function(
-                    NativeFunction::from_fn_ptr(js_os_tmpdir),
-                    js_string!("tmpdir"),
-                    0,
-                )
-                .function(
-                    NativeFunction::from_fn_ptr(js_os_platform),
-                    js_string!("platform"),
-                    0,
-                );
+                .property(js_string!("homedir"), homedir, Attribute::all())
+                .property(js_string!("tmpdir"), tmpdir, Attribute::all())
+                .property(js_string!("platform"), platform, Attribute::all())
+                .property(js_string!("arch"), arch, Attribute::all())
+                .property(js_string!("cpus"), cpus, Attribute::all());
             Ok(JsValue::from(builder.build()))
         }
         other => Err(js_error(format!(
@@ -3677,6 +3658,66 @@ fn js_os_tmpdir(_this: &JsValue, _args: &[JsValue], _context: &mut Context) -> J
 
 fn js_os_platform(_this: &JsValue, _args: &[JsValue], _context: &mut Context) -> JsResult<JsValue> {
     Ok(JsValue::from(js_string!(runtime_platform())))
+}
+
+fn js_os_arch(_this: &JsValue, _args: &[JsValue], _context: &mut Context) -> JsResult<JsValue> {
+    Ok(JsValue::from(js_string!(runtime_arch())))
+}
+
+fn android_cpu_model() -> String {
+    if let Ok(text) = std::fs::read_to_string("/proc/cpuinfo") {
+        for line in text.lines() {
+            let lower = line.to_ascii_lowercase();
+            if lower.starts_with("model name") || lower.starts_with("hardware") {
+                if let Some((_, value)) = line.split_once(':') {
+                    let value = value.trim();
+                    if !value.is_empty() {
+                        return value.to_string();
+                    }
+                }
+            }
+        }
+    }
+    runtime_arch().to_string()
+}
+
+fn cpu_speed_mhz() -> i64 {
+    std::fs::read_to_string("/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq")
+        .ok()
+        .and_then(|value| value.trim().parse::<i64>().ok())
+        .map(|khz| khz / 1000)
+        .unwrap_or(0)
+}
+
+fn js_os_cpus(_this: &JsValue, _args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let count = std::thread::available_parallelism()
+        .map(|value| value.get())
+        .unwrap_or(1)
+        .min(64);
+    let model = android_cpu_model();
+    let speed = cpu_speed_mhz();
+    let mut cpus = Vec::with_capacity(count);
+    for _ in 0..count {
+        let times = ObjectInitializer::new(context)
+            .property(js_string!("user"), 0, Attribute::all())
+            .property(js_string!("nice"), 0, Attribute::all())
+            .property(js_string!("sys"), 0, Attribute::all())
+            .property(js_string!("idle"), 0, Attribute::all())
+            .property(js_string!("irq"), 0, Attribute::all())
+            .build();
+        let cpu = ObjectInitializer::new(context)
+            .property(
+                js_string!("model"),
+                js_string!(model.clone()),
+                Attribute::all(),
+            )
+            .property(js_string!("speed"), speed, Attribute::all())
+            .property(js_string!("times"), times, Attribute::all())
+            .build();
+        cpus.push(JsValue::from(cpu));
+    }
+    let array = JsArray::from_iter(cpus, context);
+    Ok(JsValue::from(array))
 }
 
 #[cfg(test)]
@@ -4179,6 +4220,8 @@ mod tests {
             const path = require("path");
             const os = require("os");
             inspect(typeof fs.readFileSync, typeof path.join, typeof os.homedir);
+            inspect(Object.keys(fs).includes("readFileSync"), Object.keys(fs).includes("existsSync"), Object.keys(path).includes("join"), Object.keys(os).includes("cpus"));
+            inspect(typeof os.arch, os.arch().length > 0, Array.isArray(os.cpus()), os.cpus().length > 0, os.cpus()[0].times ? "times" : "no-times");
             inspect(path.basename("/tmp/a.txt"), path.extname("/tmp/a.txt"));
             "#,
             ok_text,
@@ -4188,6 +4231,16 @@ mod tests {
         assert!(result.text.contains("timer done"), "{}", result.text);
         assert!(
             result.text.contains("function function function"),
+            "{}",
+            result.text
+        );
+        assert!(
+            result.text.contains("true true true true"),
+            "{}",
+            result.text
+        );
+        assert!(
+            result.text.contains("function true true true times"),
             "{}",
             result.text
         );
