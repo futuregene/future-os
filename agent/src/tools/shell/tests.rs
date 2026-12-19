@@ -74,11 +74,21 @@ fn validates_single_command_before_approval() {
         // Escalation and a file grant are mutually exclusive: an approved
         // escalation applies to the whole command, and must not be mixed with
         // a per-path grant the approval card would then have to describe.
-        json!({"command":"echo a","escalated":true,"justification":"needed","additional_permissions":{"read":[]}}),
+        json!({"command":"echo a","escalated":true,"justification":"needed","additional_permissions":{"read":[{"path":"/tmp","scope":"subtree","reason":"test"}]}}),
     ] {
         assert!(validate(&args).is_err(), "{args}");
     }
     assert!(validate(&json!({"command":"echo a"})).is_ok());
+    // Models sometimes fill the optional object with empty lists; that is no
+    // request at all and must not require an active sandbox or conflict with
+    // escalation.
+    for args in [
+        json!({"command":"echo a","additional_permissions":{}}),
+        json!({"command":"echo a","additional_permissions":{"read":[],"write":[]}}),
+        json!({"command":"echo a","escalated":true,"justification":"needed","additional_permissions":{"read":[]}}),
+    ] {
+        assert!(validate(&args).is_ok(), "{args}");
+    }
 }
 
 /// An over-long budget is the caller asking for more time, not a malformed

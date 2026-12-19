@@ -239,7 +239,11 @@ async fn run_command(params: &ShellParams, timeout: u64) -> Result<String> {
         .try_with(|scope| scope.sandbox.clone())
         .unwrap_or_default();
     #[cfg(not(windows))]
-    let granted = if let Some(permissions) = &params.additional_permissions {
+    let granted = if let Some(permissions) = params
+        .additional_permissions
+        .as_ref()
+        .filter(|permissions| !permissions.is_empty())
+    {
         let prepared =
             crate::sandbox::file_request::prepare(&baseline, &params.command, permissions)?;
         if prepared.needs_approval() && !consume_file_permissions(&prepared) {

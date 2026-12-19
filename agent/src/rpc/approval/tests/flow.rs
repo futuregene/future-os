@@ -653,12 +653,27 @@ fn additional_permissions_empty_write_falls_through_to_manual_shell() {
         }),
         &sandbox,
     );
-    // Windows retains its empty-write compatibility; Unix rejects grants without an OS sandbox.
-    if cfg!(windows) {
-        assert!(result.is_none());
-    } else {
-        assert!(result.unwrap().is_error);
-    }
+    // An empty declaration is absence everywhere, even without an OS sandbox.
+    assert!(
+        result.is_none(),
+        "empty permissions must behave like absence"
+    );
+    let result = gate.request(
+        &broadcaster,
+        "session",
+        &ws,
+        "shell",
+        "tool",
+        &serde_json::json!({
+            "command": "pwd",
+            "additional_permissions": {"read": [], "write": []}
+        }),
+        &sandbox,
+    );
+    assert!(
+        result.is_none(),
+        "empty read/write lists must behave like absence"
+    );
     let result = gate.request(
         &broadcaster,
         "session",
