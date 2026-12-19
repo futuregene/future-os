@@ -169,7 +169,7 @@ impl ApprovalGate {
                         });
                     }
                 };
-                if !permissions.write.is_empty() {
+                if !permissions.is_empty() {
                     return self.request_windows_capability(
                         broadcaster,
                         session_id,
