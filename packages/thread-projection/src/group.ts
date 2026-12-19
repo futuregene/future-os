@@ -10,15 +10,16 @@ import { isRecord } from "./utils";
 export type ToolKind = Exclude<AgentActivityKind, "thinking">;
 
 const TOOL_KINDS = new Set<ToolKind>(["read", "shell", "edit", "write", "fusion"]);
+const TOOL_KIND_ALIASES = new Map<string, ToolKind>([["view_image", "read"]]);
 
-/** Whether `name` is one of the modeled tool kinds. */
-export function isToolKind(name: string): name is ToolKind {
-  return TOOL_KINDS.has(name as ToolKind);
+/** Whether `name` maps to one of the modeled tool kinds (including aliases). */
+export function isToolKind(name: string): boolean {
+  return TOOL_KINDS.has(name as ToolKind) || TOOL_KIND_ALIASES.has(name);
 }
 
 /** Map a tool name to its kind, defaulting unknown tools to "shell". */
 export function asToolKind(name: string): ToolKind {
-  return isToolKind(name) ? name : "shell";
+  return TOOL_KIND_ALIASES.get(name) ?? (TOOL_KINDS.has(name as ToolKind) ? name as ToolKind : "shell");
 }
 
 // shell/edit/write/read collapse into a single summary row when they run in an

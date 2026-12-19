@@ -13,9 +13,18 @@ const IMAGE_CACHE_MAX_ENTRY_BYTES: usize = 8 * 1024 * 1024;
 // timestamp and length must never resurrect the previous image in a prompt.
 type ImageCacheKey = [u8; 32];
 
+#[derive(Clone, Debug)]
+pub struct ModelImage {
+    pub data_url: String,
+    pub width: u32,
+    pub height: u32,
+    /// Actual region size after clamping a requested crop; `None` for a full image.
+    pub crop: Option<(u32, u32)>,
+}
+
 #[derive(Default)]
 struct ImageUrlCache {
-    entries: VecDeque<(ImageCacheKey, String)>,
+    entries: VecDeque<(ImageCacheKey, ModelImage)>,
     bytes: usize,
 }
 
@@ -23,19 +32,20 @@ static IMAGE_URL_CACHE: LazyLock<parking_lot::Mutex<ImageUrlCache>> =
     LazyLock::new(Default::default);
 
 impl ImageUrlCache {
-    fn get(&mut self, key: &ImageCacheKey) -> Option<String> {
+    fn get(&mut self, key: &ImageCacheKey) -> Option<ModelImage> {
         let index = self
             .entries
             .iter()
             .position(|(candidate, _)| candidate == key)?;
         let entry = self.entries.remove(index)?;
-        let url = entry.1.clone();
+        let image = entry.1.clone();
         self.entries.push_back(entry);
-        Some(url)
+        Some(image)
     }
 
-    fn put(&mut self, key: ImageCacheKey, url: &str) {
-        if url.len() > IMAGE_CACHE_MAX_ENTRY_BYTES {
+    fn put(&mut self, key: ImageCacheKey, image: &ModelImage) {
+        let len = image.data_url.len();
+        if len > IMAGE_CACHE_MAX_ENTRY_BYTES {
             return;
         }
         if let Some(index) = self
@@ -44,28 +54,28 @@ impl ImageUrlCache {
             .position(|(candidate, _)| candidate == &key)
         {
             if let Some((_, old)) = self.entries.remove(index) {
-                self.bytes = self.bytes.saturating_sub(old.len());
+                self.bytes = self.bytes.saturating_sub(old.data_url.len());
             }
         }
         while !self.entries.is_empty()
             && (self.entries.len() >= IMAGE_CACHE_ENTRIES
-                || self.bytes.saturating_add(url.len()) > IMAGE_CACHE_BYTES)
+                || self.bytes.saturating_add(len) > IMAGE_CACHE_BYTES)
         {
             if let Some((_, old)) = self.entries.pop_front() {
-                self.bytes = self.bytes.saturating_sub(old.len());
+                self.bytes = self.bytes.saturating_sub(old.data_url.len());
             }
         }
-        self.bytes = self.bytes.saturating_add(url.len());
-        self.entries.push_back((key, url.to_owned()));
+        self.bytes = self.bytes.saturating_add(len);
+        self.entries.push_back((key, image.clone()));
     }
 }
 
-fn cached_image_url(key: &ImageCacheKey) -> Option<String> {
+fn cached_image_url(key: &ImageCacheKey) -> Option<ModelImage> {
     IMAGE_URL_CACHE.lock().get(key)
 }
 
-fn remember_image_url(key: ImageCacheKey, url: &str) {
-    IMAGE_URL_CACHE.lock().put(key, url);
+fn remember_image_url(key: ImageCacheKey, image: &ModelImage) {
+    IMAGE_URL_CACHE.lock().put(key, image);
 }
 
 /// Standard UUID v4 for new application-owned identities. Time is stored in
@@ -148,10 +158,69 @@ const MAX_IMAGE_SOURCE_BYTES: usize = 25 * 1024 * 1024;
 /// caller then skips the image (a path reference is useless: it's unreadable or
 /// too large either way).
 pub fn image_data_url_for_model(path: &str) -> Option<String> {
+    image_data_url_for_model_sized(path).map(|image| image.data_url)
+}
+
+/// Like [`image_data_url_for_model`], also returning the source image's pixel
+/// dimensions so a caller can reason about crop coordinates.
+pub fn image_data_url_for_model_sized(path: &str) -> Option<ModelImage> {
     if std::fs::metadata(path).ok()?.len() > MAX_IMAGE_SOURCE_BYTES as u64 {
         return None;
     }
     model_image_data_url(&std::fs::read(path).ok()?)
+}
+
+/// Like [`image_data_url_for_model`], but first crops the image to the given
+/// pixel rectangle so a model can inspect small details at full resolution.
+/// The region is clamped to the image bounds; an empty or fully out-of-bounds
+/// region returns `None`.
+pub fn image_data_url_for_model_crop(
+    path: &str,
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+) -> Option<String> {
+    image_data_url_for_model_crop_sized(path, x, y, width, height).map(|image| image.data_url)
+}
+
+/// Like [`image_data_url_for_model_crop`], returning the source image's full
+/// pixel dimensions alongside the cropped data URL.
+pub fn image_data_url_for_model_crop_sized(
+    path: &str,
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+) -> Option<ModelImage> {
+    if std::fs::metadata(path).ok()?.len() > MAX_IMAGE_SOURCE_BYTES as u64 {
+        return None;
+    }
+    let bytes = std::fs::read(path).ok()?;
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(&bytes))
+        .with_guessed_format()
+        .ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(512 * 1024 * 1024);
+    reader.limits(limits);
+    let img = reader.decode().ok()?;
+    let (img_width, img_height) = (img.width(), img.height());
+    if width == 0 || height == 0 || x >= img_width || y >= img_height {
+        return None;
+    }
+    let width = width.min(img_width - x);
+    let height = height.min(img_height - y);
+    let crop_size = (width, height);
+    let cropped = img.crop_imm(x, y, width, height);
+    let mut png = Vec::new();
+    cropped
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .ok()?;
+    let mut image = model_image_data_url(&png)?;
+    image.width = img_width;
+    image.height = img_height;
+    image.crop = Some(crop_size);
+    Some(image)
 }
 
 /// Accept only embedded images. Remote URLs may change after the parent turn.
@@ -167,10 +236,10 @@ pub(crate) fn normalize_inline_model_image(url: &str) -> Option<String> {
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(data)
         .ok()?;
-    model_image_data_url(&bytes)
+    model_image_data_url(&bytes).map(|image| image.data_url)
 }
 
-fn model_image_data_url(bytes: &[u8]) -> Option<String> {
+fn model_image_data_url(bytes: &[u8]) -> Option<ModelImage> {
     use base64::Engine as _;
     use sha2::Digest as _;
 
@@ -216,9 +285,14 @@ fn model_image_data_url(bytes: &[u8]) -> Option<String> {
     // Small enough already: send the original bytes, keeping the source format
     // (e.g. PNG transparency) instead of forcing a JPEG re-encode.
     if width <= MAX_DIM && height <= MAX_DIM && fits_base64(bytes.len()) {
-        let url = data_url(format.to_mime_type(), bytes);
-        remember_image_url(key, &url);
-        return Some(url);
+        let image = ModelImage {
+            data_url: data_url(format.to_mime_type(), bytes),
+            width,
+            height,
+            crop: None,
+        };
+        remember_image_url(key, &image);
+        return Some(image);
     }
 
     // Downscale to fit MAX_DIM (aspect-preserving), then JPEG-compress at
@@ -233,21 +307,26 @@ fn model_image_data_url(bytes: &[u8]) -> Option<String> {
     // quality too big, or the encoder failed) means the caller skips the
     // image — with the current caps a 2000px JPEG at q40 is always far under
     // 5 MiB, so in practice this only triggers on an encoder error.
-    let url = [80u8, 70, 60, 50, 40].into_iter().find_map(|quality| {
-        let mut buf = Vec::new();
-        let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, quality);
-        let encoded = image::ImageEncoder::write_image(
-            encoder,
-            rgb.as_raw(),
-            rgb.width(),
-            rgb.height(),
-            image::ExtendedColorType::Rgb8,
-        )
-        .is_ok();
-        (encoded && fits_base64(buf.len())).then(|| data_url("image/jpeg", &buf))
-    })?;
-    remember_image_url(key, &url);
-    Some(url)
+    let image = ModelImage {
+        data_url: [80u8, 70, 60, 50, 40].into_iter().find_map(|quality| {
+            let mut buf = Vec::new();
+            let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, quality);
+            let encoded = image::ImageEncoder::write_image(
+                encoder,
+                rgb.as_raw(),
+                rgb.width(),
+                rgb.height(),
+                image::ExtendedColorType::Rgb8,
+            )
+            .is_ok();
+            (encoded && fits_base64(buf.len())).then(|| data_url("image/jpeg", &buf))
+        })?,
+        width,
+        height,
+        crop: None,
+    };
+    remember_image_url(key, &image);
+    Some(image)
 }
 
 /// Version string — injected at build time via build.rs from FUTURE_VERSION
@@ -708,16 +787,25 @@ mod image_cache_tests {
         [seed; 32]
     }
 
+    fn image(url: &str) -> ModelImage {
+        ModelImage {
+            data_url: url.to_owned(),
+            width: 1,
+            height: 1,
+            crop: None,
+        }
+    }
+
     #[test]
     fn a_url_above_the_entry_cap_is_never_stored() {
         let mut cache = ImageUrlCache::default();
-        let oversized = "u".repeat(IMAGE_CACHE_MAX_ENTRY_BYTES + 1);
+        let oversized = image(&"u".repeat(IMAGE_CACHE_MAX_ENTRY_BYTES + 1));
         let key = hash(0xC1);
         cache.put(key, &oversized);
         assert!(
             cache.get(&key).is_none(),
             "a {} byte url is above the {} byte per-entry cap and must not enter the cache",
-            oversized.len(),
+            oversized.data_url.len(),
             IMAGE_CACHE_MAX_ENTRY_BYTES
         );
         assert!(
@@ -730,11 +818,11 @@ mod image_cache_tests {
     fn a_repeated_key_replaces_its_entry_and_leaves_the_byte_counter_exact() {
         let mut cache = ImageUrlCache::default();
         let key = hash(0xC2);
-        cache.put(key, "data:image/png;base64,first");
-        cache.put(key, "data:image/png;base64,second");
+        cache.put(key, &image("data:image/png;base64,first"));
+        cache.put(key, &image("data:image/png;base64,second"));
         assert_eq!(
-            cache.get(&key).as_deref(),
-            Some("data:image/png;base64,second"),
+            cache.get(&key).map(|entry| entry.data_url),
+            Some("data:image/png;base64,second".to_string()),
             "a second url for one content hash must replace the first, not sit beside it"
         );
         assert_eq!(
@@ -742,7 +830,11 @@ mod image_cache_tests {
             1,
             "one content hash must occupy exactly one slot"
         );
-        let accounted: usize = cache.entries.iter().map(|(_, url)| url.len()).sum();
+        let accounted: usize = cache
+            .entries
+            .iter()
+            .map(|(_, image)| image.data_url.len())
+            .sum();
         assert_eq!(
             cache.bytes, accounted,
             "the replaced entry's bytes must be subtracted, so the counter stays equal to \
@@ -754,11 +846,11 @@ mod image_cache_tests {
     fn filling_the_cache_past_its_slot_limit_evicts_the_oldest_entries() {
         let mut cache = ImageUrlCache::default();
         let oldest = hash(0xD0);
-        cache.put(oldest, "data:image/png;base64,oldest");
+        cache.put(oldest, &image("data:image/png;base64,oldest"));
         let mut newest = oldest;
         for i in 0..(IMAGE_CACHE_ENTRIES + 8) {
             newest = hash(i as u8 + 1);
-            cache.put(newest, &format!("data:image/png;base64,{i}"));
+            cache.put(newest, &image(&format!("data:image/png;base64,{i}")));
         }
         assert_eq!(
             cache.entries.len(),
@@ -774,7 +866,11 @@ mod image_cache_tests {
             Some(newest),
             "the newest entry must be appended at the back"
         );
-        let accounted: usize = cache.entries.iter().map(|(_, url)| url.len()).sum();
+        let accounted: usize = cache
+            .entries
+            .iter()
+            .map(|(_, image)| image.data_url.len())
+            .sum();
         assert_eq!(
             cache.bytes, accounted,
             "the byte counter must match the entries left after eviction"

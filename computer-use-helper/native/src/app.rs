@@ -1099,9 +1099,16 @@ impl<B: Backend> App<B> {
     }
 
     fn input_target_app(&self, req: &Value) -> Option<String> {
-        string_value(req, "app")
-            .filter(|app| !app.trim().is_empty())
-            .or_else(|| self.ax_app.clone())
+        if let Some(app) = string_value(req, "app").filter(|app| !app.trim().is_empty()) {
+            return Some(app);
+        }
+        if self.backend.platform() == "android" {
+            // Android has no background window targeting: input always goes to
+            // the foreground app, so a stored ax_app would only risk launching
+            // a stale app over whatever the user is currently looking at.
+            return None;
+        }
+        self.ax_app.clone()
     }
 
     fn input_target_window(&self, req: &Value) -> Option<String> {
@@ -1239,6 +1246,19 @@ impl<B: Backend> App<B> {
     }
 
     fn key_command(&mut self, req: &Value, combo: &str) -> Result<(), HelperError> {
+        if self.backend.platform() == "android"
+            && matches!(
+                combo.trim().to_ascii_lowercase().as_str(),
+                "home" | "back" | "recents" | "app_switch" | "overview"
+            )
+        {
+            // Android navigation keys are system-global. Sending them directly
+            // avoids launching an app first, and lets the user leave FutureOS
+            // itself even though pointer/typing input refuses to drive its UI.
+            self.backend.key(combo)?;
+            self.record_input_target(req);
+            return Ok(());
+        }
         if self.wants_directed_input(req) {
             let app = self.input_target_app(req);
             let window_id = self.input_target_window(req);

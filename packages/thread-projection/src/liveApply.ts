@@ -6,6 +6,7 @@ import type { AgentActivityItem, AgentActivityKind, MessageSegment, StreamRetryS
 import { isRecord, pathBasename, singleLine } from "./utils";
 import {
   COLLAPSIBLE_KINDS,
+  asToolKind,
   dedupeByTarget,
   foldCollapsibleRuns,
   isToolKind,
@@ -884,13 +885,14 @@ function toolFromPayload(payload: unknown, sequence: number, runId?: string): To
   if (!name || !isToolKind(name))
     return null;
 
+  const kind = asToolKind(name);
   const args = normalizeArgs(payload.tool_args ?? payload.toolArgs ?? payload.arguments);
-  const target = targetFromArgs(name, args);
+  const target = targetFromArgs(kind, args);
   const toolCallId = explicitToolId(payload);
 
   return {
     id: toolCallId ?? `${name}_${sequence}`,
-    kind: name,
+    kind,
     status: "running",
     target: target ? singleLine(target) : undefined,
     detail: target,

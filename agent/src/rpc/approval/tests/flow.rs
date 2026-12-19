@@ -235,6 +235,38 @@ async fn request_read_of_secret_asks_and_is_rejected() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn request_view_image_of_secret_asks_and_is_rejected() {
+    let _home_guard = crate::test_support::home_env_lock();
+    let ws = temp_ws("view-image-secret");
+    let sandbox = enabled(&ws);
+    let gate = ApprovalGate::default();
+    let broadcaster = SseBroadcaster::new();
+    let secret = dirs::home_dir().unwrap().join(".ssh/id_rsa");
+    let decider = spawn_decider(
+        &gate,
+        "s1",
+        ApprovalDecision {
+            approved: false,
+            note: String::new(),
+            status: ApprovalDecisionStatus::Rejected,
+        },
+    );
+    let result = gate.request(
+        &broadcaster,
+        "s1",
+        &ws,
+        "view_image",
+        "t1",
+        &serde_json::json!({"path": secret.to_string_lossy()}),
+        &sandbox,
+    );
+    assert!(decider.join().unwrap(), "approval request never appeared");
+    let denial = result.expect("rejection returns a tool result");
+    assert!(denial.is_error);
+    assert!(denial.result.contains("rejected"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn request_non_file_tool_and_missing_path_pass_through() {
     let ws = temp_ws("passthrough");
     let sandbox = enabled(&ws);
@@ -621,12 +653,27 @@ fn additional_permissions_empty_write_falls_through_to_manual_shell() {
         }),
         &sandbox,
     );
-    // Windows retains its empty-write compatibility; Unix rejects grants without an OS sandbox.
-    if cfg!(windows) {
-        assert!(result.is_none());
-    } else {
-        assert!(result.unwrap().is_error);
-    }
+    // An empty declaration is absence everywhere, even without an OS sandbox.
+    assert!(
+        result.is_none(),
+        "empty permissions must behave like absence"
+    );
+    let result = gate.request(
+        &broadcaster,
+        "session",
+        &ws,
+        "shell",
+        "tool",
+        &serde_json::json!({
+            "command": "pwd",
+            "additional_permissions": {"read": [], "write": []}
+        }),
+        &sandbox,
+    );
+    assert!(
+        result.is_none(),
+        "empty read/write lists must behave like absence"
+    );
     let result = gate.request(
         &broadcaster,
         "session",

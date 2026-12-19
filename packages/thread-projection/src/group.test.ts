@@ -15,6 +15,7 @@ describe("tool kinds", () => {
     ["shell", true],
     ["edit", true],
     ["write", true],
+    ["view_image", true],
     // "thinking" is not a tool, and unknown tools are not modeled kinds.
     ["thinking", false],
     ["Read", false],
@@ -26,6 +27,7 @@ describe("tool kinds", () => {
 
   it("defaults unknown tool names to shell", () => {
     expect(asToolKind("read")).toBe("read");
+    expect(asToolKind("view_image")).toBe("read");
     expect(asToolKind("edit")).toBe("edit");
     expect(asToolKind("write")).toBe("write");
     expect(asToolKind("bash")).toBe("shell");

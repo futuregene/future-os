@@ -565,6 +565,21 @@ test.each(["read", "write", "edit"])("opening a %s tool reveals its file name", 
 });
 
 // A burst of one file kind is the same story for every child it lists.
+test("view_image is shown as a read row with its file name", () => {
+  render(reply({
+    segments: [tool("c1", {
+      name: "view_image",
+      detail: "/w/docs/chart.png",
+      complete: true,
+      status: "completed",
+    })],
+  }));
+  expect(rowButton("chat.readCompleted")).toBeTruthy();
+  act(() => rowButton("chat.readCompleted").props.onPress());
+  expect(hasText("chart.png")).toBe(true);
+});
+
+// A burst of one file kind is the same story for every child it lists.
 test("opening a file burst lists every child file name", () => {
   render(reply({
     segments: [tool("c1", {
