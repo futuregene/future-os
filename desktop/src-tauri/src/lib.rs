@@ -28,6 +28,7 @@ mod instance;
 pub mod launch;
 #[cfg(feature = "gui")]
 mod license;
+pub mod process_watchdog;
 #[cfg(all(test, windows, feature = "gui"))]
 mod test_process;
 /// Test-only seams; absent from a default build (`test-support` is not in `default`).
@@ -44,6 +45,12 @@ pub fn dispatch_agent_helper(args: &[String]) -> Option<Result<(), String>> {
     };
     (helper_args.first().map(String::as_str) == Some("--linux-sandbox-helper"))
         .then(|| future_agent::cli::run_from_args(helper_args).map_err(|error| error.to_string()))
+}
+
+/// The hidden restart-supervisor child enters before any GUI or logging setup.
+pub fn dispatch_watchdog_helper(args: &[String]) -> Option<Result<(), String>> {
+    let relaunch_args = process_watchdog::parse_helper_args(args)?;
+    Some(process_watchdog::run_helper(&relaunch_args))
 }
 #[cfg(all(feature = "gui", target_os = "linux"))]
 mod linux_power;
@@ -1584,6 +1591,9 @@ mod gui {
         startup.enter("desktop data lock");
         let guard = instance::InstanceGuard::acquire()?;
         tauri::Manager::manage(app, guard);
+        // Only after this launch owns the data directory: a second instance
+        // that merely activated the existing window must not leave a supervisor.
+        crate::process_watchdog::start_if_enabled();
         // Logging first, and never fatal: the log is the only place a later
         // startup failure is diagnosable from, and a read-only install or a full
         // disk must not turn "no log" into "no window".
@@ -1695,6 +1705,9 @@ mod gui {
                 // The ordinary exit path already waited outside the UI thread.
                 // Unexpected OS exits can only request best-effort background stop.
                 let _ = crate::desktop_shutdown::begin("exit");
+                // An exit that reached the event loop is intentional; the
+                // supervisor must not relaunch it.
+                crate::process_watchdog::mark_clean_exit();
                 // Global app handles may retain managed state after the event
                 // loop exits. Explicitly retire and flush the host file worker.
                 retire_logging(app_handle);
