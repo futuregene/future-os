@@ -284,7 +284,9 @@ fn sandbox_remedy(code: &str) -> String {
                 .to_string()
         }
         "user_namespace_disabled" => {
-            "Unprivileged user namespaces are disabled — enable them, then restart the agent"
+            "Unprivileged user namespaces are restricted — enable them (Ubuntu 24.04: install \
+             an AppArmor profile at /etc/apparmor.d/bwrap, or set \
+             kernel.apparmor_restrict_unprivileged_userns=0), then restart the agent"
                 .to_string()
         }
         "proc_mount_restricted" => {
@@ -1051,6 +1053,15 @@ mod tests {
         let missing = sandbox_remedy("binary_missing");
         assert!(missing.contains("Install system Bubblewrap"), "{missing}");
         assert!(missing.contains("WSL is unsupported"), "{missing}");
+
+        // The user-namespace remedy names the AppArmor restriction used by
+        // Ubuntu 24.04 defaults, not just "enable them".
+        let userns = sandbox_remedy("user_namespace_disabled");
+        assert!(userns.contains("/etc/apparmor.d/bwrap"), "{userns}");
+        assert!(
+            userns.contains("kernel.apparmor_restrict_unprivileged_userns=0"),
+            "{userns}"
+        );
 
         // Every remaining probe code gets its own next step, and none of them
         // is the install hint that only fits `binary_missing`.
