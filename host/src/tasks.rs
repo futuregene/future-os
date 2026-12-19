@@ -873,6 +873,11 @@ async fn run_command(task: &Task) -> CommandOutcome {
     let stderr_reader = tokio::spawn(drain(stderr));
     let waited = tokio::time::timeout(Duration::from_secs(timeout_secs), child.wait()).await;
     let timed_out = waited.is_err();
+    // The command's wall clock ends when its process exits or the deadline
+    // fires, not after the process tree is torn down: on Windows `kill /T /F`
+    // is a synchronous console call that can take seconds under CI load, and
+    // charging that cleanup to the command made a 1 s deadline report 3.1 s.
+    let duration_ms = now_ms() - started;
     if timed_out {
         // Kill the tree, then `wait`: the second call reaps the shell, so the
         // pipes close and the readers finish. Without it a killed process
@@ -884,7 +889,6 @@ async fn run_command(task: &Task) -> CommandOutcome {
         Ok(Ok(status)) => status.code(),
         Ok(Err(_)) | Err(_) => None,
     };
-    let duration_ms = now_ms() - started;
     // A process that escaped the kill (a command that detached its own session)
     // could keep the pipes open past it, so each reader keeps its own bound —
     // but they are independent, so the two graces run side by side instead of
