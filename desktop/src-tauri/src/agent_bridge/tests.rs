@@ -23,39 +23,53 @@ async fn gui_prompt_notifies_acceptance_before_stream_completion() {
         thread.id.clone(),
         run.id.clone(),
     );
-    let accepted = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let signal = accepted.clone();
+    let (notified_tx, mut notified_rx) = tokio::sync::mpsc::unbounded_channel();
     let channel = tauri::ipc::Channel::new(move |_| {
-        signal.store(true, std::sync::atomic::Ordering::SeqCst);
+        let _ = notified_tx.send(());
         Ok(())
     });
     // The mock accepts prompts but its default stream remains pending.
-    let result = tokio::time::timeout(
-        std::time::Duration::from_secs(3),
-        crate::commands::forward_prompt_acceptance(
-            AgentPromptRequest {
-                message,
-                model_context: String::new(),
-                attachments: None,
-                thread_id,
-                session_id: None,
-                run_id: Some(run_id),
-                model_id: None,
-                thinking_level: None,
-                busy_policy: String::new(),
-                choice: None,
-            },
-            Some(channel),
-        ),
-    )
+    let prompt = crate::commands::forward_prompt_acceptance(
+        AgentPromptRequest {
+            message,
+            model_context: String::new(),
+            attachments: None,
+            thread_id,
+            session_id: None,
+            run_id: Some(run_id),
+            model_id: None,
+            thinking_level: None,
+            busy_policy: String::new(),
+            choice: None,
+        },
+        Some(channel),
+    );
+    tokio::pin!(prompt);
+    // Session setup (session RPCs plus the before-snapshot git capture) can be
+    // slow on a loaded Windows CI runner. Wait for the acceptance notification
+    // itself instead of a fixed budget that would have to cover both setup and
+    // the still-pending stream.
+    let reached = tokio::time::timeout(std::time::Duration::from_secs(60), async {
+        tokio::select! {
+            biased;
+            notified = notified_rx.recv() => notified.is_some(),
+            _ = &mut prompt => false,
+        }
+    })
     .await;
-    assert!(result.is_err(), "the response must still be streaming");
-    assert!(
-        accepted.load(std::sync::atomic::Ordering::SeqCst),
-        "commands reached: {:?}",
+    assert_eq!(
+        reached.as_ref().ok().copied(),
+        Some(true),
+        "the acceptance notification must arrive before the stream completes; commands reached: {:?}",
         mock.requests()
             .iter()
             .map(|request| &request.r#type)
             .collect::<Vec<_>>()
+    );
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(200), &mut prompt)
+            .await
+            .is_err(),
+        "the response must still be streaming"
     );
 }
