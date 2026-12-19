@@ -24,15 +24,21 @@ const MAX_REASON_CHARS: usize = 240;
 #[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct AdditionalPermissions {
+    /// Accepted so a cross-platform `{read: [], write: []}` object is treated
+    /// as "no request". Windows write protection does not need shell read
+    /// grants; a non-empty read list is rejected by `prepare` instead of
+    /// being silently ignored.
+    #[serde(default)]
+    pub read: Vec<WritePermissionRequest>,
     #[serde(default)]
     pub write: Vec<WritePermissionRequest>,
 }
 
 impl AdditionalPermissions {
-    /// An omitted field and an empty `{}` / `{write: []}` value mean the same
-    /// thing: no extra write capability requested.
+    /// An omitted field and an empty `{}` / `{read: [], write: []}` value mean
+    /// the same thing: no extra capability requested.
     pub fn is_empty(&self) -> bool {
-        self.write.is_empty()
+        self.read.is_empty() && self.write.is_empty()
     }
 }
 
@@ -114,6 +120,9 @@ pub fn prepare(
     command: &str,
     permissions: &AdditionalPermissions,
 ) -> Result<PreparedWritePermissions> {
+    if !permissions.read.is_empty() {
+        bail!("additional_permissions.read is not supported by the Windows write-only capability; use the read tool for protected reads");
+    }
     let prepared = prepare_with(
         &sandbox.workspace,
         command,
@@ -300,8 +309,19 @@ mod tests {
 
     #[test]
     fn empty_permissions_are_reported_as_empty() {
-        assert!(AdditionalPermissions { write: vec![] }.is_empty());
+        assert!(AdditionalPermissions::default().is_empty());
+        assert!(AdditionalPermissions {
+            read: vec![],
+            write: vec![],
+        }
+        .is_empty());
         assert!(!AdditionalPermissions {
+            read: vec![subtree(Path::new("read-target"), "needed")],
+            write: vec![],
+        }
+        .is_empty());
+        assert!(!AdditionalPermissions {
+            read: vec![],
             write: vec![WritePermissionRequest {
                 path: "target".to_owned(),
                 scope: WriteScope::File,
@@ -309,6 +329,21 @@ mod tests {
             }],
         }
         .is_empty());
+    }
+
+    #[test]
+    fn cross_platform_empty_read_object_deserializes_and_nonempty_read_is_rejected() {
+        let empty: AdditionalPermissions =
+            serde_json::from_value(serde_json::json!({"read": [], "write": []})).unwrap();
+        assert!(empty.is_empty());
+
+        let read_only: AdditionalPermissions = serde_json::from_value(serde_json::json!({
+            "read": [{"path": "x", "scope": "subtree", "reason": "needed"}]
+        }))
+        .unwrap();
+        assert!(!read_only.is_empty());
+        let error = prepare(&ResolvedSandbox::disabled("/tmp"), "cmd", &read_only).unwrap_err();
+        assert!(error.to_string().contains("write-only capability"));
     }
 
     fn subtree(path: &Path, reason: &str) -> WritePermissionRequest {
@@ -323,6 +358,7 @@ mod tests {
     fn allow_targets_do_not_create_an_approval() {
         let workspace = temp_dir("allow");
         let permissions = AdditionalPermissions {
+            read: vec![],
             write: vec![subtree(&workspace, "build output")],
         };
         let prepared = prepare_with(
@@ -345,6 +381,7 @@ mod tests {
         let first = temp_dir("ask-first");
         let second = temp_dir("ask-second");
         let permissions = AdditionalPermissions {
+            read: vec![],
             write: vec![
                 subtree(&first, "MODEL TEXT MUST NOT BECOME THE TITLE"),
                 subtree(&second, "another model reason"),
@@ -375,6 +412,7 @@ mod tests {
             &workspace,
             "write-secret",
             &AdditionalPermissions {
+                read: vec![],
                 write: vec![subtree(&target, "needed")],
             },
             |_| Decision::Deny,
@@ -393,6 +431,7 @@ mod tests {
             &workspace,
             "write-protected",
             &AdditionalPermissions {
+                read: vec![],
                 write: vec![subtree(&target, "needed")],
             },
             |_| Decision::Ask,
@@ -416,6 +455,7 @@ mod tests {
     fn more_than_eight_targets_is_rejected_before_path_access() {
         let workspace = temp_dir("too-many");
         let permissions = AdditionalPermissions {
+            read: vec![],
             write: (0..9)
                 .map(|index| WritePermissionRequest {
                     path: format!("missing-{index}"),
@@ -434,6 +474,7 @@ mod tests {
         let workspace = temp_dir("dedupe-workspace");
         let target = temp_dir("dedupe-target");
         let permissions = AdditionalPermissions {
+            read: vec![],
             write: vec![subtree(&target, "one"), subtree(&target, "two")],
         };
         let prepared =
@@ -447,6 +488,7 @@ mod tests {
         let workspace = temp_dir("missing-file");
         let missing = workspace.join("new.txt");
         let permissions = AdditionalPermissions {
+            read: vec![],
             write: vec![WritePermissionRequest {
                 path: missing.to_string_lossy().into_owned(),
                 scope: WriteScope::File,
@@ -468,6 +510,7 @@ mod tests {
         let target = workspace.join("release");
         std::fs::create_dir_all(&target).unwrap();
         let permissions = AdditionalPermissions {
+            read: vec![],
             write: vec![subtree(&target, "publish")],
         };
         let prepared = prepare_with(
@@ -497,6 +540,7 @@ mod tests {
         std::fs::write(&file, "x").unwrap();
 
         let file_request = AdditionalPermissions {
+            read: vec![],
             write: vec![WritePermissionRequest {
                 path: file.to_string_lossy().into_owned(),
                 scope: WriteScope::File,
@@ -513,6 +557,7 @@ mod tests {
         .is_ok());
 
         let wrong_scope = AdditionalPermissions {
+            read: vec![],
             write: vec![WritePermissionRequest {
                 path: file.to_string_lossy().into_owned(),
                 scope: WriteScope::Subtree,
@@ -532,6 +577,7 @@ mod tests {
             &workspace,
             "command",
             &AdditionalPermissions {
+                read: vec![],
                 write: vec![subtree(root, "too broad")],
             },
             |_| Decision::Ask,
@@ -545,6 +591,7 @@ mod tests {
             &workspace,
             "command",
             &AdditionalPermissions {
+                read: vec![],
                 write: vec![subtree(&home, "too broad")],
             },
             |_| Decision::Ask,
@@ -560,6 +607,7 @@ mod tests {
         // propagate the error (not silently succeed).
         let sandbox = ResolvedSandbox::disabled("/tmp");
         let permissions = AdditionalPermissions {
+            read: vec![],
             write: vec![WritePermissionRequest {
                 path: "  ".to_string(),
                 scope: WriteScope::File,
@@ -574,6 +622,7 @@ mod tests {
     fn empty_reason_is_rejected() {
         let workspace = temp_dir("empty-reason");
         let permissions = AdditionalPermissions {
+            read: vec![],
             write: vec![WritePermissionRequest {
                 path: workspace.to_string_lossy().into_owned(),
                 scope: WriteScope::Subtree,
@@ -589,6 +638,7 @@ mod tests {
     fn overlong_reason_is_rejected() {
         let workspace = temp_dir("long-reason");
         let permissions = AdditionalPermissions {
+            read: vec![],
             write: vec![WritePermissionRequest {
                 path: workspace.to_string_lossy().into_owned(),
                 scope: WriteScope::Subtree,
@@ -605,6 +655,7 @@ mod tests {
         let workspace = temp_dir("file-on-dir-workspace");
         let dir = temp_dir("file-on-dir-target");
         let permissions = AdditionalPermissions {
+            read: vec![],
             write: vec![WritePermissionRequest {
                 path: dir.to_string_lossy().into_owned(),
                 scope: WriteScope::File,
@@ -631,6 +682,7 @@ mod tests {
             &sandbox,
             "cargo build",
             &AdditionalPermissions {
+                read: vec![],
                 write: vec![subtree(&target, "publish the artefact")],
             },
         )
@@ -652,6 +704,7 @@ mod tests {
         let workspace = temp_dir("receipt-workspace");
         let target = temp_dir("receipt-target");
         let permissions = AdditionalPermissions {
+            read: vec![],
             write: vec![subtree(&target, "publish")],
         };
         let prepared =

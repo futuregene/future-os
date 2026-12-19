@@ -1292,6 +1292,7 @@ mod tests {
             &workspace.to_string_lossy(),
         ));
         let permissions = crate::sandbox::windows_request::AdditionalPermissions {
+            read: vec![],
             write: vec![crate::sandbox::windows_request::WritePermissionRequest {
                 path: outside.to_string_lossy().to_string(),
                 scope: crate::sandbox::windows_request::WriteScope::File,
