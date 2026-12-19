@@ -85,8 +85,8 @@ pub(crate) fn finish(command: &str, session: &str, total: Duration) {
         .lock()
         .map(|mut rows| std::mem::take(&mut *rows))
         .unwrap_or_default();
-    let unhealthy = future_remote_server::health::link_issue_age()
-        .filter(|age| *age <= HEALTH_WINDOW);
+    let unhealthy =
+        future_remote_server::health::link_issue_age().filter(|age| *age <= HEALTH_WINDOW);
     if let Some(age) = unhealthy {
         tracing::warn!(
             target: "future_host::send_probe",
