@@ -28,6 +28,14 @@ pub struct AdditionalPermissions {
     pub write: Vec<WritePermissionRequest>,
 }
 
+impl AdditionalPermissions {
+    /// An omitted field and an empty `{}` / `{write: []}` value mean the same
+    /// thing: no extra write capability requested.
+    pub fn is_empty(&self) -> bool {
+        self.write.is_empty()
+    }
+}
+
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct WritePermissionRequest {
@@ -288,6 +296,19 @@ mod tests {
         // rule layer, the frozen targets, and every hand-built plan here must
         // agree on — `canonicalize_lenient` is the ordinary spelling.
         crate::sandbox::paths::canonicalize_lenient(&dir)
+    }
+
+    #[test]
+    fn empty_permissions_are_reported_as_empty() {
+        assert!(AdditionalPermissions { write: vec![] }.is_empty());
+        assert!(!AdditionalPermissions {
+            write: vec![WritePermissionRequest {
+                path: "target".to_owned(),
+                scope: WriteScope::File,
+                reason: "needed".to_owned(),
+            }],
+        }
+        .is_empty());
     }
 
     fn subtree(path: &Path, reason: &str) -> WritePermissionRequest {
