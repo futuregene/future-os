@@ -46,6 +46,8 @@ export interface AgentModelOption {
   label: string;
   provider: string;
   supportsImages?: boolean;
+  supportsAudio?: boolean;
+  supportsVideo?: boolean;
   /**
    * Deprecated capability flag. Nothing branches on it anymore: whether a model
    * has thinking controls is `thinkingLevels` alone.
@@ -92,7 +94,7 @@ export interface AgentModelOption {
 /** Attachment wire shape accepted by the agent_prompt Tauri command. */
 export interface AttachmentInput {
   path: string;
-  kind: "image" | "file";
+  kind: "image" | "audio" | "video" | "file";
   name: string;
   /** Cached-thumbnail path persisted in entry metadata for message reload. */
   thumbnail?: string;

@@ -985,13 +985,14 @@ impl ServerSession {
             crate::approval_review::account_sandbox_policy(policy, signed_in)
         });
 
-        // Whether the active model accepts image input (catalog modalities).
-        // Computed before the tool snapshot so Computer Use is only offered to
-        // a vision-capable model.
-        let model_supports_images = self
+        // Whether the active model accepts image/audio/video input (catalog
+        // modalities). Computed before the tool snapshot so Computer Use is only
+        // offered to a vision-capable model; media gates drive prompt assembly.
+        let model_modalities = self
             .model_registry
             .read()
-            .request_model_accepts_images(&run_model);
+            .request_model_input_modalities(&run_model);
+        let model_supports_images = model_modalities.image;
         let effective_tools = self.effective_run_tools(model_supports_images);
 
         let cwd_path = std::path::Path::new(&run_cwd);
@@ -1091,7 +1092,7 @@ impl ServerSession {
             prompt.model_context,
             images,
             attachments,
-            model_supports_images,
+            model_modalities,
             &|path| {
                 let image = crate::utils::image_data_url_for_model(path);
                 if preserve_user_images {

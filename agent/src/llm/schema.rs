@@ -768,6 +768,8 @@ fn is_effort_level(level: &str) -> bool {
 pub struct ModelCapabilities {
     pub supports_text_input: bool,
     pub supports_image_input: bool,
+    pub supports_audio_input: bool,
+    pub supports_video_input: bool,
     pub supports_tools: bool,
     pub supports_parallel_tools: bool,
     pub reasoning: ReasoningCapabilities,
@@ -983,6 +985,8 @@ impl ResolvedModelTarget {
             capabilities: ModelCapabilities {
                 supports_text_input: model.input.iter().any(|kind| kind == "text"),
                 supports_image_input: model.input.iter().any(|kind| kind == "image"),
+                supports_audio_input: model.input.iter().any(|kind| kind == "audio"),
+                supports_video_input: model.input.iter().any(|kind| kind == "video"),
                 supports_tools: true,
                 supports_parallel_tools: true,
                 reasoning: ReasoningCapabilities {

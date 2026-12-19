@@ -1265,8 +1265,27 @@ impl Registry {
     }
 
     pub fn request_model_accepts_images(&self, id: &str) -> bool {
+        self.request_model_accepts_media(id, "image")
+    }
+
+    pub fn request_model_accepts_audio(&self, id: &str) -> bool {
+        self.request_model_accepts_media(id, "audio")
+    }
+
+    pub fn request_model_accepts_video(&self, id: &str) -> bool {
+        self.request_model_accepts_media(id, "video")
+    }
+
+    fn request_model_accepts_media(&self, id: &str, kind: &str) -> bool {
         self.resolve_request_target(id)
-            .is_some_and(|(_, model, _)| model.input.iter().any(|kind| kind == "image"))
+            .is_some_and(|(_, model, _)| model.input.iter().any(|value| value == kind))
+    }
+
+    /// The complete input-modality set for a model resolved at request time.
+    pub fn request_model_input_modalities(&self, id: &str) -> crate::types::InputModalities {
+        self.resolve_request_target(id)
+            .map(|(_, model, _)| crate::types::InputModalities::from_inputs(&model.input))
+            .unwrap_or_default()
     }
 
     /// Choose a deterministic replacement for an empty/removed/unconfigured

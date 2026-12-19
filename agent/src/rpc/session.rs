@@ -1778,7 +1778,7 @@ impl ServerSession {
                 let supports_images = current
                     .model_registry
                     .read()
-                    .request_model_accepts_images(&current.model);
+                    .request_model_input_modalities(&current.model);
                 (
                     current.session_manager.clone(),
                     current.session_id.clone(),
@@ -1886,7 +1886,7 @@ impl ServerSession {
         let supports_images = self
             .model_registry
             .read()
-            .request_model_accepts_images(&self.model);
+            .request_model_input_modalities(&self.model);
         *self.messages.write() =
             crate::session::entries_to_agent_messages(&session.entries, supports_images);
         *self.active_checkpoint.lock() =
@@ -1912,7 +1912,7 @@ impl ServerSession {
             let supports_images = self
                 .model_registry
                 .read()
-                .request_model_accepts_images(&effective_model);
+                .request_model_input_modalities(&effective_model);
             let msgs = if load_history {
                 crate::session::entries_to_agent_messages(&session.entries, supports_images)
             } else {

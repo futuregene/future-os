@@ -430,6 +430,10 @@ fn lower_messages(request: &ModelRequest) -> Result<Vec<Value>> {
                         }));
                     }
                 }
+                // Anthropic Messages has no audio/video input blocks. Request
+                // projection strips them for models without those modalities;
+                // ignore any leftovers rather than failing the whole request.
+                ContentBlock::Audio { .. } | ContentBlock::Video { .. } => {}
                 ContentBlock::Reasoning {
                     text,
                     provider_metadata,

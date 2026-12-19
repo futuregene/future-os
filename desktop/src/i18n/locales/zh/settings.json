@@ -298,7 +298,9 @@
     "noMatch": "没有匹配的模型。",
     "modality": {
       "text": "文本",
-      "image": "图片"
+      "image": "图片",
+      "audio": "音频",
+      "video": "视频"
     }
   },
   "providers": {
@@ -384,6 +386,8 @@
     "modalityLabel": "模态",
     "modalityText": "文本",
     "modalityImage": "图片",
+    "modalityAudio": "音频",
+    "modalityVideo": "视频",
     "priceHeading": "价格（每 100 万 Token）",
     "priceInput": "输入",
     "priceOutput": "输出",

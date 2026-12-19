@@ -268,6 +268,8 @@ pub(crate) fn list_models_response(
                 "label": label,
                 "provider": model.provider.clone(),
                 "supportsImages": model.input.iter().any(|input| input == "image"),
+                "supportsAudio": model.input.iter().any(|input| input == "audio"),
+                "supportsVideo": model.input.iter().any(|input| input == "video"),
                 "thinkingLevel": default_thinking_level.clone(),
                 "thinkingLevels": thinking_levels,
                 "defaultThinkingLevel": default_thinking_level,
@@ -401,6 +403,14 @@ fn provider_view(state: &AppState) -> Result<serde_json::Value, String> {
                         .get("modalities")
                         .and_then(serde_json::Value::as_array)
                         .is_some_and(|items| items.iter().any(|item| item.as_str() == Some("image")));
+                    let supports_audio = model
+                        .get("modalities")
+                        .and_then(serde_json::Value::as_array)
+                        .is_some_and(|items| items.iter().any(|item| item.as_str() == Some("audio")));
+                    let supports_video = model
+                        .get("modalities")
+                        .and_then(serde_json::Value::as_array)
+                        .is_some_and(|items| items.iter().any(|item| item.as_str() == Some("video")));
                     let cost = model.get("cost").and_then(serde_json::Value::as_object);
                     let price = |field: &str| {
                         cost.and_then(|cost| cost.get(field))
@@ -426,6 +436,8 @@ fn provider_view(state: &AppState) -> Result<serde_json::Value, String> {
                         "id": model_id,
                         "name": model_name,
                         "supportsImages": supports_images,
+                        "supportsAudio": supports_audio,
+                        "supportsVideo": supports_video,
                         "reasoning": model.get("reasoning").and_then(serde_json::Value::as_bool).unwrap_or(true),
                         "contextWindow": model.get("contextWindow").and_then(serde_json::Value::as_i64).unwrap_or(128_000),
                         "maxTokens": model.get("maxTokens").and_then(serde_json::Value::as_i64).unwrap_or(16_384),

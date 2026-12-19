@@ -976,7 +976,7 @@ pub(crate) fn cmd_new_session(state: &AppState, cmd: &RpcCommand, id: &str) -> S
         let supports_images = state
             .model_registry
             .read()
-            .request_model_accepts_images(&effective_model);
+            .request_model_input_modalities(&effective_model);
         let mut msgs = new_sess.messages.write();
         *msgs = crate::session::entries_to_agent_messages(&entries, supports_images);
         if !disk_model.is_empty() {

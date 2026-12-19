@@ -64,6 +64,8 @@ fn custom_model(id: &str, name: &str, supports_images: bool) -> CustomProviderMo
         id: id.to_string(),
         name: name.to_string(),
         supports_images,
+        supports_audio: false,
+        supports_video: false,
         reasoning: true,
         thinking_levels: None,
         context_window: 128_000,

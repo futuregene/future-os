@@ -131,6 +131,8 @@ export function ModelsPage({
     const modality = [
       t("models.modality.text"),
       model.supportsImages ? t("models.modality.image") : null,
+      model.supportsAudio ? t("models.modality.audio") : null,
+      model.supportsVideo ? t("models.modality.video") : null,
     ].filter(Boolean).join(" ");
     const id = model.label === model.id ? null : model.id;
     return id ? `${id} · ${modality}` : modality;

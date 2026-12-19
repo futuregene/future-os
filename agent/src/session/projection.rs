@@ -9,16 +9,18 @@ use crate::utils::generate_entry_id;
 use chrono::Local;
 
 /// Rebuild in-memory messages from persisted entries when a session is loaded
-/// (new_session restore / fork). `model_supports_images` gates image
-/// re-hydration: GUI image attachments have their base64 stripped from the JSONL
-/// (to keep it small — see `agent_message_to_entry`) and are re-read from their
+/// (new_session restore / fork). `supports` gates media re-hydration: GUI
+/// image/audio/video attachments have their base64 stripped from the JSONL (to
+/// keep it small — see `agent_message_to_entry`) and are re-read from their
 /// on-disk paths here so the model still sees them after a reload. Legacy
 /// `images`-field base64 (TUI / channels) is kept on disk and preserved as-is.
+/// `bool` converts to image-only, keeping older callers/tests unchanged.
 pub fn entries_to_agent_messages(
     entries: &[SessionEntry],
-    model_supports_images: bool,
+    supports: impl Into<crate::types::InputModalities>,
 ) -> Vec<crate::types::AgentMessage> {
     use crate::types::{AgentToolCall, ContentBlock};
+    let supports = supports.into();
     let mut msgs = vec![];
     for entry in entries {
         let role = match entry.entry_type.as_str() {
@@ -41,6 +43,12 @@ pub fn entries_to_agent_messages(
                                 .is_some_and(|url| !url.is_empty())
                                 .then_some(block)
                         }
+                        ContentBlock::Audio { audio_url } => (audio_url.url.is_some()
+                            || audio_url.file_id.is_some())
+                        .then_some(block),
+                        ContentBlock::Video { video_url } => (video_url.url.is_some()
+                            || video_url.file_id.is_some())
+                        .then_some(block),
                         _ => Some(block),
                     }
                 })
@@ -51,10 +59,11 @@ pub fn entries_to_agent_messages(
             _ => vec![],
         };
 
-        // Re-hydrate GUI image attachments from their paths (base64 was stripped
-        // from the JSONL). Skipped for text-only models — they never got the
-        // image; the file-path text block (if any) is already in `content`.
-        if model_supports_images {
+        // Re-hydrate GUI media attachments from their paths (base64 was stripped
+        // from the JSONL). Skipped for models that don't accept the modality —
+        // they never got it; the file-path text block (if any) is already in
+        // `content`.
+        if supports.image || supports.audio || supports.video {
             if let Some(atts) = entry
                 .meta
                 .as_ref()
@@ -62,13 +71,28 @@ pub fn entries_to_agent_messages(
                 .and_then(|a| a.as_array())
             {
                 for att in atts {
-                    if att.get("kind").and_then(|k| k.as_str()) != Some("image") {
+                    let raw_kind = att.get("kind").and_then(|k| k.as_str()).unwrap_or("file");
+                    let Some(path) = att.get("path").and_then(|p| p.as_str()) else {
                         continue;
-                    }
-                    if let Some(path) = att.get("path").and_then(|p| p.as_str()) {
-                        if let Some(url) = crate::utils::image_data_url_for_model(path) {
-                            content.push(ContentBlock::image(url));
+                    };
+                    let kind = crate::utils::attachment_media_kind(raw_kind, path);
+                    match kind {
+                        "image" if supports.image => {
+                            if let Some(url) = crate::utils::image_data_url_for_model(path) {
+                                content.push(ContentBlock::image(url));
+                            }
                         }
+                        "audio" if supports.audio => {
+                            if let Some(url) = crate::utils::audio_data_url_for_model(path) {
+                                content.push(ContentBlock::audio(url));
+                            }
+                        }
+                        "video" if supports.video => {
+                            if let Some(url) = crate::utils::video_data_url_for_model(path) {
+                                content.push(ContentBlock::video(url));
+                            }
+                        }
+                        _ => {}
                     }
                 }
             }
@@ -203,25 +227,41 @@ pub fn agent_message_to_entry(msg: &crate::types::AgentMessage) -> SessionEntry 
         _ => ENTRY_TYPE_USER,
     };
 
-    // A GUI message records its images in `meta`, so their (multi-MB) base64
-    // image_url blocks are redundant on disk — drop them to keep the JSONL small;
+    // A GUI message records its media in `meta`, so their (multi-MB) base64
+    // blocks are redundant on disk — drop them to keep the JSONL small;
     // entries_to_agent_messages re-reads them from the attachment paths on load.
     // Legacy `images`-field images (TUI / channels) have no meta and are kept.
-    let strip_image_blocks = msg
+    let (strip_image_blocks, strip_audio_blocks, strip_video_blocks) = msg
         .metadata
         .as_ref()
         .and_then(|m| m.get("attachments"))
         .and_then(|a| a.as_array())
-        .is_some_and(|arr| {
-            arr.iter()
-                .any(|a| a.get("kind").and_then(|k| k.as_str()) == Some("image"))
-        });
+        .map(|arr| {
+            let mut image = false;
+            let mut audio = false;
+            let mut video = false;
+            for att in arr {
+                let kind = att.get("kind").and_then(|k| k.as_str()).unwrap_or("file");
+                let path = att.get("path").and_then(|p| p.as_str()).unwrap_or("");
+                match crate::utils::attachment_media_kind(kind, path) {
+                    "image" => image = true,
+                    "audio" => audio = true,
+                    "video" => video = true,
+                    _ => {}
+                }
+            }
+            (image, audio, video)
+        })
+        .unwrap_or((false, false, false));
     let content_blocks: Vec<serde_json::Value> = msg
         .model_content()
         .iter()
         .map(|b| serde_json::to_value(b).unwrap_or(serde_json::Value::Null))
         .filter(|v| {
-            !(strip_image_blocks && v.get("type").and_then(|t| t.as_str()) == Some("image_url"))
+            let block_type = v.get("type").and_then(|t| t.as_str());
+            !((strip_image_blocks && block_type == Some("image_url"))
+                || (strip_audio_blocks && block_type == Some("audio_url"))
+                || (strip_video_blocks && block_type == Some("video_url")))
         })
         .collect();
     let content = if content_blocks.is_empty() {
@@ -720,6 +760,73 @@ mod tests {
                 .any(|b| matches!(b, crate::types::ContentBlock::Image { .. })),
             "image block rehydrated: {content_blocks:?}"
         );
+    }
+
+    #[test]
+    fn entries_to_agent_messages_rehydrates_audio_and_video_attachments() {
+        let dir = tempfile::tempdir().unwrap();
+        let audio = dir.path().join("clip.mp3");
+        std::fs::write(&audio, b"ID3fake-mp3").unwrap();
+        let video = dir.path().join("clip.mp4");
+        std::fs::write(&video, b"fake-mp4").unwrap();
+
+        let message = crate::types::AgentMessage {
+            role: "user".into(),
+            content: vec![
+                crate::types::ContentBlock::text("listen and watch"),
+                crate::types::ContentBlock::audio("data:audio/mpeg;base64,AAAA"),
+                crate::types::ContentBlock::video("data:video/mp4;base64,BBBB"),
+            ],
+            metadata: Some({
+                let mut meta = serde_json::Map::new();
+                meta.insert(
+                    "attachments".into(),
+                    serde_json::json!([
+                        {"kind": "audio", "path": audio.to_string_lossy(), "name": "clip.mp3"},
+                        {"kind": "video", "path": video.to_string_lossy(), "name": "clip.mp4"}
+                    ]),
+                );
+                meta
+            }),
+            ..Default::default()
+        };
+        let entry = agent_message_to_entry(&message);
+        // Base64 blocks are stripped from the persisted journal, but metadata
+        // keeps the attachment paths for the model's modality set.
+        let persisted = entry.content.as_ref().unwrap().as_array().unwrap();
+        assert!(!persisted.iter().any(|block| {
+            block.get("type").and_then(|value| value.as_str()) == Some("audio_url")
+                || block.get("type").and_then(|value| value.as_str()) == Some("video_url")
+        }));
+        let supports = crate::types::InputModalities {
+            image: false,
+            audio: true,
+            video: true,
+        };
+        let restored = entries_to_agent_messages(&[entry], supports);
+        let blocks = &restored[0].content;
+        assert!(blocks
+            .iter()
+            .any(|b| matches!(b, crate::types::ContentBlock::Audio { .. })));
+        assert!(blocks
+            .iter()
+            .any(|b| matches!(b, crate::types::ContentBlock::Video { .. })));
+
+        let audio_only = crate::types::InputModalities {
+            image: false,
+            audio: true,
+            video: false,
+        };
+        let entry = agent_message_to_entry(&message);
+        let restored = entries_to_agent_messages(&[entry], audio_only);
+        assert!(restored[0]
+            .content
+            .iter()
+            .any(|b| matches!(b, crate::types::ContentBlock::Audio { .. })));
+        assert!(!restored[0]
+            .content
+            .iter()
+            .any(|b| matches!(b, crate::types::ContentBlock::Video { .. })));
     }
 
     #[test]

@@ -394,6 +394,8 @@ export function CustomProviderDialog({
         id: model.id.trim(),
         name: model.name.trim(),
         supportsImages: model.supportsImages,
+        supportsAudio: model.supportsAudio ?? false,
+        supportsVideo: model.supportsVideo ?? false,
         // No UI anymore: the flag is round-tripped exactly as it was stored (a
         // new row starts at `true`), the way an old client would have left it.
         reasoning: model.reasoning,
@@ -567,6 +569,8 @@ export function CustomProviderDialog({
                 key: crypto.randomUUID(),
                 name: "",
                 supportsImages: false,
+                supportsAudio: false,
+                supportsVideo: false,
                 reasoning: true,
                 thinkingLevels: [...DEFAULT_THINKING_LEVELS],
                 contextWindow: 128000,
@@ -692,6 +696,24 @@ export function CustomProviderDialog({
                               type="checkbox"
                             />
                             {t("customProvider.modalityImage")}
+                          </label>
+                          <label className="flex cursor-pointer items-center gap-1.5 text-xs text-ink">
+                            <input
+                              checked={model.supportsAudio ?? false}
+                              className="size-3.5 accent-accent"
+                              onChange={event => updateModel(index, { supportsAudio: event.target.checked })}
+                              type="checkbox"
+                            />
+                            {t("customProvider.modalityAudio")}
+                          </label>
+                          <label className="flex cursor-pointer items-center gap-1.5 text-xs text-ink">
+                            <input
+                              checked={model.supportsVideo ?? false}
+                              className="size-3.5 accent-accent"
+                              onChange={event => updateModel(index, { supportsVideo: event.target.checked })}
+                              type="checkbox"
+                            />
+                            {t("customProvider.modalityVideo")}
                           </label>
                         </div>
                         {/* Prices are uncontrolled on purpose: re-parsing every
