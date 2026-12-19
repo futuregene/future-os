@@ -61,5 +61,6 @@ if [ -f scripts/release/license ] && [ -n "${OSS_BUCKET:-}" ]; then
     --content-type "text/plain; charset=utf-8" \
     --cache-control "no-cache"
   ossutil stat "oss://${OSS_BUCKET}/license"
-  python3 scripts/release/refresh-cdn.py "https://dl.future-os.cn/license"
+  python3 scripts/release/refresh-cdn.py "https://dl.future-os.cn/license" \
+    || echo "::warning title=CDN cache refresh skipped::RefreshObjectCaches was not permitted; purge https://dl.future-os.cn/license in the Aliyun CDN console." >&2
 fi
