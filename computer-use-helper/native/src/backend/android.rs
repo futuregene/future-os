@@ -6,7 +6,7 @@ use image::imageops::crop_imm;
 use quick_xml::events::Event;
 use quick_xml::Reader;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::process::{Command, Output};
 use std::time::Duration;
@@ -21,6 +21,8 @@ pub struct AndroidBackend {
     ax_elements: HashMap<String, AndroidAxTarget>,
     packages: Option<Vec<String>>,
     window_title: String,
+    home_package: Option<String>,
+    pointer: Option<(f64, f64)>,
 }
 
 #[derive(Debug, Clone)]
@@ -43,6 +45,8 @@ impl AndroidBackend {
             ax_elements: HashMap::new(),
             packages: None,
             window_title: String::new(),
+            home_package: None,
+            pointer: None,
         }
     }
 
@@ -127,10 +131,11 @@ impl Backend for AndroidBackend {
             .as_ref()
             .map(|(_, activity)| activity_simple_name(activity))
             .unwrap_or_default();
+        let pid = pid_of_package(&package);
         Ok(json!({
             "app": package,
             "bundleId": package,
-            "pid": 0,
+            "pid": pid,
         }))
     }
 
@@ -436,9 +441,29 @@ impl Backend for AndroidBackend {
         // Dump first: uiautomator waits for the UI to settle after input/navigation, so
         // asking for the foreground app afterwards avoids empty transition metadata.
         let xml = self.dump_ui_xml()?;
-        let app_info = self
+        let front_info = self
             .frontmost()
             .unwrap_or_else(|_| json!({"app": "", "bundleId": "", "pid": 0}));
+        let front_package = front_info
+            .get("app")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let xml_package = package_from_ui_xml(&xml);
+        let tree_package = if xml_package.is_empty() {
+            front_package.clone()
+        } else {
+            xml_package
+        };
+        let (app_info, tree_window_title) = if tree_package == front_package {
+            (front_info, self.window_title.clone())
+        } else {
+            let pid = pid_of_package(&tree_package);
+            (
+                json!({"app": tree_package, "bundleId": tree_package, "pid": pid}),
+                String::new(),
+            )
+        };
         let mut nodes = Vec::new();
         let mut targets = HashMap::new();
         let mut next_id = 0usize;
@@ -535,7 +560,7 @@ impl Backend for AndroidBackend {
         let actionable_count = self.ax_elements.len();
         Ok(AxTree {
             app: app_info,
-            window_title: self.window_title.clone(),
+            window_title: tree_window_title,
             lines,
             element_count,
             actionable_count,
@@ -594,6 +619,318 @@ impl Backend for AndroidBackend {
         self.android_ax_target(id)?;
         Ok(vec!["tap".to_string()])
     }
+
+    fn ax_set_value(&mut self, id: &str, value: &Value) -> Result<String, HelperError> {
+        let target = self.android_ax_target(id)?;
+        let text = match value {
+            Value::String(text) => text.clone(),
+            Value::Null => String::new(),
+            other => other.to_string(),
+        };
+        run_android_command(
+            "input",
+            &[
+                "tap",
+                &target.center_x.to_string(),
+                &target.center_y.to_string(),
+            ],
+        )
+        .map_err(cmd_error)?;
+        std::thread::sleep(Duration::from_millis(120));
+        let _ = run_android_command(
+            "input",
+            &["keycombination", "KEYCODE_CTRL_LEFT", "KEYCODE_A"],
+        );
+        let _ = run_android_command("input", &["keyevent", "KEYCODE_DEL"]);
+        if !text.is_empty() {
+            self.type_text(&text)?;
+        }
+        Ok(format!("{} [{}]", target.role, id))
+    }
+
+    fn list_apps(&mut self) -> Result<Value, HelperError> {
+        let front = self.frontmost()?;
+        let front_package = front
+            .get("app")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let front_pid = front.get("pid").and_then(Value::as_i64).unwrap_or(0);
+        let mut packages: BTreeMap<String, i64> = BTreeMap::new();
+        for window in self.window_entries() {
+            if !window.package.is_empty() {
+                packages.entry(window.package).or_insert(0);
+            }
+        }
+        if !front_package.is_empty() {
+            packages.insert(front_package.clone(), front_pid);
+        }
+        let mut entries: Vec<(String, i64)> = packages
+            .into_iter()
+            .map(|(package, pid)| {
+                let pid = if pid > 0 {
+                    pid
+                } else {
+                    pid_of_package(&package)
+                };
+                (package, pid)
+            })
+            .collect();
+        entries.sort_by(|(left, _), (right, _)| {
+            let lf = *left == front_package;
+            let rf = *right == front_package;
+            rf.cmp(&lf).then_with(|| left.cmp(right))
+        });
+        Ok(Value::Array(
+            entries
+                .into_iter()
+                .map(|(package, pid)| android_app_entry(&package, pid, true))
+                .collect(),
+        ))
+    }
+
+    fn find_apps(&mut self, query: &str) -> Result<Value, HelperError> {
+        let query_raw = query.trim().to_lowercase();
+        let query_alnum = selector_alnum(query);
+        let front = self.frontmost().unwrap_or_else(|_| json!({}));
+        let front_package = front
+            .get("app")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let front_pid = front.get("pid").and_then(Value::as_i64).unwrap_or(0);
+        let mut packages = self.installed_packages();
+        if query_raw.is_empty() && query_alnum.is_empty() {
+            let mut running: Vec<String> = self
+                .window_entries()
+                .into_iter()
+                .map(|window| window.package)
+                .filter(|package| !package.is_empty())
+                .collect();
+            running.push(front_package.clone());
+            packages.extend(running);
+            packages.sort();
+            packages.dedup();
+        } else {
+            packages.retain(|package| {
+                let lower = package.to_lowercase();
+                lower.contains(&query_raw)
+                    || (!query_alnum.is_empty() && selector_alnum(package).contains(&query_alnum))
+            });
+        }
+        packages.sort_by(|left, right| {
+            let lf = *left == front_package;
+            let rf = *right == front_package;
+            rf.cmp(&lf)
+                .then_with(|| left.len().cmp(&right.len()))
+                .then_with(|| left.cmp(right))
+        });
+        packages.truncate(200);
+        Ok(Value::Array(
+            packages
+                .into_iter()
+                .map(|package| {
+                    let pid = if package == front_package {
+                        front_pid
+                    } else {
+                        pid_of_package(&package)
+                    };
+                    android_app_entry(&package, pid, pid > 0 || package == front_package)
+                })
+                .collect(),
+        ))
+    }
+
+    fn list_windows(&mut self, app: Option<&str>) -> Result<Value, HelperError> {
+        let selector = app.map(str::trim).filter(|value| !value.is_empty());
+        let active_package = self.active_package();
+        let (screen_width, screen_height) = self.screen_size();
+        let mut windows = Vec::new();
+        for (index, entry) in self.window_entries().into_iter().enumerate() {
+            if let Some(selector) = selector {
+                if !app_matches_selector(&entry.package, selector)
+                    && !app_matches_selector(&entry.activity, selector)
+                {
+                    continue;
+                }
+            }
+            let frame = entry.frame;
+            let width = (frame.2 - frame.0).max(0);
+            let height = (frame.3 - frame.1).max(0);
+            let title = activity_simple_name(&entry.activity);
+            windows.push(json!({
+                "windowId": if entry.id.is_empty() {
+                    format!("android-{}", index + 1)
+                } else {
+                    entry.id
+                },
+                "appName": entry.package,
+                "app": entry.package,
+                "bundleId": entry.package,
+                "pid": pid_of_package(&entry.package),
+                "title": title,
+                "bounds": {
+                    "x": frame.0,
+                    "y": frame.1,
+                    "width": width,
+                    "height": height,
+                },
+                "isOnScreen": width > 0 && height > 0,
+                "onCurrentSpace": true,
+                "isActive": entry.package == active_package,
+            }));
+        }
+        if windows.is_empty()
+            && !active_package.is_empty()
+            && selector.is_none_or(|selector| {
+                app_matches_selector(&active_package, selector)
+                    || app_matches_selector(selector, &active_package)
+            })
+        {
+            let pid = pid_of_package(&active_package);
+            windows.push(json!({
+                "windowId": "android-current",
+                "appName": active_package,
+                "app": active_package,
+                "bundleId": active_package,
+                "pid": pid,
+                "title": if self.window_title.is_empty() {
+                    active_package.clone()
+                } else {
+                    self.window_title.clone()
+                },
+                "bounds": {
+                    "x": 0,
+                    "y": 0,
+                    "width": screen_width as i64,
+                    "height": screen_height as i64,
+                },
+                "isOnScreen": true,
+                "onCurrentSpace": true,
+                "isActive": true,
+            }));
+        }
+        Ok(Value::Array(windows))
+    }
+
+    fn activate_app(&mut self, app: &str) -> Result<Value, HelperError> {
+        let package = self.resolve_android_package(app)?;
+        if !app_matches_selector(&self.active_package(), &package) {
+            self.launch_android_package(&package)?;
+        }
+        let info = self.frontmost()?;
+        if info
+            .get("app")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .is_empty()
+        {
+            let pid = pid_of_package(&package);
+            return Ok(json!({"app": package, "bundleId": package, "pid": pid}));
+        }
+        Ok(info)
+    }
+
+    fn launch_app(&mut self, app: &str) -> Result<Value, HelperError> {
+        let package = self.resolve_android_package(app)?;
+        self.launch_android_package(&package)?;
+        let info = self.frontmost()?;
+        if info
+            .get("app")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .is_empty()
+        {
+            let pid = pid_of_package(&package);
+            return Ok(json!({"app": package, "bundleId": package, "pid": pid}));
+        }
+        Ok(info)
+    }
+
+    fn show_window(
+        &mut self,
+        app: Option<&str>,
+        window_id: Option<&str>,
+    ) -> Result<Value, HelperError> {
+        if let Some(selector) = app.map(str::trim).filter(|value| !value.is_empty()) {
+            self.ensure_android_app(selector)?;
+        }
+        let info = self.frontmost()?;
+        let package = info
+            .get("app")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let windows = self.list_windows(if package.is_empty() {
+            None
+        } else {
+            Some(package.as_str())
+        })?;
+        if let Some(window) = windows.as_array().and_then(|entries| entries.first()) {
+            let mut payload = json!({
+                "shown": true,
+                "app": info,
+                "windowId": window.get("windowId").cloned().unwrap_or(Value::Null),
+                "windowTitle": window.get("title").cloned().unwrap_or(Value::Null),
+            });
+            if let Some(requested) = window_id {
+                payload["windowId"] = json!(requested);
+            }
+            return Ok(payload);
+        }
+        Ok(json!({"shown": true, "app": info}))
+    }
+
+    fn mouse_move(&mut self, x: f64, y: f64) -> Result<(), HelperError> {
+        self.pointer = Some((x, y));
+        Ok(())
+    }
+
+    fn toggle_mouse(&mut self, down: bool, _button: MouseButton) -> Result<(), HelperError> {
+        let (x, y) = self.pointer.ok_or_else(|| {
+            HelperError::new(
+                "bad_request",
+                "Android toggle_mouse needs a prior mouse_move position",
+            )
+        })?;
+        let action = if down { "DOWN" } else { "UP" };
+        run_android_command(
+            "input",
+            &[
+                "motionevent",
+                action,
+                &x.round().to_string(),
+                &y.round().to_string(),
+            ],
+        )
+        .map_err(cmd_error)?;
+        Ok(())
+    }
+
+    fn send_key_event(
+        &mut self,
+        key: &str,
+        down: bool,
+        app: Option<&str>,
+    ) -> Result<(), HelperError> {
+        if let Some(selector) = app.map(str::trim).filter(|value| !value.is_empty()) {
+            self.ensure_android_app(selector)?;
+        }
+        let trimmed = key.trim();
+        let code = if trimmed.to_ascii_uppercase().starts_with("KEYCODE_") {
+            trimmed.to_ascii_uppercase()
+        } else {
+            android_keycode(&trimmed.to_ascii_lowercase())
+                .map(str::to_string)
+                .ok_or_else(|| {
+                    HelperError::new("bad_request", format!("Unknown Android key: {key}"))
+                })?
+        };
+        if down {
+            run_android_command("input", &["keyevent", &code]).map_err(cmd_error)?;
+        }
+        Ok(())
+    }
 }
 
 impl AndroidBackend {
@@ -642,6 +979,185 @@ impl AndroidBackend {
             .ok()
             .and_then(|v| v.get("app").and_then(Value::as_str).map(str::to_string))
             .unwrap_or_default()
+    }
+
+    fn android_home_package(&mut self) -> Option<String> {
+        if let Some(package) = &self.home_package {
+            return Some(package.clone());
+        }
+        let out = run_android_command(
+            "cmd",
+            &[
+                "package",
+                "resolve-activity",
+                "--brief",
+                "-a",
+                "android.intent.action.MAIN",
+                "-c",
+                "android.intent.category.HOME",
+            ],
+        )
+        .or_else(|_| {
+            run_android_command(
+                "pm",
+                &[
+                    "resolve-activity",
+                    "--brief",
+                    "-a",
+                    "android.intent.action.MAIN",
+                    "-c",
+                    "android.intent.category.HOME",
+                ],
+            )
+        })
+        .ok()?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        let package = parse_resolved_component_package(&text)?;
+        self.home_package = Some(package.clone());
+        Some(package)
+    }
+
+    fn resolve_launch_component(&self, package: &str) -> Option<String> {
+        let out = run_android_command(
+            "cmd",
+            &[
+                "package",
+                "resolve-activity",
+                "--brief",
+                "-a",
+                "android.intent.action.MAIN",
+                "-c",
+                "android.intent.category.LAUNCHER",
+                package,
+            ],
+        )
+        .or_else(|_| {
+            run_android_command(
+                "pm",
+                &[
+                    "resolve-activity",
+                    "--brief",
+                    "-a",
+                    "android.intent.action.MAIN",
+                    "-c",
+                    "android.intent.category.LAUNCHER",
+                    package,
+                ],
+            )
+        })
+        .ok()?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        parse_resolved_component(&text)
+    }
+
+    fn launch_android_package(&mut self, package: &str) -> Result<(), HelperError> {
+        let current = self.active_package();
+        if app_matches_selector(&current, package) {
+            return Ok(());
+        }
+        let mut attempts: Vec<String> = Vec::new();
+        if self
+            .android_home_package()
+            .as_deref()
+            .is_some_and(|home| home.eq_ignore_ascii_case(package))
+        {
+            match run_android_command("input", &["keyevent", "KEYCODE_HOME"]) {
+                Ok(_) => attempts.push("home key".to_string()),
+                Err(error) => attempts.push(format!("home key: {}", error.message)),
+            }
+            for _ in 0..24 {
+                std::thread::sleep(Duration::from_millis(120));
+                let now = self.active_package();
+                if app_matches_selector(&now, package) {
+                    return Ok(());
+                }
+            }
+        }
+        if let Some(component) = self.resolve_launch_component(package) {
+            match run_android_command("am", &["start", "-n", &component]) {
+                Ok(out) => {
+                    let text = format!(
+                        "{}{}",
+                        String::from_utf8_lossy(&out.stdout),
+                        String::from_utf8_lossy(&out.stderr)
+                    );
+                    if !android_launch_output_failed(&text) {
+                        attempts.push(format!("am start -n {component}"));
+                        for _ in 0..24 {
+                            std::thread::sleep(Duration::from_millis(120));
+                            let now = self.active_package();
+                            if app_matches_selector(&now, package) {
+                                return Ok(());
+                            }
+                        }
+                    } else {
+                        attempts.push(format!("am start -n {component}: {}", text.trim()));
+                    }
+                }
+                Err(error) => attempts.push(format!("am start -n {component}: {}", error.message)),
+            }
+        } else {
+            attempts.push("no launcher component resolved".to_string());
+        }
+        match run_android_command(
+            "monkey",
+            &["-p", package, "-c", "android.intent.category.LAUNCHER", "1"],
+        ) {
+            Ok(out) => {
+                let text = format!(
+                    "{}{}",
+                    String::from_utf8_lossy(&out.stdout),
+                    String::from_utf8_lossy(&out.stderr)
+                );
+                attempts.push(format!("monkey: {}", text.trim()));
+            }
+            Err(error) => attempts.push(format!("monkey: {}", error.message)),
+        }
+        for _ in 0..24 {
+            std::thread::sleep(Duration::from_millis(120));
+            let now = self.active_package();
+            if app_matches_selector(&now, package) {
+                return Ok(());
+            }
+        }
+        let _ = run_android_command(
+            "am",
+            &[
+                "start",
+                "-a",
+                "android.intent.action.MAIN",
+                "-c",
+                "android.intent.category.LAUNCHER",
+                "-p",
+                package,
+            ],
+        );
+        for _ in 0..12 {
+            std::thread::sleep(Duration::from_millis(120));
+            let now = self.active_package();
+            if app_matches_selector(&now, package) {
+                return Ok(());
+            }
+        }
+        let active = self.active_package();
+        Err(HelperError::new(
+            "app_not_found",
+            format!(
+                "Could not launch Android app {package}; active package is {active}; attempts: {}",
+                attempts.join("; ")
+            ),
+        ))
+    }
+
+    fn window_entries(&mut self) -> Vec<AndroidWindowEntry> {
+        let dump = run_android_command("dumpsys", &["window", "windows"])
+            .or_else(|_| run_android_command("dumpsys", &["window"]))
+            .ok();
+        dump.map(|out| {
+            let text = String::from_utf8_lossy(&out.stdout);
+            parse_android_windows(&text)
+        })
+        .unwrap_or_default()
     }
 
     fn resolve_android_package(&mut self, selector: &str) -> Result<String, HelperError> {
@@ -715,87 +1231,74 @@ impl AndroidBackend {
     }
 
     fn ensure_android_app(&mut self, selector: &str) -> Result<(), HelperError> {
+        let package = self.resolve_android_package(selector)?;
         let current = self.active_package();
-        if app_matches_selector(&current, selector) {
+        if app_matches_selector(&current, &package) || app_matches_selector(&current, selector) {
             return Ok(());
         }
-        let pkg = self.resolve_android_package(selector)?;
-        if app_matches_selector(&current, &pkg) {
-            return Ok(());
-        }
-        let monkey_result = run_android_command(
-            "monkey",
-            &["-p", &pkg, "-c", "android.intent.category.LAUNCHER", "1"],
-        );
-        for _ in 0..24 {
-            std::thread::sleep(Duration::from_millis(150));
-            let now = self.active_package();
-            if app_matches_selector(&now, &pkg) {
-                return Ok(());
-            }
-        }
-        let _ = run_android_command(
-            "am",
-            &[
-                "start",
-                "-a",
-                "android.intent.action.MAIN",
-                "-c",
-                "android.intent.category.LAUNCHER",
-                "-p",
-                &pkg,
-            ],
-        );
-        for _ in 0..10 {
-            std::thread::sleep(Duration::from_millis(150));
-            let now = self.active_package();
-            if app_matches_selector(&now, &pkg) {
-                return Ok(());
-            }
-        }
-        let active = self.active_package();
-        Err(HelperError::new(
-            "app_not_found",
-            format!(
-                "Could not launch Android app {selector} (package {pkg}); active package is {active}{}",
-                monkey_result
-                    .err()
-                    .map(|e| format!(" ({})", e.message))
-                    .unwrap_or_default()
-            ),
-        ))
+        self.launch_android_package(&package)
     }
 
     fn dump_ui_xml(&self) -> Result<String, HelperError> {
-        let path = "/data/local/tmp/futureos_ui.xml";
-        let dump = run_android_command("uiautomator", &["dump", path]).map_err(|error| {
-            HelperError::new(
-                "ax_unavailable",
-                format!("uiautomator dump failed: {}", error.message),
-            )
-        })?;
-        let _ = dump;
-        if let Ok(out) = run_android_command("cat", &[path]) {
-            let xml = String::from_utf8_lossy(&out.stdout).to_string();
-            if xml.contains("<hierarchy") {
-                return Ok(xml);
+        let path = format!("/data/local/tmp/futureos_ui_{}.xml", std::process::id());
+        let mut last_error = String::new();
+        for attempt in 0..3 {
+            let _ = run_android_command("rm", &["-f", &path]);
+            match run_android_command("uiautomator", &["dump", &path]) {
+                Ok(out) => {
+                    let stdout = String::from_utf8_lossy(&out.stdout);
+                    let stderr = String::from_utf8_lossy(&out.stderr);
+                    match run_android_command("cat", &[&path]) {
+                        Ok(cat) => {
+                            let xml = String::from_utf8_lossy(&cat.stdout).to_string();
+                            if xml.contains("<hierarchy") {
+                                return Ok(xml);
+                            }
+                            last_error = format!(
+                                "empty hierarchy (stdout: {}, stderr: {})",
+                                stdout.trim(),
+                                stderr.trim()
+                            );
+                        }
+                        Err(error) => {
+                            last_error = format!(
+                                "could not read {path}: {} (stdout: {}, stderr: {})",
+                                error.message,
+                                stdout.trim(),
+                                stderr.trim()
+                            );
+                        }
+                    }
+                }
+                Err(error) => last_error = error.message,
+            }
+            if attempt < 2 {
+                std::thread::sleep(Duration::from_millis(250));
             }
         }
-        let _ = run_android_command("uiautomator", &["dump"]);
-        let out = run_android_command("cat", &["/sdcard/window_dump.xml"]).map_err(|error| {
-            HelperError::new(
-                "ax_unavailable",
-                format!("could not read uiautomator dump: {}", error.message),
-            )
-        })?;
-        let xml = String::from_utf8_lossy(&out.stdout).to_string();
-        if !xml.contains("<hierarchy") {
-            return Err(HelperError::new(
-                "ax_unavailable",
-                "uiautomator dump returned no hierarchy XML",
-            ));
+        let fallback = "/sdcard/window_dump.xml";
+        for _ in 0..2 {
+            let _ = run_android_command("rm", &["-f", fallback]);
+            if let Ok(out) = run_android_command("uiautomator", &["dump"]) {
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                if let Ok(cat) = run_android_command("cat", &[fallback]) {
+                    let xml = String::from_utf8_lossy(&cat.stdout).to_string();
+                    if xml.contains("<hierarchy") {
+                        return Ok(xml);
+                    }
+                    last_error = format!("fallback hierarchy empty ({})", stdout.trim());
+                }
+            }
+            std::thread::sleep(Duration::from_millis(250));
         }
-        Ok(xml)
+        Err(HelperError::new(
+            "ax_unavailable",
+            if last_error.is_empty() {
+                "uiautomator dump returned no hierarchy XML".to_string()
+            } else {
+                format!("uiautomator dump returned no fresh hierarchy XML: {last_error}")
+            },
+        ))
     }
 }
 
@@ -952,11 +1455,14 @@ fn adb_keyboard_connected() -> bool {
 }
 
 fn try_android_clipboard_paste(text: &str) -> bool {
-    for args in [
-        ["clipboard", "set-primary-clip", text],
-        ["clipboard", "set", text],
-    ] {
-        let Ok(set) = run_android_command("cmd", &args) else {
+    let variants: [&[&str]; 4] = [
+        &["clipboard", "set-primary-clip", "--user", "0", text],
+        &["clipboard", "set-primary-clip", text],
+        &["clipboard", "set", "--user", "0", text],
+        &["clipboard", "set", text],
+    ];
+    for args in variants {
+        let Ok(set) = run_android_command("cmd", args) else {
             continue;
         };
         let output = format!(
@@ -1230,6 +1736,198 @@ fn package_from_window_line(line: &str) -> Option<String> {
     None
 }
 
+fn component_from_window_line(line: &str) -> Option<(String, String, String)> {
+    let start = line.find("Window{")? + "Window{".len();
+    let rest = &line[start..];
+    let end = rest.find('}').unwrap_or(rest.len());
+    let inside = &rest[..end];
+    let mut hash = String::new();
+    for token in inside.split_whitespace() {
+        let token = token.trim_end_matches(',');
+        if hash.is_empty() {
+            hash = token.to_string();
+        }
+        if let Some((pkg, activity)) = token.split_once('/') {
+            if pkg.contains('.') && !activity.is_empty() {
+                return Some((hash, pkg.trim().to_string(), activity.trim().to_string()));
+            }
+        }
+    }
+    None
+}
+
+#[derive(Debug, Clone)]
+struct AndroidWindowEntry {
+    id: String,
+    package: String,
+    activity: String,
+    frame: (i32, i32, i32, i32),
+}
+
+fn push_android_window(
+    entries: &mut Vec<AndroidWindowEntry>,
+    current: &mut Option<(String, String, String)>,
+    frame: Option<(i32, i32, i32, i32)>,
+    bounds: Option<(i32, i32, i32, i32)>,
+    app_bounds: Option<(i32, i32, i32, i32)>,
+) {
+    let Some((hash, package, activity)) = current.take() else {
+        return;
+    };
+    let Some(frame) = choose_window_frame(frame, bounds, app_bounds) else {
+        return;
+    };
+    let id = if hash.is_empty() {
+        format!("android-window-{}", entries.len() + 1)
+    } else {
+        hash
+    };
+    if entries.iter().any(|entry| entry.id == id) {
+        return;
+    }
+    entries.push(AndroidWindowEntry {
+        id,
+        package,
+        activity,
+        frame,
+    });
+}
+
+fn parse_android_windows(text: &str) -> Vec<AndroidWindowEntry> {
+    let mut entries = Vec::new();
+    let mut current: Option<(String, String, String)> = None;
+    let mut frame = None;
+    let mut bounds = None;
+    let mut app_bounds = None;
+    for line in text.lines() {
+        if line.contains("Window #") {
+            push_android_window(&mut entries, &mut current, frame, bounds, app_bounds);
+            current = component_from_window_line(line);
+            frame = None;
+            bounds = None;
+            app_bounds = None;
+        }
+        if current.is_some() {
+            if frame.is_none() {
+                frame = parse_line_frame(line);
+            }
+            if bounds.is_none() {
+                bounds = parse_rect_bounds(line, "mBounds=Rect(");
+            }
+            if app_bounds.is_none() {
+                app_bounds = parse_rect_bounds(line, "mAppBounds=Rect(");
+            }
+        }
+    }
+    push_android_window(&mut entries, &mut current, frame, bounds, app_bounds);
+    entries
+}
+
+fn package_from_ui_xml(xml: &str) -> String {
+    let mut rest = xml;
+    while let Some(pos) = rest.find("package=\"") {
+        let value = &rest[pos + "package=\"".len()..];
+        let end = value.find('"').unwrap_or(value.len());
+        let package = value[..end].trim();
+        if !package.is_empty() {
+            return package.to_string();
+        }
+        rest = &value[end.min(value.len())..];
+        if rest.is_empty() {
+            break;
+        }
+    }
+    String::new()
+}
+
+fn parse_resolved_component(text: &str) -> Option<String> {
+    for line in text.lines() {
+        for token in line.split_whitespace() {
+            let token = token.trim_matches(|c: char| c == ',' || c == ';');
+            if let Some((package, activity)) = token.split_once('/') {
+                if package.contains('.') && !activity.is_empty() {
+                    return Some(format!("{package}/{activity}"));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn parse_resolved_component_package(text: &str) -> Option<String> {
+    parse_resolved_component(text).and_then(|component| {
+        component
+            .split_once('/')
+            .map(|(package, _)| package.to_string())
+    })
+}
+
+fn android_launch_output_failed(output: &str) -> bool {
+    let lower = output.to_ascii_lowercase();
+    lower.contains("error")
+        || lower.contains("does not exist")
+        || lower.contains("unable to resolve intent")
+        || lower.contains("no activities found")
+        || lower.contains("activity not started")
+}
+
+fn android_app_entry(package: &str, pid: i64, running: bool) -> Value {
+    let display = package.rsplit('.').next().unwrap_or(package);
+    json!({
+        "id": package,
+        "bundleId": package,
+        "displayName": display,
+        "name": display,
+        "app": package,
+        "pid": pid,
+        "isRunning": running,
+        "identity": "",
+    })
+}
+
+fn parse_ps_pid(text: &str, package: &str) -> Option<i64> {
+    for line in text.lines() {
+        let mut parts = line.split_whitespace();
+        let Some(pid) = parts.next().and_then(|value| value.parse::<i64>().ok()) else {
+            continue;
+        };
+        let name = parts
+            .last()
+            .unwrap_or("")
+            .trim_end_matches(',')
+            .split(':')
+            .next()
+            .unwrap_or("");
+        if name == package {
+            return Some(pid);
+        }
+    }
+    None
+}
+
+fn pid_of_package(package: &str) -> i64 {
+    let package = package.trim();
+    if package.is_empty() {
+        return 0;
+    }
+    if let Ok(out) = run_android_command("pidof", &[package]) {
+        let text = String::from_utf8_lossy(&out.stdout);
+        if let Some(pid) = text
+            .split_whitespace()
+            .find_map(|value| value.parse::<i64>().ok())
+        {
+            return pid;
+        }
+    }
+    if let Ok(out) = run_android_command("ps", &["-A", "-o", "PID,NAME"]) {
+        let text = String::from_utf8_lossy(&out.stdout);
+        if let Some(pid) = parse_ps_pid(&text, package) {
+            return pid;
+        }
+    }
+    0
+}
+
 fn scan_signed_ints(text: &str) -> Vec<i32> {
     let mut out = Vec::new();
     let mut cur = String::new();
@@ -1427,6 +2125,40 @@ mod tests {
         assert_eq!(
             parse_active_window_frame(dialog, "com.example.app"),
             Some((120, 300, 960, 1500))
+        );
+    }
+
+    #[test]
+    fn parses_android_window_list_and_aux_helpers() {
+        let dump = "  Window #0 Window{aaa111 u0 com.android.settings/com.android.settings.Settings}:\n    mBounds=Rect(0, 0 - 1080, 2400) mAppBounds=Rect(0, 128 - 1080, 2337)\n  Window #1 Window{bbb222 u0 com.android.launcher3/.QuickstepLauncher}:\n    Frames: frame=[0,0][1080,2400]\n";
+        let windows = parse_android_windows(dump);
+        assert_eq!(windows.len(), 2);
+        assert_eq!(windows[0].id, "aaa111");
+        assert_eq!(windows[0].package, "com.android.settings");
+        assert_eq!(windows[0].frame, (0, 128, 1080, 2337));
+        assert_eq!(windows[1].package, "com.android.launcher3");
+        assert_eq!(
+            package_from_ui_xml("<hierarchy><node package=\"com.android.settings\" /></hierarchy>"),
+            "com.android.settings"
+        );
+        assert_eq!(
+            parse_resolved_component("priority=0\ncom.android.launcher3/.QuickstepLauncher\n"),
+            Some("com.android.launcher3/.QuickstepLauncher".into())
+        );
+        assert_eq!(
+            parse_resolved_component_package("com.android.settings/.Settings"),
+            Some("com.android.settings".into())
+        );
+        assert!(android_launch_output_failed("Error: Activity not started"));
+        assert!(!android_launch_output_failed(
+            "Starting: Intent { cmp=com.x/.Main }"
+        ));
+        assert_eq!(
+            parse_ps_pid(
+                "PID NAME\n1234 com.android.settings\n",
+                "com.android.settings"
+            ),
+            Some(1234)
         );
     }
 

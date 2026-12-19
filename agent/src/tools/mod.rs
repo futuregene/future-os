@@ -244,7 +244,7 @@ fn shell_schema() -> serde_json::Value {
             },
             "additional_permissions": {
                 "type": "object",
-                "description": "Windows write-protection only. Declare each additional path the command must write before execution. This never grants access by itself.",
+                "description": "Windows write-protection only. Declare each additional path the command must write before execution. This never grants access by itself. Omit this field entirely when no extra write is needed; an empty object or empty arrays mean no request.",
                 "properties": {
                     "write": {
                         "type": "array",
@@ -283,7 +283,7 @@ fn shell_schema() -> serde_json::Value {
         let read = schema["properties"]["additional_permissions"]["properties"]["write"].clone();
         schema["properties"]["additional_permissions"]["properties"]["read"] = read;
         schema["properties"]["additional_permissions"]["required"] = serde_json::json!([]);
-        schema["properties"]["additional_permissions"]["description"] = serde_json::json!("Request precise read/write access before executing this command. At most 8 literal targets total; file means one existing regular file, subtree means an existing directory and descendants. For a new file request its existing parent directory. The host validates and requests approval where needed, then runs once inside the OS sandbox. No session grant or automatic retry. Cannot combine with escalated; requires an active sandbox.");
+        schema["properties"]["additional_permissions"]["description"] = serde_json::json!("Request precise read/write access before executing this command. At most 8 literal targets total; file means one existing regular file, subtree means an existing directory and descendants. For a new file request its existing parent directory. The host validates and requests approval where needed, then runs once inside the OS sandbox. No session grant or automatic retry. Cannot combine with escalated; requires an active sandbox. Omit this field entirely when no extra access is needed; an empty object or empty arrays mean no request.");
     }
     schema
 }
@@ -1292,6 +1292,7 @@ mod tests {
             &workspace.to_string_lossy(),
         ));
         let permissions = crate::sandbox::windows_request::AdditionalPermissions {
+            read: vec![],
             write: vec![crate::sandbox::windows_request::WritePermissionRequest {
                 path: outside.to_string_lossy().to_string(),
                 scope: crate::sandbox::windows_request::WriteScope::File,

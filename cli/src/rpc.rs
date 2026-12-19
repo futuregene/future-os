@@ -1240,6 +1240,21 @@ impl RunClient {
                     format!(" {clipped}")
                 };
                 out.write_err(&format!("\x1b[2m⚙ {tool_name}{suffix}\x1b[0m\n"));
+            } else if message.r#type == "approval_request" {
+                let request_id = raw_data
+                    .get("approval_request_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let title = raw_data
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .filter(|value| !value.trim().is_empty())
+                    .or_else(|| raw_data.get("kind").and_then(Value::as_str))
+                    .or_else(|| raw_data.get("tool_name").and_then(Value::as_str))
+                    .unwrap_or("approval required");
+                out.write_err(&format!(
+                    "\nApproval required: {title}\n  Request: {request_id}\n  Approve with: future session approve {session_id} {request_id}\n"
+                ));
             } else if message.r#type == "error" {
                 // `\x1b[31mError: ${rawData?.error || "unknown"}\x1b[0m\n`
                 let error = raw_data

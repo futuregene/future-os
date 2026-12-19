@@ -55,6 +55,7 @@ struct ProgramEnv {
     call: HelperCall,
     output: RefCell<ProgramOutput>,
     timers: RefCell<TimerState>,
+    last_receipt: RefCell<Value>,
 }
 
 #[derive(Default)]
@@ -302,6 +303,7 @@ impl Runtime {
             call,
             output: RefCell::new(ProgramOutput::default()),
             timers: RefCell::new(TimerState::default()),
+            last_receipt: RefCell::new(Value::Null),
         });
         install_globals(&mut context)
             .map_err(|error| anyhow!("JS runtime setup failed: {error}"))?;
@@ -1098,6 +1100,11 @@ fn install_globals(context: &mut Context) -> JsResult<()> {
     let mut cua = ObjectInitializer::new(context);
     cua.function(NativeFunction::from_fn_ptr(js_call), js_string!("call"), 1)
         .function(
+            NativeFunction::from_fn_ptr(js_last_receipt),
+            js_string!("lastReceipt"),
+            0,
+        )
+        .function(
             NativeFunction::from_fn_ptr(js_frontmost),
             js_string!("frontmost"),
             0,
@@ -1322,6 +1329,9 @@ fn install_globals(context: &mut Context) -> JsResult<()> {
 }
 
 fn runtime_platform() -> &'static str {
+    if cfg!(target_os = "android") || is_android_runtime() {
+        return "android";
+    }
     match std::env::consts::OS {
         "macos" => "macos",
         "windows" => "win32",
@@ -1329,6 +1339,12 @@ fn runtime_platform() -> &'static str {
         "android" => "android",
         other => other,
     }
+}
+
+fn is_android_runtime() -> bool {
+    std::env::var_os("ANDROID_ROOT").is_some()
+        || std::env::var_os("ANDROID_DATA").is_some()
+        || Path::new("/system/build.prop").exists()
 }
 
 fn runtime_arch() -> &'static str {
@@ -1481,7 +1497,19 @@ fn call_raw(context: &mut Context, request: &Value) -> JsResult<Value> {
     let env = context
         .get_data::<ProgramEnv>()
         .ok_or_else(|| js_error("internal error: program runtime missing"))?;
-    (env.call)(request).map_err(|error| js_error(error.to_string()))
+    let response = (env.call)(request).map_err(|error| js_error(error.to_string()))?;
+    *env.last_receipt.borrow_mut() = response.clone();
+    Ok(response)
+}
+
+fn js_last_receipt(_this: &JsValue, _args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let receipt = context
+        .get_data::<ProgramEnv>()
+        .ok_or_else(|| js_error("internal error: program runtime missing"))?
+        .last_receipt
+        .borrow()
+        .clone();
+    JsValue::from_json(&receipt, context)
 }
 
 fn call_text(context: &mut Context, request: &Value) -> JsResult<JsValue> {
@@ -1604,7 +1632,9 @@ fn type_request_map(
     merge_options(&mut request, options);
     request.insert("command".into(), json!("type"));
     request.insert("text".into(), json!(text));
-    request.insert("refreshTree".into(), json!(true));
+    request
+        .entry("refreshTree".to_string())
+        .or_insert(json!(true));
     request
 }
 
@@ -1617,7 +1647,9 @@ fn key_request_map(
     merge_options(&mut request, options);
     request.insert("command".into(), json!("key"));
     request.insert("key".into(), json!(key));
-    request.insert("refreshTree".into(), json!(true));
+    request
+        .entry("refreshTree".to_string())
+        .or_insert(json!(true));
     request
 }
 
@@ -2798,22 +2830,25 @@ fn action_schema() -> Value {
         "getCapabilities": {"returns": "platform, permissions, systemInput, sessionLocked, methods"},
         "getState": {"returns": "capabilities plus frontmost application and screen"},
         "listApps": {"returns": "running applications"},
-        "findApps": {"args": ["query"], "returns": "matching running or installed applications"},
+        "findApps": {"args": ["query"], "returns": "matching running or installed applications, including UWP AUMIDs"},
         "getApp": {"args": ["identifier"], "returns": "app handle with getWindows/getWindow/getAccessibilityTree/getScreenshot/invoke/select/setValue/performAction/selectText/listActions/click/typeText/pressKey/paste/sendKeyEvent/mouseMove/toggleMouse/activate/launch/show/getActionSchema"},
         "listWindows": {"args": ["app?"], "returns": "window info list"},
         "getWindow": {"args": ["windowId", "app?"], "returns": "window handle with getAccessibilityTree/getScreenshot/invoke/select/setValue/performAction/selectText/listActions/click/typeText/pressKey/paste/sendKeyEvent/mouseMove/toggleMouse/scroll/drag/show/activate/getActionSchema"},
         "activate": {"args": ["app"], "note": "brings the app to the foreground"},
         "launchApp": {"args": ["app"], "returns": "app handle"},
         "show": {"args": ["app or window"], "note": "restores a minimized window"},
-        "click": {"args": ["x, y, options?", "object", "[x, y]"], "note": "coordinates in the latest screenshot; relative:true uses 0..999"},
+        "click": {"args": ["x, y, options?", "object", "[x, y]"], "options": ["input: auto|app|system", "modifiers", "windowId", "app", "relative"], "note": "coordinates in the latest screenshot (or in that window's scoped screenshot when windowId/app is given); relative:true uses 0..999. Returns text; cua.lastReceipt() has dispatched/route/foregroundChanged/heldInput"},
         "type": {"args": ["text", "options?"]},
         "key": {"args": ["combo", "options?"]},
+        "pressKey": {"args": ["key, modifiers?, options?"], "note": "available on app and window handles; modifiers array is combined with key, third options object is forwarded (input, windowId, app, refreshTree)"},
+        "getActionSchema": {"args": ["name?"], "returns": "this schema or one action's entry"},
+        "lastReceipt": {"args": [], "returns": "raw response of the most recent helper call (dispatched, route, foregroundChanged, heldInput, path, axUnavailable, ...); cua only"},
         "paste": {"args": ["text", "options?"]},
         "mouseMove": {"args": ["x, y, options?", "[x, y]", "object"]},
         "toggleMouse": {"args": ["button, direction, options?", "down, options?", "object"]},
         "sendKeyEvent": {"args": ["key, \"down\"|\"up\", options?", "key, boolean"]},
-        "tree": {"args": ["app? or options"], "options": ["app", "maxElements", "maxDepth", "includeScreenshot", "showDiff"]},
-        "screenshot": {"args": ["app? or options"], "options": ["app", "maxWidth"]},
+        "tree": {"args": ["app? or options"], "options": ["app", "windowId", "maxElements", "maxDepth", "includeScreenshot", "showDiff"], "fields": ["automationId", "class", "patterns", "valueWritable"]},
+        "screenshot": {"args": ["app? or options"], "options": ["app", "windowId", "maxWidth (default 2048)"], "returns": "text, image, path, width, height; app/window getScreenshot covers that target"},
         "zoom": {"args": ["x, y, w, h, options?"]},
         "batch": {"args": ["actions", "options?"], "options": ["observe: auto|ax|screenshot"]},
         "wait": {"args": ["ms"]},
@@ -3023,6 +3058,9 @@ fn js_app_press_key(this: &JsValue, args: &[JsValue], context: &mut Context) -> 
                 .collect();
             parts.push(key);
             key = parts.join("+");
+            // Third argument is the options object when argument 2 was the
+            // modifiers array (e.g. pressKey('a', ['ctrl'], {input:'system'})).
+            options = arg_object(args, 2, "pressKey", context)?;
         } else {
             options = arg_object(args, 1, "pressKey", context)?;
         }
@@ -3254,6 +3292,7 @@ fn js_window_press_key(
                 .collect();
             parts.push(key);
             key = parts.join("+");
+            options = arg_object(args, 2, "pressKey", context)?;
         } else {
             options = arg_object(args, 1, "pressKey", context)?;
         }
@@ -3469,63 +3508,40 @@ fn js_process_cwd(_this: &JsValue, _args: &[JsValue], _context: &mut Context) ->
     Ok(JsValue::from(js_string!(cwd)))
 }
 
+fn native_fn(context: &Context, function: NativeFunction) -> JsValue {
+    JsValue::from(function.to_js_function(context.realm()))
+}
+
 fn js_require(_this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let name = arg_string(args, 0, "require", "module", context)?;
     let normalised = name.strip_prefix("node:").unwrap_or(&name);
     match normalised {
         "fs" => {
+            let read_file = native_fn(context, NativeFunction::from_fn_ptr(js_fs_read_file_sync));
+            let write_file = native_fn(context, NativeFunction::from_fn_ptr(js_fs_write_file_sync));
+            let exists = native_fn(context, NativeFunction::from_fn_ptr(js_fs_exists_sync));
+            let readdir = native_fn(context, NativeFunction::from_fn_ptr(js_fs_readdir_sync));
+            let mkdir = native_fn(context, NativeFunction::from_fn_ptr(js_fs_mkdir_sync));
             let mut builder = ObjectInitializer::new(context);
             builder
-                .function(
-                    NativeFunction::from_fn_ptr(js_fs_read_file_sync),
-                    js_string!("readFileSync"),
-                    2,
-                )
-                .function(
-                    NativeFunction::from_fn_ptr(js_fs_write_file_sync),
-                    js_string!("writeFileSync"),
-                    2,
-                )
-                .function(
-                    NativeFunction::from_fn_ptr(js_fs_exists_sync),
-                    js_string!("existsSync"),
-                    1,
-                )
-                .function(
-                    NativeFunction::from_fn_ptr(js_fs_readdir_sync),
-                    js_string!("readdirSync"),
-                    1,
-                )
-                .function(
-                    NativeFunction::from_fn_ptr(js_fs_mkdir_sync),
-                    js_string!("mkdirSync"),
-                    2,
-                );
+                .property(js_string!("readFileSync"), read_file, Attribute::all())
+                .property(js_string!("writeFileSync"), write_file, Attribute::all())
+                .property(js_string!("existsSync"), exists, Attribute::all())
+                .property(js_string!("readdirSync"), readdir, Attribute::all())
+                .property(js_string!("mkdirSync"), mkdir, Attribute::all());
             Ok(JsValue::from(builder.build()))
         }
         "path" => {
+            let join = native_fn(context, NativeFunction::from_fn_ptr(js_path_join));
+            let basename = native_fn(context, NativeFunction::from_fn_ptr(js_path_basename));
+            let dirname = native_fn(context, NativeFunction::from_fn_ptr(js_path_dirname));
+            let extname = native_fn(context, NativeFunction::from_fn_ptr(js_path_extname));
             let mut builder = ObjectInitializer::new(context);
             builder
-                .function(
-                    NativeFunction::from_fn_ptr(js_path_join),
-                    js_string!("join"),
-                    2,
-                )
-                .function(
-                    NativeFunction::from_fn_ptr(js_path_basename),
-                    js_string!("basename"),
-                    1,
-                )
-                .function(
-                    NativeFunction::from_fn_ptr(js_path_dirname),
-                    js_string!("dirname"),
-                    1,
-                )
-                .function(
-                    NativeFunction::from_fn_ptr(js_path_extname),
-                    js_string!("extname"),
-                    1,
-                )
+                .property(js_string!("join"), join, Attribute::all())
+                .property(js_string!("basename"), basename, Attribute::all())
+                .property(js_string!("dirname"), dirname, Attribute::all())
+                .property(js_string!("extname"), extname, Attribute::all())
                 .property(
                     js_string!("sep"),
                     js_string!(std::path::MAIN_SEPARATOR.to_string()),
@@ -3534,23 +3550,18 @@ fn js_require(_this: &JsValue, args: &[JsValue], context: &mut Context) -> JsRes
             Ok(JsValue::from(builder.build()))
         }
         "os" => {
+            let homedir = native_fn(context, NativeFunction::from_fn_ptr(js_os_homedir));
+            let tmpdir = native_fn(context, NativeFunction::from_fn_ptr(js_os_tmpdir));
+            let platform = native_fn(context, NativeFunction::from_fn_ptr(js_os_platform));
+            let arch = native_fn(context, NativeFunction::from_fn_ptr(js_os_arch));
+            let cpus = native_fn(context, NativeFunction::from_fn_ptr(js_os_cpus));
             let mut builder = ObjectInitializer::new(context);
             builder
-                .function(
-                    NativeFunction::from_fn_ptr(js_os_homedir),
-                    js_string!("homedir"),
-                    0,
-                )
-                .function(
-                    NativeFunction::from_fn_ptr(js_os_tmpdir),
-                    js_string!("tmpdir"),
-                    0,
-                )
-                .function(
-                    NativeFunction::from_fn_ptr(js_os_platform),
-                    js_string!("platform"),
-                    0,
-                );
+                .property(js_string!("homedir"), homedir, Attribute::all())
+                .property(js_string!("tmpdir"), tmpdir, Attribute::all())
+                .property(js_string!("platform"), platform, Attribute::all())
+                .property(js_string!("arch"), arch, Attribute::all())
+                .property(js_string!("cpus"), cpus, Attribute::all());
             Ok(JsValue::from(builder.build()))
         }
         other => Err(js_error(format!(
@@ -3677,6 +3688,66 @@ fn js_os_tmpdir(_this: &JsValue, _args: &[JsValue], _context: &mut Context) -> J
 
 fn js_os_platform(_this: &JsValue, _args: &[JsValue], _context: &mut Context) -> JsResult<JsValue> {
     Ok(JsValue::from(js_string!(runtime_platform())))
+}
+
+fn js_os_arch(_this: &JsValue, _args: &[JsValue], _context: &mut Context) -> JsResult<JsValue> {
+    Ok(JsValue::from(js_string!(runtime_arch())))
+}
+
+fn android_cpu_model() -> String {
+    if let Ok(text) = std::fs::read_to_string("/proc/cpuinfo") {
+        for line in text.lines() {
+            let lower = line.to_ascii_lowercase();
+            if lower.starts_with("model name") || lower.starts_with("hardware") {
+                if let Some((_, value)) = line.split_once(':') {
+                    let value = value.trim();
+                    if !value.is_empty() {
+                        return value.to_string();
+                    }
+                }
+            }
+        }
+    }
+    runtime_arch().to_string()
+}
+
+fn cpu_speed_mhz() -> i64 {
+    std::fs::read_to_string("/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq")
+        .ok()
+        .and_then(|value| value.trim().parse::<i64>().ok())
+        .map(|khz| khz / 1000)
+        .unwrap_or(0)
+}
+
+fn js_os_cpus(_this: &JsValue, _args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let count = std::thread::available_parallelism()
+        .map(|value| value.get())
+        .unwrap_or(1)
+        .min(64);
+    let model = android_cpu_model();
+    let speed = cpu_speed_mhz();
+    let mut cpus = Vec::with_capacity(count);
+    for _ in 0..count {
+        let times = ObjectInitializer::new(context)
+            .property(js_string!("user"), 0, Attribute::all())
+            .property(js_string!("nice"), 0, Attribute::all())
+            .property(js_string!("sys"), 0, Attribute::all())
+            .property(js_string!("idle"), 0, Attribute::all())
+            .property(js_string!("irq"), 0, Attribute::all())
+            .build();
+        let cpu = ObjectInitializer::new(context)
+            .property(
+                js_string!("model"),
+                js_string!(model.clone()),
+                Attribute::all(),
+            )
+            .property(js_string!("speed"), speed, Attribute::all())
+            .property(js_string!("times"), times, Attribute::all())
+            .build();
+        cpus.push(JsValue::from(cpu));
+    }
+    let array = JsArray::from_iter(cpus, context);
+    Ok(JsValue::from(array))
 }
 
 #[cfg(test)]
@@ -4168,6 +4239,62 @@ mod tests {
     }
 
     #[test]
+    fn press_key_options_and_last_receipt_expose_the_raw_helper_outcome() {
+        let (result, requests) = run_mock(
+            r#"
+            inspect("initial", cua.lastReceipt() === null);
+            const calc = await cua.getApp("Fake");
+            const win = await calc.getWindow("7");
+            inspect("win-text", await win.pressKey("a", ["ctrl"], { input: "system" }));
+            const first = cua.lastReceipt();
+            inspect("win", first.route, first.foregroundChanged, first.dispatched, first.heldInput.mouse[0]);
+            inspect("app-text", await calc.pressKey("b", ["shift"], { input: "app", refreshTree: false }));
+            const second = cua.lastReceipt();
+            inspect("app", second.route, second.foregroundChanged, second.dispatched);
+            const schema = cua.getActionSchema("lastReceipt");
+            inspect("schema", typeof schema.returns);
+            "#,
+            |request| match request["command"].as_str() {
+                Some("list_windows") => Ok(json!({"ok": true, "windows": [{
+                    "windowId": "7", "appName": "Fake", "title": "Fake Window"
+                }]})),
+                Some("key") => Ok(json!({
+                    "ok": true, "text": "Pressed", "dispatched": true,
+                    "route": "system", "foregroundChanged": false,
+                    "heldInput": {"mouse": ["left"], "keys": []}
+                })),
+                _ => ok_text(request),
+            },
+        );
+        let result = result.unwrap();
+        assert!(result.text.contains("initial true"), "{}", result.text);
+        assert!(result.text.contains("win-text Pressed"), "{}", result.text);
+        assert!(
+            result.text.contains("win system false true left"),
+            "{}",
+            result.text
+        );
+        assert!(result.text.contains("app-text Pressed"), "{}", result.text);
+        assert!(
+            result.text.contains("app system false true"),
+            "{}",
+            result.text
+        );
+        assert!(result.text.contains("schema string"), "{}", result.text);
+
+        let keys: Vec<_> = requests.iter().filter(|r| r["command"] == "key").collect();
+        assert_eq!(keys.len(), 2, "{requests:?}");
+        assert_eq!(keys[0]["key"], "ctrl+a");
+        assert_eq!(keys[0]["input"], "system");
+        assert_eq!(keys[0]["app"], "Fake");
+        assert_eq!(keys[0]["windowId"], "7");
+        assert_eq!(keys[1]["key"], "shift+b");
+        assert_eq!(keys[1]["input"], "app");
+        assert_eq!(keys[1]["refreshTree"], false);
+        assert!(keys[1].get("windowId").is_none(), "{:?}", keys[1]);
+    }
+
+    #[test]
     fn timers_console_process_and_require_work() {
         let (result, _) = run_mock(
             r#"
@@ -4179,6 +4306,8 @@ mod tests {
             const path = require("path");
             const os = require("os");
             inspect(typeof fs.readFileSync, typeof path.join, typeof os.homedir);
+            inspect(Object.keys(fs).includes("readFileSync"), Object.keys(fs).includes("existsSync"), Object.keys(path).includes("join"), Object.keys(os).includes("cpus"));
+            inspect(typeof os.arch, os.arch().length > 0, Array.isArray(os.cpus()), os.cpus().length > 0, os.cpus()[0].times ? "times" : "no-times");
             inspect(path.basename("/tmp/a.txt"), path.extname("/tmp/a.txt"));
             "#,
             ok_text,
@@ -4188,6 +4317,16 @@ mod tests {
         assert!(result.text.contains("timer done"), "{}", result.text);
         assert!(
             result.text.contains("function function function"),
+            "{}",
+            result.text
+        );
+        assert!(
+            result.text.contains("true true true true"),
+            "{}",
+            result.text
+        );
+        assert!(
+            result.text.contains("function true true true times"),
             "{}",
             result.text
         );
