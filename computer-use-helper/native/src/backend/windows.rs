@@ -2800,7 +2800,14 @@ fn largest_new_launch_window(before: &[usize]) -> Option<HWND> {
 }
 
 fn find_windows_app_window(app: Option<&str>) -> Result<HWND, HelperError> {
-    let foreground = unsafe { GetForegroundWindow() };
+    let raw_foreground = unsafe { GetForegroundWindow() };
+    // UI Automation Invoke can leave the foreground handle pointing at the
+    // invoked child control; resolve to its top-level window before matching.
+    let foreground = if raw_foreground.is_null() {
+        raw_foreground
+    } else {
+        unsafe { GetAncestor(raw_foreground, GA_ROOT) }
+    };
     let Some(selector) = app.map(str::trim).filter(|s| !s.is_empty()) else {
         if !foreground.is_null() {
             return Ok(foreground);
