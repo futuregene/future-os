@@ -1340,6 +1340,7 @@ Usage:
 
 Commands:
   list                 Every app, its state, and whether the service runs
+  status [<id>...]     Live runtime status: health, caches, idle/worker state, data size
   new <id>             Scaffold an app directory under ~/.future/apps/
   check [<id>...]      Validate manifest, static entry, backend import and API
   open <id>            Print a ready-to-open URL for an app (starts the service)
@@ -1371,6 +1372,22 @@ Usage:
 Reads ~/.future/apps/ directly, so it works with no service running. State is
 ok, invalid (bad app.json or missing entry) or error (backend failed to load).
 --json prints the full snapshot the desktop list is built from."#;
+
+pub const APP_STATUS_HELP: &str = r#"future app status — live runtime status of the app service
+
+Usage:
+  future app status [<id>...] [--json]
+
+Shows the running app service (pid, port), per-app health and state, whether
+each app is loaded, isolated or has a live worker, and the size of its data/
+directory. With no ids every app is listed. Also reports cache entries and
+bytes against their budgets, idle reclamation counters and worker-isolation
+counters.
+
+The command only reads the service that is already running: it never starts
+one, and exits non-zero with "app service is not running" when none is live.
+An unknown id exits non-zero; invalid options are refused. --json prints one
+stable camelCase object: {server, caches, idle, isolation, apps}."#;
 
 pub const APP_NEW_HELP: &str = r#"future app new — scaffold an app directory
 

@@ -824,3 +824,242 @@ fn bench_reports_measurements_and_leaves_the_running_service_alone() {
 
     service.close();
 }
+
+#[test]
+fn status_help_and_no_service_errors() {
+    let home = Home::new("status-help");
+    let (code, stdout, _) = future(home.path(), &["app", "--help"]);
+    assert_eq!(code, Some(0));
+    assert!(stdout.contains("status [<id>...]"), "{stdout}");
+
+    let (code, stdout, _) = future(home.path(), &["app", "status", "--help"]);
+    assert_eq!(code, Some(0));
+    assert!(stdout.contains("future app status"), "{stdout}");
+    assert!(stdout.contains("--json"), "{stdout}");
+
+    let (code, stdout, stderr) = future(home.path(), &["app", "status"]);
+    assert_ne!(code, Some(0), "status without a service must fail");
+    let error = format!("{stdout}{stderr}");
+    assert!(error.contains("app service is not running"), "{error}");
+    assert!(error.contains("future app open"), "{error}");
+
+    let (code, stdout, stderr) = future(home.path(), &["app", "status", "--json"]);
+    assert_ne!(code, Some(0), "status --json without a service must fail");
+    assert!(format!("{stdout}{stderr}").contains("app service is not running"));
+    assert!(
+        !home.state().exists(),
+        "status must not start a service or write {}",
+        home.state().display()
+    );
+
+    let (code, stdout, stderr) = future(home.path(), &["app", "status", "--bogus"]);
+    assert_ne!(code, Some(0));
+    assert!(
+        format!("{stdout}{stderr}").contains("unknown option"),
+        "{stdout}{stderr}"
+    );
+
+    let (code, stdout, stderr) = future(home.path(), &["app", "status", "../bad"]);
+    assert_ne!(code, Some(0));
+    assert!(
+        format!("{stdout}{stderr}").contains("invalid app id"),
+        "{stdout}{stderr}"
+    );
+
+    // An unknown app is a disk fact: it fails as unknown even with no service.
+    let (code, stdout, stderr) = future(home.path(), &["app", "status", "ghost"]);
+    assert_ne!(code, Some(0));
+    let error = format!("{stdout}{stderr}");
+    assert!(
+        error.contains("ghost") && error.contains("does not exist"),
+        "{error}"
+    );
+}
+
+#[test]
+fn status_reports_live_host_state_json_and_human() {
+    let home = Home::new("status-live");
+    if !runtime_available(home.path()) {
+        eprintln!("skipping: no Node.js 22.6+ or Bun found, so no app host can start");
+        return;
+    }
+    let (code, _, stderr) = future(home.path(), &["app", "new", "demo", "--title", "Demo"]);
+    assert_eq!(code, Some(0), "app new demo failed: {stderr}");
+    let data_file = home
+        .path()
+        .join(".future")
+        .join("apps")
+        .join("demo")
+        .join("data")
+        .join("blob.bin");
+    std::fs::write(&data_file, vec![b'x'; 2048]).expect("write demo data");
+    let heavy_manifest = serde_json::json!({
+        "id": "heavy",
+        "title": "Heavy",
+        "backend": "server.ts",
+        "isolate": true,
+    });
+    write_app_files(
+        home.path(),
+        "heavy",
+        &heavy_manifest,
+        "export const routes = { \"GET /ping\": () => ({ ok: true }) };\n",
+    );
+
+    let (code, url, stderr) = future(home.path(), &["app", "open", "demo"]);
+    assert_eq!(code, Some(0), "app open failed: {stderr}");
+    assert!(!url.trim().is_empty());
+    let pid = state_pid(&home.state()).unwrap_or_else(|| {
+        panic!(
+            "no service pid recorded in {} after `app open`",
+            home.state().display()
+        )
+    });
+    let service = Service {
+        pid,
+        state: home.state(),
+    };
+
+    // Load the in-process backend and spawn the isolated app's worker through
+    // the live service, so the status snapshot has real state to report.
+    let (code, _, stderr) = future(home.path(), &["app", "api", "demo"]);
+    assert_eq!(code, Some(0), "demo api failed: {stderr}");
+    let (code, _, stderr) = future(home.path(), &["app", "api", "heavy"]);
+    assert_eq!(code, Some(0), "heavy api failed: {stderr}");
+
+    let (code, stdout, stderr) = future(home.path(), &["app", "status", "demo", "heavy", "--json"]);
+    assert_eq!(code, Some(0), "status --json failed:\n{stdout}{stderr}");
+    let status: serde_json::Value = serde_json::from_str(&stdout).expect("status json");
+    assert_eq!(status["server"]["running"], true);
+    assert_eq!(status["server"]["pid"], pid);
+    assert!(
+        status["server"]["port"].as_u64().unwrap_or(0) > 0,
+        "{stdout}"
+    );
+    assert!(status["server"]["startedAt"].as_u64().is_some(), "{stdout}");
+    assert_eq!(status["caches"]["route"]["budgetEntries"], 64);
+    assert_eq!(status["caches"]["route"]["budgetAppBytes"], 4 * 1024 * 1024);
+    assert_eq!(
+        status["caches"]["route"]["budgetTotalBytes"],
+        32 * 1024 * 1024
+    );
+    assert_eq!(status["caches"]["html"]["budgetEntries"], 32);
+    assert_eq!(status["caches"]["html"]["budgetBytes"], 8 * 1024 * 1024);
+    assert_eq!(status["caches"]["remoteResource"]["budgetEntries"], 16);
+    assert_eq!(
+        status["caches"]["remoteResource"]["budgetBytes"],
+        16 * 1024 * 1024
+    );
+    for bucket in ["route", "html", "remoteResource"] {
+        assert!(
+            status["caches"][bucket]["entries"].as_u64().is_some(),
+            "{bucket}: {stdout}"
+        );
+        assert!(
+            status["caches"][bucket]["bytes"].as_u64().is_some(),
+            "{bucket}: {stdout}"
+        );
+    }
+    assert!(
+        status["idle"]["thresholdMs"].as_u64().unwrap_or(0) > 0,
+        "{stdout}"
+    );
+    assert!(status["idle"]["unloaded"].as_u64().is_some(), "{stdout}");
+    assert!(status["idle"]["dbsClosed"].as_u64().is_some(), "{stdout}");
+    let loaded: Vec<&str> = status["idle"]["loadedApps"]
+        .as_array()
+        .expect("loadedApps array")
+        .iter()
+        .filter_map(|value| value.as_str())
+        .collect();
+    assert!(loaded.contains(&"demo"), "{stdout}");
+    assert!(loaded.contains(&"heavy"), "{stdout}");
+    assert_eq!(status["isolation"]["enabled"], true);
+    assert_eq!(status["isolation"]["idleMs"], 60000);
+    let workers: Vec<&str> = status["isolation"]["workers"]
+        .as_array()
+        .expect("workers array")
+        .iter()
+        .filter_map(|value| value.as_str())
+        .collect();
+    assert!(workers.contains(&"heavy"), "{stdout}");
+    assert!(
+        status["isolation"]["spawns"].as_u64().unwrap_or(0) >= 1,
+        "{stdout}"
+    );
+    for key in ["requests", "crashes", "idleExits", "fallbacks"] {
+        assert!(
+            status["isolation"][key].as_u64().is_some(),
+            "{key}: {stdout}"
+        );
+    }
+
+    let apps = status["apps"].as_array().expect("apps array");
+    assert_eq!(apps.len(), 2, "{stdout}");
+    let demo = apps
+        .iter()
+        .find(|app| app["id"] == "demo")
+        .unwrap_or_else(|| panic!("demo missing from status: {stdout}"));
+    assert_eq!(demo["title"], "Demo");
+    assert_eq!(demo["status"], "ok");
+    assert_eq!(demo["draft"], true);
+    assert_eq!(demo["hasBackend"], true);
+    assert_eq!(demo["ok"], true);
+    assert_eq!(demo["isolated"], false);
+    assert_eq!(demo["loaded"], true);
+    assert_eq!(demo["workerRunning"], false);
+    assert!(
+        demo["data"]["bytes"].as_u64().unwrap_or(0) >= 2048,
+        "{stdout}"
+    );
+    assert!(demo["data"]["files"].as_u64().unwrap_or(0) >= 1, "{stdout}");
+    assert!(
+        demo["data"]["path"]
+            .as_str()
+            .unwrap_or("")
+            .ends_with("demo/data"),
+        "{stdout}"
+    );
+    let heavy = apps
+        .iter()
+        .find(|app| app["id"] == "heavy")
+        .unwrap_or_else(|| panic!("heavy missing from status: {stdout}"));
+    assert_eq!(heavy["status"], "ok");
+    assert_eq!(heavy["ok"], true);
+    assert_eq!(heavy["isolated"], true);
+    assert_eq!(heavy["loaded"], true);
+    assert_eq!(heavy["workerRunning"], true);
+
+    // With no ids every app is listed; the human summary is concise but names
+    // the service, app rows and the cache/idle/worker sections.
+    let (code, stdout, stderr) = future(home.path(), &["app", "status"]);
+    assert_eq!(code, Some(0), "status failed:\n{stdout}{stderr}");
+    assert!(
+        stdout.contains("demo") && stdout.contains("heavy"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("App service"), "{stdout}");
+    assert!(
+        stdout.contains("Caches") && stdout.contains("Idle") && stdout.contains("Worker"),
+        "{stdout}"
+    );
+
+    let (code, stdout, stderr) = future(home.path(), &["app", "status", "demo"]);
+    assert_eq!(code, Some(0), "single-app status failed: {stdout}{stderr}");
+    assert!(stdout.contains("Demo"), "{stdout}");
+    assert!(!stdout.contains("Heavy"), "{stdout}");
+
+    // Unknown apps fail clearly even when the service is live.
+    let (code, stdout, stderr) = future(home.path(), &["app", "status", "ghost"]);
+    assert_ne!(code, Some(0));
+    let error = format!("{stdout}{stderr}");
+    assert!(
+        error.contains("ghost") && error.contains("does not exist"),
+        "{error}"
+    );
+    let (code, stdout, stderr) = future(home.path(), &["app", "status", "demo", "ghost"]);
+    assert_ne!(code, Some(0));
+    assert!(format!("{stdout}{stderr}").contains("ghost"));
+
+    service.close();
+}

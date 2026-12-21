@@ -451,6 +451,7 @@ const HOST_TOKEN = flag("--token") ?? "";
 const DEV_TOKEN = flag("--dev-token") ?? "";
 const WATCH_PARENT = process.argv.includes("--watch-parent");
 const STARTED_AT = Date.now();
+let boundPort = PORT;
 
 if (!HOME || !HOST_TOKEN) {
   process.stderr.write("app host: --home and --token are required\n");
@@ -3370,7 +3371,7 @@ async function handleControl(req: IncomingMessage, res: ServerResponse, pathname
     json(res, 200, {
       ok: true,
       pid: process.pid,
-      port: PORT,
+      port: boundPort,
       startedAt: STARTED_AT,
       apps,
       caches: {
@@ -3380,6 +3381,15 @@ async function handleControl(req: IncomingMessage, res: ServerResponse, pathname
         htmlBytes: htmlCache.byteCount(),
         remoteResourceEntries: remoteResourceCache.size,
         remoteResourceBytes: remoteResourceCacheBytes,
+        budgets: {
+          routeEntries: MAX_ROUTE_CACHE_ENTRIES,
+          routeAppBytes: MAX_ROUTE_CACHE_BYTES,
+          routeTotalBytes: MAX_ROUTE_CACHE_TOTAL_BYTES,
+          htmlEntries: MAX_HTML_CACHE_ENTRIES,
+          htmlBytes: MAX_HTML_CACHE_BYTES,
+          remoteResourceEntries: MAX_REMOTE_RESOURCE_CACHE_ENTRIES,
+          remoteResourceBytes: MAX_REMOTE_RESOURCE_CACHE_BYTES,
+        },
       },
       idle: {
         thresholdMs: IDLE_UNLOAD_MS,
@@ -3481,6 +3491,7 @@ server.headersTimeout = 35_000;
 server.listen(PORT, "127.0.0.1", () => {
   const address = server.address();
   const port = typeof address === "object" && address ? address.port : PORT;
+  boundPort = port;
   process.stdout.write(`${JSON.stringify({ event: "ready", port, pid: process.pid })}\n`);
 });
 

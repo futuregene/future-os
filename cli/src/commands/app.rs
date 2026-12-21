@@ -12,7 +12,7 @@ use serde_json::json;
 type Result<T> = std::result::Result<T, String>;
 
 const USAGE: &str =
-    "future app <list|new|check|open|api|actions|action|pin|unpin|rm|serve|doctor|logs|history|rollback|bench|skill> [args]";
+    "future app <list|status|new|check|open|api|actions|action|pin|unpin|rm|serve|doctor|logs|history|rollback|bench|skill> [args]";
 
 /// Parse the group and dispatch. Unknown flags are refused here rather than
 /// ignored: a typo must not create or delete a app.
@@ -26,6 +26,7 @@ pub async fn app(command: Option<&str>, rest: &[String], out: &Output) -> Result
     };
     match command {
         "list" => list(rest, out),
+        "status" => status_cmd(rest, out),
         "new" => create(rest, out),
         "check" => check(rest, out),
         "open" => open(rest, out),
@@ -104,6 +105,161 @@ fn list(rest: &[String], out: &Output) -> Result<()> {
         out.log("\nApp service: not running");
     }
     Ok(())
+}
+
+fn status_cmd(rest: &[String], out: &Output) -> Result<()> {
+    if has(rest, "--help") {
+        out.log(help::APP_STATUS_HELP);
+        return Ok(());
+    }
+    let mut ids: Vec<String> = Vec::new();
+    let mut json = false;
+    for arg in rest {
+        match arg.as_str() {
+            "--json" => json = true,
+            other if other.starts_with('-') => {
+                return Err(format!(
+                    "unknown option {other}\n\n{}",
+                    help::APP_STATUS_HELP
+                ))
+            }
+            other => ids.push(other.to_string()),
+        }
+    }
+    let status = apps::status::status(&ids)?;
+    if json {
+        out.log(&serde_json::to_string_pretty(&status).map_err(|error| error.to_string())?);
+        return Ok(());
+    }
+    print_status(&status, out);
+    Ok(())
+}
+
+fn format_bytes(bytes: u64) -> String {
+    const KIB: f64 = 1024.0;
+    let value = bytes as f64;
+    if bytes < 1024 {
+        format!("{bytes} B")
+    } else if value < KIB * KIB {
+        format!("{:.1} KiB", value / KIB)
+    } else if value < KIB * KIB * KIB {
+        format!("{:.1} MiB", value / (KIB * KIB))
+    } else {
+        format!("{:.1} GiB", value / (KIB * KIB * KIB))
+    }
+}
+
+fn format_duration(ms: u64) -> String {
+    if ms == 0 {
+        "off".to_string()
+    } else if ms.is_multiple_of(60_000) {
+        format!("{}m", ms / 60_000)
+    } else if ms.is_multiple_of(1000) {
+        format!("{}s", ms / 1000)
+    } else {
+        format!("{ms}ms")
+    }
+}
+
+fn yes_no(value: bool) -> &'static str {
+    if value {
+        "yes"
+    } else {
+        "no"
+    }
+}
+
+fn join_ids(ids: &[String]) -> String {
+    if ids.is_empty() {
+        "-".to_string()
+    } else {
+        ids.join(", ")
+    }
+}
+
+fn print_status(status: &apps::status::AppsStatus, out: &Output) {
+    let server = &status.server;
+    out.log(&format!(
+        "App service  running (pid {}, port {})",
+        server
+            .pid
+            .map(|pid| pid.to_string())
+            .unwrap_or_else(|| "-".to_string()),
+        server
+            .port
+            .map(|port| port.to_string())
+            .unwrap_or_else(|| "-".to_string())
+    ));
+    if status.apps.is_empty() {
+        out.log("No apps.");
+    } else {
+        out.log(&format!(
+            "{:<20} {:<13} {:<6} {:<7} {:<7} {:<9} {:<10} TITLE",
+            "ID", "STATE", "DRAFT", "LOADED", "WORKER", "ISOLATED", "DATA"
+        ));
+        for app in &status.apps {
+            let state = match app.status {
+                apps::AppStatus::Ok => "ok",
+                apps::AppStatus::Invalid => "invalid",
+                apps::AppStatus::BackendError => "backend-error",
+            };
+            out.log(&format!(
+                "{:<20} {:<13} {:<6} {:<7} {:<7} {:<9} {:<10} {}",
+                app.id,
+                state,
+                yes_no(app.draft),
+                yes_no(app.loaded),
+                yes_no(app.worker_running),
+                yes_no(app.isolated),
+                format_bytes(app.data.bytes),
+                app.title
+            ));
+            if let Some(error) = &app.error {
+                out.log(&format!("  {error}"));
+            }
+        }
+    }
+    let caches = &status.caches;
+    out.log(&format!(
+        "Caches       route {} entries / {} (max {} entries, {} per app, {} total); html {} entries / {} (max {} entries, {}); remote-resource {} entries / {} (max {} entries, {})",
+        caches.route.entries,
+        format_bytes(caches.route.bytes),
+        caches.route.budget_entries,
+        format_bytes(caches.route.budget_app_bytes),
+        format_bytes(caches.route.budget_total_bytes),
+        caches.html.entries,
+        format_bytes(caches.html.bytes),
+        caches.html.budget_entries,
+        format_bytes(caches.html.budget_bytes),
+        caches.remote_resource.entries,
+        format_bytes(caches.remote_resource.bytes),
+        caches.remote_resource.budget_entries,
+        format_bytes(caches.remote_resource.budget_bytes),
+    ));
+    let idle = &status.idle;
+    out.log(&format!(
+        "Idle         threshold {}; unloaded {}; dbs closed {}; loaded: {}",
+        format_duration(idle.threshold_ms),
+        idle.unloaded,
+        idle.dbs_closed,
+        join_ids(&idle.loaded_apps)
+    ));
+    let isolation = &status.isolation;
+    out.log(&format!(
+        "Worker       {}; idle {}; active: {}; spawns {}; requests {}; crashes {}; idle exits {}; fallbacks {}",
+        if isolation.enabled {
+            "enabled"
+        } else {
+            "disabled"
+        },
+        format_duration(isolation.idle_ms),
+        join_ids(&isolation.workers),
+        isolation.spawns,
+        isolation.requests,
+        isolation.crashes,
+        isolation.idle_exits,
+        isolation.fallbacks
+    ));
 }
 
 fn create(rest: &[String], out: &Output) -> Result<()> {

@@ -1685,6 +1685,39 @@ export const routes = {
     }
 
     #[test]
+    fn health_reports_cache_budgets_and_keeps_existing_fields() {
+        let host = IsolatedHost::start("status-budgets");
+        let health = host.health();
+        assert_eq!(health["ok"], true);
+        assert!(health["pid"].as_u64().is_some(), "{health}");
+        assert!(health["port"].as_u64().unwrap_or(0) > 0, "{health}");
+        assert!(health["startedAt"].as_u64().is_some(), "{health}");
+        for key in [
+            "routeEntries",
+            "routeBytes",
+            "htmlEntries",
+            "htmlBytes",
+            "remoteResourceEntries",
+            "remoteResourceBytes",
+        ] {
+            assert!(
+                health["caches"][key].as_u64().is_some(),
+                "missing caches.{key}: {health}"
+            );
+        }
+        let budgets = &health["caches"]["budgets"];
+        assert_eq!(budgets["routeEntries"], 64);
+        assert_eq!(budgets["routeAppBytes"], 4 * 1024 * 1024);
+        assert_eq!(budgets["routeTotalBytes"], 32 * 1024 * 1024);
+        assert_eq!(budgets["htmlEntries"], 32);
+        assert_eq!(budgets["htmlBytes"], 8 * 1024 * 1024);
+        assert_eq!(budgets["remoteResourceEntries"], 16);
+        assert_eq!(budgets["remoteResourceBytes"], 16 * 1024 * 1024);
+        assert!(health["idle"]["thresholdMs"].as_u64().is_some(), "{health}");
+        assert!(health["isolation"]["enabled"].is_boolean(), "{health}");
+    }
+
+    #[test]
     fn versions_compare_like_versions() {
         assert_eq!(parse_version("v26.3.0"), Some((26, 3, 0)));
         assert_eq!(parse_version("22.6.0"), Some((22, 6, 0)));

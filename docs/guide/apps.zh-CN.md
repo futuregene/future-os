@@ -165,7 +165,10 @@ export function health() {
 也一样）：调用 `dispose()`、关闭通过 `openDb` 打开的数据库、清掉模块/清单/路由/HTML/远程包/
 远程资源缓存，但会话保持有效——下一次请求会透明地重新导入 `server.ts`。有在途请求或模块/路由/远程包/远程资源请求的应用不会
 被回收。`GET /__apps/health` 在原有字段之外新增
-`idle: { thresholdMs, unloaded, dbsClosed, loadedApps }`；回收定时器已 unref 并在
+`idle: { thresholdMs, unloaded, dbsClosed, loadedApps }`，并给出
+`caches.budgets`（路由、HTML 与远程资源缓存的条目/字节预算：`routeEntries`、
+`routeAppBytes`、`routeTotalBytes`、`htmlEntries`、`htmlBytes`、
+`remoteResourceEntries`、`remoteResourceBytes`）；回收定时器已 unref 并在
 关闭时清理，不会阻止进程退出。
 
 **页面状态不跨重启保存。** 应用页面的来源是 `http://127.0.0.1:<端口>`，端口每次启动都
@@ -245,6 +248,7 @@ API 请求都按耗时与缓存状态记一行日志（`[app:<id>] GET /overview
 
 ```text
 future app list [--json]                全部应用、状态、服务是否在跑
+future app status [<id>...] [--json]    实时状态：健康、缓存、空闲/worker、数据大小
 future app new <id> --title "…"         生成骨架（app.json + 页面 + server.ts 存根）
 future app check [<id>…] [--json]       清单 → 入口 HTTP → 后端导入 → health，并显示毫秒耗时
 future app open <id> [--theme dark]     启动/复用服务，打印带 token 的 URL
@@ -269,6 +273,19 @@ future app skill [--print]              安装 future-app 技能
 
 `check` 是验收步骤：技能跑的就是它，CI 也可以拿它跑一个示例应用。它在第一个失败的
 步骤上以非零退出，并说明是哪一步。
+
+`status [<id>...]` 只读取正在运行的服务，不会启动它。不带 id 时列出全部应用；每个
+应用给出清单/健康状态、后端是否已加载、是否开启隔离以及 worker 是否在运行，以及
+`data/` 目录的文件数与字节数。快照还包含服务 pid/端口/启动时间、各缓存条目与字节
+相对预算的用量（路由：64 条目 / 单应用 4 MiB / 总计 32 MiB；HTML：32 条目 / 8 MiB；
+远程资源：16 条目 / 16 MiB）、空闲回收计数与 worker 隔离计数。服务未运行时以非零
+退出并提示 `app service is not running`；未知应用报 `app <id> does not exist`，
+非法参数会被拒绝。`--json` 输出稳定的 camelCase 对象
+`{server, caches, idle, isolation, apps}`，其中 `caches` 含 `route`、`html`、
+`remoteResource` 三组（`entries`、`bytes`、`budgetEntries`、`budgetBytes`；`route`
+另有 `budgetAppBytes`、`budgetTotalBytes`），每个应用含 `{id, title, status,
+draft, hasBackend, ok, error, isolated, loaded, workerRunning, data: {path,
+bytes, files}}`。
 
 ## 应用动作
 

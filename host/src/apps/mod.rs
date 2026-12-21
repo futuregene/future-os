@@ -16,6 +16,7 @@ pub mod server;
 pub mod setup;
 pub mod skill;
 pub mod state;
+pub mod status;
 pub mod workspace;
 
 use std::path::Path;
