@@ -1129,7 +1129,7 @@ mod tests {
         let mut results = HashMap::<String, OwnedValue>::new();
         results.insert(
             "streams".into(),
-            owned(vec![Vec::<(u32, HashMap<String, OwnedValue>)>::new()]),
+            owned(Vec::<(u32, HashMap<String, OwnedValue>)>::new()),
         );
         let ok = parse_response(0, results).unwrap();
         assert!(ok.streams.is_empty());
