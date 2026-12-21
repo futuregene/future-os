@@ -126,8 +126,8 @@ pub const GIT_GRAPH_FEATURE: &str = "git_graph_v1";
 
 /// Capability a host advertises when it can list its apps, serve one to a
 /// remote client, report its live diagnostics and answer its card summaries
-/// (`list_apps` / `open_app` / `renew_app_token` / `app_http` / `app_status` /
-/// `app_widget_summaries`).
+/// (`list_apps` / `open_app` / `renew_app_token` / `app_http` / `app_action` /
+/// `app_status` / `app_widget_summaries`).
 pub const APPS_FEATURE: &str = "apps_v1";
 
 /// Capability a host advertises when it can also edit an app over the remote

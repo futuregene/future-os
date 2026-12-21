@@ -872,6 +872,12 @@ fn bench_reports_measurements_and_leaves_the_running_service_alone() {
     );
     assert!(report["list"]["coldMs"].as_f64().is_some(), "{stdout}");
     assert!(report["list"]["hotMedianMs"].as_f64().is_some(), "{stdout}");
+    for field in ["hotP50Ms", "hotP95Ms", "hotP99Ms"] {
+        assert!(
+            report["list"][field].as_f64().is_some(),
+            "{field}: {stdout}"
+        );
+    }
     assert_eq!(
         report["list"]["samplesMs"].as_array().map(Vec::len),
         Some(2),
@@ -931,7 +937,77 @@ fn bench_reports_measurements_and_leaves_the_running_service_alone() {
     assert!(stdout.contains("list"), "{stdout}");
     assert!(stdout.contains("open"), "{stdout}");
     assert!(stdout.contains("GET /state"), "{stdout}");
+    assert!(stdout.contains("p95"), "{stdout}");
+    assert!(stdout.contains("p99"), "{stdout}");
     assert!(stdout.contains("Benchmark: ok"), "{stdout}");
+
+    // A saved `--json` report can be the baseline for a later run, in both
+    // human and JSON output, naming list/open and each measured route.
+    let baseline_path = home.path().join("bench-baseline.json");
+    std::fs::write(
+        &baseline_path,
+        serde_json::to_string_pretty(&report).expect("serialize baseline"),
+    )
+    .expect("write baseline");
+    let baseline = baseline_path.to_str().expect("utf-8 baseline path");
+    let (code, stdout, stderr) = future(
+        home.path(),
+        &[
+            "app",
+            "bench",
+            "demo",
+            "--iterations",
+            "1",
+            "--baseline",
+            baseline,
+        ],
+    );
+    assert_eq!(code, Some(0), "bench --baseline failed:\n{stdout}{stderr}");
+    assert!(stdout.contains("Baseline comparison"), "{stdout}");
+    assert!(stdout.contains("hot median"), "{stdout}");
+    assert!(stdout.contains("GET /state"), "{stdout}");
+
+    let (code, stdout, stderr) = future(
+        home.path(),
+        &[
+            "app",
+            "bench",
+            "demo",
+            "--iterations",
+            "1",
+            "--baseline",
+            baseline,
+            "--json",
+        ],
+    );
+    assert_eq!(
+        code,
+        Some(0),
+        "bench --baseline --json failed:\n{stdout}{stderr}"
+    );
+    let compared: serde_json::Value = serde_json::from_str(&stdout).expect("bench json");
+    assert!(
+        compared["baseline"]["list"]["hotMedian"]["baselineMs"].is_f64(),
+        "{stdout}"
+    );
+    assert!(
+        compared["baseline"]["open"]["cold"]["deltaMs"].is_f64(),
+        "{stdout}"
+    );
+    assert!(
+        compared["baseline"]["api"]["health"]["hotMedian"]["currentMs"].is_f64(),
+        "{stdout}"
+    );
+    let compared_routes = compared["baseline"]["api"]["routes"]
+        .as_array()
+        .expect("baseline routes");
+    let state = compared_routes
+        .iter()
+        .find(|route| route["path"] == "/state")
+        .expect("GET /state baseline delta");
+    assert_eq!(state["baselinePresent"], true);
+    assert_eq!(state["currentPresent"], true);
+    assert!(state["hotMedian"]["deltaMs"].is_f64(), "{stdout}");
 
     service.close();
 }

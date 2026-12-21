@@ -59,15 +59,33 @@ impl BenchOptions {
 }
 
 /// One operation's cold measurement plus hot samples summarised as
-/// min/median/max. All values are milliseconds rounded to three decimals.
+/// min/median/percentiles/max. All values are milliseconds rounded to three
+/// decimals. Percentiles use linear interpolation between order statistics.
 #[derive(Clone, Debug, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct LatencyBench {
     pub cold_ms: f64,
     pub hot_median_ms: f64,
+    pub hot_p50_ms: f64,
+    pub hot_p95_ms: f64,
+    pub hot_p99_ms: f64,
     pub hot_min_ms: f64,
     pub hot_max_ms: f64,
     pub samples_ms: Vec<f64>,
+}
+
+fn percentile(sorted: &[f64], fraction: f64) -> f64 {
+    if sorted.is_empty() {
+        return 0.0;
+    }
+    if sorted.len() == 1 {
+        return sorted[0];
+    }
+    let rank = fraction.clamp(0.0, 1.0) * (sorted.len() - 1) as f64;
+    let lower = rank.floor() as usize;
+    let upper = rank.ceil() as usize;
+    let weight = rank - lower as f64;
+    sorted[lower] * (1.0 - weight) + sorted[upper] * weight
 }
 
 impl LatencyBench {
@@ -76,20 +94,15 @@ impl LatencyBench {
         sorted.sort_by(|left, right| left.partial_cmp(right).unwrap_or(std::cmp::Ordering::Equal));
         let hot_min_ms = sorted.first().copied().unwrap_or(0.0);
         let hot_max_ms = sorted.last().copied().unwrap_or(0.0);
-        let hot_median_ms = if sorted.is_empty() {
-            0.0
-        } else {
-            let mid = sorted.len() / 2;
-            let value = if sorted.len() % 2 == 1 {
-                sorted[mid]
-            } else {
-                (sorted[mid - 1] + sorted[mid]) / 2.0
-            };
-            round_ms(value)
-        };
+        let hot_median_ms = round_ms(percentile(&sorted, 0.5));
+        let hot_p95_ms = round_ms(percentile(&sorted, 0.95));
+        let hot_p99_ms = round_ms(percentile(&sorted, 0.99));
         Self {
             cold_ms: round_ms(cold_ms),
             hot_median_ms,
+            hot_p50_ms: hot_median_ms,
+            hot_p95_ms,
+            hot_p99_ms,
             hot_min_ms,
             hot_max_ms,
             samples_ms,
@@ -117,6 +130,9 @@ pub struct RouteBench {
     pub status: Option<u16>,
     pub cold_ms: Option<f64>,
     pub hot_median_ms: Option<f64>,
+    pub hot_p50_ms: Option<f64>,
+    pub hot_p95_ms: Option<f64>,
+    pub hot_p99_ms: Option<f64>,
     pub hot_min_ms: Option<f64>,
     pub hot_max_ms: Option<f64>,
     pub samples_ms: Vec<f64>,
@@ -148,6 +164,9 @@ impl RouteBench {
                 .map(|timing| timing.cold_ms)
                 .or_else(|| cold_ms.map(round_ms)),
             hot_median_ms: stats.as_ref().map(|timing| timing.hot_median_ms),
+            hot_p50_ms: stats.as_ref().map(|timing| timing.hot_p50_ms),
+            hot_p95_ms: stats.as_ref().map(|timing| timing.hot_p95_ms),
+            hot_p99_ms: stats.as_ref().map(|timing| timing.hot_p99_ms),
             hot_min_ms: stats.as_ref().map(|timing| timing.hot_min_ms),
             hot_max_ms: stats.as_ref().map(|timing| timing.hot_max_ms),
             samples_ms: stats.map(|timing| timing.samples_ms).unwrap_or_default(),
@@ -442,6 +461,214 @@ fn parse_route(key: &str) -> Option<(String, String)> {
     Some((method.to_ascii_uppercase(), path.to_string()))
 }
 
+/// One metric's change against an earlier benchmark report.
+#[derive(Clone, Debug, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct MetricDelta {
+    pub baseline_ms: f64,
+    pub current_ms: f64,
+    pub delta_ms: f64,
+    pub delta_percent: Option<f64>,
+}
+
+impl MetricDelta {
+    fn new(baseline_ms: f64, current_ms: f64) -> Self {
+        let delta_ms = round_ms(current_ms - baseline_ms);
+        let delta_percent = if baseline_ms.abs() > f64::EPSILON {
+            Some((delta_ms / baseline_ms * 100.0 * 10.0).round() / 10.0)
+        } else {
+            None
+        };
+        Self {
+            baseline_ms: round_ms(baseline_ms),
+            current_ms: round_ms(current_ms),
+            delta_ms,
+            delta_percent,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct LatencyDelta {
+    pub cold: MetricDelta,
+    pub hot_median: MetricDelta,
+}
+
+fn baseline_number(value: &Value, key: &str, path: &str) -> Result<f64, String> {
+    value
+        .get(key)
+        .and_then(Value::as_f64)
+        .ok_or_else(|| format!("baseline is missing {path}.{key}"))
+}
+
+fn latency_delta(
+    current: &LatencyBench,
+    baseline: &Value,
+    path: &str,
+) -> Result<LatencyDelta, String> {
+    Ok(LatencyDelta {
+        cold: MetricDelta::new(baseline_number(baseline, "coldMs", path)?, current.cold_ms),
+        hot_median: MetricDelta::new(
+            baseline_number(baseline, "hotMedianMs", path)?,
+            current.hot_median_ms,
+        ),
+    })
+}
+
+fn baseline_optional_ms(value: &Value, key: &str) -> Option<f64> {
+    value.get(key).and_then(Value::as_f64)
+}
+
+fn baseline_route_identity(value: &Value) -> Option<(String, String)> {
+    let method = value.get("method")?.as_str()?.trim().to_ascii_uppercase();
+    let path = value.get("path")?.as_str()?.trim();
+    if method.is_empty() || path.is_empty() {
+        return None;
+    }
+    Some((method, path.to_string()))
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct RouteDelta {
+    pub route: String,
+    pub method: String,
+    pub path: String,
+    pub baseline_cold_ms: Option<f64>,
+    pub current_cold_ms: Option<f64>,
+    pub baseline_hot_median_ms: Option<f64>,
+    pub current_hot_median_ms: Option<f64>,
+    pub baseline_present: bool,
+    pub current_present: bool,
+    pub cold: Option<MetricDelta>,
+    pub hot_median: Option<MetricDelta>,
+}
+
+impl RouteDelta {
+    fn new(
+        route: &str,
+        method: &str,
+        path: &str,
+        baseline: Option<&Value>,
+        current: Option<&RouteBench>,
+    ) -> Self {
+        let baseline_cold_ms = baseline.and_then(|value| baseline_optional_ms(value, "coldMs"));
+        let baseline_hot_median_ms =
+            baseline.and_then(|value| baseline_optional_ms(value, "hotMedianMs"));
+        let current_cold_ms = current.and_then(|value| value.cold_ms);
+        let current_hot_median_ms = current.and_then(|value| value.hot_median_ms);
+        let cold = baseline_cold_ms
+            .zip(current_cold_ms)
+            .map(|(baseline, current)| MetricDelta::new(baseline, current));
+        let hot_median = baseline_hot_median_ms
+            .zip(current_hot_median_ms)
+            .map(|(baseline, current)| MetricDelta::new(baseline, current));
+        Self {
+            route: route.to_string(),
+            method: method.to_string(),
+            path: path.to_string(),
+            baseline_cold_ms,
+            current_cold_ms,
+            baseline_hot_median_ms,
+            current_hot_median_ms,
+            baseline_present: baseline.is_some(),
+            current_present: current.is_some(),
+            cold,
+            hot_median,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ApiDelta {
+    pub health: LatencyDelta,
+    pub routes: Vec<RouteDelta>,
+}
+
+/// Current report compared with a previous `future app bench --json` report.
+/// Positive deltas mean slower; routes added or removed are kept with one side
+/// of the measurements absent instead of being silently dropped.
+#[derive(Clone, Debug, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct BaselineComparison {
+    pub list: LatencyDelta,
+    pub open: LatencyDelta,
+    pub api: Option<ApiDelta>,
+}
+
+/// Compare a current report against the JSON emitted by an earlier
+/// `future app bench --json` run. Missing core fields are errors rather than
+/// fabricated zeroes, so a mismatched file cannot look like a clean result.
+pub fn compare_to_baseline(
+    report: &BenchReport,
+    baseline: &Value,
+) -> Result<BaselineComparison, String> {
+    let object = baseline
+        .as_object()
+        .ok_or_else(|| "baseline report must be a JSON object".to_string())?;
+    let list_section = object
+        .get("list")
+        .ok_or_else(|| "baseline is missing list".to_string())?;
+    let open_section = object
+        .get("open")
+        .ok_or_else(|| "baseline is missing open".to_string())?;
+    let list = latency_delta(&report.list.timing, list_section, "list")?;
+    let open = latency_delta(&report.open, open_section, "open")?;
+    let api =
+        match (&report.api, object.get("api")) {
+            (None, _) => None,
+            (Some(current), Some(baseline)) if baseline.is_object() => {
+                let baseline = baseline.as_object().expect("checked object baseline");
+                let health_section = baseline
+                    .get("health")
+                    .ok_or_else(|| "baseline is missing api.health".to_string())?;
+                let health = latency_delta(&current.health, health_section, "api.health")?;
+                let baseline_routes = baseline
+                    .get("routes")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                let mut routes = Vec::new();
+                for route in &current.routes {
+                    let method = route.method.to_ascii_uppercase();
+                    let matched = baseline_routes.iter().find(|entry| {
+                        baseline_route_identity(entry).is_some_and(|(base_method, base_path)| {
+                            base_method == method && base_path == route.path
+                        })
+                    });
+                    routes.push(RouteDelta::new(
+                        &route.route,
+                        &method,
+                        &route.path,
+                        matched,
+                        Some(route),
+                    ));
+                }
+                for entry in &baseline_routes {
+                    let Some((method, path)) = baseline_route_identity(entry) else {
+                        continue;
+                    };
+                    if current.routes.iter().any(|route| {
+                        route.method.eq_ignore_ascii_case(&method) && route.path == path
+                    }) {
+                        continue;
+                    }
+                    let route = entry
+                        .get("route")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                        .unwrap_or_else(|| format!("{method} {path}"));
+                    routes.push(RouteDelta::new(&route, &method, &path, Some(entry), None));
+                }
+                Some(ApiDelta { health, routes })
+            }
+            (Some(_), _) => return Err("baseline is missing api".to_string()),
+        };
+    Ok(BaselineComparison { list, open, api })
+}
+
 fn elapsed_ms(started: Instant) -> f64 {
     round_ms(started.elapsed().as_secs_f64() * 1000.0)
 }
@@ -577,9 +804,139 @@ mod tests {
         assert_eq!(timing.hot_min_ms, 1.5);
         assert_eq!(timing.hot_max_ms, 4.0);
         assert_eq!(timing.hot_median_ms, 2.625);
+        assert_eq!(timing.hot_p50_ms, 2.625);
+        assert!(
+            (timing.hot_p95_ms - 3.8875).abs() < 0.002,
+            "{}",
+            timing.hot_p95_ms
+        );
+        assert!(
+            (timing.hot_p99_ms - 3.9775).abs() < 0.002,
+            "{}",
+            timing.hot_p99_ms
+        );
         assert_eq!(timing.samples_ms, vec![4.0, 1.5, 3.25, 2.0]);
         let odd = LatencyBench::new(1.0, vec![3.0, 1.0, 2.0]);
         assert_eq!(odd.hot_median_ms, 2.0);
+        assert_eq!(odd.hot_p95_ms, 2.9);
+        assert_eq!(odd.hot_p99_ms, 2.98);
+        let single = LatencyBench::new(1.0, vec![2.0]);
+        assert_eq!(single.hot_p50_ms, 2.0);
+        assert_eq!(single.hot_p95_ms, 2.0);
+        assert_eq!(single.hot_p99_ms, 2.0);
+    }
+
+    #[test]
+    fn baseline_comparison_reports_deltas_and_added_or_removed_routes() {
+        let report = BenchReport {
+            id: "demo".to_string(),
+            iterations: 2,
+            timeout_ms: 1000,
+            isolated: true,
+            runtime: RuntimeInfo {
+                kind: "node".to_string(),
+                program: "node".to_string(),
+                version: "22".to_string(),
+            },
+            list: ListBench {
+                apps: 2,
+                timing: LatencyBench::new(4.0, vec![1.0, 3.0]),
+            },
+            open: LatencyBench::new(10.0, vec![2.0, 6.0]),
+            api: Some(ApiBench {
+                health: LatencyBench::new(2.0, vec![1.0, 3.0]),
+                routes: vec![
+                    RouteBench::new(
+                        "GET /api/kept",
+                        "/api/kept",
+                        true,
+                        Some(200),
+                        Some(3.0),
+                        vec![1.0, 3.0],
+                        None,
+                    ),
+                    RouteBench::new(
+                        "GET /api/added",
+                        "/api/added",
+                        true,
+                        Some(200),
+                        Some(2.0),
+                        vec![2.0, 2.0],
+                        None,
+                    ),
+                ],
+                skipped_routes: Vec::new(),
+            }),
+            ok: true,
+        };
+        let baseline = serde_json::json!({
+            "list": {"coldMs": 8.0, "hotMedianMs": 4.0},
+            "open": {"coldMs": 8.0, "hotMedianMs": 4.0},
+            "api": {
+                "health": {"coldMs": 2.0, "hotMedianMs": 2.0},
+                "routes": [
+                    {
+                        "route": "GET /api/kept",
+                        "method": "GET",
+                        "path": "/api/kept",
+                        "coldMs": 4.0,
+                        "hotMedianMs": 2.0
+                    },
+                    {
+                        "route": "GET /api/removed",
+                        "method": "GET",
+                        "path": "/api/removed",
+                        "coldMs": 5.0,
+                        "hotMedianMs": 4.0
+                    }
+                ]
+            }
+        });
+        let comparison = compare_to_baseline(&report, &baseline).expect("compares");
+        assert_eq!(comparison.list.cold.baseline_ms, 8.0);
+        assert_eq!(comparison.list.cold.current_ms, 4.0);
+        assert_eq!(comparison.list.cold.delta_ms, -4.0);
+        assert_eq!(comparison.list.cold.delta_percent, Some(-50.0));
+        assert_eq!(comparison.open.hot_median.delta_ms, 0.0);
+        let api = comparison.api.expect("api delta");
+        let kept = api
+            .routes
+            .iter()
+            .find(|route| route.path == "/api/kept")
+            .expect("kept route");
+        assert_eq!(kept.hot_median.as_ref().expect("delta").delta_ms, 0.0);
+        assert_eq!(
+            kept.cold.as_ref().expect("delta").delta_percent,
+            Some(-25.0)
+        );
+        let added = api
+            .routes
+            .iter()
+            .find(|route| route.path == "/api/added")
+            .expect("added route");
+        assert!(added.baseline_hot_median_ms.is_none());
+        assert_eq!(added.current_hot_median_ms, Some(2.0));
+        assert!(added.hot_median.is_none());
+        let removed = api
+            .routes
+            .iter()
+            .find(|route| route.path == "/api/removed")
+            .expect("removed route");
+        assert_eq!(removed.baseline_hot_median_ms, Some(4.0));
+        assert!(removed.current_hot_median_ms.is_none());
+
+        let error = compare_to_baseline(
+            &report,
+            &serde_json::json!({"list": {"coldMs": 1.0, "hotMedianMs": 1.0}}),
+        )
+        .unwrap_err();
+        assert!(error.contains("open"), "{error}");
+        let error = compare_to_baseline(
+            &report,
+            &serde_json::json!({"list": {"coldMs": 1}, "open": {"coldMs": 1}}),
+        )
+        .unwrap_err();
+        assert!(error.contains("hotMedianMs"), "{error}");
     }
 
     #[test]

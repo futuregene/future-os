@@ -5,6 +5,8 @@ import type {
   ThinkingLevelProbeOutcome,
 } from "../../integrations/agent/providers";
 import type {
+  AppActionCallResult,
+  AppActionSummary,
   AppRuntimeStatus,
   AppsRuntimeStatus,
   AppsSnapshot,
@@ -1602,6 +1604,26 @@ export type RemoteAppSummary = AppSummary;
 /** A paired host's app catalogue, with each row's `lite` metadata preserved. */
 export type RemoteAppSnapshot = AppsSnapshot;
 
+function parseRemoteAppActions(value: unknown): AppActionSummary[] | undefined {
+  if (!Array.isArray(value))
+    return undefined;
+  const actions = value.flatMap((entry): AppActionSummary[] => {
+    if (!entry || typeof entry !== "object")
+      return [];
+    const row = entry as Record<string, unknown>;
+    if (typeof row.id !== "string" || !row.id || typeof row.method !== "string" || typeof row.path !== "string")
+      return [];
+    return [{
+      id: row.id,
+      title: typeof row.title === "string" ? row.title : null,
+      description: typeof row.description === "string" ? row.description : null,
+      method: row.method,
+      path: row.path,
+    }];
+  });
+  return actions.length > 0 ? actions : undefined;
+}
+
 /** A paired host's app catalogue (`apps_v1`). */
 export async function listRemoteApps(desktopId: string): Promise<RemoteAppSnapshot> {
   const raw = await requestRemotePeer<Record<string, unknown> | null>(desktopId, { type: "list_apps" }, "list");
@@ -1626,6 +1648,7 @@ export async function listRemoteApps(desktopId: string): Promise<RemoteAppSnapsh
         error: typeof row.error === "string" ? row.error : null,
         lastOpened: typeof row.lastOpened === "number" ? row.lastOpened : null,
         draft: row.draft === true,
+        actions: parseRemoteAppActions(row.actions),
         lite: parseLiteApp(row.lite),
         hasWidget: row.hasWidget === true,
       }];
@@ -1633,6 +1656,32 @@ export async function listRemoteApps(desktopId: string): Promise<RemoteAppSnapsh
     serverRunning: raw.serverRunning === true,
     runtime: (raw.runtime as AppsSnapshot["runtime"]) ?? null,
     error: typeof raw.error === "string" ? raw.error : null,
+  };
+}
+
+/** Invoke one manifest-declared action on a paired host (`apps_v1`). */
+export async function callRemoteAppAction(
+  desktopId: string,
+  appId: string,
+  actionId: string,
+  body?: string,
+): Promise<AppActionCallResult> {
+  const raw = await requestRemotePeer<Record<string, unknown> | null>(
+    desktopId,
+    { type: "app_action", appId, appActionId: actionId, appActionBody: body ?? "" },
+    "list",
+  );
+  if (!raw || typeof raw !== "object")
+    throw new Error("remote app action result was empty");
+  const actions = parseRemoteAppActions([raw.action]);
+  if (!actions || typeof raw.status !== "number" || typeof raw.body !== "string")
+    throw new Error("remote app action result was malformed");
+  return {
+    app: typeof raw.app === "string" && raw.app ? raw.app : appId,
+    action: actions[0]!,
+    status: raw.status,
+    ok: raw.ok === true,
+    body: raw.body,
   };
 }
 

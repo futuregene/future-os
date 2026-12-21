@@ -134,6 +134,10 @@ pub struct IncomingCmd {
     pub app_theme: String,
     /// Remote apps: one HTTP request from the app page, proxied to the host's loopback runtime (`{method, path, headers?, body?}`; the body is base64url).
     pub app_request: serde_json::Value,
+    /// Remote apps: the manifest-declared action an `app_action` command invokes.
+    pub app_action_id: String,
+    /// Remote apps: optional request body for `app_action` (raw UTF-8 JSON or text).
+    pub app_action_body: String,
     /// Remote apps: the display fields an `update_app_meta` command writes (`{title, description?}`).
     pub app_meta: serde_json::Value,
     /// Remote apps: the target pinned group for `set_app_pinned` and `move_app`.
@@ -228,6 +232,8 @@ impl Default for IncomingCmd {
             app_token: String::new(),
             app_theme: String::new(),
             app_request: serde_json::Value::Null,
+            app_action_id: String::new(),
+            app_action_body: String::new(),
             app_meta: serde_json::Value::Null,
             app_pinned: false,
             app_index: 0,
