@@ -4164,15 +4164,16 @@ fn runtime_id_condition(
             return Err(error);
         }
     };
-    let condition = unsafe { uia.CreatePropertyCondition(UIA_RuntimeIdPropertyId, &variant) }
-        .map_err(|error| {
-            HelperError::new(
-                "ax_unavailable",
-                format!("UI Automation CreatePropertyCondition failed: {error}"),
-            )
-        });
-    let _ = unsafe { SafeArrayDestroy(array) };
-    condition
+    // `VARIANT` owns `parray` and `VariantClear`s it on drop (windows-rs
+    // implements Drop for VARIANT). Do not also call SafeArrayDestroy here:
+    // freeing the array twice corrupts the heap, which crashed every
+    // invoke/set_value that resolved an element by runtime id.
+    unsafe { uia.CreatePropertyCondition(UIA_RuntimeIdPropertyId, &variant) }.map_err(|error| {
+        HelperError::new(
+            "ax_unavailable",
+            format!("UI Automation CreatePropertyCondition failed: {error}"),
+        )
+    })
 }
 
 type WorkerUiaTree = (
