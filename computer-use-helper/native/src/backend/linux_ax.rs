@@ -2,6 +2,7 @@ use crate::backend::{ax_line, AxNode, AxTree};
 use crate::protocol::HelperError;
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::sync::{Mutex, MutexGuard, OnceLock};
 use zbus::blocking::{connection::Builder, Connection};
 use zbus::zvariant::{DynamicType, OwnedObjectPath};
 
@@ -17,6 +18,12 @@ const STATE_FOCUSED: u32 = 12;
 const STATE_SELECTABLE: u32 = 22;
 const STATE_SELECTED: u32 = 23;
 const STATE_SHOWING: u32 = 25;
+
+/// Maximum number of characters copied into a tree node's `value` for a
+/// document/text control. Large documents are read only up to this limit and
+/// marked as truncated so a tree read does not pull an unbounded string over
+/// D-Bus; `select_text` still reads the full text so matching stays exact.
+const MAX_TREE_TEXT_CHARS: i32 = 8192;
 
 #[derive(Debug, Clone)]
 pub struct LinuxAxTarget {
@@ -39,18 +46,100 @@ pub struct LinuxAxContext<'a> {
     pub lines: Vec<AxNode>,
 }
 
+struct BusCache {
+    address: String,
+    conn: Connection,
+}
+
+static BUS_CACHE: OnceLock<Mutex<Option<BusCache>>> = OnceLock::new();
+static SESSION_CACHE: OnceLock<Mutex<Option<Connection>>> = OnceLock::new();
+
+fn lock_bus_cache() -> MutexGuard<'static, Option<BusCache>> {
+    BUS_CACHE
+        .get_or_init(|| Mutex::new(None))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn lock_session_cache() -> MutexGuard<'static, Option<Connection>> {
+    SESSION_CACHE
+        .get_or_init(|| Mutex::new(None))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Return a connection to the AT-SPI accessibility bus, reusing the cached one
+/// while its resolved address is unchanged and the socket is still open. A new
+/// connection is built if `AT_SPI_BUS_ADDRESS` changed or the cached connection
+/// closed (for example after an at-spi-bus restart).
 pub fn connect_a11y_bus() -> Result<Connection, HelperError> {
-    if let Ok(address) = std::env::var("AT_SPI_BUS_ADDRESS") {
-        if !address.trim().is_empty() {
-            return build_connection(address.as_str());
+    let address = resolve_bus_address()?;
+    {
+        let guard = lock_bus_cache();
+        if let Some(cache) = guard.as_ref() {
+            if cache.address == address && !cache.conn.is_closed() {
+                return Ok(cache.conn.clone());
+            }
         }
     }
-    let session = Connection::session().map_err(|error| {
-        HelperError::new(
-            "ax_unavailable",
-            format!("Cannot connect to the session D-Bus for AT-SPI: {error}"),
-        )
-    })?;
+    let conn = build_connection(address.as_str())?;
+    let mut guard = lock_bus_cache();
+    if let Some(cache) = guard.as_ref() {
+        if cache.address == address && !cache.conn.is_closed() {
+            return Ok(cache.conn.clone());
+        }
+    }
+    *guard = Some(BusCache {
+        address,
+        conn: conn.clone(),
+    });
+    Ok(conn)
+}
+
+/// Drop the cached AT-SPI connection and build a fresh one once. Used for the
+/// single reconnect retry of read-only operations after a bus restart.
+fn force_reconnect_a11y_bus() -> Result<Connection, HelperError> {
+    *lock_bus_cache() = None;
+    connect_a11y_bus()
+}
+
+/// Run a read-only AT-SPI operation, retrying once on a fresh connection when
+/// the cached socket died or the bus was unavailable. Mutating operations must
+/// not use this, because replaying a dispatched action could duplicate it.
+fn with_readonly_bus<T>(
+    mut op: impl FnMut(&Connection) -> Result<T, HelperError>,
+) -> Result<T, HelperError> {
+    let conn = connect_a11y_bus()?;
+    match op(&conn) {
+        Ok(value) => Ok(value),
+        Err(error) => {
+            if !conn.is_closed() && error.code != "ax_unavailable" {
+                return Err(error);
+            }
+            let fresh = force_reconnect_a11y_bus()?;
+            op(&fresh)
+        }
+    }
+}
+
+fn resolve_bus_address() -> Result<String, HelperError> {
+    if let Ok(address) = std::env::var("AT_SPI_BUS_ADDRESS") {
+        if !address.trim().is_empty() {
+            return Ok(address);
+        }
+    }
+    match lookup_bus_address() {
+        Ok(address) => Ok(address),
+        Err(_) => {
+            // The session bus connection may itself be stale; reconnect once.
+            *lock_session_cache() = None;
+            lookup_bus_address()
+        }
+    }
+}
+
+fn lookup_bus_address() -> Result<String, HelperError> {
+    let session = session_bus_connection()?;
     let reply = session
         .call_method(
             Some("org.a11y.Bus"),
@@ -65,13 +154,37 @@ pub fn connect_a11y_bus() -> Result<Connection, HelperError> {
                 format!("AT-SPI bus address lookup failed (is at-spi2-core running?): {error}"),
             )
         })?;
-    let address: String = reply.body().deserialize().map_err(|error| {
+    reply.body().deserialize::<String>().map_err(|error| {
         HelperError::new(
             "ax_unavailable",
             format!("AT-SPI bus address could not be decoded: {error}"),
         )
+    })
+}
+
+fn session_bus_connection() -> Result<Connection, HelperError> {
+    {
+        let guard = lock_session_cache();
+        if let Some(conn) = guard.as_ref() {
+            if !conn.is_closed() {
+                return Ok(conn.clone());
+            }
+        }
+    }
+    let conn = Connection::session().map_err(|error| {
+        HelperError::new(
+            "ax_unavailable",
+            format!("Cannot connect to the session D-Bus for AT-SPI: {error}"),
+        )
     })?;
-    build_connection(address.as_str())
+    let mut guard = lock_session_cache();
+    if let Some(existing) = guard.as_ref() {
+        if !existing.is_closed() {
+            return Ok(existing.clone());
+        }
+    }
+    *guard = Some(conn.clone());
+    Ok(conn)
 }
 
 fn build_connection(address: &str) -> Result<Connection, HelperError> {
@@ -95,8 +208,19 @@ pub fn read_ax_tree(
     max_elements: usize,
     max_depth: usize,
 ) -> Result<(AxTree, HashMap<String, LinuxAxTarget>), HelperError> {
-    let conn = connect_a11y_bus()?;
-    let applications = get_children(&conn, REGISTRY_DEST, ROOT_PATH).map_err(|error| {
+    with_readonly_bus(|conn| {
+        read_ax_tree_with_conn(conn, frontmost, app_selector, max_elements, max_depth)
+    })
+}
+
+fn read_ax_tree_with_conn(
+    conn: &Connection,
+    frontmost: Option<&Value>,
+    app_selector: Option<&str>,
+    max_elements: usize,
+    max_depth: usize,
+) -> Result<(AxTree, HashMap<String, LinuxAxTarget>), HelperError> {
+    let applications = get_children(conn, REGISTRY_DEST, ROOT_PATH).map_err(|error| {
         HelperError::new(
             "ax_unavailable",
             format!("AT-SPI registry unavailable: {error}"),
@@ -115,15 +239,20 @@ pub fn read_ax_tree(
     let front_pid = frontmost
         .and_then(|value| value.get("pid").and_then(Value::as_i64))
         .unwrap_or(0);
+    // Resolve application names lazily and cache them so the selector pass and
+    // the fallback pass do not query the same application twice, without
+    // adding extra queries for applications after the first match.
+    let mut app_names: Vec<Option<String>> = vec![None; applications.len()];
     let mut chosen: Option<(String, String, String)> = None;
     let selector = app_selector.map(str::trim).filter(|s| !s.is_empty());
-    for (service_raw, path) in &applications {
+    for index in 0..applications.len() {
+        let name = app_name_cached(conn, &applications, &mut app_names, index);
+        let (service_raw, path) = &applications[index];
         let service = if service_raw.is_empty() {
             REGISTRY_DEST.to_string()
         } else {
             service_raw.clone()
         };
-        let name = get_name(&conn, &service, path.as_str()).unwrap_or_default();
         if let Some(selector) = selector {
             let name_lower = name.to_ascii_lowercase();
             let sel_lower = selector.to_ascii_lowercase();
@@ -150,14 +279,15 @@ pub fn read_ax_tree(
         }
     }
     if chosen.is_none() && selector.is_none() {
-        for (service_raw, path) in &applications {
-            let service = if service_raw.is_empty() {
-                REGISTRY_DEST.to_string()
-            } else {
-                service_raw.clone()
-            };
-            let name = get_name(&conn, &service, path.as_str()).unwrap_or_default();
+        for index in 0..applications.len() {
+            let name = app_name_cached(conn, &applications, &mut app_names, index);
             if !name.is_empty() {
+                let (service_raw, path) = &applications[index];
+                let service = if service_raw.is_empty() {
+                    REGISTRY_DEST.to_string()
+                } else {
+                    service_raw.clone()
+                };
                 chosen = Some((service, path.as_str().to_string(), name));
                 break;
             }
@@ -185,17 +315,17 @@ pub fn read_ax_tree(
     let mut root_parent_service = app_service.clone();
     let mut root_parent_path = app_path.clone();
     let mut root_child_index = -1i32;
-    if let Ok(app_children) = get_children(&conn, &app_service, &app_path) {
+    if let Ok(app_children) = get_children(conn, &app_service, &app_path) {
         for (index, (child_service, child_path)) in app_children.iter().enumerate() {
             let service = if child_service.is_empty() {
                 app_service.clone()
             } else {
                 child_service.clone()
             };
-            let role = get_role_name(&conn, &service, child_path.as_str()).unwrap_or_default();
+            let role = get_role_name(conn, &service, child_path.as_str()).unwrap_or_default();
             let role = map_role(&role);
             if matches!(role.as_str(), "window" | "dialog" | "alert") {
-                window_title = get_name(&conn, &service, child_path.as_str()).unwrap_or_default();
+                window_title = get_name(conn, &service, child_path.as_str()).unwrap_or_default();
                 root_service = service;
                 root_path = child_path.as_str().to_string();
                 root_parent_service = app_service.clone();
@@ -207,7 +337,7 @@ pub fn read_ax_tree(
     }
 
     let mut context = LinuxAxContext {
-        conn: &conn,
+        conn,
         max_elements,
         max_depth,
         visited: 0,
@@ -239,6 +369,28 @@ pub fn read_ax_tree(
     Ok((tree, context.targets))
 }
 
+fn app_name_cached(
+    conn: &Connection,
+    applications: &[(String, OwnedObjectPath)],
+    cache: &mut [Option<String>],
+    index: usize,
+) -> String {
+    if let Some(name) = cache.get(index).and_then(|entry| entry.as_ref()) {
+        return name.clone();
+    }
+    let (service_raw, path) = &applications[index];
+    let service = if service_raw.is_empty() {
+        REGISTRY_DEST
+    } else {
+        service_raw.as_str()
+    };
+    let name = get_name(conn, service, path.as_str()).unwrap_or_default();
+    if let Some(slot) = cache.get_mut(index) {
+        *slot = Some(name.clone());
+    }
+    name
+}
+
 pub fn invoke(targets: &HashMap<String, LinuxAxTarget>, id: &str) -> Result<String, HelperError> {
     let target = target(targets, id)?;
     let conn = connect_a11y_bus()?;
@@ -256,7 +408,7 @@ pub fn invoke(targets: &HashMap<String, LinuxAxTarget>, id: &str) -> Result<Stri
             format!("AT-SPI Action.DoAction failed: {error}"),
         )
     })?;
-    let _: bool = reply.body().deserialize().unwrap_or(true);
+    require_action_reply(&reply, "AT-SPI Action.DoAction")?;
     Ok(format!("{} [{}] with AT-SPI action", target.role, id))
 }
 
@@ -286,7 +438,7 @@ pub fn select(targets: &HashMap<String, LinuxAxTarget>, id: &str) -> Result<Stri
             format!("AT-SPI Selection.SelectChild failed: {error}"),
         )
     })?;
-    let _: bool = reply.body().deserialize().unwrap_or(true);
+    require_action_reply(&reply, "AT-SPI Selection.SelectChild")?;
     Ok(format!("{} [{}]", target.role, id))
 }
 
@@ -295,9 +447,7 @@ pub fn list_actions(
     id: &str,
 ) -> Result<Vec<String>, HelperError> {
     let target = target(targets, id)?;
-    let conn = connect_a11y_bus()?;
-    let actions = get_action_names(&conn, &target.service, &target.path)?;
-    Ok(actions)
+    with_readonly_bus(|conn| get_action_names(conn, &target.service, &target.path))
 }
 
 pub fn perform_action(
@@ -340,7 +490,7 @@ pub fn perform_action(
             format!("AT-SPI Action.DoAction failed: {error}"),
         )
     })?;
-    let _: bool = reply.body().deserialize().unwrap_or(true);
+    require_action_reply(&reply, &format!("AT-SPI Action.DoAction({action})"))?;
     Ok(format!("{} [{}] with AT-SPI {action}", target.role, id))
 }
 
@@ -365,7 +515,7 @@ pub fn set_value(
             format!("AT-SPI EditableText.SetTextContents failed: {error}"),
         )
     })?;
-    let _: bool = reply.body().deserialize().unwrap_or(true);
+    require_action_reply(&reply, "AT-SPI EditableText.SetTextContents")?;
     Ok(format!("{} [{}] with AT-SPI EditableText", target.role, id))
 }
 
@@ -396,7 +546,7 @@ pub fn select_text(
     let end_char = full[..end_byte].chars().count() as i32;
     match selection_type {
         "cursor_before" => {
-            call(
+            let reply = call(
                 &conn,
                 &target.service,
                 &target.path,
@@ -410,9 +560,10 @@ pub fn select_text(
                     format!("AT-SPI Text.SetCaretOffset failed: {error}"),
                 )
             })?;
+            check_optional_bool_reply(&reply, "AT-SPI Text.SetCaretOffset")?;
         }
         "cursor_after" => {
-            call(
+            let reply = call(
                 &conn,
                 &target.service,
                 &target.path,
@@ -426,9 +577,10 @@ pub fn select_text(
                     format!("AT-SPI Text.SetCaretOffset failed: {error}"),
                 )
             })?;
+            check_optional_bool_reply(&reply, "AT-SPI Text.SetCaretOffset")?;
         }
         _ => {
-            call(
+            let reply = call(
                 &conn,
                 &target.service,
                 &target.path,
@@ -442,9 +594,40 @@ pub fn select_text(
                     format!("AT-SPI Text.SetSelection failed: {error}"),
                 )
             })?;
+            check_optional_bool_reply(&reply, "AT-SPI Text.SetSelection")?;
         }
     }
     Ok(format!("{} [{}] text selection", target.role, id))
+}
+
+fn require_action_reply(reply: &zbus::Message, what: &str) -> Result<(), HelperError> {
+    let accepted: bool = reply.body().deserialize().map_err(|error| {
+        HelperError::new(
+            "action_failed",
+            format!("{what} reply could not be decoded: {error}"),
+        )
+    })?;
+    action_bool_result(accepted, what)
+}
+
+/// Some AT-SPI implementations return a boolean for selection/caret calls and
+/// others return an empty body; reject an explicit false, accept the rest.
+fn check_optional_bool_reply(reply: &zbus::Message, what: &str) -> Result<(), HelperError> {
+    match reply.body().deserialize::<bool>() {
+        Ok(accepted) => action_bool_result(accepted, what),
+        Err(_) => Ok(()),
+    }
+}
+
+fn action_bool_result(accepted: bool, what: &str) -> Result<(), HelperError> {
+    if accepted {
+        Ok(())
+    } else {
+        Err(HelperError::new(
+            "action_failed",
+            format!("{what} returned false: the application rejected the action"),
+        ))
+    }
 }
 
 fn get_action_names(
@@ -559,7 +742,7 @@ fn walk_atspi(
     let mut node = AxNode::new(depth, role.clone());
     if matches!(role.as_str(), "text" | "textfield") {
         let value = if iface(".Text") {
-            text_content(ctx.conn, service, path)
+            tree_text_content(ctx.conn, service, path)
         } else {
             None
         };
@@ -699,6 +882,38 @@ fn text_content(conn: &Connection, service: &str, path: &str) -> Option<String> 
         .filter(|text| !text.is_empty())
 }
 
+/// Text value used when listing a tree node. Reads at most
+/// [`MAX_TREE_TEXT_CHARS`] characters from large documents and appends an
+/// explicit truncation marker; small documents are read through the same
+/// `GetText(0, -1)` path as before.
+fn tree_text_content(conn: &Connection, service: &str, path: &str) -> Option<String> {
+    let count = call(conn, service, path, TEXT, "GetCharacterCount", &())
+        .ok()
+        .and_then(|reply| reply.body().deserialize::<i32>().ok());
+    match count {
+        Some(count) if count > MAX_TREE_TEXT_CHARS => {
+            let reply = call(
+                conn,
+                service,
+                path,
+                TEXT,
+                "GetText",
+                &(0i32, MAX_TREE_TEXT_CHARS),
+            )
+            .ok()?;
+            let mut text = reply.body().deserialize::<String>().ok()?;
+            if text.is_empty() {
+                return None;
+            }
+            text.push_str(&format!(
+                "… [truncated: showing {MAX_TREE_TEXT_CHARS} of {count} chars]"
+            ));
+            Some(text)
+        }
+        _ => text_content(conn, service, path),
+    }
+}
+
 fn has_actions(conn: &Connection, service: &str, path: &str) -> bool {
     if let Ok(reply) = call(conn, service, path, ACTION, "GetActions", &()) {
         if let Ok(actions) = reply.body().deserialize::<Vec<(String, String, String)>>() {
@@ -764,4 +979,38 @@ fn map_role(raw: &str) -> String {
         }
     }
     .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_false_atspi_action_replies() {
+        assert!(action_bool_result(true, "DoAction").is_ok());
+        let error = action_bool_result(false, "DoAction").unwrap_err();
+        assert_eq!(error.code, "action_failed");
+        assert!(error.message.contains("DoAction"));
+        assert!(error.message.contains("returned false"));
+    }
+
+    #[test]
+    fn maps_atspi_roles() {
+        assert_eq!(map_role("Push Button"), "button");
+        assert_eq!(map_role("Text"), "textfield");
+        assert_eq!(map_role(""), "element");
+    }
+
+    #[test]
+    fn finds_text_occurrence_with_prefix_and_suffix() {
+        let haystack = "alpha beta alpha gamma alpha";
+        assert_eq!(
+            find_text_occurrence(haystack, "alpha", None, None),
+            Some((0, 5))
+        );
+        assert_eq!(
+            find_text_occurrence(haystack, "alpha", Some(" "), Some(" gamma")),
+            Some((11, 16))
+        );
+    }
 }
