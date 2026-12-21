@@ -53,6 +53,26 @@ describe("button", () => {
     );
     expect(html).toContain("whitespace-nowrap");
   });
+
+  it("keeps a disabled primary readable in both themes", () => {
+    // The dark disabled fill is dark, so the old accent ink on it measured
+    // 1.72:1. `text-ink` flips with the theme and clears AA on the disabled
+    // fill (palettes.test.ts holds every palette to it); dropping the
+    // whole-button opacity keeps that contrast at the rendered pixel.
+    const primary = renderToStaticMarkup(
+      createElement(Button, { variant: "primary", disabled: true }, "Allow once"),
+    );
+    expect(primary).toContain("disabled:bg-accent-fill-disabled");
+    expect(primary).toContain("disabled:text-ink");
+    expect(primary).not.toContain("disabled:text-accent-fill-hover");
+    expect(primary).not.toContain("disabled:opacity-50");
+
+    // Other variants keep their existing 50% disabled treatment.
+    const toolbar = renderToStaticMarkup(
+      createElement(Button, { variant: "toolbar", disabled: true }, "Deny"),
+    );
+    expect(toolbar).toContain("disabled:opacity-50");
+  });
 });
 
 describe("iconButton", () => {

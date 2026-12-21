@@ -414,12 +414,14 @@ describe("agentThread composition", () => {
 
   it("reports a session change and a history failure with a retry", async () => {
     render();
-    expect(container.querySelector("[role=status]")).toBeNull();
+    // The execution-status live region is always mounted (and empty while the
+    // conversation is healthy); neither notice is drawn yet.
+    expect(container.querySelector("[role=status]:not([data-execution-status])")).toBeNull();
     expect(container.querySelector("[role=alert]")).toBeNull();
 
     h.threadState.value = { ...h.threadState.value, historyError: "history is unreadable", sessionChanged: true };
     rerender();
-    expect(container.querySelector("[role=status]")?.textContent).toContain("background session changed");
+    expect(container.querySelector("[role=status]:not([data-execution-status])")?.textContent).toContain("background session changed");
     expect(container.querySelector("[role=alert]")?.textContent).toContain("history is unreadable");
 
     await click("[role=alert] button");
@@ -1059,6 +1061,18 @@ describe("agentThread send with no model", () => {
 
   it("keeps sending when there is a model to send with", () => {
     render({ onNeedsModel: vi.fn(), modelOptions: [{ id: "m1", label: "M1", provider: "future" } as never] });
+    expect(composer().dataset.sendBlocked).toBe("false");
+  });
+
+  it("does not blame the model configuration while the Agent is unreachable", () => {
+    // Offline the catalogue is empty because the request failed, not because
+    // the user has no model: the status strip states the connection problem,
+    // so the composer must not also ask to sign in or configure a model.
+    render({
+      agentConnection: { error: "offline", kind: "agent_unavailable", status: "disconnected" },
+      modelOptions: [],
+      onNeedsModel: vi.fn(),
+    });
     expect(composer().dataset.sendBlocked).toBe("false");
   });
 
@@ -1846,6 +1860,28 @@ describe("d6 execution presentation", () => {
     status = container.querySelector<HTMLElement>("[data-execution-status]");
     expect(status?.dataset.run).not.toBe("stopping");
     expect(status?.textContent).toContain("Could not confirm the stop request");
+  });
+
+  it("keeps one atomic status live region mounted, and separates its sentences", () => {
+    // Healthy: the region exists (so the first update after a state change is
+    // an update, not an insertion) but is visually hidden and silent.
+    render();
+    const live = container.querySelector<HTMLElement>("[role=status][data-execution-status]")!;
+    expect(live).not.toBeNull();
+    expect(live.getAttribute("aria-live")).toBe("polite");
+    expect(live.getAttribute("aria-atomic")).toBe("true");
+    expect(live.className).toContain("sr-only");
+    expect(live.textContent).toBe("");
+
+    // Offline + cached: the same node becomes visible and reads as three
+    // separate sentences instead of running the words together.
+    rerender({ agentConnection: { error: "offline", kind: "agent_unavailable", status: "disconnected" } });
+    const shown = container.querySelector<HTMLElement>("[role=status][data-execution-status]")!;
+    expect(shown).toBe(live);
+    expect(shown.className).not.toContain("sr-only");
+    expect(shown.textContent).toBe(
+      "Offline — showing cached content Cached content is readable; sending waits for the connection. Sending is unavailable until the connection returns.",
+    );
   });
 
   it("counts failed steps in a partial reply while keeping the result visible", () => {

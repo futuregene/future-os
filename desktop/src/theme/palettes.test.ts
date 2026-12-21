@@ -81,6 +81,9 @@ const FLOORS: Array<[string, string, number]> = [
   ["ink", "surface", 7],
   ["ink", "surface-subtle", 6],
   ["ink", "code-surface", 6],
+  // A disabled primary paints `text-ink` on `accent-fill-disabled`; the dark
+  // rendition's accent ink on that fill measured 1.72:1 before the floor.
+  ["ink", "accent-fill-disabled", 4.5],
   ["ink-soft", "surface", 4.5],
   ["ink-soft", "surface-subtle", 4],
   // Muted text is de-emphasised, not decoration: the rail's view switch, chips
