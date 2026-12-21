@@ -12,6 +12,24 @@ interface ComputerUsePermissions {
   secureInput?: boolean;
 }
 
+type ComputerUseBackend
+  = | string
+    | { name?: string; id?: string; kind?: string; platform?: string; route?: string }
+    | null;
+
+type ComputerUseCapabilityValue = boolean | string | number | string[] | null | undefined;
+
+type ComputerUseCapabilities
+  = | Record<string, ComputerUseCapabilityValue>
+    | string[]
+    | null;
+
+type ComputerUseDegradation
+  = | string
+    | string[]
+    | { active?: boolean; degraded?: boolean; reason?: string; reasons?: string[]; detail?: string }
+    | null;
+
 interface ComputerUseStatus {
   enabled: boolean;
   platformSupported: boolean;
@@ -24,6 +42,87 @@ interface ComputerUseStatus {
   helperVersion: string;
   frontmost?: { app?: string; title?: string } | null;
   error?: string | null;
+  // Optional shared-core diagnostics; older agents omit them entirely.
+  backend?: ComputerUseBackend;
+  capabilities?: ComputerUseCapabilities;
+  features?: ComputerUseCapabilities;
+  degradation?: ComputerUseDegradation;
+  lastRequestMs?: number | null;
+}
+
+function formatBackend(backend: ComputerUseBackend | undefined): string | null {
+  if (typeof backend === "string") {
+    return backend.trim() || null;
+  }
+  if (backend && typeof backend === "object") {
+    const label = [backend.name, backend.id, backend.kind, backend.platform, backend.route]
+      .find(value => typeof value === "string" && value.trim().length > 0);
+    return typeof label === "string" ? label.trim() : null;
+  }
+  return null;
+}
+
+function formatCapabilities(capabilities: ComputerUseCapabilities | undefined): string[] {
+  if (!capabilities) {
+    return [];
+  }
+  if (Array.isArray(capabilities)) {
+    return capabilities.map(String).filter(value => value.trim().length > 0);
+  }
+  const entries: string[] = [];
+  for (const key of Object.keys(capabilities).sort()) {
+    const value = capabilities[key];
+    if (value === false || value === null || value === undefined || value === "") {
+      continue;
+    }
+    if (value === true) {
+      entries.push(key);
+    }
+    else if (Array.isArray(value)) {
+      entries.push(`${key}: ${value.join(", ")}`);
+    }
+    else {
+      entries.push(`${key}: ${String(value)}`);
+    }
+  }
+  return entries;
+}
+
+function formatDegradation(degradation: ComputerUseDegradation | undefined): string[] {
+  if (!degradation) {
+    return [];
+  }
+  if (typeof degradation === "string") {
+    return degradation.trim() ? [degradation.trim()] : [];
+  }
+  if (Array.isArray(degradation)) {
+    return degradation.map(String).filter(value => value.trim().length > 0);
+  }
+  const reasons: string[] = [];
+  if (Array.isArray(degradation.reasons)) {
+    reasons.push(...degradation.reasons.filter(value => typeof value === "string" && value.trim().length > 0));
+  }
+  if (typeof degradation.reason === "string" && degradation.reason.trim().length > 0) {
+    reasons.push(degradation.reason.trim());
+  }
+  if (typeof degradation.detail === "string" && degradation.detail.trim().length > 0) {
+    reasons.push(degradation.detail.trim());
+  }
+  if (reasons.length > 0) {
+    return [...new Set(reasons)];
+  }
+  if (degradation.degraded === true || degradation.active === true) {
+    return ["degraded"];
+  }
+  return [];
+}
+
+function formatLastRequestMs(value: number | null | undefined): string | null {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
+    return null;
+  }
+  const rounded = Number.isInteger(value) ? value : Number(value.toFixed(2));
+  return `${rounded} ms`;
 }
 
 /**
@@ -74,6 +173,13 @@ export function ComputerUsePage() {
   // section as the fallback, and hide it only when the agent says this
   // platform needs no per-process grants.
   const permissionsRequired = status?.permissionsRequired ?? true;
+  const backendLabel = formatBackend(status?.backend);
+  const capabilityLabels = formatCapabilities(status?.capabilities ?? status?.features);
+  const degradationReasons = formatDegradation(status?.degradation);
+  const lastRequestLabel = formatLastRequestMs(status?.lastRequestMs);
+  const hasDiagnostics = Boolean(
+    status && (status.backend || status.capabilities || status.features || status.degradation || status.lastRequestMs !== undefined),
+  );
 
   return (
     <div className="space-y-6">
@@ -246,6 +352,40 @@ export function ComputerUsePage() {
                 </SettingsList>
               </SettingsSection>
             </>
+          )
+        : null}
+
+      {status !== null && status.platformSupported && (enabled || hasDiagnostics)
+        ? (
+            <SettingsSection
+              title={t("computerUse.diagnosticsTitle")}
+              action={(
+                <Button disabled={busy} onClick={() => void load()} size="xs" variant="secondary">
+                  {t("computerUse.refresh")}
+                </Button>
+              )}
+            >
+              <SettingsList>
+                <SettingsRow
+                  title={t("computerUse.backend")}
+                  description={backendLabel ?? t("computerUse.backendFallback")}
+                />
+                <SettingsRow
+                  stacked
+                  title={t("computerUse.capabilities")}
+                  description={capabilityLabels.length > 0 ? capabilityLabels.join(" · ") : t("computerUse.notReported")}
+                />
+                <SettingsRow
+                  stacked
+                  title={t("computerUse.degradation")}
+                  description={degradationReasons.length > 0 ? degradationReasons.join(" · ") : t("computerUse.degradationNone")}
+                />
+                <SettingsRow
+                  title={t("computerUse.lastRequest")}
+                  description={lastRequestLabel ?? t("computerUse.notReported")}
+                />
+              </SettingsList>
+            </SettingsSection>
           )
         : null}
     </div>

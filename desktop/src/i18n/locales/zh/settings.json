@@ -595,6 +595,15 @@
     "notRunning": "未运行",
     "frontmost": "前台应用",
     "recheck": "重新检查",
-    "note": "备注"
+    "note": "备注",
+    "diagnosticsTitle": "后端与诊断",
+    "backend": "后端",
+    "backendFallback": "默认后端",
+    "capabilities": "能力",
+    "notReported": "未报告",
+    "degradation": "降级",
+    "degradationNone": "无",
+    "lastRequest": "最近一次请求",
+    "refresh": "刷新"
   }
 }

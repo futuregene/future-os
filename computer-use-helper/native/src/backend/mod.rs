@@ -17,6 +17,8 @@ pub mod linux_wayland_portal;
 pub mod stub;
 #[cfg(target_os = "windows")]
 pub mod windows;
+#[cfg(target_os = "windows")]
+pub mod windows_wgc;
 use serde_json::{json, Value};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -276,6 +278,12 @@ pub struct ModifierGesture<'a> {
 /// screenshot-pixel to screen-coordinate mapping.
 pub trait Backend {
     fn platform(&self) -> &'static str;
+
+    /// Optional per-request session/request identity supplied by the app
+    /// scheduler. Backends that proxy another service (for example the
+    /// Android accessibility companion) forward it so node caches and
+    /// receipts stay isolated across helper sessions.
+    fn set_request_context(&mut self, _session_id: Option<&str>, _request_id: Option<&str>) {}
 
     /// Permission state and physical screen size.  Returning an error means
     /// the backend cannot operate at all (for example no X11 DISPLAY).

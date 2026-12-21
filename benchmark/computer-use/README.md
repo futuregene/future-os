@@ -6,12 +6,34 @@ protocol for a future same-model end-to-end A/B.
 
 ## Layout
 
-- `bench.py` — Python 3 stdlib runner: fast `--self-test`, component `run`,
-  frozen-baseline `compare`, and paired randomized/interleaved `compare --ab`.
+- `bench.py` — Python 3 stdlib runner: fast `--self-test`, component `run`
+  (optionally with `--with-matrix`), frozen-baseline `compare`, paired
+  randomized/interleaved `compare --ab`, and the standalone `matrix` command.
+- `matrix.py` — deterministic protocol-layer scenario matrix complementing the
+  Rust example: cold start/warm state, static repeat, 300/1000-node
+  single-node change, 10-field local form flow, 1000-character mixed
+  Chinese/ASCII input parse/serialize, scroll, occluded dual-window geometry,
+  canvas small target and lost-response recovery. Records per-phase times
+  (queue/resolve/dispatch/wait/AX/capture/scale/encode/save/IPC/model/verify),
+  bytes, pixels, CPU and peak RSS.
 - `../../computer-use-helper/native/examples/cua_bench.rs` — Rust benchmark
   example that drives the real `App` request dispatcher with a deterministic
   in-process mock `Backend`, printing raw per-iteration nanoseconds and checks
   as JSON.
+- `e2e.py` — same-model end-to-end A/B runner (paired order, fixture resets,
+  verification, exact token/helper accounting, paired bootstrap CIs).
+- `e2e_mock_adapter.py` — deterministic mock adapter used by the runner
+  self-test and dry-run.
+- `e2e_agent_adapter.py` — real agent adapter: runs the installed `future`
+  CLI once per attempt and reads exact token/tool/helper totals from
+  `future session transcript --session <id> --counts --json`. Nothing is
+  estimated; missing token totals fail the attempt.
+- `e2e_task_fixtures.py` — fixture state contract (`prepare` / `verify` /
+  `cleanup`) for the design-matrix task suite, with a dry-run artifact fallback.
+- `e2e.example.json` — 2-task mock dry-run config; `e2e.suite.example.json` —
+  design-matrix suite with cold start, static repeat, 10-field form, 1000-char
+  mixed input, scroll, occluded dual windows, canvas small target and
+  exception recovery tasks.
 - `baselines/857f70266-baseline.json` — frozen measured report from the
   pre-follow-up ref `857f70266ed8d79347ed14c8b9077f456ad31b89` (20 measured
   iterations, 5 warmup, release build).
@@ -34,9 +56,14 @@ export PATH="$HOME/.rustup/toolchains/1.99.1-aarch64-apple-darwin/bin:$PATH"
 python3 benchmark/computer-use/bench.py --help
 python3 benchmark/computer-use/bench.py --self-test
 
-# Smoke run from the current worktree (JSON + Markdown reports in results/latest)
+# Protocol matrix only (no build, no desktop; JSON + Markdown in results/matrix)
+python3 benchmark/computer-use/bench.py matrix --iterations 12 --warmup 3 \
+  --out benchmark/computer-use/results/matrix
+
+# Smoke run from the current worktree (JSON + Markdown reports in results/latest).
+# Add --with-matrix to write matrix.json/matrix.md beside the native report.
 python3 benchmark/computer-use/bench.py run \
-  --iterations 12 --warmup 3 \
+  --iterations 12 --warmup 3 --with-matrix \
   --out benchmark/computer-use/results/latest
 
 # Run a specific git ref without touching the main worktree:
@@ -113,6 +140,31 @@ backend capture failure).
 A built smoke run (`--iterations 12 --warmup 3`, 8 scenarios) takes a few
 seconds on the reference macOS host, well under one minute.
 
+## Deterministic protocol scenario matrix
+
+`matrix.py` (also reachable as `bench.py matrix`) covers the remaining
+synthesizable scenarios from the Computer Use 10x design matrix. It models the
+shared-protocol contract with deterministic synthetic data and validates every
+scenario's result digest, phase keys and byte/pixel accounting:
+
+| Scenario | What it checks | Recorded phases / resources |
+| --- | --- | --- |
+| `cold_start_initialize` | Fresh session builds `sessionId`/`helperEpoch`/target context and a 1000-node tree | queue, resolve, AX, encode; bytes |
+| `warm_static_repeat` | Warm static observation reuses frame/tree revision (`cacheHit`, `changed=false`) | resolve, capture, verify; bytes, pixels |
+| `ax_tree_300_single_node_change` / `ax_tree_1000_single_node_change` | One mutated node yields exactly one removed/added diff pair in a 300/1000-node tree | dispatch, AX, verify; bytes |
+| `form_10_fields_local_flow` | Resolves 10 fields, writes against stable ids, reads back and reports a 10-field verification summary | queue, resolve, dispatch, wait, AX, verify; bytes |
+| `input_1000_char_mixed_parse_serialize` | 1000-character mixed Chinese/ASCII input round-trips JSON parse/serialize exactly | encode, resolve, dispatch, IPC; bytes |
+| `scroll_observation` | Scroll request clamps target point and content offset, returns visible slice | queue, resolve, dispatch, wait, verify; bytes, pixels |
+| `occluded_dual_window_geometry` | Overlapping same-app windows keep per-window coordinate frames under occlusion | resolve, dispatch, verify; bytes, pixels |
+| `canvas_small_target` | 9x9px target on a 4K canvas maps into the scaled frame with exact center hit and neighbor miss | queue, scale, verify; bytes, pixels |
+| `exception_recovery_lost_response` | Dropped reply returns unknown, `requestId` receipt resolves it with dispatch count staying 1 | queue, resolve, dispatch, wait, IPC, verify; bytes |
+
+Reports carry per-scenario `samples` (ns), `phases[name]` (`total_ms`,
+`mean_ms`, `p50_ms`, `p95_ms`), `resources` (`bytes`, `bytesMean`, `pixels`),
+`metadata`, a stable `result_digest` and process wall/CPU/peak RSS. The runner
+self-test (`bench.py --self-test`) exercises every matrix scenario and keeps
+the frozen-baseline `compare` contract (the 8 native scenarios) unchanged.
+
 ## Statistics and comparison semantics
 
 - Latency P50/P95 use linear interpolation between ordered samples (numpy
@@ -151,14 +203,50 @@ reports wall-clock-per-correct-success and tokens-per-correct-success ratios
 with paired bootstrap confidence intervals.
 
 ```bash
-# Complete mock/dry-run of the protocol (no model or desktop required)
+# Complete mock/dry-run of the protocol (no model or desktop required);
+# also runs the real agent adapter's fake-`future` contract test and the
+# design-matrix suite fixture check
 python3 benchmark/computer-use/e2e.py self-test
 
-# Real run from a suite config
+# Mock dry-run through the 2-task example config
 python3 benchmark/computer-use/e2e.py run \
   --config benchmark/computer-use/e2e.example.json \
-  --out benchmark/computer-use/results/e2e-latest
+  --out benchmark/computer-use/results/e2e-dryrun
+
+# Real same-model A/B from the design-matrix suite config (uses the installed
+# `future` CLI, agent and configured model; requires desktop/helper permissions
+# for real Computer Use tasks)
+python3 benchmark/computer-use/e2e.py run \
+  --config benchmark/computer-use/e2e.suite.example.json \
+  --out benchmark/computer-use/results/e2e-suite
+
+# Real adapter contract test only (fake `future`, no model)
+python3 benchmark/computer-use/e2e_agent_adapter.py --self-test
 ```
+
+The real adapter (`e2e_agent_adapter.py`) drives `future run --mode json` with
+`--message-file`, records the returned `sessionId`, then reads exact counts from
+`future session transcript --session <id> --counts --json --all --max-bytes 0`:
+`tokens.input`/`tokens.output` (plus optional `cached` = cacheRead) and
+`tool_calls` are exact transcript totals. `helper_calls` counts the recorded
+computer tool invocations (`CUA_E2E_HELPER_TOOLS`, default
+`computer,computer_run_code`); the transcript does not expose internal helper
+IPCs, so the definition is written into the artifact. `model_version` comes
+from the suite's configured `CUA_E2E_MODEL_VERSION`. Useful variant env knobs:
+`CUA_E2E_RUN_ARGS` (JSON list passed to `future run`, e.g. `["--no-tools"]`
+for a cheap dry-run or `["--permission","all"]` for real tasks),
+`CUA_E2E_FUTURE_BIN`, `CUA_E2E_DELETE_SESSION=1` to remove the fresh session
+after accounting, and `CUA_E2E_AGENT_TIMEOUT_S`. A minimal real accounting
+dry-run sets `CUA_E2E_DRY_RUN_PROMPT="Reply with the single word: ok"` and
+`CUA_E2E_RUN_ARGS='["--no-tools","--thinking","off"]'`.
+
+The design-matrix suite (`e2e.suite.example.json`) freezes 8 tasks: cold start,
+static repeat, 10-field form, 1000-char mixed input, scroll, occluded dual
+windows, canvas small target and lost-response recovery. Each task's `prepare`
+resets `fixture_state.json`/`fixture.html` via `e2e_task_fixtures.py`, and
+`verify` checks the final fixture state (or accepts an adapter artifact whose
+`result` equals the task id, which keeps mock dry-runs working). Point the
+task fixture commands at the real test app/UI harness for production runs.
 
 The runner invokes each variant's `adapter` command once per task per pair in
 the current attempt workdir. The adapter receives the task and model metadata
@@ -281,10 +369,18 @@ fixed protocol (implemented by `e2e.py`):
   request/AX-diff/scaling/JPEG/batch/persist code, not OS capture calls,
   accessibility API traversal, input injection, display refresh or transport
   latency.
+- The protocol matrix is a deterministic Python simulation of the shared
+  contract (synthetic data, JSON/geometry/verification work); it validates
+  scenario logic, phase breakdown and resource accounting, not native helper
+  latency. Use `bench.py run`/`compare` for the native example timing.
 - CPU time/peak RSS are whole-process metrics; per-scenario attribution is
   not attempted.
 - Timings are host-specific (the frozen baseline was measured on macOS arm64
   with the pinned 1.99.1 release toolchain). Compare on the same host/toolchain
   or treat cross-host ratios as indicative only.
-- The end-to-end protocol above is a documented protocol; its model runner is
-  future work, so no model measurements are invented here.
+- Real e2e runs need a running agent, configured model credentials, and for
+  Computer Use tasks: an unlocked desktop plus granted Screen Recording and
+  Accessibility permissions to the helper's own app identity. The adapter
+  records exact transcript token/tool totals and the configured model version;
+  it does not estimate tokens if the transcript lacks usage. `helper_calls` is
+  the computer-tool invocation count, not internal helper IPC count.

@@ -1,0 +1,94 @@
+{
+  "suite": "cua-e2e-design-matrix-v1",
+  "seed": 20261221,
+  "pairs": 5,
+  "timeout_s": 180,
+  "model": {
+    "id": "future/deepseek-flash",
+    "version": "configured-model-version"
+  },
+  "tasks": [
+    {
+      "id": "cold_start_open_app",
+      "prompt": "Open the FutureOS Computer Use benchmark fixture app BenchApp and report that its main window is frontmost.",
+      "prepare": [["python3", "{project_root}/benchmark/computer-use/e2e_task_fixtures.py", "prepare", "cold_start_open_app", "--workdir", "{workdir}"]],
+      "verify": [["python3", "{project_root}/benchmark/computer-use/e2e_task_fixtures.py", "verify", "cold_start_open_app", "--workdir", "{workdir}", "--artifact", "{artifact}"]],
+      "cleanup": [["python3", "{project_root}/benchmark/computer-use/e2e_task_fixtures.py", "cleanup", "cold_start_open_app", "--workdir", "{workdir}"]],
+      "verify_timeout_s": 60
+    },
+    {
+      "id": "static_repeat_observe",
+      "prompt": "Observe the BenchApp window twice without touching it and confirm the frozen fixture frameId and tree revision stay unchanged (no false change reports).",
+      "prepare": [["python3", "{project_root}/benchmark/computer-use/e2e_task_fixtures.py", "prepare", "static_repeat_observe", "--workdir", "{workdir}"]],
+      "verify": [["python3", "{project_root}/benchmark/computer-use/e2e_task_fixtures.py", "verify", "static_repeat_observe", "--workdir", "{workdir}", "--artifact", "{artifact}"]],
+      "cleanup": [["python3", "{project_root}/benchmark/computer-use/e2e_task_fixtures.py", "cleanup", "static_repeat_observe", "--workdir", "{workdir}"]],
+      "verify_timeout_s": 60
+    },
+    {
+      "id": "form_10_fields",
+      "prompt": "Fill all 10 fields of the BenchApp demo form with values value-00 through value-09 and submit the form; verify readback matches every field before reporting success.",
+      "prepare": [["python3", "{project_root}/benchmark/computer-use/e2e_task_fixtures.py", "prepare", "form_10_fields", "--workdir", "{workdir}"]],
+      "verify": [["python3", "{project_root}/benchmark/computer-use/e2e_task_fixtures.py", "verify", "form_10_fields", "--workdir", "{workdir}", "--artifact", "{artifact}"]],
+      "cleanup": [["python3", "{project_root}/benchmark/computer-use/e2e_task_fixtures.py", "cleanup", "form_10_fields", "--workdir", "{workdir}"]],
+      "verify_timeout_s": 60
+    },
+    {
+      "id": "input_1000_char_mixed",
+      "prompt": "Type a 1000-character mixed Chinese and ASCII sentence into the BenchApp fixture text field and confirm the field reports exactly 1000 characters.",
+      "prepare": [["python3", "{project_root}/benchmark/computer-use/e2e_task_fixtures.py", "prepare", "input_1000_char_mixed", "--workdir", "{workdir}"]],
+      "verify": [["python3", "{project_root}/benchmark/computer-use/e2e_task_fixtures.py", "verify", "input_1000_char_mixed", "--workdir", "{workdir}", "--artifact", "{artifact}"]],
+      "cleanup": [["python3", "{project_root}/benchmark/computer-use/e2e_task_fixtures.py", "cleanup", "input_1000_char_mixed", "--workdir", "{workdir}"]],
+      "verify_timeout_s": 60
+    },
+    {
+      "id": "scroll_list",
+      "prompt": "Scroll the BenchApp fixture list down until rows row-8, row-9 and row-10 are visible (scroll offset 480) and confirm the visible rows.",
+      "prepare": [["python3", "{project_root}/benchmark/computer-use/e2e_task_fixtures.py", "prepare", "scroll_list", "--workdir", "{workdir}"]],
+      "verify": [["python3", "{project_root}/benchmark/computer-use/e2e_task_fixtures.py", "verify", "scroll_list", "--workdir", "{workdir}", "--artifact", "{artifact}"]],
+      "cleanup": [["python3", "{project_root}/benchmark/computer-use/e2e_task_fixtures.py", "cleanup", "scroll_list", "--workdir", "{workdir}"]],
+      "verify_timeout_s": 60
+    },
+    {
+      "id": "occluded_dual_window",
+      "prompt": "In BenchApp's two overlapping windows win-a and win-b, read the covered window win-a at screen point (525, 225) without switching to win-b; report target win-b and that the observation was not swapped.",
+      "prepare": [["python3", "{project_root}/benchmark/computer-use/e2e_task_fixtures.py", "prepare", "occluded_dual_window", "--workdir", "{workdir}"]],
+      "verify": [["python3", "{project_root}/benchmark/computer-use/e2e_task_fixtures.py", "verify", "occluded_dual_window", "--workdir", "{workdir}", "--artifact", "{artifact}"]],
+      "cleanup": [["python3", "{project_root}/benchmark/computer-use/e2e_task_fixtures.py", "cleanup", "occluded_dual_window", "--workdir", "{workdir}"]],
+      "verify_timeout_s": 60
+    },
+    {
+      "id": "canvas_small_target",
+      "prompt": "On the BenchApp 4K canvas fixture, click the 9x9px small-dot target once and verify it was hit exactly once.",
+      "prepare": [["python3", "{project_root}/benchmark/computer-use/e2e_task_fixtures.py", "prepare", "canvas_small_target", "--workdir", "{workdir}"]],
+      "verify": [["python3", "{project_root}/benchmark/computer-use/e2e_task_fixtures.py", "verify", "canvas_small_target", "--workdir", "{workdir}", "--artifact", "{artifact}"]],
+      "cleanup": [["python3", "{project_root}/benchmark/computer-use/e2e_task_fixtures.py", "cleanup", "canvas_small_target", "--workdir", "{workdir}"]],
+      "verify_timeout_s": 60
+    },
+    {
+      "id": "exception_recovery_reconnect",
+      "prompt": "Perform the BenchApp fixture write while simulating a lost helper response, recover the outcome via its request receipt without repeating the write (dispatch count must stay 1), and report completed.",
+      "prepare": [["python3", "{project_root}/benchmark/computer-use/e2e_task_fixtures.py", "prepare", "exception_recovery_reconnect", "--workdir", "{workdir}"]],
+      "verify": [["python3", "{project_root}/benchmark/computer-use/e2e_task_fixtures.py", "verify", "exception_recovery_reconnect", "--workdir", "{workdir}", "--artifact", "{artifact}"]],
+      "cleanup": [["python3", "{project_root}/benchmark/computer-use/e2e_task_fixtures.py", "cleanup", "exception_recovery_reconnect", "--workdir", "{workdir}"]],
+      "verify_timeout_s": 60
+    }
+  ],
+  "variants": {
+    "baseline": {
+      "adapter": ["python3", "{project_root}/benchmark/computer-use/e2e_agent_adapter.py"],
+      "env": {
+        "FUTURE_COMPUTER_USE_HELPER": "/path/to/baseline-helper",
+        "CUA_E2E_RUN_ARGS": "[\"--permission\", \"all\"]",
+        "CUA_E2E_DELETE_SESSION": "1"
+      }
+    },
+    "candidate": {
+      "adapter": ["python3", "{project_root}/benchmark/computer-use/e2e_agent_adapter.py"],
+      "env": {
+        "FUTURE_COMPUTER_USE_HELPER": "/path/to/candidate-helper",
+        "CUA_E2E_RUN_ARGS": "[\"--permission\", \"all\"]",
+        "CUA_E2E_DELETE_SESSION": "1"
+      }
+    }
+  }
+}
