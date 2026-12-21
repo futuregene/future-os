@@ -909,26 +909,18 @@ impl<B: Backend> App<B> {
             }
             "frontmost" => Ok(json!({"ok": true, "frontmost": self.backend.frontmost()?})),
             "wait" => {
-                let mut ms = number_value(req, "ms")
+                let ms = number_value(req, "ms")
                     .unwrap_or(500.0)
                     .clamp(0.0, 10_000.0);
+                let mut waited = Duration::from_millis(ms as u64);
                 if let Some(deadline) = self.request_deadline {
-                    let remaining = deadline
-                        .saturating_duration_since(Instant::now())
-                        .as_millis() as f64;
-                    if ms > remaining {
-                        ms = remaining.max(0.0);
-                    }
+                    // Sleep the exact remaining duration rather than truncating it to
+                    // whole milliseconds: truncation can wake just before the deadline
+                    // and let the next batch item run despite an expired budget.
+                    waited = waited.min(deadline.saturating_duration_since(Instant::now()));
                 }
-                if let Some(deadline) = self.request_deadline {
-                    std::thread::sleep(
-                        Duration::from_millis(ms as u64)
-                            .min(deadline.saturating_duration_since(Instant::now())),
-                    );
-                } else {
-                    std::thread::sleep(Duration::from_millis(ms as u64));
-                }
-                Ok(json!({"ok": true, "waitedMs": ms as i64}))
+                std::thread::sleep(waited);
+                Ok(json!({"ok": true, "waitedMs": waited.as_millis() as i64}))
             }
             "screenshot" | "zoom" => self.capture_command(req, command == "zoom"),
             "tree" => self.tree_command(req),
