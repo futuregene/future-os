@@ -369,6 +369,14 @@ pub trait Backend {
         None
     }
 
+    /// Route reported on receipts for directed input (`click_directed` and the
+    /// other `*_directed*` methods). Backends whose "directed" path actually
+    /// delivers input through the foreground/system route (for example Android,
+    /// which taps with `input`) override this so receipts name the real route.
+    fn directed_input_route(&self) -> &'static str {
+        "background"
+    }
+
     /// Best-effort window-directed input. Return `Ok(true)` when the event was
     /// delivered to the resolved window without moving the system pointer or
     /// requiring foreground focus; `Ok(false)` asks the shared layer to fall
