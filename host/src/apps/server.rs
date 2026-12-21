@@ -1192,7 +1192,12 @@ fn runtime_process_pids(_root: &Path) -> Vec<u32> {
 
 #[cfg(unix)]
 fn runtime_pid_alive(pid: u32) -> bool {
-    crate::terminal::pty::pid_running(pid as i32)
+    // `kill(pid, 0)` keeps answering for a zombie until its parent reaps it.
+    // A detached runtime is reaped by init (or, in tests, by a wait thread),
+    // so wait for the pid to disappear rather than merely stop running: a
+    // caller returning from `stop()` or `start()` must leave no pid that can
+    // still be observed alive.
+    future_rpc::instance_lock::process_alive(pid)
 }
 
 fn terminate_runtime_pid(pid: u32) {
