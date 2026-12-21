@@ -1344,6 +1344,8 @@ Commands:
   check [<id>...]      Validate manifest, static entry, backend import and API
   open <id>            Print a ready-to-open URL for an app (starts the service)
   api <id> [<path>]    Read the data an app's backend serves (its /api routes)
+  actions <id>         List the actions an app declares in app.json
+  action <id> <action> Invoke a declared app action through its local route
   pin <id>             Pin an app to the top of the desktop list
   unpin <id>           Unpin an app
   rm <id> --yes        Delete an app: directory + data, workspace, conversations, tasks
@@ -1431,6 +1433,36 @@ are plain files under ~/.future/apps/<id>/data/ that you can read directly.
 
 Inspect the data read-only: do not edit the app's files unless the user asked
 you to change the app."#;
+
+pub const APP_ACTIONS_HELP: &str = r#"future app actions — list an app's declared actions
+
+Usage:
+  future app actions <id> [--json]
+
+Reads the optional "actions" array from ~/.future/apps/<id>/app.json. Each
+action has a unique id (1–48 lowercase letters, digits and dashes), an optional
+title and description, a method (GET, POST, PUT, PATCH or DELETE; default GET)
+and an app-local path under /api/ (e.g. "/api/refresh?force=1"). Invalid or
+duplicate declarations fail the manifest, so `future app check` reports them
+too. --json prints the declaration array as JSON."#;
+
+pub const APP_ACTION_HELP: &str = r#"future app action — invoke a declared app action
+
+Usage:
+  future app action <id> <action> [--json-body <json>] [--raw]
+
+Runs the action's declared method and /api path through the app's local route
+(same as `future app api`, with its own short-lived session and a 15 s
+timeout). --json-body sends a JSON request body (the body must be valid JSON);
+with no body the request has no body. A JSON response is pretty-printed;
+--raw prints the body exactly as returned. A non-2xx response, a timeout or a
+network error exits non-zero and names the action and HTTP status, so a failed
+call is distinguishable from a successful one.
+
+Example:
+  future app actions demo
+  future app action demo status
+  future app action demo refresh --json-body '{"force":true}'"#;
 
 pub const APP_SERVE_HELP: &str = r#"future app serve — run the app service in the foreground
 

@@ -49,6 +49,12 @@ http://127.0.0.1:<临时端口>/__apps/*         应用监督器控制面
 - `entry` 与 `backend` 是应用目录内的相对路径；`..` 与绝对路径会被拒绝，文件必须
   存在。
 - 纯页面应用省略 `backend`（`nebula` 就是这样一个）。
+- `actions` 可选，声明 Agent 或 CLI 可按 id 调用的动作（`future app actions <id>` /
+  `future app action <id> <action>`）。每个动作的 `id` 在应用内唯一（1–48 位小写字母、
+  数字和短横线），`method` 默认 `GET`，只能是 `GET`、`POST`、`PUT`、`PATCH` 或
+  `DELETE`，`path` 必须是以 `/api/` 开头的应用内后端路径（不能含 `..` 段、`//`、`#`
+  或空白）。`title`（≤80）与 `description`（≤240）可选。声明动作必须有 `backend`；
+  任何非法或重复声明都会让清单校验失败，`future app check` 会报出来。
 - `icon` 取自固定名单（`host/src/apps/` 下的 `appIcons.ts`），未知名字回退到
   通用图标。一个拼错的图标不能把列表弄坏。
 - 根目录的 `AGENTS.md` 告诉 Agent 每个应用有自己的子目录，修改请求会指明应用 id，
@@ -218,6 +224,9 @@ future app check [<id>…] [--json]       清单 → 入口 HTTP → 后端导�
 future app open <id> [--theme dark]     启动/复用服务，打印带 token 的 URL
 future app api <id> [<path>] [--method M] [--data JSON] [--raw]
                                            读取应用后端的数据（空路径 = 路由列表）
+future app actions <id> [--json]        列出 app.json 中声明的动作
+future app action <id> <action> [--json-body JSON] [--raw]
+                                           通过应用本地路由调用一个已声明的动作
 future app pin|unpin <id>               置顶/取消置顶
 future app rm <id> --yes                删除：应用目录、data/ 与相关定时任务；保留共享工作区
 future app serve [--port N]             前台运行运行时
@@ -232,6 +241,22 @@ future app skill [--print]              安装 future-app 技能
 
 `check` 是验收步骤：技能跑的就是它，CI 也可以拿它跑一个示例应用。它在第一个失败的
 步骤上以非零退出，并说明是哪一步。
+
+## 应用动作
+
+应用可以在 `app.json` 里声明具名动作，让 Agent 或其他对话不必知道路由就能调用某个
+后端操作。一个动作就是该应用后端上的一个请求方法与 `/api/...` 路径，通过同一个回环
+服务和为该应用新签发的会话调用，不改变应用的鉴权边界和路径范围。
+
+```text
+future app actions system-monitor --json
+future app action system-monitor refresh
+future app action system-monitor refresh --json-body '{"force":true}'
+```
+
+调用超时为 15 秒（面向单条路由，不是后台任务）；非 2xx 响应、超时或网络错误都会以
+非零退出，并报告动作名与状态，有响应体时一并输出。JSON 响应会格式化打印，`--raw`
+原样输出响应体。
 
 ## 桌面
 

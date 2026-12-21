@@ -461,7 +461,7 @@ pub(crate) fn request(
     request_with_timeout(method, url, headers, body, Duration::from_secs(10))
 }
 
-fn request_with_timeout(
+pub(crate) fn request_with_timeout(
     method: &str,
     url: &str,
     headers: &[(&str, &str)],
@@ -470,11 +470,12 @@ fn request_with_timeout(
 ) -> Result<LoopbackResponse, String> {
     use std::net::TcpStream;
     let (port, path) = split_url(url)?;
+    let started = std::time::Instant::now();
     let mut stream = TcpStream::connect(("127.0.0.1", port))
         .map_err(|error| format!("app host unreachable: {error}"))?;
-    let timeout = Some(timeout);
-    let _ = stream.set_read_timeout(timeout);
-    let _ = stream.set_write_timeout(timeout);
+    let io_timeout = Some(timeout);
+    let _ = stream.set_read_timeout(io_timeout);
+    let _ = stream.set_write_timeout(io_timeout);
     let mut head =
         format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n");
     for (name, value) in headers {
@@ -493,9 +494,13 @@ fn request_with_timeout(
             .map_err(|error| format!("app host write failed: {error}"))?;
     }
     let mut raw = Vec::new();
-    stream
-        .read_to_end(&mut raw)
-        .map_err(|error| format!("app host read failed: {error}"))?;
+    stream.read_to_end(&mut raw).map_err(|error| {
+        if started.elapsed() >= timeout {
+            format!("app host timed out after {} ms", timeout.as_millis())
+        } else {
+            format!("app host read failed: {error}")
+        }
+    })?;
     decode_response(&raw)
 }
 
