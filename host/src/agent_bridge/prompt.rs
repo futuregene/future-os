@@ -1,16 +1,37 @@
 use super::reconciliation::reconcile_run_gone;
 use super::*;
 
+/// Whether a queued run's durable user entry was mirrored into the run-event
+/// log yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum QueuedUserEntryPersist {
+    /// The entry was visible in the session journal and its `user_message` was
+    /// persisted at idx 0.
+    Persisted,
+    /// The Agent accepted the prompt but holds the queued user entry in its
+    /// queued receipt; it appends the entry to the session journal only when
+    /// the run actually starts. This is normal timing, not a failed read — the
+    /// run-start path backfills it once the entry appears.
+    NotYetVisible,
+}
+
 /// Persist the user entry for a prompt the Agent accepted but queued behind an
-/// older run (attach refused with RunGone). The acceptance ordering is
-/// durable: session config events, then the user entry, then `run_started` —
-/// so the first `run_id`-bound entry is the user entry, and no terminal marker
-/// can precede it.
+/// older run (attach refused with RunGone).
+///
+/// A queued run's user entry is durable in the Agent's queued receipt at
+/// acceptance, but the Agent appends it to the session journal only when the
+/// run starts (`append_run_start`). When it is already visible, mirror it into
+/// the run-event log at idx 0 right away; when it is not visible yet, say so
+/// without treating it as a failure — the observer's run-start promotion calls
+/// this again and backfills the entry once the Agent has published it.
 ///
 /// Durable writes replay on the next import, so on the next launch the entry
 /// flows through the same replay path as the original GUI writer; this call
 /// only patches the current session.
-async fn persist_queued_user_entry(session_id: &str, run_id: &str) -> Result<(), String> {
+pub(super) async fn persist_queued_user_entry(
+    session_id: &str,
+    run_id: &str,
+) -> Result<QueuedUserEntryPersist, String> {
     let mut client = connect_agent().await.map_err(|e| format!("connect: {e}"))?;
     let entries = fetch_all_session_entries_with_client(&mut client, session_id)
         .await
@@ -19,13 +40,7 @@ async fn persist_queued_user_entry(session_id: &str, run_id: &str) -> Result<(),
         .into_iter()
         .find(|entry| entry.run_id.as_deref() == Some(run_id))
     else {
-        // The Agent accepted the prompt (RunGone is a response, and queued
-        // runs persist their user entry before the ack), so an empty result
-        // is a failed session read, not evidence of a missing entry — leave
-        // the journal as the source of truth rather than persisting a stub.
-        return Err(format!(
-            "queued run {run_id} accepted by the Agent but its user entry was not found"
-        ));
+        return Ok(QueuedUserEntryPersist::NotYetVisible);
     };
     // Durable entries live in the Agent journal — the run-event log needs the
     // entry's identity + text at idx 0 so a reload shows the queued prompt.
@@ -40,7 +55,7 @@ async fn persist_queued_user_entry(session_id: &str, run_id: &str) -> Result<(),
         .to_string(),
         0,
     );
-    Ok(())
+    Ok(QueuedUserEntryPersist::Persisted)
 }
 
 /// The user-visible text of a queued prompt's durable entry: first text
@@ -521,13 +536,26 @@ pub(super) async fn agent_prompt_inner(
                 .map(|run| !matches!(run.status.as_str(), "completed" | "failed" | "cancelled"))
                 .unwrap_or(false);
             if still_running {
-                // Queued: persist its user entry (durable on the Agent since
-                // acceptance) so the reload path sees the prompt, then let the
-                // observer resume the stream when the run starts. The prompt's
-                // own stream ends here — NOT as a failure of the run.
-                if let Err(error) = persist_queued_user_entry(&session_id, &canonical_run_id).await
-                {
-                    tracing::error!(event = "agent_prompt_inner", error = %error,"FutureOS queued user-entry persistence failed: {error}");
+                // Queued: mirror its user entry into the run-event log so the
+                // reload path sees the prompt, then let the observer resume the
+                // stream when the run starts. The prompt's own stream ends here
+                // — NOT as a failure of the run.
+                //
+                // The entry may not be in the session journal yet: the Agent
+                // keeps a queued prompt in its queued receipt and appends the
+                // user entry only when the run starts. That is normal timing,
+                // and the observer backfills it when it promotes the row on the
+                // run's first event; only a real read failure is an error.
+                match persist_queued_user_entry(&session_id, &canonical_run_id).await {
+                    Ok(QueuedUserEntryPersist::Persisted) => {}
+                    Ok(QueuedUserEntryPersist::NotYetVisible) => {
+                        tracing::debug!(event = "agent_prompt_inner", run_id = %canonical_run_id,
+                            "FutureOS queued run's user entry is not in the session journal yet; it will be backfilled when the run starts"
+                        );
+                    }
+                    Err(error) => {
+                        tracing::error!(event = "agent_prompt_inner", error = %error,"FutureOS queued user-entry persistence failed: {error}");
+                    }
                 }
                 // Mark the row for what it is. Until it is `queued` it stays
                 // `running`, and being the newest row it wins every "latest run"
