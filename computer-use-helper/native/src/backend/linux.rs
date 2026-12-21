@@ -3879,7 +3879,12 @@ mod tests {
             vec![(60, 70), (35, 45), (85, 45), (35, 95), (85, 95)]
         );
         assert_eq!(window_sample_points(10, 20, 1, 1), vec![(10, 20)]);
-        assert_eq!(window_sample_points(-4, -8, 2, 2), vec![(-3, -7), (-4, -8)]);
+        // A 2x2 window has four distinct pixels; all four quarter samples
+        // survive deduplication (the center sample repeats the last corner).
+        assert_eq!(
+            window_sample_points(-4, -8, 2, 2),
+            vec![(-3, -7), (-4, -8), (-3, -8), (-4, -7)]
+        );
         assert!(window_sample_points(0, 0, 0, 100).is_empty());
         assert!(window_sample_points(0, 0, 100, 0).is_empty());
         let wide = window_sample_points(0, 0, u32::MAX, 10);
