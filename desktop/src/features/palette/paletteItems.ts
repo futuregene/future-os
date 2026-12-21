@@ -38,10 +38,14 @@ export interface PaletteCommand {
 export interface PaletteTarget {
   /** Unique within the palette — the row key the list is built from. */
   key: string;
-  kind: "conversation" | "workspace";
+  kind: "app" | "conversation" | "workspace";
   title: string;
-  /** The machine or workspace it lives in, for the second line. */
+  /** The machine, workspace, or app description shown on the second line. */
   subtitle?: string;
+  /** An app's manifest icon key, when it has one. */
+  icon?: string;
+  /** Extra search terms, such as an app's description; see `PaletteCommand.aliases`. */
+  aliases?: readonly string[];
   run: () => void;
 }
 
@@ -52,19 +56,22 @@ export interface PaletteEntry {
   /** Second line: the category for a command, the location for a target. */
   hint?: string;
   commandId?: CommandId;
+  /** An app's manifest icon key, when it has one. */
+  icon?: string;
   /** Extra search terms; see `PaletteCommand.aliases`. */
   aliases?: readonly string[];
   run?: () => void;
 }
 
 export interface PaletteSection {
-  key: "commands" | "conversations" | "workspaces";
+  key: "apps" | "commands" | "conversations" | "workspaces";
   title: string;
   entries: PaletteEntry[];
 }
 
 /** Everything a section's title needs, so this module stays free of i18n. */
 export interface PaletteLabels {
+  apps: string;
   commands: string;
   conversations: string;
   workspaces: string;
@@ -139,7 +146,9 @@ export function paletteSections(
 ): PaletteSection[] {
   const trimmed = query.trim().toLowerCase();
   const toEntry = (target: PaletteTarget): PaletteEntry => ({
+    aliases: target.aliases,
     hint: target.subtitle,
+    icon: target.icon,
     key: target.key,
     label: target.title,
     run: target.run,
@@ -166,11 +175,16 @@ export function paletteSections(
       key: "workspaces",
       title: labels.workspaces,
     },
+    {
+      entries: rankBy(targets.filter(target => target.kind === "app").map(toEntry), trimmed),
+      key: "apps",
+      title: labels.apps,
+    },
   ];
   return sections.filter(section => section.entries.length > 0);
 }
 
-/** A row's aliases, or none — a target has no keyword list of its own. */
+/** A row's aliases, or none. */
 function aliasesOf(entry: PaletteEntry): readonly string[] {
   return entry.aliases ?? [];
 }

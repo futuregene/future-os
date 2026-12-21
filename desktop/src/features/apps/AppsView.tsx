@@ -130,6 +130,12 @@ interface AppsViewProps {
   onSendModify: (appId: string, prompt: string, attachments?: MessageAttachment[]) => void | Promise<void>;
   onReload: () => void;
   onToggleLeftPanel: () => void;
+  /**
+   * A local app the shell asks this view to open (the command palette's app
+   * rows). `nonce` makes the same app requestable again without remounting the
+   * view, and the object is stable in the shell so `memo(AppsView)` still holds.
+   */
+  openRequest?: { id: string; nonce: number } | null;
   /** Paired desktops; hosts advertising `apps_v1` are offered in the switcher. */
   remotePeers: RemotePeer[];
 }
@@ -166,6 +172,7 @@ function AppsViewInner({
   onSendModify,
   onReload,
   onToggleLeftPanel,
+  openRequest = null,
   remotePeers,
 }: AppsViewProps) {
   const { t } = useTranslation("apps");
@@ -383,6 +390,24 @@ function AppsViewInner({
       changeFullscreen(false);
     }
   }, [snapshot, openId, changeFullscreen]);
+
+  // React to any shell request to open a local app without re-rendering the
+  // memoised view on unrelated shell state. Wait for the snapshot before acting
+  // so a request made while the list was still loading is not dropped, and mark
+  // the nonce as handled only once the app is known to exist.
+  const lastOpenRequestRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!openRequest || lastOpenRequestRef.current === openRequest.nonce)
+      return;
+    if (!snapshot?.apps.some(app => app.id === openRequest.id))
+      return;
+    lastOpenRequestRef.current = openRequest.nonce;
+    setDesktopId("local");
+    setSelectedId(openRequest.id);
+    setOpenId(openRequest.id);
+    writeStoredOpenId(openRequest.id);
+    setKept(prev => activateKeptAlive(prev, openRequest.id));
+  }, [openRequest, snapshot]);
 
   // Frames of removed apps go away with their cards.
   useEffect(() => {
