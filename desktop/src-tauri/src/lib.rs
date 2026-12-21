@@ -1353,6 +1353,7 @@ mod gui {
                 fork_thread,
                 get_session_entries,
                 get_session_entries_page,
+                get_thread_exchange_entries,
                 begin_session_history_transfer,
                 read_session_history_transfer,
                 release_session_history_transfer,

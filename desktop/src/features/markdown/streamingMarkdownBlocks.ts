@@ -90,6 +90,43 @@ interface TableCheckpoint {
   table: Extract<MarkdownNode, { type: "table" }>;
 }
 
+interface ListCheckpoint {
+  text: string;
+  tailStart: number;
+  block: StreamingMarkdownBlock;
+  list: Extract<MarkdownNode, { type: "list" }>;
+}
+
+interface CodeCheckpoint {
+  text: string;
+  contentStart: number;
+  block: StreamingMarkdownBlock;
+  node: Extract<MarkdownNode, { type: "code" }>;
+}
+
+interface TailCheckpoint {
+  text: string;
+  blocks: StreamingMarkdownBlock[];
+  hasDefinitions: boolean;
+  hasDocumentFence: boolean;
+}
+
+/**
+ * A document-language fence can be rewritten by `repairNestedDocumentFence`
+ * when a later fence arrives, so its block boundary is not append-local.
+ */
+function hasDocumentFenceSource(text: string): boolean {
+  for (const line of text.split(/\r?\n/)) {
+    const match = /^ {0,3}`{3,}([^`]*)$/.exec(line);
+    if (match) {
+      const info = match[1]!.trim().toLowerCase();
+      if (info === "markdown" || info === "md")
+        return true;
+    }
+  }
+  return false;
+}
+
 function tableCheckpoint(text: string, blocks: StreamingMarkdownBlock[], tree: Root): TableCheckpoint | null {
   const sourceTable = tree.children.length === 1 ? tree.children[0] : undefined;
   const block = blocks.length === 1 ? blocks[0] : undefined;
@@ -105,14 +142,74 @@ function tableCheckpoint(text: string, blocks: StreamingMarkdownBlock[], tree: R
   return { text, header: text.slice(0, bodyStart), tailStart, block, table };
 }
 
+function listCheckpoint(text: string, blocks: StreamingMarkdownBlock[], tree: Root): ListCheckpoint | null {
+  const sourceList = tree.children.length === 1 ? tree.children[0] : undefined;
+  const block = blocks.length === 1 ? blocks[0] : undefined;
+  const list = block?.document?.nodes.length === 1 ? block.document.nodes[0] : undefined;
+  if (sourceList?.type !== "list" || list?.type !== "list" || !block
+    || block.document?.references.length || sourceList.children.length === 0
+    || hasDocumentFenceSource(text)) {
+    return null;
+  }
+  const tailStart = sourceList.children[sourceList.children.length - 1]?.position?.start.offset;
+  if (tailStart === undefined || tailStart <= 0)
+    return null;
+  return { text, tailStart, block, list };
+}
+
+function closesCodeFenceAtEnd(text: string, opening: string): boolean {
+  const run = /^(`{3,}|~{3,})/.exec(opening)?.[1];
+  if (!run)
+    return true;
+  const lines = text.split(/\r?\n/);
+  if (lines.length > 0 && lines[lines.length - 1] === "")
+    lines.pop();
+  const last = lines[lines.length - 1] ?? "";
+  const match = /^[ \t]*(`{3,}|~{3,})[ \t]*$/.exec(last);
+  return Boolean(match && match[1]![0] === run[0] && match[1]!.length >= run.length);
+}
+
+function codeCheckpoint(text: string, blocks: StreamingMarkdownBlock[], tree: Root): CodeCheckpoint | null {
+  const sourceCode = tree.children.length === 1 ? tree.children[0] : undefined;
+  const block = blocks.length === 1 ? blocks[0] : undefined;
+  const node = block?.document?.nodes.length === 1 ? block.document.nodes[0] : undefined;
+  if (sourceCode?.type !== "code" || node?.type !== "code" || !block
+    || block.document?.references.length || !sourceCode.position?.end?.offset
+    || sourceCode.position.end.offset !== text.length) {
+    return null;
+  }
+  const newline = text.indexOf("\n");
+  if (newline <= 0)
+    return null;
+  const opening = text.slice(0, newline);
+  // Only a column-zero backtick/tilde fence with a plain language can be
+  // appended literally: indented code, indented fences and the directive
+  // fences (`futureos-*`) have conversion rules that depend on the body.
+  const openingRun = /^(`{3,}|~{3,})/.exec(opening)?.[1];
+  if (!openingRun || opening.includes("`", openingRun.length))
+    return null;
+  const language = (node.language ?? "").toLowerCase();
+  if (language.startsWith("futureos-"))
+    return null;
+  if (hasDocumentFenceSource(text))
+    return null;
+  if (closesCodeFenceAtEnd(text, opening))
+    return null;
+  return { text, contentStart: newline + 1, block, node };
+}
+
 /**
- * One projector per worker. In a single GFM table, completed physical rows
- * cannot be changed by appending to the last row. Reparse the header and that
- * mutable row, not thousands of committed rows. Any change of document shape,
- * replacement, or Future-reference context falls back to the full parser.
+ * One projector per worker. Appending text can only rewiden the trailing
+ * top-level block (or the last row/item of a single table/list), so keep the
+ * completed prefix and reparse just that mutable tail. Any change of document
+ * shape, replacement, definitions or a Future-reference context falls back to
+ * the full parser.
  */
 export function createStreamingMarkdownProjector() {
   let previous: TableCheckpoint | null = null;
+  let previousList: ListCheckpoint | null = null;
+  let previousCode: CodeCheckpoint | null = null;
+  let previousTail: TailCheckpoint | null = null;
   let latest: { text: string; blocks: StreamingMarkdownBlock[] } | null = null;
   return (text: string, live: boolean): StreamingMarkdownBlock[] => {
     // Retain only the current version, not every intermediate live document in
@@ -124,6 +221,14 @@ export function createStreamingMarkdownProjector() {
         return block.live === nextLive ? block : { ...block, live: nextLive };
       });
       latest = { text, blocks };
+      if (previous && blocks.length === 1)
+        previous = { ...previous, block: blocks[0]! };
+      if (previousList && blocks.length === 1)
+        previousList = { ...previousList, block: blocks[0]! };
+      if (previousCode && blocks.length === 1)
+        previousCode = { ...previousCode, block: blocks[0]! };
+      if (previousTail)
+        previousTail = { ...previousTail, blocks };
       return blocks;
     }
     const blocks = project(text, live);
@@ -157,17 +262,114 @@ export function createStreamingMarkdownProjector() {
             block,
             table: merged,
           };
+          previousList = null;
+          previousCode = null;
+          previousTail = null;
           return [block];
+        }
+      }
+    }
+    if (previousList && text.length > previousList.text.length && text.startsWith(previousList.text)) {
+      const fragment = text.slice(previousList.tailStart);
+      const tree = parseStreamingSource(fragment);
+      const sourceList = tree.children.length === 1 ? tree.children[0] : undefined;
+      if (sourceList?.type === "list" && !hasDefinitions(tree)
+        && Boolean(sourceList.ordered) === previousList.list.ordered && sourceList.children.length > 0) {
+        const document = parseFutureMarkdown(fragment, tree, !live);
+        const list = document.nodes[0];
+        const firstItemOffset = sourceList.children[0]?.position?.start.offset;
+        const lastItemOffset = sourceList.children[sourceList.children.length - 1]?.position?.start.offset;
+        if (document.nodes.length === 1 && list?.type === "list"
+          && firstItemOffset === 0 && lastItemOffset !== undefined) {
+          const merged: Extract<MarkdownNode, { type: "list" }> = {
+            ...previousList.list,
+            items: [...previousList.list.items.slice(0, -1), ...list.items],
+          };
+          const block: StreamingMarkdownBlock = {
+            content: text,
+            live,
+            start: 0,
+            parsed: true,
+            document: { ...document, raw: text, nodes: [merged] },
+          };
+          previousList = {
+            text,
+            tailStart: previousList.tailStart + lastItemOffset,
+            block,
+            list: merged,
+          };
+          previous = null;
+          previousCode = null;
+          previousTail = null;
+          return [block];
+        }
+      }
+    }
+    if (previousCode && text.length > previousCode.text.length && text.startsWith(previousCode.text)) {
+      const tail = text.slice(previousCode.text.length);
+      const lastLine = text.slice(text.lastIndexOf("\n") + 1);
+      // A closing fence (or a new line of delimiters) changes the block shape;
+      // let the full parser settle it exactly. A partial delimiter already
+      // accumulated on the last line counts too.
+      if (!/(?:^|\r?\n)[ \t]*(?:`{3,}|~{3,})/.test(tail)
+        && !/^[ \t]*(?:`{3,}|~{3,})/.test(lastLine)) {
+        const content = text.slice(previousCode.contentStart);
+        const code = content.endsWith("\r\n")
+          ? content.slice(0, -2)
+          : content.endsWith("\n") || content.endsWith("\r") ? content.slice(0, -1) : content;
+        const node: Extract<MarkdownNode, { type: "code" }> = { ...previousCode.node, code };
+        const block: StreamingMarkdownBlock = {
+          content: text,
+          live,
+          start: 0,
+          parsed: true,
+          document: { ...previousCode.block.document!, raw: text, nodes: [node] },
+        };
+        const opening = text.slice(0, text.indexOf("\n"));
+        previousCode = closesCodeFenceAtEnd(text, opening)
+          ? null
+          : { text, contentStart: previousCode.contentStart, block, node };
+        previous = null;
+        previousList = null;
+        previousTail = null;
+        return [block];
+      }
+    }
+    if (previousTail && previousTail.blocks.length > 1
+      && text.length > previousTail.text.length && text.startsWith(previousTail.text)
+      && !previousTail.hasDefinitions && !previousTail.hasDocumentFence) {
+      const last = previousTail.blocks[previousTail.blocks.length - 1]!;
+      const tailStart = last.start;
+      if (tailStart > 0) {
+        const fragment = text.slice(tailStart);
+        const tree = parseStreamingSource(fragment);
+        if (!hasDefinitions(tree)) {
+          const tailBlocks = projectTree(fragment, live, tree).map(block => ({
+            ...block,
+            start: block.start + tailStart,
+          }));
+          const blocks = [...previousTail.blocks.slice(0, -1), ...tailBlocks];
+          previousTail = { text, blocks, hasDefinitions: false, hasDocumentFence: hasDocumentFenceSource(text) };
+          previous = null;
+          previousList = null;
+          previousCode = null;
+          return blocks;
         }
       }
     }
     if (!text) {
       previous = null;
+      previousList = null;
+      previousCode = null;
+      previousTail = null;
       return [];
     }
     const tree = parseStreamingSource(text);
     const blocks = projectTree(text, live, tree);
     previous = tableCheckpoint(text, blocks, tree);
+    previousList = listCheckpoint(text, blocks, tree);
+    previousCode = codeCheckpoint(text, blocks, tree);
+    previousTail = { text, blocks, hasDefinitions: hasDefinitions(tree), hasDocumentFence: hasDocumentFenceSource(text) };
     return blocks;
   }
 }

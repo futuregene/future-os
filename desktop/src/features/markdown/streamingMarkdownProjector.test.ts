@@ -93,6 +93,74 @@ describe("incremental single-table projection", () => {
     }
   });
 
+  it("matches full parsing for single lists through item continuation and new items", () => {
+    for (const source of [
+      "- first item\n- second item with **bold**",
+      "- first\n- second\n\n- third after blank",
+      "1. one\n2. two\n3. three",
+      "- parent\n  - nested one\n  - nested two\n- sibling",
+      "- [ ] todo\n- [x] done",
+      "- item\n  continued lazily\n- next",
+      "- a\n\n  detail paragraph\n\n- b",
+      "- item with [link](https://example.com/1)\n- item two",
+    ]) {
+      const project = createStreamingMarkdownProjector();
+      for (let length = 0; length <= source.length; length++) {
+        assertEquivalent(project, source.slice(0, length));
+      }
+      assertEquivalent(project, source, false);
+    }
+  });
+
+  it("matches full parsing for single code blocks through closing fences and following blocks", () => {
+    for (const source of [
+      "```ts\nconst a = 1;\nconst b = 2;\n```",
+      "```ts\nconst a = 1;\n```\n\nAfter **text**",
+      "~~~js\nlet x = 1;\nlet y = 2;",
+      "```text\nline one\n\nline three",
+      "```ts\r\nconst a = 1;\r\nconst b = 2;",
+      "```futureos-choice\noption: a\noption: b\n```",
+      "```markdown\n# Title\n\n```js\nconst a = 1;\n```\n```",
+    ]) {
+      const project = createStreamingMarkdownProjector();
+      for (let length = 0; length <= source.length; length++) {
+        assertEquivalent(project, source.slice(0, length));
+      }
+      assertEquivalent(project, source, false);
+    }
+  });
+
+  it("matches full parsing for multi-block documents while retaining completed block identity", () => {
+    const sources = [
+      "# Title\n\nFirst paragraph.\n\nSecond paragraph **bold**.\n\n- a\n- b\n\n```ts\nconst n = 1;\n```\n\nTail paragraph",
+      "Intro\n\n| A | B |\n| --- | --- |\n| one | two |\n| three | four |\n\nAfter table",
+      "Intro\n\n> quote line\n> continued\n\nNext",
+      "中文😀段落\n\n- 列表项\n- 第二项\n\n结尾 `code`",
+      "Before\n\n$$a = b\n= c$$\n\nAfter math",
+      "Before\n\n[file](./a.txt) and text\n\nAfter reference",
+      "Before\n\n[id]: https://example.com\n\n[id] link",
+      "| A | B |\n| --- | --- |\n| one | two |\n\n- item\n  continu",
+    ];
+    for (const source of sources) {
+      const project = createStreamingMarkdownProjector();
+      let text = "";
+      for (let length = 1; length <= source.length; length += 3) {
+        text = source.slice(0, length);
+        assertEquivalent(project, text);
+      }
+      assertEquivalent(project, source);
+      assertEquivalent(project, source, false);
+    }
+
+    const project = createStreamingMarkdownProjector();
+    const text = "# Stable\n\nFirst **paragraph**\n\nSecond";
+    const before = assertEquivalent(project, text);
+    const after = assertEquivalent(project, `${text} grows`);
+    expect(after[0]).toBe(before[0]);
+    expect(after[1]).toBe(before[1]);
+    expect(after[2]).not.toBe(before[2]);
+  });
+
   it("repairs an unclosed link destination in the tree it reuses for a single block", () => {
     // A one-block reply hands *this* processor's tree straight to
     // `parseFutureMarkdown` (see the plugin set above), so a repair registered

@@ -546,6 +546,18 @@ pub async fn get_session_entries_folded(
 ) -> Result<serde_json::Value, crate::Error> {
     let mut client = connect_agent().await?;
     super::verify_session_database(&mut client, &session_id).await?;
+    get_session_entries_folded_with_client(&client, session_id, before, user_exchange_limit).await
+}
+
+/// The folded page through an already connected and verified client, so a
+/// caller with a fenced connection (the local history page) does not reconnect.
+pub async fn get_session_entries_folded_with_client(
+    client: &super::client::AgentClient,
+    session_id: String,
+    before: i64,
+    user_exchange_limit: i64,
+) -> Result<serde_json::Value, crate::Error> {
+    let mut client = client.clone();
     let response = client
         .execute_command(super::get_session_entries_folded_command(
             session_id,

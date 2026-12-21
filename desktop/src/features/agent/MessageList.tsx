@@ -1,6 +1,7 @@
 import type { AgentMessage } from "@future-os/thread-projection";
 import type { RefObject } from "react";
 import type { ChoiceCardAnswer } from "../markdown/MarkdownContent";
+import type { ReplyBlock } from "./replyBlocks";
 import type { VirtualMessageListHandle } from "./useVirtualExchanges";
 import type { VirtualExchangeOptions } from "./virtualMessageList";
 import { previousUserMessageBefore } from "@future-os/thread-projection";
@@ -50,6 +51,8 @@ interface MessageListProps {
   activeApprovalToolCallId?: string | null;
   /** Imperative virtualizer API for search and question navigation. */
   onVirtualHandle?: (handle: VirtualMessageListHandle | null) => void;
+  /** Fetch a server-folded reply's process blocks when the reader opens them. */
+  onResolveProcess?: (startOrdinal: number, endOrdinal: number) => Promise<ReplyBlock[]>;
 }
 
 /**
@@ -75,6 +78,7 @@ export function MessageList({
   activeApprovalRunId,
   activeApprovalToolCallId,
   onVirtualHandle,
+  onResolveProcess,
 }: MessageListProps) {
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const hideTimerRef = useRef<number | null>(null);
@@ -165,6 +169,7 @@ export function MessageList({
         onHover={handleHover}
         onLeave={handleLeave}
         onRetry={onRetry}
+        onResolveProcess={onResolveProcess}
       />
     );
   };
