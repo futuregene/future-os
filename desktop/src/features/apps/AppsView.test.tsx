@@ -1902,7 +1902,7 @@ it("keeps the header and desktop switcher visible on a remote desktop's app list
   expect(remoteSwitcher.value).toBe("desktop_studio");
   expect(container.querySelector("[data-testid='remote-app-list']")).not.toBeNull();
   expect(container.querySelectorAll("[data-testid='app-card']").length).toBe(APPS.length);
-  expect(container.querySelector("[data-testid='apps-diagnostics-open']")).toBeNull();
+  expect(container.querySelector("[data-testid='apps-diagnostics-open']")).not.toBeNull();
 });
 
 it("opens the app diagnostics panel from the local list header", async () => {
@@ -1954,6 +1954,162 @@ it("opens the app diagnostics panel from the local list header", async () => {
 
   await click(container.querySelector<HTMLElement>("[data-testid='app-diagnostics-close']")!);
   expect(container.querySelector("[data-testid='app-diagnostics-service']")).toBeNull();
+});
+
+describe("remote app diagnostics", () => {
+  function runtimeStatus(overrides: Record<string, unknown> = {}) {
+    return {
+      server: { running: true, pid: 4242, port: 5555, startedAt: 1_700_000_000_000 },
+      caches: {
+        route: { entries: 1, bytes: 1024, budgetEntries: 100, budgetAppBytes: 1024, budgetTotalBytes: 4096 },
+        html: { entries: 0, bytes: 0, budgetEntries: 10, budgetBytes: 1024 },
+        remoteResource: { entries: 0, bytes: 0, budgetEntries: 10, budgetBytes: 1024 },
+      },
+      idle: { thresholdMs: 300000, unloaded: 1, dbsClosed: 1, loadedApps: ["system-monitor"] },
+      isolation: {
+        enabled: true,
+        idleMs: 60000,
+        workers: ["system-monitor"],
+        spawns: 2,
+        requests: 5,
+        crashes: 0,
+        idleExits: 1,
+        fallbacks: 0,
+      },
+      apps: [
+        {
+          id: "system-monitor",
+          title: "System monitor",
+          status: "ok" as const,
+          draft: false,
+          hasBackend: true,
+          ok: true,
+          error: null,
+          isolated: true,
+          loaded: true,
+          workerRunning: true,
+          data: { path: "/home/.future/apps/system-monitor/data", bytes: 1024, files: 2 },
+        },
+      ],
+      ...overrides,
+    };
+  }
+
+  it("opens remote diagnostics through app_status and never calls the local command", async () => {
+    const requests: string[] = [];
+    invokeCommand.mockImplementation(async (command, args) => {
+      if (command === "remote_peer_request") {
+        const payload = args as { command: { type: string } };
+        requests.push(payload.command.type);
+        if (payload.command.type === "list_apps")
+          return snapshot(APPS);
+        if (payload.command.type === "app_status")
+          return runtimeStatus();
+      }
+      if (command === "apps_status")
+        throw new Error("a remote list must not call the local status command");
+      if (command === "apps_widget_summaries")
+        return [];
+      return undefined;
+    });
+    view(snapshot([]), { remotePeers: [remotePeer()] });
+    await selectDesktop("desktop_studio");
+    expect(requests).not.toContain("app_status");
+
+    await click(container.querySelector<HTMLElement>("[data-testid='apps-diagnostics-open']")!);
+    await flushRemote();
+
+    const statusCall = invokeCommand.mock.calls.find(([command, args]) =>
+      command === "remote_peer_request"
+      && (args as { command: { type: string } }).command.type === "app_status");
+    expect(statusCall?.[1]).toEqual({
+      desktopId: "desktop_studio",
+      command: { type: "app_status" },
+      lane: "list",
+    });
+    expect(invokeCommand.mock.calls.filter(([command]) => command === "apps_status")).toHaveLength(0);
+    expect(container.querySelector("[data-testid='app-diagnostics-service']")?.textContent).toContain("Running");
+    expect(container.querySelector("[data-testid='app-diagnostics-service']")?.textContent).toContain("4,242");
+    expect(container.querySelector("[data-testid='app-diagnostics-app']")?.textContent).toContain("System monitor");
+    expect(container.querySelector("[data-testid='app-diagnostics-app']")?.textContent).toContain("1.0 KiB in 2 file(s)");
+  });
+
+  it("shows the remote service-down state and retries app_status", async () => {
+    let calls = 0;
+    invokeCommand.mockImplementation(async (command, args) => {
+      if (command === "remote_peer_request") {
+        const payload = args as { command: { type: string } };
+        if (payload.command.type === "list_apps")
+          return snapshot(APPS);
+        if (payload.command.type === "app_status") {
+          calls += 1;
+          if (calls === 1)
+            throw new Error("app service is not running (start it with `future app open <id>`)");
+          return runtimeStatus();
+        }
+      }
+      if (command === "apps_widget_summaries")
+        return [];
+      return undefined;
+    });
+    view(snapshot([]), { remotePeers: [remotePeer()] });
+    await selectDesktop("desktop_studio");
+    await click(container.querySelector<HTMLElement>("[data-testid='apps-diagnostics-open']")!);
+    await flushRemote();
+
+    expect(container.querySelector("[data-testid='app-diagnostics-service-down']")?.textContent)
+      .toContain("App service is not running");
+    await click(container.querySelector<HTMLElement>("[data-testid='app-diagnostics-retry']")!);
+    await flushRemote();
+    expect(calls).toBe(2);
+    expect(container.querySelector("[data-testid='app-diagnostics-service-down']")).toBeNull();
+    expect(container.querySelector("[data-testid='app-diagnostics-service']")?.textContent).toContain("Running");
+  });
+
+  it("shows the remote empty state when the host reports no apps", async () => {
+    invokeCommand.mockImplementation(async (command, args) => {
+      if (command === "remote_peer_request") {
+        const payload = args as { command: { type: string } };
+        if (payload.command.type === "list_apps")
+          return snapshot([]);
+        if (payload.command.type === "app_status")
+          return runtimeStatus({ apps: [] });
+      }
+      if (command === "apps_widget_summaries")
+        return [];
+      return undefined;
+    });
+    view(snapshot([]), { remotePeers: [remotePeer()] });
+    await selectDesktop("desktop_studio");
+    await click(container.querySelector<HTMLElement>("[data-testid='apps-diagnostics-open']")!);
+    await flushRemote();
+
+    expect(container.querySelector("[data-testid='app-diagnostics-empty']")?.textContent)
+      .toContain("No apps to diagnose");
+  });
+
+  it("shows a retryable error when the host rejects app_status", async () => {
+    invokeCommand.mockImplementation(async (command, args) => {
+      if (command === "remote_peer_request") {
+        const payload = args as { command: { type: string } };
+        if (payload.command.type === "list_apps")
+          return snapshot(APPS);
+        if (payload.command.type === "app_status")
+          throw new Error("Unsupported command: app_status");
+      }
+      if (command === "apps_widget_summaries")
+        return [];
+      return undefined;
+    });
+    view(snapshot([]), { remotePeers: [remotePeer()] });
+    await selectDesktop("desktop_studio");
+    await click(container.querySelector<HTMLElement>("[data-testid='apps-diagnostics-open']")!);
+    await flushRemote();
+
+    expect(container.querySelector("[data-testid='app-diagnostics-error']")?.textContent)
+      .toContain("Could not read app status: Unsupported command: app_status");
+    expect(container.querySelector("[data-testid='app-diagnostics-retry']")).not.toBeNull();
+  });
 });
 
 describe("app widget cards", () => {

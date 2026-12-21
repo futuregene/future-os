@@ -144,7 +144,7 @@
   "diagnostics": {
     "open": "App diagnostics",
     "title": "App diagnostics",
-    "description": "Live status of the local app service, its caches and workers, and every app's health and data usage.",
+    "description": "Live status of the app service, its caches and workers, and every app's health and data usage.",
     "refresh": "Refresh",
     "close": "Close",
     "retry": "Retry",

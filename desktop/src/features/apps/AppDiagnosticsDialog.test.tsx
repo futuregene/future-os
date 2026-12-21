@@ -226,6 +226,26 @@ describe("app diagnostics dialog", () => {
     expect(state.textContent).toContain("No apps to diagnose");
   });
 
+  it("recovers from a paired desktop's failed load when retried", async () => {
+    let calls = 0;
+    const adapter = makeAdapter(async () => {
+      calls += 1;
+      if (calls === 1)
+        throw new Error("Unsupported command: app_status");
+      return STATUS;
+    });
+    await render(adapter);
+    const error = container.querySelector("[data-testid='app-diagnostics-error']")!;
+    expect(error.textContent).toContain("Could not read app status: Unsupported command: app_status");
+
+    await click(container.querySelector<HTMLButtonElement>("[data-testid='app-diagnostics-retry']")!);
+    await flush();
+    expect(adapter.load).toHaveBeenCalledTimes(2);
+    expect(container.querySelector("[data-testid='app-diagnostics-error']")).toBeNull();
+    expect(container.querySelector("[data-testid='app-diagnostics-service']")?.textContent).toContain("Running");
+    expect(container.querySelectorAll("[data-testid='app-diagnostics-app']")).toHaveLength(2);
+  });
+
   it("can request specific app ids", async () => {
     const adapter = makeAdapter(async () => ({ ...STATUS, apps: [STATUS.apps[0]!] }));
     await render(adapter, { ids: ["demo"] });

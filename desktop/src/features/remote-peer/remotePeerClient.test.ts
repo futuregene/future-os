@@ -33,6 +33,7 @@ const {
   listRemoteSettingsModels,
   forkRemoteConversation,
   generateRemoteTitle,
+  getRemoteAppStatus,
   getRemoteConversationSettings,
   getRemoteApprovalSettings,
   getRemoteGitCommit,
@@ -1524,6 +1525,131 @@ describe("a host's app catalogue", () => {
     expect(snapshot.apps[1]?.lite).toBeNull();
     expect(snapshot.apps[2]?.lite).toBeNull();
     expect(snapshot.apps[3]?.lite).toBeNull();
+  });
+});
+
+describe("remote app diagnostics", () => {
+  it("requests every app when no ids are passed and parses the host snapshot", async () => {
+    invokeMock.mockResolvedValue({
+      server: { running: true, pid: 4242, port: 5555, startedAt: 1_700_000_000_000 },
+      caches: {
+        route: { entries: 3, bytes: 2048, budgetEntries: 100, budgetAppBytes: 4096, budgetTotalBytes: 32768 },
+        html: { entries: 2, bytes: 4096, budgetEntries: 50, budgetBytes: 1024 },
+        remoteResource: { entries: 1, bytes: 512, budgetEntries: 20, budgetBytes: 2048 },
+      },
+      idle: { thresholdMs: 300000, unloaded: 4, dbsClosed: 2, loadedApps: ["demo", 7] },
+      isolation: {
+        enabled: true,
+        idleMs: 60000,
+        workers: ["demo"],
+        spawns: 7,
+        requests: 11,
+        crashes: 1,
+        idleExits: 2,
+        fallbacks: 3,
+      },
+      apps: [
+        {
+          id: "demo",
+          title: "Demo",
+          status: "ok",
+          draft: false,
+          hasBackend: true,
+          ok: true,
+          error: null,
+          isolated: true,
+          loaded: true,
+          workerRunning: true,
+          data: { path: "/home/.future/apps/demo/data", bytes: 2048, files: 3 },
+        },
+        {
+          id: "broken",
+          title: "",
+          status: "weird",
+          draft: true,
+          hasBackend: false,
+          ok: false,
+          error: "boom",
+          isolated: false,
+          loaded: false,
+          workerRunning: false,
+          data: { path: 7, bytes: "x", files: null },
+        },
+        { id: "", title: "ignored" },
+        null,
+        "junk",
+      ],
+    });
+
+    const status = await getRemoteAppStatus("desktop_a");
+    expect(lastCall().args).toEqual({
+      desktopId: "desktop_a",
+      command: { type: "app_status" },
+      lane: "list",
+    });
+    expect(status.server).toEqual({ running: true, pid: 4242, port: 5555, startedAt: 1_700_000_000_000 });
+    expect(status.caches.route).toEqual({
+      entries: 3,
+      bytes: 2048,
+      budgetEntries: 100,
+      budgetAppBytes: 4096,
+      budgetTotalBytes: 32768,
+    });
+    expect(status.caches.html.entries).toBe(2);
+    expect(status.caches.remoteResource.budgetBytes).toBe(2048);
+    expect(status.idle).toEqual({ thresholdMs: 300000, unloaded: 4, dbsClosed: 2, loadedApps: ["demo"] });
+    expect(status.isolation.workers).toEqual(["demo"]);
+    expect(status.isolation.fallbacks).toBe(3);
+    expect(status.apps).toEqual([
+      {
+        id: "demo",
+        title: "Demo",
+        status: "ok",
+        draft: false,
+        hasBackend: true,
+        ok: true,
+        error: null,
+        isolated: true,
+        loaded: true,
+        workerRunning: true,
+        data: { path: "/home/.future/apps/demo/data", bytes: 2048, files: 3 },
+      },
+      {
+        id: "broken",
+        title: "broken",
+        status: "ok",
+        draft: true,
+        hasBackend: false,
+        ok: false,
+        error: "boom",
+        isolated: false,
+        loaded: false,
+        workerRunning: false,
+        data: { path: "", bytes: 0, files: 0 },
+      },
+    ]);
+  });
+
+  it("sends a selected id list as appRequest.ids", async () => {
+    invokeMock.mockResolvedValue({ apps: [] });
+    await getRemoteAppStatus("desktop_a", ["system-monitor", "trade-os"]);
+    expect(lastCall().args).toEqual({
+      desktopId: "desktop_a",
+      command: { type: "app_status", appRequest: { ids: ["system-monitor", "trade-os"] } },
+      lane: "list",
+    });
+  });
+
+  it("throws on an unusable reply so the dialog can show a retryable error", async () => {
+    invokeMock.mockResolvedValue(null);
+    await expect(getRemoteAppStatus("desktop_a")).rejects.toThrow("remote app status was empty");
+    invokeMock.mockResolvedValue("nonsense");
+    await expect(getRemoteAppStatus("desktop_a")).rejects.toThrow("remote app status was empty");
+  });
+
+  it("propagates the host's no-service error unchanged", async () => {
+    invokeMock.mockRejectedValue(new Error("app service is not running (start it with `future app open <id>`)"));
+    await expect(getRemoteAppStatus("desktop_a")).rejects.toThrow("app service is not running");
   });
 });
 
