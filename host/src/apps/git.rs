@@ -18,7 +18,7 @@ const GITIGNORE: &str =
 
 /// Passed on every command so a user's global Git identity or signing rule can
 /// never block a app commit.
-const IDENTITY: [&str; 8] = [
+const IDENTITY: [&str; 10] = [
     "-c",
     "user.name=FutureOS",
     "-c",
@@ -29,6 +29,11 @@ const IDENTITY: [&str; 8] = [
     // as raw UTF-8 instead of octal-quoted escapes in ls-tree/ls-files/diff.
     "-c",
     "core.quotepath=false",
+    // Store and restore files byte-for-byte: a Windows global core.autocrlf
+    // would otherwise rewrite LF files to CRLF on checkout, so a rollback
+    // would not match the bytes originally committed.
+    "-c",
+    "core.autocrlf=false",
 ];
 
 /// Commits returned by `future app history` when the caller gives no limit.
@@ -829,6 +834,28 @@ mod tests {
         assert!(again.commit.is_none());
         assert!(again.files.is_empty());
         assert_eq!(head_sha(&dir), commit);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rollback_restores_bytes_even_with_autocrlf_enabled() {
+        let dir = temp_repo("rollback-autocrlf");
+        write_file(&dir, "demo/index.html", "line one\nline two\n");
+        assert!(ensure_repo(&dir).expect("init"));
+        let v1 = head_sha(&dir);
+        // Simulate a Windows global core.autocrlf=true in the repository
+        // config: checkout must still restore the committed LF bytes.
+        let config = git(&dir, &["config", "core.autocrlf", "true"]).expect("config");
+        assert!(config.status.success());
+        let original = std::fs::read(dir.join("demo/index.html")).expect("read original");
+
+        write_file(&dir, "demo/index.html", "<h1>v2</h1>\n");
+        assert!(commit_path(&dir, "demo", "app(demo): v2").expect("commit v2"));
+        let report = rollback(&dir, "demo", &v1, true).expect("rollback");
+        assert!(report.applied);
+        let restored = std::fs::read(dir.join("demo/index.html")).expect("read restored");
+        assert_eq!(restored, original);
+        assert!(!restored.contains(&b'\r'), "no CRLF conversion on restore");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
