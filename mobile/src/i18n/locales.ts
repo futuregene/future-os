@@ -409,6 +409,12 @@ export const resources = {
           sourceError: "Could not read data: {{error}}",
           lineLabel: "Line chart",
         },
+        widget: {
+          loading: "Loading summary…",
+          empty: "No summary data",
+          unavailable: "Summary unavailable",
+          updated: "Updated {{time}}",
+        },
       },
       sessions: {
         title: "Sessions",
@@ -1861,6 +1867,12 @@ export const resources = {
           invalidData: "应用返回的数据格式不符合组件声明",
           sourceError: "读取数据失败：{{error}}",
           lineLabel: "折线图",
+        },
+        widget: {
+          loading: "正在加载摘要…",
+          empty: "暂无摘要数据",
+          unavailable: "摘要不可用",
+          updated: "更新于 {{time}}",
         },
       },
       sessions: {

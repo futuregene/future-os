@@ -315,6 +315,78 @@ test("list_apps keeps a desktop's declarative lite manifest and drops malformed 
   } finally { act(() => h.tree.unmount()); }
 });
 
+test("list_apps carries hasWidget and widget summaries parse entries with per-entry errors", async () => {
+  const h = mount();
+  try {
+    h.requestRetry.mockResolvedValueOnce({
+      data: {
+        serverRunning: true,
+        apps: [
+          { id: "monitor", title: "Monitor", hasBackend: true, hasWidget: true, pinned: false, status: "ok" },
+          { id: "plain", title: "Plain", hasBackend: false, pinned: false, status: "ok" },
+        ],
+      },
+    });
+    const snapshot = await h.api.listApps();
+    expect(snapshot.apps[0]!.hasWidget).toBe(true);
+    expect(snapshot.apps[1]!.hasWidget).toBe(false);
+
+    // An empty batch never reaches the desktop.
+    await expect(h.api.listAppWidgetSummaries([])).resolves.toEqual([]);
+    await expect(h.api.listAppWidgetSummaries(["  "])).resolves.toEqual([]);
+    expect(h.requestRetry).toHaveBeenCalledTimes(1);
+
+    h.requestRetry.mockResolvedValueOnce({
+      data: [
+        {
+          appId: "monitor",
+          summary: {
+            appId: "monitor",
+            metrics: [{ label: "CPU", value: "12%" }, { label: "bad" }],
+            text: "All systems nominal",
+            updatedAt: 1700000000000,
+            fetchedAt: 1700000000001,
+          },
+        },
+        { appId: "broken", summary: null, error: "widget route returned 500" },
+        { bad: true },
+      ],
+    });
+    const entries = await h.api.listAppWidgetSummaries(["monitor", "monitor", " ", "broken"]);
+    expect(h.requestRetry).toHaveBeenLastCalledWith(
+      { type: "app_widget_summaries", appRequest: { ids: ["monitor", "broken"] } },
+      "settings",
+    );
+    expect(entries).toEqual([
+      {
+        appId: "monitor",
+        summary: {
+          appId: "monitor",
+          metrics: [{ label: "CPU", value: "12%" }],
+          text: "All systems nominal",
+          updatedAt: 1700000000000,
+          fetchedAt: 1700000000001,
+        },
+        error: null,
+      },
+      { appId: "broken", summary: null, error: "widget route returned 500" },
+    ]);
+
+    // `{ entries }` is accepted too, and a malformed reply rejects so the
+    // caller keeps its last good summary and marks it unavailable.
+    h.requestRetry.mockResolvedValueOnce({
+      data: { entries: [{ appId: "wrapped", summary: null, error: "nope" }] },
+    });
+    await expect(h.api.listAppWidgetSummaries(["wrapped"])).resolves.toEqual([
+      { appId: "wrapped", summary: null, error: "nope" },
+    ]);
+    h.requestRetry.mockResolvedValueOnce({ data: { nonsense: true } });
+    await expect(h.api.listAppWidgetSummaries(["monitor"])).rejects.toThrow("remote widget summaries were empty");
+    h.requestRetry.mockResolvedValueOnce({ data: null });
+    await expect(h.api.listAppWidgetSummaries(["monitor"])).rejects.toThrow("remote widget summaries were empty");
+  } finally { act(() => h.tree.unmount()); }
+});
+
 test("the fusion editor reads and writes on the settings lane", async () => {
   const h = mount();
   try {

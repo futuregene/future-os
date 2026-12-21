@@ -552,6 +552,15 @@ backend session, extracts only the listed fields, and caches the result:
   the same card, and falls back to the compact unavailable note when an older
   host rejects the command; remote polling pauses while the list is hidden, an
   app is open over it, or another desktop is selected.
+- The mobile Apps list renders the same native summary block on a paired
+  desktop's cards (metrics, optional text and update time; no WebView). It asks
+  each desktop's `app_widget_summaries` for the visible, healthy, non-draft
+  `hasWidget` apps in chunks of at most 32 ids, dedupes identical in-flight
+  batches, and keeps last-good summaries cached per desktop. Refreshes run on
+  the 60-second cadence and when the app returns to the foreground; polling
+  pauses while an app is open over the list or the phone app is backgrounded.
+  A failed refresh keeps the last summary and marks it unavailable, while a
+  failed first read shows a compact unavailable note on the ordinary card.
 
 ## Desktop
 
@@ -868,7 +877,12 @@ HTML with the freshly renewed token and theme through `app_bridge`. Any
 failure in the incremental path falls back to the full `open_app` bundle, so
 older hosts still open apps; a failed manifest clears that app's cache, stale
 blobs are pruned on each successful open, and `list_apps` drops caches for apps
-no longer in the desktop's catalogue. Swipe/back first leaves the open app for that desktop's app list, and
+no longer in the desktop's catalogue. Cards whose remote app declares
+`hasWidget` also render the native widget summary block (metrics, text and
+update time) from `app_widget_summaries` without opening the bundle or
+creating a WebView; only visible, healthy, non-draft widget apps are requested,
+in 32-id chunks per desktop, with the last-good summary cached per desktop.
+Swipe/back first leaves the open app for that desktop's app list, and
 only the next back leaves the Apps screen. With `apps_manage_v1`, each app card
 has a pin/unpin button and a drag handle that reorders it within its pinned or
 unpinned group (`set_app_pinned` / `move_app`).
@@ -987,6 +1001,13 @@ agent the numbers, not a reason to edit the app. Apps without a backend
   shape, selected ids and defensive parsing; `host/src/remote_host/business/apps.rs`
   covers id validation/limit, live snapshot parity and error parity with the
   local status command.
+- Mobile widgets: `mobile/src/remote/__tests__/useDesktopManagement.test.ts`
+  covers `list_apps` `hasWidget` and `app_widget_summaries`
+  empty-batch/parse/per-entry-error handling, while `useAppWidgets.test.ts`,
+  `AppWidgetCard.test.ts` and the widget cases in `AppsScreen.test.ts` cover
+  32-id chunking, per-desktop cache, in-flight dedupe, background/open-app
+  pause and foreground refresh, failure fallback, native card rendering and no
+  WebView or `open_app` bundle.
 - Starter apps: `host/src/apps/defaults/mod.rs` and
   `host/src/apps/defaults_contract.test.mjs` cover bundled versions, manifest
   actions against backend routes, the `system-monitor` widget declaration, the lifecycle/render-budget adoption of

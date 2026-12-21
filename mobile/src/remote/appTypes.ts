@@ -8,6 +8,8 @@ export interface RemoteAppSummary {
   description?: string | null;
   icon?: string | null;
   hasBackend: boolean;
+  /** The manifest declares a card `widget` summary route. */
+  hasWidget: boolean;
   pinned: boolean;
   status: "ok" | "invalid" | "backendError";
   error?: string | null;
@@ -94,6 +96,29 @@ export interface LiteApp {
 export interface RemoteAppSnapshot {
   apps: RemoteAppSummary[];
   serverRunning: boolean;
+  error?: string | null;
+}
+
+export interface AppWidgetMetric {
+  label: string;
+  value: string;
+}
+
+/** One app's read-only card summary, fetched by the host without a WebView. */
+export interface AppWidgetSummary {
+  appId: string;
+  metrics: AppWidgetMetric[];
+  text?: string | null;
+  /** Epoch ms reported by the backend, when the widget declares it. */
+  updatedAt?: number | null;
+  /** Epoch ms when the host fetched (or cached) the summary. */
+  fetchedAt: number;
+}
+
+/** One app's summary or the reason it could not be read. */
+export interface AppWidgetEntry {
+  appId: string;
+  summary?: AppWidgetSummary | null;
   error?: string | null;
 }
 
