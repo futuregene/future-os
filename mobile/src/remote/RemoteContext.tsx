@@ -40,6 +40,8 @@ import type {
   MobileAttachment,
   PairedDesktop,
   Presence,
+  PersistentSnapshot,
+  PersistentTask,
   RemoteCredentials,
   RemoteModel,
   RemoteSession,
@@ -274,6 +276,8 @@ interface RemoteContextValue extends ReturnType<typeof useDesktopManagement> {
   ): Promise<QueuedAttachmentUpload[]>;
   /** Request manual context compaction; resolves with the operation to correlate. */
   compactContext(): Promise<{ sessionId: string; operationId: string }>;
+  getPersistent(sessionId: string): Promise<PersistentSnapshot>;
+  controlPersistent(sessionId: string, input: Record<string, unknown>): Promise<PersistentSnapshot>;
   /** Await that operation's terminal outcome (never rejects; `timeout` on expiry). */
   awaitCompactionOutcome(
     sessionId: string,
@@ -712,6 +716,23 @@ function machineSurface(
     compactContext: runtime?.conversation.compactContext ?? (async () => {
       throw new Error("not_connected");
     }),
+    getPersistent: async (sessionId: string): Promise<PersistentSnapshot> => {
+      const client = runtime?.connection.clientRef.current;
+      if (!client) throw new Error("not_connected");
+      const response = await client.request<PersistentSnapshot>({ type: "get_persistent", sessionId }, "list");
+      if (response.success === false) throw new Error(response.error ?? "persistent_read_failed");
+      return response.data ?? { enabled: false, task: null };
+    },
+    controlPersistent: async (sessionId: string, input: Record<string, unknown>): Promise<PersistentSnapshot> => {
+      const client = runtime?.connection.clientRef.current;
+      if (!client) throw new Error("not_connected");
+      const response = await client.request<{ enabled: boolean; task: PersistentTask }>(
+        { type: "persistent_control", sessionId, persistent: input },
+        "list",
+      );
+      if (response.success === false) throw new Error(response.error ?? "persistent_control_failed");
+      return { enabled: response.data?.enabled ?? false, task: response.data?.task ?? null };
+    },
     awaitCompactionOutcome: runtime?.timeline.awaitCompactionOutcome
       ?? (async (_sessionId: string, _operationId: string): Promise<import("./types").CompactionOutcome> => ({ status: "timeout" })),
     listSkills: runtime?.conversation.listSkills ?? (async () => []),

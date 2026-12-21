@@ -74,10 +74,10 @@ pub(crate) fn handle_prompt(
                 .flatten()
                 .is_some_and(|t| {
                     t.enabled
-                        && !matches!(
+                        && matches!(
                             t.phase,
-                            future_persistent::TaskPhase::Done
-                                | future_persistent::TaskPhase::Stopped
+                            future_persistent::TaskPhase::Active
+                                | future_persistent::TaskPhase::Waiting
                         )
                 })
             {

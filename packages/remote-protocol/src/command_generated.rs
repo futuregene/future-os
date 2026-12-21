@@ -110,6 +110,8 @@ pub struct IncomingCmd {
     pub content_request: Option<serde_json::Value>,
     /// Host-owned Fusion settings patch with expected_revision.
     pub fusion_settings: serde_json::Value,
+    /// Persistent Mode control payload (`get_persistent` / `persistent_control`).
+    pub persistent: serde_json::Value,
     /// Embedded terminal: the session's id on the host that owns it (`terminal_list` / `terminal_read` / `terminal_write` / `terminal_update` / `terminal_delete`).
     pub terminal_id: String,
     /// Embedded terminal: the absolute output byte offset the client already applied; -1 tails from the current end.
@@ -214,6 +216,7 @@ impl Default for IncomingCmd {
             reason: String::new(),
             content_request: None,
             fusion_settings: serde_json::Value::Null,
+            persistent: serde_json::Value::Null,
             terminal_id: String::new(),
             terminal_cursor: -1,
             terminal_data: String::new(),

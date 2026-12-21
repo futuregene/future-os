@@ -52,10 +52,12 @@ pub struct Task {
     pub last_progress_fingerprint: Option<String>,
     pub verification: Option<String>,
     pub finish_summary: Option<String>,
+    pub finish_pending: bool,
     pub started_at_ms: i64,
     pub deadline_ms: i64,
     pub paused_at_ms: Option<i64>,
     pub human_wait_ms: i64,
+    pub pause_reason: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -128,6 +130,7 @@ impl Task {
                 if matches!(self.phase, TaskPhase::Active | TaskPhase::Waiting)
                     || (self.phase == TaskPhase::Paused && self.enabled)
                 {
+                    self.pause_reason = Some("user_off".into());
                     self.enabled = false;
                     self.pending_ticket = false;
                     self.wake_at_ms = None;
@@ -139,11 +142,12 @@ impl Task {
                     self.bump();
                 }
             }
-            Control::Pause { .. } => {
+            Control::Pause { reason } => {
                 if !self.terminal() && self.enabled {
                     if self.paused_at_ms.is_none() {
                         self.paused_at_ms = Some(now_ms);
                     }
+                    self.pause_reason = Some(reason);
                     self.phase = TaskPhase::Paused;
                     self.pending_ticket = false;
                     self.wake_at_ms = None;
@@ -163,6 +167,7 @@ impl Task {
                     }
                     self.enabled = true;
                     self.phase = TaskPhase::Active;
+                    self.pause_reason = None;
                     self.pending_ticket = false;
                     self.generation = self.generation.saturating_add(1);
                     self.bump();
@@ -202,6 +207,7 @@ impl Task {
                         || self.pending_ticket)
                 {
                     self.phase = TaskPhase::Paused;
+                    self.pause_reason = Some("restart".into());
                     self.pending_ticket = false;
                     self.current_run_id = None;
                     self.paused_at_ms = Some(now_ms);
@@ -440,6 +446,23 @@ mod tests {
         assert!(s.chars().count() <= 40);
         let raw = serde_json::to_string(&t).unwrap();
         assert_eq!(serde_json::from_str::<Task>(&raw).unwrap(), t);
+    }
+
+    #[test]
+    fn pause_reason_survives_until_resume_and_tracks_user_off() {
+        let mut t = task();
+        t.apply(
+            Control::Pause {
+                reason: "credit_limit".into(),
+            },
+            2_000,
+        )
+        .unwrap();
+        assert_eq!(t.pause_reason.as_deref(), Some("credit_limit"));
+        t.apply(Control::Resume, 3_000).unwrap();
+        assert_eq!(t.pause_reason, None);
+        t.apply(Control::Off, 4_000).unwrap();
+        assert_eq!(t.pause_reason.as_deref(), Some("user_off"));
     }
 
     #[test]

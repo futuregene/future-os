@@ -1456,24 +1456,16 @@ impl ServerSession {
         }
 
         if !fusion_inner {
-            if let Ok(Some(context)) = crate::persistent::system_context(
-                &self.session_manager,
-                &session_id,
-                &run_lease.run_id,
-            ) {
-                run_loop.tools.retain(|tool| {
-                    !matches!(
-                        tool.def.function.name.as_str(),
-                        "persistent_finish"
-                            | "persistent_wait"
-                            | "persistent_pause"
-                            | "persistent_update"
-                    )
-                });
-                run_loop.tools.extend(crate::persistent::tools());
-                run_loop.system_prompt.push_str(&context);
-                run_loop.config.system_prompt = run_loop.system_prompt.clone();
-            }
+            run_loop.tools.retain(|tool| {
+                !matches!(
+                    tool.def.function.name.as_str(),
+                    "persistent_finish"
+                        | "persistent_wait"
+                        | "persistent_pause"
+                        | "persistent_update"
+                )
+            });
+            run_loop.tools.extend(crate::persistent::tools());
         }
 
         // Auto is an approval reviewer, never a new OS sandbox tier. A failed
@@ -1618,6 +1610,65 @@ impl ServerSession {
                     drop(previous);
                 }
             });
+        let persistent_prompt_manager = self.session_manager.clone();
+        let persistent_prompt_session = self.session_id.clone();
+        let persistent_prompt_run = run_lease.run_id.clone();
+        let persistent_tools_manager = persistent_prompt_manager.clone();
+        let persistent_tools_session = persistent_prompt_session.clone();
+        let persistent_tools_run = persistent_prompt_run.clone();
+        let persistent_credit_manager = persistent_prompt_manager.clone();
+        let persistent_credit_session = persistent_prompt_session.clone();
+        let persistent_credit_run = persistent_prompt_run.clone();
+        let persistent_credits = self.cumulative_cost.clone();
+        let dynamic_system_prompt: Option<crate::agent::DynamicSystemPromptCallback> =
+            (!fusion_inner).then(|| {
+                Arc::new(move || {
+                    crate::persistent::active_context(
+                        &persistent_prompt_manager,
+                        &persistent_prompt_session,
+                        &persistent_prompt_run,
+                    )
+                    .ok()
+                    .flatten()
+                    .map(|(_, context)| context)
+                    .unwrap_or_default()
+                }) as crate::agent::DynamicSystemPromptCallback
+            });
+        let tool_filter: Option<crate::agent::ToolFilterCallback> = (!fusion_inner).then(|| {
+            Arc::new(move || {
+                if crate::persistent::active_context(
+                    &persistent_tools_manager,
+                    &persistent_tools_session,
+                    &persistent_tools_run,
+                )
+                .ok()
+                .flatten()
+                .is_some()
+                {
+                    Vec::new()
+                } else {
+                    vec![
+                        "persistent_finish".into(),
+                        "persistent_wait".into(),
+                        "persistent_pause".into(),
+                        "persistent_update".into(),
+                    ]
+                }
+            }) as crate::agent::ToolFilterCallback
+        });
+        let before_model_request: Option<crate::agent::ModelPreflightCallback> = (!fusion_inner)
+            .then(|| {
+                Arc::new(move || {
+                    let cost = (*persistent_credits.lock() * 1_000_000.0).round().max(0.0) as i64;
+                    crate::persistent::preflight(
+                        &persistent_credit_manager,
+                        &persistent_credit_session,
+                        &persistent_credit_run,
+                        cost,
+                    )
+                }) as crate::agent::ModelPreflightCallback
+            });
+
         let stream_ctx = crate::agent::StreamContext {
             segmented_storage: broadcaster.uses_segmented_storage(),
             on_failure_messages:broadcaster.uses_segmented_storage().then_some(on_failure_messages),
@@ -1636,6 +1687,9 @@ impl ServerSession {
             cua_observation: Default::default(),
             view_image: Default::default(),
             cua_program: self.cua_program.clone(),
+            dynamic_system_prompt,
+            tool_filter,
+            before_model_request,
             compaction_journal: (!is_ephemeral).then(|| crate::compaction::CompactionJournal::new(
                 self.session_manager.clone(),self.persistence.clone(),self.session_id.clone(),
                 serde_json::json!({"model":run_model,"thinking":run_thinking_level,"cwd":session_cwd,

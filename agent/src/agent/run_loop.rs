@@ -297,7 +297,7 @@ impl Loop {
             .unwrap_or_default();
         on_event(RunEvent::AgentStart { started_at_ms });
 
-        let tool_defs: Vec<_> = self.tools.iter().map(|t| t.def.clone()).collect();
+        let mut tool_defs: Vec<_> = self.tools.iter().map(|t| t.def.clone()).collect();
         let mut retry_attempt = 0;
         let max_stream_retries = if self.config.max_retries > 0 {
             MAX_STREAM_RETRIES
@@ -386,6 +386,33 @@ impl Loop {
                 return Ok(String::new());
             }
 
+            // Re-evaluate live mode/context immediately before every model
+            // request. Opening or closing Persistent Mode during a run affects
+            // the next step without replaying earlier steps or the whole run.
+            let dynamic_prompt = ctx
+                .dynamic_system_prompt
+                .as_ref()
+                .map(|resolve| resolve())
+                .unwrap_or_default();
+            let request_system_prompt = if dynamic_prompt.is_empty() {
+                ctx.system_prompt.clone()
+            } else {
+                format!("{}{}", ctx.system_prompt, dynamic_prompt)
+            };
+            let hidden_tools = ctx
+                .tool_filter
+                .as_ref()
+                .map(|hidden| hidden())
+                .unwrap_or_default();
+            tool_defs = self
+                .tools
+                .iter()
+                .filter(|tool| !hidden_tools.contains(&tool.def.function.name))
+                .map(|tool| tool.def.clone())
+                .collect();
+            if let Some(preflight) = ctx.before_model_request.as_ref() {
+                preflight()?;
+            }
             // Emit turn_start
 
             // Model limits are provider authority, not run/session state. A
@@ -458,7 +485,7 @@ impl Loop {
             // post-checkpoint recall guidance, which the budget had to reserve in advance so
             // committing a checkpoint could not push the next request past admission; with
             // the guidance gone there is nothing to reserve and nothing to keep in step.
-            let budget_system = ctx.system_prompt.as_str();
+            let budget_system = request_system_prompt.as_str();
             crate::compaction::set_request_budget(
                 &mut projected,
                 budget_system,
@@ -492,7 +519,7 @@ impl Loop {
             };
             // The summary request carries the session's own system prompt, so its prefix
             // matches the turn that was just sent and the provider serves it from cache.
-            let compaction_system_prompt = ctx.system_prompt.as_str();
+            let compaction_system_prompt = request_system_prompt.as_str();
             // The summary request is billed to the session, but it is not the user's
             // turn: `last_prompt_tokens` and the prompt anchor must keep describing
             // the conversation the agent actually sent.
@@ -828,14 +855,14 @@ impl Loop {
                     ctx.model,
                     llm_messages.len(),
                     tool_defs.len(),
-                    ctx.system_prompt.len(),
+                    request_system_prompt.len(),
                     llm_messages.iter().map(|m| {
                         m.content.as_ref().map(|c| c.to_string().len()).unwrap_or(0)
                     }).sum::<usize>()
                 );
             }
 
-            let request_system_prompt = ctx.system_prompt.as_str();
+            let request_system_prompt = request_system_prompt.as_str();
 
             // Stream chat — interruptible so a stop during connect / TLS /
             // time-to-first-byte takes effect immediately instead of blocking

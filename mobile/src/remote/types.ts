@@ -146,3 +146,24 @@ export interface MobileAttachment {
   uploadId?: string;
   contentHash?: string;
 }
+
+/** Server-owned Persistent Mode task, as answered by `get_persistent`. */
+export interface PersistentTask {
+  id: string;
+  revision: number;
+  generation: number;
+  phase: "active" | "waiting" | "paused" | "done" | "stopped";
+  enabled: boolean;
+  objective: string;
+  progress?: string;
+  rounds: number;
+  spentMicros: number;
+  wakeAtMs?: number;
+  pauseReason?: string;
+  limits: { maxRounds: number; maxDurationMs: number; maxCreditsMicros?: number };
+  finishSummary?: string;
+}
+export interface PersistentSnapshot {
+  enabled: boolean;
+  task?: PersistentTask | null;
+}
