@@ -41,6 +41,7 @@ const {
   listRemoteGitCommits,
   listRemoteInstalledSkills,
   listRemoteModels,
+  listRemoteApps,
   getRemotePromptReceipt,
   listRemotePeers,
   pairRemotePeer,
@@ -1456,6 +1457,72 @@ describe("shelving and restoring a workspace", () => {
   it("passes a host's refusal through", async () => {
     invokeMock.mockRejectedValue(new Error("session_running"));
     await expect(archiveRemoteWorkspace("desktop_a", "ws_1")).rejects.toThrow("session_running");
+  });
+});
+
+describe("a host's app catalogue", () => {
+  it("keeps each row's lite declaration and drops malformed ones", async () => {
+    invokeMock.mockResolvedValue({
+      apps: [
+        {
+          id: "quick-reference",
+          title: "Quick reference",
+          hasBackend: false,
+          pinned: false,
+          status: "ok",
+          lite: {
+            title: "Around here",
+            refreshSeconds: 30,
+            components: [
+              { type: "metric", label: "Tokens", value: 1200, unit: "today" },
+              { type: "metric", label: "Live", source: { api: "/api/stats", path: "summary.today" } },
+            ],
+          },
+        },
+        {
+          id: "system-monitor",
+          title: "System monitor",
+          hasBackend: true,
+          pinned: true,
+          status: "ok",
+        },
+        {
+          id: "broken-lite",
+          title: "Broken lite",
+          hasBackend: false,
+          pinned: false,
+          status: "ok",
+          lite: { components: "not-an-array" },
+        },
+        {
+          id: "unknown-component",
+          title: "Unknown component",
+          hasBackend: false,
+          pinned: false,
+          status: "ok",
+          lite: { components: [{ type: "iframe" }] },
+        },
+      ],
+      serverRunning: true,
+    });
+
+    const snapshot = await listRemoteApps("desktop_a");
+    expect(lastCall().args).toEqual({
+      desktopId: "desktop_a",
+      command: { type: "list_apps" },
+      lane: "list",
+    });
+    expect(snapshot.apps[0]?.lite).toEqual({
+      title: "Around here",
+      refreshSeconds: 30,
+      components: [
+        { type: "metric", label: "Tokens", value: 1200, unit: "today" },
+        { type: "metric", label: "Live", source: { api: "/api/stats", path: "summary.today" } },
+      ],
+    });
+    expect(snapshot.apps[1]?.lite).toBeNull();
+    expect(snapshot.apps[2]?.lite).toBeNull();
+    expect(snapshot.apps[3]?.lite).toBeNull();
   });
 });
 

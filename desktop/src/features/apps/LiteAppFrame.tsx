@@ -29,6 +29,11 @@ interface LiteAppFrameProps {
   fullscreen: boolean;
   onFullscreenChange: (fullscreen: boolean) => void;
   onBack: () => void;
+  /**
+   * How to read a component's `source` route. Defaults to the local loopback
+   * session; a remote frame supplies the paired host's token/http lane.
+   */
+  fetchSources?: (app: AppSummary, theme: "dark" | "light") => Promise<LiteSourceResults>;
 }
 
 type ComponentInput
@@ -390,13 +395,15 @@ function LiteComponentCard({ component, input }: { component: LiteComponent; inp
   );
 }
 
-export function LiteAppFrame({ app, active, fullscreen, onFullscreenChange, onBack }: LiteAppFrameProps) {
+export function LiteAppFrame({ app, active, fullscreen, onFullscreenChange, onBack, fetchSources }: LiteAppFrameProps) {
   const { t } = useTranslation("apps");
   const theme = useResolvedTheme();
   const themeRef = useRef(theme);
   themeRef.current = theme;
   const appRef = useRef(app);
   appRef.current = app;
+  const fetchSourcesRef = useRef(fetchSources ?? fetchLiteSources);
+  fetchSourcesRef.current = fetchSources ?? fetchLiteSources;
   const lite = app.lite;
   const liteKey = useMemo(() => (lite ? JSON.stringify(lite) : ""), [lite]);
   const components = lite?.components ?? [];
@@ -423,7 +430,7 @@ export function LiteAppFrame({ app, active, fullscreen, onFullscreenChange, onBa
     }
     setLoading(true);
     setError(null);
-    fetchLiteSources(appRef.current, themeRef.current)
+    fetchSourcesRef.current(appRef.current, themeRef.current)
       .then((next) => {
         if (!alive)
           return;

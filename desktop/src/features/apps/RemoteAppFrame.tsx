@@ -10,6 +10,8 @@ import { useResolvedTheme } from "../../lib/theme";
 import { useCommand } from "../keyboard/commands";
 import { openRemoteApp, renewRemoteAppToken, requestRemoteAppHttp } from "../remote-peer/remotePeerClient";
 import { AppHistoryButton, AppHistoryDialog, AppUndoButton } from "./AppHistoryDialog";
+import { LiteAppFrame } from "./LiteAppFrame";
+import { fetchRemoteLiteSources } from "./remoteLiteData";
 
 interface RemoteAppFrameProps {
   /** The paired host that owns this app. */
@@ -35,7 +37,27 @@ interface RemoteAppFrameProps {
  * this component, which proxies it through `requestRemoteAppHttp` on the
  * ordinary remote command lane and posts the response back.
  */
-export function RemoteAppFrame({
+export function RemoteAppFrame(props: RemoteAppFrameProps) {
+  // A remote lite app has no page to bundle: paint it with the same native
+  // components the local desktop uses and read its routes over the host's
+  // app session lane, leaving ordinary HTML apps on the iframe/bridge path.
+  if (props.app.lite) {
+    const { desktopId, app, active, fullscreen, onFullscreenChange, onBack } = props;
+    return (
+      <LiteAppFrame
+        active={active}
+        app={app}
+        fetchSources={(nextApp, theme) => fetchRemoteLiteSources(desktopId, nextApp, theme)}
+        fullscreen={fullscreen}
+        onBack={onBack}
+        onFullscreenChange={onFullscreenChange}
+      />
+    );
+  }
+  return <RemoteHtmlAppFrame {...props} />;
+}
+
+function RemoteHtmlAppFrame({
   desktopId,
   app,
   active,

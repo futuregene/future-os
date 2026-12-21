@@ -4,11 +4,12 @@ import type {
   ThinkingLevelProbeInput,
   ThinkingLevelProbeOutcome,
 } from "../../integrations/agent/providers";
-import type { AppsSnapshot } from "../apps/appsClient";
+import type { AppsSnapshot, AppSummary } from "../apps/appsClient";
 import type { GitCommitDetail, GitGraphListing } from "../git-history/types";
 import type { RemoteCatalog, RemoteSessionRow, RemoteWorkspaceRow } from "./mergeConversations";
 import { requestNativeRead } from "../../integrations/storage/historyTransfer";
 import { invokeCommand } from "../../integrations/tauri/invoke";
+import { parseLiteApp } from "../apps/appsClient";
 import { probeMark, probeOn } from "./sendTiming";
 
 /**
@@ -1587,14 +1588,20 @@ export interface RemoteAppHttpResponse {
   body: string;
 }
 
+/** One app row from a paired host's `list_apps` answer. */
+export type RemoteAppSummary = AppSummary;
+
+/** A paired host's app catalogue, with each row's `lite` metadata preserved. */
+export type RemoteAppSnapshot = AppsSnapshot;
+
 /** A paired host's app catalogue (`apps_v1`). */
-export async function listRemoteApps(desktopId: string): Promise<AppsSnapshot> {
+export async function listRemoteApps(desktopId: string): Promise<RemoteAppSnapshot> {
   const raw = await requestRemotePeer<Record<string, unknown> | null>(desktopId, { type: "list_apps" }, "list");
   if (!raw || typeof raw !== "object")
     throw new Error("remote apps list was empty");
   const apps = Array.isArray(raw.apps) ? raw.apps : [];
   return {
-    apps: apps.flatMap((entry): AppsSnapshot["apps"] => {
+    apps: apps.flatMap((entry): RemoteAppSnapshot["apps"] => {
       if (typeof entry !== "object" || entry === null)
         return [];
       const row = entry as Record<string, unknown>;
@@ -1611,6 +1618,7 @@ export async function listRemoteApps(desktopId: string): Promise<AppsSnapshot> {
         error: typeof row.error === "string" ? row.error : null,
         lastOpened: typeof row.lastOpened === "number" ? row.lastOpened : null,
         draft: row.draft === true,
+        lite: parseLiteApp(row.lite),
       }];
     }),
     serverRunning: raw.serverRunning === true,

@@ -108,6 +108,46 @@ export interface AppSummary {
   lite?: LiteApp | null;
 }
 
+const LITE_COMPONENT_TYPES = new Set<LiteComponent["type"]>([
+  "metric",
+  "text",
+  "list",
+  "table",
+  "bar",
+  "line",
+]);
+
+/**
+ * Read a lite declaration coming from outside this process (a paired host's
+ * `list_apps` row). The host validates its manifests, but the remote payload
+ * is still parsed defensively so a malformed row can never crash the native
+ * renderer; an unrecognized declaration is treated as an ordinary HTML app.
+ */
+export function parseLiteApp(value: unknown): LiteApp | null {
+  if (value === null || value === undefined || typeof value !== "object" || Array.isArray(value))
+    return null;
+  const raw = value as Record<string, unknown>;
+  if (!Array.isArray(raw.components) || raw.components.length === 0)
+    return null;
+  const components: LiteComponent[] = [];
+  for (const entry of raw.components) {
+    if (entry === null || typeof entry !== "object" || Array.isArray(entry))
+      return null;
+    const component = entry as Record<string, unknown>;
+    if (typeof component.type !== "string" || !LITE_COMPONENT_TYPES.has(component.type as LiteComponent["type"]))
+      return null;
+    if (component.type === "table" && !Array.isArray(component.columns))
+      return null;
+    components.push({ ...component } as unknown as LiteComponent);
+  }
+  const lite: LiteApp = { components };
+  if (typeof raw.title === "string" || raw.title === null)
+    lite.title = raw.title;
+  if (typeof raw.refreshSeconds === "number" && Number.isFinite(raw.refreshSeconds))
+    lite.refreshSeconds = raw.refreshSeconds;
+  return lite;
+}
+
 export interface AppWidgetMetric {
   label: string;
   value: string;

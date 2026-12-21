@@ -2287,6 +2287,31 @@ describe("lite apps", () => {
     expect([...container.querySelectorAll("iframe[data-testid='app-frame']")]).toHaveLength(3);
   });
 
+  it("opens a remote lite app natively from its host's list without opening a bundle", async () => {
+    const remoteApps = [...APPS.filter(app => app.id !== "system-monitor"), liteApp];
+    invokeCommand.mockImplementation(async (command, args) => {
+      if (command === "remote_peer_request") {
+        const payload = args as { command: { type: string } };
+        if (payload.command.type === "list_apps")
+          return snapshot(remoteApps);
+      }
+      return undefined;
+    });
+    view(snapshot([]), {
+      openRequest: { desktopId: "desktop_studio", id: "quick-reference", nonce: 1 },
+      remotePeers: [remotePeer()],
+    });
+    await flushRemote();
+
+    expect(container.querySelector("[data-testid='lite-app-frame']")).not.toBeNull();
+    expect(container.querySelector("[data-testid='remote-app-frame']")).toBeNull();
+    expect(container.querySelector("iframe")).toBeNull();
+    expect(container.textContent).toContain("1200");
+    expect(invokeCommand).not.toHaveBeenCalledWith("remote_peer_request", expect.objectContaining({
+      command: expect.objectContaining({ type: "open_app" }),
+    }));
+  });
+
   it("fetches a sourced component through the app session and renders it natively", async () => {
     const fetchMock = vi.fn(async () => ({
       ok: true,

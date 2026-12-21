@@ -81,6 +81,33 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+/**
+ * Turn one read-only app route's reply into a source state. Shared by the
+ * local loopback fetch and the remote `app_http` proxy so both report the same
+ * errors (HTTP status detail, non-JSON body) to the native components.
+ */
+export function liteResponseState(ok: boolean, status: number, text: string): LiteSourceState {
+  let payload: unknown;
+  try {
+    payload = text ? JSON.parse(text) : null;
+  }
+  catch {
+    if (!ok)
+      return { status: "error", error: text.trim() || `HTTP ${status}` };
+    return { status: "error", error: "Response was not JSON" };
+  }
+  if (!ok) {
+    const detail = payload && typeof payload === "object"
+      ? (payload as { error?: unknown }).error
+      : null;
+    return {
+      status: "error",
+      error: typeof detail === "string" && detail ? detail : `HTTP ${status}`,
+    };
+  }
+  return { status: "ok", data: payload };
+}
+
 async function fetchOneSource(
   origin: string,
   appId: string,
@@ -95,22 +122,7 @@ async function fetchOneSource(
       method: "GET",
     });
     const text = await response.text();
-    let payload: unknown;
-    try {
-      payload = text ? JSON.parse(text) : null;
-    }
-    catch {
-      if (!response.ok)
-        throw new Error(text.trim() || `HTTP ${response.status}`);
-      throw new Error("Response was not JSON");
-    }
-    if (!response.ok) {
-      const detail = payload && typeof payload === "object"
-        ? (payload as { error?: unknown }).error
-        : null;
-      throw new Error(typeof detail === "string" && detail ? detail : `HTTP ${response.status}`);
-    }
-    return { status: "ok", data: payload };
+    return liteResponseState(response.ok, response.status, text);
   }
   catch (caught) {
     return { status: "error", error: errorMessage(caught) };
