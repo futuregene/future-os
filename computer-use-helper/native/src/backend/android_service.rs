@@ -26,6 +26,20 @@ const IO_TIMEOUT: Duration = Duration::from_millis(900);
 const SCREENSHOT_IO_TIMEOUT: Duration = Duration::from_millis(6000);
 const MAX_SKIPPED_EVENT_LINES: usize = 8;
 
+/// Prefix for mutating calls whose request was written to the service but whose
+/// outcome could not be confirmed. Callers must not replay such an action.
+pub const ACTION_OUTCOME_UNKNOWN_PREFIX: &str = "action outcome unknown: ";
+
+/// Whether a mutating service error means the action may already have run.
+pub fn action_outcome_unknown(error: &str) -> bool {
+    error.starts_with(ACTION_OUTCOME_UNKNOWN_PREFIX)
+}
+
+struct SendFailure {
+    message: String,
+    may_have_dispatched: bool,
+}
+
 /// `host:port` endpoint of the Android companion service.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AndroidServiceEndpoint {
@@ -306,11 +320,13 @@ impl AndroidServiceClient {
             }
         }
         let request = encode_service_request(&id, op, params);
-        let error = match self.send_once(&id, op, &request, io_timeout) {
+        let failure = match self.send_once(&id, op, &request, io_timeout) {
             Ok(result) => return Ok(result),
-            Err(error) => error,
+            Err(failure) => failure,
         };
-        if let Some(request_id) = receipt_id {
+        // Only a request that may have reached the service needs receipt
+        // recovery. A connect failure happened before any action was written.
+        if let Some(request_id) = receipt_id.filter(|_| failure.may_have_dispatched) {
             let receipt_call_id = self.next_request_id();
             let receipt_request = encode_service_request(
                 &receipt_call_id,
@@ -320,16 +336,26 @@ impl AndroidServiceClient {
             if let Ok(Value::Object(receipt)) =
                 self.send_once(&receipt_call_id, "receipt", &receipt_request, IO_TIMEOUT)
             {
+                // `receipt` returns the original response envelope as its
+                // `result`; send_once unwraps the outer envelope, leaving
+                // that cached envelope. Its `result` is the action result.
                 if receipt.get("ok").and_then(Value::as_bool) == Some(true) {
-                    if let Some(cached) = receipt.get("result") {
-                        if cached.get("ok").and_then(Value::as_bool) == Some(true) {
-                            return Ok(cached.get("result").cloned().unwrap_or(Value::Null));
-                        }
-                    }
+                    return Ok(receipt.get("result").cloned().unwrap_or(Value::Null));
+                }
+                if receipt.get("ok").and_then(Value::as_bool) == Some(false) {
+                    let message = receipt
+                        .get("error")
+                        .and_then(Value::as_str)
+                        .unwrap_or("service reported the action failed");
+                    return Err(message.to_string());
                 }
             }
+            return Err(format!(
+                "{ACTION_OUTCOME_UNKNOWN_PREFIX}{}",
+                failure.message
+            ));
         }
-        Err(error)
+        Err(failure.message)
     }
 
     fn send_once(
@@ -338,40 +364,68 @@ impl AndroidServiceClient {
         op: &str,
         request: &str,
         io_timeout: Duration,
-    ) -> Result<Value, String> {
-        let mut stream = self.connect_stream(io_timeout)?;
+    ) -> Result<Value, SendFailure> {
+        let mut stream = self
+            .connect_stream(io_timeout)
+            .map_err(|message| SendFailure {
+                message,
+                may_have_dispatched: false,
+            })?;
         stream
             .write_all(request.as_bytes())
-            .map_err(|e| format!("write {op}: {e}"))?;
-        stream.flush().map_err(|e| format!("flush {op}: {e}"))?;
+            .map_err(|e| SendFailure {
+                message: format!("write {op}: {e}"),
+                may_have_dispatched: true,
+            })?;
+        stream.flush().map_err(|e| SendFailure {
+            message: format!("flush {op}: {e}"),
+            may_have_dispatched: true,
+        })?;
         let mut reader = BufReader::new(stream);
         let mut skipped = 0usize;
         loop {
             let mut line = String::new();
-            let read = reader
-                .read_line(&mut line)
-                .map_err(|e| format!("read {op}: {e}"))?;
+            let read = reader.read_line(&mut line).map_err(|e| SendFailure {
+                message: format!("read {op}: {e}"),
+                may_have_dispatched: true,
+            })?;
             if read == 0 {
-                return Err(format!("{op}: service closed connection"));
+                return Err(SendFailure {
+                    message: format!("{op}: service closed connection"),
+                    may_have_dispatched: true,
+                });
             }
-            match parse_service_line(&line)? {
+            let message = parse_service_line(&line).map_err(|message| SendFailure {
+                message,
+                may_have_dispatched: true,
+            })?;
+            match message {
                 AndroidServiceMessage::Event(_) => {
                     skipped += 1;
                     if skipped > MAX_SKIPPED_EVENT_LINES {
-                        return Err(format!("{op}: too many event lines before reply"));
+                        return Err(SendFailure {
+                            message: format!("{op}: too many event lines before reply"),
+                            may_have_dispatched: true,
+                        });
                     }
                 }
                 AndroidServiceMessage::Reply(reply) => {
                     if reply.id.as_deref().is_some_and(|reply_id| reply_id != id) {
-                        return Err(format!(
-                            "{op}: reply id {:?} does not match request id {id}",
-                            reply.id
-                        ));
+                        return Err(SendFailure {
+                            message: format!(
+                                "{op}: reply id {:?} does not match request id {id}",
+                                reply.id
+                            ),
+                            may_have_dispatched: true,
+                        });
                     }
                     if !reply.ok {
-                        return Err(reply
-                            .error
-                            .unwrap_or_else(|| format!("{op}: service returned ok=false")));
+                        return Err(SendFailure {
+                            message: reply
+                                .error
+                                .unwrap_or_else(|| format!("{op}: service returned ok=false")),
+                            may_have_dispatched: false,
+                        });
                     }
                     return Ok(reply.result.unwrap_or(Value::Null));
                 }
@@ -1243,5 +1297,74 @@ mod tests {
         // Host-side trait import check is trivial; the Android compilation
         // also asserts `AndroidBackend::new().directed_input_route()`.
         let _ = std::any::type_name::<dyn Backend>();
+    }
+    #[test]
+    fn mutating_receipt_returns_cached_result_without_inner_ok_flag() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            // Action request is received and applied, but its acknowledgement
+            // is lost before the client reads it.
+            let (stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let action: Value = serde_json::from_str(line.trim()).unwrap();
+            drop(stream);
+            // Receipt query returns the original envelope as `result`.
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let receipt_req: Value = serde_json::from_str(line.trim()).unwrap();
+            assert_eq!(receipt_req["op"], "receipt");
+            assert_eq!(receipt_req["requestId"], action["requestId"]);
+            let response = json!({
+                "id": receipt_req["id"],
+                "ok": true,
+                "result": {
+                    "id": action["id"],
+                    "ok": true,
+                    "result": {"message": "invoked with accessibility action", "action": "ACTION_CLICK"}
+                }
+            });
+            stream.write_all(response.to_string().as_bytes()).unwrap();
+            stream.write_all(b"\n").unwrap();
+        });
+        let client = AndroidServiceClient::new(AndroidServiceEndpoint::new("127.0.0.1", port))
+            .with_context("s", Some("req-1"), Some("epoch"));
+        let result = client.invoke("n0").unwrap();
+        assert!(result.contains("invoked with accessibility action"));
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn mutating_call_without_receipt_is_marked_outcome_unknown() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            drop(stream);
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let receipt_req: Value = serde_json::from_str(line.trim()).unwrap();
+            let response = json!({
+                "id": receipt_req["id"],
+                "ok": false,
+                "error": "No recent receipt"
+            });
+            stream.write_all(response.to_string().as_bytes()).unwrap();
+            stream.write_all(b"\n").unwrap();
+        });
+        let client = AndroidServiceClient::new(AndroidServiceEndpoint::new("127.0.0.1", port))
+            .with_context("s", Some("req-2"), Some("epoch"));
+        let error = client.select("n0").unwrap_err();
+        assert!(action_outcome_unknown(&error), "{error}");
+        server.join().unwrap();
     }
 }

@@ -90,10 +90,37 @@ impl Drop for ShmSegment {
     }
 }
 
+type LinuxAxMap = HashMap<String, LinuxAxTarget>;
+
+fn switch_linux_ax_session(
+    elements: &mut LinuxAxMap,
+    active: &mut String,
+    sessions: &mut HashMap<String, LinuxAxMap>,
+    session: &str,
+) {
+    let session = session.trim();
+    if session == active {
+        return;
+    }
+    let previous = std::mem::replace(active, session.to_string());
+    let old = std::mem::take(elements);
+    if !old.is_empty() {
+        sessions.insert(previous, old);
+    }
+    if sessions.len() > 64 {
+        if let Some(evict) = sessions.keys().find(|key| *key != session).cloned() {
+            sessions.remove(&evict);
+        }
+    }
+    *elements = sessions.remove(session).unwrap_or_default();
+}
+
 pub struct X11Backend {
     connection: Option<(RustConnection, usize)>,
     init_error: Option<String>,
-    ax_elements: HashMap<String, LinuxAxTarget>,
+    ax_elements: LinuxAxMap,
+    ax_session: String,
+    ax_sessions: HashMap<String, LinuxAxMap>,
     /// XDamage resource id on the root window when the DAMAGE extension is
     /// available. `None` keeps the legacy sleep/no-generation behaviour.
     damage: Option<u32>,
@@ -126,6 +153,8 @@ impl X11Backend {
                     connection: Some((conn, screen_num)),
                     init_error: None,
                     ax_elements: HashMap::new(),
+                    ax_session: String::new(),
+                    ax_sessions: HashMap::new(),
                     damage,
                     damage_tracker,
                     shm,
@@ -151,6 +180,8 @@ impl X11Backend {
                     connection: None,
                     init_error: Some(message),
                     ax_elements: HashMap::new(),
+                    ax_session: String::new(),
+                    ax_sessions: HashMap::new(),
                     damage: None,
                     damage_tracker: X11DamageTracker::disabled(),
                     shm: false,
@@ -1614,6 +1645,15 @@ impl X11Backend {
 }
 
 impl Backend for X11Backend {
+    fn set_request_context(&mut self, session_id: Option<&str>, _request_id: Option<&str>) {
+        switch_linux_ax_session(
+            &mut self.ax_elements,
+            &mut self.ax_session,
+            &mut self.ax_sessions,
+            session_id.unwrap_or(""),
+        );
+    }
+
     fn platform(&self) -> &'static str {
         "linux"
     }
@@ -2703,6 +2743,13 @@ impl Default for LinuxBackend {
 }
 
 impl Backend for LinuxBackend {
+    fn set_request_context(&mut self, session_id: Option<&str>, request_id: Option<&str>) {
+        match self {
+            Self::X11(backend) => backend.set_request_context(session_id, request_id),
+            Self::Wayland(backend) => backend.set_request_context(session_id, request_id),
+        }
+    }
+
     fn platform(&self) -> &'static str {
         "linux"
     }
@@ -3041,7 +3088,9 @@ impl Backend for LinuxBackend {
 
 pub struct WaylandBackend {
     screen: Option<(u32, u32)>,
-    ax_elements: HashMap<String, LinuxAxTarget>,
+    ax_elements: LinuxAxMap,
+    ax_session: String,
+    ax_sessions: HashMap<String, LinuxAxMap>,
     /// Lazily negotiated RemoteDesktop portal session for pointer/keyboard
     /// input. `None` while not negotiated; `portal_input_failed` latches a
     /// handshake failure so every input action does not pay the timeout again.
@@ -3054,6 +3103,8 @@ impl WaylandBackend {
         Self {
             screen: None,
             ax_elements: HashMap::new(),
+            ax_session: String::new(),
+            ax_sessions: HashMap::new(),
             portal_input: None,
             portal_input_failed: false,
         }
@@ -3249,6 +3300,15 @@ impl WaylandBackend {
 }
 
 impl Backend for WaylandBackend {
+    fn set_request_context(&mut self, session_id: Option<&str>, _request_id: Option<&str>) {
+        switch_linux_ax_session(
+            &mut self.ax_elements,
+            &mut self.ax_session,
+            &mut self.ax_sessions,
+            session_id.unwrap_or(""),
+        );
+    }
+
     fn platform(&self) -> &'static str {
         "linux"
     }

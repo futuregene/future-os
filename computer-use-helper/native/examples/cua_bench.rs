@@ -774,10 +774,21 @@ fn correctness_checks() -> Vec<Value> {
         });
         let tree_a = app_a.handle_request(&req);
         let tree_b = app_b.handle_request(&req);
+        let mut tree_a_content = tree_a.clone();
+        let mut tree_b_content = tree_b.clone();
+        let epoch_a = tree_a_content
+            .as_object_mut()
+            .and_then(|obj| obj.remove("helperEpoch"));
+        let epoch_b = tree_b_content
+            .as_object_mut()
+            .and_then(|obj| obj.remove("helperEpoch"));
         checks.push(check(
             "ax_tree_identical_output",
-            tree_a == tree_b && tree_a["ok"] == true,
-            "two App instances render byte-identical tree responses",
+            tree_a_content == tree_b_content
+                && tree_a["ok"] == true
+                && epoch_a.as_ref().is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+                && epoch_b.as_ref().is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty())),
+            "two App instances render identical tree content with per-instance helperEpoch metadata",
         ));
 
         let image = Arc::new(synthetic_image(1920, 1080));
@@ -794,10 +805,33 @@ fn correctness_checks() -> Vec<Value> {
         });
         let a = shot_a.handle_request(&shot_req);
         let b = shot_b.handle_request(&shot_req);
+        let mut a_content = a.clone();
+        let mut b_content = b.clone();
+        let shot_epoch_a = a_content
+            .as_object_mut()
+            .and_then(|obj| obj.remove("helperEpoch"));
+        let shot_epoch_b = b_content
+            .as_object_mut()
+            .and_then(|obj| obj.remove("helperEpoch"));
         checks.push(check(
             "screenshot_identical_output",
-            a == b && a["ok"] == true && a["image"].as_str().unwrap_or("").starts_with("/9j/"),
-            "two App instances produce byte-identical JPEG/base64 responses",
+            a["ok"] == true
+                && b["ok"] == true
+                && a["image"] == b["image"]
+                && a["image"].as_str().unwrap_or("").starts_with("/9j/")
+                && a["width"] == b["width"]
+                && a["height"] == b["height"]
+                && a["pixelWidth"] == b["pixelWidth"]
+                && a["pixelHeight"] == b["pixelHeight"]
+                && shot_epoch_a
+                    .as_ref()
+                    .is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+                && shot_epoch_b
+                    .as_ref()
+                    .is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+                && a["imageId"].as_str().is_some_and(|s| !s.is_empty())
+                && b["imageId"].as_str().is_some_and(|s| !s.is_empty()),
+            "two App instances produce byte-identical JPEG/base64 and dimensions with per-instance metadata",
         ));
     }
 

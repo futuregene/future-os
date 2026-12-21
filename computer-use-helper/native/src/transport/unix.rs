@@ -314,9 +314,10 @@ pub fn run_server<B: Backend>(app: &mut App<B>) -> Result<(), String> {
         if app.exit_requested {
             break;
         }
-        match events_rx.recv() {
+        match events_rx.recv_timeout(Duration::from_millis(100)) {
             Ok(event) => state.handle_event(event, app, Instant::now()),
-            Err(_) => break,
+            Err(mpsc::RecvTimeoutError::Timeout) => app.tick_idle(),
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
     }
     stop.store(true, Ordering::Relaxed);
