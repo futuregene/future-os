@@ -19,6 +19,7 @@ import { WebView, type WebViewMessageEvent } from "react-native-webview";
 import { ArrowLeft, Check, ChevronDown, GripVertical, ImagePlus, Pencil, Pin, PinOff, Plus, RefreshCw, TriangleAlert, X } from "lucide-react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { ActionMenu } from "../components/ActionMenu";
+import { AppWidgetCard } from "../components/AppWidgetCard";
 import { Button } from "../components/Button";
 import { DialogSurface } from "../components/DialogSurface";
 import { useAttachmentPicker } from "../features/chat/useAttachmentPicker";
@@ -36,6 +37,7 @@ import type {
 } from "../remote/appTypes";
 import type { LiteLoader } from "../remote/liteApp";
 import { LiteAppView } from "../components/LiteAppView";
+import { useAppWidgets, widgetAppIds } from "../remote/useAppWidgets";
 import {
   DesktopAppsProbes,
   useDesktopAppsCatalog,
@@ -175,9 +177,10 @@ function AppMetaDialog({ app, onClose, onSaved }: {
   </Modal>;
 }
 
-function AppsPane({ desktopId, state, onReloadApps, onAppOpenChange, onModifySent }: {
+function AppsPane({ desktopId, state, widgetReload, onReloadApps, onAppOpenChange, onModifySent }: {
   desktopId: string;
   state: DeviceAppsState | undefined;
+  widgetReload: number;
   onReloadApps(): void;
   onAppOpenChange(desktopId: string, open: boolean): void;
   onModifySent(): void;
@@ -197,10 +200,37 @@ function AppsPane({ desktopId, state, onReloadApps, onAppOpenChange, onModifySen
     moveApp: moveRemoteApp,
     openSessionOnDesktop,
     newConversationOn,
+    listAppWidgetSummaries,
   } = remote;
   const canEdit = remote.capabilities.has("apps_edit_v1");
   const canManage = remote.capabilities.has("apps_manage_v1");
   const [openApp, setOpenApp] = useState<RemoteAppSummary | null>(null);
+  // Only visible, healthy, non-draft apps that declare a widget are asked for;
+  // an open app pauses the batch just like a hidden page.
+  const widgetIds = useMemo(
+    () => (openApp ? [] : widgetAppIds(state?.apps ?? [])),
+    [openApp, state?.apps],
+  );
+  const widgetFetch = useCallback(
+    (ids: string[]) => listAppWidgetSummaries(ids),
+    [listAppWidgetSummaries],
+  );
+  const widgetOptions = useMemo(
+    () => ({ scope: desktopId, fetch: widgetFetch }),
+    [desktopId, widgetFetch],
+  );
+  const { widgets, refresh: refreshWidgets } = useAppWidgets(
+    !openApp,
+    !openApp,
+    widgetIds,
+    widgetOptions,
+  );
+  const lastWidgetReloadRef = useRef(widgetReload);
+  useEffect(() => {
+    if (lastWidgetReloadRef.current === widgetReload) return;
+    lastWidgetReloadRef.current = widgetReload;
+    refreshWidgets();
+  }, [widgetReload, refreshWidgets]);
   const [bundle, setBundle] = useState<RemoteAppBundle | null>(null);
   const [opening, setOpening] = useState(false);
   const [openError, setOpenError] = useState<string | null>(null);
@@ -954,6 +984,9 @@ function AppsPane({ desktopId, state, onReloadApps, onAppOpenChange, onModifySen
             {app.description
               ? <Text numberOfLines={2} style={settingsStyles.description}>{app.description}</Text>
               : null}
+            {app.hasWidget === true && app.status === "ok" && !app.draft
+              ? <AppWidgetCard state={widgets[app.id]} />
+              : null}
           </View>
           {canManage
             ? <View style={styles.cardActions}>
@@ -1172,6 +1205,7 @@ export function AppsScreen({ onBack }: { onBack(): void }) {
               key={selectedDesktop.desktopId}
               desktopId={selectedDesktop.desktopId}
               state={selectedState}
+              widgetReload={refreshVersions[selectedDesktop.desktopId] ?? 0}
               onReloadApps={() => refreshDesktop(selectedDesktop.desktopId)}
               onAppOpenChange={handleAppOpenChange}
               onModifySent={onBack}

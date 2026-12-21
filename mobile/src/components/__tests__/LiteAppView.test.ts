@@ -28,6 +28,7 @@ function appWith(lite: LiteApp): RemoteAppSummary {
     description: null,
     icon: null,
     hasBackend: false,
+    hasWidget: false,
     pinned: false,
     status: "ok",
     error: null,

@@ -3,19 +3,22 @@ import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import { BackHandler, StyleSheet, Text } from "react-native";
 import { AppsScreen } from "../AppsScreen";
 import { ActionMenu } from "../../components/ActionMenu";
-import type { RemoteAppSummary, LiteApp } from "../../remote/appTypes";
+import type { AppWidgetEntry, RemoteAppSummary, LiteApp } from "../../remote/appTypes";
+import { clearAppWidgetCache } from "../../remote/useAppWidgets";
 
-const app = (id: string, title: string): RemoteAppSummary => ({
+const app = (id: string, title: string, overrides: Partial<RemoteAppSummary> = {}): RemoteAppSummary => ({
   id,
   title,
   description: null,
   icon: null,
   hasBackend: false,
+  hasWidget: false,
   pinned: false,
   status: "ok",
   error: null,
   lastOpened: null,
   draft: false,
+  ...overrides,
 });
 
 function remoteWithApps(apps: RemoteAppSummary[], capabilities = ["apps_v1", "apps_edit_v1", "apps_manage_v1"]) {
@@ -24,6 +27,7 @@ function remoteWithApps(apps: RemoteAppSummary[], capabilities = ["apps_v1", "ap
     desktopOnline: true,
     readable: true,
     listApps: jest.fn(async () => ({ apps, serverRunning: true })),
+    listAppWidgetSummaries: jest.fn(async (_ids: string[]): Promise<AppWidgetEntry[]> => []),
     openApp: jest.fn(async (appId: string) => ({
       appId,
       title: apps.find(item => item.id === appId)?.title ?? appId,
@@ -74,12 +78,14 @@ jest.mock("../../remote/RemoteContext", () => {
 });
 jest.mock("react-i18next", () => ({
   useTranslation: () => ({
-    t: (key: string, options?: { name?: string; title?: string; selector?: string; error?: string }) => {
+    t: (key: string, options?: { name?: string; title?: string; selector?: string; error?: string; time?: string }) => {
       if (options?.selector) return `${key}: ${options.selector}`;
       if (options?.error) return `${key}: ${options.error}`;
+      if (options?.time) return `${key}: ${options.time}`;
       const label = options?.name ?? options?.title;
       return label ? `${key}: ${label}` : key;
     },
+    i18n: { language: "en" },
   }),
 }));
 jest.mock("lucide-react-native", () => ({
@@ -154,6 +160,7 @@ const deviceMenu = () => tree.root.findAllByType(ActionMenu)
 
 beforeEach(() => {
   jest.clearAllMocks();
+  clearAppWidgetCache();
   mockInjected = [];
   mockWebViewProps = null;
   mockRootRemote = {
@@ -779,6 +786,88 @@ test("a draft lite app waits for the draft flag to clear before rendering native
   expect(remote.openApp).not.toHaveBeenCalled();
   expect(tree.root.findAll(node => typeof node.type === "string" && node.props.testID === "apps-lite-view")).toHaveLength(1);
   expect(paintedTexts()).toContain("Ready now");
+});
+
+test("renders a native widget summary on remote app cards without opening a WebView", async () => {
+  const monitor = app("monitor", "Monitor", { hasWidget: true });
+  const plain = app("plain", "Plain");
+  const broken = app("broken", "Broken", { hasWidget: true, status: "backendError" });
+  const draft = app("draft", "Draft", { hasWidget: true, draft: true });
+  const remote = remoteWithApps([monitor, plain, broken, draft]);
+  const updatedAt = new Date(2026, 11, 21, 9, 30).getTime();
+  remote.listAppWidgetSummaries.mockResolvedValueOnce([{
+    appId: "monitor",
+    summary: {
+      appId: "monitor",
+      metrics: [{ label: "CPU", value: "12%" }],
+      text: "All systems nominal",
+      updatedAt,
+      fetchedAt: updatedAt,
+    },
+  }]);
+  mockScoped.set("d1", remote);
+  await act(async () => { tree = create(createElement(AppsScreen, { onBack })); });
+  await flush();
+
+  // Only the visible, healthy, non-draft widget app is asked for.
+  expect(remote.listAppWidgetSummaries).toHaveBeenCalledWith(["monitor"]);
+  expect(remote.openApp).not.toHaveBeenCalled();
+  expect(mockWebViewProps).toBeNull();
+  expect(tree.root.findAll(node => typeof node.type === "string" && node.props.testID === "apps-widget")).toHaveLength(1);
+  expect(paintedTexts()).toEqual(expect.arrayContaining(["CPU", "12%", "All systems nominal"]));
+  expect(paintedTexts().some(text => text.startsWith("apps.widget.updated"))).toBe(true);
+
+  // The card still opens the app as before.
+  await act(async () => button(appHint("Monitor")).props.onPress());
+  await flush();
+  expect(remote.openApp).toHaveBeenCalledWith("monitor", "light");
+});
+
+test("keeps cards usable with an unavailable note when widget summaries fail", async () => {
+  const monitor = app("monitor", "Monitor", { hasWidget: true });
+  const remote = remoteWithApps([monitor]);
+  remote.listAppWidgetSummaries.mockRejectedValueOnce(new Error("host down"));
+  mockScoped.set("d1", remote);
+  await act(async () => { tree = create(createElement(AppsScreen, { onBack })); });
+  await flush();
+
+  expect(remote.listAppWidgetSummaries).toHaveBeenCalledWith(["monitor"]);
+  expect(tree.root.findAll(node => typeof node.type === "string" && node.props.testID === "apps-widget-error")).toHaveLength(1);
+  expect(paintedTexts()).toContain("apps.widget.unavailable");
+  expect(button(appHint("Monitor"))).toBeDefined();
+  await act(async () => button(appHint("Monitor")).props.onPress());
+  await flush();
+  expect(remote.openApp).toHaveBeenCalledWith("monitor", "light");
+});
+
+test("keeps a per-entry widget error on its own card", async () => {
+  const monitor = app("monitor", "Monitor", { hasWidget: true });
+  const remote = remoteWithApps([monitor]);
+  remote.listAppWidgetSummaries.mockResolvedValueOnce([{
+    appId: "monitor",
+    summary: null,
+    error: "widget route returned 500",
+  }]);
+  mockScoped.set("d1", remote);
+  await act(async () => { tree = create(createElement(AppsScreen, { onBack })); });
+  await flush();
+
+  expect(tree.root.findAll(node => typeof node.type === "string" && node.props.testID === "apps-widget-error")).toHaveLength(1);
+  expect(tree.root.findAll(node => node.props.accessibilityHint === "widget route returned 500").length)
+    .toBeGreaterThan(0);
+});
+
+test("the list refresh button also refreshes widget summaries", async () => {
+  const monitor = app("monitor", "Monitor", { hasWidget: true });
+  const remote = remoteWithApps([monitor]);
+  mockScoped.set("d1", remote);
+  await act(async () => { tree = create(createElement(AppsScreen, { onBack })); });
+  await flush();
+  expect(remote.listAppWidgetSummaries).toHaveBeenCalledTimes(1);
+
+  await act(async () => button("desktopSettings.refresh").props.onPress());
+  await flush();
+  expect(remote.listAppWidgetSummaries).toHaveBeenCalledTimes(2);
 });
 
 test("hides app editing and management on a desktop that only advertises apps_v1", async () => {

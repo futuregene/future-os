@@ -439,6 +439,7 @@ iframe、不开页面会话、也不进入常驻帧。宿主用应用正常的�
   慢节奏批量进行（外加窗口聚焦/可见与列表刷新按钮），窗口隐藏、列表不在屏幕上或
   已打开应用时暂停；列表里没有声明 widget 的应用时不发请求。
 - 远程桌面列表也使用同一套摘要：`list_apps` 返回 `hasWidget`，桌面只对列表中可见且声明 widget 的应用向配对宿主发一次 `app_widget_summaries` 批量请求（`{ ids: [...] }`，最多 32 个非空字符串 id，属于 `apps_v1` 能力）。宿主逐项返回 `{ appId, summary?, error? }`，复用同一份 TTL 缓存（命中缓存不启动后端），单个应用失败只落在自己的条目里。桌面按桌面分别缓存上一次成功摘要，仍用同一张卡片渲染；旧宿主不支持该命令或请求失败时回退为简短的不可用提示，不阻塞列表。列表隐藏、已打开应用或切换到别的桌面时，远程 widget 轮询暂停。
+- 手机端应用列表也在配对桌面的卡片上原生渲染同一套摘要块（指标、可选文本与更新时间，不创建 WebView）：手机按桌面把可见、状态正常且非草稿的 `hasWidget` 应用分批（每批最多 32 个 id）调用 `app_widget_summaries`，同一批在途请求去重，并按桌面分别缓存上一次成功摘要。刷新按 60 秒慢节奏并在应用回到前台时立即进行，应用页被已打开的应用遮住或应用进入后台时暂停；刷新失败保留上一次摘要并标记不可用，首次失败只在普通卡片上显示简短的不可用提示。
 
 ## 桌面
 
@@ -624,7 +625,7 @@ lite 应用通过 `renew_app_token` 签发应用会话（旧宿主回退到 `ope
 `have` 发送，只下载缺失哈希，使用前校验 SHA-256，再通过 `app_bridge` 注入新续的 token 与主题
 拼装成同一份自包含 HTML。增量路径任一步失败都会回退到完整 `open_app` 包（兼容旧宿主机）；
 清单失败会清掉该应用缓存，每次成功打开会清理过期 blob，`list_apps` 会删除已不在桌面目录里的
-应用缓存。左滑 / 系统返回
+应用缓存。声明了 `hasWidget` 的远程应用卡片还用原生组件渲染摘要块（指标、文本和更新时间），经 `app_widget_summaries` 从该桌面读取，不打开应用包也不创建 WebView；只请求可见、状态正常且非草稿的 widget 应用，每台桌面按 32 个 id 分批，并按桌面缓存上一次成功摘要。左滑 / 系统返回
 会先退出当前应用回到该桌面的应用列表，再返回才离开应用页。
 
 声明了 `apps_manage_v1` 后，手机端每个应用卡片带置顶/取消置顶按钮和拖拽把手，可在置顶或未置顶分组内调整顺序（`set_app_pinned` / `move_app`）。
@@ -712,6 +713,11 @@ api` 是只读用途——它把数字交给 Agent，不是让 Agent 去改应�
   列表的 `app_status` 流程（服务/缓存/空闲/隔离/逐应用内容、空态、服务未运行与读取失败重试）；
   `remotePeerClient.test.ts` 覆盖 `app_status` 命令形状、指定 ids 与防御式解析；
   `host/src/remote_host/business/apps.rs` 覆盖 id 校验/上限、实时快照以及与本地状态命令一致的错误。
+- 手机端 Widget：`useDesktopManagement.test.ts` 覆盖 `list_apps` 的 `hasWidget` 与
+  `app_widget_summaries` 的空批次/解析/逐项错误，`useAppWidgets.test.ts`、
+  `AppWidgetCard.test.ts` 与 `AppsScreen.test.ts` 的 widget 用例覆盖 32 个 id 分块、
+  按桌面缓存、同批去重、后台/打开应用暂停与回前台刷新、失败回退、原生卡片渲染，
+  以及不创建 WebView、不调用 `open_app` 包。
 - 默认应用：`host/src/apps/defaults/mod.rs` 与
   `host/src/apps/defaults_contract.test.mjs` 覆盖内嵌版本、清单动作与后端路由的
   对应、`daily-toolkit` 与 `minesweeper` 对生命周期与渲染预算的接入、静态 lite
