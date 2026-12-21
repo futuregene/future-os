@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use crate::Error;
 
-const RUNTIME_VERSION: &str = "19";
+const RUNTIME_VERSION: &str = "20";
 
 const MAIN_TS: &str = include_str!("runtime/main.ts");
 const RUNTIME_PACKAGE: &str = r#"{"type":"module","private":true}

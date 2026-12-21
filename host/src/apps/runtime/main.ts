@@ -8,10 +8,13 @@
 //!
 //!   GET  /a/<id>/                 static entry, with the auth runtime injected
 //!   ANY  /a/<id>/api/<rest>       the app's backend module
+//!   GET  /a/<id>/__future_remote_manifest      content-addressed remote resource manifest
+//!   GET  /a/<id>/__future_remote_asset/<hash>  one content-addressed remote resource
 //!   GET  /__apps/health         supervisor-only status
 //!   POST /__apps/session        supervisor-only app session token
 //!   POST /__apps/unload         supervisor-only drop of one app's code, caches and sessions
 //!   GET  /__apps/remote-bundle-cache  supervisor-only remote bundle cache stats
+//!   GET  /__apps/remote-resource-cache  supervisor-only remote resource cache stats
 //!
 //! Backends are TypeScript modules loaded with the runtime's own type stripping
 //! (Node >= 22.6, or Bun). `export const routes = { "GET /path": handler }` and
@@ -60,6 +63,9 @@ function positiveIntEnv(name: string, fallback: number): number {
 const MAX_REMOTE_BUNDLE_CACHE_ENTRIES = positiveIntEnv("FUTURE_APP_REMOTE_CACHE_ENTRIES", 16);
 const MAX_REMOTE_BUNDLE_CACHE_BYTES = positiveIntEnv("FUTURE_APP_REMOTE_CACHE_BYTES", 8 * 1024 * 1024);
 const REMOTE_BUNDLE_TOKEN_PLACEHOLDER = "__FUTURE_REMOTE_BUNDLE_TOKEN__";
+const MAX_REMOTE_RESOURCE_CACHE_ENTRIES = positiveIntEnv("FUTURE_APP_REMOTE_RESOURCE_CACHE_ENTRIES", 16);
+const MAX_REMOTE_RESOURCE_CACHE_BYTES = positiveIntEnv("FUTURE_APP_REMOTE_RESOURCE_CACHE_BYTES", 16 * 1024 * 1024);
+const REMOTE_RESOURCE_HASH_PATTERN = /^[a-f0-9]{64}$/;
 
 interface AppManifest {
   id: string;
@@ -115,6 +121,27 @@ interface RemoteBundleCacheEntry {
   /** HTML with the bridge token replaced by REMOTE_BUNDLE_TOKEN_PLACEHOLDER. */
   html: string;
   bytes: number;
+  fingerprint: string;
+  manifestSignature: string;
+  dependencies: RemoteBundleDependency[];
+}
+
+interface RemoteResourceDescriptor {
+  /** App-relative logical path (`_shared/...` for shared files). */
+  path: string;
+  /** SHA-256 hex of the resource bytes. */
+  hash: string;
+  size: number;
+  mime: string;
+}
+
+interface RemoteResourceCacheEntry {
+  entry: string;
+  descriptors: RemoteResourceDescriptor[];
+  /** Resource bytes keyed by content hash. */
+  blobs: Map<string, Buffer>;
+  bytes: number;
+  revision: string;
   fingerprint: string;
   manifestSignature: string;
   dependencies: RemoteBundleDependency[];
@@ -347,6 +374,10 @@ const remoteBundleCache = new Map<string, RemoteBundleCacheEntry>();
 const remoteBundleFlights = new Map<string, Promise<RemoteBundleCacheEntry>>();
 let remoteBundleCacheBytes = 0;
 const remoteBundleCacheStats = { hits: 0, misses: 0, builds: 0, evictions: 0 };
+const remoteResourceCache = new Map<string, RemoteResourceCacheEntry>();
+const remoteResourceFlights = new Map<string, Promise<RemoteResourceCacheEntry>>();
+let remoteResourceCacheBytes = 0;
+const remoteResourceCacheStats = { hits: 0, misses: 0, builds: 0, evictions: 0 };
 // Last app activity (any page, API, remote bundle or preload request), plus the
 // number of requests/preloads currently in flight for that app. The idle
 // sweeper only reclaims an app whose activity is older than IDLE_UNLOAD_MS and
@@ -593,6 +624,7 @@ async function loadApp(id: string, manifest: AppManifest): Promise<Record<string
   if (cached) {
     disposeModule(id, cached.module);
     clearRemoteBundleCacheForApp(id);
+    clearRemoteResourceCacheForApp(id);
   }
   // One import per (app, mtime), shared by the preload and by the first
   // request that arrives while it is still loading. Without this, opening a
@@ -712,6 +744,7 @@ function dropAppRuntime(id: string, dropSessions: boolean): number {
   ensuredDataDirs.delete(id);
   routeCache.deleteApp(id);
   clearRemoteBundleCacheForApp(id);
+  clearRemoteResourceCacheForApp(id);
   for (const key of Array.from(routeFlights.keys())) {
     if (key.startsWith(`${id}\0`)) routeFlights.delete(key);
   }
@@ -754,6 +787,7 @@ function hasInflightAppWork(id: string): boolean {
   for (const key of remoteBundleFlights.keys()) {
     if (key.startsWith(routePrefix)) return true;
   }
+  if (remoteResourceFlights.has(id)) return true;
   return false;
 }
 
@@ -1601,6 +1635,102 @@ function remoteBundleCacheSnapshot(): Record<string, number> {
   };
 }
 
+function validRemoteResourcePath(path: string): boolean {
+  if (!path || path.startsWith("/") || path.includes("\\") || path.includes("\0")) return false;
+  const segments = path.split("/");
+  if (segments.some(segment =>
+    segment === "" ||
+    segment === "." ||
+    segment === ".." ||
+    segment.startsWith(".") ||
+    segment === "app.json" ||
+    segment === "api" ||
+    segment === "data" ||
+    /^server\.(ts|js|mjs|cjs)$/.test(segment),
+  )) return false;
+  return true;
+}
+
+function remoteResourceLogicalPath(file: string, appDir: string, sharedDir: string): string | null {
+  const abs = resolve(file);
+  const appRoot = resolve(appDir);
+  const sharedRoot = resolve(sharedDir);
+  let relative: string | null = null;
+  if (abs.startsWith(appRoot + sep)) relative = abs.slice(appRoot.length + 1);
+  else if (abs.startsWith(sharedRoot + sep)) relative = `_shared/${abs.slice(sharedRoot.length + 1)}`;
+  if (relative === null) return null;
+  const logical = relative.split(sep).join("/");
+  return validRemoteResourcePath(logical) ? logical : null;
+}
+
+function remoteResourceRevision(manifest: AppManifest, descriptors: RemoteResourceDescriptor[]): string {
+  const parts = [`manifest:${JSON.stringify(manifest)}`];
+  for (const descriptor of descriptors) {
+    parts.push(`${descriptor.path}\0${descriptor.hash}\0${descriptor.size}`);
+  }
+  return createHash("sha256").update(parts.join("\n")).digest("hex");
+}
+
+async function remoteResourceCacheEntryFresh(entry: RemoteResourceCacheEntry, manifest: AppManifest): Promise<boolean> {
+  if (JSON.stringify(manifest) !== entry.manifestSignature) return false;
+  const infos = await Promise.all(entry.dependencies.map((dep) => stat(dep.path).catch(() => null)));
+  const fresh: RemoteBundleDependency[] = [];
+  for (let index = 0; index < entry.dependencies.length; index += 1) {
+    const dep = entry.dependencies[index];
+    const info = infos[index];
+    if (!info || !info.isFile()) {
+      if (dep.mtimeMs !== -1 || dep.size !== -1) return false;
+      fresh.push({ path: dep.path, mtimeMs: -1, size: -1 });
+    } else {
+      if (dep.mtimeMs === -1 || dep.size === -1) return false;
+      if (info.mtimeMs !== dep.mtimeMs || info.size !== dep.size) return false;
+      fresh.push({ path: dep.path, mtimeMs: info.mtimeMs, size: info.size });
+    }
+  }
+  return remoteBundleDependencyFingerprint(manifest, fresh) === entry.fingerprint;
+}
+
+function removeRemoteResourceCacheEntry(id: string): void {
+  const entry = remoteResourceCache.get(id);
+  if (!entry) return;
+  remoteResourceCache.delete(id);
+  remoteResourceCacheBytes = Math.max(0, remoteResourceCacheBytes - entry.bytes);
+}
+
+function clearRemoteResourceCacheForApp(id: string): void {
+  removeRemoteResourceCacheEntry(id);
+  remoteResourceFlights.delete(id);
+}
+
+function storeRemoteResourceCacheEntry(id: string, entry: RemoteResourceCacheEntry): void {
+  removeRemoteResourceCacheEntry(id);
+  if (entry.bytes > MAX_REMOTE_RESOURCE_CACHE_BYTES) return;
+  remoteResourceCache.set(id, entry);
+  remoteResourceCacheBytes += entry.bytes;
+  while (
+    remoteResourceCache.size > MAX_REMOTE_RESOURCE_CACHE_ENTRIES ||
+    remoteResourceCacheBytes > MAX_REMOTE_RESOURCE_CACHE_BYTES
+  ) {
+    const oldest = remoteResourceCache.keys().next().value as string | undefined;
+    if (!oldest) break;
+    removeRemoteResourceCacheEntry(oldest);
+    remoteResourceCacheStats.evictions += 1;
+  }
+}
+
+function remoteResourceCacheSnapshot(): Record<string, number> {
+  return {
+    entries: remoteResourceCache.size,
+    bytes: remoteResourceCacheBytes,
+    maxEntries: MAX_REMOTE_RESOURCE_CACHE_ENTRIES,
+    maxBytes: MAX_REMOTE_RESOURCE_CACHE_BYTES,
+    hits: remoteResourceCacheStats.hits,
+    misses: remoteResourceCacheStats.misses,
+    builds: remoteResourceCacheStats.builds,
+    evictions: remoteResourceCacheStats.evictions,
+  };
+}
+
 function remoteBridgeScript(appId: string, token: string, theme: string): string {
   const config = JSON.stringify({ appId, token, theme }).replace(/</g, "\\u003c");
   return String.raw`(function () {
@@ -2241,6 +2371,227 @@ async function serveRemoteBundle(
   }
 }
 
+async function buildRemoteResources(
+  id: string,
+  manifest: AppManifest,
+): Promise<{
+  entry: string;
+  descriptors: RemoteResourceDescriptor[];
+  blobs: Map<string, Buffer>;
+  dependencies: RemoteBundleDependency[];
+}> {
+  const appDir = resolve(join(HOME, id));
+  const sharedDir = resolve(join(HOME, "shared"));
+  const rawDeps: RemoteBundleDependency[] = [];
+  const blobs = new Map<string, Buffer>();
+  const byPath = new Map<string, RemoteResourceDescriptor>();
+  await readRemoteBundleStat(resolve(join(HOME, id, "app.json")), rawDeps);
+  if (manifest.backend) {
+    await readRemoteBundleStat(resolve(join(HOME, id), manifest.backend), rawDeps);
+  }
+  const entryFile = assetFile(appDir, manifest.entry ?? "index.html", undefined, sharedDir);
+  if (!entryFile) throw new Error("app entry not found");
+  const entryLogical = remoteResourceLogicalPath(entryFile, appDir, sharedDir);
+  if (!entryLogical) throw new Error("app entry is not a static resource");
+  async function addFile(file: string): Promise<RemoteResourceDescriptor | null> {
+    const info = await readRemoteBundleStat(file, rawDeps);
+    if (!info) return null;
+    const logical = remoteResourceLogicalPath(file, appDir, sharedDir);
+    if (!logical) return null;
+    const existing = byPath.get(logical);
+    if (existing) return existing;
+    let bytes: Buffer;
+    try {
+      bytes = await readFile(file);
+    } catch {
+      return null;
+    }
+    const hash = createHash("sha256").update(bytes).digest("hex");
+    const descriptor: RemoteResourceDescriptor = {
+      path: logical,
+      hash,
+      size: bytes.length,
+      mime: MIME[extname(file).toLowerCase()] ?? "application/octet-stream",
+    };
+    if (!blobs.has(hash)) blobs.set(hash, bytes);
+    byPath.set(logical, descriptor);
+    return descriptor;
+  }
+  const entryDescriptor = await addFile(entryFile);
+  if (!entryDescriptor) throw new Error("app entry not found");
+  const html = await readFile(entryFile, "utf8");
+  await replaceAsync(html, /<link\b[^>]*>/gi, async (tag) => {
+    const hrefMatch = /\bhref\s*=\s*["']([^"']+)["']/i.exec(tag);
+    const relMatch = /\brel\s*=\s*["']([^"']*)["']/i.exec(tag);
+    if (!hrefMatch || (relMatch && !/stylesheet/i.test(relMatch[1]))) return tag;
+    const file = assetFile(appDir, hrefMatch[1], dirname(entryFile), sharedDir);
+    if (!file) return tag;
+    const descriptor = await addFile(file);
+    if (!descriptor) return tag;
+    const css = await readFile(file, "utf8").catch(() => null);
+    if (css === null) return tag;
+    await replaceAsync(css, /url\(\s*(['"]?)([^)'"]+)\1\s*\)/gi, async (_full, _quote, raw) => {
+      const asset = assetFile(appDir, raw, dirname(file), sharedDir);
+      if (asset) await addFile(asset);
+      return _full;
+    });
+    return tag;
+  });
+  await replaceAsync(html, /<script\b[^>]*\bsrc\s*=\s*["']([^"']+)["'][^>]*>\s*<\/script>/gi, async (_tag, src) => {
+    const file = assetFile(appDir, src, dirname(entryFile), sharedDir);
+    if (file) await addFile(file);
+    return _tag;
+  });
+  await replaceAsync(html, /<img\b[^>]*?\bsrc\s*=\s*["']([^"']+)["']/gi, async (_tag, src) => {
+    const file = assetFile(appDir, src, dirname(entryFile), sharedDir);
+    if (file) await addFile(file);
+    return _tag;
+  });
+  const descriptors = Array.from(byPath.values()).sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  return {
+    entry: entryLogical,
+    descriptors,
+    blobs,
+    dependencies: uniqueRemoteBundleDependencies(rawDeps),
+  };
+}
+
+async function remoteResourcesFor(id: string, manifest: AppManifest): Promise<RemoteResourceCacheEntry> {
+  const cached = remoteResourceCache.get(id);
+  if (cached && await remoteResourceCacheEntryFresh(cached, manifest)) {
+    remoteResourceCacheStats.hits += 1;
+    remoteResourceCache.delete(id);
+    remoteResourceCache.set(id, cached);
+    return cached;
+  }
+  const inFlight = remoteResourceFlights.get(id);
+  if (inFlight) return await inFlight;
+  remoteResourceCacheStats.misses += 1;
+  let flight!: Promise<RemoteResourceCacheEntry>;
+  flight = (async () => {
+    const built = await buildRemoteResources(id, manifest);
+    remoteResourceCacheStats.builds += 1;
+    let bytes = 0;
+    for (const blob of built.blobs.values()) bytes += blob.length;
+    const entry: RemoteResourceCacheEntry = {
+      entry: built.entry,
+      descriptors: built.descriptors,
+      blobs: built.blobs,
+      bytes,
+      revision: remoteResourceRevision(manifest, built.descriptors),
+      fingerprint: remoteBundleDependencyFingerprint(manifest, built.dependencies),
+      manifestSignature: JSON.stringify(manifest),
+      dependencies: built.dependencies,
+    };
+    if (remoteResourceFlights.get(id) === flight) storeRemoteResourceCacheEntry(id, entry);
+    return entry;
+  })();
+  remoteResourceFlights.set(id, flight);
+  try {
+    return await flight;
+  } finally {
+    if (remoteResourceFlights.get(id) === flight) remoteResourceFlights.delete(id);
+  }
+}
+
+function parseRemoteResourceHave(url: URL): Set<string> {
+  const have = new Set<string>();
+  for (const raw of url.searchParams.getAll("have")) {
+    for (const part of raw.split(",")) {
+      const value = part.trim();
+      if (REMOTE_RESOURCE_HASH_PATTERN.test(value)) have.add(value);
+    }
+  }
+  return have;
+}
+
+async function serveRemoteManifest(
+  req: IncomingMessage,
+  res: ServerResponse,
+  id: string,
+  manifest: AppManifest,
+  url: URL,
+): Promise<void> {
+  const themeParam = url.searchParams.get("theme");
+  const theme = themeParam === "light" || themeParam === "dark" ? themeParam : "";
+  try {
+    preloadApp(id, manifest);
+    const entry = await remoteResourcesFor(id, manifest);
+    const etag = `W/"${entry.revision}"`;
+    res.setHeader("ETag", etag);
+    res.setHeader("Cache-Control", "no-cache");
+    if (req.headers["if-none-match"] === etag) {
+      res.statusCode = 304;
+      securityHeaders(res, false);
+      res.end();
+      return;
+    }
+    const have = parseRemoteResourceHave(url);
+    const resources = entry.descriptors.map((descriptor) => ({
+      ...descriptor,
+      url: `/a/${id}/__future_remote_asset/${descriptor.hash}`,
+    }));
+    const uniqueHashes = Array.from(new Set(resources.map((resource) => resource.hash)));
+    const missing = uniqueHashes.filter((hash) => !have.has(hash));
+    const body = {
+      appId: id,
+      title: manifest.title,
+      theme,
+      revision: entry.revision,
+      entry: entry.entry,
+      resources,
+      missing,
+      unchanged: uniqueHashes.length - missing.length,
+    };
+    const bytes = Buffer.from(JSON.stringify(body));
+    res.statusCode = 200;
+    res.setHeader("Content-Type", "application/json; charset=utf-8");
+    res.setHeader("Content-Length", bytes.length);
+    securityHeaders(res, false);
+    res.end(req.method === "HEAD" ? undefined : bytes);
+  } catch (error) {
+    json(res, 500, { error: (error as Error).message });
+  }
+}
+
+async function serveRemoteAsset(
+  req: IncomingMessage,
+  res: ServerResponse,
+  id: string,
+  manifest: AppManifest,
+  hash: string,
+): Promise<void> {
+  if (!REMOTE_RESOURCE_HASH_PATTERN.test(hash)) {
+    text(res, 404, "not found");
+    return;
+  }
+  try {
+    preloadApp(id, manifest);
+    const entry = await remoteResourcesFor(id, manifest);
+    const descriptor = entry.descriptors.find((resource) => resource.hash === hash);
+    const blob = descriptor ? entry.blobs.get(hash) : undefined;
+    if (!descriptor || !blob) {
+      text(res, 404, "not found");
+      return;
+    }
+    const etag = `"${hash}"`;
+    res.setHeader("ETag", etag);
+    res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+    securityHeaders(res, true);
+    if (req.headers["if-none-match"] === etag) {
+      res.statusCode = 304;
+      res.end();
+      return;
+    }
+    res.statusCode = 200;
+    res.setHeader("Content-Type", descriptor.mime);
+    res.setHeader("Content-Length", blob.length);
+    res.end(req.method === "HEAD" ? undefined : blob);
+  } catch (error) {
+    json(res, 500, { error: (error as Error).message });
+  }
+}
+
 async function serveApp(req: IncomingMessage, res: ServerResponse, id: string, pathname: string): Promise<void> {
   const manifest = await readManifest(id);
   if (!manifest) {
@@ -2257,6 +2608,15 @@ async function serveApp(req: IncomingMessage, res: ServerResponse, id: string, p
   if (rest === "/__future_remote") {
     const url = new URL(req.url ?? "/", "http://127.0.0.1");
     await serveRemoteBundle(req, res, id, manifest, url);
+    return;
+  }
+  if (rest === "/__future_remote_manifest") {
+    const url = new URL(req.url ?? "/", "http://127.0.0.1");
+    await serveRemoteManifest(req, res, id, manifest, url);
+    return;
+  }
+  if (rest.startsWith("/__future_remote_asset/")) {
+    await serveRemoteAsset(req, res, id, manifest, rest.slice("/__future_remote_asset/".length));
     return;
   }
   if (rest === "/__future_app.js") {
@@ -2543,6 +2903,8 @@ async function handleControl(req: IncomingMessage, res: ServerResponse, pathname
         routeBytes: routeCache.byteCount(),
         htmlEntries: htmlCache.entryCount(),
         htmlBytes: htmlCache.byteCount(),
+        remoteResourceEntries: remoteResourceCache.size,
+        remoteResourceBytes: remoteResourceCacheBytes,
       },
       idle: {
         thresholdMs: IDLE_UNLOAD_MS,
@@ -2576,6 +2938,10 @@ async function handleControl(req: IncomingMessage, res: ServerResponse, pathname
   }
   if (pathname === "/__apps/remote-bundle-cache" && req.method === "GET") {
     json(res, 200, remoteBundleCacheSnapshot());
+    return true;
+  }
+  if (pathname === "/__apps/remote-resource-cache" && req.method === "GET") {
+    json(res, 200, remoteResourceCacheSnapshot());
     return true;
   }
   if (pathname === "/__apps/unload" && req.method === "POST") {

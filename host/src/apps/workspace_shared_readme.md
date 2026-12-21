@@ -207,6 +207,27 @@ const html = await fetchChunkedText("./api/page");
 uncompressed (some WebViews lack it), joins parts as bytes before UTF-8
 decoding, and has `fetchChunkedBytes` / `fetchChunkedJson` companions.
 
+## Remote incremental resources (`_shared/` included)
+
+Remote clients can sync an app's static files by content hash instead of
+re-downloading the whole inlined HTML page. The app runtime exposes:
+
+- `GET /a/<id>/__future_remote_manifest?theme=…&have=<sha256,...>` — the
+  resource inventory (`{ path, hash, size, mime, url }`) plus `revision`,
+  `entry`, `missing` and `unchanged`. `_shared/<path>` files appear with their
+  logical `_shared/...` path and are hashed like app files. The response
+  supports `If-None-Match: W/"<revision>"` (`304`).
+- `GET /a/<id>/__future_remote_asset/<sha256>` — immutable content-addressed
+  bytes (`ETag: "<hash>"`, `304` on `If-None-Match`; malformed or unknown
+  hashes are `404`).
+
+Clients keep a hash → bytes cache, send cached hashes as `have`, and fetch only
+`missing` hashes; any change to an app or `_shared/` asset changes only its
+hash and the manifest `revision`. The existing full bundle
+(`/a/<id>/__future_remote`) is unchanged for older clients, and
+`GET /__apps/remote-resource-cache` reports the runtime's resource cache
+statistics.
+
 ## Wrapping an existing local web page / service
 
 Recipe for apps like “把本地 X 的管理页放进应用”:

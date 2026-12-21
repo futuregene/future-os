@@ -1205,6 +1205,226 @@ mod tests {
     }
 
     #[test]
+    fn remote_resource_sync_contract() {
+        let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let script = manifest_dir.join("src/apps/runtime/remote_resource_sync.test.mjs");
+        let main = manifest_dir.join("src/apps/runtime/main.ts");
+        let interpreter = discover().expect("app runtime interpreter");
+        let args = serde_json::to_string(&interpreter.extra_args).expect("runtime args serialize");
+        let output = std::process::Command::new(&interpreter.program)
+            .args(&interpreter.extra_args)
+            .arg(&script)
+            .arg(&main)
+            .env("FUTURE_REMOTE_TEST_RUNTIME_ARGS", args)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .expect("run remote resource sync test");
+        assert!(
+            output.status.success(),
+            "remote resource sync test failed\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[test]
+    fn remote_resource_manifest_and_content_addressed_assets() {
+        let host = IsolatedHost::start("remote-resource");
+        host.write_app("deltaapp", "export const routes = {};\n");
+        host.write_file(
+            "deltaapp",
+            "index.html",
+            br#"<!doctype html><html><head><link rel="stylesheet" href="style.css"><link rel="stylesheet" href="_shared/theme.css"></head><body><script src="app.js"></script><img src="pic.svg"></body></html>"#,
+        );
+        host.write_file(
+            "deltaapp",
+            "style.css",
+            b"body { background: url(\"_shared/tile.svg\"); }",
+        );
+        host.write_file("deltaapp", "app.js", b"console.log(\"delta-v1\");");
+        host.write_file("deltaapp", "pic.svg", b"<svg>pic</svg>");
+        host.write_file("deltaapp", "secret.txt", b"not referenced");
+        let shared = host.root.join("shared");
+        std::fs::create_dir_all(&shared).unwrap();
+        std::fs::write(shared.join("tile.svg"), b"<svg>shared-tile</svg>").unwrap();
+        std::fs::write(shared.join("theme.css"), b":root { --accent: red; }").unwrap();
+
+        let first = host.get("/a/deltaapp/__future_remote_manifest");
+        assert_eq!(first.status, 200);
+        let first = first.json().unwrap();
+        assert_eq!(first["appId"], "deltaapp");
+        assert_eq!(first["entry"], "index.html");
+        let revision = first["revision"].as_str().unwrap();
+        assert_eq!(revision.len(), 64);
+        let resources = first["resources"].as_array().unwrap();
+        let path_of = |resources: &[Value], path: &str| {
+            resources
+                .iter()
+                .find(|resource| resource["path"] == path)
+                .cloned()
+                .unwrap_or_else(|| panic!("missing resource {path}"))
+        };
+        let app_js = path_of(resources, "app.js");
+        let asset_url = app_js["url"].as_str().unwrap().to_string();
+        let asset_hash = app_js["hash"].as_str().unwrap().to_string();
+        assert_eq!(asset_hash.len(), 64);
+        for path in [
+            "index.html",
+            "style.css",
+            "pic.svg",
+            "_shared/tile.svg",
+            "_shared/theme.css",
+        ] {
+            path_of(resources, path);
+        }
+        for absent in ["app.json", "server.ts", "secret.txt"] {
+            assert!(resources.iter().all(|resource| resource["path"] != absent));
+        }
+        let unique: Vec<String> = {
+            let mut hashes: Vec<String> = resources
+                .iter()
+                .map(|resource| resource["hash"].as_str().unwrap().to_string())
+                .collect();
+            hashes.sort();
+            hashes.dedup();
+            hashes
+        };
+        let missing: Vec<String> = first["missing"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|hash| hash.as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(missing.len(), unique.len());
+        assert_eq!(first["unchanged"], 0);
+
+        // Content-addressed asset route serves the exact bytes and is immutable.
+        let asset = host.get(&asset_url);
+        assert_eq!(asset.status, 200);
+        assert_eq!(asset.body, b"console.log(\"delta-v1\");");
+        let asset_etag = format!("\"{asset_hash}\"");
+        assert_eq!(header(&asset, "etag"), Some(asset_etag.as_str()));
+        assert!(header(&asset, "cache-control")
+            .unwrap_or("")
+            .contains("immutable"));
+        let not_modified = host.get_with(
+            &asset_url,
+            &[("if-none-match", &format!("\"{asset_hash}\""))],
+        );
+        assert_eq!(not_modified.status, 304);
+        let manifest_not_modified = host.get_with(
+            "/a/deltaapp/__future_remote_manifest",
+            &[("if-none-match", &format!("W/\"{revision}\""))],
+        );
+        assert_eq!(manifest_not_modified.status, 304);
+
+        // A client that cached every hash sees an empty missing list.
+        let have = unique.join(",");
+        let cached = host
+            .get(&format!("/a/deltaapp/__future_remote_manifest?have={have}"))
+            .json()
+            .unwrap();
+        assert!(cached["missing"].as_array().unwrap().is_empty());
+        assert_eq!(cached["unchanged"].as_u64().unwrap(), unique.len() as u64);
+
+        // Single resource change: only app.js changes hash and is reported missing.
+        host.write_file("deltaapp", "app.js", b"console.log(\"delta-v2-longer\");");
+        let second = host
+            .get(&format!("/a/deltaapp/__future_remote_manifest?have={have}"))
+            .json()
+            .unwrap();
+        assert_ne!(second["revision"].as_str().unwrap(), revision);
+        let second_resources = second["resources"].as_array().unwrap();
+        let changed = path_of(second_resources, "app.js");
+        assert_ne!(changed["hash"].as_str().unwrap(), asset_hash);
+        for path in [
+            "index.html",
+            "style.css",
+            "pic.svg",
+            "_shared/tile.svg",
+            "_shared/theme.css",
+        ] {
+            assert_eq!(
+                path_of(second_resources, path)["hash"],
+                path_of(resources, path)["hash"],
+                "{path} must keep its hash"
+            );
+        }
+        let second_missing: Vec<&str> = second["missing"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|hash| hash.as_str().unwrap())
+            .collect();
+        assert_eq!(second_missing, vec![changed["hash"].as_str().unwrap()]);
+        let changed_asset = host.get(changed["url"].as_str().unwrap());
+        assert_eq!(changed_asset.status, 200);
+        assert_eq!(changed_asset.body, b"console.log(\"delta-v2-longer\");");
+
+        // Path traversal and unknown/uppercase hashes are rejected.
+        for bad in [
+            "/a/deltaapp/__future_remote_asset/../app.json",
+            "/a/deltaapp/__future_remote_asset/%2e%2e%2fapp.json",
+            "/a/deltaapp/__future_remote_asset/..%2F..%2Fserver.ts",
+            "/a/deltaapp/__future_remote_asset/",
+            "/a/deltaapp/__future_remote_asset/0000000000000000000000000000000000000000000000000000000000000000",
+        ] {
+            let response = host.get(bad);
+            assert_eq!(response.status, 404, "{bad} returned {}", response.status);
+        }
+        let upper = changed["hash"].as_str().unwrap().to_uppercase();
+        assert_eq!(
+            host.get(&format!("/a/deltaapp/__future_remote_asset/{upper}"))
+                .status,
+            404
+        );
+        let with_query = host.get(&format!(
+            "{}?path=../../server.ts",
+            changed["url"].as_str().unwrap()
+        ));
+        assert_eq!(with_query.status, 200);
+        assert_eq!(with_query.body, b"console.log(\"delta-v2-longer\");");
+
+        // Cache stats route, backend reload invalidation and unload invalidation.
+        let stats = host
+            .get_with(
+                "/__apps/remote-resource-cache",
+                &[("x-app-host-token", &host.token)],
+            )
+            .json()
+            .unwrap();
+        assert_eq!(stats["entries"], 1);
+        assert!(stats["bytes"].as_u64().unwrap() > 0);
+        let token = host.session("deltaapp");
+        assert_eq!(host.api("deltaapp", &token, "/__health").status, 200);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        host.write_file(
+            "deltaapp",
+            "server.ts",
+            b"export const routes = {};\n// reloaded backend\n",
+        );
+        assert_eq!(host.api("deltaapp", &token, "/__health").status, 200);
+        let stats = host
+            .get_with(
+                "/__apps/remote-resource-cache",
+                &[("x-app-host-token", &host.token)],
+            )
+            .json()
+            .unwrap();
+        assert_eq!(stats["entries"], 0, "backend reload clears resource cache");
+        assert_eq!(host.get("/a/deltaapp/__future_remote_manifest").status, 200);
+        host.unload("deltaapp");
+        let stats = host
+            .get_with(
+                "/__apps/remote-resource-cache",
+                &[("x-app-host-token", &host.token)],
+            )
+            .json()
+            .unwrap();
+        assert_eq!(stats["entries"], 0, "unload clears resource cache");
+    }
+
+    #[test]
     fn versions_compare_like_versions() {
         assert_eq!(parse_version("v26.3.0"), Some((26, 3, 0)));
         assert_eq!(parse_version("22.6.0"), Some((22, 6, 0)));
@@ -1737,6 +1957,22 @@ export const routes = {
         assert_eq!(
             idle["unloaded"], 0,
             "remote bundle refreshed activity: {idle}"
+        );
+        // Remote resource manifest and asset requests refresh activity too.
+        let manifest = host
+            .get("/a/touchapp/__future_remote_manifest")
+            .json()
+            .expect("remote manifest");
+        let first_url = manifest["resources"][0]["url"]
+            .as_str()
+            .expect("resource url")
+            .to_string();
+        assert_eq!(host.get(&first_url).status, 200);
+        std::thread::sleep(Duration::from_millis(90));
+        let idle = host.idle();
+        assert_eq!(
+            idle["unloaded"], 0,
+            "remote resource sync refreshed activity: {idle}"
         );
         // Stop touching the app: it is reclaimed once the threshold passes.
         host.wait_for_idle_unloaded(1);
