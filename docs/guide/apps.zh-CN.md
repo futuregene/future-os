@@ -223,6 +223,10 @@ future app rm <id> --yes                删除：应用目录、data/ 与相关�
 future app serve [--port N]             前台运行运行时
 future app doctor [--json]              解释器、运行时文件、服务、日志路径
 future app logs [--lines N] [--follow]  服务日志
+future app history <id> [--lines N] [--json]
+                                          某个应用子目录的提交历史（默认 20 条）
+future app rollback <id> <commit> [--yes]
+                                          把应用恢复到较早提交并记成一次新的前向提交
 future app skill [--print]              安装 future-app 技能
 ```
 
@@ -308,6 +312,15 @@ future app skill [--print]              安装 future-app 技能
 可用模型。应用对话
 跑完后，应用的修改就是共享仓库里一次可以 `git diff -- <id>/` / `git log -- <id>/`
 查看的提交。
+
+`future app history <id>` 列出只涉及某个应用子目录的提交（短 SHA、作者时间、作者和
+标题；`--lines N` 限制条数，默认 20；`--json` 输出
+`{sha, shortSha, time, author, subject, body}` 数组）。`future app rollback <id> <commit>`
+把该应用子目录下的受追踪文件恢复到指定提交，并作为一次新的前向提交记录
+（`app(<id>): rollback to <short>`）：不改写历史、不执行 reset、不动其他应用子目录，
+也不会把其他应用已暂存或未暂存的改动带进回滚提交。默认只做 dry-run 摘要，加 `--yes`
+才应用；应用自身不能有未提交改动，目标提交必须包含该应用目录，被忽略/未追踪的
+`data/` 会原样保留；任何校验失败都不会改动工作树。
 
 ## 远程使用
 

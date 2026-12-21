@@ -1350,6 +1350,8 @@ Commands:
   serve                Run the app service in the foreground (debugging)
   doctor               Node/Bun discovery, runtime files, service state, log path
   logs                 Tail the app service log
+  history <id>         Commits touching an app's subdirectory in the shared repo
+  rollback <id> <commit> Restore an app to an earlier commit as a new forward commit
   skill                Install the future-app agent skill (or --print it)
 
 An app is a directory under ~/.future/apps/<id>/ holding app.json,
@@ -1457,6 +1459,34 @@ Usage:
 Prints the last N lines (default 100) of ~/.future/apps/logs/app-host.log.
 --follow keeps printing as the service writes. Each line carries the app id
 that produced it."#;
+
+pub const APP_HISTORY_HELP: &str = r#"future app history — review an app's commit history
+
+Usage:
+  future app history <id> [--lines N] [--json]
+
+Lists commits in the shared apps workspace repository (~/.future/apps) that
+touch the app's subdirectory <id>/, newest first. Default limit is 20 commits:
+SHA (short), author date, author and title are printed; a commit body is shown
+indented under its title. --lines N changes the count, and --json prints a
+JSON array of {sha, shortSha, time, author, subject, body} objects."#;
+
+pub const APP_ROLLBACK_HELP: &str = r#"future app rollback — restore an app to an earlier commit
+
+Usage:
+  future app rollback <id> <commit> [--yes]
+
+Restores the tracked files under the app's subdirectory <id>/ to their state
+at <commit> (a commit SHA, short SHA, or any revision Git accepts) and records
+the result as one new forward commit. History is never rewritten, no reset is
+run, and other apps' subdirectories are left alone. Ignored/untracked data
+under data/ is preserved and .gitignore rules still apply.
+
+Without --yes it is a dry run: it validates the commit and prints the files
+that would change (added, modified, deleted). The app must have no uncommitted
+changes, and the target commit must contain the app directory; any validation
+failure leaves the working tree untouched. --yes applies the rollback and
+prints the new commit."#;
 
 pub const APP_SKILL_HELP: &str = r#"future app skill — install the future-app agent skill
 

@@ -118,6 +118,12 @@ removes the app subdirectory and its `data/` from the shared workspace and any
 scheduled task that pointed at the app; the shared workspace and its
 conversations stay.
 
+To review or restore an earlier version of an app, run `future app history <id>`
+for the commits touching its subdirectory and `future app rollback <id> <commit>`
+(preview) or with `--yes` to restore its tracked files as one new forward commit
+that leaves other apps and `data/` alone. Do not reset, rebase or amend the
+shared repository's history.
+
 ## Backend contract (`server.ts`)
 
 Plain standard library TypeScript, run by the runtime's own type stripping
